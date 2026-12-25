@@ -22,6 +22,7 @@
 //! still gets a fresh generational [`UiRuntimeId`], so results stamped for a
 //! dead runtime are droppable by identity, not by convention.
 
+mod application_locales;
 mod display;
 pub use display::DEFAULT_REFRESH_PERIOD;
 pub(crate) mod preferences;
@@ -108,6 +109,7 @@ const MAX_NOT_SHOWN_RETRIES: u32 = 128;
 
 mod agent;
 mod agent_audit;
+mod agent_environment;
 mod agent_events;
 mod agent_gesture;
 mod agent_held;
@@ -122,6 +124,9 @@ mod agent_scroll;
 mod agent_serve;
 mod agent_side;
 mod agent_stability;
+mod agent_step;
+mod agent_trail;
+mod agent_typing;
 mod agent_wait;
 mod attach;
 mod commands;
@@ -129,20 +134,22 @@ mod construct;
 mod embedded_surfaces;
 mod frame;
 mod frame_clock;
+mod frame_wait;
 mod input;
+mod late_fault;
 mod navigation;
 mod presentations;
 mod pump;
 mod recording;
 mod sampling;
 mod settlement;
-mod track_settlement;
+mod tracks;
 mod unsettled;
 
 pub use crate::runtime_services::RuntimeHostServices;
 pub(crate) use agent::AgentError;
 pub(crate) use agent::{DevAgentSlot, PendingActRead};
-pub(crate) use agent_events::EventHub;
+pub(crate) use agent_events::{EventHub, FrameCut, SettledFrame, WINDOW_EVENTS};
 pub(crate) use agent_held::{HeldAct, HeldActs};
 pub(crate) use agent_input::injected_pointers;
 pub(crate) use agent_input::{Abandoned as AbandonedInput, AgentInput};
@@ -151,6 +158,7 @@ pub use agent_record::{NativeForms, NativeLines};
 pub(crate) use agent_serve::window_answers;
 pub(crate) use agent_side::AgentSide;
 pub(crate) use agent_stability::AgentStability;
+pub(crate) use agent_trail::read as read_trail;
 pub(crate) use agent_wait::PendingWait;
 pub use commands::{CommandSendError, DrainReport, UiCommand, UiCommandSender};
 pub use embedded_surfaces::EmbedSurfaceError;
@@ -196,6 +204,9 @@ pub struct UiRuntime {
     id: UiRuntimeId,
     preferences: RefCell<Option<crate::owner::SystemPreferencesSnapshot>>,
     motion_override: Cell<flui_animation::MotionOverride>,
+    /// The languages the application's package declares, which every
+    /// presentation's media query repeats.
+    application_locales: RefCell<Option<std::sync::Arc<[flui_platform::Locale]>>>,
     /// The factory that renders a recovered failure in every presentation of
     /// this UI runtime, `None` for the default `ErrorView`. Applied to a
     /// presentation's `BuildOwner` when it is installed, and to every
@@ -295,6 +306,13 @@ pub struct UiRuntime {
     /// loop directly (the vsync/gesture-deadline continuation and the
     /// render-retry path all need this).
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// The host's turn of the owner that carries no frame
+    /// ([`RuntimeHostServices::with_owner_turn`]), asked for when the frames go
+    /// off or come back; [`Self::wake`] asks for it while they are off or do
+    /// not come.
+    owner_turn: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Since when its work waits for a frame.
+    frame_wait: frame_wait::FrameWait,
     /// The tap registry and the records awaiting delivery (ADR-0215 §1).
     input_taps: crate::InputTaps,
     /// The arena observers a recording keeps, and what they reported.
@@ -310,6 +328,11 @@ pub struct UiRuntime {
     /// floor without it. Read by the wake and by the runtime's half of what keeps the
     /// application from being idle alike.
     floor_owed: Option<std::rc::Rc<dyn Fn(flui_foundation::PresentationAddress) -> bool>>,
+    /// Live window snapshot handler ([`RuntimeHostServices::with_window_snapshot`]);
+    /// `None` on hosts that draw no pixels (ADR-0472 §4).
+    window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
+    /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
+    track_ticks: Option<crate::runtime_services::TrackTicksSource>,
     /// The fan-out of the host's native journal, once the host attached one: the recordings of
     /// the `native` layer join it.
     native_lines: RefCell<Option<agent_record::NativeLines>>,
@@ -565,6 +588,9 @@ mod frame_commit_state_tests;
 
 #[cfg(test)]
 mod frame_failure_recovery_tests;
+
+#[cfg(test)]
+mod frame_failure_paint_tests;
 
 #[cfg(test)]
 mod tests;

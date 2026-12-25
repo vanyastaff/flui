@@ -1,26 +1,20 @@
-//! Separable Gaussian and Dual Kawase pyramid blur filters with `TileMode`
-//! boundary addressing (`Decal`, `Clamp`, `Repeat`, `Mirror`).
+//! The passes of a Gaussian blur over an offscreen (ADR-0506).
 //!
-//! Small radii (`sigma <= 12.0`), strongly anisotropic kernels, and periodic
-//! sub-rect tilings (`Repeat`, `Mirror`) execute the two-pass separable
-//! Gaussian shader (`fs_main`). Large isotropic and near-isotropic radii
-//! (`sigma > 12.0` with `Decal` or `Clamp`) execute a multi-level Dual Kawase
-//! downsample/upsample pyramid (`fs_kawase_down` + `fs_kawase_up`). Every pass
-//! writes a target the frame graph bound to its step, for an image filter and
-//! for a backdrop read alike (ADR-0429).
-
-use crate::pixel_space::AttachmentOrigin;
+//! `record::blur_plan` decides what each pass reads and writes, and
+//! `flui_painting::paint::BlurAxis` how often an axis is halved and what
+//! sigma is left. Here each pass gets its weights and is encoded into the
+//! target the frame graph bound to it, for a layer's filter and a backdrop
+//! alike (ADR-0429).
 
 use bytemuck::cast_slice;
-use flui_foundation::geometry::Rect;
-use flui_painting::paint::TileMode;
-use smallvec::SmallVec;
+use flui_painting::paint::{BlurAxis, TileMode};
 
 pub(crate) use pipeline::BlurPipeline;
 
 use crate::{
     filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
     graph::PassTarget,
+    record::blur_plan::{ALL_TAPS, BlurPlan, BlurStep, NEAR_TAPS, Texels},
     resources::uniform_pool::UniformPool,
 };
 
@@ -29,10 +23,12 @@ mod pipeline;
 
 use generated::blur;
 
-/// Encode [`TileMode`] into the shader's `u.tile_mode` discriminant.
-#[inline]
-#[must_use]
-pub(crate) const fn encode_tile_mode(tile_mode: TileMode) -> u32 {
+/// Where a halving reads from the middle of the two texels it covers, as the
+/// shader's `HALVE_OFFSET`.
+const HALVE_OFFSET: f32 = 0.75;
+
+/// The shader's `u.tile_mode` of `tile_mode`.
+const fn encode_tile_mode(tile_mode: TileMode) -> u32 {
     match tile_mode {
         TileMode::Decal => 0,
         TileMode::Clamp => 1,
@@ -41,171 +37,73 @@ pub(crate) const fn encode_tile_mode(tile_mode: TileMode) -> u32 {
     }
 }
 
-/// Grid alignment (in device pixels) that keeps pyramid downsample texel
-/// centers invariant under viewport cropping and integer scene translation.
-#[must_use]
-pub(crate) fn blur_grid_alignment(sigma_x: f32, sigma_y: f32, tile_mode: TileMode) -> f64 {
-    let Some(levels) =
-        flui_painting::paint::ImageFilter::desired_kawase_levels(sigma_x, sigma_y, tile_mode)
-    else {
-        return 2.0;
-    };
-    f64::from(1_u32 << levels)
+/// The taps of a Gaussian pass: its middle texel, and on each side a
+/// bilinear fetch for every two texels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Kernel {
+    centre: f32,
+    /// How far from the middle a tap reads, and what it weighs. A tap past
+    /// the kernel weighs nothing.
+    taps: [[f32; 2]; ALL_TAPS as usize],
 }
 
-/// Select pyramid depth `L` (`1..=5`) and variance-matched Kawase tap offsets
-/// `[offset_x, offset_y]` for `fb_dim`, or `None` when separable Gaussian is
-/// preferred.
-#[must_use]
-pub(crate) fn kawase_pyramid_plan(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-) -> Option<(u32, [f32; 2])> {
-    let desired =
-        flui_painting::paint::ImageFilter::desired_kawase_levels(sigma_x, sigma_y, tile_mode)?;
-    let (fb_w, fb_h) = fb_dim;
-    let mut levels = desired;
-    while levels > 0 && ((fb_w >> levels) < 4 || (fb_h >> levels) < 4) {
-        levels -= 1;
-    }
-    if levels == 0 {
-        return None;
-    }
-    let variance_scale = ((1_u32 << (2 * levels)) - 1) as f32 / 3.0;
-    let solve_offset = |sigma: f32| -> f32 {
-        let raw = ((sigma * sigma / variance_scale) - 1.0).max(0.0) / (25.0 / 12.0);
-        raw.sqrt()
-    };
-    let offset_x = solve_offset(sigma_x);
-    let offset_y = solve_offset(sigma_y);
-    // Keep tap distance bounded so bilinear fetches never separate into visible ghosts.
-    if offset_x > 2.6 || offset_y > 2.6 {
-        return None;
-    }
-    Some((levels, [offset_x.max(0.35), offset_y.max(0.35)]))
-}
-
-/// Output resolution of the final Dual Kawase upsample pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KawaseTerminal {
-    /// Upsample all the way back to level 0 (`fb_dim`).
-    FullRes,
-    /// For deep pyramids with `levels >= 4` (`sigma > 17`), stop upsampling at
-    /// level 1 (half resolution) so the caller's bilinear composite pass
-    /// samples the half-res output directly, skipping the full-res 8-tap
-    /// upsample pass and cutting the final target's VRAM by 75%.
-    HalfRes,
-}
-
-/// Minimum Dual Kawase pyramid depth that terminates at half resolution when
-/// [`KawaseTerminal::HalfRes`] is requested (`levels = 4` corresponds to
-/// `sigma > 17`, where level 0 contributes <= 1.2% of total blur variance).
-const HALF_RES_MIN_KAWASE_LEVELS: u32 = 4;
-
-/// Returns `true` when [`apply_blur_with_terminal`] skips the level-0 full-res
-/// Dual Kawase upsample pass and produces a half-resolution output texture.
-#[must_use]
-pub(crate) fn kawase_uses_half_res_terminal(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-    terminal: KawaseTerminal,
-) -> bool {
-    terminal == KawaseTerminal::HalfRes
-        && kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim)
-            .is_some_and(|(levels, _)| levels >= HALF_RES_MIN_KAWASE_LEVELS)
-}
-
-/// Exact `(texture_fetches, subpasses)` executed by [`apply_blur`] over `fb_dim`,
-/// or `None` on arithmetic overflow.
-///
-/// Dual Kawase executes `levels` 5-tap downsamples and `levels` 8-tap upsamples
-/// across `1/4^l` mip targets (`O(pixels)` fetches independent of `sigma`);
-/// separable Gaussian executes `(2 * gx + 2 * gy + 2)` fetches per pixel across
-/// two full-resolution passes.
-#[must_use]
-pub(crate) fn blur_sampling_work(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-) -> Option<(usize, usize)> {
-    blur_sampling_work_with_terminal(sigma_x, sigma_y, tile_mode, fb_dim, KawaseTerminal::FullRes)
-}
-
-/// Exact `(texture_fetches, subpasses)` executed by [`apply_blur_with_terminal`]
-/// over `fb_dim`, or `None` on arithmetic overflow.
-#[must_use]
-pub(crate) fn blur_sampling_work_with_terminal(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-    terminal: KawaseTerminal,
-) -> Option<(usize, usize)> {
-    let pixels = (fb_dim.0 as usize).checked_mul(fb_dim.1 as usize)?;
-    if let Some((levels, _)) = kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim) {
-        let half_res = terminal == KawaseTerminal::HalfRes && levels >= HALF_RES_MIN_KAWASE_LEVELS;
-        let mut total = if half_res { 0 } else { pixels.checked_mul(8)? };
-        for lvl in 1..=levels {
-            let mw = (fb_dim.0 >> lvl).max(1) as usize;
-            let mh = (fb_dim.1 >> lvl).max(1) as usize;
-            let mip_pixels = mw.checked_mul(mh)?;
-            let taps_per_mip = if lvl < levels { 5 + 8 } else { 5 };
-            total = total.checked_add(mip_pixels.checked_mul(taps_per_mip)?)?;
+impl Kernel {
+    /// The kernel that adds the variance of `axis`'s sigma: a Gaussian over
+    /// the texels of its radius, wider than that sigma by what cutting it
+    /// there and summing it over whole texels takes from its variance, so
+    /// that the blur draws the sigma asked for (ADR-0506 §2).
+    fn of(axis: BlurAxis) -> Self {
+        let mut kernel = Self {
+            centre: 1.0,
+            taps: [[0.0; 2]; ALL_TAPS as usize],
+        };
+        if axis.radius() == 0 {
+            return kernel;
         }
-        let subpasses = (levels as usize)
-            .checked_mul(2)?
-            .saturating_sub(usize::from(half_res));
-        Some((total, subpasses))
-    } else {
-        let gx = crate::record::effects::kernel_radius(sigma_x) as usize;
-        let gy = crate::record::effects::kernel_radius(sigma_y) as usize;
-        let taps = gx.checked_add(gy)?.checked_mul(2)?.checked_add(2)?;
-        Some((pixels.checked_mul(taps)?, 2))
-    }
-}
-
-/// The size of each texture [`apply_blur`] writes over a source of `fb_dim`,
-/// in pass order: the H and V outputs of the separable Gaussian, or the
-/// `levels` downsampled mips, the `levels - 1` upsampled ones and the
-/// full-size output of the Dual Kawase pyramid.
-#[must_use]
-pub(crate) fn blur_target_sizes(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-) -> SmallVec<[(u32, u32); 10]> {
-    blur_target_sizes_with_terminal(sigma_x, sigma_y, tile_mode, fb_dim, KawaseTerminal::FullRes)
-}
-
-/// The size of each texture [`apply_blur_with_terminal`] writes over a source
-/// of `fb_dim`, in pass order.
-#[must_use]
-pub(crate) fn blur_target_sizes_with_terminal(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-    terminal: KawaseTerminal,
-) -> SmallVec<[(u32, u32); 10]> {
-    let (fb_w, fb_h) = fb_dim;
-    let mip = |shift: u32| ((fb_w >> shift).max(1), (fb_h >> shift).max(1));
-    match kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim) {
-        Some((levels, _)) => {
-            let final_level = u32::from(
-                terminal == KawaseTerminal::HalfRes && levels >= HALF_RES_MIN_KAWASE_LEVELS,
-            );
-            (1..=levels)
-                .map(mip)
-                .chain((final_level..levels).rev().map(mip))
-                .collect::<SmallVec<[(u32, u32); 10]>>()
+        let radius = axis.radius();
+        let weight = |texel: u32, fall: f64| (-0.5 * f64::from(texel * texel) * fall).exp();
+        // `fall` is the inverse of the Gaussian's variance, and Newton's step
+        // is on the logarithm of the variance it draws, which is close to a
+        // line at both ends of the range: seven steps reach f32 precision for
+        // every sigma an axis leaves.
+        let wanted = axis.sigma() * axis.sigma();
+        let mut fall = 1.0 / wanted;
+        for _ in 0..7 {
+            let (mut total, mut second, mut fourth) = (1.0, 0.0, 0.0);
+            for texel in 1..=radius {
+                let square = f64::from(texel * texel);
+                let both = 2.0 * weight(texel, fall);
+                total += both;
+                second += both * square;
+                fourth += both * square * square;
+            }
+            let drawn = second / total;
+            let slope = -0.5 * (fourth / second - drawn);
+            fall -= (drawn / wanted).ln() / slope;
         }
-        None => SmallVec::from_slice(&[fb_dim, fb_dim]),
+        let total = 1.0 + 2.0 * (1..=radius).map(|texel| weight(texel, fall)).sum::<f64>();
+        let share = |texel: u32| {
+            if texel <= radius {
+                weight(texel, fall) / total
+            } else {
+                0.0
+            }
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "weights and offsets the shader takes as f32"
+        )]
+        {
+            kernel.centre = (1.0 / total) as f32;
+            for (tap, near) in kernel.taps.iter_mut().zip((1..=radius).step_by(2)) {
+                let (one, two) = (share(near), share(near + 1));
+                *tap = [
+                    (f64::from(near) + two / (one + two)) as f32,
+                    (one + two) as f32,
+                ];
+            }
+        }
+        kernel
     }
 }
 
@@ -213,246 +111,170 @@ pub(crate) fn blur_target_sizes_with_terminal(
 pub(crate) struct BlurEncoder<'a> {
     pub(crate) pipeline: &'a BlurPipeline,
     pub(crate) uniform_pool: &'a mut UniformPool,
-    pub(crate) profiler: &'a mut crate::device::pass_profiler::GpuPassProfiler,
     pub(crate) device: &'a wgpu::Device,
-    pub(crate) encoder: &'a mut crate::frame::encoder::FrameEncoder,
+    pub(crate) encoder: &'a mut crate::device::encoder::FrameEncoder,
 }
 
-/// Blur `source` (Dual Kawase pyramid for large radii, separable H+V
-/// Gaussian otherwise) with `tile_mode` boundary semantics into `targets`,
-/// one per pass, sized as [`blur_target_sizes`] gives; the last holds the
-/// result.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the blur's sigma, tile mode and geometry are independent inputs beside its targets and GPU borrows"
-)]
+/// Encodes the passes of `plan` over `source` into `targets`, one a pass in
+/// its order, and returns what the last one holds.
 pub(crate) fn apply_blur(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
+    plan: &BlurPlan,
     source: &wgpu::TextureView,
-    content_bounds: Rect<f64>,
-    fb_origin: AttachmentOrigin,
-    fb_dim: (u32, u32),
     targets: &[PassTarget],
     gpu: BlurEncoder<'_>,
-) {
-    apply_blur_with_terminal(
-        sigma_x,
-        sigma_y,
-        tile_mode,
-        source,
-        content_bounds,
-        fb_origin,
-        fb_dim,
-        targets,
-        KawaseTerminal::FullRes,
-        gpu,
+) -> Texels {
+    assert_eq!(
+        targets.len(),
+        plan.passes().len(),
+        "BUG: a blur's caller binds one target per pass of its plan"
     );
-}
-
-/// Blur `source` into `targets` sized by [`blur_target_sizes_with_terminal`].
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the blur's sigma, tile mode, terminal mode and geometry are independent inputs beside its targets and GPU borrows"
-)]
-pub(crate) fn apply_blur_with_terminal(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    source: &wgpu::TextureView,
-    content_bounds: Rect<f64>,
-    fb_origin: AttachmentOrigin,
-    fb_dim: (u32, u32),
-    targets: &[PassTarget],
-    terminal: KawaseTerminal,
-    gpu: BlurEncoder<'_>,
-) {
-    let (fb_w, fb_h) = fb_dim;
-    let AttachmentOrigin {
-        x: fb_origin_x,
-        y: fb_origin_y,
-    } = fb_origin;
-    let tile_code = encode_tile_mode(tile_mode);
     let BlurEncoder {
         pipeline,
         uniform_pool,
-        profiler,
         device,
         encoder,
     } = gpu;
-
-    let content_rect_uv_h = [
-        ((content_bounds.left() - fb_origin_x as f64) / f64::from(fb_w as f32)) as f32,
-        ((content_bounds.top() - fb_origin_y as f64) / f64::from(fb_h as f32)) as f32,
-        ((content_bounds.right() - fb_origin_x as f64) / f64::from(fb_w as f32)) as f32,
-        ((content_bounds.bottom() - fb_origin_y as f64) / f64::from(fb_h as f32)) as f32,
-    ];
-    let content_rect_uv_v = if tile_mode == TileMode::Decal {
-        [0.0_f32, 0.0, 1.0, 1.0]
-    } else {
-        [0.0_f32, content_rect_uv_h[1], 1.0, content_rect_uv_h[3]]
-    };
-    let sizes = blur_target_sizes_with_terminal(sigma_x, sigma_y, tile_mode, fb_dim, terminal);
-    assert_eq!(
-        targets.len(),
-        sizes.len(),
-        "BUG: a blur's caller binds one target per size blur_target_sizes_with_terminal gives"
-    );
+    let axes = plan.axes();
 
     uniform_pool.begin_batch();
-    let Some((levels, kawase_offset)) = kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim)
-    else {
-        let passes = [
-            (sigma_x, 0.0, content_rect_uv_h, source, "Blur H Pass"),
-            (
-                sigma_y,
-                1.0,
-                content_rect_uv_v,
-                &targets[0].view,
-                "Blur V Pass",
+    let mut read = source;
+    for (index, (pass, target)) in plan.passes().iter().zip(targets).enumerate() {
+        let unblurred = Kernel::of(BlurAxis::of(0.0));
+        let (label, pipeline_of_step, kernel, direction, radius) = match pass.step {
+            BlurStep::Halve => ("Blur Halve", &pipeline.halve, unblurred, [0.0; 2], 0),
+            BlurStep::Across => (
+                "Blur Across",
+                &pipeline.gauss,
+                Kernel::of(axes[0]),
+                [1.0, 0.0],
+                axes[0].radius(),
             ),
-        ];
-        for ((sigma, direction, uv_clamp, src_view, label), target) in
-            passes.into_iter().zip(targets)
-        {
-            let uniform = blur::BlurUniforms::new(
-                [fb_w as f32, fb_h as f32],
-                sigma,
-                direction,
-                uv_clamp,
-                [0.0, 0.0],
-                tile_code,
-                0,
-            );
-            encode_single_source_filter(
-                SingleSourceFilterPass {
-                    label,
-                    pipeline: &pipeline.pipeline,
-                    bind_group_layout: &pipeline.bind_group_layout,
-                    sampler: &pipeline.sampler,
-                    uniform_bytes: cast_slice(&[uniform]),
-                    source: src_view,
-                    target,
-                    timestamp_writes: profiler.pass_writes(label),
-                },
-                uniform_pool,
-                device,
-                encoder,
-            );
-        }
-        uniform_pool.end_batch();
-        return;
-    };
-
-    let full_uv = [0.0_f32, 0.0, 1.0, 1.0];
-    let mut src_view = source;
-    let mut src_dim = fb_dim;
-    for (index, (target, &size)) in targets.iter().zip(&sizes).enumerate() {
-        let is_upsample = index >= levels as usize;
-        let (uv_clamp, render_pipeline, label) = if is_upsample {
-            (full_uv, &pipeline.kawase_up_pipeline, "Blur Kawase Up")
-        } else if index == 0 {
-            (
-                content_rect_uv_h,
-                &pipeline.kawase_down_pipeline,
-                "Blur Kawase Down",
-            )
-        } else {
-            (full_uv, &pipeline.kawase_down_pipeline, "Blur Kawase Down")
+            BlurStep::Down => (
+                "Blur Down",
+                &pipeline.gauss,
+                Kernel::of(axes[1]),
+                [0.0, 1.0],
+                axes[1].radius(),
+            ),
+            BlurStep::Double => ("Blur Double", &pipeline.double, unblurred, [0.0; 2], 0),
         };
+        let (scale, origin) = pass.target.onto(pass.source);
+        // Only the first pass reads the input, whose content the tile mode
+        // extends; the rest find every place on their source.
+        let interior = if index == 0 {
+            let reach = [0, 1].map(|axis: usize| match pass.step {
+                BlurStep::Halve if scale[axis] > 1.0 => HALVE_OFFSET,
+                BlurStep::Halve | BlurStep::Double => 0.0,
+                #[expect(clippy::cast_precision_loss, reason = "at most ten texels")]
+                BlurStep::Across | BlurStep::Down => direction[axis] * radius as f32,
+            });
+            let [left, top, right, bottom] = plan.content();
+            [
+                left + 0.5 + reach[0],
+                top + 0.5 + reach[1],
+                right - 0.5 - reach[0],
+                bottom - 0.5 - reach[1],
+            ]
+        } else {
+            [f32::MIN, f32::MIN, f32::MAX, f32::MAX]
+        };
+        let (width, height) = pass.source.size();
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a texture's side is far under 2^24 texels"
+        )]
+        let texel = [1.0 / width as f32, 1.0 / height as f32];
         let uniform = blur::BlurUniforms::new(
-            [src_dim.0 as f32, src_dim.1 as f32],
+            scale,
+            origin,
+            plan.content(),
+            interior,
+            texel,
+            direction,
+            encode_tile_mode(plan.tile_mode()),
+            u32::from(radius > 2 * NEAR_TAPS),
+            kernel.centre,
             0.0,
-            0.0,
-            uv_clamp,
-            kawase_offset,
-            tile_code,
-            0,
+            kernel
+                .taps
+                .map(|[offset, weight]| [offset, weight, 0.0, 0.0]),
         );
         encode_single_source_filter(
             SingleSourceFilterPass {
                 label,
-                pipeline: render_pipeline,
+                pipeline: pipeline_of_step,
                 bind_group_layout: &pipeline.bind_group_layout,
                 sampler: &pipeline.sampler,
                 uniform_bytes: cast_slice(&[uniform]),
-                source: src_view,
+                source: read,
                 target,
-                timestamp_writes: profiler.pass_writes(label),
             },
             uniform_pool,
             device,
             encoder,
         );
-        src_view = &target.view;
-        src_dim = size;
+        read = &target.view;
     }
     uniform_pool.end_batch();
+    plan.result()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The weights of a kernel texel by texel, from its middle outward.
+    fn texels(kernel: &Kernel) -> Vec<f64> {
+        let mut weights = vec![f64::from(kernel.centre)];
+        for [offset, weight] in kernel.taps {
+            let (offset, weight) = (f64::from(offset), f64::from(weight));
+            let share = offset.fract();
+            weights.extend([weight * (1.0 - share), weight * share]);
+        }
+        weights
+    }
+
+    /// The shader's own copies of the numbers a pass is planned and weighed
+    /// by.
     #[test]
-    fn half_res_terminal_skips_full_res_upsample_for_deep_kawase_pyramids() {
-        let fb_dim = (1280, 720);
-        // levels = 3 (sigma = 13) stays full-res to preserve low-radius precision.
-        assert!(!kawase_uses_half_res_terminal(
-            13.0,
-            13.0,
-            TileMode::Clamp,
-            fb_dim,
-            KawaseTerminal::HalfRes,
-        ));
-        // levels = 4 (sigma = 24) terminates at half resolution.
-        assert!(kawase_uses_half_res_terminal(
-            24.0,
-            24.0,
-            TileMode::Clamp,
-            fb_dim,
-            KawaseTerminal::HalfRes,
-        ));
+    fn the_shader_reads_the_taps_the_plan_counts() {
+        let shader = crate::shaders::BLUR.wgsl();
+        for constant in [
+            format!("const NEAR_TAPS: i32 = {NEAR_TAPS};"),
+            format!("const ALL_TAPS: i32 = {ALL_TAPS};"),
+            format!("const HALVE_OFFSET: f32 = {HALVE_OFFSET};"),
+        ] {
+            assert!(shader.contains(&constant), "{constant}");
+        }
+    }
 
-        let full_sizes = blur_target_sizes_with_terminal(
-            24.0,
-            24.0,
-            TileMode::Clamp,
-            fb_dim,
-            KawaseTerminal::FullRes,
-        );
-        let half_sizes = blur_target_sizes_with_terminal(
-            24.0,
-            24.0,
-            TileMode::Clamp,
-            fb_dim,
-            KawaseTerminal::HalfRes,
-        );
-        assert_eq!(full_sizes.last().copied(), Some((1280, 720)));
-        assert_eq!(half_sizes.last().copied(), Some((640, 360)));
-        assert_eq!(half_sizes.len() + 1, full_sizes.len());
-
-        let (full_fetches, full_passes) = blur_sampling_work_with_terminal(
-            24.0,
-            24.0,
-            TileMode::Clamp,
-            fb_dim,
-            KawaseTerminal::FullRes,
-        )
-        .expect("work");
-        let (half_fetches, half_passes) = blur_sampling_work_with_terminal(
-            24.0,
-            24.0,
-            TileMode::Clamp,
-            fb_dim,
-            KawaseTerminal::HalfRes,
-        )
-        .expect("work");
-        assert_eq!(half_passes + 1, full_passes);
-        assert!(
-            half_fetches * 2 < full_fetches,
-            "skipping level-0 8-tap upsample must cut texture fetches by >50% (full={full_fetches}, half={half_fetches})"
-        );
+    /// The kernel of every sigma sums to one, falls from its middle outward
+    /// and has the variance the axis asks of it: cut at three sigma and not
+    /// widened, it would have 97% of it.
+    #[test]
+    fn a_kernel_has_the_variance_its_axis_asks_for() {
+        let mut sigma = 0.07_f64;
+        while sigma < BlurAxis::MAX_SIGMA {
+            let axis = BlurAxis::of(sigma);
+            let weights = texels(&Kernel::of(axis));
+            let total = weights[0] + 2.0 * weights[1..].iter().sum::<f64>();
+            let variance = 2.0
+                * weights
+                    .iter()
+                    .enumerate()
+                    .map(|(texel, weight)| weight * (texel * texel) as f64)
+                    .sum::<f64>();
+            assert!((total - 1.0).abs() < 1e-6, "sigma {sigma}: sums to {total}");
+            assert!(
+                weights.windows(2).all(|pair| pair[0] >= pair[1] - 1e-9),
+                "sigma {sigma}: {weights:?}"
+            );
+            assert!(
+                (variance.sqrt() / axis.sigma() - 1.0).abs() < 1e-4,
+                "sigma {sigma}: {axis:?} draws {}",
+                variance.sqrt()
+            );
+            sigma *= 1.003;
+        }
     }
 }

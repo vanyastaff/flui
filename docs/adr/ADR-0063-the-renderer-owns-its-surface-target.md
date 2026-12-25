@@ -37,7 +37,9 @@
   and `WindowTarget` is that lease's crate-private blanket bound. A borrowed window does not
   compile (`surface_factory_rejects_borrowed_window`), probing before creating answers
   `SurfaceTargetUnavailable`, and a returned window is always rebuilt through the raster
-  executor's `Release` and `Restore` commands (ADR-0305).
+  executor's `Release` and `Restore` commands (ADR-0305). The lease holds the surface together with
+  the window's layer it is made on, where the host composes the window of layers
+  ([ADR-0500](ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)).
 
 *A `wgpu::Surface<'static>` is sound only while the window behind it exists. The engine used to
 prove that with another crate's convention; now it proves it with ownership, and recovery asks
@@ -133,7 +135,7 @@ borrowed-safe `create_surface(&W)` that #1043 names, sound only by GPUI's owners
 6. **The renderer releases its surface on a signal and rebuilds unconditionally when a window
    returns.** `Renderer::release_surface()` and `Renderer::recreate_surface() -> flui_engine::Result<()>`;
    a frame of a slot whose surface is released settles `NotShown` before a painter is taken for it
-   and before any surface is asked for a texture (`GpuContext::draw_window`, on
+   and before any surface is asked for a texture (`GpuContext::draw_slot`, on
    `WindowSlot::target_format`: a skip, distinct from `Lost`, which would churn generations
    through a deliberately absent surface). `flui-native`
    carries the signal as the per-window `on_surface_status_change(Box<dyn FnMut(bool) + Send>)`:

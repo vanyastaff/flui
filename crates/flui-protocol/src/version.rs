@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 47);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 81);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,6 +348,118 @@ pub const BREAKING: &[Break] = &[
             "/$defs/RecordStopParams/required/window",
         ],
     },
+    Break {
+        version: ProtocolVersion::new(0, 56),
+        adr: "ADR-0421",
+        // The answer to a hello names the run of the app it came from, by the epoch a request may
+        // carry and the count its supervisor gave it. An app speaking 0.56 refuses older clients,
+        // which would keep a handle across a restart with nothing to tell the two runs apart. The
+        // number of a recording or a subscription is 1 to 2^32 - 1, where it was any `u64`: one
+        // outside it is `invalid_argument` now, where it named no hold before.
+        renamed: &[],
+        removed: &[],
+        required: &[
+            "/$defs/HelloReply/required/epoch",
+            "/$defs/HelloReply/required/run_tag",
+        ],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 58),
+        adr: "ADR-0400",
+        // `element.type_text` puts its text in place of what the field holds, where it committed it
+        // at the caret, and `not_actionable` may name `focused` or `editable`, values an older
+        // client has no fallback for. An app speaking 0.58 refuses older clients, whose text would
+        // take the place of what they meant to add to.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 62),
+        adr: "ADR-0238",
+        // A wait may name how much input its window was delivered and how much text it was typed:
+        // `Condition` gains `input` and `typed`, which an app before 0.62 refuses as unknown
+        // variants, and a driver asks for them once its input has gone out. A driver speaking 0.62
+        // refuses such an app before it sends any.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 63),
+        adr: "ADR-0502",
+        // A run of the app has one name, its epoch: the count its supervisor gave it told apart only
+        // what one supervisor started. An app speaking 0.63 refuses older clients, which cannot read a
+        // hello without the count and read an entry of the trail by its number. An entry is a handle
+        // now, `t47`: the trail is the one journal no window stands beside to say the run.
+        renamed: &[],
+        removed: &[
+            "/$defs/HelloReply/properties/run_tag",
+            "/$defs/RunTag",
+            "/$defs/TrailEntry/properties/seq",
+        ],
+        required: &["/$defs/TrailEntry/required/id"],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 65),
+        adr: "ADR-0238",
+        // A handle is written as the place of its window or element and, where that is not the first
+        // to stand there, which one it is: `e12`, `e12.3`. An app speaking 0.65 refuses older
+        // clients, whose `e4294967307` is no handle.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 66),
+        adr: "ADR-0403",
+        // A tree, of a window or an inspected one, is a list whose nodes say how deep each stands,
+        // where a node held its children: JSON nested as deep as the interface is more than a
+        // reader follows. The nodes of an inspected tree are handles (ADR-0502), a layer's
+        // `l7:4.2:3`, its scene first, where it was `l4.2:3@7`, and a link's value holds one as its
+        // `node`. A refusal may name one, as the kind `inspect_node`. A key an action or a chord names
+        // is no longer a control character, nor more than 128 bytes. An app speaking 0.66 refuses
+        // older clients, which look for the roots.
+        renamed: &[],
+        removed: &[
+            "/Tree/properties/roots",
+            "/Tree/properties/count",
+            "/Tree/$defs/Node",
+            "/Node/properties/children",
+            "/$defs/Tree/properties/roots",
+            "/$defs/Tree/properties/count",
+            "/$defs/Node/properties/children",
+            "/$defs/InspectReading/properties/roots",
+            "/$defs/InspectReading/properties/count",
+            "/$defs/InspectNode",
+        ],
+        required: &[
+            "/Tree/required/nodes",
+            "/$defs/Tree/required/nodes",
+            "/$defs/InspectReading/required/nodes",
+            "/$defs/InspectValue/oneOf/type=link/properties/value/required/node",
+        ],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 67),
+        adr: "ADR-0403",
+        // The platform whose conventions a window's widgets follow is part of its environment
+        // (`window.environment`), beside the preferences they follow, where the window's placement
+        // said it: an app speaking 0.67 refuses older clients, which read it there.
+        renamed: &[],
+        removed: &["/$defs/Placement/properties/platform"],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 74),
+        adr: "ADR-0080",
+        // An act the element was asked for and did not do answers the effect `declined`, where it
+        // answered `ran`: an older client reads no other effect than those it knows, so an app
+        // speaking 0.74 refuses it.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
 ];
 
 impl fmt::Display for ProtocolVersion {
@@ -431,8 +543,8 @@ mod tests {
 
     #[test]
     fn a_version_is_spelled_major_dot_minor_and_parses_back() {
-        assert_eq!(PROTOCOL_VERSION.to_string(), "0.47");
-        assert_eq!("0.47".parse(), Ok(PROTOCOL_VERSION));
+        assert_eq!(ProtocolVersion::new(0, 43).to_string(), "0.43");
+        assert_eq!("0.43".parse(), Ok(ProtocolVersion::new(0, 43)));
         assert_eq!("0.1".parse(), Ok(ProtocolVersion::new(0, 1)));
         assert_eq!("12.30".parse(), Ok(ProtocolVersion::new(12, 30)));
         for refused in ["", "1", "0.01", "+0.1", "0.1.2", "0.x", " 0.1", "00.1"] {
@@ -453,12 +565,12 @@ mod tests {
     #[test]
     fn a_version_serializes_as_its_string() {
         assert_eq!(
-            serde_json::to_value(PROTOCOL_VERSION).ok(),
-            Some(serde_json::json!("0.47"))
+            serde_json::to_value(ProtocolVersion::new(0, 43)).ok(),
+            Some(serde_json::json!("0.43"))
         );
         assert_eq!(
-            serde_json::from_value::<ProtocolVersion>(serde_json::json!("0.47")).ok(),
-            Some(PROTOCOL_VERSION)
+            serde_json::from_value::<ProtocolVersion>(serde_json::json!("0.43")).ok(),
+            Some(ProtocolVersion::new(0, 43))
         );
         assert!(serde_json::from_value::<ProtocolVersion>(serde_json::json!(0.1)).is_err());
     }

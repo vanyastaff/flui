@@ -3,11 +3,10 @@
 use std::cell::Cell;
 
 use crate::{
+    device::recipe::{DeviceRecipe, offscreen_device},
     error::Result,
-    gpu_context::{
-        GpuContext,
-        rebuild::{DeviceRecipe, offscreen_device},
-    },
+    gpu_context::GpuContext,
+    painter::{SubmitFault, SubmitFaults},
 };
 
 /// What a context has built over its life, read by the tests that pin the
@@ -18,17 +17,8 @@ pub(crate) struct ContextBuilds {
     pub(crate) devices: usize,
     /// Glyph atlases built: one per painter the context built.
     pub(crate) glyph_atlases: usize,
-    /// Pipeline sets built: one per painter and per further target format.
-    pub(crate) pipeline_sets: usize,
-}
-
-/// A fault a test injects into an offscreen frame after its recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum InjectedFault {
-    /// The frame panics.
-    Panic,
-    /// The frame fails, as a refused submission does.
-    Error,
+    /// Render pipelines created on the device in use, by whichever thread.
+    pub(crate) pipelines: usize,
 }
 
 /// Consolidated test-only counters and fault-injection flags for [`GpuContext`].
@@ -36,19 +26,35 @@ pub(super) struct ContextFaults {
     pub(super) builds: ContextBuilds,
     pub(super) texture_flushes: Cell<usize>,
     pub(super) texture_writes: usize,
-    panics_ahead: u32,
-    fail_next_frame: bool,
+    /// The submission faults armed for the next slot frames; lent to the
+    /// painter while a frame draws (`GpuContext::draw_slot`).
+    submits: SubmitFaults,
     panic_in_next_setup: bool,
+    panic_in_next_draw_setup: bool,
     #[cfg(not(target_arch = "wasm32"))]
     panic_in_warmup: bool,
     panic_in_slot_warmup: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) worker_thread_refused: bool,
+    pub(super) warmup_threads_refused: bool,
     panic_in_next_cleanup: bool,
     panic_in_next_detach: bool,
     rebuilds_failing: u32,
     #[cfg(not(target_arch = "wasm32"))]
     request_hold: Option<std::sync::mpsc::Receiver<()>>,
+    /// A fault the next slot's first waiting upload raises
+    /// (`KeptTextures::refuse_next_upload`).
+    upload_fault: Option<flui_foundation::GpuFault>,
+    /// The next slot's uploads panic once they ran.
+    panic_after_uploads: bool,
+    /// The next painter setup makes an allocation the device refuses.
+    refuse_in_next_setup: bool,
+    /// Every surface is one the adapter presents to (`SlotDevice::any_surface`).
+    pub(super) any_surface: bool,
+    /// Deferred error-scope futures collected from frames while error scopes
+    /// were forced on a native test device, driven after the frame settles.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) pending_scope_tasks:
+        Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
 }
 
 impl ContextFaults {
@@ -57,32 +63,45 @@ impl ContextFaults {
             builds: ContextBuilds {
                 devices: 1,
                 glyph_atlases: 0,
-                pipeline_sets: 0,
+                pipelines: 0,
             },
             texture_flushes: Cell::new(0),
             texture_writes: 0,
-            panics_ahead: 0,
-            fail_next_frame: false,
+            submits: SubmitFaults {
+                panics_ahead: 0,
+                fail_next: false,
+            },
             panic_in_next_setup: false,
+            panic_in_next_draw_setup: false,
             #[cfg(not(target_arch = "wasm32"))]
             panic_in_warmup: false,
             panic_in_slot_warmup: false,
             #[cfg(not(target_arch = "wasm32"))]
-            worker_thread_refused: false,
+            warmup_threads_refused: false,
             panic_in_next_cleanup: false,
             panic_in_next_detach: false,
             rebuilds_failing: 0,
             #[cfg(not(target_arch = "wasm32"))]
             request_hold: None,
+            upload_fault: None,
+            panic_after_uploads: false,
+            refuse_in_next_setup: false,
+            any_surface: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_scope_tasks: Vec::new(),
         }
     }
 
-    pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
-        if self.panics_ahead > 0 {
-            self.panics_ahead -= 1;
-            return Some(InjectedFault::Panic);
-        }
-        std::mem::take(&mut self.fail_next_frame).then_some(InjectedFault::Error)
+    pub(super) fn take_setup_refusal(&mut self) -> bool {
+        std::mem::take(&mut self.refuse_in_next_setup)
+    }
+
+    pub(super) fn take_upload_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        self.upload_fault.take()
+    }
+
+    pub(super) fn take_upload_panic(&mut self) -> bool {
+        std::mem::take(&mut self.panic_after_uploads)
     }
 
     pub(super) fn consume_failing_rebuild(&mut self) -> bool {
@@ -95,6 +114,10 @@ impl ContextFaults {
 
     pub(super) fn take_setup_panic(&mut self) -> bool {
         std::mem::take(&mut self.panic_in_next_setup)
+    }
+
+    pub(super) fn take_draw_setup_panic(&mut self) -> bool {
+        std::mem::take(&mut self.panic_in_next_draw_setup)
     }
 
     pub(super) fn take_cleanup_panic(&mut self) -> bool {
@@ -142,7 +165,11 @@ impl GpuContext {
 
     /// What this context has built over its life.
     pub(crate) fn builds(&self) -> ContextBuilds {
-        self.faults.builds
+        ContextBuilds {
+            #[cfg(feature = "testing")]
+            pipelines: self.domain.pipeline_table().watch.begun().len(),
+            ..self.faults.builds
+        }
     }
 
     pub(crate) fn texture_flushes(&self) -> usize {
@@ -163,16 +190,15 @@ impl GpuContext {
             .map(crate::pipelines::store::PipelineStore::is_seeded)
     }
 
-    /// Whether the pipeline worker owes a library or a format's first set
-    /// that no frame has taken.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Whether the warm-up has something to build or is building it.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn is_warming_up(&self) -> bool {
         self.warmup
             .as_ref()
-            .is_some_and(crate::pipelines::warmup::PipelineWarmup::owes_a_first_set)
+            .is_some_and(crate::gpu_context::pipeline_warmup::PipelineWarmup::is_busy)
     }
 
-    /// Wait until the pipeline worker has built everything ordered so far.
+    /// Wait until the pipeline warm-up has built everything ordered so far.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish_warmup(&mut self) {
         if let Some(warmup) = self.warmup.as_mut() {
@@ -180,7 +206,7 @@ impl GpuContext {
         }
     }
 
-    /// Wait for the pipeline worker to build everything ordered so far, its
+    /// Wait for the pipeline warm-up to build everything ordered so far, its
     /// saves included, and end it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn join_warmup(&mut self) {
@@ -188,11 +214,11 @@ impl GpuContext {
         self.warmup = None;
     }
 
-    /// Orders every pipeline `format`'s set leaves to first use and waits for
-    /// the worker to build them.
+    /// Orders what a window drawing in `format` would, and waits until the
+    /// warm-up has built it.
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn warm_every_key(&mut self, format: wgpu::TextureFormat) {
-        self.warm_pipelines(format, crate::pipelines::WarmupScope::EveryKey);
+        self.order([crate::gpu_context::pipeline_warmup::Order::Frames(format)]);
         self.finish_warmup();
     }
 
@@ -218,18 +244,25 @@ impl GpuContext {
     }
 
     pub(crate) fn panic_in_next_frames(&mut self, frames: u32) {
-        self.faults.panics_ahead = frames;
+        self.faults.submits.panics_ahead = frames;
     }
 
     pub(crate) fn fail_next_frame(&mut self) {
-        self.faults.fail_next_frame = true;
+        self.faults.submits.fail_next = true;
     }
 
     pub(crate) fn panic_in_next_setup(&mut self) {
         self.faults.panic_in_next_setup = true;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    /// The next frame panics after its painter is checked out and its draw
+    /// began, before the frame runs.
+    #[cfg(feature = "testing")]
+    pub(crate) fn panic_in_next_draw_setup(&mut self) {
+        self.faults.panic_in_next_draw_setup = true;
+    }
+
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn panic_in_next_warmup(&mut self) {
         self.faults.panic_in_warmup = true;
     }
@@ -240,8 +273,8 @@ impl GpuContext {
     }
 
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-    pub(crate) fn refuse_worker_thread(&mut self) {
-        self.faults.worker_thread_refused = true;
+    pub(crate) fn refuse_warmup_threads(&mut self) {
+        self.faults.warmup_threads_refused = true;
     }
 
     pub(crate) fn panic_in_next_cleanup(&mut self) {
@@ -257,6 +290,51 @@ impl GpuContext {
 
     pub(crate) fn lose_device(&self) {
         self.domain.mark_lost();
+    }
+
+    /// The next frame's error window records `fault` as it opens, as the
+    /// device's handler records an error of the frame's work.
+    #[cfg(feature = "testing")]
+    pub(crate) fn fault_next_frame(&self, fault: flui_foundation::GpuFault) {
+        self.domain.frame_errors().arm(fault);
+    }
+
+    /// Forces each managed slot frame on this context's device to push and pop
+    /// the three WebGPU error scopes, deferring their resolution until
+    /// [`Self::resolve_deferred_error_scopes`] runs after the frame settled.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn force_error_scopes(&self, enabled: bool) {
+        self.domain.set_force_error_scopes(enabled);
+    }
+
+    /// Drives every deferred error-scope future collected since the last call,
+    /// simulating browser WebGPU microtask resolution after a frame settled.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn resolve_deferred_error_scopes(&mut self) {
+        let tasks = std::mem::take(&mut self.faults.pending_scope_tasks);
+        for task in tasks {
+            pollster::block_on(task);
+        }
+    }
+
+    /// The next slot's first waiting image raises `fault` as it is uploaded:
+    /// `Validation` is wgpu's own refusal of the allocation.
+    #[cfg(feature = "testing")]
+    pub(crate) fn fault_next_upload(&mut self, fault: flui_foundation::GpuFault) {
+        self.faults.upload_fault = Some(fault);
+    }
+
+    /// The next slot's uploads panic once they ran.
+    #[cfg(feature = "testing")]
+    pub(crate) fn panic_after_next_uploads(&mut self) {
+        self.faults.panic_after_uploads = true;
+    }
+
+    /// The next painter setup makes an allocation the device refuses, as a
+    /// painter, atlas or pipeline built for a frame can be refused.
+    #[cfg(feature = "testing")]
+    pub(crate) fn refuse_in_next_setup(&mut self) {
+        self.faults.refuse_in_next_setup = true;
     }
 
     pub(crate) fn fail_next_rebuilds(&mut self, rebuilds: u32) {
@@ -281,14 +359,31 @@ impl GpuContext {
         }
     }
 
+    /// The namespace of font blob ids the context's painter serves; `None`
+    /// while no painter is kept.
+    #[cfg(feature = "testing")]
+    pub(crate) fn painter_font_source(&self) -> Option<crate::frame::protocol::FontSource> {
+        self.painter
+            .as_deref()
+            .map(crate::painter::FramePainter::font_source)
+    }
+
     pub(crate) fn kept_recordings(&mut self) -> Option<usize> {
         self.painter
             .as_mut()
             .map(|painter| painter.recording_cache_work().0)
     }
 
-    pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
-        self.faults.injected_fault()
+    /// Lends `painter` the submission faults [`Self::panic_in_next_frames`]
+    /// and [`Self::fail_next_frame`] armed, for the frame it draws next.
+    pub(super) fn lend_submit_faults(&mut self, painter: &mut crate::painter::FramePainter) {
+        painter.lend_submit_faults(std::mem::take(&mut self.faults.submits));
+    }
+
+    /// Takes back from `painter` the submission faults its frame did not
+    /// meet, armed again for the next frame.
+    pub(super) fn take_back_submit_faults(&mut self, painter: &mut crate::painter::FramePainter) {
+        self.faults.submits = painter.take_submit_faults();
     }
 }
 
@@ -300,18 +395,18 @@ fn context_faults_counts_off_panics_errors_and_rebuilds() {
         ContextBuilds {
             devices: 1,
             glyph_atlases: 0,
-            pipeline_sets: 0,
+            pipelines: 0,
         }
     );
-    assert_eq!(faults.injected_fault(), None);
+    assert_eq!(faults.submits.take(), None);
     assert!(!faults.consume_failing_rebuild());
 
-    faults.panics_ahead = 2;
-    faults.fail_next_frame = true;
-    assert_eq!(faults.injected_fault(), Some(InjectedFault::Panic));
-    assert_eq!(faults.injected_fault(), Some(InjectedFault::Panic));
-    assert_eq!(faults.injected_fault(), Some(InjectedFault::Error));
-    assert_eq!(faults.injected_fault(), None);
+    faults.submits.panics_ahead = 2;
+    faults.submits.fail_next = true;
+    assert_eq!(faults.submits.take(), Some(SubmitFault::Panic));
+    assert_eq!(faults.submits.take(), Some(SubmitFault::Panic));
+    assert_eq!(faults.submits.take(), Some(SubmitFault::Error));
+    assert_eq!(faults.submits.take(), None);
 
     faults.rebuilds_failing = 2;
     assert!(faults.consume_failing_rebuild());

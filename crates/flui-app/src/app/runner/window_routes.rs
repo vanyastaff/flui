@@ -280,13 +280,6 @@ impl WindowRoutes {
     }
 
     /// Route the window's surface changes.
-    #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32", test)),
-        expect(
-            dead_code,
-            reason = "only the Android, iOS and web hosts release a window's surface"
-        )
-    )]
     pub(crate) fn route_surface_changed(&self, route: impl FnMut(SurfaceChange) + 'static) {
         self.surface_changed.set(Box::new(route));
         let held = self.held.borrow_mut().surface.take();
@@ -498,6 +491,7 @@ pub(crate) struct Jammed<'a> {
     _close_requested: std::cell::RefMut<'a, Option<Route<(), CloseDecision>>>,
     _closed: std::cell::RefMut<'a, Option<Box<dyn FnOnce()>>>,
     _surface_changed: std::cell::RefMut<'a, Option<Route<SurfaceChange, ()>>>,
+    _back_requested: std::cell::RefMut<'a, Option<Route<(), ()>>>,
     _held: std::cell::RefMut<'a, Held>,
 }
 
@@ -512,6 +506,7 @@ impl WindowRoutes {
             _close_requested: self.close_requested.0.borrow_mut(),
             _closed: self.closed.borrow_mut(),
             _surface_changed: self.surface_changed.0.borrow_mut(),
+            _back_requested: self.back_requested.0.borrow_mut(),
             _held: self.held.borrow_mut(),
         }
     }

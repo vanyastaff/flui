@@ -12,7 +12,7 @@
 //!   `Layout` phase, for inspecting committed geometry/offsets without a
 //!   full frame (Box and Sliver alike);
 //! - [`run_frame`](RenderTester::run_frame) -> [`FrameRun`]: a full frame
-//!   (layout -> compositing -> paint -> semantics), adding layer-tree structure, picture
+//!   (layout -> paint -> semantics), adding layer-tree structure, picture
 //!   bounds, dirty-state checks, and multi-frame helpers ([`pump`](FrameRun::pump),
 //!   [`pump_frames`](FrameRun::pump_frames), [`advance_layout`](FrameRun::advance_layout),
 //!   [`advance_paint`](FrameRun::advance_paint), [`simulate`](FrameRun::simulate)).
@@ -44,38 +44,35 @@ fn default_constraints() -> BoxConstraints {
     BoxConstraints::new(0.0, 800.0, 0.0, 600.0)
 }
 
-/// Marks `id` for repaint: compositing bits (layer structure may change when
-/// paint effects like opacity cross the fully-opaque threshold) then paint.
-fn mark_needs_paint(owner: &mut PipelineOwner, id: RenderId) {
-    owner.mark_needs_compositing_bits_update(id);
-    owner.mark_needs_paint(id);
-}
-
-/// Lays out `owner` and recomputes its compositing bits, the phases a run
-/// takes before it paints.
-fn lay_out_and_composite(owner: &mut PipelineOwner) {
+/// Lays out `owner`, which a run does before it paints.
+fn lay_out(owner: &mut PipelineOwner) {
     let mut layout = owner.layout_pass();
     layout
         .run_layout()
         .expect("run_layout must succeed for a well-formed test tree");
-    layout.into_compositing().run_compositing();
 }
 
-/// Paints `owner`, already laid out and composited, into `writer`.
+/// Paints `owner`, already laid out, into `writer`.
+///
+/// # Panics
+///
+/// On a render error, and on a paint panic of a render object, as
+/// [`RenderTester::run_frame`] does: a runner that paints without a `try_`
+/// form refuses the frame rather than leaving the report in the owner.
+#[track_caller]
 fn paint(owner: &mut PipelineOwner, writer: &mut flui_layer::SceneWriter<'_>) {
     owner
         .layout_pass()
-        .into_compositing()
         .into_paint()
         .run_paint(writer)
         .expect("run_paint must succeed for a well-formed test tree");
+    refuse_paint_panics(&owner.take_paint_panics().panics);
 }
 
 /// Assembles the semantics of `owner`, already painted.
 fn assemble_semantics(owner: &mut PipelineOwner) {
     owner
         .layout_pass()
-        .into_compositing()
         .into_paint()
         .into_semantics()
         .run_semantics()
@@ -225,19 +222,19 @@ impl RenderTester {
     }
 
     /// Drives the tree through a full frame, returning a [`FrameRun`].
+    ///
+    /// # Panics
+    ///
+    /// On a [`RenderError`], and on a frame in which a render object's paint
+    /// panicked (ADR-0478): [`try_run_frame`](Self::try_run_frame) returns
+    /// that run, whose [`FrameRun::paint_panics`] lists them.
     #[must_use]
     pub fn run_frame(self) -> FrameRun {
-        let (mut owner, root_id, registry) = self.build();
-        let mut scene = super::SceneHost::new();
-        let result = scene.run_frame(&mut owner);
-        let layer_tree = result.expect("run_frame must succeed for a well-formed test tree");
-        FrameRun {
-            owner,
-            root_id,
-            registry,
-            layer_tree,
-            scene,
-        }
+        let run = self
+            .try_run_frame()
+            .expect("run_frame must succeed for a well-formed test tree");
+        refuse_paint_panics(&run.paint_panics);
+        run
     }
 
     /// Drives the tree through layout only, returning `Err` on any
@@ -256,22 +253,40 @@ impl RenderTester {
     }
 
     /// Drives the tree through a full frame, returning `Err` on any
-    /// [`RenderError`] (e.g. a panicking [`paint_raw`]) instead of panicking
-    /// the test process.
+    /// [`RenderError`] (e.g. a panicking [`perform_layout_raw`]) instead of
+    /// panicking the test process. A render object whose paint panics fails
+    /// no frame: the run keeps its report in [`FrameRun::paint_panics`].
     ///
-    /// [`paint_raw`]: crate::protocol::RenderObject::paint_raw
+    /// [`perform_layout_raw`]: crate::protocol::RenderObject::perform_layout_raw
     pub fn try_run_frame(self) -> Result<FrameRun, RenderError> {
         let (mut owner, root_id, registry) = self.build();
         let mut scene = super::SceneHost::new();
         let result = scene.run_frame(&mut owner);
         let layer_tree = result.map_err(flui_foundation::TreeError::into_error)?;
+        let paint_panics = owner.take_paint_panics().panics;
         Ok(FrameRun {
             owner,
             root_id,
             registry,
             layer_tree,
             scene,
+            paint_panics,
         })
+    }
+}
+
+/// Panics with the first of `panics`, the reports a frame the test expected
+/// to succeed carried.
+#[track_caller]
+fn refuse_paint_panics(panics: &[crate::pipeline::PaintPanic]) {
+    if let Some(first) = panics.first() {
+        panic!(
+            "a render object's paint panicked in a frame expected to succeed: {} ({:?}) at {}: {}",
+            first.render_object,
+            first.render_id,
+            first.site,
+            first.payload_text.as_deref().unwrap_or("<no text>"),
+        );
     }
 }
 /// The result of a [`RenderTester::run_layout`]: a pipeline parked in the
@@ -324,12 +339,12 @@ impl LayoutRun {
     /// Panics if the id is stale or is not a `T`.
     pub fn update_paint<T: 'static>(&mut self, id: RenderId, edit: impl FnOnce(&mut T)) {
         edit_render_object(&mut self.owner, id, edit);
-        mark_needs_paint(&mut self.owner, id);
+        self.owner.mark_needs_paint(id);
     }
 
     /// Marks `id` paint-dirty without mutating its render object.
     pub fn mark_needs_paint(&mut self, id: RenderId) {
-        mark_needs_paint(&mut self.owner, id);
+        self.owner.mark_needs_paint(id);
     }
 
     /// Re-runs the layout phase, committing fresh geometry/offsets for any
@@ -362,6 +377,8 @@ pub struct FrameRun {
     layer_tree: Option<LayerTree>,
     /// The scene the frames are applied to.
     scene: super::SceneHost,
+    /// The paint panics of every frame of the run, oldest first (ADR-0478).
+    paint_panics: Vec<crate::pipeline::PaintPanic>,
 }
 
 impl FrameRun {
@@ -375,6 +392,14 @@ impl FrameRun {
     #[must_use]
     pub fn painted(&self) -> bool {
         self.layer_tree.is_some()
+    }
+
+    /// The render objects whose paint panicked in the run's frames, oldest
+    /// first: each frame filled their boxes and left their subtrees out
+    /// (ADR-0478). A frame reports a node once per streak of panics.
+    #[must_use]
+    pub fn paint_panics(&self) -> &[crate::pipeline::PaintPanic] {
+        &self.paint_panics
     }
 
     /// Whether the pipeline has no dirty nodes left after the frame.
@@ -424,24 +449,36 @@ impl FrameRun {
     ///
     /// A frame with no dirty work produces no layer tree, mirroring the
     /// production idle-frame behavior.
+    ///
+    /// # Panics
+    ///
+    /// On a [`RenderError`], and on a frame in which a render object's paint
+    /// panicked; [`try_pump`](FrameRun::try_pump) keeps that report instead.
     pub fn pump(&mut self) -> FrameReport {
-        self.try_pump()
-            .expect("pump frame must succeed for a well-formed test tree")
+        let before = self.paint_panics.len();
+        let report = self
+            .try_pump()
+            .expect("pump frame must succeed for a well-formed test tree");
+        refuse_paint_panics(&self.paint_panics[before..]);
+        report
     }
 
     /// [`pump`](FrameRun::pump) that returns the frame's [`RenderError`]
-    /// instead of panicking. The owner stays in this run either way, so the
-    /// next frame starts from the failed one. A failed frame painted nothing:
-    /// afterwards every reader of this run ([`paint`](FrameRun::paint),
-    /// [`painted`](FrameRun::painted), [`layer_tree`](FrameRun::layer_tree),
-    /// [`report`](FrameRun::report)) reads an empty frame, never the one
-    /// before it.
+    /// instead of panicking, and keeps a paint panic of the frame in
+    /// [`paint_panics`](FrameRun::paint_panics), a failed frame's included. The owner stays in this run
+    /// either way, so the next frame starts from the failed one. A failed
+    /// frame painted nothing: afterwards every reader of this run
+    /// ([`paint`](FrameRun::paint), [`painted`](FrameRun::painted),
+    /// [`layer_tree`](FrameRun::layer_tree), [`report`](FrameRun::report))
+    /// reads an empty frame, never the one before it.
     pub fn try_pump(&mut self) -> Result<FrameReport, RenderError> {
         self.layer_tree = None;
-        self.layer_tree = self
-            .scene
-            .run_frame(&mut self.owner)
-            .map_err(flui_foundation::TreeError::into_error)?;
+        let frame = self.scene.run_frame(&mut self.owner);
+        // Taken before the frame's error returns: a pass after paint that
+        // fails leaves the paint's reports committed, and they are this run's.
+        self.paint_panics
+            .extend(self.owner.take_paint_panics().panics);
+        self.layer_tree = frame.map_err(flui_foundation::TreeError::into_error)?;
         Ok(self.report())
     }
 
@@ -631,12 +668,12 @@ impl FrameRun {
     /// Panics if the id is stale or is not a `T`.
     pub fn update_paint<T: 'static>(&mut self, id: RenderId, edit: impl FnOnce(&mut T)) {
         edit_render_object(&mut self.owner, id, edit);
-        mark_needs_paint(&mut self.owner, id);
+        self.owner.mark_needs_paint(id);
     }
 
     /// Marks `id` paint-dirty without mutating its render object.
     pub fn mark_needs_paint(&mut self, id: RenderId) {
-        mark_needs_paint(&mut self.owner, id);
+        self.owner.mark_needs_paint(id);
     }
 
     /// Drive a SECOND frame over the same tree.
@@ -648,23 +685,9 @@ impl FrameRun {
     /// of such a property passes whether or not the property holds, because
     /// there is no previous pass for the second to contradict.
     #[must_use]
-    pub fn run_frame_again(self) -> Self {
-        let Self {
-            mut owner,
-            root_id,
-            registry,
-            mut scene,
-            ..
-        } = self;
-        let result = scene.run_frame(&mut owner);
-        let layer_tree = result.expect("run_frame must succeed for a well-formed test tree");
-        Self {
-            owner,
-            root_id,
-            registry,
-            layer_tree,
-            scene,
-        }
+    pub fn run_frame_again(mut self) -> Self {
+        self.pump();
+        self
     }
 
     /// Serializes the most recent frame's layer tree to a stable indented
@@ -704,7 +727,7 @@ impl Probe for FrameRun {
 // ============================================================================
 
 impl RenderTester {
-    /// Drives the tree through layout → compositing → paint, then stops,
+    /// Drives the tree through layout → paint, then stops,
     /// returning a [`PaintRun`] parked in the `PaintPhase`.
     ///
     /// Use this when a test needs only the painted [`LayerTree`] and does not
@@ -742,7 +765,7 @@ impl RenderTester {
     #[must_use]
     pub fn run_to_paint(self) -> PaintRun {
         let (mut owner, root_id, registry) = self.build();
-        lay_out_and_composite(&mut owner);
+        lay_out(&mut owner);
         let mut scene = super::SceneHost::new();
         let ((), layer_tree) = scene.drive(&mut owner, |owner, writer| {
             paint(owner, writer);
@@ -755,24 +778,7 @@ impl RenderTester {
         }
     }
 
-    /// Drives the tree through layout → compositing, then stops, returning a
-    /// [`CompositingRun`] parked in the `Compositing` phase.
-    ///
-    /// The compositing pass updates each node's compositing-bits flags but
-    /// produces no layer tree. Use [`run_to_paint`](Self::run_to_paint) or
-    /// [`run_frame`](Self::run_frame) when you need the painted output.
-    #[must_use]
-    pub fn run_to_compositing(self) -> CompositingRun {
-        let (mut owner, root_id, registry) = self.build();
-        lay_out_and_composite(&mut owner);
-        CompositingRun {
-            owner,
-            root_id,
-            registry,
-        }
-    }
-
-    /// Drives the tree through all four phases (layout → compositing → paint →
+    /// Drives the tree through all three phases (layout → paint →
     /// semantics), then stops, returning a [`SemanticsRun`] parked in the
     /// `Semantics` phase.
     ///
@@ -782,7 +788,7 @@ impl RenderTester {
     #[must_use]
     pub fn run_to_semantics(self) -> SemanticsRun {
         let (mut owner, root_id, registry) = self.build();
-        lay_out_and_composite(&mut owner);
+        lay_out(&mut owner);
         let _ = super::SceneHost::new().drive(&mut owner, |owner, writer| {
             paint(owner, writer);
         });
@@ -863,47 +869,11 @@ impl Probe for PaintRun {
 }
 
 // ============================================================================
-// CompositingRun
-// ============================================================================
-
-/// The result of [`RenderTester::run_to_compositing`]: a pipeline parked in
-/// the `Compositing` phase after compositing-bits have been updated but before
-/// any paint or layer-tree work.
-///
-/// No snapshot helpers are provided because the compositing pass produces no
-/// layer tree. Use [`run_to_paint`](RenderTester::run_to_paint) or
-/// [`run_frame`](RenderTester::run_frame) when you need painted output.
-#[derive(Debug)]
-pub struct CompositingRun {
-    owner: PipelineOwner,
-    root_id: RenderId,
-    registry: RenderLabelRegistry,
-}
-
-impl CompositingRun {
-    /// The root node's id.
-    #[must_use]
-    pub fn root(&self) -> RenderId {
-        self.root_id
-    }
-}
-
-impl Probe for CompositingRun {
-    fn pipeline(&self) -> &PipelineOwner {
-        &self.owner
-    }
-
-    fn registry(&self) -> &RenderLabelRegistry {
-        &self.registry
-    }
-}
-
-// ============================================================================
 // SemanticsRun
 // ============================================================================
 
 /// The result of [`RenderTester::run_to_semantics`]: a pipeline parked in the
-/// `Semantics` phase after all four pipeline phases have executed.
+/// `Semantics` phase after all three pipeline phases have executed.
 ///
 /// Semantics inspection goes through raw owner access via [`Probe::pipeline`].
 #[derive(Debug)]
@@ -915,7 +885,7 @@ pub struct SemanticsRun {
 
 impl SemanticsRun {
     /// Edit the render object at `id` and drive a SECOND pass through layout,
-    /// compositing, paint and semantics.
+    /// paint and semantics.
     ///
     /// The single-pass runs answer "what does this tree publish"; this answers
     /// "what changes when it publishes again", which is the only way to observe
@@ -932,7 +902,7 @@ impl SemanticsRun {
         } = self;
         edit_render_object(&mut owner, id, edit);
         owner.mark_needs_layout(id);
-        lay_out_and_composite(&mut owner);
+        lay_out(&mut owner);
         let _ = super::SceneHost::new().drive(&mut owner, |owner, writer| {
             paint(owner, writer);
         });

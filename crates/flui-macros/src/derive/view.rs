@@ -18,12 +18,14 @@
 //! `#[view(...)]` fills the rest of `View` from the type itself: `inspect` on
 //! the type forwards `View::inspect` to its `Inspect`, `key` on a field makes
 //! that field the view's `View::key`, and `site` on a field returns that field
-//! from `View::creation_site`. A view skips the rebuild of an equal view, by its
-//! `PartialEq` where it has one (ADR-0412) and else field by field (ADR-0448),
-//! and `always_rebuild` on the type declines that.
+//! from `View::creation_site`. `View::declared_at` answers the line of the
+//! derive. A view skips the rebuild of an equal view, by its `PartialEq` where
+//! it has one (ADR-0412) and else field by field (ADR-0448), and
+//! `always_rebuild` on the type declines that.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt as _;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Field, GenericParam, Ident, Member, parse_quote};
@@ -284,18 +286,31 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
         }
     }
 
+    // Expanded here, `here` names the line of the derive: where the view's type is written.
+    methods.extend(quote! {
+        fn declared_at(&self) -> #runtime::__private::CreationSite {
+            #runtime::__private::CreationSite::here()
+        }
+    });
+
     // A view type with `PartialEq` skips the rebuild of an equal view by it (ADR-0412); one
     // without compares field by field (ADR-0448). Both lookups resolve at the derive's type:
     // `ByPartialEq` where the type is `PartialEq`, else each field's `ByViewValue`
     // or `Opaque` (which rebuilds). A type with parameters is `PartialEq`, and a field of a
     // parameter's type compares, only where the type's own bounds say so, since the impl is
     // written for every parameter those bounds admit. An enum has no fields to name here and
-    // compares only by its `PartialEq`. `#[view(always_rebuild)]` leaves the method at the
-    // trait's default.
-    if !attrs.always_rebuild {
+    // compares only by its `PartialEq`. `#[view(always_rebuild)]` leaves `should_skip_rebuild` at
+    // the trait's default and says so.
+    if attrs.always_rebuild {
+        methods.extend(quote! {
+            fn uncompared(&self) -> ::core::option::Option<&'static str> {
+                #runtime::__equal::NAMED.then_some("always_rebuild")
+            }
+        });
+    } else {
         let this = receiver();
         let prev = local("prev");
-        let fields = match &input.data {
+        let (fields, uncompared) = match &input.data {
             Data::Struct(data) => {
                 let compared: Vec<TokenStream> = data
                     .fields
@@ -307,14 +322,30 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                         }
                     })
                     .collect();
+                let named = data.fields.members().map(|member| {
+                    let name = member_name(&member);
+                    quote! {
+                        if !(&&#runtime::__equal::Field(&#this.#member, &#this.#member)).compares() {
+                            return ::core::option::Option::Some(#name);
+                        }
+                    }
+                });
+                let uncompared = quote! {
+                    #(#named)*
+                    ::core::option::Option::None
+                };
                 // A view with no fields builds from what the framework tracks alone.
-                if compared.is_empty() {
+                let fields = if compared.is_empty() {
                     quote! { true }
                 } else {
                     quote! { #(#compared)&&* }
-                }
+                };
+                (fields, uncompared)
             }
-            Data::Enum(_) | Data::Union(_) => quote! { false },
+            Data::Enum(_) | Data::Union(_) => (
+                quote! { false },
+                quote! { ::core::option::Option::Some("enum") },
+            ),
         };
         methods.extend(quote! {
             fn should_skip_rebuild(&self, #prev: &Self) -> bool {
@@ -330,6 +361,23 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                     ::core::option::Option::Some(equal) => equal,
                     ::core::option::Option::None => #fields,
                 }
+            }
+
+            fn uncompared(&self) -> ::core::option::Option<&'static str> {
+                #[allow(
+                    unused_imports,
+                    reason = "each lookup uses one of its traits, by the type it compares"
+                )]
+                use #runtime::__equal::{
+                    ByPartialEq as _, ByViewValue as _, Opaque as _,
+                    Uncompared as _,
+                };
+                if !#runtime::__equal::NAMED
+                    || (&#runtime::__equal::Pair(#this, #this)).compares()
+                {
+                    return ::core::option::Option::None;
+                }
+                #uncompared
             }
         });
     }
@@ -358,6 +406,14 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
 
         #adopter_entry
     })
+}
+
+/// The field as a person writes it: `label`, `0`.
+fn member_name(member: &Member) -> String {
+    match member {
+        Member::Named(name) => name.unraw().to_string(),
+        Member::Unnamed(position) => position.index.to_string(),
+    }
 }
 
 #[cfg(test)]

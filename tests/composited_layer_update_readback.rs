@@ -16,10 +16,12 @@
 use flui_engine::HeadlessRenderer;
 use flui_foundation::geometry::{Matrix4, Size};
 use flui_objects::{
-    RenderClipRRect, RenderColoredBox, RenderFlex, RenderOpacity, RenderPadding,
+    RRectClip, RenderClipRRect, RenderColoredBox, RenderFlex, RenderOpacity, RenderPadding,
     RenderRepaintBoundary, RenderTransform,
 };
+use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::PipelineOwner,
@@ -43,14 +45,14 @@ fn mount(opacity: f64) -> (PipelineOwner, flui_foundation::RenderId) {
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).child(
-                    box_node(RenderOpacity::new(opacity))
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
+                    box_node(Mounted::new(RenderOpacity::new(opacity)))
                         .label("opacity")
                         .child(content),
                 ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .child(box_node(RenderColoredBox::red(20.0, 20.0))),
             ),
     );
@@ -64,8 +66,9 @@ fn mount(opacity: f64) -> (PipelineOwner, flui_foundation::RenderId) {
 }
 
 fn set_opacity(owner: &mut PipelineOwner, id: flui_foundation::RenderId, value: f64) {
-    let updated =
-        owner.update_render_object::<RenderOpacity>(id, |opacity| opacity.set_opacity(value));
+    let updated = owner.update_render_object::<Mounted<RenderOpacity>>(id, |opacity| {
+        opacity.update(&mut RenderOpacity::new(value))
+    });
     assert!(updated.is_some(), "opacity node is a RenderOpacity");
 }
 
@@ -157,14 +160,14 @@ fn mount_transform(seed: Matrix4) -> (PipelineOwner, flui_foundation::RenderId) 
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(RenderTransform::new(seed))
                         .label("transform")
                         .child(content),
                 ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .child(box_node(RenderColoredBox::red(20.0, 20.0))),
             ),
     );
@@ -250,6 +253,10 @@ fn the_transform_update_path_and_a_repaint_produce_the_same_pixels() {
 // Clip: the same pixel-equivalence proof for a border-radius update
 // ---------------------------------------------------------------------------
 
+fn rounded_clip(radius: f64) -> RenderClipRRect {
+    RenderClipRRect::of(RRectClip(BorderRadius::circular(radius)), Clip::HardEdge)
+}
+
 /// Root row → [boundary → padding → clip → coloured leaf, boundary → leaf].
 ///
 /// Mirrors `mount`/`mount_transform` above, substituting `RenderClipRRect` for
@@ -260,7 +267,7 @@ fn the_transform_update_path_and_a_repaint_produce_the_same_pixels() {
 /// is the root's `(0, 0)`; nothing between the row and the padding adds an
 /// offset of its own (`RenderRepaintBoundary` is a plain pass-through proxy),
 /// so the clip's absolute origin is exactly the padding's inset: `(20, 20)`.
-/// `RenderClipRRect` is itself a pass-through proxy (`forward_single_child_box_layout!`),
+/// `RenderClipRRect` is itself a pass-through proxy (`Children = Through`),
 /// so it adopts the `40x40` coloured box's size unchanged — the box's
 /// top-left corner is therefore also at `(20, 20)`. `Clip::HardEdge` (not
 /// `AntiAlias`) is deliberate: a hard edge leaves no half-covered pixel whose
@@ -272,19 +279,16 @@ fn mount_clip_rrect(radius: f64) -> (PipelineOwner, flui_foundation::RenderId) {
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(RenderPadding::all(20.0)).child(
-                        box_node(
-                            RenderClipRRect::hard_edge()
-                                .with_border_radius(BorderRadius::circular(radius)),
-                        )
-                        .label("clip")
-                        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+                        box_node(Mounted::new(rounded_clip(radius)))
+                            .label("clip")
+                            .child(box_node(RenderColoredBox::red(40.0, 40.0))),
                     ),
                 ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .child(box_node(RenderColoredBox::red(20.0, 20.0))),
             ),
     );
@@ -298,10 +302,10 @@ fn mount_clip_rrect(radius: f64) -> (PipelineOwner, flui_foundation::RenderId) {
 }
 
 fn set_border_radius(owner: &mut PipelineOwner, id: flui_foundation::RenderId, radius: f64) {
-    let updated = owner.update_render_object::<RenderClipRRect>(id, |clip| {
-        clip.set_border_radius(Some(BorderRadius::circular(radius)))
+    let updated = owner.update_render_object::<Mounted<RenderClipRRect>>(id, |clip| {
+        clip.update(&mut rounded_clip(radius))
     });
-    assert!(updated.is_some(), "clip node is a RenderClipRRect");
+    assert!(updated.is_some(), "clip node is a mounted RenderClipRRect");
 }
 
 /// Rasterize the second frame after changing the border radius to `radius`.
@@ -678,9 +682,11 @@ fn group_opacity_retains_fractional_alpha_until_composition() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, _) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row()).child(box_node(RenderOpacity::new(alpha)).child(box_node(
-                RenderColoredBox::new([0.0, 0.0, 0.0, 1.0], Size::new(16.0, 16.0)),
-            ))),
+            box_node(RenderFlex::row()).child(
+                box_node(Mounted::new(RenderOpacity::new(alpha))).child(box_node(
+                    RenderColoredBox::new([0.0, 0.0, 0.0, 1.0], Size::new(16.0, 16.0)),
+                )),
+            ),
         );
         owner.set_root_id(Some(root));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(16.0, 16.0))));
@@ -711,8 +717,8 @@ fn a_decoration_image_filter_preserves_fractional_alpha_before_modulation() {
             ("mode", decoration_mode_filter_precision),
             ("matrix", decoration_matrix_filter_precision),
             (
-                "tap order and batch identity",
-                decoration_filters_preserve_tap_order_and_batch_identity,
+                "interpolated colour and batch identity",
+                decoration_filters_read_the_interpolated_colour_and_keep_batch_identity,
             ),
         ],
     );
@@ -725,13 +731,15 @@ fn decoration_mode_filter_precision() {
     });
 }
 
-fn decoration_filters_preserve_tap_order_and_batch_identity() {
+fn decoration_filters_read_the_interpolated_colour_and_keep_batch_identity() {
     use flui::painting::{CustomPaintContext, CustomPainter};
     use flui_foundation::geometry::Rect;
     use flui_objects::RenderCustomPaint;
     use flui_painting::BoxFit;
     use flui_painting::paint::{BlendMode, ColorFilter, Image};
-    use flui_painting::styling::{BoxDecoration, Color, DecorationImage};
+    use flui_painting::styling::{
+        BoxDecoration, Color, DecorationImage, linear_to_srgb, srgb_to_linear,
+    };
     use flui_painting::{paint::Paint, styling::DecorationPaintOptions};
     use std::rc::Rc;
 
@@ -744,8 +752,9 @@ fn decoration_filters_preserve_tap_order_and_batch_identity() {
                 Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
                 &Paint::fill(Color::BLACK),
             );
-            // Each middle pixel mixes opaque black and white equally. Applying
-            // gamma or ColorDodge after interpolation gives a different result.
+            // Each middle pixel mixes opaque black and white equally. The filters
+            // leave both as they are, so one that ran on each texel would draw the
+            // grey of no filter.
             for (x, filter) in [
                 (1.0, ColorFilter::SrgbToLinearGamma),
                 (5.0, ColorFilter::LinearToSrgbGamma),
@@ -801,12 +810,19 @@ fn decoration_filters_preserve_tap_order_and_batch_identity() {
     let pixels = renderer
         .render_layer_tree(&layers, (16, 16))
         .expect("filtered source readback");
-    for x in [2_usize, 6, 10] {
+    // The dodge of a half by a half is white.
+    for (x, filtered) in [
+        (2_usize, srgb_to_linear(0.5)),
+        (6, linear_to_srgb(0.5)),
+        (10, 1.0),
+    ] {
         let index = (8 * 16 + x) * 4;
         let pixel = &pixels[index..index + 4];
         assert!(
-            pixel[..3].iter().all(|channel| channel.abs_diff(128) <= 1),
-            "per-tap filtering at {x}: {pixel:?}"
+            pixel[..3]
+                .iter()
+                .all(|&channel| (f32::from(channel) - filtered * 255.0).abs() <= 1.5),
+            "the filter of the interpolated colour at {x}: {pixel:?} against {filtered}"
         );
         assert_eq!(pixel[3], 255);
     }
@@ -819,10 +835,10 @@ fn decoration_filters_preserve_tap_order_and_batch_identity() {
 
 fn decoration_matrix_filter_precision() {
     decoration_filter_precision(|alpha| {
-        let mut matrix = flui_painting::paint::ColorMatrix::identity();
-        matrix.values[18] = 0.0;
-        matrix.values[19] = alpha;
-        flui_painting::paint::ColorFilter::Matrix(matrix)
+        let mut values = *flui_painting::paint::ColorMatrix::identity().values();
+        values[18] = 0.0;
+        values[19] = alpha;
+        flui_painting::paint::ColorFilter::Matrix(flui_painting::paint::ColorMatrix::new(values))
     });
 }
 

@@ -5,9 +5,12 @@
 //! is announced on every exit, an error or a panic included (ADR-0287).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use flui_rendering::layout::Mounted;
+use flui_rendering::testing::unwind::{Trigger, unwinds_under};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use flui_foundation::RenderId;
@@ -26,74 +29,10 @@ use flui_rendering::{
     traits::{HitTestOutcome, RenderBox, RenderObject},
 };
 
-/// What makes [`PanicsOnce`] panic.
-#[derive(Clone, Copy)]
-enum Trigger {
-    /// A span with this name opens.
-    SpanOpens(&'static str),
-    /// An event at this level comes from this module.
-    Event {
-        target: &'static str,
-        level: tracing::Level,
-    },
-}
-
-/// A subscriber that panics the first time its trigger fires, and never again: a second panic
-/// while the first unwinds would abort.
-struct PanicsOnce {
-    trigger: Trigger,
-    armed: AtomicBool,
-}
-
-impl PanicsOnce {
-    fn fires(&self) -> bool {
-        self.armed.swap(false, Ordering::SeqCst)
-    }
-}
-
-impl tracing::Subscriber for PanicsOnce {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
-        Some(tracing::level_filters::LevelFilter::TRACE)
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        if let Trigger::SpanOpens(name) = self.trigger
-            && attributes.metadata().name() == name
-            && self.fires()
-        {
-            panic!("a subscriber that cannot open {name}");
-        }
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if let Trigger::Event { target, level } = self.trigger
-            && event.metadata().target() == target
-            && *event.metadata().level() == level
-            && self.fires()
-        {
-            panic!("a subscriber that cannot report from {target}");
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-/// [`Rigged::always_needs_compositing`] answers `true`.
-const COMPOSITED: u8 = 0;
-/// [`Rigged::always_needs_compositing`] panics.
-const PANICS: u8 = 1;
-/// [`Rigged::always_needs_compositing`] answers `false`.
-const PLAIN: u8 = 2;
-
-/// A 40×40 leaf whose layout fails and whose compositing hook panics on demand.
+/// A 40×40 leaf whose layout fails on demand.
 #[derive(Debug)]
 struct Rigged {
     fails_layout: Arc<AtomicBool>,
-    compositing: Arc<AtomicU8>,
 }
 
 impl flui_foundation::inspect::Inspect for Rigged {
@@ -118,14 +57,6 @@ impl RenderObject<BoxProtocol> for Rigged {
         Ok(Size::new(40.0, 40.0))
     }
 
-    fn always_needs_compositing(&self) -> bool {
-        match self.compositing.load(Ordering::SeqCst) {
-            COMPOSITED => true,
-            PANICS => panic!("a compositing hook that panics"),
-            _ => false,
-        }
-    }
-
     fn paint_raw(
         &self,
         _recorder: &mut flui_rendering::context::FragmentRecorder,
@@ -146,7 +77,7 @@ impl RenderObject<BoxProtocol> for Rigged {
     }
 }
 
-/// `RenderStack → [RenderRepaintBoundary → RenderColoredBox, Rigged, Rigged]`, painted once at
+/// `RenderStack → [RenderRepaintBoundary → RenderColoredBox, Rigged]`, painted once at
 /// 100×100, then asked for 150×150: the next frame owes layout and paint.
 struct Fixture {
     cell: PipelineCell,
@@ -154,12 +85,7 @@ struct Fixture {
     text: TextContextHandle,
     root: RenderId,
     boundary: RenderId,
-    rigged: RenderId,
     fails_layout: Arc<AtomicBool>,
-    compositing: Arc<AtomicU8>,
-    /// The second rigged leaf, after the first in the walks.
-    late: RenderId,
-    late_compositing: Arc<AtomicU8>,
     /// The frames this fixture ran that painted, its first included.
     painted: std::cell::Cell<u64>,
 }
@@ -169,48 +95,36 @@ struct Tree {
     owner: PipelineOwner,
     root: RenderId,
     boundary: RenderId,
-    rigged: RenderId,
     fails_layout: Arc<AtomicBool>,
-    compositing: Arc<AtomicU8>,
-    late: RenderId,
-    late_compositing: Arc<AtomicU8>,
 }
 
 fn tree(text: &TextContextHandle) -> Tree {
     let mut owner = PipelineOwner::new(text.clone());
     let root = owner.set_root_render_object(Box::new(RenderStack::new()));
     let boundary = owner
-        .insert_child_render_object(root, Box::new(RenderRepaintBoundary::new()))
+        .insert_child_render_object::<BoxProtocol>(
+            root,
+            Box::new(Mounted::new(RenderRepaintBoundary)),
+        )
         .expect("the boundary attaches");
     owner
         .insert_child_render_object(boundary, Box::new(RenderColoredBox::red(10.0, 10.0)))
         .expect("the boundary's child attaches");
-    let rigged = |owner: &mut PipelineOwner, fails_layout: &Arc<AtomicBool>| {
-        let compositing = Arc::new(AtomicU8::new(COMPOSITED));
-        let id = owner
-            .insert_child_render_object(
-                root,
-                Box::new(Rigged {
-                    fails_layout: Arc::clone(fails_layout),
-                    compositing: Arc::clone(&compositing),
-                }),
-            )
-            .expect("a rigged leaf attaches");
-        (id, compositing)
-    };
     let fails_layout = Arc::new(AtomicBool::new(false));
-    let (rigged_id, compositing) = rigged(&mut owner, &fails_layout);
-    let (late, late_compositing) = rigged(&mut owner, &Arc::new(AtomicBool::new(false)));
+    owner
+        .insert_child_render_object(
+            root,
+            Box::new(Rigged {
+                fails_layout: Arc::clone(&fails_layout),
+            }),
+        )
+        .expect("the rigged leaf attaches");
     owner.set_root_constraints(Some(tight(100.0)));
     Tree {
         owner,
         root,
         boundary,
-        rigged: rigged_id,
         fails_layout,
-        compositing,
-        late,
-        late_compositing,
     }
 }
 
@@ -233,11 +147,7 @@ fn fixture() -> Fixture {
         owner,
         root,
         boundary,
-        rigged,
         fails_layout,
-        compositing,
-        late,
-        late_compositing,
     } = tree(&text);
     let cell = PipelineCell::new(owner);
     let mut scene = SceneHost::new();
@@ -252,11 +162,7 @@ fn fixture() -> Fixture {
         text,
         root,
         boundary,
-        rigged,
         fails_layout,
-        compositing,
-        late,
-        late_compositing,
         painted: std::cell::Cell::new(1),
     }
 }
@@ -286,27 +192,6 @@ fn wake_panics_once(owner: &mut PipelineOwner) -> Arc<AtomicBool> {
 
 fn tight(side: f64) -> BoxConstraints {
     BoxConstraints::tight(Size::new(side, side))
-}
-
-/// Runs `frame` under a subscriber that panics once on `trigger`, and expects that panic to
-/// reach the caller.
-fn unwinds_under<R>(trigger: Trigger, frame: impl FnOnce() -> R) {
-    let subscriber = PanicsOnce {
-        trigger,
-        armed: AtomicBool::new(true),
-    };
-    // A second dispatcher keeps the callsites' interest from being cached against another
-    // thread's empty default.
-    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let unwound = tracing::subscriber::with_default(subscriber, || {
-        tracing::callsite::rebuild_interest_cache();
-        catch_unwind(AssertUnwindSafe(frame))
-    });
-    tracing::callsite::rebuild_interest_cache();
-    match unwound {
-        Ok(_) => panic!("the subscriber's panic goes on to the caller"),
-        Err(payload) => flui_foundation::panic::discard_payload(payload),
-    }
 }
 
 /// The checks every row ends with: the owner in the cell is the pipeline's own, no phase is
@@ -472,68 +357,6 @@ fn layout_report_after_a_boundary_laid_out() {
     the_pipeline_kept_its_owner(&f);
 }
 
-/// A compositing hook panics after the walk took a change from an earlier node: the node whose
-/// hook panicked keeps the compositing answer it had, so the retry still sees its change, and the
-/// paint the earlier change owes is queued and announced.
-fn compositing_hook() {
-    let f = fixture();
-    let composited = |id: RenderId| {
-        f.cell.with(|owner| {
-            owner
-                .render_tree()
-                .get(id)
-                .expect("the rigged leaf is live")
-                .needs_compositing()
-        })
-    };
-    let mark_both = |owner: &mut PipelineOwner| {
-        owner.mark_needs_compositing_bits_update(f.rigged);
-        owner.mark_needs_compositing_bits_update(f.late);
-    };
-    // Newly attached leaves are composited once their bits are first recomputed.
-    f.cell.with_mut(mark_both);
-    assert!(
-        matches!(f.run_frame(), Ok(Some(_))),
-        "the frame that composites the rigged leaves paints"
-    );
-    assert!(
-        composited(f.rigged) && composited(f.late),
-        "the rigged leaves are composited"
-    );
-    f.compositing.store(PLAIN, Ordering::SeqCst);
-    f.late_compositing.store(PANICS, Ordering::SeqCst);
-    f.cell.with_mut(mark_both);
-    let wakes = f.cell.with_mut(count_wakes);
-    let unwound = catch_unwind(AssertUnwindSafe(|| f.run_frame()));
-    match unwound {
-        Ok(_) => panic!("the hook's panic goes on to the caller"),
-        Err(payload) => flui_foundation::panic::discard_payload(payload),
-    }
-    assert!(
-        !composited(f.rigged),
-        "the walk took the first leaf's change"
-    );
-    assert!(
-        f.cell
-            .with(|owner| owner.queued_for_paint().contains(&f.root)),
-        "the first leaf's change owes the paint of its repaint boundary"
-    );
-    assert!(
-        wakes.load(Ordering::SeqCst) > 0,
-        "the paint the change owes is announced"
-    );
-    f.late_compositing.store(PLAIN, Ordering::SeqCst);
-    assert!(
-        composited(f.late),
-        "the panic left the second leaf its old compositing answer"
-    );
-    the_pipeline_kept_its_owner(&f);
-    assert!(
-        !composited(f.late),
-        "the retry took the second leaf's new compositing answer"
-    );
-}
-
 #[test]
 fn a_frame_that_unwinds_leaves_the_pipeline_its_owner() {
     crate::run_table(&[
@@ -549,7 +372,6 @@ fn a_frame_that_unwinds_leaves_the_pipeline_its_owner() {
             "a layout report after a boundary laid out",
             layout_report_after_a_boundary_laid_out,
         ),
-        ("a compositing hook", compositing_hook),
     ]);
 }
 
@@ -568,7 +390,7 @@ fn a_pass_ended_early_leaves_the_next_frame_whole() {
         "a pass names its phase and shows its owner: {layout:?}"
     );
     layout.run_layout().expect("the first layout runs");
-    drop(layout.into_compositing());
+    drop(layout.into_paint());
     let mut scene = SceneHost::new();
     assert!(
         matches!(scene.run_frame(&mut owner), Ok(Some(_))),
@@ -635,7 +457,10 @@ fn fails_after_a_boundary() -> (PipelineOwner, RenderId, RenderId) {
     let fails = Arc::new(AtomicBool::new(false));
     let root = owner.set_root_render_object(Box::new(FailsAfterItsChild(Arc::clone(&fails))));
     let boundary = owner
-        .insert_child_render_object(root, Box::new(RenderRepaintBoundary::new()))
+        .insert_child_render_object::<BoxProtocol>(
+            root,
+            Box::new(Mounted::new(RenderRepaintBoundary)),
+        )
         .expect("the boundary attaches");
     owner
         .insert_child_render_object(boundary, Box::new(RenderColoredBox::red(10.0, 10.0)))
@@ -728,7 +553,6 @@ fn a_poison_report_that_panics_comes_after_the_dirty_roots_success() {
             root,
             Box::new(Rigged {
                 fails_layout: Arc::clone(&child_fails),
-                compositing: Arc::new(AtomicU8::new(PLAIN)),
             }),
         )
         .expect("the child attaches");

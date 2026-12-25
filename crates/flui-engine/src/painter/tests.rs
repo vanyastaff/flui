@@ -5,24 +5,89 @@ use flui_painting::paint::BlendMode;
 
 use super::FramePainter;
 
+mod band_route;
+mod blend_in_place;
+mod box_parts;
+mod chunk_scope;
+mod clip_frames;
+mod colour_glyph_route;
 mod command_transform;
+#[cfg(any(debug_assertions, feature = "debug-groups"))]
+mod debug_groups;
+mod elliptical_corners;
 mod external_surface;
+mod far_content;
 mod frame_graph;
+mod glyph_coverage;
+mod glyph_page_growth;
 mod glyph_route;
+mod gradient_path;
+mod gradient_points;
+mod gradient_text;
+mod held_draws;
 mod image_boundary;
+mod image_mip_chain;
+mod image_routes;
+mod image_sampling;
+mod image_tiles;
+mod kept_masks;
+mod mask_filter_miter_points;
+mod oversized_levels;
+mod packed_levels;
+mod path_shape;
 mod projective;
 mod rounded_clip;
 mod solid_shader;
+mod textured_vertices;
+mod thin_early_z;
 mod vertex_alpha;
+mod vertex_shaders;
 
 static SHARED_TEST_DEVICE: std::sync::OnceLock<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> =
     std::sync::OnceLock::new();
 
-/// Headless GPU device + queue for painter tests.
+/// Waits for the shared device when the thread that drew on it ends. The device is a static, so
+/// nothing drops it, and a test that submits a frame and reads nothing back would end its process
+/// while the driver still draws, over statics that are gone.
+struct IdleAtTheEnd(Arc<wgpu::Device>);
+
+impl Drop for IdleAtTheEnd {
+    fn drop(&mut self) {
+        // A device that is lost has nothing left to wait for.
+        let _ = self.0.poll(wgpu::PollType::wait_indefinitely());
+    }
+}
+
+thread_local! {
+    static IDLE_AT_THE_END: std::cell::OnceCell<IdleAtTheEnd> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// Headless GPU device + queue for painter tests, which the end of the test waits for.
 fn test_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let (device, queue) = SHARED_TEST_DEVICE
         .get_or_init(|| crate::tests::support::test_device_and_queue("Painter Test Device"));
+    IDLE_AT_THE_END.with(|end| {
+        end.get_or_init(|| IdleAtTheEnd(Arc::clone(device)));
+    });
     (Arc::clone(device), Arc::clone(queue))
+}
+
+/// The end of a thread that submitted work waits for it.
+#[test]
+fn a_test_leaves_no_work_on_the_shared_device() {
+    let is_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let told = Arc::clone(&is_done);
+    let test = std::thread::spawn(move || {
+        let (device, queue) = test_device_and_queue();
+        let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        queue.submit([encoder.finish()]);
+        queue.on_submitted_work_done(move || {
+            told.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    });
+    test.join().expect("the thread ends");
+    assert!(is_done.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 #[test]
@@ -33,18 +98,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         styling::Color,
     };
     let (device, queue) = test_device_and_queue();
-    let domain = crate::device::domain::DeviceDomain::with_limits(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        crate::device::domain::PreparedIrLimits {
-            cost: crate::device::domain::PreparedCost {
-                gpu_bytes: 512,
-                cpu_bytes: 1_000_000,
-                objects: 1000,
-            },
-            ..Default::default()
-        },
-    );
+    let domain = crate::device::domain::DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue));
     let (target, view) = crate::tests::support::create_target(
         &device,
         "hard rectangle clip",
@@ -53,7 +107,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -69,28 +123,24 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         });
     }
     let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
-    painter.begin_frame().expect("unrepresentable clip frame");
-    painter.clip_rect(
-        Rect::from_ltrb(-1.0e20, -1.0e20, 1.0e20, 1.0e20),
-        Clip::HardEdge,
-    );
-    painter.draw_rect(
-        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-        &Paint::fill(Color::BLUE),
-    );
-    let mut refused_encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-    let refusal = painter.render_to_view(&view, &mut refused_encoder);
-    assert!(
-        matches!(
-            refusal,
-            Err(crate::error::Error::InvalidGeometry(
-                crate::error::GeometryError::Unrepresentable { .. }
-            ))
-        ),
-        "an unrepresentable clip must refuse without overflowing its scissor: {refusal:?}"
-    );
-    drop(refused_encoder);
-    painter.finish_frame();
+    // A clip past the `f32` lattice holds the whole target: its draw needs no
+    // mask, whichever way its edge is cut.
+    for clip in [Clip::AntiAlias, Clip::HardEdge] {
+        painter.begin_frame().expect("frame under a vast clip");
+        painter.clip_rect(Rect::from_ltrb(-1.0e20, -1.0e20, 1.0e20, 1.0e20), clip);
+        painter.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+            &Paint::fill(Color::BLUE),
+        );
+        let mut vast_encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+        painter
+            .render_to_view(&view, &mut vast_encoder)
+            .unwrap_or_else(|error| panic!("{clip:?}: {error}"));
+        let work = vast_encoder.work();
+        assert_eq!((work.draws, work.clip_masks), (1, 0), "{clip:?}");
+        drop(vast_encoder);
+        painter.finish_frame();
+    }
     painter.begin_frame().expect("frame");
     painter.save();
     painter.clip_rect(
@@ -116,8 +166,13 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         painter.restore();
     }
     painter
-        .render_to_view(&view, &mut encoder)
+        .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
         .expect("integral hard rectangles share one disabled mask binding within the attachment");
+    assert_eq!(
+        encoder.work().clip_masks,
+        0,
+        "an integral hard rectangle clips by scissor, with no mask texture"
+    );
     painter.submit_encoder(encoder).expect("submit");
     painter.finish_frame();
     let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
@@ -132,103 +187,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
 
 // ===== Color-readback helpers (BUG 1/2/3 regression tests) =====
 
-#[test]
-fn closed_form_path_fill_fits_without_ssaa_attachments() {
-    use flui_foundation::geometry::{RRect, Radius};
-    use flui_painting::{
-        paint::Paint,
-        paint::{Clip, Path},
-        styling::Color,
-    };
-    let (device, queue) = test_device_and_queue();
-    let domain = crate::device::domain::DeviceDomain::with_limits(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        crate::device::domain::PreparedIrLimits {
-            cost: crate::device::domain::PreparedCost {
-                gpu_bytes: 512,
-                cpu_bytes: 1_000_000,
-                objects: 1000,
-            },
-            ..Default::default()
-        },
-    );
-    let (target, view) = crate::tests::support::create_target(
-        &device,
-        "closed form path",
-        64,
-        64,
-        READBACK_FORMAT,
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-    );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-    {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-    }
-    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
-    painter.begin_frame().expect("closed form path frame");
-    painter.clip_rect(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Clip::HardEdge);
-    let rounded = RRect::from_rect_and_radius(
-        Rect::from_xywh(16.0, 16.0, 32.0, 32.0),
-        Radius::circular(8.0),
-    );
-    let path = Path::from_rrect(rounded);
-    painter.draw_path(&path, &Paint::fill(Color::RED));
-    painter
-        .render_to_view(&view, &mut encoder)
-        .expect("a known rounded rectangle path uses the existing direct shape route");
-    painter
-        .submit_encoder(encoder)
-        .expect("submit closed form path");
-    painter.finish_frame();
-    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
-    assert_eq!(pixel_at(&pixels, 64, 32, 32), [255, 0, 0, 255]);
-    assert_eq!(
-        pixel_at(&pixels, 64, 16, 16),
-        [0, 0, 0, 255],
-        "curved corners remain cut out"
-    );
-}
-
-fn reused_ssaa_tiles_do_not_retain_previous_geometry() {
-    use flui_foundation::geometry::Point;
-    use flui_painting::{paint::Paint, paint::Path, styling::Color};
-    let (device, queue) = test_device_and_queue();
-    let mut first = Path::new();
-    first.move_to(Point::new(8.0, 8.0));
-    first.line_to(Point::new(48.0, 8.0));
-    first.line_to(Point::new(8.0, 48.0));
-    first.close();
-    let mut second = Path::new();
-    second.move_to(Point::new(96.0, 48.0));
-    second.line_to(Point::new(56.0, 48.0));
-    second.line_to(Point::new(96.0, 8.0));
-    second.close();
-    let pixels = render_to_rgba(&device, &queue, 128, wgpu::Color::BLACK, |painter| {
-        painter.draw_path(&first, &Paint::fill(Color::BLUE));
-        painter.draw_path(&second, &Paint::fill(Color::RED));
-    });
-    assert_eq!(pixel_at(&pixels, 128, 16, 16), [0, 0, 255, 255]);
-    assert_eq!(pixel_at(&pixels, 128, 88, 40), [255, 0, 0, 255]);
-    assert_eq!(
-        pixel_at(&pixels, 128, 64, 16),
-        [0, 0, 0, 255],
-        "a reused supersample attachment clears geometry outside the next path"
-    );
-}
-
-fn a_supersampled_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
+fn a_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
     use flui_foundation::geometry::Point;
     use flui_painting::{
         paint::Paint,
@@ -237,8 +196,8 @@ fn a_supersampled_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
     };
     let (device, queue) = test_device_and_queue();
     // The triangle covers the whole clip, which is neither square nor at equal
-    // offsets, so the supersample tile is the clip and each of its corners
-    // tells a scissor measured or scaled wrongly from one that is right.
+    // offsets, so each of the clip's corners tells a scissor measured or
+    // scaled wrongly from one that is right.
     let mut triangle = Path::new();
     triangle.move_to(Point::new(4.0, 4.0));
     triangle.line_to(Point::new(124.0, 4.0));
@@ -264,42 +223,24 @@ fn a_supersampled_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
     }
 }
 
-fn degenerate_rounded_paths_preserve_contour_coverage() {
+/// A path made with radii its sides do not hold, or none, draws the rounded
+/// rectangle that hit testing fits them to.
+fn a_path_of_radii_past_its_sides_draws_the_fitted_shape() {
     use flui_foundation::geometry::RRect;
-    use flui_painting::{
-        paint::Paint,
-        paint::{Path, PathCommand},
-        styling::Color,
-    };
+    use flui_painting::{paint::Paint, paint::Path, styling::Color};
     let (device, queue) = test_device_and_queue();
-    for radius in [-8.0, 20.0, 48.0] {
-        let hinted = Path::from_rrect(RRect::from_rect_circular(
-            Rect::from_xywh(24.0, 24.0, 32.0, 24.0),
-            radius,
-        ));
-        let mut contours = Path::with_fill_type(hinted.fill_type());
-        for command in hinted.commands() {
-            match command {
-                PathCommand::MoveTo(point) => contours.move_to(point),
-                PathCommand::LineTo(point) => contours.line_to(point),
-                PathCommand::QuadraticTo(control, end) => {
-                    contours.quadratic_bezier_to(control, end);
-                }
-                PathCommand::CubicTo(first, second, end) => contours.cubic_to(first, second, end),
-                PathCommand::Close => contours.close(),
-            }
-        }
-        let render = |path: &Path| {
-            render_to_rgba(&device, &queue, 96, wgpu::Color::BLACK, |painter| {
-                painter.draw_path(path, &Paint::fill(Color::RED));
-            })
-        };
-        let actual = render(&hinted);
-        let expected = render(&contours);
-        assert!(
-            actual == expected,
-            "radius {radius} must retain explicit contour coverage"
-        );
+    let bounds = Rect::from_xywh(24.0, 24.0, 32.0, 24.0);
+    for (radius, fitted) in [(-8.0, 0.0), (20.0, 12.0), (48.0, 12.0)] {
+        let path = Path::from_rrect(RRect::from_rect_circular(bounds, radius));
+        let paint = Paint::fill(Color::RED);
+        let drawn = render_to_rgba(&device, &queue, 96, wgpu::Color::BLACK, |painter| {
+            painter.draw_path(&path, &paint);
+        });
+        let shape = RRect::from_rect_circular(bounds, fitted);
+        let expected = render_to_rgba(&device, &queue, 96, wgpu::Color::BLACK, |painter| {
+            painter.draw_rrect(shape, &paint);
+        });
+        assert!(drawn == expected, "radius {radius} is drawn as {fitted}");
     }
 }
 
@@ -314,8 +255,8 @@ fn rounded_rect_route_quality() {
     let (device, queue) = test_device_and_queue();
     let rounded = RRect::from_rect_circular(Rect::from_xywh(-12.0, -9.0, 24.0, 18.0), 6.0);
     let hinted = Path::from_rrect(rounded);
-    // Reconstruct the same contours through the public command vocabulary,
-    // retaining the former path/SSAA route without changing its geometry.
+    // Reconstruct the same contours through the public command vocabulary, so a
+    // path that is no rounded rectangle takes the tessellated route at four samples.
     let mut contours = Path::with_fill_type(hinted.fill_type());
     for command in hinted.commands() {
         match command {
@@ -379,7 +320,7 @@ fn rounded_rect_route_quality() {
         let mut previous_error = 0.0;
         let mut max_difference = 0_u8;
         // Independent geometric area coverage, rather than reproducing either
-        // the shader's distance approximation or its SSAA sampling lattice.
+        // the shader's distance approximation or the tessellated route's sample pattern.
         for y in 0..SIZE {
             for x in 0..SIZE {
                 let mut inside = 0_u32;
@@ -410,12 +351,12 @@ fn rounded_rect_route_quality() {
         let direct_rmse = (direct_error / f64::from(SIZE * SIZE)).sqrt();
         let previous_rmse = (previous_error / f64::from(SIZE * SIZE)).sqrt();
         eprintln!(
-            "coverage {name}: direct_rmse={direct_rmse:.4}, ssaa_rmse={previous_rmse:.4}, max_route_delta={max_difference}"
+            "coverage {name}: direct_rmse={direct_rmse:.4}, contour_rmse={previous_rmse:.4}, max_route_delta={max_difference}"
         );
         if let Some(directory) = std::env::var_os("FLUI_COVERAGE_REPORT_DIR") {
             let directory = std::path::PathBuf::from(directory);
             std::fs::create_dir_all(&directory).expect("coverage artifact directory");
-            for (suffix, pixels) in [("direct", &direct), ("ssaa", &previous)] {
+            for (suffix, pixels) in [("direct", &direct), ("contours", &previous)] {
                 image::save_buffer(
                     directory.join(format!("{name}-{suffix}.png")),
                     pixels,
@@ -428,90 +369,26 @@ fn rounded_rect_route_quality() {
         }
         assert!(
             direct_rmse <= previous_rmse + 1.0,
-            "{name}: direct coverage must be no worse than SSAA within one UNorm code value: direct={direct_rmse}, ssaa={previous_rmse}"
+            "{name}: direct coverage must be no worse than the contour route within one UNorm code value: direct={direct_rmse}, contours={previous_rmse}"
         );
     }
 }
 
-#[test]
-fn clipped_out_ssaa_path_needs_no_tile_or_mask_allocation() {
-    use flui_painting::{
-        paint::Paint,
-        paint::{Clip, Path},
-        styling::Color,
-    };
-    let (device, queue) = test_device_and_queue();
-    let domain = crate::device::domain::DeviceDomain::with_limits(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        crate::device::domain::PreparedIrLimits {
-            cost: crate::device::domain::PreparedCost {
-                gpu_bytes: 512,
-                cpu_bytes: 1_000_000,
-                objects: 1000,
-            },
-            ..Default::default()
-        },
-    );
-    let (target, view) = crate::tests::support::create_target(
-        &device,
-        "invisible SSAA path",
-        64,
-        64,
-        READBACK_FORMAT,
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-    );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-    {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-    }
-    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
-    painter.begin_frame().expect("clipped path frame");
-    painter.clip_rect(Rect::from_xywh(0.0, 0.0, 16.0, 16.0), Clip::HardEdge);
-    let mut path = Path::new();
-    path.add_rect(Rect::from_xywh(32.0, 32.0, 24.0, 24.0));
-    painter.draw_path(&path, &Paint::fill(Color::RED));
-    painter
-        .render_to_view(&view, &mut encoder)
-        .expect("a clipped-out AA path requires no GPU tile or clip mask");
-    painter
-        .submit_encoder(encoder)
-        .expect("submit invisible path");
-    painter.finish_frame();
-    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
-    assert!(
-        pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|pixel| *pixel == [0, 0, 0, 255]),
-        "an invisible path leaves every destination pixel intact"
-    );
-}
-
-/// One rounded clip over sixteen segments that reach its corners resolves one
-/// mask, which every segment reads: the mask budget holds one.
+/// Two nested rounded clips over sixteen segments that reach their corners
+/// resolve one mask, which every segment reads: the mask budget holds one.
 #[test]
 fn shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget() {
     use flui_foundation::geometry::RRect;
     use flui_painting::paint::Clip;
     let (work, pixels) = segments_under_one_clip(
         |painter| {
-            painter.clip_rrect(
-                RRect::from_rect_circular(Rect::from_xywh(4.0, 4.0, 56.0, 56.0), 12.0),
-                Clip::AntiAlias,
-            );
+            for inset in [4.0, 6.0] {
+                let side = 64.0 - 2.0 * inset;
+                painter.clip_rrect(
+                    RRect::from_rect_circular(Rect::from_xywh(inset, inset, side, side), 12.0),
+                    Clip::AntiAlias,
+                );
+            }
         },
         1000,
     )
@@ -578,30 +455,11 @@ fn render_to_rgba(
         (size, size),
     );
 
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
-    {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("readback clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-    }
-
+    let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
     painter.begin_frame().expect("public painter frame begins");
     draw(&mut painter);
     painter
-        .render_to_view(&target_view, &mut encoder)
+        .render_to_view_with_load(&target_view, wgpu::LoadOp::Clear(clear), &mut encoder)
         .expect("painter.render must succeed for readback");
     painter
         .submit_encoder(encoder)
@@ -756,7 +614,7 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
         Format::Bgra8Unorm,
         Format::Bgra8UnormSrgb,
     ] {
-        for (copy_source, copy_destination, scale, convert) in [
+        for (copy_source, copy_destination, times, convert) in [
             (true, true, 1, false),
             (true, false, 1, false),
             (false, true, 1, false),
@@ -769,7 +627,7 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
             if copy_source {
                 source_usage |= Usage::COPY_SRC;
             }
-            if !copy_destination || !copy_source || scale != 1 || convert {
+            if !copy_destination || !copy_source || times != 1 || convert {
                 source_usage |= Usage::TEXTURE_BINDING;
             }
             let (source, _) =
@@ -806,8 +664,8 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
             let (destination, view) = create_target(
                 &device,
                 "presentation output",
-                32 * scale,
-                16 * scale,
+                32 * times,
+                16 * times,
                 if convert {
                     match format {
                         Format::Rgba8Unorm => Format::Bgra8Unorm,
@@ -831,11 +689,12 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
                     crate::surface::color::OutputEncoding::Identity,
                 )
                 .expect("presentation submits");
-            let actual = readback_bytes(&device, &queue, &destination, 32 * scale, 16 * scale);
-            for y in 0..16 * scale {
-                for x in 0..32 * scale {
-                    let output = ((y * 32 * scale + x) * 4) as usize;
-                    let input = (((y / scale) * 32 + x / scale) * 4) as usize;
+            let actual = readback_bytes(&device, &queue, &destination, 32 * times, 16 * times);
+            for y in 0..16 * times {
+                for x in 0..32 * times {
+                    let output = ((y * 32 * times + x) * 4) as usize;
+                    // Past the image its last row and column run on.
+                    let input = ((y.min(15) * 32 + x.min(31)) * 4) as usize;
                     let mut expected: [u8; 4] =
                         bytes[input..input + 4].try_into().expect("one pixel");
                     if convert {
@@ -844,10 +703,64 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
                     assert_eq!(
                         &actual[output..output + 4],
                         &expected,
-                        "{format:?}, copy-source={copy_source}, copy-destination={copy_destination}, scale={scale}, convert={convert}, ({x},{y})"
+                        "{format:?}, copy-source={copy_source}, copy-destination={copy_destination}, times={times}, convert={convert}, ({x},{y})"
                     );
                 }
             }
+        }
+    }
+}
+
+/// The debug overlay marks a frame where the frame is: in the corner of a target
+/// larger than it, one texel for one, and nothing past it.
+///
+/// Red-check: leave the viewport to wgpu, which spans the target, and the marks are
+/// stretched over it.
+fn a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target() {
+    use crate::blit::overlay::{OverlayDamage, OverlayPass};
+    use crate::tests::support::{create_target, readback_bytes};
+    use wgpu::{TextureFormat, TextureUsages as Usage};
+
+    let (device, queue) = test_device_and_queue();
+    let format = TextureFormat::Rgba8Unorm;
+    let (target, view) = create_target(
+        &device,
+        "overlay target",
+        64,
+        48,
+        format,
+        Usage::RENDER_ATTACHMENT | Usage::COPY_SRC,
+    );
+    let mut blitter = crate::blit::SurfaceBlitter::new(Arc::clone(&device), Arc::clone(&queue));
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    let encoded = blitter.encode_debug_overlay(
+        OverlayPass {
+            overlays: flui_foundation::DebugOverlays::DAMAGE,
+            recorded_tint_phase: 0,
+            damage: OverlayDamage::Whole,
+            recorded: &[],
+            layer_bounds: &[],
+            surface_view: &view,
+            surface_format: format,
+            size: (32, 16),
+            output: crate::surface::color::OutputEncoding::Identity,
+        },
+        &mut encoder,
+    );
+    assert!(encoded.permit.is_some(), "the overlay draws");
+    queue.submit(encoder.finish());
+    let bytes = readback_bytes(&device, &queue, &target, 64, 48);
+    for y in 0..48_usize {
+        for x in 0..64_usize {
+            let in_frame = x < 32 && y < 16;
+            let inside_the_line = (2..30).contains(&x) && (2..14).contains(&y);
+            let at = (y * 64 + x) * 4;
+            let expected = if in_frame && !inside_the_line {
+                [255, 56, 56, 255]
+            } else {
+                [0; 4]
+            };
+            assert_eq!(bytes[at..at + 4], expected, "({x},{y})");
         }
     }
 }
@@ -856,22 +769,22 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
 /// composites with its own blend mode.
 #[test]
 fn painter_images_and_offscreen_results_read_back_as_specified() {
-    let cases: [(&str, fn()); 104] = [
+    let cases: [(&str, fn()); 103] = [
         (
-            "degenerate rounded path coverage",
-            degenerate_rounded_paths_preserve_contour_coverage,
+            "debug overlay in the corner of a larger target",
+            a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target,
+        ),
+        (
+            "rounded paths of radii past their sides",
+            a_path_of_radii_past_its_sides_draws_the_fitted_shape,
         ),
         (
             "retained presentation copy and fallback",
             retained_presentation_preserves_bytes_and_fallbacks,
         ),
         (
-            "reused SSAA tile clears geometry",
-            reused_ssaa_tiles_do_not_retain_previous_geometry,
-        ),
-        (
-            "supersampled path under a hard clip",
-            a_supersampled_path_under_a_hard_clip_fills_the_clip_and_nothing_else,
+            "path under a hard clip",
+            a_path_under_a_hard_clip_fills_the_clip_and_nothing_else,
         ),
         (
             "rounded rectangle route quality",
@@ -980,8 +893,8 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
             image_boundary::standalone_original_edge,
         ),
         (
-            "source crop keeps original neighbors",
-            image_boundary::crop_keeps_original_neighbors,
+            "source crop clamps to source bounds",
+            image_boundary::crop_clamps_to_source_bounds,
         ),
         ("image ambient shear", image_boundary::ambient_shear),
         ("image rotated UV", image_boundary::rotated_uv),
@@ -1090,7 +1003,7 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
         ("view-only hard group blends", view_only_hard_group_blends),
         (
             "limited fragment uniforms clip recovery",
-            limited_fragment_uniforms_clip_refusal_recovers,
+            a_device_of_two_fragment_uniforms_draws_under_a_clip_mask,
         ),
         (
             "featureless direct AA refusal recovery",
@@ -1180,10 +1093,6 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
             "frozen viewport between flushes",
             viewport_bindings_survive_resize_before_submit,
         ),
-        (
-            "SSAA path within its recording allowance",
-            ssaa_path_renders_within_its_recording_allowance,
-        ),
         ("atlas sharpness", atlas_image_is_sharp_at_one_to_one),
         (
             "transient image lifetime",
@@ -1231,9 +1140,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
     let original: Vec<_> = (0..4)
         .map(|_| pool.acquire(16, 16, READBACK_FORMAT))
         .collect();
-    for entry in original {
-        pool.release(entry);
-    }
+    drop(original);
     let resized: Vec<_> = (0..4)
         .map(|_| pool.acquire(32, 32, READBACK_FORMAT))
         .collect();
@@ -1241,9 +1148,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
         .iter()
         .map(|entry| entry.texture().clone())
         .collect();
-    for entry in resized {
-        pool.release(entry);
-    }
+    drop(resized);
     let reused: Vec<_> = (0..4)
         .map(|_| pool.acquire(32, 32, READBACK_FORMAT))
         .collect();
@@ -1254,13 +1159,11 @@ fn offscreen_pool_reuses_a_resized_working_set() {
             "the resized effect working set reuses its GPU allocations"
         );
     }
-    for entry in reused {
-        pool.release(entry);
-    }
+    drop(reused);
 }
 
 /// The second draw hits the same local geometry, but must use its current
-/// colour and translation on the normal, SSAA and advanced-blend routes.
+/// colour and translation on every route a blend mode takes.
 fn cached_paths_reconstruct_colour_and_transform() {
     use flui_foundation::geometry::Offset;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
@@ -1268,7 +1171,12 @@ fn cached_paths_reconstruct_colour_and_transform() {
     let (device, queue) = test_device_and_queue();
     let mut path = Path::new();
     path.add_rect(Rect::from_xywh(8.0, 8.0, 16.0, 32.0));
-    for mode in [BlendMode::Src, BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [
+        BlendMode::Src,
+        BlendMode::SrcOver,
+        BlendMode::Multiply,
+        BlendMode::Darken,
+    ] {
         let pixels = render_to_rgba(&device, &queue, 64, wgpu::Color::WHITE, |painter| {
             painter.draw_path(&path, &Paint::fill(Color::RED).with_blend_mode(mode));
             painter.translate(Offset::new(24.0, 0.0));
@@ -1464,8 +1372,9 @@ fn dashed_curves_and_phase_follow_contour_length() {
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
 
     let (device, queue) = test_device_and_queue();
-    // The first contour consumes twelve units: phase four then starts the
-    // second contour at phase zero. Spatial distance between contours is free.
+    // Each contour restarts the pattern at `phase`: at phase 4 into `[8, 8]`,
+    // both `(8..20)` and `(32..44)` draw 4 units of dash (`8..12`, `32..36`)
+    // followed by 8 units of gap (`12..20`, `36..44`), so `x = 38` is gap.
     for phase in [4.0, -12.0] {
         let mut path = Path::new();
         for (start, end) in [(8.0, 20.0), (32.0, 44.0)] {
@@ -1478,7 +1387,13 @@ fn dashed_curves_and_phase_follow_contour_length() {
                 &Paint::stroke(Color::RED, 4.0).with_dash(vec![8.0, 8.0], phase),
             );
         });
-        for (x, red) in [(10, true), (16, false), (34, true), (42, false)] {
+        for (x, red) in [
+            (10, true),
+            (16, false),
+            (34, true),
+            (38, false),
+            (42, false),
+        ] {
             assert_eq!(
                 pixel_at(&pixels, 64, x, 16),
                 [if red { 255 } else { 0 }, 0, 0, 255],
@@ -1615,13 +1530,13 @@ fn viewport_bindings_survive_resize_before_submit() {
         (64, 64),
     );
     painter.begin_frame().expect("painter frame must begin");
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter.draw_rect(
         Rect::from_xywh(40.0, 8.0, 16.0, 16.0),
         &Paint::fill(Color::rgb(255, 0, 0)).with_anti_alias(false),
     );
     painter
-        .render_to_view(&first_view, &mut encoder)
+        .render_to_texture(&first, &mut encoder)
         .expect("first viewport encodes");
     painter.resize(128, 128);
     painter.draw_rect(
@@ -1629,7 +1544,7 @@ fn viewport_bindings_survive_resize_before_submit() {
         &Paint::fill(Color::rgb(0, 0, 255)).with_anti_alias(false),
     );
     painter
-        .render_to_view(&second_view, &mut encoder)
+        .render_to_texture(&second, &mut encoder)
         .expect("second viewport encodes");
     painter
         .submit_encoder(encoder)
@@ -1730,7 +1645,7 @@ fn recording_failure_case(
         crate::record::budget::RecordingBudget::new(bytes, elements),
     );
     draw(&mut painter);
-    let mut failed = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut failed = crate::device::encoder::FrameEncoder::new(&device, None);
     let error = painter
         .render_to_view(&view, &mut failed)
         .expect_err("recording refusal reaches render");
@@ -1761,7 +1676,7 @@ fn recording_failure_case(
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::rgb(0, 255, 0)).with_anti_alias(false),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("next admitted frame encodes");
@@ -1821,11 +1736,10 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
         .with_shader(Shader::linear_gradient(
             Offset::new(0.0, 0.0),
             Offset::new(32.0, 0.0),
-            vec![Color::RED, Color::BLUE],
-            None,
+            [Color::RED, Color::BLUE],
             TileMode::Clamp,
         ))
-        .with_blend_mode(BlendMode::Multiply);
+        .with_blend_mode(BlendMode::Darken);
     let limited = |painter: &mut FramePainter, elements: usize| {
         painter.begin_frame().expect("painter frame must begin");
         *painter.current_segment =
@@ -1891,6 +1805,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
             &[sprite],
             &[Matrix4::IDENTITY],
             None,
+            BlendMode::Modulate,
             Some(&multiply),
         ),
     };
@@ -1926,6 +1841,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
         &[sprite, sprite],
         &[Matrix4::IDENTITY, Matrix4::translation(f64::NAN, 0.0, 0.0)],
         None,
+        BlendMode::Modulate,
         Some(&multiply),
     );
     assert_eq!(
@@ -1957,6 +1873,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
         &[Rect::from_xywh(0.0, 0.0, 4.0, 4.0)],
         &[Matrix4::IDENTITY],
         None,
+        BlendMode::Modulate,
         Some(&multiply),
     );
     assert!(
@@ -1966,7 +1883,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
     painter.finish_frame();
 }
 
-/// The clip membership and effect sampling work a frame admits is that
+/// The clip mask and effect sampling work a frame admits is that
 /// frame's: each frame, whichever way it begins, starts from none, so frames
 /// that each fit never add up to a refusal.
 ///
@@ -1980,24 +1897,22 @@ fn clip_and_effect_work_restart_each_frame() {
         READBACK_FORMAT,
         (64, 64),
     );
-    // Over half the per-frame cap of each, so two frames' work does not fit
-    // in one.
-    let most = 600_000_000;
+    // All the clip work a frame admits and over half of the effect work, so
+    // two frames' work does not fit in one.
+    let (clips, effects) = (painter.resources.clip_work_left(), 600_000_000);
     let admit = |painter: &mut FramePainter, frame: &str| {
+        assert_eq!(painter.resources.clip_work_left(), clips, "{frame}");
+        painter.resources.charge_clip_work(clips);
         painter
             .resources
-            .admit_clip_work(most)
-            .unwrap_or_else(|error| panic!("{frame}: clip work refused: {error}"));
-        painter
-            .resources
-            .admit_effect_work(most)
+            .admit_effect_work(effects)
             .unwrap_or_else(|error| panic!("{frame}: effect work refused: {error}"));
     };
     painter.begin_frame().expect("the first frame begins");
     admit(&mut painter, "first frame");
+    assert_eq!(painter.resources.clip_work_left(), 0);
     assert!(
-        painter.resources.admit_clip_work(most).is_err()
-            && painter.resources.admit_effect_work(most).is_err(),
+        painter.resources.admit_effect_work(effects).is_err(),
         "one frame's work is capped"
     );
     painter.finish_frame();
@@ -2042,7 +1957,7 @@ fn foreground_filter_renders_within_recording_allowance() {
         &Paint::fill(Color::RED).with_anti_alias(false),
     );
     painter.restore_layer();
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut encoder)
         .expect("the filter must fit the same recording allowance as its recorded source");
@@ -2061,7 +1976,7 @@ fn foreground_filter_renders_within_recording_allowance() {
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::GREEN).with_anti_alias(false),
     );
-    let mut next = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut next = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut next)
         .expect("following frame encodes");
@@ -2077,67 +1992,6 @@ fn foreground_filter_renders_within_recording_allowance() {
     );
 }
 
-/// A path drawn as a supersampled tile is charged to the frame's recording
-/// allowance once, as it is recorded, as a filter's source is: a frame whose
-/// path fills the allowance exactly renders it.
-///
-/// Red-check: build `SsaaPathOp::try_to_segment`'s segment on the frame's
-/// budget as the recording left it, which charges the path's vertices and
-/// indices again, and the render is refused with `PreparedResourceLimit`.
-fn ssaa_path_renders_within_its_recording_allowance() {
-    use flui_painting::{paint::Paint, paint::Path, styling::Color};
-
-    use crate::record::{budget::RecordingBudget, command_ir::DrawSegment};
-
-    let (device, queue) = test_device_and_queue();
-    let (target, view) = crate::tests::support::create_sampleable_target(
-        &device,
-        "ssaa path recording",
-        64,
-        64,
-        READBACK_FORMAT,
-    );
-    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut painter = FramePainter::with_shared_device(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        READBACK_FORMAT,
-        (64, 64),
-    );
-    let path = Path::rectangle(Rect::from_xywh(8.0, 8.0, 48.0, 48.0));
-    let paint = Paint::fill(Color::RED);
-
-    // The path's charge, on a frame with room to spare.
-    painter.begin_frame().expect("the measuring frame begins");
-    *painter.current_segment =
-        DrawSegment::with_budget(RecordingBudget::new(1024 * 1024, 1_000_000));
-    painter.draw_path(&path, &paint);
-    let charge = painter.current_segment.budget.used_elements();
-    assert!(charge > 0, "the path charges the frame budget");
-    painter.finish_frame();
-
-    painter.begin_frame().expect("the frame at the cap begins");
-    *painter.current_segment = DrawSegment::with_budget(RecordingBudget::new(1024 * 1024, charge));
-    painter.draw_path(&path, &paint);
-    painter
-        .current_segment
-        .recording_result()
-        .expect("the path fills the allowance and records within it");
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-    painter
-        .render_to_texture(&target, &mut encoder)
-        .expect("a path recorded within the allowance renders within it");
-    painter
-        .submit_encoder(encoder)
-        .expect("the frame at the cap submits");
-    painter.finish_frame();
-    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
-    assert_eq!(
-        pixel_at(&pixels, 64, 32, 32),
-        [255, 0, 0, 255],
-        "the supersampled path is drawn"
-    );
-}
 fn offscreen_only_flushes_freeze_viewport_after_resize() {
     use flui_painting::paint::Paint;
     let (device, queue) = test_device_and_queue();
@@ -2166,7 +2020,7 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
         (32, 32),
     );
     painter.begin_frame().expect("offscreen frame begins");
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     // Only a completed isolated group is queued; public API pins viewport freezing.
     painter.resize(64, 64);
     let bounds = Rect::from_xywh(40.0, 8.0, 16.0, 16.0);
@@ -2180,7 +2034,7 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
     );
     painter.restore_layer();
     painter
-        .render_to_view(&first_view, &mut encoder)
+        .render_to_texture(&first, &mut encoder)
         .expect("first offscreen-only flush encodes");
     painter.resize(128, 128);
     let bounds = Rect::from_xywh(80.0, 16.0, 32.0, 32.0);
@@ -2194,7 +2048,7 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
     );
     painter.restore_layer();
     painter
-        .render_to_view(&second_view, &mut encoder)
+        .render_to_texture(&second, &mut encoder)
         .expect("resized offscreen-only flush encodes");
     painter
         .submit_encoder(encoder)
@@ -2241,7 +2095,7 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
         "nested begin cannot reset an active frame's submission allowance"
     );
     for _ in 0..64 {
-        let encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .submit_encoder(encoder)
             .expect("within the frame's cumulative submission limit");
@@ -2249,7 +2103,7 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU retires each empty submission");
     }
-    let encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     assert!(
         matches!(
             painter.submit_encoder(encoder),
@@ -2264,7 +2118,7 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
     painter
         .begin_frame()
         .expect("next frame starts after exhausted frame is finished");
-    let encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .submit_encoder(encoder)
         .expect("next frame gets a fresh allowance");
@@ -2277,15 +2131,19 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
 fn tess_quad(painter: &mut FramePainter, rect: Rect<f64>, color: flui_painting::styling::Color) {
     use flui_foundation::geometry::Point;
     painter.draw_vertices(
-        &[
-            Point::new(rect.left(), rect.top()),
-            Point::new(rect.right(), rect.top()),
-            Point::new(rect.right(), rect.bottom()),
-            Point::new(rect.left(), rect.bottom()),
-        ],
-        None,
-        None,
-        &[0, 1, 2, 0, 2, 3],
+        &flui_painting::VertexMesh::new(
+            flui_painting::paint::VertexMode::Triangles,
+            vec![
+                Point::new(rect.left(), rect.top()),
+                Point::new(rect.right(), rect.top()),
+                Point::new(rect.right(), rect.bottom()),
+                Point::new(rect.left(), rect.bottom()),
+            ],
+            None,
+            None,
+            vec![0, 1, 2, 0, 2, 3],
+        ),
+        flui_painting::paint::VertexBlendMode::Modulate,
         &flui_painting::paint::Paint::fill(color).with_anti_alias(false),
     );
 }
@@ -2778,7 +2636,6 @@ fn external_invalid_registration_and_update_preserve_old_resource() {
             let error = registry
                 .register(TextureId::new(15), make_texture(), descriptor)
                 .expect_err("unsupported import must be rejected before binding");
-            assert_eq!(error.recoverability(), crate::Recoverability::Unrecoverable);
             assert!(matches!(error, Error::ExternalTexture(_)));
             registry
                 .update(TextureId::new(14), make_texture())
@@ -2839,7 +2696,7 @@ fn external_missing_id_and_unregister_recover() {
             .unregister(TextureId::new(16))
     );
     crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("recorded lease survives unregister");
@@ -2864,7 +2721,7 @@ fn external_missing_id_and_unregister_recover() {
         FilterQuality::None,
         1.0,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     assert!(matches!(
         painter.render_to_view(&view, &mut encoder),
         Err(Error::ExternalTexture(ExternalTextureError::Unknown { .. }))
@@ -2892,7 +2749,7 @@ fn external_missing_id_and_unregister_recover() {
         FilterQuality::None,
         1.0,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("next valid frame renders");
@@ -3038,8 +2895,12 @@ fn external_competing_recording_failures() {
             &Paint::fill(Color::RED).with_shader(Shader::LinearGradient {
                 from: flui_foundation::geometry::Offset::new(0.0, 0.0),
                 to: flui_foundation::geometry::Offset::new(64.0, 0.0),
-                colors: vec![Color::RED; crate::record::batches::MAX_GRADIENT_STOPS + 1],
-                stops: None,
+                ramp: flui_painting::styling::ColorRamp::try_even(vec![
+                    Color::RED;
+                    crate::record::batches::MAX_GRADIENT_STOPS
+                        + 1
+                ])
+                .expect("a ramp of one colour repeated"),
                 tile_mode: TileMode::Clamp,
             }),
         );
@@ -3108,7 +2969,7 @@ fn external_repeated_submission_keeps_allocation() {
             FilterQuality::None,
             1.0,
         );
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view(&view, &mut encoder)
             .expect("encoded draw");
@@ -3210,6 +3071,12 @@ fn external_straight_linear_filtering_has_no_halo() {
     }
 }
 
+/// A clip that covers the pixels of its corners in part. A rectangle would not
+/// do: at rest it lies on whole pixels, and a clip there has no soft edge.
+fn soft_clip() -> flui_foundation::geometry::RRect {
+    flui_foundation::geometry::RRect::from_rect_circular(Rect::from_xywh(8.0, 0.0, 16.0, 32.0), 6.0)
+}
+
 /// A device without dual-source blending refuses unsupported direct coverage
 /// instead of publishing wrong pixels, and the same public painter recovers.
 fn featureless_direct_aa_refusal_recovers() {
@@ -3237,14 +3104,14 @@ fn featureless_direct_aa_refusal_recovers() {
         (32, 32),
     );
     painter.begin_frame().expect("refusal frame begins");
-    painter.clip_rect(Rect::from_xywh(8.25, 0.0, 16.0, 32.0), Clip::AntiAlias);
+    painter.clip_rrect(soft_clip(), Clip::AntiAlias);
     painter.draw_rect(
         Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::BLUE)
             .with_anti_alias(false)
             .with_blend_mode(BlendMode::Clear),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     let error = painter
         .render_to_view(&view, &mut encoder)
         .expect_err("direct soft Clear has no capability");
@@ -3254,10 +3121,6 @@ fn featureless_direct_aa_refusal_recovers() {
             mode: BlendMode::Clear
         }
     ));
-    assert_eq!(
-        error.recoverability(),
-        crate::error::Recoverability::Unrecoverable
-    );
     drop(encoder);
     painter.finish_frame();
     let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
@@ -3271,19 +3134,30 @@ fn featureless_direct_aa_refusal_recovers() {
         Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::GREEN).with_anti_alias(false),
     );
-    let mut next = crate::frame::encoder::FrameEncoder::new(&device, None);
+    // At rest an antialiased rectangle lies on whole pixels: nothing to refuse.
+    painter.clip_rect(Rect::from_xywh(8.25, 0.0, 16.0, 32.0), Clip::AntiAlias);
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        &Paint::fill(Color::BLUE)
+            .with_anti_alias(false)
+            .with_blend_mode(BlendMode::Clear),
+    );
+    let mut next = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut next)
         .expect("next frame encodes");
     painter.submit_encoder(next).expect("next frame submits");
     painter.finish_frame();
     let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
-    assert_eq!(pixel_at(&pixels, 32, 8, 16), [0, 255, 0, 255]);
+    assert_eq!(pixel_at(&pixels, 32, 7, 16), [0, 255, 0, 255]);
+    assert_eq!(pixel_at(&pixels, 32, 8, 16), [0; 4]);
+    assert_eq!(pixel_at(&pixels, 32, 23, 16), [0; 4]);
+    assert_eq!(pixel_at(&pixels, 32, 24, 16), [0, 255, 0, 255]);
 }
 
-/// A legal custom device's smaller fragment uniform count is admitted before
-/// lazy mask layout creation; refusal leaves the reusable public painter valid.
-fn limited_fragment_uniforms_clip_refusal_recovers() {
+/// A device that binds two uniform buffers a fragment stage draws under a
+/// clip mask, which takes none of its own to resolve, and fills by an image and by a program.
+fn a_device_of_two_fragment_uniforms_draws_under_a_clip_mask() {
     use flui_painting::{paint::Clip, paint::Paint, styling::Color};
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
@@ -3329,7 +3203,7 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
             Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
             &Paint::fill(color).with_anti_alias(false),
         );
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view(&view, &mut encoder)
             .expect("ordinary frame encodes with two uniforms");
@@ -3346,40 +3220,79 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
         assert_eq!(pixel_at(&frame, 32, 16, 16), expected);
         if color == Color::RED {
             painter.begin_frame().expect("clipped frame begins");
-            // A rounded clip's corners keep an analytic mask wherever its edges land (ADR-0425 §4).
-            painter.clip_rrect(
-                flui_foundation::geometry::RRect::from_rect_circular(
-                    Rect::from_xywh(8.25, 0.0, 16.0, 32.0),
-                    4.0,
-                ),
-                Clip::AntiAlias,
-            );
+            // Two rounded clips need a coverage mask: a draw carries one slot (ADR-0489).
+            for left in [8.25, 6.25] {
+                painter.clip_rrect(
+                    flui_foundation::geometry::RRect::from_rect_circular(
+                        Rect::from_xywh(left, 0.0, 16.0, 32.0),
+                        4.0,
+                    ),
+                    Clip::AntiAlias,
+                );
+            }
             painter.draw_rect(
                 Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
                 &Paint::fill(Color::BLUE).with_anti_alias(false),
             );
-            let mut failed = crate::frame::encoder::FrameEncoder::new(&device, None);
-            assert!(
-                matches!(
-                    painter.render_to_view(&view, &mut failed),
-                    Err(crate::Error::PreparedResourceLimit {
-                        resource: "clip fragment uniform buffers",
-                        requested: 3,
-                        limit: 2
-                    })
-                ),
-                "mask layout requirement returns typed refusal before wgpu validation"
-            );
-            drop(failed);
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+            painter
+                .render_to_view(&view, &mut encoder)
+                .expect("a clip mask draws with no uniform of its own");
+            assert_eq!(encoder.work().clip_masks, 1);
+            painter
+                .submit_encoder(encoder)
+                .expect("the clipped frame submits");
             painter.finish_frame();
             let frame = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
             assert_eq!(
-                pixel_at(&frame, 32, 16, 16),
-                [255, 0, 0, 255],
-                "refused clipped frame preserves prior target"
+                [4, 16, 28].map(|x| pixel_at(&frame, 32, x, 16)),
+                [[255, 0, 0, 255], [0, 0, 255, 255], [255, 0, 0, 255]],
+                "the draw is cut to what both clips leave"
             );
         }
     }
+
+    // A fill by an image or a program binds its block where a shape binds the table of clips.
+    let texel = flui_painting::paint::Image::from_rgba8(1, 1, vec![0, 0, 255, 255]);
+    let repeat = flui_painting::paint::TileMode::Repeat;
+    let image = flui_painting::paint::Shader::image(flui_painting::paint::ImageShader::from_image(
+        texel, repeat, repeat,
+    ));
+    let program = flui_painting::paint::FragmentProgram::try_new(
+        "red",
+        "fn flui_fragment(_at: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+        }",
+        0,
+    )
+    .expect("a valid program");
+    painter.begin_frame().expect("the filled frame begins");
+    for (left, shader) in [
+        (0.0, image),
+        (
+            16.0,
+            flui_painting::paint::Shader::fragment(program.shader()),
+        ),
+    ] {
+        painter.draw_rect(
+            Rect::from_xywh(left, 0.0, 16.0, 32.0),
+            &Paint::fill(Color::WHITE).with_shader(shader),
+        );
+    }
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_view(&view, &mut encoder)
+        .expect("the fills encode with two uniforms");
+    painter
+        .submit_encoder(encoder)
+        .expect("the filled frame submits");
+    painter.finish_frame();
+    let frame = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
+    assert_eq!(
+        [8, 24].map(|x| pixel_at(&frame, 32, x, 16)),
+        [[0, 0, 255, 255], [255, 0, 0, 255]],
+        "a fill by an image, then one by a program"
+    );
 }
 
 /// Binary bounds coverage needs no readable destination: fixed-function
@@ -3460,7 +3373,7 @@ fn limited_mrt_coverage_refusal_recovers() {
             Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
             &Paint::fill(color).with_anti_alias(false),
         );
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view(&view, &mut encoder)
             .expect("ordinary frame encodes with one attachment");
@@ -3477,14 +3390,14 @@ fn limited_mrt_coverage_refusal_recovers() {
         assert_eq!(pixel_at(&frame, 32, 16, 16), expected);
         if color == Color::RED {
             painter.begin_frame().expect("clipped frame begins");
-            painter.clip_rect(Rect::from_xywh(8.25, 0.0, 16.0, 32.0), Clip::AntiAlias);
+            painter.clip_rrect(soft_clip(), Clip::AntiAlias);
             painter.draw_rect(
                 Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
                 &Paint::fill(Color::BLUE)
                     .with_anti_alias(false)
                     .with_blend_mode(BlendMode::Clear),
             );
-            let mut failed = crate::frame::encoder::FrameEncoder::new(&device, None);
+            let mut failed = crate::device::encoder::FrameEncoder::new(&device, None);
             assert!(
                 matches!(
                     painter.render_to_texture(&target, &mut failed),
@@ -3557,7 +3470,7 @@ fn invalid_texture_target_recovers() {
             Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
             &Paint::fill(Color::BLUE).with_anti_alias(false),
         );
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         assert!(matches!(
             painter.render_to_texture(&invalid, &mut encoder),
             Err(crate::Error::InvalidRenderTarget { .. })
@@ -3572,7 +3485,7 @@ fn invalid_texture_target_recovers() {
         Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::GREEN).with_anti_alias(false),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut encoder)
         .expect("valid target encodes");
@@ -3712,9 +3625,10 @@ enum FontsDisplaced {
 }
 
 /// A window whose painter was rebuilt for a new device domain or working
-/// format, or switched by another window's frame, draws its next frame with
-/// its own namespace's policy, though the frame asks for no reset: its real
-/// atlas, including opaque source retirement.
+/// format draws its next frame with its own namespace's policy, though the
+/// frame asks for no reset. One whose painter another window's frame switched
+/// finds its own faces, and a reset drops them: its real atlas, including
+/// opaque source retirement.
 fn window_keeps_its_font_policy(
     source: crate::frame::protocol::FontSource,
     displaced: FontsDisplaced,
@@ -3787,11 +3701,27 @@ fn window_keeps_its_font_policy(
                 other,
                 false,
             );
+            painter
+                .glyph_atlas
+                .rasterizer_mut()
+                .fonts_mut()
+                .register_face(face, Arc::new(flui_painting::fonts::ROBOTO_REGULAR))
+                .expect("a face key names another face in another namespace");
         }
     }
     // The window's next frame names its namespace with no reset, as a warm
     // plugin frame does: the painter it finds must serve that namespace.
     frame.select_font_source(&mut painter, source, false);
+    if displaced == FontsDisplaced::OtherWindow {
+        let kept = painter
+            .glyph_atlas
+            .rasterizer_mut()
+            .fonts_mut()
+            .register_face(face, Arc::new(flui_painting::fonts::ROBOTO_REGULAR));
+        assert!(kept.is_err(), "the window's faces waited for it");
+        // Its scene is loaded anew, with the blob ids of the last one.
+        frame.select_font_source(&mut painter, source, true);
+    }
     let reads = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
     let backing = Arc::new(Source {
@@ -3927,7 +3857,7 @@ fn repeat_crop(repeat: flui_painting::paint::ImageRepeat, mode: BlendMode) {
         &flui_painting::paint::Paint::fill(flui_painting::styling::Color::GREEN)
             .with_anti_alias(false),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     // Advanced images require the actual readable destination, not a view-only
     // helper which intentionally cannot execute a destination-read shape.
     painter
@@ -4096,7 +4026,7 @@ fn repeat_refusal(
         Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
         &Paint::fill(Color::GREEN).with_anti_alias(false),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     if matches!(input, RepeatInput::Quota) {
         assert!(matches!(
             painter.render_to_view(&view, &mut encoder),
@@ -4115,10 +4045,10 @@ fn repeat_refusal(
             Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
             &Paint::fill(Color::GREEN).with_anti_alias(false),
         );
-        encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     }
     painter
-        .render_to_view(&view, &mut encoder)
+        .render_to_texture(&target, &mut encoder)
         .expect("healthy sibling encodes after omitted repeat or next frame");
     painter
         .submit_encoder(encoder)
@@ -4324,19 +4254,16 @@ fn painter_solid_shaders_use_effective_colors_for_compositing() {
     );
 }
 
-/// A moderate trim evicts free pooled buffers down to half the pool's budget
-/// and a critical one evicts them all.
+/// Pooled buffers are of the transient class, which either level of memory
+/// pressure releases whole, the buffers the last draw used included.
 #[test]
-fn trim_evicts_free_buffers_by_level() {
+fn pressure_releases_every_free_buffer_at_either_level() {
     use flui_foundation::memory::MemoryPressureLevel;
 
     const MIB: usize = 1024 * 1024;
     const BUFFER_BYTES: usize = 16 * MIB;
     let payload = vec![0_u8; BUFFER_BYTES];
-    for (level, kept) in [
-        (MemoryPressureLevel::Moderate, 32 * MIB),
-        (MemoryPressureLevel::Critical, 0),
-    ] {
+    for level in [MemoryPressureLevel::Moderate, MemoryPressureLevel::Critical] {
         let (device, queue) = test_device_and_queue();
         let mut painter = FramePainter::with_shared_device(
             Arc::clone(&device),
@@ -4344,8 +4271,9 @@ fn trim_evicts_free_buffers_by_level() {
             wgpu::TextureFormat::Rgba8Unorm,
             (64, 64),
         );
-        // Four buffers in use at once are four allocations, 64 MiB in all: at
-        // the budget, so the end-of-frame pass would keep them.
+        // Four buffers in use at once are four allocations, 64 MiB in all,
+        // under the budget, so the end-of-frame pass would keep them.
+        painter.begin_draw();
         for _ in 0..4 {
             painter
                 .resources
@@ -4358,19 +4286,28 @@ fn trim_evicts_free_buffers_by_level() {
             4 * BUFFER_BYTES
         );
 
+        painter.memory_pass();
+        assert_eq!(
+            painter.resources.buffer_pool_mut().total_capacity_bytes(),
+            4 * BUFFER_BYTES,
+            "the end-of-frame pass keeps buffers under the budget"
+        );
+
         painter.reclaim(level);
 
         assert_eq!(
             painter.resources.buffer_pool_mut().total_capacity_bytes(),
-            kept,
+            0,
             "{level:?}"
         );
+        assert_eq!(painter.memory_snapshot().transient, 0, "{level:?}");
     }
 }
 
-/// Between frames, a moderate trim evicts the image textures the last frame
-/// did not draw and keeps the atlas; a critical one evicts every texture and
-/// releases the atlas texture, freeing the pixels the cache pinned.
+/// Between frames, a moderate release evicts the cache class down to half the
+/// budget, the image textures older draws used first, and keeps what the last
+/// draw used and the atlas; a critical one evicts every texture and releases
+/// the atlas texture, freeing the pixels the cache pinned.
 #[test]
 fn trim_evicts_image_textures_by_level() {
     use crate::resources::texture_cache::TextureKey;
@@ -4382,13 +4319,8 @@ fn trim_evicts_image_textures_by_level() {
     let standalone =
         |shade: u8| Image::from_rgba8(SIDE, SIDE, vec![shade; (SIDE * SIDE * 4) as usize]);
     let icon = Image::from_rgba8(8, 8, vec![9; 8 * 8 * 4]);
-    for (level, kept_bytes) in [
-        (
-            MemoryPressureLevel::Moderate,
-            (SIDE * SIDE * 4 + 8 * 8 * 4) as usize,
-        ),
-        (MemoryPressureLevel::Critical, 0),
-    ] {
+    let hidden_bytes = u64::from(SIDE * SIDE * 4);
+    for level in [MemoryPressureLevel::Moderate, MemoryPressureLevel::Critical] {
         let (device, queue) = test_device_and_queue();
         let mut painter = FramePainter::with_shared_device(
             Arc::clone(&device),
@@ -4398,25 +4330,32 @@ fn trim_evicts_image_textures_by_level() {
         );
         let drawn = standalone(1);
         let hidden = standalone(2);
+        painter.begin_draw();
         let cache = painter.resources.texture_cache_mut();
         for image in [&drawn, &hidden, &icon] {
-            cache
-                .load_from_rgba(
-                    TextureKey::from_image(image),
-                    image.width(),
-                    image.height(),
-                    image.data(),
-                )
-                .expect("texture uploads");
+            cache.load_image(image).expect("texture uploads");
         }
-        cache.end_frame_maintenance();
-        // The last frame drew `drawn` and the icon, not `hidden`.
+        // The last draw drew `drawn` and the icon, not `hidden`.
+        painter.begin_draw();
+        let cache = painter.resources.texture_cache_mut();
         cache.get(&TextureKey::from_image(&drawn));
         cache.get(&TextureKey::from_image(&icon));
-        cache.end_frame_maintenance();
+        painter.memory_pass();
+        let held = painter.resources.texture_cache_mut().memory_bytes();
+        // Half the budget is what the cache class holds less `hidden`, so a
+        // moderate release has to evict exactly the oldest entry.
+        let cache_class = painter.memory_snapshot().cache;
+        painter
+            .memory_mut()
+            .set_explicit_budget(Some(2 * (cache_class - hidden_bytes)));
 
         painter.reclaim(level);
 
+        let kept_bytes = if level == MemoryPressureLevel::Moderate {
+            held - hidden_bytes
+        } else {
+            0
+        };
         let cache = painter.resources.texture_cache_mut();
         assert_eq!(cache.memory_bytes(), kept_bytes, "{level:?}");
         assert_eq!(
@@ -4434,19 +4373,370 @@ fn trim_evicts_image_textures_by_level() {
             "{level:?}: the atlas texture is released under critical pressure only"
         );
         if level == MemoryPressureLevel::Critical {
-            cache
-                .load_from_rgba(TextureKey::from_image(&icon), 8, 8, icon.data())
-                .expect("the icon uploads again");
+            cache.load_image(&icon).expect("the icon uploads again");
             assert!(
                 cache.has_atlas_texture(),
-                "the next small image allocates a fresh atlas"
+                "the next small atlas image allocates a fresh atlas"
             );
         }
     }
 }
 
+/// The painter holds the budget at each chunk boundary across every holder:
+/// an image an earlier draw left is evicted as soon as the frame's paths put
+/// the whole over the budget, and the paths the frame drew stay, so none is
+/// tessellated again. Under a budget only the frame's own entries pass, the
+/// frame runs over it and reports by how much.
+///
+/// Red-check: let `hold_budget` evict only the path cache, and the image is
+/// still cached at the end of the recording; let it take the current draw's
+/// entries, and the path cache holds fewer than the frame's paths.
 #[test]
-fn reclaim_critical_releases_glyph_bind_group_and_replay_scratch() {
+fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths() {
+    use flui_foundation::{MemoryHolderKind, RenderId, SurfaceGeneration, geometry::Point};
+    use flui_layer::{BoundaryContent, Chunk, SceneOp, SceneOwner};
+    use flui_painting::{
+        Canvas,
+        paint::{Image, Paint, Path},
+        styling::Color,
+    };
+
+    const CHUNKS: u32 = 10;
+    const PATHS_PER_CHUNK: u32 = 10;
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+    let record = |painter: &mut FramePainter, owner: &SceneOwner| {
+        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+        crate::layers::walk::record_scene(
+            owner.current(),
+            None,
+            crate::record::cache::CachePolicy::Bypass,
+            &mut dispatcher,
+        )
+        .expect("the scene records");
+    };
+    let scene = |chunks: Vec<flui_painting::DisplayList>| {
+        let mut owner = SceneOwner::new();
+        {
+            let mut writer = owner.writer();
+            let mut content = BoundaryContent::builder();
+            for (index, picture) in (0_u32..).zip(chunks) {
+                content.chunk(Arc::new(Chunk::new(
+                    RenderId::new(2),
+                    index,
+                    writer.next_content_version().expect("a content version"),
+                    picture,
+                )));
+            }
+            writer.push(SceneOp::Publish {
+                node: writer.current().root(),
+                content: Arc::new(content.finish()),
+            });
+        }
+        owner
+            .apply(flui_layer::SurfaceKey {
+                size: (64, 64),
+                generation: SurfaceGeneration::ZERO,
+            })
+            .expect("the scene applies");
+        owner
+    };
+
+    // An earlier draw leaves an image in the texture cache.
+    let mut canvas = Canvas::new();
+    let image = Image::from_rgba8(300, 300, vec![90; 300 * 300 * 4]);
+    canvas.draw_image(
+        image,
+        flui_foundation::geometry::Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        None,
+    );
+    let imaged = scene(vec![canvas.finish()]);
+    painter.begin_frame().expect("the frame begins");
+    record(&mut painter, &imaged);
+    painter.finish_frame();
+    let before = painter.memory_snapshot();
+    let image_bytes = before.holder(MemoryHolderKind::Images);
+    assert!(image_bytes > 0, "the image is cached: {before:?}");
+
+    let paths = scene(
+        (0..CHUNKS)
+            .map(|chunk| {
+                let mut canvas = Canvas::new();
+                for index in 0..PATHS_PER_CHUNK {
+                    // A distinct apex per path, so no two share a cache key.
+                    let apex = f64::from(chunk * PATHS_PER_CHUNK + index) * 1e-3;
+                    let mut path = Path::new();
+                    path.move_to(Point::new(2.0, 2.0));
+                    path.line_to(Point::new(40.0 + apex, 6.0));
+                    path.line_to(Point::new(14.0, 50.0));
+                    path.close();
+                    canvas.draw_path(&path, &Paint::stroke(Color::RED, 1.5));
+                }
+                canvas.finish()
+            })
+            .collect(),
+    );
+    let frame_paths = (CHUNKS * PATHS_PER_CHUNK) as usize;
+    for (row, budget) in [
+        (
+            "the image over the budget",
+            before.total() - before.transient - image_bytes / 2,
+        ),
+        ("only the frame's own entries", 0),
+    ] {
+        painter.memory_mut().set_explicit_budget(None);
+        painter.begin_frame().expect("the frame begins");
+        if row == "only the frame's own entries" {
+            record(&mut painter, &imaged);
+        }
+        painter.memory_mut().set_explicit_budget(Some(budget));
+        record(&mut painter, &paths);
+        let held = painter.memory_snapshot();
+        assert_eq!(
+            painter.batcher.path_cache.len(),
+            frame_paths,
+            "{row}: every path the frame drew is kept"
+        );
+        if row == "the image over the budget" {
+            assert_eq!(
+                held.holder(MemoryHolderKind::Images),
+                0,
+                "{row}: the earlier draw's image went: {held:?}"
+            );
+        } else {
+            assert!(
+                held.holder(MemoryHolderKind::Images) > 0 && held.overrun > 0,
+                "{row}: the frame's image stays and the frame runs over: {held:?}"
+            );
+        }
+        painter.finish_frame();
+    }
+}
+
+/// Ten thousand distinct paths in a hundred chunks: a boundary that cannot
+/// meet the budget without the frame's own entries leaves the frame over it,
+/// and the frame's report carries the most any boundary held past it.
+///
+/// Red-check: drop `note_overrun` from `FramePainter::hold_budget`, and the
+/// report says the frame fit.
+#[test]
+fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget() {
+    use flui_foundation::{RenderId, SurfaceGeneration, geometry::Point};
+    use flui_layer::{BoundaryContent, Chunk, SceneOp, SceneOwner};
+    use flui_painting::{
+        Canvas,
+        paint::{Paint, Path},
+        styling::Color,
+    };
+
+    const CHUNKS: u32 = 100;
+    const PATHS_PER_CHUNK: u32 = 100;
+    const HEADROOM: u64 = 16 * 1024;
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+    let mut owner = SceneOwner::new();
+    {
+        let mut writer = owner.writer();
+        let mut content = BoundaryContent::builder();
+        for chunk in 0..CHUNKS {
+            let mut canvas = Canvas::new();
+            for index in 0..PATHS_PER_CHUNK {
+                // A distinct apex per path, so no two share a cache key.
+                let apex = f64::from(chunk * PATHS_PER_CHUNK + index) * 1e-3;
+                let mut path = Path::new();
+                path.move_to(Point::new(2.0, 2.0));
+                path.line_to(Point::new(40.0 + apex, 6.0));
+                path.line_to(Point::new(14.0, 50.0));
+                path.close();
+                canvas.draw_path(&path, &Paint::stroke(Color::RED, 1.5));
+            }
+            content.chunk(Arc::new(Chunk::new(
+                RenderId::new(2),
+                chunk,
+                writer.next_content_version().expect("a content version"),
+                canvas.finish(),
+            )));
+        }
+        writer.push(SceneOp::Publish {
+            node: writer.current().root(),
+            content: Arc::new(content.finish()),
+        });
+    }
+    owner
+        .apply(flui_layer::SurfaceKey {
+            size: (64, 64),
+            generation: SurfaceGeneration::ZERO,
+        })
+        .expect("the scene applies");
+
+    painter.begin_frame().expect("the frame begins");
+    let baseline = painter.memory_snapshot();
+    let budget = baseline.cache + baseline.transient + HEADROOM;
+    painter.memory_mut().set_explicit_budget(Some(budget));
+    let _ = painter.memory_mut().take_held_peak();
+    {
+        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
+        crate::layers::walk::record_scene(
+            owner.current(),
+            None,
+            crate::record::cache::CachePolicy::Bypass,
+            &mut dispatcher,
+        )
+        .expect("the scene records");
+    }
+    let (peak, boundaries) = painter.memory_mut().take_held_peak();
+    assert_eq!(boundaries, u64::from(CHUNKS), "one boundary per chunk");
+    let held = painter.memory_snapshot();
+    assert_eq!(
+        held.overrun,
+        peak.saturating_sub(budget),
+        "the most a boundary held past the budget is the frame's overrun: {held:?}"
+    );
+    assert!(
+        held.holder(flui_foundation::MemoryHolderKind::Paths) > 0,
+        "the paths were cached, so the hold ran, not idle"
+    );
+}
+
+/// An image the ledger evicts takes its bind group with it in the same
+/// pass, so no binding keeps the evicted texture alive until the next frame
+/// that draws an image. The recording that sampled it stays kept, under the
+/// same epoch: its splice checks the generations it holds (ADR-0461 §3).
+///
+/// Red-check: drop the purge from `FramePainter::follow_eviction` and the
+/// evicted image's binding stays.
+#[test]
+fn an_evicted_images_bind_group_does_not_keep_its_texture_alive() {
+    use crate::resources::texture_cache::TextureKey;
+    use flui_layer::SceneBuilder;
+    use flui_painting::{Canvas, paint::Image};
+
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+    let (target, _view) = crate::tests::support::create_target(
+        &device,
+        "Evicted Image Target",
+        64,
+        64,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let standalone = Image::from_rgba8(300, 300, vec![7; 300 * 300 * 4]);
+    let icon = Image::from_rgba8(8, 8, vec![9; 8 * 8 * 4]);
+    let mut canvas = Canvas::new();
+    canvas.draw_image(
+        standalone.clone(),
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        None,
+    );
+    canvas.draw_image(icon.clone(), Rect::from_xywh(32.0, 0.0, 8.0, 8.0), None);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let scene = builder.build();
+
+    painter.begin_frame().expect("the frame begins");
+    {
+        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
+        crate::layers::walk::record_scene(
+            scene.version(),
+            None,
+            crate::record::cache::CachePolicy::Enabled,
+            &mut dispatcher,
+        )
+        .expect("the images record");
+    }
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_texture(&target, &mut encoder)
+        .expect("the images draw");
+    painter.submit_encoder(encoder).expect("submit");
+    painter.finish_frame();
+    assert_eq!(
+        painter.cached_standalone_bind_group_count(),
+        2,
+        "one binding per drawn image"
+    );
+
+    // The next draw uses neither image, and a budget of nothing evicts both.
+    let recorded_at = painter.recording_cache.epoch();
+    assert!(recorded_at.is_some(), "the picture's recording is kept");
+    painter.begin_draw();
+    painter.memory_mut().set_explicit_budget(Some(0));
+    painter.memory_pass();
+    assert_eq!(
+        painter.recording_cache.epoch(),
+        recorded_at,
+        "an eviction leaves the recording epoch, so other recordings stay"
+    );
+    let cache = painter.texture_cache_mut();
+    assert!(!cache.textures_contains_test(&TextureKey::from_image(&standalone)));
+    assert!(!cache.textures_contains_test(&TextureKey::from_image(&icon)));
+    assert!(
+        !cache.has_atlas_texture(),
+        "the atlas page went with its last entry"
+    );
+    assert_eq!(
+        painter.cached_standalone_bind_group_count(),
+        0,
+        "no binding outlives the texture it binds"
+    );
+}
+
+/// An image with a range is charged its map's samples and its range's
+/// parameters beside its pixels, so the cache's budget sees the map.
+#[test]
+fn an_image_range_is_charged_to_its_texture_entry() {
+    use flui_painting::paint::{
+        GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    };
+    use flui_painting::styling::Color;
+
+    let (device, queue) = crate::tests::support::noop_device_and_queue();
+    let mut painter =
+        FramePainter::with_shared_device(device, queue, wgpu::TextureFormat::Rgba8Unorm, (64, 64));
+    let cache = painter.resources.texture_cache_mut();
+    let map = GainMapPixels::try_new(4, 4, GainMapChannels::Three, vec![200; 4 * 4 * 4])
+        .expect("a sample a pixel");
+    let gain_map = GainMap::try_new(map, GainMapMetadata::new(0.0, 2.0)).expect("in range");
+    // The range's parameters are six `Rgba32Float` texels.
+    let params = 6 * 16;
+    for (what, range, charged) in [
+        (
+            "a gain map",
+            ImageRange::GainMapped(gain_map),
+            4 * 4 * 4 + params,
+        ),
+        ("an HDR range", ImageRange::Hdr, params),
+    ] {
+        let image = Image::solid_color(8, 8, Color::WHITE)
+            .try_with_range(range)
+            .expect("the map fits its base");
+        let before = cache.memory_bytes();
+        let entry = cache
+            .load_image_with_options(&image, false)
+            .expect("the image uploads");
+        assert_eq!(entry.size_bytes, 8 * 8 * 4 + charged, "{what}");
+        assert_eq!(cache.memory_bytes() - before, 8 * 8 * 4 + charged, "{what}");
+    }
+}
+
+#[test]
+fn reclaim_critical_releases_glyph_bindings_and_replay_scratch() {
     use flui_foundation::memory::MemoryPressureLevel;
     use flui_painting::{paint::Paint, styling::Color};
 
@@ -4474,31 +4764,130 @@ fn reclaim_critical_releases_glyph_bind_group_and_replay_scratch() {
         Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::RED),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("render frame");
     painter.submit_encoder(encoder).expect("submit");
     painter.finish_frame();
-    painter.end_frame_maintenance();
 
     assert!(
-        painter.replay.glyph_bind_group.is_none(),
-        "finish_external_frame must release glyph_bind_group so atlas grows/resets drop old VRAM"
+        painter.replay.glyph_bindings.is_none(),
+        "finish_external_frame must release glyph_bindings so atlas grows/resets drop old VRAM"
     );
 
     // Simulate retained scratch capacity before Critical reclaim.
-    painter.replay.glyph_bind_group = Some(painter.glyph_atlas.bind_group().clone());
+    painter.replay.glyph_bindings = Some(painter.glyph_atlas.bindings().clone());
     painter.replay.reserve_scratch_for_test();
     assert!(painter.replay.retained_scratch_capacity() > 0);
+    let shader = flui_painting::paint::Shader::simple_linear(
+        flui_foundation::geometry::Offset::ZERO,
+        flui_foundation::geometry::Offset::new(32.0, 0.0),
+        flui_painting::styling::ColorRamp::from([Color::BLACK, Color::WHITE]),
+    );
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::RED).with_shader(shader),
+    );
+    assert!(painter.ramps.bytes() > 0);
 
     painter.reclaim(MemoryPressureLevel::Critical);
 
+    assert_eq!(painter.ramps.bytes(), 0);
+
     assert!(
-        painter.replay.glyph_bind_group.is_none(),
-        "Critical reclaim must drop glyph_bind_group alongside glyph_atlas.reset()"
+        painter.replay.glyph_bindings.is_none(),
+        "Critical reclaim must drop glyph_bindings alongside glyph_atlas.reset()"
     );
     assert_eq!(painter.replay.retained_scratch_capacity(), 0);
+}
+
+/// Transient reclaim drops pooled filter transients while keeping the texture
+/// cache and LUT cache warm; moderate pressure trims caches down to half the
+/// budget (including LUTs), and critical pressure clears both caches.
+///
+/// Red-check: evict `MemoryClass::Cache` in `FramePainter::release_transient`
+/// and the texture cache loses its entry; omit `LutCache` from
+/// `ReplayResources::memory_holders` and moderate/critical reclaim leaves LUTs
+/// held.
+#[cfg(feature = "testing")]
+#[test]
+fn transient_reclaim_keeps_the_texture_cache_and_trims_luts_moderately() {
+    use flui_foundation::{EngineMemory, MemoryHolderKind, memory::MemoryPressureLevel};
+    use flui_painting::paint::{ColorLut, Image};
+
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+    // Populate transient pool, texture cache, and LUT cache under the default
+    // budget so `begin_frame` does not evict the atlas before `release_transient`.
+    let image = Image::from_rgba8(16, 16, vec![200_u8; 16 * 16 * 4]);
+    painter.draw_image(
+        &image,
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        flui_painting::paint::BlendMode::SrcOver,
+    );
+    let lut = ColorLut::try_from_1d_rgba8([128_u8; 1024]).expect("valid 1D LUT");
+    let _ = painter
+        .replay_resources
+        .get_or_upload_lut(&device, &queue, &lut);
+    painter.hold_frame_textures();
+
+    let held_by = |snapshot: &EngineMemory, kind: MemoryHolderKind| snapshot.holder(kind);
+
+    // Advance the draw tick so cache entries are older than `now` and eligible
+    // for LRU eviction on moderate pressure.
+    painter.begin_frame().expect("advance draw tick");
+    painter.finish_frame();
+
+    // 1. Transient reclaim empties the layer pool while keeping texture cache
+    //    and LUT cache entries intact.
+    painter.release_transient();
+    let after_transient = painter.memory_snapshot();
+    assert_eq!(
+        held_by(&after_transient, MemoryHolderKind::LayerTextures),
+        0,
+        "transient reclaim must empty the layer pool"
+    );
+    assert!(
+        held_by(&after_transient, MemoryHolderKind::Images) > 0,
+        "transient reclaim must keep the texture cache warm"
+    );
+    assert!(
+        held_by(&after_transient, MemoryHolderKind::ColorLuts) > 0,
+        "transient reclaim must keep LUTs before pressure eviction"
+    );
+
+    // 2. Moderate reclaim trims caches (including LUTs) down to half the budget.
+    painter.memory_mut().set_explicit_budget(Some(1024));
+    painter.reclaim(MemoryPressureLevel::Moderate);
+    let after_moderate = painter.memory_snapshot();
+    assert_eq!(
+        held_by(&after_moderate, MemoryHolderKind::ColorLuts),
+        0,
+        "moderate reclaim must trim older LUT entries when over half budget"
+    );
+
+    // 3. Re-upload LUT and confirm critical reclaim empties both caches.
+    let _ = painter
+        .replay_resources
+        .get_or_upload_lut(&device, &queue, &lut);
+    painter.reclaim(MemoryPressureLevel::Critical);
+    let after_critical = painter.memory_snapshot();
+    assert_eq!(
+        held_by(&after_critical, MemoryHolderKind::Images),
+        0,
+        "critical reclaim must clear the texture cache"
+    );
+    assert_eq!(
+        held_by(&after_critical, MemoryHolderKind::ColorLuts),
+        0,
+        "critical reclaim must clear the LUT cache"
+    );
 }
 
 /// An arc drawn under a rounded clip names that clip's slot of the segment's
@@ -4540,18 +4929,14 @@ fn arc_reads_its_rounded_clip_from_the_table() {
 fn segments_under_one_clip(
     clip: impl FnOnce(&mut FramePainter),
     objects: usize,
-) -> crate::error::Result<(crate::frame::encoder::GpuWork, Vec<u8>)> {
+) -> crate::error::Result<(crate::device::encoder::GpuWork, Vec<u8>)> {
     use flui_painting::{paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
     let domain = crate::device::domain::DeviceDomain::with_limits(
         Arc::clone(&device),
         Arc::clone(&queue),
         crate::device::domain::PreparedIrLimits {
-            cost: crate::device::domain::PreparedCost {
-                gpu_bytes: 40_000,
-                cpu_bytes: 4_000_000,
-                objects,
-            },
+            cost: crate::device::domain::PreparedCost::objects(objects),
             ..Default::default()
         },
     );
@@ -4563,7 +4948,7 @@ fn segments_under_one_clip(
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4588,7 +4973,11 @@ fn segments_under_one_clip(
         );
         painter.finish_current_segment();
     }
-    let rendered = painter.render_to_view(&view, &mut encoder);
+    let rendered = painter.render_to_view_with_load(
+        &view,
+        wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+        &mut encoder,
+    );
     let work = encoder.work();
     rendered?;
     painter.submit_encoder(encoder)?;
@@ -4666,7 +5055,7 @@ fn degenerate_shapes_draw_no_pixels_and_non_finite_shapes_refuse() {
     ] {
         painter.begin_frame().expect("frame begins");
         draw_bad(&mut painter, &fill);
-        let mut enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut enc = crate::device::encoder::FrameEncoder::new(&device, None);
         let err = painter.render_to_view(&view, &mut enc);
         assert!(
             matches!(

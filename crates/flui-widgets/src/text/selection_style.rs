@@ -1,6 +1,7 @@
 //! [`SelectionStyle`]: how selected static text is highlighted, and
 //! [`DefaultSelectionStyle`], which sets it for a subtree.
 
+use flui_foundation::CreationSite;
 use flui_painting::styling::Color;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, ViewExt, impl_inherited_view};
@@ -35,6 +36,7 @@ impl SelectionStyle {
 
 impl Default for SelectionStyle {
     /// A translucent blue, dimmed to a translucent grey.
+    #[track_caller]
     fn default() -> Self {
         Self::new(
             Color::rgba(51, 153, 255, 102),
@@ -49,14 +51,17 @@ impl Default for SelectionStyle {
 pub struct DefaultSelectionStyle {
     style: SelectionStyle,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl DefaultSelectionStyle {
     /// `style` for the areas in `child`.
+    #[track_caller]
     pub fn new(style: SelectionStyle, child: impl IntoView) -> Self {
         Self {
             style,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -83,4 +88,4 @@ impl InheritedView for DefaultSelectionStyle {
     }
 }
 
-impl_inherited_view!(DefaultSelectionStyle);
+impl_inherited_view!(DefaultSelectionStyle, site = site);

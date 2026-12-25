@@ -33,11 +33,17 @@
 //! `codesign` finds it) and what the bundle claims ([`profile`]). [`Plan::sign`] runs after the bundle is
 //! staged in its scratch directory and before it is published: the same
 //! bytes written into the bundle, then `codesign` on each nested item and on
-//! the bundle, then `codesign --verify` ([`codesign`]).
+//! the bundle, then `codesign --verify` ([`codesign`]). With `--notarize` a
+//! macOS bundle then goes to Apple's notary service before it is published ([`notary`]).
 
 mod codesign;
 mod entitlements;
 mod identity;
+#[cfg_attr(
+    not(any(target_os = "macos", test)),
+    expect(dead_code, reason = "only a Mac stages the bundle that is notarised")
+)]
+mod notary;
 mod plan;
 mod profile;
 #[cfg(test)]
@@ -48,6 +54,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use identity::{Identity, TeamId};
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use notary::DEADLINE as NOTARY_DEADLINE;
+#[cfg(test)]
+pub(crate) use notary::sample as sample_notary;
+pub(crate) use notary::{Error as NotaryError, Notary};
 pub(crate) use plan::{
     BundlePlan, BundlePlatform, Mode, Plan, ProfilePrefix, profile_app_id_prefix,
 };
@@ -79,6 +90,9 @@ pub(crate) struct Settings {
 pub(crate) enum Signature {
     /// With the certificate `[signing.apple] identity` names.
     Signed,
+    /// With that certificate, and notarised by Apple: Gatekeeper opens a copy
+    /// that came over the network.
+    Notarised,
     /// Ad hoc: no certificate, so it runs only on the Simulator or the Mac
     /// that built it.
     AdHoc,
@@ -90,6 +104,7 @@ impl std::fmt::Display for Signature {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Signed => "signed with the application's certificate",
+            Self::Notarised => "signed with the application's certificate and notarised",
             Self::AdHoc => "signed ad hoc",
             Self::Unsigned => "unsigned",
         })

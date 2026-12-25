@@ -10,8 +10,8 @@
 //! [`describe_approximate_paint_clip`](crate::traits::RenderObject::describe_approximate_paint_clip).
 //! The input-region walk and the presented-node walk compose through them, and
 //! [`PipelineOwner::presented_placement`] answers one node by them, so none of the three
-//! disagrees on what is drawn where. Every hook they call is pure in `(self, size)` and runs no
-//! user code.
+//! disagrees on what is drawn where. The hooks they call are the render objects' own, pure in
+//! `(self, size)`; one that panics unwinds out of the walk.
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
@@ -76,11 +76,11 @@ impl PipelineOwner {
             let parent_id = self.render_tree.parent(id)?;
             let parent = self.render_tree.get(parent_id)?;
             let placement = self.placement_under(root, parent_id, parent)?;
-            let slot = parent.children().iter().position(|&child| child == id)?;
+            let slot = self.render_tree.child_index(parent_id, id)?;
             if !self.last_paint_drew_slot(parent_id, slot) {
                 return None;
             }
-            self.child_placement((parent_id, parent), slot, (id, node), placement)
+            self.child_placement((parent_id, parent), slot, (id, node), placement, None)
         })
     }
 
@@ -177,11 +177,7 @@ impl PipelineOwner {
             // One of the two is the other's ancestor.
             return false;
         };
-        let Some(ancestor) = self.render_tree.get(a_at) else {
-            return false;
-        };
-        let children = ancestor.children();
-        let slot_of = |child: RenderId| children.iter().position(|&id| id == child);
+        let slot_of = |child: RenderId| self.render_tree.child_index(a_at, child);
         let (Some(a_slot), Some(b_slot)) = (slot_of(a_branch), slot_of(b_branch)) else {
             return false;
         };
@@ -201,7 +197,9 @@ impl PipelineOwner {
     /// from `parent`'s own `placement`: the parent's clip for the slot mapped through the
     /// parent's transform (an unmappable clip hides the child rather than lifting the
     /// limit), then the parent's paint transform for the slot and the child's follower
-    /// placement. `None` when the parent has no laid-out size, did not place the child in
+    /// placement. `tracked` stands in for the parent's paint transform where a motion track
+    /// moves its content and the caller reads it at a time of its own; without it a track is
+    /// read at rest. `None` when the parent has no laid-out size, did not place the child in
     /// its current layout, or the mapping is not finite.
     pub(super) fn child_placement(
         &self,
@@ -209,6 +207,7 @@ impl PipelineOwner {
         slot: usize,
         (child_id, child): (RenderId, &RenderNode),
         placement: PresentedPlacement,
+        tracked: Option<Matrix4>,
     ) -> Option<PresentedPlacement> {
         let size = parent.laid_out_size()?;
         if !child.was_placed_by(parent_id, parent.layout_generation()) {
@@ -220,7 +219,13 @@ impl PipelineOwner {
             clip = clip.intersect(&mapped).unwrap_or(Rect::ZERO);
         }
         let mut transform = placement.transform;
-        parent.apply_paint_transform(slot, child.offset(), &mut transform)?;
+        if let Some(tracked) = tracked {
+            let offset = child.offset();
+            // A layer is drawn on the plane of the one around it, as `apply_paint_transform` has it.
+            transform *= tracked.flattened() * Matrix4::translation(offset.dx, offset.dy, 0.0);
+        } else {
+            parent.apply_paint_transform(slot, child.offset(), &mut transform)?;
+        }
         self.compose_follower_placement(child_id, &mut transform);
         if transform
             .to_col_major_array()

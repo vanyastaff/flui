@@ -360,6 +360,46 @@ pub(crate) fn pull_past_threshold_refreshes_once() {
     }
 }
 
+/// Content smaller than the window on both axes is pulled from anywhere in the window: the room
+/// beside and below it belongs to the scroll view.
+pub(crate) fn a_pull_beside_short_content_refreshes() {
+    for device in DEVICES {
+        let inbox = Inbox::new();
+        let refreshes = Rc::clone(&inbox.refreshes);
+        let mut t = show(
+            300.0,
+            300.0,
+            RefreshIndicator::new(
+                alternatives(),
+                SingleChildScrollView::new()
+                    .controller(inbox.list.clone())
+                    .child(SizedBox::new(100.0, 40.0)),
+            )
+            .controller(inbox.refresh.clone())
+            .on_refresh(move |_ctx| {
+                refreshes.started.set(refreshes.started.get() + 1);
+                std::future::ready(())
+            }),
+        );
+        let points = line(at(250.0, 100.0), at(250.0, 280.0), 10);
+        let most = drag_watching(
+            &mut t,
+            &inbox,
+            device,
+            &points,
+            FRAME,
+            Duration::from_millis(300),
+        );
+        assert!(
+            most >= 80.0,
+            "{device:?}: the drag pulled past the threshold, {most}"
+        );
+        t.settle();
+        assert_eq!(inbox.started(), 1, "{device:?}: the release refreshes");
+        t.finish();
+    }
+}
+
 /// Under a `RefreshIndicatorStyle` the style builds the indicator from the
 /// phase: the pull's share of the threshold grows with the pull, capped at
 /// one, and the release that refreshes asks for the refreshing indicator.

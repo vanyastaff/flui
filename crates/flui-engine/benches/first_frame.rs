@@ -7,9 +7,10 @@
 //! run it in a loop for a distribution, with the driver's own disk cache off for a cold start
 //! (Mesa: `MESA_SHADER_CACHE_DISABLE=true`).
 //!
-//! `FLUI_BENCH_BUILD_MS` stands for the application's first build between the
-//! device and the first frame (default 0): the pipeline warm-up overlaps it
-//! (ADR-0420 §2), so the first capture waits only for what is left.
+//! `FLUI_BENCH_BUILD_MS` stands for the application's first build between the device and the
+//! first frame (default 0). Nothing is built during it here: a renderer without a window orders
+//! the registered programs alone (ADR-0513 §4), and this one registers none, so the first
+//! capture builds each pipeline it draws with.
 use std::time::{Duration, Instant};
 
 use flui_engine::HeadlessRenderer;

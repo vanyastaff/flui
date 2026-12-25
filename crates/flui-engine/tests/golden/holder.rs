@@ -51,7 +51,14 @@ pub(crate) fn hold(
     let rgba = renderer
         .render_scene(scene, size)
         .unwrap_or_else(|error| panic!("{name}: the scene does not render: {error}"));
-    let frame = GoldenFrame::try_new(name, size.0, size.1, &rgba)
+    hold_rgba(renderer, name, size, &rgba);
+}
+
+/// Holds already-captured tightly-packed `rgba` pixels (such as from a
+/// [`ScriptedWindowSlot`](flui_engine::testing::ScriptedWindowSlot)) against
+/// the reference named `name`.
+pub(crate) fn hold_rgba(renderer: &HeadlessRenderer, name: &str, size: (u32, u32), rgba: &[u8]) {
+    let frame = GoldenFrame::try_new(name, size.0, size.1, rgba)
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     let store = GoldenStore::open(STORE).unwrap_or_else(|error| panic!("{error}"));
     let info = renderer.adapter_info();

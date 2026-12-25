@@ -45,10 +45,12 @@ impl Default for ImageCacheConfig {
 }
 
 impl ImageCacheConfig {
-    /// Keep at most `bytes` of decoded pixels (`width * height * 4` per
-    /// image), of the encoded bytes an entry keeps to decode a larger size
-    /// from, and of the encoded bytes a source in memory keeps alive while
-    /// its image is kept.
+    /// Keep at most `bytes` of decoded pixels (the image's
+    /// [`held_bytes`](flui_painting::paint::Image::held_bytes): `width * height * 4`
+    /// per RGBA8 image, `* 8` per `Rgba16Float` one, and a gain map's samples beside
+    /// its base), of the encoded bytes an entry
+    /// keeps to decode a larger size from, and of the encoded bytes a source in
+    /// memory keeps alive while its image is kept.
     ///
     /// The least recently used images go first once the total passes it.
     /// The kept encoded bytes go before the pixels: an image is kept with its

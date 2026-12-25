@@ -18,21 +18,20 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::drag::{
     DragAndDrop, DragIdentity, DragPoint, DragView, DropReceiver, DropReceiverSlot, SpringLoading,
 };
-use flui_interaction::pointer::HitTestBehavior;
-use flui_interaction::pointer::LocalPayloadTarget;
+use flui_interaction::pointer::{HitMetadata, HitTestBehavior, LocalPayloadTarget};
 use flui_objects::RenderMetadata;
 use flui_platform::transfer::data::{DropFeedback, TransferActions};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{
-    Child, EventContext, EventOutcome, RebuildHandle, RenderObjectContext, RenderView,
-    WriterSource, impl_render_view,
+    Child, EventContext, EventOutcome, RebuildHandle, RenderObjectContext, WriterSource,
+    impl_render_view,
 };
 
 use super::actions::{Action, ActionOutcome, Actions, PasteTextIntent};
@@ -40,6 +39,7 @@ use super::gesture_alternatives::{
     AlternativeKind, CommandAppearance, GestureAlternatives, GestureAlternativesError,
 };
 use crate::localization::Directionality;
+use flui_view::handler::Handler;
 
 /// Whether drags hover a [`DropTarget`], and what a drop would do: what its
 /// builder shows.
@@ -89,6 +89,8 @@ pub struct DropTarget {
     on_leave: Option<LeaveFn>,
     spring_loading: Option<SpringLoading>,
     on_spring_loaded: Option<SpringFn>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for DropTarget {
@@ -140,6 +142,7 @@ impl DropTarget {
     /// # Errors
     ///
     /// [`GestureAlternativesError::EmptyLabel`] for a paste without a label.
+    #[track_caller]
     pub fn try_new(
         commands: DropCommands,
         accept: impl Fn(&DragView<'_>) -> Option<TransferActions> + 'static,
@@ -153,11 +156,13 @@ impl DropTarget {
             on_leave: None,
             spring_loading: None,
             on_spring_loaded: None,
+            site: CreationSite::here(),
         })
     }
 
     /// A target without commands of its own: the widget around it mounts the
     /// alternatives its drops need (a reorderable row's moves).
+    #[track_caller]
     pub(crate) fn bare(
         accept: impl Fn(&DragView<'_>) -> Option<TransferActions> + 'static,
         builder: impl Fn(DropHover) -> BoxedView + 'static,
@@ -170,6 +175,7 @@ impl DropTarget {
             on_leave: None,
             spring_loading: None,
             on_spring_loaded: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -195,13 +201,15 @@ impl DropTarget {
     /// dropped and the action it was dropped with. A paste is dropped at the
     /// target's reading-start top corner.
     #[must_use]
+    #[track_caller]
     pub fn on_drop<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &DragView<'_>, DragPoint, TransferActions) -> R + 'static,
         R: EventOutcome,
     {
+        let handler = Handler::new(callback);
         self.on_drop = Some(Rc::new(move |ctx, drag, at, action| {
-            callback(ctx, drag, at, action).report();
+            handler.enter(ctx)(ctx, drag, at, action).report();
         }));
         self
     }
@@ -217,13 +225,17 @@ impl DropTarget {
     /// Spring-load: once a drag has hovered the target for `policy`'s delay,
     /// `callback` runs, once per hover (it opens a folder, switches a tab).
     #[must_use]
+    #[track_caller]
     pub fn spring_loaded<F, R>(mut self, policy: SpringLoading, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &DragView<'_>) -> R + 'static,
         R: EventOutcome,
     {
         self.spring_loading = Some(policy);
-        self.on_spring_loaded = Some(Rc::new(move |ctx, drag| callback(ctx, drag).report()));
+        let handler = Handler::new(callback);
+        self.on_spring_loaded = Some(Rc::new(move |ctx, drag| {
+            handler.enter(ctx)(ctx, drag).report();
+        }));
         self
     }
 }
@@ -276,6 +288,7 @@ impl TargetReceiver {
             .schedule(flui_view::RebuildReason::StateChange);
     }
 
+    #[track_caller]
     fn write(&self, invoke: impl FnOnce(&mut EventContext<'_>)) {
         self.writer.write(invoke);
     }
@@ -489,58 +502,51 @@ struct ReceiverAnchor {
 }
 
 impl ReceiverAnchor {
-    fn publish(&self, ctx: &RenderObjectContext<'_>, render_object: &mut RenderMetadata) {
+    /// Registers the receiver and answers its ticket; `None` without an owner lane.
+    fn publish(&self, ctx: &RenderObjectContext<'_>) -> Option<LocalPayloadTarget> {
         let slot = DropReceiverSlot(Rc::clone(&self.receiver) as Rc<dyn DropReceiver>);
         let payload: Rc<dyn Any> = Rc::new(slot);
         match ctx.register_local_payload(payload) {
             Ok(target) => {
                 *self.ticket.ticket.borrow_mut() = Some(target.clone());
-                render_object.set_metadata(Some(target));
+                Some(target)
             }
-            Err(error) => tracing::debug!(
-                ?error,
-                "drop target mounted without an owner lane; drags cannot find it yet"
-            ),
+            Err(error) => {
+                tracing::debug!(
+                    ?error,
+                    "drop target mounted without an owner lane; drags cannot find it yet"
+                );
+                None
+            }
         }
     }
 }
 
-impl RenderView for ReceiverAnchor {
+impl ConfiguredView for ReceiverAnchor {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMetadata;
+    type Render = RenderMetadata;
 
-    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderMetadata::new();
-        render_object.set_behavior(HitTestBehavior::Translucent);
-        self.publish(ctx, &mut render_object);
-        render_object
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // The receiver is the state's own for its whole life, so the ticket
-        // registered at mount still names it.
-        if render_object.metadata_as::<LocalPayloadTarget>().is_none() {
-            self.publish(ctx, render_object);
-        }
-        flui_rendering::RenderUpdateImpact::NONE
+        shown: Option<&RenderMetadata>,
+    ) -> RenderMetadata {
+        // The receiver is the state's own for its whole life, so the ticket registered at mount
+        // still names it.
+        let ticket = shown
+            .and_then(RenderMetadata::metadata)
+            .cloned()
+            .or_else(|| self.publish(ctx).map(HitMetadata::new));
+        RenderMetadata::new(ticket, HitTestBehavior::Translucent)
     }
 
-    fn did_unmount_render_object(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().cloned()
-            && let Err(error) = ctx.unregister_local_payload(target)
+    fn unmounted(&self, ctx: &RenderObjectContext<'_>, last: &RenderMetadata) {
+        if let Some(ticket) = last.metadata_as::<LocalPayloadTarget>()
+            && let Err(error) = ctx.unregister_local_payload(ticket.clone())
         {
             tracing::debug!(?error, "drop target receiver was already unregistered");
         }
         *self.ticket.ticket.borrow_mut() = None;
-        render_object.clear_metadata();
     }
 
     flui_view::single_child_view_children!();

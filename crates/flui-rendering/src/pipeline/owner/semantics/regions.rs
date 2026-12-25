@@ -1,15 +1,20 @@
 //! The identities of the semantics nodes that regions of a render node host, and the callbacks a
 //! pass retains while it assembles them.
 
-use flui_foundation::arena::FrameArena;
+use flui_foundation::arena::{FrameArena, FrameVec};
 use flui_foundation::geometry::Rect;
 use flui_foundation::{RenderId, SlotSet};
 use flui_semantics::SemanticsConfiguration;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use crate::{error::SemanticsError, storage::RenderTree};
 
-use super::{BuiltSemanticsNode, SemanticsPlan, graft::GraftScratch};
+use super::super::paint_poison::PaintPoison;
+use super::BuiltSemanticsNode;
+use super::kept::{KeptSubtrees, SubtreeRecord};
+use super::marks::{MarkedPaths, Standing};
+use super::text_runs::TextRunIdentities;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum RegionPlacement {
@@ -30,15 +35,6 @@ pub(super) enum SemanticsSource {
     Region(RegionSource),
 }
 
-/// A text run's full identity (ADR-0204): an edit that changes any part gives
-/// the run a new identity, so an old position never lands on other text.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct TextRunKey {
-    field: SemanticsSource,
-    ordinal: usize,
-    start: usize,
-    text: Box<str>,
-}
 /// The pipeline keeps the authority across accessibility disable/enable and
 /// owner replacement. Only a successfully assembled scope retires missing keys.
 #[derive(Debug, Default)]
@@ -50,34 +46,19 @@ pub(in crate::pipeline::owner) struct RegionIdentities {
     announcements: Option<flui_semantics::Announcements>,
     /// The identity space ran out before the announcer nodes were minted.
     announcements_exhausted: bool,
-    /// Each field's text runs and their identities, kept while the run is
-    /// the same: the same node, place, start and text.
-    text_runs: FxHashMap<TextRunKey, flui_semantics::SemanticsRegionId>,
-    /// The identity space ran out before a field's runs were given theirs.
-    text_runs_exhausted: bool,
-    /// The fields a pass rebuilt while runs were kept, empty between passes
-    /// and kept for the same reason as the lists below.
-    rebuilt_fields: FxHashSet<SemanticsSource>,
+    text_runs: TextRunIdentities,
     /// The render nodes the last assembly walk visited, kept between passes
     /// so a pass reuses the table instead of growing a new one.
     pub(super) visited: SlotSet<RenderId>,
-    /// A pass's marked nodes, its placement anchors, and the buffers of the
-    /// placement walk and the graft plan, kept between passes for the same
-    /// reason.
-    pub(super) marked: Vec<RenderId>,
-    pub(super) placed: Vec<RenderId>,
-    pub(super) graft_scratch: GraftScratch,
-    /// The published nodes that are not contained (see
-    /// [`BuiltSemanticsNode::contained`](super::BuiltSemanticsNode::contained)), which a graft compares its anchor
-    /// with. Its table is kept between passes, as the lists above are.
-    pub(super) uncontained: FxHashSet<flui_foundation::SemanticsId>,
-    /// Whether `uncontained` describes the published tree: false until a
-    /// full assembly publishes it here.
-    pub(super) containment_known: bool,
+    /// The nodes marked for the pass and the ways to them, kept for its tables.
+    pub(super) marks: MarkedPaths,
+    /// The subtrees the next pass may keep. Taken out while a pass changes the arena, so a panic
+    /// there leaves none and the next pass walks everything.
+    pub(in crate::pipeline::owner) kept: KeptSubtrees,
     /// Set by a test that measures a pass and so must not pay for
-    /// [`check_placement_against_rebuild`](super::graft::check_placement_against_rebuild).
+    /// [`check_against_a_full_walk`](super::full_walk_check::check_against_a_full_walk).
     #[cfg(any(test, feature = "testing"))]
-    skip_placement_check: bool,
+    skip_full_walk_check: bool,
 }
 
 pub(super) struct AssemblyRegions<'f> {
@@ -91,6 +72,9 @@ pub(super) struct AssemblyRegions<'f> {
     /// a [`SlotSet`], since emptying it costs what it holds, where a hash
     /// table's clear walks every bucket the largest pass grew.
     pub(super) visited: SlotSet<RenderId>,
+    /// The render objects whose paint panicked: the frame drew none of their children, so
+    /// the walks visit none of them either (ADR-0478 §4).
+    pub(super) paint_poison: &'f PaintPoison,
     pub(super) authored: FxHashSet<RegionSource>,
     pub(super) duplicate: Option<RegionSource>,
     pub(super) invalid_sort_key: Option<RenderId>,
@@ -99,6 +83,15 @@ pub(super) struct AssemblyRegions<'f> {
     /// takes them. Kept beside the nodes, not in them: few regions have any,
     /// and every node the pass builds would pay for the field.
     pub(super) hit_rects: FxHashMap<RegionSource, Vec<Rect<f64>>>,
+    /// The records this pass made of the children it walked.
+    pub(super) staged: FrameVec<'f, (RenderId, SubtreeRecord)>,
+    pub(super) standing: Standing<'f>,
+    /// How many render nodes this pass described.
+    pub(super) described: usize,
+    /// The pass kept a subtree it has to see into, or one whose nodes are gone: it walks again.
+    pub(super) kept_too_much: bool,
+    /// How many children this pass took from the last one.
+    pub(super) kept_subtrees: usize,
     pub(super) callbacks: AssemblyCallbacks,
 }
 
@@ -109,34 +102,80 @@ impl<'f> AssemblyRegions<'f> {
         arena: &'f FrameArena,
         built: &'f FrameArena,
         mut visited: SlotSet<RenderId>,
+        paint_poison: &'f PaintPoison,
     ) -> Self {
         visited.clear();
         Self {
             arena,
             built,
             visited,
+            paint_poison,
             authored: FxHashSet::default(),
             duplicate: None,
             invalid_sort_key: None,
             hit_rects: FxHashMap::default(),
+            staged: Vec::new_in(built),
+            standing: Standing::new(built),
+            described: 0,
+            kept_too_much: false,
+            kept_subtrees: 0,
             callbacks: AssemblyCallbacks::default(),
+        }
+    }
+
+    /// Empties what a walk left, for a second one that keeps nothing. The handlers it met
+    /// stay pinned until the pass ends.
+    pub(super) fn start_over(&mut self) {
+        self.visited.clear();
+        self.authored.clear();
+        self.duplicate = None;
+        self.invalid_sort_key = None;
+        self.hit_rects.clear();
+        self.staged.clear();
+        self.standing.clear();
+        self.described = 0;
+        self.kept_too_much = false;
+        self.kept_subtrees = 0;
+    }
+
+    /// Drops the records staged from the `since`th on that list the node of `source`.
+    pub(super) fn forget_records_of(&mut self, source: SemanticsSource, since: usize) {
+        if let SemanticsSource::Render(id) = source {
+            let identity = flui_semantics::AccessibilityNodeId::from(id);
+            let mut index = since;
+            while let Some((_, record)) = self.staged.get(index) {
+                if record.lists(identity) {
+                    self.staged.swap_remove(index);
+                } else {
+                    index += 1;
+                }
+            }
         }
     }
 }
 
+/// The nodes a pass took out of the tree. A change that stops where it was made replaces one node.
+pub(super) type ReplacedNodes = SmallVec<[flui_semantics::SemanticsNode; 1]>;
+
 /// Pins executable ownership before folding can replace a receiver's handler
 /// or discard a blocked, clipped or fallback contributor. Topology and metadata
 /// remain ordinary temporary values; only the opaque captures need this custody.
+/// So do those of the nodes that left the tree, once the tree is whole again.
 #[derive(Default)]
 pub(super) struct AssemblyCallbacks {
-    handlers: Vec<flui_semantics::SemanticsActionHandler>,
+    actions: Vec<flui_semantics::SemanticsActionHandler>,
+    assistive_focus: Vec<flui_semantics::AssistiveFocusHandler>,
+    /// The nodes the pass took out of the tree.
+    pub(super) replaced: ReplacedNodes,
     pub(super) rejected: bool,
 }
 
 impl AssemblyCallbacks {
     pub(super) fn retain(&mut self, config: &SemanticsConfiguration) {
-        self.handlers
+        self.actions
             .extend(config.registered_action_handlers().cloned());
+        self.assistive_focus
+            .extend(config.assistive_focus_handlers().iter().cloned());
     }
 }
 
@@ -146,7 +185,13 @@ impl Drop for AssemblyCallbacks {
         if self.rejected {
             recovery.inherit_failure();
         }
-        for handler in std::mem::take(&mut self.handlers) {
+        for mut node in std::mem::take(&mut self.replaced) {
+            std::mem::take(node.config_mut()).retire(&mut recovery.scope());
+        }
+        for handler in std::mem::take(&mut self.actions) {
+            recovery.retire(handler);
+        }
+        for handler in std::mem::take(&mut self.assistive_focus) {
             recovery.retire(handler);
         }
         recovery.finish();
@@ -154,25 +199,18 @@ impl Drop for AssemblyCallbacks {
 }
 
 impl RegionIdentities {
-    /// Forgets which published nodes are contained, so no graft is planned
-    /// until a full assembly has published the tree again.
-    pub(in crate::pipeline::owner) fn forget_containment(&mut self) {
-        self.containment_known = false;
-        self.uncontained.clear();
-    }
-
-    /// Whether a pass that re-placed moved subtrees checks itself against a
-    /// rebuild: in debug builds with the `testing` feature, unless a test
+    /// Whether a pass that kept a subtree is checked against a walk of the
+    /// whole tree: in debug builds with the `testing` feature, unless a test
     /// turned it off.
     #[cfg(any(test, feature = "testing"))]
-    pub(super) fn checks_placement(&self) -> bool {
-        cfg!(debug_assertions) && !self.skip_placement_check
+    pub(super) fn checks_full_walk(&self) -> bool {
+        cfg!(debug_assertions) && !self.skip_full_walk_check
     }
 
-    /// Turns the debug placement check on or off.
+    /// Turns the check against a full walk on or off.
     #[cfg(any(test, feature = "testing"))]
-    pub(in crate::pipeline::owner) fn set_checks_placement(&mut self, checks: bool) {
-        self.skip_placement_check = !checks;
+    pub(in crate::pipeline::owner) fn set_checks_full_walk(&mut self, checks: bool) {
+        self.skip_full_walk_check = !checks;
     }
 
     /// The presentation's announcement queue, minting the two announcer
@@ -194,92 +232,23 @@ impl RegionIdentities {
         self.announcements.clone()
     }
 
-    /// Gives the text runs of every field `plan` builds their identities:
-    /// a run seen before keeps its own, a new one takes one from the source.
-    /// When the source is exhausted the field keeps its runs without
-    /// identities, so the owner publishes it without them and reports it.
-    /// A field the plan rebuilt forgets the runs it no longer has.
-    ///
-    /// The walk's stack lives in `scratch`. Which fields were rebuilt matters
-    /// only to runs kept from earlier passes, so with none kept the pass
-    /// records nothing.
-    pub(super) fn assign_text_runs(
+    /// Gives the text runs of every field `roots` build their identities
+    /// ([`TextRunIdentities`]). The walk's stack lives in `scratch`.
+    pub(super) fn assign_text_runs<'a, 'f: 'a>(
         &mut self,
-        plan: &mut SemanticsPlan<'_>,
+        roots: impl IntoIterator<Item = &'a mut BuiltSemanticsNode<'f>>,
         tree: &RenderTree,
         scratch: &FrameArena,
     ) {
-        let mut stack: Vec<&mut BuiltSemanticsNode<'_>, &FrameArena> = Vec::new_in(scratch);
-        match plan {
-            SemanticsPlan::Rebuild(root) => stack.extend(root.as_deref_mut()),
-            SemanticsPlan::Graft(grafts) => stack.extend(grafts.iter_mut().map(|(_, built)| built)),
-        }
-        let kept_runs = !self.text_runs.is_empty();
-        let mut rebuilt = std::mem::take(&mut self.rebuilt_fields);
-        debug_assert!(rebuilt.is_empty(), "BUG: a pass left its rebuilt fields");
-        let mut live = FxHashSet::default();
-        while let Some(node) = stack.pop() {
-            if kept_runs {
-                rebuilt.insert(node.source);
-            }
-            if let Some(content) = node.config.text_content() {
-                let keys: Vec<TextRunKey> = content
-                    .runs()
-                    .iter()
-                    .enumerate()
-                    .map(|(ordinal, run)| TextRunKey {
-                        field: node.source,
-                        ordinal,
-                        start: run.byte_range().start,
-                        text: run.text().into(),
-                    })
-                    .collect();
-                let missing: Vec<&TextRunKey> = keys
-                    .iter()
-                    .filter(|key| !self.text_runs.contains_key(*key))
-                    .collect();
-                match self.source.allocate(missing.len()) {
-                    Ok(ids) => {
-                        for (key, id) in missing.into_iter().zip(ids) {
-                            self.text_runs.insert(key.clone(), id);
-                        }
-                        let ids = keys.iter().map(|key| self.text_runs[key]).collect();
-                        let content = content
-                            .clone()
-                            .with_run_identities(ids)
-                            .expect("BUG: one identity is assigned per run");
-                        node.config.set_text_content(content);
-                    }
-                    Err(_) if !self.text_runs_exhausted => {
-                        self.text_runs_exhausted = true;
-                        tracing::error!(
-                            "semantics identity space exhausted: text fields publish without runs"
-                        );
-                    }
-                    Err(_) => {}
-                }
-                live.extend(keys);
-            }
-            stack.extend(node.children.iter_mut());
-        }
         let retained = &self.retained;
-        let identities = &mut self.source;
-        self.text_runs.retain(|key, id| {
-            let keep = live.contains(key)
-                || (!rebuilt.contains(&key.field)
-                    && match key.field {
-                        SemanticsSource::Render(id) => tree.contains(id),
-                        SemanticsSource::Region(source) => retained.contains_key(&source),
-                    });
-            if !keep {
-                let released = identities.release(*id);
-                debug_assert!(released, "BUG: a kept text run holds its identity");
-            }
-            keep
-        });
-        rebuilt.clear();
-        self.rebuilt_fields = rebuilt;
+        let stands = |field| match field {
+            SemanticsSource::Render(id) => tree.contains(id),
+            SemanticsSource::Region(source) => retained.contains_key(&source),
+        };
+        self.text_runs
+            .assign(roots, &mut self.source, stands, scratch);
     }
+
     /// Spends the identity source.
     #[cfg(any(test, feature = "testing"))]
     pub(in crate::pipeline::owner) fn exhaust(&mut self) {

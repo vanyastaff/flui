@@ -8,6 +8,7 @@ pub mod database;
 pub mod net;
 pub mod os;
 pub mod provider;
+pub mod security;
 pub mod view;
 pub mod webkit;
 

@@ -36,6 +36,8 @@ mod page_control;
 #[path = "page_scaffold.rs"]
 mod page_scaffold;
 
+mod performs;
+
 #[path = "refresh_indicator.rs"]
 mod refresh_indicator;
 #[path = "selection_handles.rs"]
@@ -288,6 +290,10 @@ fn theme_and_color_resolution() {
         (
             "cupertino_app::a nested media query resolves the app theme below it",
             cupertino_app::a_nested_media_query_resolves_the_app_theme_below_it,
+        ),
+        (
+            "cupertino_app::the window clears to the scaffold background",
+            cupertino_app::the_window_clears_to_the_scaffold_background,
         ),
         (
             "theme::every text role set on the theme reaches a reader",

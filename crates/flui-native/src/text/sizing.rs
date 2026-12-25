@@ -113,7 +113,7 @@ impl std::fmt::Debug for CapturedTextSizing {
 }
 
 impl CapturedTextSizing {
-    #[cfg(any(target_os = "android", target_os = "ios", test))]
+    #[cfg(any(target_os = "android", target_os = "ios", test, feature = "testing"))]
     pub(crate) fn new(
         native: Arc<dyn NativeTextSize>,
         valid: Arc<AtomicBool>,
@@ -171,6 +171,19 @@ where
     fn query(&self, request: TextSizeRequest) -> Result<TextSize, TextSizingCaptureError> {
         (self.0)(request)
     }
+}
+
+/// A capture that answers each size as it was authored, current while `valid` holds true.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn unscaled_capture(valid: Arc<AtomicBool>) -> CapturedTextSizing {
+    struct Unscaled;
+    impl NativeTextSize for Unscaled {
+        fn query(&self, request: TextSizeRequest) -> Result<TextSize, TextSizingCaptureError> {
+            Ok(request.size)
+        }
+    }
+    CapturedTextSizing::new(Arc::new(Unscaled), valid, std::thread::current().id())
 }
 
 #[cfg(test)]

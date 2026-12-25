@@ -167,21 +167,18 @@ pub type RouteChangeSink = Rc<dyn Fn(RouteChange)>;
 /// is handed stay `Send + Sync`, since an adapter calls them from the thread
 /// its platform speaks on, such as AT-SPI's D-Bus thread.
 pub trait PlatformAccessibility {
-    /// Hand the platform an update — incremental or self-contained.
+    /// Shows the platform an update of the window's tree.
     ///
-    /// `SemanticsOwner::flush` publishes incrementally: most updates carry
-    /// only the nodes that changed, with `TreeUpdate::tree` set to `None`.
-    /// An update whose `tree` metadata is present is the producer's promise
-    /// that it is **self-contained** (the initializing publish, a root
-    /// change, and every reconnect-driven `send_full_tree`) — the only kind
-    /// an implementation may retain to answer a late-activating screen
-    /// reader on its own.
+    /// Most updates are fragments: `SemanticsOwner::flush` sends the nodes that
+    /// changed, with `TreeUpdate::tree` set to `None`. An update that carries
+    /// `tree` stands alone (the first one, a change of root, and the answer to
+    /// `SemanticsOwner::send_full_tree`), and it is the only kind that can answer an
+    /// assistive technology which asks later.
     ///
-    /// Taken **by value** so an implementation can move it into the
-    /// platform's own update call instead of cloning. An implementation with
-    /// nothing attached simply drops it, which costs nothing the caller had
-    /// not already spent building it.
-    fn publish(&self, update: TreeUpdate);
+    /// Lent rather than given: an implementation copies it only for an adapter
+    /// that takes it, so a window nobody listens to pays for no copy. A fragment
+    /// must not reach an adapter that does not hold the tree it changes.
+    fn publish(&self, update: &TreeUpdate);
 
     /// Whether assistive technology is currently attached.
     ///
@@ -243,7 +240,7 @@ mod tests {
     }
 
     impl PlatformAccessibility for OwnerLocalAccessibility {
-        fn publish(&self, _: TreeUpdate) {
+        fn publish(&self, _: &TreeUpdate) {
             self.updates.set(self.updates.get() + 1);
         }
 
@@ -273,7 +270,7 @@ mod tests {
             updates: Rc::clone(&updates),
         });
         assert!(bridge.is_active());
-        bridge.publish(TreeUpdate {
+        bridge.publish(&TreeUpdate {
             nodes: Vec::new(),
             tree: None,
             tree_id: accesskit::TreeId::ROOT,

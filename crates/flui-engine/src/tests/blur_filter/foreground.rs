@@ -13,7 +13,7 @@ use flui_layer::{Scene, SceneBuilder, TransformLayer};
 use flui_painting::{
     Canvas,
     paint::Paint,
-    paint::{BlendMode, Clip, Image, ImageFilter, Path, Shader, TileMode},
+    paint::{BlendMode, BlurAxis, Clip, FilterLength, Image, ImageFilter, Path, Shader, TileMode},
     styling::Color,
 };
 
@@ -35,23 +35,33 @@ enum Filter {
 }
 
 impl Filter {
-    fn public(self) -> ImageFilter {
+    /// The filter a scene states to draw [`Self::direct`]'s kernels, which are
+    /// device pixels, under a scale of `(x, y)`: its lengths are the layer's.
+    fn stated(self, (x, y): (f32, f32)) -> ImageFilter {
+        let along = |scale: f32, device: f64| FilterLength::new(device / f64::from(scale));
+        let blur = |sigma_x: f64, sigma_y: f64| {
+            ImageFilter::blur_directional(along(x, sigma_x), along(y, sigma_y))
+        };
+        let radius = |device: f64| {
+            assert!(x == y, "one radius draws no two device radii");
+            along(x, device)
+        };
         match self {
-            Self::Blur(x, y) => ImageFilter::blur_directional(f64::from(x), f64::from(y)),
-            Self::DoubleBlur => ImageFilter::Compose(vec![ImageFilter::blur(4.0); 2]),
-            Self::Dilate => ImageFilter::dilate(4.0),
-            Self::Erode => ImageFilter::erode(2.0),
-            Self::MorphRadius(radius) => ImageFilter::dilate(f64::from(radius)),
-            Self::PublicSigma(sigma) => ImageFilter::blur(sigma),
+            Self::Blur(x, y) => blur(f64::from(x), f64::from(y)),
+            Self::DoubleBlur => ImageFilter::Compose(vec![blur(4.0, 4.0); 2]),
+            Self::Dilate => ImageFilter::dilate(radius(4.0)),
+            Self::Erode => ImageFilter::erode(radius(2.0)),
+            Self::MorphRadius(device) => ImageFilter::dilate(radius(f64::from(device))),
+            Self::PublicSigma(sigma) => blur(sigma, sigma),
             Self::ChainSigma(sigma) => ImageFilter::Compose(vec![
-                ImageFilter::blur(1.0),
-                ImageFilter::blur(f64::from(sigma)),
+                blur(1.0, 1.0),
+                blur(f64::from(sigma), f64::from(sigma)),
             ]),
             Self::Mixed => ImageFilter::Compose(vec![
-                ImageFilter::blur_directional(3.0, 2.0),
-                ImageFilter::dilate(2.0),
-                ImageFilter::erode(1.0),
-                ImageFilter::blur_directional(2.0, 3.0),
+                blur(3.0, 2.0),
+                ImageFilter::dilate(radius(2.0)),
+                ImageFilter::erode(radius(1.0)),
+                blur(2.0, 3.0),
             ]),
         }
     }
@@ -111,11 +121,11 @@ impl Filter {
                     tile_mode: TileMode::Decal,
                 },
                 ImageFilterPass::Morph {
-                    radius: 2.0,
+                    radius: [2.0; 2],
                     op: MorphOp::Dilate
                 },
                 ImageFilterPass::Morph {
-                    radius: 1.0,
+                    radius: [1.0; 2],
                     op: MorphOp::Erode
                 },
                 ImageFilterPass::Blur {
@@ -362,7 +372,7 @@ fn cases() -> Vec<Case> {
         ("radial_gradient", Primitive::RadialGradient),
         ("sweep_gradient", Primitive::SweepGradient),
         ("portable_gradient_plus", Primitive::Gradient),
-        ("advanced_gradient_multiply", Primitive::Gradient),
+        ("advanced_gradient_darken", Primitive::Gradient),
         ("external_image", Primitive::ExternalImage),
     ] {
         rows.push(Case {
@@ -394,23 +404,20 @@ fn source_paint(c: Case) -> Paint {
         Primitive::Gradient => Some(Shader::linear_gradient(
             Offset::new(c.rect.left(), c.rect.top()),
             Offset::new(c.rect.right(), c.rect.bottom()),
-            vec![Color::BLACK, Color::rgb(80, 20, 0)],
-            None,
+            [Color::BLACK, Color::rgb(80, 20, 0)],
             TileMode::Clamp,
         )),
         Primitive::RadialGradient => Some(Shader::radial_gradient(
             Offset::new(c.rect.center().x, c.rect.center().y),
             c.rect.width() * 0.5,
-            vec![Color::BLACK, Color::rgb(80, 20, 0)],
-            None,
+            [Color::BLACK, Color::rgb(80, 20, 0)],
             TileMode::Clamp,
             None,
             None,
         )),
         Primitive::SweepGradient => Some(Shader::sweep_gradient(
             Offset::new(c.rect.center().x, c.rect.center().y),
-            vec![Color::BLACK, Color::rgb(80, 20, 0)],
-            None,
+            [Color::BLACK, Color::rgb(80, 20, 0)],
             TileMode::Clamp,
             0.0,
             std::f64::consts::TAU,
@@ -423,7 +430,7 @@ fn source_paint(c: Case) -> Paint {
     );
     match c.name {
         "portable_gradient_plus" => paint.with_blend_mode(BlendMode::Plus),
-        "advanced_gradient_multiply" => paint.with_blend_mode(BlendMode::Multiply),
+        "advanced_gradient_darken" => paint.with_blend_mode(BlendMode::Darken),
         _ => paint,
     }
 }
@@ -591,7 +598,7 @@ fn scene(c: Case, pad: f64, filtered: bool) -> Scene {
         builder.push_clip_rect(Rect::from_xywh(-8.0, 0.0, 48.0, 32.0), Clip::HardEdge);
     }
     if filtered {
-        builder.push_image_filter(c.filter.public());
+        builder.push_image_filter(c.filter.stated(c.scale));
     }
     if matches!(c.scope, Scope::RoundedClip) {
         builder.push_clip_rrect(
@@ -613,7 +620,7 @@ fn scene(c: Case, pad: f64, filtered: bool) -> Scene {
             builder.push_opacity(0.5);
         }
         Scope::NestedFilter => {
-            builder.push_image_filter(ImageFilter::blur(1.0));
+            builder.push_image_filter(ImageFilter::blur(FilterLength::new(1.0)));
         }
         Scope::Plain | Scope::InnerClip | Scope::RoundedClip | Scope::PathClip => {}
     }
@@ -699,7 +706,7 @@ fn render_direct(
         &view,
         wgpu::Color::WHITE,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(painter.device(), None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(painter.device(), None);
     painter
         .render_to_texture(&texture, &mut encoder)
         .expect("foreground crop encodes");
@@ -862,26 +869,38 @@ fn foreground_filter_chains_match_independent_nested_layers() {
     let rows = [
         (
             "two blurs",
-            vec![ImageFilter::blur(2.0), ImageFilter::blur(2.0)],
+            vec![
+                ImageFilter::blur(FilterLength::new(2.0)),
+                ImageFilter::blur(FilterLength::new(2.0)),
+            ],
         ),
         (
             "different axis blurs",
             vec![
-                ImageFilter::blur_directional(3.0, 1.0),
-                ImageFilter::blur_directional(1.0, 3.0),
+                ImageFilter::blur_directional(FilterLength::new(3.0), FilterLength::new(1.0)),
+                ImageFilter::blur_directional(FilterLength::new(1.0), FilterLength::new(3.0)),
             ],
         ),
         (
             "blur then dilate",
-            vec![ImageFilter::blur(2.0), ImageFilter::dilate(2.0)],
+            vec![
+                ImageFilter::blur(FilterLength::new(2.0)),
+                ImageFilter::dilate(FilterLength::new(2.0)),
+            ],
         ),
         (
             "dilate then blur",
-            vec![ImageFilter::dilate(2.0), ImageFilter::blur(2.0)],
+            vec![
+                ImageFilter::dilate(FilterLength::new(2.0)),
+                ImageFilter::blur(FilterLength::new(2.0)),
+            ],
         ),
         (
             "erode after blur",
-            vec![ImageFilter::blur(3.0), ImageFilter::erode(1.0)],
+            vec![
+                ImageFilter::blur(FilterLength::new(3.0)),
+                ImageFilter::erode(FilterLength::new(1.0)),
+            ],
         ),
     ];
     let mut failures = Vec::new();
@@ -909,6 +928,9 @@ fn foreground_filter_chains_match_independent_nested_layers() {
     );
 }
 
+/// A pass whose length is not a finite one of zero or more, which no
+/// `ImageFilter` states, is refused by the painter that is given it, and the
+/// next frame draws.
 #[test]
 fn foreground_filter_invalid_parameters_refuse_and_recover() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -934,22 +956,10 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
             "negative infinite sigma",
             Filter::Blur(f32::NEG_INFINITY, 0.0),
         ),
-        (
-            "underflowing squared sigma",
-            Filter::Blur(f32::MIN_POSITIVE, 0.0),
-        ),
         ("negative morph radius", Filter::MorphRadius(-1.0)),
         ("nan morph radius", Filter::MorphRadius(f32::NAN)),
         ("infinite morph radius", Filter::MorphRadius(f32::INFINITY)),
         ("invalid chain pass", Filter::ChainSigma(f32::NAN)),
-        (
-            "unrepresentable filter footprint",
-            Filter::Blur(f32::MAX, 0.0),
-        ),
-        (
-            "public sigma narrowing underflow",
-            Filter::PublicSigma(1e-100),
-        ),
     ];
     for (name, filter) in invalid {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -962,35 +972,26 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
                 primitive: Primitive::Rect,
                 visible: true,
             };
-            let recorded_error = renderer
-                .render_scene(&scene(c, 0.0, true), (32, 32))
-                .expect_err("invalid filter must be refused through replay");
-            assert!(
-                matches!(recorded_error, crate::Error::InvalidGeometry(_)),
-                "{name}: unexpected replay error {recorded_error}"
+            painter.begin_frame().expect("invalid direct frame begins");
+            painter.save_layer_with_image_filter(filter.direct());
+            draw_source(&mut painter, c);
+            painter.restore_layer();
+            let (texture, _) = crate::tests::support::create_sampleable_target(
+                &device,
+                "invalid filter target",
+                32,
+                32,
+                wgpu::TextureFormat::Rgba8Unorm,
             );
-            if !matches!(filter, Filter::PublicSigma(_)) {
-                painter.begin_frame().expect("invalid direct frame begins");
-                painter.save_layer_with_image_filter(filter.direct());
-                draw_source(&mut painter, c);
-                painter.restore_layer();
-                let (texture, _) = crate::tests::support::create_sampleable_target(
-                    &device,
-                    "invalid filter target",
-                    32,
-                    32,
-                    wgpu::TextureFormat::Rgba8Unorm,
-                );
-                let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-                let error = painter
-                    .render_to_texture(&texture, &mut encoder)
-                    .expect_err("invalid direct filter must be refused");
-                painter.finish_frame();
-                assert!(
-                    matches!(error, crate::Error::InvalidGeometry(_)),
-                    "{name}: unexpected direct error {error}"
-                );
-            }
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+            let error = painter
+                .render_to_texture(&texture, &mut encoder)
+                .expect_err("invalid direct filter must be refused");
+            painter.finish_frame();
+            assert!(
+                matches!(error, crate::Error::InvalidGeometry(_)),
+                "{name}: unexpected direct error {error}"
+            );
             let healthy = Case {
                 name: "recovered",
                 filter: Filter::Blur(0.0, 0.0),
@@ -1017,6 +1018,69 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
     );
 }
 
+/// A sigma too small to show leaves its content as it is, one whose square
+/// underflows an `f32` included, and one past the largest the blur draws is
+/// drawn as that one. An animation that starts at nothing keeps its subtree
+/// on screen.
+#[test]
+fn a_blur_too_small_to_show_leaves_its_content_as_it_is() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let draw = |rect, filter, filtered| {
+        let case = Case {
+            name: "extreme sigma",
+            rect,
+            filter,
+            scale: (1.0, 1.0),
+            scope: Scope::Plain,
+            primitive: Primitive::Rect,
+            visible: true,
+        };
+        renderer
+            .render_scene(&scene(case, 0.0, filtered), (32, 32))
+            .expect("the frame presents")
+    };
+    let small = Rect::from_xywh(8.0, 8.0, 8.0, 8.0);
+    let unfiltered = draw(small, Filter::Blur(0.0, 0.0), false);
+    for (name, filter) in [
+        ("1e-100, zero as an f32", Filter::PublicSigma(1e-100)),
+        ("1e-30", Filter::PublicSigma(1e-30)),
+        ("1e-3", Filter::PublicSigma(1e-3)),
+        ("the least f32", Filter::Blur(f32::MIN_POSITIVE, 0.0)),
+    ] {
+        let drawn = draw(small, filter, true);
+        let changed = drawn.iter().zip(&unfiltered).position(|(a, b)| a != b);
+        assert_eq!(
+            changed, None,
+            "a sigma of {name} changed the content at this byte"
+        );
+    }
+    // Content that ends at the frame's middle, ten thousand pixels away on its other side: under
+    // the largest sigma it covers half of the pixels at its end, and a little more or less of those
+    // beside it.
+    let long = Rect::from_xywh(16.0 - 10_000.0, 0.0, 10_000.0, 32.0);
+    let within = draw(long, Filter::Blur(0.0, 0.0), false);
+    let spread = draw(long, Filter::Blur(f32::MAX, 0.0), true);
+    let miss = (0..32 * 32 * 4).find(|&at| {
+        let row = at / (32 * 4) * (32 * 4);
+        let inside = f64::from(within[row + at % 4]);
+        let ground = f64::from(within[row + 31 * 4 + at % 4]);
+        let past = f64::from((at % (32 * 4) / 4) as u32) + 0.5 - 16.0;
+        let share = 0.5 - past / (BlurAxis::MAX_SIGMA * std::f64::consts::TAU.sqrt());
+        let expected = ground + (inside - ground) * share;
+        (f64::from(spread[at]) - expected).abs() > 2.0
+    });
+    assert_eq!(
+        miss, None,
+        "the largest sigma draws half of its content here"
+    );
+}
+
+/// Prepared objects that admit the frame's targets but not a wide blur's
+/// passes.
+const FILTER_REFUSING_OBJECTS: usize = 24;
+
 #[test]
 fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
@@ -1025,10 +1089,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
         Arc::clone(&device),
         Arc::clone(&queue),
         PreparedIrLimits {
-            cost: PreparedCost {
-                gpu_bytes: 256 * 1024,
-                ..PreparedIrLimits::default().cost
-            },
+            cost: PreparedCost::objects(FILTER_REFUSING_OBJECTS),
             ..Default::default()
         },
     );
@@ -1069,14 +1130,14 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
                 32,
                 wgpu::TextureFormat::Rgba8Unorm,
             );
-            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
             let result = painter.render_to_texture(&texture, &mut encoder);
             painter.finish_frame();
             assert!(
                 matches!(
                     result,
                     Err(crate::Error::PreparedResourceLimit {
-                        resource: "GPU payload bytes",
+                        resource: "prepared objects",
                         ..
                     })
                 ),
@@ -1118,16 +1179,19 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
     let costly = Case {
         name: "cumulative sampling work",
         rect: Rect::from_xywh(-1000.0, -1000.0, 2032.0, 2032.0),
-        filter: Filter::Blur(1000.0, 1000.0),
+        filter: Filter::MorphRadius(512.0),
         scale: (1.0, 1.0),
         scope: Scope::Plain,
         primitive: Primitive::Rect,
         visible: true,
     };
     normal.begin_frame().expect("sampling work frame begins");
-    normal.save_layer_with_image_filter(costly.filter.direct());
-    draw_source(&mut normal, costly);
-    normal.restore_layer();
+    // Each reads 1056 pixels a side, which three passes an axis sample 62 times.
+    for _ in 0..16 {
+        normal.save_layer_with_image_filter(costly.filter.direct());
+        draw_source(&mut normal, costly);
+        normal.restore_layer();
+    }
     let (texture, _) = crate::tests::support::create_sampleable_target(
         &device,
         "sampling work target",
@@ -1135,7 +1199,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
         32,
         wgpu::TextureFormat::Rgba8Unorm,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     let result = normal.render_to_texture(&texture, &mut encoder);
     normal.finish_frame();
     assert!(
@@ -1146,7 +1210,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
                 ..
             })
         ),
-        "large valid filter must refuse sampling work before allocation: {result:?}"
+        "large valid filters must refuse sampling work before allocation: {result:?}"
     );
     let healthy = Case {
         name: "after sampling work refusal",

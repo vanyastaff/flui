@@ -2,10 +2,11 @@
 //! system's shortcuts, what the guard takes for the person's input, the pointer's events, screen
 //! mapping across displays, the window frame's projection, and the release gates.
 
+use std::time::Duration;
+
 use flui_driver::coordinates::{DevicePoint, WindowGeometry, to_device};
-use flui_driver::lane::macos::activity::{
-    self, LANE_TAG, Motion, Observed, PRIVATE_STATE, TapEvent, Watcher,
-};
+use flui_driver::lane::macos::activity::{self, LANE_TAG, Motion, Observed, TapEvent, Watcher};
+use flui_driver::lane::macos::front::{self, Ahead, Front};
 use flui_driver::lane::macos::held::{HeldKeys, KeyInput, Keystroke, TEXT_KEY};
 use flui_driver::lane::macos::keys::{self, KeyCode, KeyName, Modifier, TextStroke};
 use flui_driver::lane::macos::pointer::{
@@ -27,9 +28,11 @@ use flui_driver::protocol::geometry::{LogicalPoint, LogicalSize};
 use flui_driver::protocol::input::{PointerButton, PointerDevice};
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Isolation;
-use flui_driver::protocol::tree::{ElementId, Node, Tree, normalized_outline};
+use flui_driver::protocol::tree::{ElementId, Node, Preorder, Tree, normalized_outline};
 use flui_driver::protocol::wire::Role;
 use flui_driver::{Error, Result};
+
+use crate::trees::{root, top, window_of_leaves};
 
 #[test]
 fn a_key_name_maps_to_its_key_code_and_the_character_it_types() {
@@ -248,6 +251,206 @@ fn the_accessibility_api_folds_each_role_as_ui_automation_does_but_these() {
     );
 }
 
+/// The app is in front where its window is the frontmost one and it takes the keys: the process the system
+/// names, or where the system names none, what the app says of itself. A refusal says which of them is not so.
+#[test]
+fn what_is_ahead_of_the_app_is_told_as_it_is() {
+    /// The frontmost window's number, the process the system names, whether the app says that it is active.
+    type Read = (Option<u32>, Result<Option<i32>, String>, bool);
+    let deaf = || Err("the system took no message".to_owned());
+    let table: [(Read, Option<&str>); 9] = [
+        ((Some(7), Ok(Some(42)), true), None),
+        // The system names the process: what the app says is not asked.
+        ((Some(7), Ok(Some(42)), false), None),
+        ((Some(7), Ok(None), true), None),
+        ((Some(7), deaf(), true), None),
+        (
+            (Some(7), Ok(Some(5)), true),
+            Some("the app's window is in front and the keys go to process 5"),
+        ),
+        (
+            (Some(7), Ok(None), false),
+            Some(
+                "the app's window is in front, but the app is not the active one and the system names none",
+            ),
+        ),
+        (
+            (Some(7), deaf(), false),
+            Some(
+                "the app's window is in front, but the app is not the active one and the system names none \
+                 (the system took no message)",
+            ),
+        ),
+        (
+            (Some(8), Ok(Some(42)), true),
+            Some("the app's window is not in front (scenario (window 8) is)"),
+        ),
+        (
+            (None, Ok(Some(42)), true),
+            Some("the app's window is not in front"),
+        ),
+    ];
+    for ((front, focused, is_active), expected) in table {
+        let front = front.map(|number| {
+            let frame = PointRect::new(0.0, 0.0, 800.0, 628.0);
+            WindowInfo::new(number, 42, screen::NORMAL_LEVEL, frame, 1.0, "scenario")
+        });
+        let row = format!("{front:?}, {focused:?}, active: {is_active}");
+        let ahead = front::ahead((42, 7), front.as_ref(), focused, || is_active);
+        let told = ahead.map(|ahead| ahead.to_string());
+        assert_eq!(told.as_deref(), expected, "{row}");
+    }
+}
+
+/// A desktop [`front::come`] waits on: what each look answers, the last one again and again, how long a request
+/// and a rest take, and when the front stops being the lane's to ask for.
+struct Stage {
+    fronts: Vec<Front>,
+    request_takes: Duration,
+    /// From when on, and why.
+    disturbed: Option<(Duration, fn() -> Error)>,
+    asked_at: Vec<u128>,
+    waited: Duration,
+}
+
+impl front::Desktop for Stage {
+    fn look(&mut self) -> Result<Front> {
+        if self.fronts.len() > 1 {
+            return Ok(self.fronts.remove(0));
+        }
+        Ok(self.fronts[0].clone())
+    }
+
+    fn undisturbed(&mut self) -> Result<()> {
+        match self.disturbed {
+            Some((from, why)) if self.waited >= from => Err(why()),
+            _ => Ok(()),
+        }
+    }
+
+    fn ask(&mut self) {
+        self.asked_at.push(self.waited.as_millis());
+        self.waited += self.request_takes;
+    }
+
+    fn rest(&mut self) {
+        self.waited += Duration::from_millis(100);
+    }
+
+    fn waited(&self) -> Duration {
+        self.waited
+    }
+}
+
+/// A window that slides in with its space is not aimed at until it was at one place for a while, one that rests on
+/// its way is not taken for one that arrived, and one that never stands is refused.
+///
+/// Red-check: answer the first place read twice in a row and the slide that rests at 766 is where it stands.
+#[test]
+fn a_window_stands_where_it_stops_moving() {
+    let stood = |places: &[i32]| {
+        let (mut reads, mut rests) = (0, 0);
+        let place = || {
+            let at = places.get(reads).or(places.last()).copied();
+            reads += 1;
+            Ok(at.expect("a place"))
+        };
+        let rest = || {
+            rests += 1;
+            Ok(Duration::from_millis(20) * rests)
+        };
+        let stands = front::standing(place, rest);
+        (stands, rests)
+    };
+    assert!(matches!(stood(&[1320]), (Ok(1320), 5)));
+    let slide = [-682, 104, 766, 766, 1130, 1320];
+    assert!(matches!(stood(&slide), (Ok(1320), 10)));
+
+    let forever: Vec<i32> = (0..1000).collect();
+    let (stands, rests) = stood(&forever);
+    assert!(matches!(stands, Err(Error::Busy { .. })), "{stands:?}");
+    assert_eq!(Duration::from_millis(20) * rests, front::WITHIN);
+}
+
+/// The app is asked for the front again until it has it, half a second after the last request was answered, and no
+/// longer than the wait lasts. A window that goes ends the wait. So do a person who takes the desktop and a process
+/// asked to end, between two requests too: a key the lane holds is down until the wait is over.
+#[test]
+fn an_app_is_asked_to_the_front_until_it_is_there() {
+    let behind = || Front::Behind(Ahead::Process(5));
+    let ms = Duration::from_millis;
+    let stage = |fronts: Vec<Front>| Stage {
+        fronts,
+        request_takes: Duration::ZERO,
+        disturbed: None,
+        asked_at: Vec::new(),
+        waited: Duration::ZERO,
+    };
+    let come = |mut stage: Stage| {
+        let came = front::come(&mut stage);
+        (came, stage.asked_at, stage.waited)
+    };
+
+    let (came, asked_at, waited) = come(stage(vec![Front::Ours]));
+    assert!(matches!(came, Ok(Front::Ours)), "{came:?}");
+    assert_eq!((asked_at, waited), (vec![], ms(0)), "nothing is asked for");
+
+    // The first request is left at that: the second one brings it there.
+    let late = [vec![behind(); 7], vec![Front::Ours]].concat();
+    let (came, asked_at, waited) = come(stage(late));
+    assert!(matches!(came, Ok(Front::Ours)), "{came:?}");
+    assert_eq!((asked_at, waited), (vec![0, 500], ms(700)));
+
+    let (came, asked_at, waited) = come(stage(vec![behind()]));
+    assert_eq!(came.ok(), Some(behind()), "it never comes");
+    let every_half_second = vec![0, 500, 1000, 1500, 2000, 2500];
+    assert_eq!((asked_at, waited), (every_half_second.clone(), ms(3000)));
+
+    // An app that takes its time to answer is given as long after the answer as one that does not, and is looked at a
+    // moment after the last one, which came when the wait was over.
+    let slow = Stage {
+        request_takes: ms(700),
+        ..stage(vec![behind()])
+    };
+    let (came, asked_at, waited) = come(slow);
+    assert_eq!(came.ok(), Some(behind()), "it never comes");
+    assert_eq!((asked_at, waited), (vec![0, 1200, 2400], ms(3200)));
+
+    let gone = vec![behind(), behind(), Front::WindowGone];
+    let (came, asked_at, waited) = come(stage(gone));
+    assert_eq!(came.ok(), Some(Front::WindowGone));
+    assert_eq!(
+        (asked_at, waited),
+        (vec![0], ms(200)),
+        "it is not waited for"
+    );
+
+    let a_person = || Error::InterruptedByUser {
+        lane: "macos".to_owned(),
+        event: "a mouse move".to_owned(),
+    };
+    let an_end = || Error::AskedToEnd {
+        lane: "macos".to_owned(),
+    };
+    let whys: [fn() -> Error; 2] = [a_person, an_end];
+    for why in whys {
+        for (from, asks) in [
+            (0, vec![]),
+            (200, vec![0]),
+            (3000, every_half_second.clone()),
+        ] {
+            let disturbed = Stage {
+                disturbed: Some((ms(from), why)),
+                ..stage(vec![behind()])
+            };
+            let (came, asked_at, waited) = come(disturbed);
+            let refused = came.expect_err("the wait goes on").to_string();
+            assert_eq!(refused, why().to_string());
+            assert_eq!((asked_at, waited), (asks, ms(from)), "{refused}");
+        }
+    }
+}
+
 fn on_target() -> Landing {
     Landing::new(DevicePoint::new(10, 10), true, None)
 }
@@ -261,7 +464,7 @@ fn each_safety_rule_refuses_with_its_code() {
         (
             "the window is gone",
             Desk {
-                window_alive: false,
+                front: Front::WindowGone,
                 ..Desk::quiet()
             },
             None,
@@ -270,13 +473,12 @@ fn each_safety_rule_refuses_with_its_code() {
         (
             "another window in front",
             Desk {
-                in_front: false,
-                foreground: Some("Finder (window 7)".into()),
+                front: Front::Behind(Ahead::Window(Some("Finder (window 7)".into()))),
                 ..Desk::quiet()
             },
             None,
             Some(Refusal::NotForeground {
-                foreground: Some("Finder (window 7)".into()),
+                ahead: Ahead::Window(Some("Finder (window 7)".into())),
             }),
         ),
         (
@@ -336,7 +538,9 @@ fn each_safety_rule_refuses_with_its_code() {
     let codes: &[(Refusal, Option<ErrorCode>, Option<&str>)] = &[
         (Refusal::WindowGone, Some(ErrorCode::Gone), None),
         (
-            Refusal::NotForeground { foreground: None },
+            Refusal::NotForeground {
+                ahead: Ahead::Window(None),
+            },
             Some(ErrorCode::NotForeground),
             None,
         ),
@@ -703,6 +907,88 @@ fn keys_and_text_are_planned_against_what_the_lane_holds() {
     );
 }
 
+/// A second press of a key the lane holds is the keyboard's repeat of it, not another first
+/// press, so a held key stays one activation; a modifier has no repeat.
+#[test]
+fn a_second_press_of_a_held_key_repeats_it() {
+    let mut keys = HeldKeys::new();
+    post_all(&mut keys, &[input_down("Enter")]);
+    let again = keys.plan(&input_down("Enter"));
+    assert_eq!(again, [Keystroke::Repeat(keys::RETURN, None)]);
+    post_all(&mut keys, &[input_down("Enter")]);
+    assert_eq!(keys.held(), [keys::RETURN.0], "held once, let up once");
+    // The session, which the repeat went into, is to see its release; a key pressed once needs none.
+    let repeated = Keystroke::ReleaseRepeated(keys::RETURN, None);
+    assert_eq!(keys.plan(&input_up("Enter")), [repeated]);
+    let mut released = Vec::new();
+    let mut interrupted = keys.clone();
+    interrupted
+        .release_all(|stroke, _| {
+            released.push(stroke);
+            Ok(())
+        })
+        .expect("nothing refuses it");
+    assert_eq!(
+        released,
+        [repeated],
+        "an interrupted run releases it so too"
+    );
+    assert_eq!(interrupted, HeldKeys::new());
+    post_all(&mut keys, &[input_up("Enter")]);
+    assert_eq!(
+        keys.plan(&input_down("Enter")),
+        [Keystroke::Press(keys::RETURN, None)]
+    );
+    post_all(&mut keys, &[input_down("Enter")]);
+    let once = Keystroke::Release(keys::RETURN, None);
+    assert_eq!(keys.plan(&input_up("Enter")), [once], "pressed anew");
+    post_all(&mut keys, &[input_up("Enter")]);
+    // The Shift the lane added for a capital serves its repeats too.
+    post_all(&mut keys, &[input_down("A")]);
+    assert_eq!(
+        keys.plan(&input_down("A")),
+        [Keystroke::Repeat(KeyCode(0x00), Some('A'))]
+    );
+    assert_eq!(
+        keys.plan(&input_down("Shift")),
+        [Keystroke::Press(keys::SHIFT, None)]
+    );
+}
+
+/// Typed text presses and lets up keys the lane may hold already, repeated ones too: the session, which holds
+/// a repeated key until it sees its release, gets one.
+#[test]
+fn text_lets_a_repeated_key_up_the_way_its_repeats_went() {
+    let mut keys = HeldKeys::new();
+    post_all(&mut keys, &[input_down("Enter"), input_down("Enter")]);
+    let text = KeyInput::Text("\n\n".into());
+    let press = Keystroke::Press(keys::RETURN, None);
+    assert_eq!(
+        keys.plan(&text),
+        [
+            press,
+            Keystroke::ReleaseRepeated(keys::RETURN, None),
+            press,
+            Keystroke::Release(keys::RETURN, None),
+        ]
+    );
+    post_all(&mut keys, &[text]);
+    assert_eq!(keys.held(), [] as [u16; 0]);
+    // The key a run posted in part left down, repeated since: the next run's own release goes to the app alone.
+    let mut keys = HeldKeys::new();
+    let run = keys.plan(&KeyInput::Text("ab".into()));
+    let half = keys.deliver(run[0], &mut Delivered::default(), |_, _| {
+        Err(SendFailure::partly_sent(no_event()))
+    });
+    assert!(half.is_err());
+    post_all(&mut keys, &[input_down("a"), KeyInput::Text("ab".into())]);
+    assert_eq!(keys.held(), [TEXT_KEY.0], "the session still holds it");
+    assert_eq!(
+        keys.plan(&input_up("a")),
+        [Keystroke::ReleaseRepeated(TEXT_KEY, Some('a'))]
+    );
+}
+
 /// Every event carries the modifiers the lane holds as its flags, a modifier's own press its
 /// flag and its release not, and text carries no key the lane keeps holding.
 #[test]
@@ -818,18 +1104,16 @@ fn a_release_that_would_complete_a_tap_shortcut_is_not_posted() {
     assert_eq!(keys.held(), [keys::SHIFT.0]);
 }
 
+/// The state of a private source as macOS 27 numbered one: its events carry it, and not the -1 the
+/// source is asked for with.
+const OWN_STATE: i64 = 603_570_492;
+
 #[test]
 fn only_events_with_all_three_marks_of_the_lanes_source_are_its_own() {
     let own = 4242;
     let rows: &[(Observed, Option<&str>)] = &[
-        (
-            Observed::new(Motion::Move, PRIVATE_STATE, LANE_TAG, 4242),
-            None,
-        ),
-        (
-            Observed::new(Motion::Key, PRIVATE_STATE, LANE_TAG, 4242),
-            None,
-        ),
+        (Observed::new(Motion::Move, OWN_STATE, LANE_TAG, 4242), None),
+        (Observed::new(Motion::Key, OWN_STATE, LANE_TAG, 4242), None),
         // The hardware's own state: a hand on the mouse or the keyboard.
         (Observed::new(Motion::Move, 1, 0, 0), Some("a mouse move")),
         (Observed::new(Motion::Key, 1, 0, 0), Some("a key press")),
@@ -837,11 +1121,11 @@ fn only_events_with_all_three_marks_of_the_lanes_source_are_its_own() {
         (Observed::new(Motion::Tablet, 1, 0, 0), Some("a pen")),
         // Another program posting from a private source, untagged or under another process.
         (
-            Observed::new(Motion::Button, PRIVATE_STATE, 0, 4242),
+            Observed::new(Motion::Button, OWN_STATE, 0, 4242),
             Some("a mouse button"),
         ),
         (
-            Observed::new(Motion::Button, PRIVATE_STATE, LANE_TAG, 7),
+            Observed::new(Motion::Button, OWN_STATE, LANE_TAG, 7),
             Some("a mouse button"),
         ),
         // The tag on a source sharing the session's state.
@@ -888,7 +1172,8 @@ fn a_move_with_a_button_down_is_a_drag_and_a_press_lands_where_the_pointer_went(
             &mut pointer,
             Step::Down {
                 device: mouse,
-                button: PointerButton::Primary
+                button: PointerButton::Primary,
+                at: at(10.5, 20.5),
             }
         )),
         [(MouseKind::Down(MouseButton::LEFT), at(10.5, 20.5))]
@@ -908,7 +1193,8 @@ fn a_move_with_a_button_down_is_a_drag_and_a_press_lands_where_the_pointer_went(
             &mut pointer,
             Step::Up {
                 device: mouse,
-                button: PointerButton::Primary
+                button: PointerButton::Primary,
+                at: at(30.5, 20.5),
             }
         )),
         [(MouseKind::Up(MouseButton::LEFT), at(30.5, 20.5))]
@@ -929,6 +1215,7 @@ fn a_move_with_a_button_down_is_a_drag_and_a_press_lands_where_the_pointer_went(
         Step::Down {
             device: mouse,
             button: PointerButton::Middle,
+            at: at(1.5, 1.5),
         },
     );
     assert_eq!(
@@ -953,7 +1240,7 @@ fn capability(result: Result<Vec<MouseEvent>>) -> Option<String> {
 
 /// The mouse is the one pointer the lane sends: touch has no Quartz event, and a pen's tablet
 /// events reach FLUI's AppKit host as the mouse, so both are refused before any event, as is a
-/// press with nowhere to land.
+/// release of a button that is not down.
 #[test]
 fn input_the_app_would_not_read_as_itself_is_refused_before_any_event() {
     let pointer = Pointer::new();
@@ -969,20 +1256,13 @@ fn input_the_app_would_not_read_as_itself_is_refused_before_any_event() {
         assert_eq!(
             capability(pointer.plan(Step::Down {
                 device,
-                button: PointerButton::Primary
+                button: PointerButton::Primary,
+                at: at(1.0, 1.0),
             })),
             Some("os_input_device".to_owned()),
             "{device:?}"
         );
     }
-    assert_eq!(
-        capability(pointer.plan(Step::Down {
-            device: PointerDevice::Mouse,
-            button: PointerButton::Primary
-        })),
-        Some("os_input_device".to_owned()),
-        "a press before the pointer moved anywhere"
-    );
     let mut placed = Pointer::new();
     let moved = placed
         .plan(Step::Move {
@@ -996,7 +1276,8 @@ fn input_the_app_would_not_read_as_itself_is_refused_before_any_event() {
     assert_eq!(
         capability(placed.plan(Step::Up {
             device: PointerDevice::Mouse,
-            button: PointerButton::Primary
+            button: PointerButton::Primary,
+            at: at(1.0, 1.0),
         })),
         Some("os_input_device".to_owned()),
         "a release of a button that is not down"
@@ -1082,6 +1363,7 @@ fn every_input_that_was_posted_is_said_to_the_run() {
         .plan(Step::Down {
             device: PointerDevice::Mouse,
             button: PointerButton::Primary,
+            at: at(3.5, 3.5),
         })
         .expect("a press");
     let mut delivered = Delivered::default();
@@ -1114,6 +1396,7 @@ fn a_pointer_change_is_held_only_once_its_event_was_posted() {
         .plan(Step::Down {
             device: PointerDevice::Mouse,
             button: PointerButton::Primary,
+            at: at(3.5, 3.5),
         })
         .expect("a press");
     assert!(
@@ -1234,6 +1517,7 @@ fn a_release_without_accessibility_is_refused_and_names_what_stays_held() {
         Step::Down {
             device: PointerDevice::Mouse,
             button: PointerButton::Secondary,
+            at: at(4.5, 4.5),
         },
     ] {
         let events = pointer.plan(step).expect("a mouse step");
@@ -1274,7 +1558,7 @@ fn a_callback_that_panics_answers_its_failure() {
 #[test]
 fn a_guard_that_stopped_watching_ends_the_run_as_cannot_verify() {
     let own = 4242;
-    let ours = Observed::new(Motion::Move, PRIVATE_STATE, LANE_TAG, 4242);
+    let ours = Observed::new(Motion::Move, OWN_STATE, LANE_TAG, 4242);
     let hand = Observed::new(Motion::Key, 1, 0, 0);
     assert_eq!(
         activity::tap_report(|| TapEvent::Disabled, own),
@@ -1441,7 +1725,7 @@ fn the_content_sits_at_the_bottom_left_of_its_window_frame() {
 }
 
 #[test]
-fn the_window_under_a_point_is_the_frontmost_that_shows_there() {
+fn a_click_reaches_the_window_the_list_has_first_at_its_point() {
     let windows = [
         WindowInfo::new(
             1,
@@ -1484,27 +1768,75 @@ fn the_window_under_a_point_is_the_frontmost_that_shows_there() {
             "Finder",
         ),
     ];
-    let number = |point: Point| screen::window_at(&windows, point).map(|window| window.number);
-    assert_eq!(number(at(10.0, 10.0)), Some(1), "the menu bar");
-    assert_eq!(number(at(400.0, 850.0)), Some(2), "the Dock");
+    let unasked = || -> Option<i32> { panic!("the list alone answers") };
+    let reached = |point: Point| screen::reaches(&windows, (93, 4), point, unasked);
+    let by = |window: &str| Err(Some(window.to_owned()));
+    assert_eq!(reached(at(150.0, 100.0)), Ok(()), "past a clear overlay");
     assert_eq!(
-        number(at(150.0, 100.0)),
-        Some(4),
-        "the app, past a clear overlay"
+        reached(at(10.0, 10.0)),
+        by("Window Server (window 1)"),
+        "the menu bar"
     );
-    assert_eq!(number(at(1000.0, 500.0)), Some(5), "the desktop's window");
     assert_eq!(
-        number(at(900.0, 100.0)),
-        Some(5),
+        reached(at(400.0, 850.0)),
+        by("Dock (window 2)"),
+        "the Dock, below the app's window"
+    );
+    assert_eq!(
+        reached(at(900.0, 100.0)),
+        by("Finder (window 5)"),
         "the frame's right edge is outside"
     );
-    assert_eq!(number(at(-5.0, 10.0)), None);
+    assert_eq!(reached(at(-5.0, 10.0)), Err(None));
     assert_eq!(
         screen::front_window(&windows).map(|window| window.number),
         Some(4),
         "the frontmost ordinary, visible window"
     );
     assert_eq!(windows[3].describe(), "scenario (window 4)");
+}
+
+/// The Dock of macOS 27 keeps a window of the whole screen above every app's, opaque in the
+/// window list, which only its strip takes the mouse in: the system is asked whose the point is.
+#[test]
+fn a_click_passes_a_window_that_lets_the_mouse_through() {
+    let whole = PointRect::new(0.0, 0.0, 3440.0, 1440.0);
+    let app = PointRect::new(1320.0, 202.0, 800.0, 632.0);
+    let menu = PointRect::new(1400.0, 250.0, 200.0, 300.0);
+    let windows = [
+        WindowInfo::new(51, 1222, 20, whole, 1.0, "Dock"),
+        WindowInfo::new(60, 95, 3, menu, 1.0, "Notes"),
+        WindowInfo::new(43, 93, 0, app, 1.0, "scenario"),
+        WindowInfo::new(59, 94, 0, whole, 1.0, "Finder"),
+    ];
+    let reached = |point, hit| screen::reaches(&windows, (93, 43), point, || hit);
+    let by = |window: &str| Err(Some(window.to_owned()));
+    let (clear, under_the_menu) = (at(1720.0, 259.0), at(1500.0, 300.0));
+    assert_eq!(reached(clear, Some(93)), Ok(()), "the system hits the app");
+    assert_eq!(
+        reached(clear, Some(1222)),
+        by("Dock (window 51)"),
+        "the strip of a Dock over the app"
+    );
+    assert_eq!(
+        reached(under_the_menu, Some(95)),
+        by("Notes (window 60)"),
+        "the window that takes the click is named, not the first listed"
+    );
+    assert_eq!(
+        reached(clear, None),
+        by("Dock (window 51)"),
+        "the system says nothing: the list stands"
+    );
+
+    // Another window of the app: the system would name the app for either.
+    let mut own = windows.clone();
+    own[1] = WindowInfo::new(60, 93, 3, menu, 1.0, "scenario");
+    let unasked = || -> Option<i32> { panic!("the process does not tell the app's windows apart") };
+    assert_eq!(
+        screen::reaches(&own, (93, 43), under_the_menu, unasked),
+        by("scenario (window 60)")
+    );
 }
 
 #[test]
@@ -1538,76 +1870,96 @@ fn a_window_capture_is_cut_to_its_content() {
     );
 }
 
-fn node(id: u64, role: Role, native: &str, name: Option<&str>) -> Node {
-    let mut node = Node::new(
-        ElementId::from_u64(id).expect("a non-zero handle"),
-        role,
-        native,
-    );
+fn node(id: u32, role: Role, native: &str, name: Option<&str>) -> Node {
+    let mut node = Node::new(ElementId::nth(id).expect("a non-zero handle"), role, native);
     node.name = name.map(str::to_owned);
     node
 }
 
-/// The window frame's own buttons are left out, and the group the adapter reports for the app's
+/// The window frame's own buttons and the title it draws are left out, and the group the adapter reports for the app's
 /// root node gives its children to the window: the projection of the OS tree is then the app's.
 #[test]
 fn the_frame_controls_are_left_out_and_the_content_root_gives_the_window_its_children() {
     let mut like = node(10, Role::Button, "AXButton", Some("Like"));
     like.automation_id = Some("like".to_owned());
-    let mut content = node(3, Role::Group, "AXGroup", None);
-    content.children = vec![like];
-    let mut os_window = node(1, Role::Window, "AXWindow", Some("flui-driver scenario"));
-    os_window.children = vec![
-        node(
-            2,
-            Role::Button,
-            &roles::native_role("AXButton", Some("AXCloseButton")),
-            None,
-        ),
-        content,
-        node(
-            4,
-            Role::Button,
-            &roles::native_role("AXButton", Some("AXZoomButton")),
-            None,
-        ),
-        node(
-            5,
-            Role::Button,
-            &roles::native_role("AXButton", Some("AXMinimizeButton")),
-            None,
-        ),
-    ];
-    let projected = frame::project(os_window.clone());
-    assert_eq!(projected.children.len(), 1, "{projected:#?}");
-    assert_eq!(projected.children[0].name.as_deref(), Some("Like"));
-    assert!(!projected.children_unread);
+    let control = |id, subrole| {
+        let native = roles::native_role("AXButton", Some(subrole));
+        Preorder::leaf(node(id, Role::Button, &native, None))
+    };
+    let window = |content: Node| {
+        Preorder::under(
+            node(1, Role::Window, "AXWindow", Some("flui-driver scenario")),
+            [
+                control(2, "AXCloseButton"),
+                Preorder::under(content, [Preorder::leaf(like.clone())]),
+                control(4, "AXZoomButton"),
+                control(5, "AXMinimizeButton"),
+                // A hosted Mac's own read (nightly run 51485588760).
+                Preorder::leaf(node(
+                    6,
+                    Role::Label,
+                    "AXStaticText",
+                    Some("flui-driver scenario"),
+                )),
+            ],
+        )
+    };
+    let content = node(3, Role::Group, "AXGroup", None);
+    let os = Tree::new(frame::project(&window(content.clone())), false);
+    let names: Vec<_> = top(&os).iter().map(|node| node.name.clone()).collect();
+    assert_eq!(names, [Some("Like".to_owned())]);
+    assert!(!root(&os).children_unread);
     // Children the walk left unread under the lifted group are the window's now.
-    let mut cut = os_window;
-    cut.children[1].children_unread = true;
-    assert!(frame::project(cut).children_unread);
+    let mut cut = content;
+    cut.children_unread = true;
+    let cut = frame::project(&window(cut));
+    assert!(cut.first().is_some_and(|root| root.children_unread));
 
     let mut app_like = node(7, Role::Button, "Button", Some("Like"));
     app_like.identifier = Some("like".to_owned());
-    let mut app_window = node(1, Role::Window, "Window", None);
-    app_window.children = vec![app_like];
-    let app = Tree::new(vec![app_window], false);
-    let os = Tree::new(vec![projected], false);
+    let app = window_of_leaves(node(1, Role::Window, "Window", None), [app_like]);
     assert_eq!(
-        normalized_outline(&app.roots),
-        normalized_outline(&os.roots)
+        normalized_outline(&app.nodes),
+        normalized_outline(&os.nodes)
     );
     assert!(Projection::of(&app, &os).is_equal());
 
     // A named group is the app's own node, never lifted.
-    let mut named = node(3, Role::Group, "AXGroup", Some("Toolbar"));
-    named.children = vec![node(10, Role::Button, "AXButton", Some("Like"))];
-    let mut window = node(1, Role::Window, "AXWindow", None);
-    window.children = vec![named];
-    assert_eq!(
-        frame::project(window).children[0].name.as_deref(),
-        Some("Toolbar")
-    );
+    let toolbar = node(3, Role::Group, "AXGroup", Some("Toolbar"));
+    let named = Tree::new(frame::project(&window(toolbar)), false);
+    let [toolbar] = top(&named)[..] else {
+        panic!("the frame's controls are left out: {named:?}");
+    };
+    assert_eq!(toolbar.name.as_deref(), Some("Toolbar"));
+    assert_eq!(toolbar.children().count(), 1);
+}
+
+/// Only the title the frame draws goes: beside it a text of the app's own stays where it says something else or
+/// has an identifier, and so does a button of the window's name.
+#[test]
+fn what_the_app_puts_beside_the_title_is_kept() {
+    let title = Some("scenario");
+    let text = |id, name| node(id, Role::Label, "AXStaticText", name);
+    let mut told = text(4, title);
+    told.automation_id = Some("told".to_owned());
+    let own = [
+        text(3, Some("Ready")),
+        told,
+        text(5, None),
+        node(6, Role::Button, "AXButton", title),
+    ];
+    let root = |name| node(1, Role::Window, "AXWindow", name);
+    let kept = |window: Node| {
+        let children = [text(2, title)].into_iter().chain(own.clone());
+        let read = Preorder::under(window, children.map(Preorder::leaf));
+        let projected = frame::project(&read);
+        let ids = projected.first().expect("the window").children();
+        ids.map(|child| child.id).collect::<Vec<_>>()
+    };
+    let id = |id| ElementId::nth(id).expect("a non-zero handle");
+    assert_eq!(kept(root(title)), [3, 4, 5, 6].map(id));
+    // A window with no name has no title drawn.
+    assert_eq!(kept(root(None)), [2, 3, 4, 5, 6].map(id));
 }
 
 #[test]
@@ -1721,6 +2073,7 @@ fn the_release_of_everything_keeps_what_it_released_apart_from_what_failed() {
         Step::Down {
             device,
             button: PointerButton::Primary,
+            at: at(5.5, 6.5),
         },
     ] {
         let events = pointer.plan(step).expect("a plan");
@@ -1804,6 +2157,7 @@ fn a_panicking_part_of_the_release_still_lets_the_other_go() {
             Step::Down {
                 device,
                 button: PointerButton::Primary,
+                at: at(5.5, 6.5),
             },
         ] {
             let events = pointer.plan(step).expect("a plan");
@@ -1846,29 +2200,29 @@ fn a_panicking_part_of_the_release_still_lets_the_other_go() {
     }
 }
 
-/// A press needs a place and a button that is up, a release a button that is down; each button a
+/// A press needs a button that is up, a release a button that is down; each button a
 /// pointer names is its Quartz number; the release of everything posts one release per button
 /// held, and names what it could not release.
 #[test]
 fn each_mouse_button_is_pressed_once_and_released_where_the_pointer_is() {
     let device = PointerDevice::Mouse;
-    let down = |button| Step::Down { device, button };
-    let up = |button| Step::Up { device, button };
-    let mut pointer = Pointer::new();
-    assert_eq!(pointer.position(), None);
-    for step in [down(PointerButton::Primary), up(PointerButton::Primary)] {
-        assert_eq!(
-            capability(pointer.plan(step)),
-            Some("os_input_device".to_owned()),
-            "{step:?} before the pointer moved"
-        );
-    }
     let to = at(5.5, 6.5);
-    let moved = pointer.plan(Step::Move { device, to }).expect("a move");
-    pointer
-        .deliver(&moved, &mut Delivered::default(), |_| Ok(()))
-        .expect("posted");
-    assert_eq!(pointer.position(), Some(to));
+    let down = |button| Step::Down {
+        device,
+        button,
+        at: to,
+    };
+    let up = |button| Step::Up {
+        device,
+        button,
+        at: to,
+    };
+    let mut pointer = Pointer::new();
+    assert_eq!(
+        capability(pointer.plan(up(PointerButton::Primary))),
+        Some("os_input_device".to_owned()),
+        "a release of a button that is up"
+    );
     for (button, quartz) in [
         (PointerButton::Middle, MouseButton::MIDDLE),
         (PointerButton::Back, MouseButton::BACK),
@@ -1922,32 +2276,6 @@ fn each_mouse_button_is_pressed_once_and_released_where_the_pointer_is() {
         "{failed:?}"
     );
     assert_eq!(pointer.buttons(), 0b10);
-
-    // A button recorded down on a pointer that never moved has nowhere to be released: it stays
-    // held and is named.
-    let mut lost = Pointer::new();
-    for button in [
-        PointerButton::Middle,
-        PointerButton::Back,
-        PointerButton::Forward,
-    ] {
-        lost.apply(&pointer.plan(down(button)).expect("a press")[0]);
-    }
-    let mut posted = 0;
-    let stranded = lost.release_all(|_| {
-        posted += 1;
-        Ok(())
-    });
-    assert!(
-        matches!(&stranded, Err(Error::ReleaseFailed { held, .. })
-        if held == &[
-            "the middle mouse button",
-            "the back mouse button",
-            "the forward mouse button",
-        ]),
-        "{stranded:?}"
-    );
-    assert_eq!(posted, 0);
 }
 
 #[test]

@@ -5,8 +5,12 @@
 //! and weak: it does not keep the window alive, and once the window closes every
 //! call answers closed. The host owns the window through a [`WindowSource`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+
+use flui_foundation::{FrameLatency, PresentGrant, SwapMode};
+use flui_layer::SceneBackground;
+use flui_painting::styling::OpaqueColor;
 
 use flui_platform::{
     CloseAsker, SizeConstraints, SubmitError, WindowCommand, WindowControl, WindowExtent,
@@ -14,6 +18,11 @@ use flui_platform::{
 };
 
 use crate::observation::{Observation, Phase, Subscription, WeakObservation};
+
+mod screen_hold;
+
+pub use screen_hold::ScreenHold;
+use screen_hold::ScreenHolds;
 
 /// The window has closed, or its host is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -29,6 +38,66 @@ impl From<WindowClosed> for SubmitError {
 struct Shared {
     control: Box<dyn WindowControl>,
     closed: Cell<bool>,
+    /// The colour the window's frames clear to ([`WindowHandle::set_background`]).
+    background: Cell<OpaqueColor>,
+    /// Whether the last state published says the window system draws a
+    /// backdrop behind the window ([`WindowState::backdrop`]); `None` until a
+    /// state is published or the first frame reads the control's.
+    backdrop: Cell<Option<bool>>,
+    /// What the source runs when the background its frames clear to changes:
+    /// the UI runtime's request for a frame.
+    on_background_change: RefCell<Option<Rc<dyn Fn()>>>,
+    /// A published state changed the backdrop and the hook has not run for
+    /// it yet: [`WindowSource::drain`] runs it, after the host's bookkeeping.
+    background_owed: Cell<bool>,
+    /// What the window's last presented frame was presented with, as its
+    /// last frame request reported it (ADR-0462 §3).
+    present_grant: Cell<Option<PresentGrant>>,
+    /// The swap mode set through [`WindowHandle::set_swap_mode`]; `None`
+    /// until set on this window, when it keeps the application's default.
+    swap_mode: Cell<Option<SwapMode>>,
+    /// The swapchain latency set through [`WindowHandle::set_frame_latency`];
+    /// `None` until set on this window, when it keeps the application's
+    /// default.
+    frame_latency: Cell<Option<FrameLatency>>,
+    /// What the source runs when the swap mode or frame latency changes:
+    /// the UI runtime's request for a frame.
+    on_present_change: RefCell<Option<Rc<dyn Fn()>>>,
+    screen: ScreenHolds,
+}
+
+impl Shared {
+    fn scene_background(&self) -> SceneBackground {
+        let backdrop = self.backdrop.get().unwrap_or_else(|| {
+            let read = self.control.state().backdrop;
+            // A state the control published while it answered is newer than
+            // its answer: that one is kept.
+            let backdrop = self.backdrop.get().unwrap_or(read);
+            self.backdrop.set(Some(backdrop));
+            backdrop
+        });
+        SceneBackground::for_window(self.background.get(), backdrop)
+    }
+
+    /// Runs the change hook with no borrow held: it is the runtime's, and may
+    /// reach this window again. Every caller has committed the change first,
+    /// so a hook that panics leaves the background it asked a frame for.
+    fn background_changed(&self) {
+        let hook = self.on_background_change.borrow().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Runs the presentation-setting hook with no borrow held: every caller
+    /// has committed the change first, so a hook that panics leaves the new
+    /// mode or latency in place.
+    fn present_changed(&self) {
+        let hook = self.on_present_change.borrow().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 }
 
 /// Weak, owner-local capability for one window.
@@ -82,6 +151,55 @@ impl WindowHandle {
         Ok(self.open()?.control.state())
     }
 
+    /// What the window's last presented frame was presented with: the swap
+    /// mode the application asked for, the present mode its surface granted
+    /// and whether the swapchain may tear (ADR-0462 §3), so an application
+    /// learns when its surface granted less than it asked. `None` before the
+    /// window presented a frame, and where its host draws through no swapchain
+    /// (the headless host).
+    ///
+    /// # Errors
+    /// [`WindowClosed`] once the window has closed.
+    pub fn present_grant(&self) -> Result<Option<PresentGrant>, WindowClosed> {
+        Ok(self.open()?.present_grant.get())
+    }
+
+    /// Ask this window's swapchain to present in `mode` from its next frame on
+    /// (ADR-0462 §1). The engine grants the closest mode the surface offers
+    /// and never fails configuration; [`Self::present_grant`] reports what the
+    /// next presented frame received.
+    ///
+    /// A fact of the window's presentation, not a window-system command: it
+    /// takes effect on every platform and never reaches the window system.
+    ///
+    /// # Errors
+    /// [`WindowClosed`] once the window has closed.
+    pub fn set_swap_mode(&self, mode: SwapMode) -> Result<(), WindowClosed> {
+        let shared = self.open()?;
+        if shared.swap_mode.replace(Some(mode)) != Some(mode) {
+            shared.present_changed();
+        }
+        Ok(())
+    }
+
+    /// Ask this window's swapchain for at most `latency` frames in flight from
+    /// its next frame on (ADR-0347); the host keeps fewer where the window's
+    /// frames need no more (ADR-0514). A backend that does not honour the bound
+    /// ignores it.
+    ///
+    /// A fact of the window's presentation, not a window-system command: it
+    /// takes effect on every platform and never reaches the window system.
+    ///
+    /// # Errors
+    /// [`WindowClosed`] once the window has closed.
+    pub fn set_frame_latency(&self, latency: FrameLatency) -> Result<(), WindowClosed> {
+        let shared = self.open()?;
+        if shared.frame_latency.replace(Some(latency)) != Some(latency) {
+            shared.present_changed();
+        }
+        Ok(())
+    }
+
     /// Set the title.
     ///
     /// # Errors
@@ -90,6 +208,48 @@ impl WindowHandle {
     /// window cannot, [`SubmitError::Closed`] once it has closed.
     pub fn set_title(&self, title: impl Into<String>) -> Result<(), SubmitError> {
         self.submit(WindowCommand::SetTitle(title.into()))
+    }
+
+    /// Show `icon` for the window in its title bar, the taskbar and the window
+    /// switcher; `None` gives back the application's own.
+    ///
+    /// # Errors
+    /// [`Unsupported`](flui_platform::AdmissionError::Unsupported) where a
+    /// window has no icon of its own
+    /// ([`WindowCapabilities::sets_icon`](flui_platform::WindowCapabilities::sets_icon));
+    /// otherwise as [`Self::set_title`].
+    pub fn set_icon(&self, icon: Option<flui_platform::WindowIcon>) -> Result<(), SubmitError> {
+        self.submit(WindowCommand::SetIcon(icon))
+    }
+
+    /// Point the user at the window without taking the focus, or take the
+    /// request back (`None`): the taskbar button flashes, the Dock icon
+    /// bounces. It ends as the user comes to the window or the window is
+    /// hidden, and a window the user is in asks for nothing
+    /// ([`WindowCommand::RequestAttention`]).
+    ///
+    /// # Errors
+    /// [`Unsupported`](flui_platform::AdmissionError::Unsupported) where the
+    /// window system has no such mark
+    /// ([`WindowCapabilities::requests_attention`](flui_platform::WindowCapabilities::requests_attention));
+    /// otherwise as [`Self::set_title`].
+    pub fn request_attention(
+        &self,
+        attention: Option<flui_platform::Attention>,
+    ) -> Result<(), SubmitError> {
+        self.submit(WindowCommand::RequestAttention(attention))
+    }
+
+    /// Keep the window out of screenshots, recordings and shared screens, or
+    /// let them have it again.
+    ///
+    /// # Errors
+    /// [`Unsupported`](flui_platform::AdmissionError::Unsupported) where the
+    /// window system does not keep it
+    /// ([`WindowCapabilities::excludes_from_capture`](flui_platform::WindowCapabilities::excludes_from_capture));
+    /// otherwise as [`Self::set_title`].
+    pub fn exclude_from_capture(&self, excluded: bool) -> Result<(), SubmitError> {
+        self.submit(WindowCommand::ExcludeFromCapture(excluded))
     }
 
     /// Move the window's outer top-left corner to a point of a display, in
@@ -182,6 +342,25 @@ impl WindowHandle {
     /// otherwise as [`Self::set_title`].
     pub fn set_material(&self, material: flui_platform::WindowMaterial) -> Result<(), SubmitError> {
         self.submit(WindowCommand::SetMaterial(material))
+    }
+
+    /// Clear the window's frames to `color` where its content draws nothing,
+    /// from the next frame on (ADR-0469 §1). While the window system draws a
+    /// backdrop behind the window ([`WindowState::backdrop`]) the frames clear
+    /// to transparent so the backdrop shows, and `color` is what a surface
+    /// that cannot show it clears to instead. White until set.
+    ///
+    /// A fact of the window's frames, not a command to the window: it takes
+    /// effect on every platform and never reaches the window system.
+    ///
+    /// # Errors
+    /// [`WindowClosed`] once the window has closed.
+    pub fn set_background(&self, color: OpaqueColor) -> Result<(), WindowClosed> {
+        let shared = self.open()?;
+        if shared.background.replace(color) != color {
+            shared.background_changed();
+        }
+        Ok(())
     }
 
     /// Hold the pointer inside the window, hold it in place (its motion then
@@ -318,6 +497,13 @@ impl std::fmt::Debug for WindowSubscription {
 /// The host publishes each new [`WindowState`] with [`Self::publish`] and
 /// delivers it with [`Self::drain`], outside any lock; it closes the source
 /// before the window's terminal notification.
+///
+/// It also holds what the window's frames clear to ([`Self::scene_background`]):
+/// the colour the application set, a fact of the frames that the window system
+/// never sees, so it stays out of `flui-platform`'s [`WindowControl`], which
+/// names no painting type, and the backdrop the published states report.
+/// Every runner that builds a source carries both with no code of its own
+/// (ADR-0469 §1).
 #[doc(hidden)]
 pub struct WindowSource {
     shared: Rc<Shared>,
@@ -340,6 +526,15 @@ impl WindowSource {
             shared: Rc::new(Shared {
                 control: Box::new(control),
                 closed: Cell::new(false),
+                background: Cell::new(OpaqueColor::WHITE),
+                backdrop: Cell::new(None),
+                on_background_change: RefCell::new(None),
+                background_owed: Cell::new(false),
+                present_grant: Cell::new(None),
+                swap_mode: Cell::new(None),
+                frame_latency: Cell::new(None),
+                on_present_change: RefCell::new(None),
+                screen: ScreenHolds::default(),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
@@ -356,8 +551,17 @@ impl WindowSource {
     }
 
     /// Queue a newly published state for the subscribers. A closed source
-    /// ignores it.
+    /// ignores it. A state whose [`backdrop`](WindowState::backdrop) differs
+    /// from the last one known changes the
+    /// [scene background](Self::scene_background), and the next
+    /// [`drain`](Self::drain) runs the change hook; before one is known no
+    /// frame has read it, so none is redrawn. Runs no code it does not own.
     pub fn publish(&self, state: WindowState) {
+        let seen = self.shared.backdrop.replace(Some(state.backdrop));
+        if seen.is_some_and(|seen| seen != state.backdrop) {
+            self.shared.background_owed.set(true);
+        }
+        self.shared.screen.published(state.is_seen());
         let _ = self.states.commit(state, Phase::Open, |_| true);
     }
 
@@ -384,10 +588,69 @@ impl WindowSource {
         Some(state)
     }
 
-    /// Deliver queued states in FIFO order. Nested drains defer to the active
-    /// walk; the first callback panic resumes after every eligible callback ran.
+    /// What the window's frames clear to: transparent over the window's colour
+    /// while the window system draws a backdrop behind it, as the last published
+    /// state reports or, before one is, the control answers; else the colour.
+    #[must_use]
+    pub fn scene_background(&self) -> SceneBackground {
+        self.shared.scene_background()
+    }
+
+    /// Hold `grant`, what the window's last presented frame was presented
+    /// with, for its handles' [`WindowHandle::present_grant`]. Runs no code it
+    /// does not own.
+    pub fn note_present_grant(&self, grant: PresentGrant) {
+        self.shared.present_grant.set(Some(grant));
+    }
+
+    /// The swap mode last set through [`WindowHandle::set_swap_mode`], or
+    /// `None` if this window still uses the application's default.
+    #[must_use]
+    pub fn swap_mode(&self) -> Option<SwapMode> {
+        self.shared.swap_mode.get()
+    }
+
+    /// The frame latency last set through [`WindowHandle::set_frame_latency`],
+    /// or `None` if this window still uses the application's default.
+    #[must_use]
+    pub fn frame_latency(&self) -> Option<FrameLatency> {
+        self.shared.frame_latency.get()
+    }
+
+    /// Run `hook` whenever [`Self::swap_mode`] or [`Self::frame_latency`]
+    /// changes through a handle. Runs with no borrow of the source held, and
+    /// replaces any hook set before.
+    pub fn on_present_change(&self, hook: impl Fn() + 'static) {
+        let replaced = self.shared.on_present_change.replace(Some(Rc::new(hook)));
+        drop(replaced);
+    }
+
+    /// Run `hook` whenever [`Self::scene_background`] changes: the colour set
+    /// through a handle, or the backdrop a published state reports. It runs
+    /// with no borrow of the source held, so it may read the source again; it
+    /// replaces the hook set before.
+    pub fn on_background_change(&self, hook: impl Fn() + 'static) {
+        let replaced = self
+            .shared
+            .on_background_change
+            .replace(Some(Rc::new(hook)));
+        drop(replaced);
+    }
+
+    /// Run the change hook a published backdrop owes, ask the window about its
+    /// screen where it came into sight or went out of it
+    /// ([`WindowHandle::keep_screen_on`]), then deliver queued states in FIFO
+    /// order. Nested drains defer to the active walk; the first panic, the
+    /// hook's included, resumes after every eligible callback ran. A closed
+    /// source runs no hook.
     pub fn drain(&self) {
-        self.states.drain().resume();
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        first.contain(|| self.shared.follow_screen());
+        if self.shared.background_owed.replace(false) && !self.shared.closed.get() {
+            first.contain(|| self.shared.background_changed());
+        }
+        first.absorb(self.states.drain());
+        first.resume();
     }
 
     /// Close the window's handles: later calls answer closed and every

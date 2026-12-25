@@ -1,4 +1,4 @@
-//! [`EditableText`] — single-line editable text backed by a
+//! [`EditableText`]: editable text of one line or of many, backed by a
 //! [`TextEditingController`].
 
 #[cfg(doc)]
@@ -14,11 +14,11 @@ use flui_painting::typography::TextSpan;
 #[cfg(doc)]
 use flui_platform::text::store::EnterAction;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
 
-use flui_foundation::geometry::{Bounds, Point, Rect};
+use flui_foundation::geometry::{Bounds, Offset, Point, Rect};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::events::PointerId;
@@ -27,6 +27,7 @@ use flui_interaction::focus::{
 };
 use flui_interaction::pointer::PressProbe;
 use flui_interaction::text_input::{ClientToken, ClipboardHandle, TextInputHandle};
+use flui_objects::FieldLines;
 use flui_painting::{styling::Color, typography::TextStyle};
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Key, KeyState, NamedKey};
@@ -34,17 +35,19 @@ use flui_platform::text::store::{OwnerCalls, TextInputOptions};
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::prelude::*;
 
-use crate::SelectionHandles;
 use crate::interaction::actions::{
-    ActionChain, ActivateIntent, ActivationPressIntent, CopySelectionTextIntent, DismissIntent,
-    EnclosingActions, FocusRecord, PasteTextIntent, SelectAllTextIntent, ShowContextMenuIntent,
-    erased_action, layered_chain,
+    ActionChain, ActivateIntent, ActivationPressIntent, AppleTextKeyIntent,
+    CopySelectionTextIntent, DismissIntent, EnclosingActions, FocusRecord, PasteTextIntent,
+    SelectAllTextIntent, ShowContextMenuIntent, TextHistoryIntent, erased_action, layered_chain,
 };
-use crate::support::ref_callback;
+use crate::support::command_modifiers;
 use crate::text::controller::TextEditingController;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_style::SelectionStyle;
 use crate::text::text_store::EditableTextStore;
+use crate::{ScrollController, SelectionHandles};
+use flui_view::handler::ref_callback;
+mod apple_keys;
 mod clipboard;
 mod cursor_area;
 mod edit_commands;
@@ -54,15 +57,17 @@ mod field_view;
 mod handles;
 mod input_requests;
 mod key_handler;
+mod line_keys;
 mod menu;
 mod obscuring;
 mod platform_selection;
 mod pointer;
 mod view_state;
 use crate::text::{MagnifierChoice, MenuSettings, ShowSelectionMenu};
+use apple_keys::{AppleTextKeys, Killed};
 use cursor_area::CursorAreaLoop;
 pub(super) use edit_commands::FieldCommands;
-use edit_commands::SelectAllTextAction;
+use edit_commands::{HistoryAction, SelectAllTextAction};
 use input_requests::{CompositionCommit, KeyboardRequest};
 use platform_selection::PlatformSelection;
 
@@ -73,18 +78,31 @@ use clipboard::{ClipboardTextAction, claim_primary};
 pub(super) use edit_observer::EditObserver;
 use field_semantics::FieldSemantics;
 pub(crate) use key_handler::is_word_jump_modifier;
-use key_handler::{KeptByTheField, build_key_handler};
+use key_handler::{KeptByTheField, KeyRules, build_key_handler};
+use line_keys::{LineKeys, enter_breaks_line};
 use obscuring::DEFAULT_OBSCURING_CHARACTER;
 pub(super) use obscuring::{obscure, source_offset_for_masked_offset};
 
 type ImeFocusTransition = Rc<dyn Fn(bool)>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The contact a press in the field put down, while the field follows it.
+#[derive(Clone, Copy, PartialEq)]
 struct SelectionDrag {
     contact: PointerId,
-    source_anchor: usize,
     /// Whether the contact is a touch, whose release shows the handles.
     touch: bool,
+    motion: ContactMotion,
+}
+
+/// What a contact in the field does as it moves.
+#[derive(Clone, Copy, PartialEq)]
+enum ContactMotion {
+    /// Extends the selection from where the press placed the caret.
+    Selects { source_anchor: usize },
+    /// Scrolls a field of many lines. It places the caret when it lifts within
+    /// a tap's reach of `tap`, where it went down: `None` once it left that
+    /// reach, and for a contact that caught the field still scrolling.
+    Scrolls { tap: Option<Offset<f64>> },
 }
 
 /// Callback for [`EditableText::on_submitted`] — see that method's doc.
@@ -95,7 +113,8 @@ struct SelectionDrag {
 /// report its outcome.
 pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 
-/// A single-line text field that accepts keyboard input when focused.
+/// A text field of one line, or of [many](Self::lines), that accepts keyboard
+/// input when focused.
 ///
 /// The low-level editable primitive.
 /// [`RawTextField`](super::text_field::RawTextField) wraps this with decoration
@@ -182,6 +201,14 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 /// unchanged. An active IME composition keeps its own selection, so the
 /// action is disabled until composition ends.
 ///
+/// # Undo
+///
+/// The field answers [`TextHistoryIntent`] with
+/// [`TextEditingController::undo`] and [`TextEditingController::redo`], as
+/// the user's edits. An undo while an input method composes commits the
+/// composition and takes it back whole. With nothing to undo the key is left
+/// unconsumed.
+///
 /// # Clipboard
 ///
 /// The field answers [`CopySelectionTextIntent`] and [`PasteTextIntent`] on
@@ -197,7 +224,7 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 /// |---|---|---|
 /// | Copy | a clipboard is installed, the field is not obscured, and the selection is not empty | writes the selection; the selection stays |
 /// | Cut | as Copy, and the field takes an edit: enabled, mounted, holding the focus | writes the selection, then deletes it at the owner turn the clipboard answers it took the text, or that only this application can read it back, if the field still takes an edit and its text is as the cut left it; a write the clipboard refused deletes nothing |
-/// | Paste | a clipboard is installed and the field takes an edit, as for Cut | commits an active IME composition, keeping its text, then replaces the selection with the clipboard's text, line breaks removed |
+/// | Paste | a clipboard is installed and the field takes an edit, as for Cut | commits an active IME composition, keeping its text, then replaces the selection with the clipboard's text, without its line breaks in a field of one line |
 ///
 /// A disabled action leaves the key unconsumed, so an obscured field's
 /// Ctrl+C keeps bubbling. Paste consumes the key even when the clipboard is
@@ -217,25 +244,13 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 /// settles; it starts no selection. Elsewhere the capability is refused and a
 /// middle press is left to whatever else uses it.
 ///
-/// # DEFERRED (v1)
+/// # Not supported
 ///
-/// The following are absent in v1; do not use these features and expect them
-/// to work:
-/// - **Multi-tap and shift-click selection** — a tap places the caret, a drag
-///   extends the selection, and Shift with an arrow or Home/End extends it
-///   from the keyboard. What is absent is anything needing a click COUNT, or
-///   a modifier on the POINTER: shift-click extension, double-tap word
-///   selection and triple-tap line selection. `Listener` delivers raw pointer
-///   events, and the arbitration that produces those lives in
-///   `flui-interaction`'s recognisers;
-///   [`RenderEditable::word_range_at_local_offset`] is already there for the
-///   double-tap case when one is wired above this.
-/// - **Selection handles and the selection toolbar** — the draggable
-///   endpoints and the copy/paste menu shown on touch platforms.
-/// - **Multi-line** — newlines are inserted as literal characters but line
-///   wrapping, multi-line layout, and vertical scrolling are not implemented.
-/// - **Input formatters** — no validation or transformation pipeline.
-/// - **Scroll when text overflows** — the rendered text clips without scrolling.
+/// - **Shift-click extension and triple-tap line selection**: both need a
+///   modifier or a click count on the pointer. A tap places the caret, a
+///   drag selects, a double tap selects a word, a touch shows handles, and
+///   Shift with a key extends the selection.
+/// - **Input formatters**: no validation or transformation pipeline.
 #[derive(Clone, StatefulView)]
 pub struct EditableText {
     /// Controller that owns the text buffer and caret.
@@ -273,11 +288,13 @@ pub struct EditableText {
     ///
     /// The substitution happens where the controller's text becomes the
     /// render view's, so nothing below this widget ever receives the real
-    /// text: `RenderEditable`'s `plain_text`, its `TextPainter`, the layer
+    /// text: `RenderEditable`'s `plain_text`, its text painter, the layer
     /// tree and every diagnostic downstream all carry the mask. That is
     /// stronger than redacting at each of those points, because it cannot be
     /// forgotten at a new one.
     pub(super) obscure_text: bool,
+    /// How many lines the field shows; see [`lines`](Self::lines).
+    pub(super) lines: FieldLines,
     /// What the field asks of the input method and the on-screen keyboard
     /// (default [`TextInputOptions::TEXT`]). It never filters what the field
     /// accepts.
@@ -322,6 +339,7 @@ impl EditableText {
             autofocus: false,
             text_style: None,
             obscure_text: false,
+            lines: FieldLines::ONE,
             text_input: TextInputOptions::TEXT,
             obscuring_character: DEFAULT_OBSCURING_CHARACTER,
             on_submitted: None,
@@ -437,6 +455,50 @@ impl EditableText {
         self
     }
 
+    /// How many lines the field shows (default [`FieldLines::ONE`]).
+    ///
+    /// A field of many lines wraps its text at its width, keeps the line
+    /// breaks typed, pasted or set into it, grows with its text between the
+    /// bounds it is given and scrolls inside itself past them. In it:
+    ///
+    /// - Enter breaks the line. Where [`text_input`](Self::text_input) gives
+    ///   the Enter key another meaning ([`EnterAction::SendMessage`],
+    ///   [`EnterAction::Done`], …) it keeps that meaning and calls
+    ///   [`on_submitted`](Self::on_submitted), and Shift+Enter breaks the
+    ///   line. Enter with Ctrl or Cmd stays unconsumed, for a shortcut above
+    ///   the field to submit with.
+    /// - Up, Down, Page Up and Page Down move the caret by the lines on
+    ///   screen, keeping its x through shorter ones; Home and End, and the
+    ///   chords with Cmd or Ctrl, follow the platform (ADR-0485).
+    /// - A mouse or a pen drag selects; a finger scrolls the field and places
+    ///   the caret with a tap.
+    ///
+    /// ```
+    /// use flui_interaction::focus::FocusNode;
+    /// use flui_widgets::{EditableText, FieldLines, TextEditingController};
+    ///
+    /// let notes = EditableText::new(TextEditingController::new(), FocusNode::new())
+    ///     .lines(FieldLines::many(3..=8));
+    /// # let _ = notes;
+    /// ```
+    ///
+    /// An [obscured](Self::obscure_text) field has one line whatever it is
+    /// given: a mask that wrapped would show how long each word is.
+    #[must_use]
+    pub fn lines(mut self, lines: FieldLines) -> Self {
+        self.lines = lines;
+        self
+    }
+
+    /// The lines the field shows: [`Self::lines`], or one while obscured.
+    fn shown_lines(&self) -> FieldLines {
+        if self.obscure_text {
+            FieldLines::ONE
+        } else {
+            self.lines
+        }
+    }
+
     /// What the field asks of the input method and the on-screen keyboard
     /// (default [`TextInputOptions::TEXT`]): the layout its purpose names, the
     /// label of the Enter key, capitalization, correction and what the system
@@ -515,14 +577,15 @@ impl EditableText {
     /// when a callback is set or the label moved the focus; otherwise Enter
     /// is left unconsumed (`Ignored`) so an ancestor can still act on it.
     ///
-    /// No multiline support exists in this substrate (there is no
-    /// newline-insertion behavior to conflict with), so Enter has exactly
-    /// one meaning here: submit, then the label's focus move.
+    /// In a field of [many lines](Self::lines) an Enter that breaks the line
+    /// submits nothing: this is called where the label gives the key another
+    /// meaning.
     ///
     /// The callback receives the dispatch's `&mut EventContext<'_>` first, so it
     /// writes a signal directly (ADR-0086); the field opens that write from
     /// the writer source its state is created with.
     #[must_use]
+    #[track_caller]
     pub fn on_submitted<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
@@ -548,6 +611,7 @@ impl EditableText {
     /// cancels a composition does not call it. For an input-method edit it
     /// runs after the method's lock is released, so it may edit the field.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
@@ -575,6 +639,7 @@ impl std::fmt::Debug for EditableText {
             .field("autofocus", &self.autofocus)
             .field("text_style", &self.text_style)
             .field("obscure_text", &self.obscure_text)
+            .field("lines", &self.lines)
             .field("text_input", &self.text_input)
             .field("obscuring_character", &self.obscuring_character)
             .field("on_submitted", &self.on_submitted.is_some())
@@ -635,6 +700,10 @@ pub struct EditableTextState {
     /// into that object's local space, and a frame phase is not where a
     /// presentation capability may be taken.
     pipeline_owner: Option<PipelineCell>,
+    /// Made once, with the pipeline.
+    key_rules: OnceCell<Rc<KeyRules>>,
+    /// What Ctrl+K took out, kept though the chords' action is recorded anew.
+    killed: Rc<RefCell<Killed>>,
     /// The node this field's node hangs under — the nearest enclosing focus
     /// parent at mount, or the root scope's backing node. Detached from in
     /// `dispose`.
@@ -737,6 +806,17 @@ pub struct EditableTextState {
     /// Whether the field is obscured, read by the copy action at key time
     /// and kept current by `did_update_view`.
     obscure: Rc<Cell<bool>>,
+    /// The lines the field shows, read by the Enter and line keys, a paste,
+    /// the accessibility edits and the text store's status, and kept current
+    /// by `did_update_view`.
+    lines: Rc<Cell<FieldLines>>,
+    /// Where a field of many lines is scrolled to. One for as long as the
+    /// field is mounted, so a rebuild keeps the place.
+    scroll: ScrollController,
+    /// Whether the focused field brings its caret into view: not while a
+    /// contact in the field gave it the focus, until the caret moves, so a
+    /// press does not scroll the text from under the finger.
+    reveals_caret: Rc<Cell<bool>>,
     /// What the field asks of the input method, read by the text store's
     /// status and the Enter key's handler, and kept current by
     /// `did_update_view`.
@@ -809,6 +889,8 @@ impl StatefulView for EditableText {
             inner_anchor: flui_objects::SubtreeAnchor::new(),
             press_probe: Rc::new(RefCell::new(None)),
             pipeline_owner: None,
+            key_rules: OnceCell::new(),
+            killed: Rc::default(),
             parent: None,
             controller: Rc::new(RefCell::new(self.controller.clone())),
             controller_listener_id: None,
@@ -834,6 +916,9 @@ impl StatefulView for EditableText {
             primary: Rc::default(),
             selection_drag: Rc::new(Cell::new(None)),
             obscure: Rc::new(Cell::new(self.obscure_text)),
+            lines: Rc::new(Cell::new(self.shown_lines())),
+            scroll: ScrollController::new(),
+            reveals_caret: Rc::new(Cell::new(true)),
             text_input: Rc::new(Cell::new(self.text_input)),
             obscuring_character: Rc::new(Cell::new(self.obscuring_character)),
             text_store: None,
@@ -911,12 +996,13 @@ impl EditableTextState {
             Rc::clone(&self.on_submitted),
             Rc::clone(&self.text_input),
             self.writer.clone(),
-            Rc::clone(&self.platform),
-            Rc::clone(&self.direction),
+            self.key_rules(),
         );
         let edits = self.edit_observer();
         let store = self.text_store.clone();
         let handles = Rc::downgrade(&self.touch_handles);
+        let lines = Rc::clone(&self.lines);
+        let text_input = Rc::clone(&self.text_input);
         Rc::new(move |event| {
             // Each step runs though an earlier one failed (a queued grant,
             // `on_changed`, the observer): the platform hears of the key's
@@ -937,10 +1023,17 @@ impl EditableTextState {
             if let Some(store) = &store {
                 calls.run(|| store.run_deferred_before_app_edit());
             }
-            // Enter only submits; a controller change there is the submit
-            // callback's own programmatic edit, not the user's.
+            // An Enter that breaks no line only submits; a controller change
+            // there is the submit callback's own programmatic edit, not the
+            // user's.
+            let submits = matches!(event.key, Key::Named(NamedKey::Enter))
+                && !enter_breaks_line(
+                    lines.get(),
+                    text_input.get().enter_action,
+                    command_modifiers(event.modifiers),
+                );
             let result = calls.run(|| {
-                if matches!(event.key, Key::Named(NamedKey::Enter)) {
+                if submits {
                     handler(event)
                 } else {
                     edits.around(|| handler(event))
@@ -962,6 +1055,7 @@ impl EditableTextState {
             controller: Rc::clone(&self.controller),
             focus_node: Rc::clone(&self.observed_focus_node),
             obscure: Rc::clone(&self.obscure),
+            lines: Rc::clone(&self.lines),
             clipboard: self.clipboard.clone(),
             primary: Rc::clone(&self.primary),
             edits: self.edit_observer(),
@@ -974,6 +1068,46 @@ impl EditableTextState {
         SelectAllTextAction {
             controller: Rc::clone(&self.controller),
             focus_node: Rc::clone(&self.observed_focus_node),
+        }
+    }
+
+    /// What the field's keys act by, one for the key handler of each node it
+    /// had and for the chords it answers.
+    fn key_rules(&self) -> Rc<KeyRules> {
+        let rules = self.key_rules.get_or_init(|| {
+            Rc::new(KeyRules {
+                platform: Rc::clone(&self.platform),
+                direction: Rc::clone(&self.direction),
+                line_keys: LineKeys::new(
+                    Rc::clone(&self.lines),
+                    self.pipeline_owner.clone(),
+                    self.inner_anchor.clone(),
+                    self.scroll.clone(),
+                ),
+            })
+        });
+        Rc::clone(rules)
+    }
+
+    /// This field's undo and redo.
+    fn history_action(&self) -> HistoryAction {
+        HistoryAction {
+            controller: Rc::clone(&self.controller),
+            focus_node: Rc::clone(&self.observed_focus_node),
+            edits: self.edit_observer(),
+            commit: self.composition_commit(),
+        }
+    }
+
+    /// This field's Control chords on macOS and iOS.
+    fn apple_text_keys(&self) -> AppleTextKeys {
+        AppleTextKeys {
+            controller: Rc::clone(&self.controller),
+            focus_node: Rc::clone(&self.observed_focus_node),
+            obscure: Rc::clone(&self.obscure),
+            rules: self.key_rules(),
+            edits: self.edit_observer(),
+            killed: Rc::clone(&self.killed),
         }
     }
 
@@ -994,14 +1128,28 @@ impl EditableTextState {
         let controller = Rc::downgrade(&self.controller);
         let obscure = Rc::clone(&self.obscure);
         let handles = Rc::downgrade(&self.touch_handles);
+        let scroll = self.scroll.clone();
+        let reveals_caret = Rc::clone(&self.reveals_caret);
+        let drag = Rc::downgrade(&self.selection_drag);
         Rc::new(move || {
             // Each runs though the other's owner code fails; the first
             // failure is resumed after both.
             let mut failure = FirstPanic::new();
+            reveals_caret.set(true);
             failure.contain(|| rebuild_notifier.notify_listeners());
             failure.contain(|| claim_primary(&primary, &controller, &obscure));
             if let Some(handles) = handles.upgrade() {
                 handles.controller_changed(&mut failure);
+            }
+            // The caret of a field still scrolling from a fling or a wheel
+            // is brought into view by the next layout: the motion ends here
+            // rather than carry it out again. A pointer that selects while
+            // the wheel turns leaves the wheel its motion.
+            let selecting = drag.upgrade().is_some_and(|drag| drag.get().is_some());
+            if !selecting && scroll.position().is_scrolling() {
+                failure.contain(|| {
+                    let _ = scroll.jump_to(scroll.pixels());
+                });
             }
             failure.resume();
         })
@@ -1040,6 +1188,8 @@ impl EditableTextState {
                 erased_action::<CopySelectionTextIntent>(action.clone()),
                 erased_action::<PasteTextIntent>(action),
                 erased_action::<SelectAllTextIntent>(self.select_all_action()),
+                erased_action::<TextHistoryIntent>(self.history_action()),
+                erased_action::<AppleTextKeyIntent>(self.apple_text_keys()),
                 erased_action::<ActivateIntent>(KeptByTheField),
                 erased_action::<ActivationPressIntent>(KeptByTheField),
                 erased_action::<DismissIntent>(KeptByTheField),

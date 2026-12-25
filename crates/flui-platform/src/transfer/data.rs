@@ -468,6 +468,15 @@ impl TransferRequest {
             resolved: false,
         }
     }
+
+    /// The answer of a request made with it ([`ready`](Self::ready)), until it is polled.
+    #[must_use]
+    pub fn answer(&self) -> Option<&Result<TransferPayload, TransferError>> {
+        match &self.state {
+            RequestState::Ready(answer) => answer.as_ref(),
+            RequestState::Pending(_) => None,
+        }
+    }
 }
 
 impl std::future::Future for TransferRequest {
@@ -535,6 +544,23 @@ impl TransferCompleter {
 // DragTransport
 // ============================================================================
 
+/// What became of a drop, as its target tells it to the source
+/// ([`DragTransport::conclude_drop`]). The source of a move deletes its original on
+/// this word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a target has all it asked for or it does not"
+)]
+pub enum DropConclusion {
+    /// The target has everything it asked the offer for: the drop had the action it
+    /// was answered with.
+    Taken,
+    /// Something it asked for never reached it, it failed, or nobody took the drop: the
+    /// drop did nothing, and the source of a move keeps its original.
+    Failed,
+}
+
 /// The platform-side drag-and-drop transport: stages 2 (reply half), 3 and 6
 /// in one object-safe trait. Stage 1 is pushed by the OS
 /// (`DragDropEvent::Entered`), never polled. Exactly one instance per
@@ -563,10 +589,11 @@ pub trait DragTransport {
     /// hover queries from the cache. Stale ids are a no-op.
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback);
 
-    /// Stage 6: the target has fetched what it needs; release protocol
-    /// resources (Wayland `wl_data_offer.finish`, Win32 IDataObject release)
-    /// and retire the offer. Idempotent; stale ids are a no-op.
-    fn conclude_drop(&self, id: DataTransferId);
+    /// Stage 6: the target is done with the drop, with `conclusion`. The backend tells
+    /// the source which action it had, if any (Wayland `wl_data_offer.finish`, X11
+    /// `XdndFinished`, the effect of Win32's `Drop`), releases the protocol's resources
+    /// and retires the offer. Idempotent; stale ids are a no-op.
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion);
 }
 
 /// The inert transport: [`request`](DragTransport::request) →
@@ -590,5 +617,5 @@ impl DragTransport for NullDragTransport {
 
     fn update_drop_feedback(&self, _id: DataTransferId, _feedback: DropFeedback) {}
 
-    fn conclude_drop(&self, _id: DataTransferId) {}
+    fn conclude_drop(&self, _id: DataTransferId, _conclusion: DropConclusion) {}
 }

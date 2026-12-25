@@ -13,22 +13,23 @@ use flui_foundation::{ChangeNotifier, TextDirection};
 use flui_interaction::pointer::{InteractionDispatchError, LocalPayloadTarget};
 use flui_objects::{GatedCustomAction, RenderSemanticsAnnotations, SemanticsActionRoute};
 use flui_rendering::protocol::BoxProtocol;
+use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_semantics::{
-    ActionCall, AutoComplete, CellPosition, Current, HasPopup, HeadingLevel, Invalid, LiveSetting,
-    Reveal, ScrollUnit, SemanticsAction, SemanticsActionHandler, SemanticsAnchor,
-    SemanticsConfiguration, SemanticsRelation, SemanticsRole, SetSize, SortDirection, TableShape,
-    Toggled,
+    ActionCall, ActionOutcome, AutoComplete, CellPosition, Current, HasPopup, HeadingLevel,
+    Invalid, LiveSetting, Reveal, ScrollUnit, SemanticsAction, SemanticsActionHandler,
+    SemanticsAnchor, SemanticsConfiguration, SemanticsRelation, SemanticsRole, SetSize,
+    SortDirection, TableShape, Toggled,
 };
 use flui_view::{
-    Child, EventContext, EventOutcome, IntoView, RenderObjectContext, RenderObjectContextError,
-    RenderView, impl_render_view,
+    Child, ConfiguredView, EventContext, EventOutcome, IntoView, RenderObjectContext,
+    RenderObjectContextError, impl_render_view,
 };
 
-use crate::support::{ref_callback, value_callback};
+use flui_view::handler::{Handler, value_callback};
 
 use super::actions::{
-    CustomEntry, EventActionHandler, EventActions, SemanticsActionCell, deliver,
-    deliver_assistive_focus,
+    ArgumentsHandler, ClickEntry, CustomEntry, EventActionHandler, EventActions,
+    SemanticsActionCell, deliver, deliver_assistive_focus,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -86,14 +87,22 @@ impl std::fmt::Debug for Semantics {
 }
 
 impl Default for Semantics {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(SemanticsConfiguration::new(), CreationSite::here())
+        Self::from_configuration(SemanticsConfiguration::new())
     }
 }
 
 impl Semantics {
-    fn at(configuration: SemanticsConfiguration, site: CreationSite) -> Self {
+    /// Creates an empty semantics annotation.
+    #[track_caller]
+    pub fn new() -> Self {
+        Self::from_configuration(SemanticsConfiguration::new())
+    }
+
+    /// Creates a semantics annotation from a ready configuration.
+    #[track_caller]
+    pub fn from_configuration(configuration: SemanticsConfiguration) -> Self {
         Self {
             configuration,
             event_actions: EventActions::default(),
@@ -101,20 +110,8 @@ impl Semantics {
             options: SemanticsOptions::default(),
             scroll: None,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// Creates an empty semantics annotation.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(SemanticsConfiguration::new(), CreationSite::here())
-    }
-
-    /// Creates a semantics annotation from a ready configuration.
-    #[track_caller]
-    pub fn from_configuration(configuration: SemanticsConfiguration) -> Self {
-        Self::at(configuration, CreationSite::here())
     }
     pub(crate) fn scroll_source(
         mut self,
@@ -168,6 +165,16 @@ impl Semantics {
     #[must_use]
     pub fn label(mut self, label: impl AsRef<str>) -> Self {
         self.configuration.set_label(label);
+        self
+    }
+
+    /// Name this node when it is published as a group that nothing else
+    /// names: no label of its own, none merged into it from its content, and
+    /// no node labelling it. For a widget that groups content it did not
+    /// write and knows what that content is called, as a list row does.
+    #[must_use]
+    pub fn fallback_label(mut self, label: impl AsRef<str>) -> Self {
+        self.configuration.set_fallback_label(label);
         self
     }
 
@@ -598,6 +605,7 @@ impl Semantics {
     /// the platform as a click — this is what makes a custom-drawn control
     /// pressable without a pointer.
     #[must_use]
+    #[track_caller]
     pub fn on_click<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -606,9 +614,28 @@ impl Semantics {
         self.on_plain_action(SemanticsAction::Click, handler)
     }
 
+    /// [`Self::on_click`] for an operation that takes arguments, which the node offers beside the click: an
+    /// agent may give values for them, and `handler` reads them, none where assistive technology asks. A
+    /// value it does not take is refused before anything is done (ADR-0526).
+    #[must_use]
+    #[track_caller]
+    pub fn on_click_with<F>(mut self, arguments: ArgumentForms, handler: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>, &ArgumentValues) -> Result<ActionOutcome, WrongArguments>
+            + 'static,
+    {
+        let handler = Handler::new(handler);
+        self.event_actions.insert_click(ClickEntry {
+            handler: Rc::new(move |ctx, given| handler.enter(ctx)(ctx, given)),
+            arguments,
+        });
+        self
+    }
+
     /// Invoke `handler` when assistive technology asks for this node's context
     /// menu.
     #[must_use]
+    #[track_caller]
     pub fn on_show_context_menu<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -620,6 +647,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology scrolls this node left, by
     /// the [`ScrollUnit`] it asked for.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll_left<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
@@ -631,6 +659,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology scrolls this node right, by
     /// the [`ScrollUnit`] it asked for.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll_right<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
@@ -642,6 +671,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology scrolls this node up, by the
     /// [`ScrollUnit`] it asked for.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll_up<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
@@ -653,6 +683,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology scrolls this node down, by
     /// the [`ScrollUnit`] it asked for.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll_down<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
@@ -662,22 +693,20 @@ impl Semantics {
     }
 
     /// Registers a directional scroll handler, which receives the call's unit.
+    #[track_caller]
     fn on_scroll_action<F, R>(mut self, action: SemanticsAction, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            action,
-            Rc::new(move |ctx, call| match call {
-                ActionCall::ScrollUp(unit)
-                | ActionCall::ScrollDown(unit)
-                | ActionCall::ScrollLeft(unit)
-                | ActionCall::ScrollRight(unit) => handler(ctx, unit),
-                _ => {}
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::ScrollUp(unit)
+            | ActionCall::ScrollDown(unit)
+            | ActionCall::ScrollLeft(unit)
+            | ActionCall::ScrollRight(unit) => Some(unit),
+            _ => None,
+        });
+        self.event_actions.insert(action, handler);
         self
     }
 
@@ -716,6 +745,7 @@ impl Semantics {
     /// let _ = flui_widgets::Semantics::new().expandable(false, |_ctx| {}, |_ctx| {});
     /// ```
     #[must_use]
+    #[track_caller]
     pub fn expandable<E, RE, C, RC>(self, expanded: bool, on_expand: E, on_collapse: C) -> Self
     where
         E: Fn(&mut EventContext<'_>) -> RE + 'static,
@@ -731,20 +761,18 @@ impl Semantics {
     /// Receives the exact finite numeric value admitted by the current range.
     /// Step metadata does not quantize assistive-technology values.
     #[must_use]
+    #[track_caller]
     pub fn on_set_numeric_value<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, f64) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            SemanticsAction::SetNumericValue,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::SetNumericValue(value) = call {
-                    handler(ctx, value);
-                }
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::SetNumericValue(value) => Some(value),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::SetNumericValue, handler);
         self
     }
 
@@ -754,6 +782,7 @@ impl Semantics {
     /// The counterpart to [`Self::on_decrement`], for sliders and steppers
     /// whose value a screen reader can adjust without a pointer.
     #[must_use]
+    #[track_caller]
     pub fn on_increment<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -765,6 +794,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology lowers this node's value
     /// one step.
     #[must_use]
+    #[track_caller]
     pub fn on_decrement<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -781,26 +811,25 @@ impl Semantics {
     /// *next*, which is not always something the pointer path can trigger —
     /// the platform asks for a node that is currently offscreen.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll_into_view<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, Option<Reveal>) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            SemanticsAction::ScrollIntoView,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::ScrollIntoView(reveal) = call {
-                    handler(ctx, reveal);
-                }
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::ScrollIntoView(reveal) => Some(reveal),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::ScrollIntoView, handler);
         self
     }
 
     /// Invoke `handler` when assistive technology moves keyboard focus to this
     /// node.
     #[must_use]
+    #[track_caller]
     pub fn on_focus<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -815,6 +844,7 @@ impl Semantics {
     /// The one action a node with blocked user actions still offers: a
     /// control the user cannot operate can still be left.
     #[must_use]
+    #[track_caller]
     pub fn on_blur<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -828,20 +858,18 @@ impl Semantics {
     /// How a screen reader enters text into a custom-drawn field. A request
     /// without its text never reaches here: it is refused when it is decoded.
     #[must_use]
+    #[track_caller]
     pub fn on_set_value<F, R>(mut self, handler: F) -> Self
     where
         F: for<'a> Fn(&mut EventContext<'_>, &'a str) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = ref_callback::<str, _, _>(handler);
-        self.event_actions.insert(
-            SemanticsAction::SetValue,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::SetValue(text) = call {
-                    handler(ctx, &text);
-                }
-            }),
-        );
+        let handler = text_action(handler, |call| match call {
+            ActionCall::SetValue(text) => Some(text),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::SetValue, handler);
         self
     }
 
@@ -850,20 +878,18 @@ impl Semantics {
     /// published text runs, and refused one whose
     /// ends lie outside them before it reaches here.
     #[must_use]
+    #[track_caller]
     pub fn on_set_text_selection<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, flui_semantics::TextSelection) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            SemanticsAction::SetTextSelection,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::SetTextSelection(selection) = call {
-                    handler(ctx, selection);
-                }
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::SetTextSelection(selection) => Some(selection),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::SetTextSelection, handler);
         self
     }
 
@@ -906,20 +932,18 @@ impl Semantics {
     /// [`on_set_text_selection`](Self::on_set_text_selection): a node takes
     /// selections as a field or as a document, not both.
     #[must_use]
+    #[track_caller]
     pub fn on_set_document_selection<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, flui_semantics::DocumentSelection) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            SemanticsAction::SetTextSelection,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::SetDocumentSelection(selection) = call {
-                    handler(ctx, selection);
-                }
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::SetDocumentSelection(selection) => Some(selection),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::SetTextSelection, handler);
         self
     }
 
@@ -930,6 +954,7 @@ impl Semantics {
     /// adapter reports the cursor calls it; ask
     /// `LifecycleContext::assistive_focus_support` before relying on it.
     #[must_use]
+    #[track_caller]
     pub fn on_assistive_focus_within<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, bool) -> R + 'static,
@@ -942,40 +967,36 @@ impl Semantics {
     /// Invoke `handler` with the text a platform asked this field to put in
     /// place of its selection.
     #[must_use]
+    #[track_caller]
     pub fn on_replace_selected_text<F, R>(mut self, handler: F) -> Self
     where
         F: for<'a> Fn(&mut EventContext<'_>, &'a str) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = ref_callback::<str, _, _>(handler);
-        self.event_actions.insert(
-            SemanticsAction::ReplaceSelectedText,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::ReplaceSelectedText(text) = call {
-                    handler(ctx, &text);
-                }
-            }),
-        );
+        let handler = text_action(handler, |call| match call {
+            ActionCall::ReplaceSelectedText(text) => Some(text),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::ReplaceSelectedText, handler);
         self
     }
 
     /// Invoke `handler` with the offset, in this node's coordinates, a
     /// platform asked this node to scroll its content to.
     #[must_use]
+    #[track_caller]
     pub fn on_set_scroll_offset<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, Offset<f64>) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            SemanticsAction::SetScrollOffset,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::SetScrollOffset(offset) = call {
-                    handler(ctx, offset);
-                }
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::SetScrollOffset(offset) => Some(offset),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::SetScrollOffset, handler);
         self
     }
 
@@ -988,12 +1009,18 @@ impl Semantics {
     /// action's handler in place. A fresh closure on every `build` raises no
     /// semantics update; a changed label or count does.
     #[must_use]
+    #[track_caller]
     pub fn custom_action<F, R>(self, label: impl Into<String>, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.push_custom_action(label.into(), handler, None)
+        self.push_custom_action(CustomEntry {
+            label: label.into(),
+            handler: argument_free(handler),
+            arguments: ArgumentForms::default(),
+            enabled: None,
+        })
     }
 
     /// Offer a custom action only while `enabled` returns `true`.
@@ -1006,6 +1033,7 @@ impl Semantics {
     /// page) is withdrawn and restored by naming what changes it in
     /// [`Self::refresh_on`].
     #[must_use]
+    #[track_caller]
     pub fn custom_action_when<F, R>(
         self,
         label: impl Into<String>,
@@ -1016,7 +1044,40 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.push_custom_action(label.into(), handler, Some(Rc::new(enabled)))
+        self.push_custom_action(CustomEntry {
+            label: label.into(),
+            handler: argument_free(handler),
+            arguments: ArgumentForms::default(),
+            enabled: Some(Rc::new(enabled)),
+        })
+    }
+
+    /// Offer a custom action that takes `arguments`, only while `enabled` returns `true`.
+    ///
+    /// Like [`Self::custom_action_when`]; assistive technology does it as it is filled in, and an agent may
+    /// give values for the arguments (ADR-0526). `handler` reads them, none where assistive technology
+    /// asks, or refuses them before it does anything. A [`GestureCommand`](crate::GestureCommand) whose
+    /// intent opens fields offers this action by itself.
+    #[must_use]
+    #[track_caller]
+    pub fn custom_action_with<F>(
+        self,
+        label: impl Into<String>,
+        enabled: impl Fn() -> bool + 'static,
+        arguments: ArgumentForms,
+        handler: F,
+    ) -> Self
+    where
+        F: Fn(&mut EventContext<'_>, &ArgumentValues) -> Result<ActionOutcome, WrongArguments>
+            + 'static,
+    {
+        let handler = Handler::new(handler);
+        self.push_custom_action(CustomEntry {
+            label: label.into(),
+            handler: Rc::new(move |ctx, given| handler.enter(ctx)(ctx, given)),
+            arguments,
+            enabled: Some(Rc::new(enabled)),
+        })
     }
 
     /// Describe this node's semantics again, without rebuilding anything,
@@ -1028,23 +1089,7 @@ impl Semantics {
         self
     }
 
-    fn push_custom_action<F, R>(
-        mut self,
-        label: String,
-        handler: F,
-        enabled: Option<Rc<dyn Fn() -> bool>>,
-    ) -> Self
-    where
-        F: Fn(&mut EventContext<'_>) -> R + 'static,
-        R: EventOutcome,
-    {
-        let handler: EventActionHandler =
-            Rc::new(move |ctx: &mut EventContext<'_>, _call| handler(ctx).report());
-        let entry = CustomEntry {
-            label,
-            handler,
-            enabled,
-        };
+    fn push_custom_action(mut self, entry: CustomEntry) -> Self {
         // A label names one action of this widget: a second with the same
         // label replaces the first at its place, as a repeated `on_*` does.
         // Two same-labelled entries would be indistinguishable to the user,
@@ -1075,27 +1120,25 @@ impl Semantics {
     /// action through one handler it keeps across rebuilds, so a rebuild that
     /// changes only the closure raises no semantics update.
     #[must_use]
+    #[track_caller]
     pub fn on_action<F, R>(mut self, action: SemanticsAction, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ActionCall) -> R + 'static,
         R: EventOutcome,
     {
-        self.event_actions.insert(action, value_callback(handler));
+        let handler = payload_action(handler, Some);
+        self.event_actions.insert(action, handler);
         self
     }
 
     /// Registers a handler for an action that takes no payload.
+    #[track_caller]
     fn on_plain_action<F, R>(mut self, action: SemanticsAction, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        // One allocation: the outcome is reported here, as `event_callback`
-        // reports it (ADR-0086).
-        self.event_actions.insert(
-            action,
-            Rc::new(move |ctx: &mut EventContext<'_>, _call| handler(ctx).report()),
-        );
+        self.event_actions.insert(action, plain_action(handler));
         self
     }
 
@@ -1105,7 +1148,11 @@ impl Semantics {
         let mut configuration = self.configuration.clone();
         if let Some(route) = route {
             for action in self.event_actions.actions() {
-                configuration.add_action(action, Rc::clone(route.handler()));
+                configuration.add_action(action, route.handler().clone());
+            }
+            if let Some(click) = &self.event_actions.click {
+                let handler = route.handler().clone().offering(click.arguments.clone());
+                configuration.add_action(SemanticsAction::Click, handler);
             }
             if self.event_actions.assistive_focus.is_some()
                 && let Some(handler) = route.assistive_focus_handler()
@@ -1128,7 +1175,7 @@ impl Semantics {
             .map(|entry| {
                 GatedCustomAction::new(
                     entry.label.as_str(),
-                    Rc::clone(route.handler()),
+                    route.handler().clone().offering(entry.arguments.clone()),
                     entry.enabled.clone(),
                 )
             })
@@ -1170,7 +1217,9 @@ impl Semantics {
             Ok(target) => {
                 let deliver_target = target.clone();
                 let handler: SemanticsActionHandler =
-                    Rc::new(move |call| deliver(deliver_target.clone(), call));
+                    SemanticsActionHandler::reading_arguments(move |call| {
+                        deliver(deliver_target.clone(), call)
+                    });
                 let route = SemanticsActionRoute::new(target, handler);
                 Some(self.with_assistive_focus_route(route))
             }
@@ -1195,6 +1244,11 @@ impl Semantics {
         route.with_assistive_focus(Self::assistive_focus_route(target))
     }
 
+    /// The route the mounted configuration advertises its actions through.
+    fn shown_route(shown: Option<&RenderSemanticsAnnotations>) -> Option<&SemanticsActionRoute> {
+        shown.and_then(RenderSemanticsAnnotations::action_route)
+    }
+
     /// Bring the render object's lane registration in line with this build:
     /// replace the table under the existing ticket (keeping its handler, so
     /// the configuration still compares equal), register one if none exists,
@@ -1202,9 +1256,9 @@ impl Semantics {
     fn sync_actions(
         &self,
         ctx: &RenderObjectContext<'_>,
-        render_object: &RenderSemanticsAnnotations,
+        shown: Option<&RenderSemanticsAnnotations>,
     ) -> Option<SemanticsActionRoute> {
-        let Some(existing) = render_object.action_route().cloned() else {
+        let Some(existing) = Self::shown_route(shown).cloned() else {
             return self.register_actions(ctx);
         };
         let Some(cell) = self.action_cell(ctx) else {
@@ -1237,12 +1291,12 @@ impl Semantics {
     fn route_while_collected(
         &self,
         ctx: &RenderObjectContext<'_>,
-        render_object: &RenderSemanticsAnnotations,
+        shown: Option<&RenderSemanticsAnnotations>,
     ) -> Option<SemanticsActionRoute> {
         if ctx.collects_semantics() {
-            return self.sync_actions(ctx, render_object);
+            return self.sync_actions(ctx, shown);
         }
-        if let Some(existing) = render_object.action_route() {
+        if let Some(existing) = Self::shown_route(shown) {
             release_actions(ctx, existing);
         }
         None
@@ -1256,12 +1310,68 @@ impl Semantics {
     }
 }
 
+/// Keeps a handler that reads nothing of the call that invokes it.
+#[track_caller]
+fn plain_action<F, R>(handler: F) -> EventActionHandler
+where
+    F: Fn(&mut EventContext<'_>) -> R + 'static,
+    R: EventOutcome,
+{
+    let handler = Handler::new(handler);
+    Rc::new(move |ctx: &mut EventContext<'_>, _call| handler.enter(ctx)(ctx).report())
+}
+
+/// Keeps the handler of a custom action that takes no arguments: a call that gives any is refused.
+#[track_caller]
+fn argument_free<F, R>(handler: F) -> ArgumentsHandler
+where
+    F: Fn(&mut EventContext<'_>) -> R + 'static,
+    R: EventOutcome,
+{
+    let handler = Handler::new(handler);
+    Rc::new(move |ctx, given| {
+        given.none_is_known::<()>()?;
+        Ok(handler.enter(ctx)(ctx).report())
+    })
+}
+
+/// Keeps a handler of what `read` finds in the call; a call without it does nothing.
+#[track_caller]
+fn payload_action<T, F, R>(handler: F, read: fn(ActionCall) -> Option<T>) -> EventActionHandler
+where
+    T: 'static,
+    F: Fn(&mut EventContext<'_>, T) -> R + 'static,
+    R: EventOutcome,
+{
+    let handler = Handler::new(handler);
+    Rc::new(move |ctx: &mut EventContext<'_>, call| {
+        read(call).map_or(ActionOutcome::NotPerformed, |payload| {
+            handler.enter(ctx)(ctx, payload).report()
+        })
+    })
+}
+
+/// [`payload_action`] for a handler that borrows a text.
+#[track_caller]
+fn text_action<F, R>(handler: F, read: fn(ActionCall) -> Option<String>) -> EventActionHandler
+where
+    F: for<'a> Fn(&mut EventContext<'_>, &'a str) -> R + 'static,
+    R: EventOutcome,
+{
+    let handler = Handler::new(handler);
+    Rc::new(move |ctx: &mut EventContext<'_>, call| {
+        read(call).map_or(ActionOutcome::NotPerformed, |text| {
+            handler.enter(ctx)(ctx, &text).report()
+        })
+    })
+}
+
 /// Release the action table `part` holds in the owner lane: what a
 /// [`Semantics`] element does when it unmounts, for any owner of a
 /// [`RenderSemanticsAnnotations`].
-pub(crate) fn release_part(ctx: &RenderObjectContext<'_>, part: &mut RenderSemanticsAnnotations) {
-    if let Some(route) = part.set_action_route(None) {
-        release_actions(ctx, &route);
+pub(crate) fn release_part(ctx: &RenderObjectContext<'_>, part: &RenderSemanticsAnnotations) {
+    if let Some(route) = part.action_route() {
+        release_actions(ctx, route);
     }
 }
 
@@ -1272,71 +1382,33 @@ fn release_actions(ctx: &RenderObjectContext<'_>, route: &SemanticsActionRoute) 
     }
 }
 
-impl RenderView for Semantics {
+impl ConfiguredView for Semantics {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderSemanticsAnnotations;
+    type Render = RenderSemanticsAnnotations;
 
-    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let route = ctx
-            .collects_semantics()
-            .then(|| self.register_actions(ctx))
-            .flatten();
-        let mut render_object =
-            RenderSemanticsAnnotations::from_configuration(self.configuration_with(route.as_ref()))
-                .with_container(self.options.contains(SemanticsOptions::CONTAINER))
-                .with_explicit_child_nodes(
-                    self.options
-                        .contains(SemanticsOptions::EXPLICIT_CHILD_NODES),
-                )
-                .with_exclude_semantics(
-                    self.options.contains(SemanticsOptions::EXCLUDE_DESCENDANTS),
-                )
-                .with_block_user_actions(
-                    self.options.contains(SemanticsOptions::BLOCK_USER_ACTIONS),
-                );
-        let _impact = render_object.set_scroll_source(self.scroll.clone());
-        let _impact = render_object.set_custom_actions(
-            self.configuration.custom_actions().count(),
-            self.gated_custom_actions(route.as_ref()),
-        );
-        render_object.set_refresh_sources(self.refresh.clone());
-        let _none = render_object.set_action_route(route);
-        render_object
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let route = self.route_while_collected(ctx, render_object);
-        let configuration = self.configuration_with(route.as_ref());
-        let custom = self.gated_custom_actions(route.as_ref());
-        let _previous = render_object.set_action_route(route);
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_configuration(configuration);
-        impact |=
-            render_object.set_custom_actions(self.configuration.custom_actions().count(), custom);
-        render_object.set_refresh_sources(self.refresh.clone());
-        impact |= render_object.set_scroll_source(self.scroll.clone());
-        impact |= render_object.set_container(self.options.contains(SemanticsOptions::CONTAINER));
-        impact |= render_object.set_explicit_child_nodes(
-            self.options
-                .contains(SemanticsOptions::EXPLICIT_CHILD_NODES),
-        );
-        impact |= render_object
-            .set_exclude_semantics(self.options.contains(SemanticsOptions::EXCLUDE_DESCENDANTS));
-        impact |= render_object
-            .set_block_user_actions(self.options.contains(SemanticsOptions::BLOCK_USER_ACTIONS));
-        impact
+        shown: Option<&RenderSemanticsAnnotations>,
+    ) -> RenderSemanticsAnnotations {
+        let route = self.route_while_collected(ctx, shown);
+        let has = |option| self.options.contains(option);
+        RenderSemanticsAnnotations::from_configuration(self.configuration_with(route.as_ref()))
+            .with_container(has(SemanticsOptions::CONTAINER))
+            .with_explicit_child_nodes(has(SemanticsOptions::EXPLICIT_CHILD_NODES))
+            .with_exclude_semantics(has(SemanticsOptions::EXCLUDE_DESCENDANTS))
+            .with_block_user_actions(has(SemanticsOptions::BLOCK_USER_ACTIONS))
+            .with_scroll_source(self.scroll.clone())
+            .with_custom_actions(
+                self.configuration.custom_actions().count(),
+                self.gated_custom_actions(route.as_ref()),
+            )
+            .with_refresh_sources(self.refresh.iter().cloned())
+            .with_action_route(route)
     }
 
-    fn did_unmount_render_object(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        release_part(ctx, render_object);
+    fn unmounted(&self, ctx: &RenderObjectContext<'_>, last: &RenderSemanticsAnnotations) {
+        release_part(ctx, last);
     }
 
     flui_view::single_child_view_children!();

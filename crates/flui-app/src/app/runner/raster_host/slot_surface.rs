@@ -6,6 +6,8 @@ use std::sync::Arc;
 use web_time::Instant;
 
 use super::shared_host::resume_unless_unwinding;
+#[cfg(not(target_arch = "wasm32"))]
+use super::thread_link::Leaving;
 use super::{BeforeFrame, Placed, RasterHost, RestorePace, device_retry};
 
 use flui_engine::{
@@ -16,7 +18,20 @@ use flui_engine::{
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PresentationAddress, SurfaceGeneration};
-use flui_platform::DisplayColor;
+use flui_platform::{DisplayColor, SubpixelOrder};
+
+/// What a window wants of its surface with its next frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SurfaceWants {
+    /// The colour of the display the window is on; `None` where nothing tells.
+    pub(super) display: Option<DisplayColor>,
+    /// The stripes its text takes; `None` for grayscale text.
+    pub(super) stripes: Option<SubpixelOrder>,
+    /// The swap mode set on its handle; `None` for the application's.
+    pub(super) swap_mode: Option<flui_foundation::SwapMode>,
+    /// The frame latency set on its handle; `None` for the application's.
+    pub(super) frame_latency: Option<flui_foundation::FrameLatency>,
+}
 
 impl RasterHost {
     /// Follow the display `address`'s window is on: a changed colour profile
@@ -50,6 +65,129 @@ impl RasterHost {
             Ok(_) => true,
             Err(error) => {
                 tracing::warn!(%error, "raster host: a display colour change was refused");
+                false
+            }
+        }
+    }
+
+    /// Follow the stripes the text of `address`'s window takes (ADR-0528 §4). Answers whether
+    /// they changed, so the caller repaints in full: every glyph of the window is drawn anew.
+    pub(crate) fn follow_text_stripes(
+        &mut self,
+        address: PresentationAddress,
+        stripes: Option<SubpixelOrder>,
+    ) -> bool {
+        let Some(placed) = self.placed.as_mut() else {
+            return false;
+        };
+        let Some(slot) = placed.slots.get_mut(&address) else {
+            return false;
+        };
+        if slot.text_stripes == stripes {
+            return false;
+        }
+        // Recorded whether or not it is taken, as a display's colour is.
+        slot.text_stripes = stripes;
+        match placed.sender.send(RasterCommand::Configure {
+            slot: slot.slot,
+            change: SlotChange::Subpixels(stripes),
+        }) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(%error, "raster host: a change of the text's stripes was refused");
+                false
+            }
+        }
+    }
+
+    /// Forward `overlays` to `address`'s slot whenever they change, without
+    /// forcing a full scene repaint (ADR-0459 §4).
+    pub(crate) fn follow_debug_overlays(
+        &mut self,
+        address: PresentationAddress,
+        overlays: flui_engine::DebugOverlays,
+    ) {
+        let Some(placed) = self.placed.as_mut() else {
+            return;
+        };
+        let Some(slot) = placed.slots.get_mut(&address) else {
+            return;
+        };
+        if slot.debug_overlays == overlays {
+            return;
+        }
+        slot.debug_overlays = overlays;
+        if let Err(error) = placed.sender.send(RasterCommand::Configure {
+            slot: slot.slot,
+            change: SlotChange::DebugOverlays(overlays),
+        }) {
+            tracing::warn!(%error, "raster host: a debug overlay change was refused");
+        }
+    }
+
+    /// Follow the swap mode set on `address`'s window handle (ADR-0462 §1): a
+    /// change sends `SlotChange::SwapMode` before the next frame and answers
+    /// whether the mode changed, so the frame repaints in full and presents
+    /// with the new mode.
+    pub(crate) fn follow_swap_mode(
+        &mut self,
+        address: PresentationAddress,
+        swap_mode: Option<flui_foundation::SwapMode>,
+    ) -> bool {
+        let Some(placed) = self.placed.as_mut() else {
+            return false;
+        };
+        let Some(slot) = placed.slots.get_mut(&address) else {
+            return false;
+        };
+        let Some(mode) = swap_mode else {
+            return false;
+        };
+        if slot.swap_mode == mode {
+            return false;
+        }
+        slot.swap_mode = mode;
+        match placed.sender.send(RasterCommand::Configure {
+            slot: slot.slot,
+            change: SlotChange::SwapMode(mode),
+        }) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(%error, "raster host: a swap mode change was refused");
+                false
+            }
+        }
+    }
+
+    /// Follow the swapchain latency set on `address`'s window handle
+    /// (ADR-0347): a change sends `SlotChange::FrameLatency` before the next
+    /// frame and answers whether the latency changed, so the frame repaints in
+    /// full on the reconfigured swapchain.
+    pub(crate) fn follow_frame_latency(
+        &mut self,
+        address: PresentationAddress,
+        frame_latency: Option<flui_foundation::FrameLatency>,
+    ) -> bool {
+        let Some(placed) = self.placed.as_mut() else {
+            return false;
+        };
+        let Some(slot) = placed.slots.get_mut(&address) else {
+            return false;
+        };
+        let Some(latency) = frame_latency else {
+            return false;
+        };
+        if slot.frame_latency == latency {
+            return false;
+        }
+        slot.frame_latency = latency;
+        match placed.sender.send(RasterCommand::Configure {
+            slot: slot.slot,
+            change: SlotChange::FrameLatency(latency),
+        }) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(%error, "raster host: a frame latency change was refused");
                 false
             }
         }
@@ -106,7 +244,7 @@ impl RasterHost {
             return;
         }
         if !visibility.is_shown() {
-            let _turned = caught.contain(|| placed.executor.turn());
+            let _turned = caught.contain(|| placed.turn_executor());
         }
     }
 
@@ -225,22 +363,17 @@ impl RasterHost {
     }
 
     /// The platform gave `address`'s window a surface (`available`) or is
-    /// taking it away. A release is applied before this returns, since the
+    /// taking it away. An inline executor's release is applied before this
+    /// returns, and a raster thread's is waited for by the
+    /// [`SharedRasterHost`](super::SharedRasterHost) once its borrow ends, since the
     /// native window behind the surface may go as soon as the platform's
     /// callback does; a surface given back is made and sent at once, and a
     /// device the executor gave up on is asked to rebuild, the window's
     /// return being the moment to try again. Answers whether the window has a
     /// surface on its way, so its next frame repaints in full.
     #[cfg_attr(
-        not(any(
-            target_os = "android",
-            target_os = "ios",
-            all(test, feature = "testing")
-        )),
-        expect(
-            dead_code,
-            reason = "only Android and iOS take a window's surface away; no desktop platform does"
-        )
+        all(target_arch = "wasm32", not(all(test, feature = "testing"))),
+        expect(dead_code, reason = "no page takes a canvas's surface away")
     )]
     pub(crate) fn set_surface(&mut self, address: PresentationAddress, available: bool) -> bool {
         let mut caught = FirstPanic::new();
@@ -266,6 +399,11 @@ impl RasterHost {
         slot.restore = RestorePace::default();
         let id = slot.slot;
         let restoring = if available {
+            // A release this turn deferred is over: waited for now, it would take the
+            // new surface.
+            #[cfg(not(target_arch = "wasm32"))]
+            self.leaving
+                .retain(|wait| wait.slot != id || wait.leaving != Leaving::Surface);
             // A given-up device is replaced before the surface is made: a
             // restore configured on the given-up device would be refused, and
             // the surface is made with the factory of the device's instance.
@@ -282,17 +420,29 @@ impl RasterHost {
             // and a slot it no longer holds has no surface to release.
             let sent =
                 Self::send_with_room(placed, address, RasterCommand::Release { slot: id }, caught);
+            // A raster thread may be inside a present to this surface: the
+            // shared host waits for it with its borrow released, as for a
+            // closing window's slot (ADR-0305 §9). Owed before the log's
+            // subscriber runs, which may panic.
+            #[cfg(not(target_arch = "wasm32"))]
+            self.leaving
+                .extend(self.link.borrow().wait_for(address, Leaving::Surface));
             if let Err(error) = sent {
-                tracing::warn!(%error, "raster host: a window's surface release was refused");
+                let _logged = caught.contain(|| {
+                    tracing::warn!(%error, "raster host: a window's surface release was refused");
+                });
             }
             false
         };
         let _turned = caught.contain(|| Self::turn_for(placed, address));
+        // A raster thread attaches it a moment later, before the frames sent after it.
         restoring
-            && placed
-                .sender
-                .slot_status(id)
-                .is_some_and(|record| record.surface.state == SurfaceState::Attached)
+            && placed.sender.slot_status(id).is_some_and(|record| {
+                matches!(
+                    record.surface.state,
+                    SurfaceState::Attached | SurfaceState::Restoring
+                )
+            })
     }
 
     /// Draw `scene`, lent for this call alone, into `address`'s window at
@@ -326,8 +476,8 @@ impl RasterHost {
         // A panic of the render is the slot's, held for the window's report.
         let mut caught = FirstPanic::new();
         // A lent scene is drawn within this call, which only an inline
-        // executor can do; `RasterSlot::lends_scenes` keeps a window on a
-        // raster thread from asking.
+        // executor can do; `desktop_placement` puts an application whose hook
+        // draws scenes on one.
         let Some(executor) = placed.executor.inline_mut() else {
             tracing::warn!("raster host: a lent scene met a raster thread, which cannot draw it");
             return false;
@@ -375,19 +525,22 @@ impl RasterHost {
     /// What `address`'s window does before its frame at `now`, with no
     /// frame of its own: a retry of a given-up device the application
     /// asked for (`retry`), a surface it is owed whose pace is due, the
-    /// colour of the display it is on, and a turn of the executor, which
+    /// colour of the display it is on, the stripes its text takes, and a turn of the executor, which
     /// asks for a lost device that is due and installs one whose request
     /// answered. Answers what came of it ([`BeforeFrame`]).
     pub(super) fn before_frame(
         &mut self,
         address: PresentationAddress,
         now: Instant,
-        display: Option<DisplayColor>,
+        wanted: SurfaceWants,
         retry: bool,
     ) -> BeforeFrame {
         let retry_failed = retry && self.retry_device(address) == device_retry::Retry::Failed;
         let restored = self.restore_due(address, now);
-        let changed = self.follow_display(address, display);
+        let changed = self.follow_display(address, wanted.display)
+            | self.follow_text_stripes(address, wanted.stripes)
+            | self.follow_swap_mode(address, wanted.swap_mode)
+            | self.follow_frame_latency(address, wanted.frame_latency);
         self.service(address);
         let painter_reset = self.follow_painter(address);
         BeforeFrame {
@@ -414,22 +567,21 @@ impl RasterHost {
     }
 
     /// The loop's next wake for raster work: the earliest
-    /// [`window_deadline`](Self::window_deadline) of the windows whose frames
-    /// run (`frames_run`). A window whose frames are off is left out: only
-    /// its own frame serves its surface, so its deadline would wake the loop
-    /// for a past instant no wake moves; the device's next rebuild is still
-    /// counted through every window whose frames run.
+    /// [`window_deadline`](Self::window_deadline) of the windows, at which
+    /// `frame_due` has each one asked for its frame. A window whose frames are
+    /// off is left out by it: only its own frame serves its surface, so its
+    /// deadline would wake the loop for a past instant no wake moves; the
+    /// device's next rebuild is still counted through every other window.
     pub(crate) fn wake_deadline(
         &self,
-        frames_run: impl Fn(PresentationAddress) -> bool,
+        frame_due: impl Fn(PresentationAddress, Instant) -> Option<Instant>,
     ) -> Option<Instant> {
         let placed = self.placed.as_ref()?;
         placed
             .slots
             .keys()
             .copied()
-            .filter(|&address| frames_run(address))
-            .filter_map(|address| self.window_deadline(address))
+            .filter_map(|address| frame_due(address, self.window_deadline(address)?))
             .min()
     }
 
@@ -446,8 +598,7 @@ impl RasterHost {
 
     /// The deadline `address`'s own frame serves, which its frame's dirty
     /// gate counts and the loop wakes for while its frames run
-    /// ([`wake_deadline`](Self::wake_deadline)): the device's next turn and
-    /// an inline executor's next tick ([`track_tick_at`](Self::track_tick_at)),
+    /// ([`wake_deadline`](Self::wake_deadline)): the device's next turn,
     /// which any window's turn runs, and the next attempt at the surface
     /// this window is owed. Another window's surface deadline is that
     /// window's: counted here, it would render this window on every wake
@@ -458,14 +609,9 @@ impl RasterHost {
         if self.executor_died() {
             return None;
         }
-        // An inline executor's next tick is the executor's, as its device's rebuild is: any
-        // window's turn draws it.
         super::super::host::merge_wake_deadlines(
-            super::super::host::merge_wake_deadlines(
-                self.device_retry_at(),
-                self.surface_retry_at_for(address),
-            ),
-            self.track_tick_at(),
+            self.device_retry_at(),
+            self.surface_retry_at_for(address),
         )
     }
 

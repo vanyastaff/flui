@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 
 use super::{FramePainter, GpuStateStack, LayerCompositor};
 use crate::record::command_ir::{DrawItem, DrawSegment};
-use crate::scene3d::IsolatedSurface;
+use crate::record::spatial::IsolatedSurface;
 
 /// The largest side, in texels, of an offscreen a surface records into, as a captured
 /// picture's is clamped (`scene3d::record`).
@@ -43,6 +43,16 @@ impl MeshSurfaces {
     /// Whether the walk is inside a mesh surface's subtree.
     pub(crate) fn is_recording(&self) -> bool {
         !self.open.is_empty()
+    }
+
+    /// The frame's state, layers and size where the outermost open surface
+    /// began: what stands in the frame's device pixels while the walk records
+    /// inside a surface. `None` outside every surface.
+    pub(crate) fn frame_outside(&self) -> Option<(&GpuStateStack, &LayerCompositor, (u32, u32))> {
+        self.open.first().map(|surface| {
+            let isolation = &surface.isolation;
+            (&isolation.state, &isolation.compositor, isolation.size)
+        })
     }
 }
 

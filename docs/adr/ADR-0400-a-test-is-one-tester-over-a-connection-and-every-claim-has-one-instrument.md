@@ -114,6 +114,8 @@ every depth above it. A depth supplies a connection, not a harness:
 ```rust
 // flui_protocol::client
 pub trait Connection {
+    /// The window the connection drives; an application still starting is waited for.
+    fn window(&mut self) -> Result<WindowId, CallError>;
     /// One request to the connection's window; parameters that name another are refused. A read
     /// runs no frame; an act or a wait may run frames and move the clock while it is served.
     fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError>;
@@ -122,15 +124,18 @@ pub trait Connection {
     fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError>;
     fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError>;
     fn now(&self) -> ClockReading; // frame number, time, and whether the clock is virtual
+    /// The checks a test's end asks of this connection: every one, unless it cannot make some.
+    fn end_checks(&self) -> EndChecks { EndChecks::default() }
     /// The end of a test: what this connection can check and release (§7).
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck>;
 }
 
-// flui_testing
 /// A target whose clock the test moves; not a `Connection` bound.
 pub trait VirtualClock {
     fn advance(&mut self, by: Duration) -> Result<Advanced, CallError>;
 }
+
+// flui_testing
 pub struct Tester<C = Headless> { /* connection, window, report */ }
 impl<C> Tester<C> { pub fn connection_mut(&mut self) -> &mut C; }
 pub struct Headless<S = Observed> { /* the headless host, private */ }
@@ -151,6 +156,12 @@ contract with no behaviour of a runtime behind it, and no upstream type enters t
 surface (ADR-0089 §2). `CallError::Unanswered { may_have_run, released }` is a call whose answer
 did not arrive; the connection asks the agent to release the lease's input and to cancel what it
 holds, and `released` says whether the agent answered that it did, never assumes it.
+
+`AppRun` implements both traits in `flui-app`, below the kit, so `flui-app` has no edge to the kit:
+`VirtualClock` and what every connection asks at a test's end (`EndChecks::settled`,
+`EndChecks::audited`) stand in `flui_protocol::client` beside `Connection`. A connection to a run is
+a connection to one of its windows; `AppRun::next_window` is one more, to the window the
+application opens next, and the application ends with the last of them.
 
 `Headless<Unobserved>` is not a `Connection`: with no agent nothing resolves a locator (§4). It is
 a `VirtualClock`, as are `Headless<Observed>` and `AppRun`; `Device` is not.
@@ -182,7 +193,9 @@ flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increme
 `attach` takes a `WindowSpec` (size, platform convention, scale, safe area). A headless
 connection builds the window to it; a `Device` reads the window's `Placement`, which gains the
 platform convention and the safe area, and refuses another with `TestError::WindowMismatch`
-(ADR-0238 §11: a scenario fixes its window). What only a real target has (`perform_via` on the
+(ADR-0238 §11: a scenario fixes its window). A spec that names no platform convention is met by
+a window of any, so one list runs on every target. `attach` panics as the other verbs do, and
+`try_attach` returns the error. What only a real target has (`perform_via` on the
 `os` path, `os_tree`, `release_input`, pixel predicates with their stated tolerance) is a method
 of `Device` itself, reached through `Tester::connection_mut`, so no crate needs an edge it lacks;
 a capability a lane lacks is `TestError::NotSupported`.
@@ -227,7 +240,7 @@ carry (a rectangle, a negation, a typed field) is read (`rect`, `read`, §4) and
 which does not wait.
 
 Input is `flui_protocol::input::ActionSequence`. `Tester`'s verbs (`tap`, `long_press`, `drag`,
-`fling`, `scroll_into_view`, `scroll_until`, `enter_text`, `press_keys`) and `Gesture`, the
+`fling`, `scroll_into_view`, `scroll_until`, `type_text`, `press_keys`) and `Gesture`, the
 builder for multi-pointer, keyed and timed input, both produce it; one function,
 `flui_protocol::input::plan`, turns a sequence into timed input for the agent's injection, for a
 platform lane and for the `HostInput` rows a conformance table replays. `Gesture` builds the
@@ -255,13 +268,42 @@ is `TestError::NotActionable` with the failed check and nothing sent. The action
 its request: the conversation counts it as what the window may hold the act for (ADR-0288 §4),
 the held act's deadline is a wake of §3, and when it passes the agent drops the act, so nothing
 injects after its answer. `Tester::with(GestureOptions)` sets the protocol's options for the next
-verb (`force`, which skips every check but attached, the timeout, the path). On the `os` path the
+verb (`force`, which skips every check of a pointer's act but attached, the timeout, the path). On the `os` path the
 driver composes the gesture from those methods as ADR-0238 §5 says (the `os` half of today's
 `compose.rs` stays), and its effect is `may_have_run` unless the application's input journal saw
 the event reach the element. `scroll_until(&scrollable,
 &find)` is answered the same way: the agent scrolls the scrollable a viewport at a time at frame
 boundaries until the locator resolves or the scroll extent ends (`scrollUntilVisible`,
 `controller.dart:2416`).
+
+An act that types (`element.type_text`, `element.press_keys` with a target) goes to whatever holds
+the window's keyboard focus, so it first gives its target the focus and sends nothing until the
+committed tree says the focus is on the target, under it, or on the field the target is part of;
+else it answers `not_actionable` naming `focused`. The tree is asked only while it shows the focus
+the window has, so a move no frame has drawn yet is waited out, and the input goes out in the
+attempt that passed the check. Acts of one window move the focus one at a time, so acts asked for
+together each type into their own target, and one kept waiting until its timeout says that another
+had the focus. A text's field is focused by a tap, as a person does it. A key's target takes its own
+focus action, whatever path the call names: a tap would press the button that `Enter` is about to
+press, so an element that offers no focus is refused and never tapped. A point, which names no
+element, is tapped, and has the focus its own tap gave it: the node the focus moved to when nothing
+but the tap came to the window since the act read where the focus was (another input, a semantics
+action), or the one a pointer at the point reaches, by the same hit test as every pointer's act. The
+driver reads both from `element.locate` and asks nothing of a point where the app does not serve it.
+A target that already has the focus keeps it, and the caret with it.
+`type_text` also asks for a field that takes text (`editable`), and puts its text in place of all
+the field holds: a call made twice leaves the field as the call made once does, which is what a test
+and an agent that repeats a call after a lost answer mean by it. `mode: insert` commits at the
+caret, as an input method does. `force` skips neither `focused` nor `editable`: the input would go
+to another element, or be lost. The answer's `value` is what the field then publishes, so a field
+that formats or refuses the text says so in the same answer; a password field publishes none. An act
+that fails after it moved the focus answers with the effect `incidental`. On the `os` path the
+driver holds the act by the same facts, which `element.actionability` answers beside the checks of a
+pointer's act: `focus`, where the focus is seen from the element (`within` it, `around` it,
+`elsewhere`, or nothing while a move of it is not drawn yet), and `editable`. It taps a field the
+focus is not within, asks the element's focus action before keys, and sends the input once the
+application says the focus is there. (Playwright's `Locator.fill` replaces and its
+`pressSequentially` types on.)
 
 The input held between steps has one owner on each path: for synthetic and semantic input the
 window's driver lease in the agent (keys down, pointers down, ADR-0421) and the agent's device in that
@@ -567,13 +609,20 @@ the `TestError`s still alive. Every exit reads it:
   being hidden, assembles no semantics and retires no scene, so neither is read); close the
   window and retire the runtime; raise one `TestReport`. A window the application closed before the end has
   no agent to answer and no tree: its settle waits on the host's own list of causes, its audit
-  is not run, and its trees count as empty. A panic in a step
+  is not run, and its trees count as empty.
+  An `AppRun` settles and audits; it then tears the application down whole, so nobody reads what
+  the application left behind, and a callback that panicked, which the runtime contains and the
+  application outlives, fails the step it panicked in, or the end (the check `run`), as does a
+  panic that ended the run.
+  A panic in a step
   from the unmount on is held (`FirstPanic`) while the release steps still run; the checks after
   it are skipped, what the earlier ones found is written to the test's output, and the held panic
   is resumed as the test's failure. `Connection::finish`
   carries the part a connection can perform: a `Device` releases both owners of held input (§2)
-  and checks nothing it cannot read (no ledger, no exact frame), so its report names those checks
-  `cannot_verify` and a device scenario audits with `Tester::audit`.
+  and checks nothing it cannot read (no ledger, no exact frame). It says so in
+  `Connection::end_checks`, which the test's end asks before it asks for the checks, so a
+  scenario's `finish` passes there and a device scenario audits with `Tester::audit`; a check
+  asked of it against that answer comes back `cannot_verify`.
 - Otherwise `Drop` releases (unmount, drops, the lease, the window) and checks nothing: the first
   failure is already on its way to the caller as a panic or as the error `?` returned, and the
   soft failures not yet raised are written to the test's output. A test that returns an error of

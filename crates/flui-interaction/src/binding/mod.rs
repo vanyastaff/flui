@@ -168,8 +168,8 @@ use crate::{
     },
     ids::{EmbeddedSurfaceId, InputSurface, PointerId, SurfaceIdsExhausted},
     pointer::{
-        DownHit, HitTestResult, MouseTracker, PanZoomAdmissionAuthority, PointerMotionKind,
-        PointerRouter, ResolvedRouteToken, SamplingClock, TapRegionRegistry,
+        DownHit, HitPaths, HitTestResult, MouseTracker, PanZoomAdmissionAuthority,
+        PointerMotionKind, PointerRouter, ResolvedRouteToken, SamplingClock, TapRegionRegistry,
         pointer_capture::ContactCapture,
     },
 };
@@ -408,6 +408,8 @@ pub struct GestureBinding {
     /// Contacts whose packet a dispatch on the stack is delivering, innermost
     /// last.
     in_flight: RefCell<SmallVec<[PointerId; 2]>>,
+    /// Storage of the hit paths of this presentation.
+    hit_paths: HitPaths,
     /// The presentation's tap regions (ADR-0424 §2). The build owner of the presentation
     /// holds the same `Rc`.
     tap_regions: Rc<TapRegionRegistry>,
@@ -478,6 +480,7 @@ impl GestureBinding {
             surfaces: IdMint::new(),
             sequences,
             in_flight: RefCell::default(),
+            hit_paths: HitPaths::default(),
             tap_regions: TapRegionRegistry::new(),
             owed_taps: RefCell::default(),
         }
@@ -822,6 +825,13 @@ impl GestureBinding {
             .arena()
             .is_motion_latched(|pointer| self.contacts.contains(pointer))
             || self.pan_zooms.any_claimed()
+    }
+
+    /// The paths a hit test of this presentation walks into.
+    #[inline]
+    #[must_use]
+    pub fn hit_paths(&self) -> &HitPaths {
+        &self.hit_paths
     }
 
     /// Mouse tracking state owned by the same presentation as gesture routes.
@@ -1518,9 +1528,9 @@ impl GestureBinding {
     }
 
     /// The earliest event time any armed recognizer deadline in this
-    /// binding's arena will fire at, if any (ADR-0207 §2) — the wake
+    /// binding's arena will fire at, if any (ADR-0207 §2): the wake
     /// counterpart of [`has_pending_deadlines`](Self::has_pending_deadlines).
-    /// A host computing a platform `ControlFlow::WaitUntil` target reads this so a
+    /// A host answering when its loop wakes next reads this so a
     /// presentation with nothing else scheduled (no dirty tree, no running
     /// animation) still wakes at the right instant to resolve an in-flight
     /// long-press/double-tap deadline, rather than only lazily on the next
@@ -2404,26 +2414,6 @@ impl GestureBinding {
         }
     }
 
-    /// Fold the queued `older` move into `newer`, taking its history storage
-    /// and keeping the latest [`PointerMove::COALESCED_HISTORY_LIMIT`]
-    /// readings, so a stalled frame neither grows the queue nor copies it.
-    /// Returns whether the pointer identities matched; a refusal changes
-    /// neither move.
-    ///
-    /// [`PointerMove::COALESCED_HISTORY_LIMIT`]: flui_platform::input::pointer::PointerMove::COALESCED_HISTORY_LIMIT
-    fn fold_history(
-        newer: &mut flui_platform::input::pointer::PointerMove,
-        older: &mut flui_platform::input::pointer::PointerMove,
-    ) -> bool {
-        if newer.try_coalesce_from(older).is_err() {
-            return false;
-        }
-        newer.retain_latest_coalesced(
-            flui_platform::input::pointer::PointerMove::COALESCED_HISTORY_LIMIT,
-        );
-        true
-    }
-
     fn queue_pending_move(&self, key: MoveKey, mut pending: PendingMove) {
         let pointer_id = key.1;
         let generation = self.moves.allocate_generation();
@@ -2444,7 +2434,7 @@ impl GestureBinding {
                 },
             ) if old == new => match (previous, latest) {
                 (PointerEvent::Move(older), PointerEvent::Move(newer)) => {
-                    !Self::fold_history(newer, older)
+                    newer.try_coalesce_from(older).is_err()
                 }
                 _ => false,
             },
@@ -2459,7 +2449,7 @@ impl GestureBinding {
                 PendingMove::Hover { event: latest, .. },
             ) => match (previous, latest) {
                 (PointerEvent::Move(older), PointerEvent::Move(newer)) => {
-                    !Self::fold_history(newer, older)
+                    newer.try_coalesce_from(older).is_err()
                 }
                 _ => false,
             },

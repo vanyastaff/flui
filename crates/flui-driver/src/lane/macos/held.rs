@@ -46,8 +46,12 @@ pub enum KeyInput {
 pub enum Keystroke {
     /// Press a key, carrying the character it types.
     Press(KeyCode, Option<char>),
-    /// Release a key.
+    /// Press a key the lane already holds, as the keyboard repeats it.
+    Repeat(KeyCode, Option<char>),
+    /// Release a key the lane pressed once.
     Release(KeyCode, Option<char>),
+    /// Release a key the lane repeated, which goes the way its repeats went.
+    ReleaseRepeated(KeyCode, Option<char>),
     /// Press Shift for the key with this code, which needs it.
     ShiftFor(u16),
     /// Release the Shift pressed for the key with this code.
@@ -73,8 +77,8 @@ impl Keystroke {
     #[must_use]
     pub fn edges(self) -> Vec<KeyEdge> {
         match self {
-            Self::Press(key, _) => vec![KeyEdge::Down(key)],
-            Self::Release(key, _) => vec![KeyEdge::Up(key)],
+            Self::Press(key, _) | Self::Repeat(key, _) => vec![KeyEdge::Down(key)],
+            Self::Release(key, _) | Self::ReleaseRepeated(key, _) => vec![KeyEdge::Up(key)],
             Self::ShiftFor(_) => vec![KeyEdge::Down(SHIFT)],
             Self::UnshiftFor(_) => vec![KeyEdge::Up(SHIFT)],
             Self::Text(_) => vec![KeyEdge::Down(TEXT_KEY), KeyEdge::Up(TEXT_KEY)],
@@ -91,6 +95,8 @@ pub struct HeldKeys {
     held: Vec<u16>,
     /// The keys pressed with a Shift the lane added for them.
     shifted: Vec<u16>,
+    /// The keys the lane repeated since it pressed them.
+    repeated: Vec<u16>,
     /// Whether [`TEXT_KEY`] is held because a text run was posted only in part, which the next
     /// run's release lets up.
     text_key_part: bool,
@@ -126,7 +132,8 @@ impl HeldKeys {
         next.flags()
     }
 
-    /// The strokes `input` takes from this state.
+    /// The strokes `input` takes from this state. A second press of a held key repeats it; a
+    /// modifier has no repeat, its press a flags change that says the same again.
     #[must_use]
     pub fn plan(&self, input: &KeyInput) -> Vec<Keystroke> {
         match input {
@@ -139,7 +146,9 @@ impl HeldKeys {
                     .held
                     .iter()
                     .any(|&code| Modifier::of(KeyCode(code)) == Some(Modifier::Shift));
-                if *shift && !held_shift {
+                if self.held.contains(&key.0) && Modifier::of(*key).is_none() {
+                    vec![Keystroke::Repeat(*key, *character)]
+                } else if *shift && !held_shift {
                     vec![
                         Keystroke::ShiftFor(key.0),
                         Keystroke::Press(*key, *character),
@@ -149,21 +158,40 @@ impl HeldKeys {
                 }
             }
             KeyInput::Up { key, character } => {
-                let mut strokes = vec![Keystroke::Release(*key, *character)];
+                let mut strokes = vec![self.release_of(*key, *character)];
                 if self.shifted.contains(&key.0) {
                     strokes.push(Keystroke::UnshiftFor(key.0));
                 }
                 strokes
             }
-            KeyInput::Text(text) => keys::text_strokes(text)
-                .into_iter()
-                .flat_map(|stroke| match stroke {
-                    TextStroke::Key(key) => {
-                        vec![Keystroke::Press(key, None), Keystroke::Release(key, None)]
+            KeyInput::Text(text) => {
+                // A key of the text may be one the lane holds and has repeated: its first release
+                // is that one's too.
+                let mut state = self.clone();
+                let mut strokes = Vec::new();
+                for stroke in keys::text_strokes(text) {
+                    let planned = match stroke {
+                        TextStroke::Key(key) => {
+                            vec![Keystroke::Press(key, None), state.release_of(key, None)]
+                        }
+                        TextStroke::Text(chunk) => vec![Keystroke::Text(chunk)],
+                    };
+                    for stroke in planned {
+                        let _ = state.apply(stroke);
+                        strokes.push(stroke);
                     }
-                    TextStroke::Text(chunk) => vec![Keystroke::Text(chunk)],
-                })
-                .collect(),
+                }
+                strokes
+            }
+        }
+    }
+
+    /// The release of `key`, which typed `character`.
+    fn release_of(&self, key: KeyCode, character: Option<char>) -> Keystroke {
+        if self.repeated.contains(&key.0) {
+            Keystroke::ReleaseRepeated(key, character)
+        } else {
+            Keystroke::Release(key, character)
         }
     }
 
@@ -182,7 +210,9 @@ impl HeldKeys {
                 KeyEdge::Up(key) => {
                     // A text run leaves held what was held before it; but the key a run posted
                     // only in part left down goes with the next run's release, as the OS has it.
-                    let releases = !matches!(stroke, Keystroke::Text(_)) || self.text_key_part;
+                    // Not one repeated since: the session holds that until its own release.
+                    let releases = !matches!(stroke, Keystroke::Text(_))
+                        || (self.text_key_part && !self.repeated.contains(&key.0));
                     if releases {
                         self.held.retain(|code| *code != key.0);
                     }
@@ -196,11 +226,17 @@ impl HeldKeys {
         }
         match stroke {
             Keystroke::ShiftFor(code) => self.shifted.push(code),
-            Keystroke::UnshiftFor(code) | Keystroke::Release(KeyCode(code), _) => {
+            Keystroke::Repeat(KeyCode(code), _) if !self.repeated.contains(&code) => {
+                self.repeated.push(code);
+            }
+            Keystroke::UnshiftFor(code)
+            | Keystroke::Release(KeyCode(code), _)
+            | Keystroke::ReleaseRepeated(KeyCode(code), _) => {
                 self.shifted.retain(|shifted| *shifted != code);
             }
             _ => {}
         }
+        self.repeated.retain(|code| self.held.contains(code));
         if !self.held.contains(&SHIFT.0) {
             self.shifted.clear();
         }
@@ -274,7 +310,7 @@ impl HeldKeys {
     ) -> Result<()> {
         let mut first: Option<Error> = None;
         for code in self.held.clone().into_iter().rev() {
-            let stroke = Keystroke::Release(KeyCode(code), None);
+            let stroke = self.release_of(KeyCode(code), None);
             let mut next = self.clone();
             if let Some(handler) = next.apply(stroke) {
                 first.get_or_insert(Refusal::SystemShortcut { handler }.into_error());

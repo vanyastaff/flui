@@ -58,6 +58,10 @@ flui-macros = { workspace = true }
 serde = { workspace = true, optional = true }
 dhat = { workspace = true, optional = true }
 
+# `durable`'s `fsync`, which `std` does not offer on Apple systems.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 serde_json = { workspace = true }
 # Exact diagnostics for the guards `tests/compiler_guards.rs` holds.

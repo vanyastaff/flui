@@ -58,7 +58,7 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
         }),
         None,
     );
-    let mut rejected = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut rejected = crate::device::encoder::FrameEncoder::new(&device, None);
     assert!(
         matches!(
             painter.render_to_texture(&target, &mut rejected),
@@ -87,7 +87,7 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
         BlendMode::Src,
     );
     painter.restore();
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut encoder)
         .expect("unfiltered images fit the same device");
@@ -102,49 +102,51 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
 
 pub(super) fn filtered_image_matrix_range() {
     use flui_painting::paint::{ColorFilter, ColorMatrix};
-    for coefficient in [f32::NAN, f32::INFINITY, f32::MAX] {
-        for offset in [0.0, 0.25, 1.0] {
-            let mut matrix = ColorMatrix::identity();
-            matrix.values[..5].copy_from_slice(&[
-                coefficient,
-                coefficient,
-                -coefficient,
-                -coefficient,
-                offset,
-            ]);
-            let pixels = draw_clear(32, wgpu::Color::BLUE, |p| {
-                p.draw_image_region(
-                    &image(),
-                    Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
-                    Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
-                    None,
-                    ImageRepeat::NoRepeat,
-                    Some(ColorFilter::Matrix(matrix)),
-                    None,
-                );
-                p.draw_rect(
-                    Rect::from_xywh(16.0, 16.0, 8.0, 8.0),
-                    &Paint::fill(Color::RED),
-                );
-            });
-            let expected = if coefficient.is_finite() {
-                [(offset * 255.0).round() as u8, 255, 255, 255]
-            } else {
-                [0, 0, 255, 255]
-            };
-            assert_eq!(
-                pixel_at(&pixels, 32, 4, 4),
-                expected,
-                "matrix coefficient {coefficient}"
+    let coefficient = f32::MAX;
+    for offset in [0.0, 0.25, 1.0] {
+        let mut matrix = *ColorMatrix::identity().values();
+        matrix[..5].copy_from_slice(&[
+            coefficient,
+            coefficient,
+            -coefficient,
+            -coefficient,
+            offset,
+        ]);
+        let matrix = ColorMatrix::new(matrix);
+        let pixels = draw_clear(32, wgpu::Color::BLUE, |p| {
+            p.draw_image_region(
+                &image(),
+                Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
+                Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+                None,
+                ImageRepeat::NoRepeat,
+                Some(ColorFilter::Matrix(matrix)),
+                None,
             );
-            assert_eq!(
-                pixel_at(&pixels, 32, 20, 20),
-                [255, 0, 0, 255],
-                "a valid following draw remains deliverable"
+            p.draw_rect(
+                Rect::from_xywh(16.0, 16.0, 8.0, 8.0),
+                &Paint::fill(Color::RED),
             );
-        }
+        });
+        let expected = [(offset * 255.0).round() as u8, 255, 255, 255];
+        assert_eq!(
+            pixel_at(&pixels, 32, 4, 4),
+            expected,
+            "matrix coefficient {coefficient}"
+        );
+        assert_eq!(
+            pixel_at(&pixels, 32, 20, 20),
+            [255, 0, 0, 255],
+            "a valid following draw remains deliverable"
+        );
     }
 }
+
+/// The prepared objects a frame of one filtered image needs for its target
+/// bindings and its image, short of the filter's uniform and binding.
+/// The same frame without the filter draws under this limit and asks for
+/// two objects more with it.
+const FILTER_REFUSING_OBJECTS: usize = 2;
 
 pub(super) fn filtered_image_preparation_failure_recovers() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
@@ -156,10 +158,7 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
         Arc::clone(&device),
         Arc::clone(&queue),
         PreparedIrLimits {
-            cost: PreparedCost {
-                gpu_bytes: 64,
-                ..PreparedIrLimits::default().cost
-            },
+            cost: PreparedCost::objects(FILTER_REFUSING_OBJECTS),
             ..Default::default()
         },
     );
@@ -173,7 +172,7 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
     painter.begin_frame().expect("failing frame begins");
-    let mut rejected = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut rejected = crate::device::encoder::FrameEncoder::new(&device, None);
     painter.draw_image_region(
         &image(),
         Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
@@ -186,15 +185,16 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
         }),
         None,
     );
+    let refused = painter.render_to_texture(&target, &mut rejected);
     assert!(
         matches!(
-            painter.render_to_texture(&target, &mut rejected),
+            refused,
             Err(crate::Error::PreparedResourceLimit {
-                resource: "GPU payload bytes",
+                resource: "prepared objects",
                 ..
             })
         ),
-        "filter preparation must fail through the resource contract"
+        "filter preparation must fail through the resource contract: {refused:?}"
     );
     drop(rejected);
     painter.finish_frame();
@@ -203,7 +203,7 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
         .expect("rejected frame resource retirement");
 
     painter.begin_frame().expect("recovery frame begins");
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Recovery backdrop"),
@@ -244,15 +244,11 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
 }
 
 pub(super) fn filtered_image_independent_clip_coverage() {
-    use flui_foundation::geometry::RRect;
-    use flui_painting::paint::{Clip, ColorFilter};
+    use flui_painting::paint::ColorFilter;
     let source = Image::from_rgba8(4, 4, [255, 0, 0, 0].repeat(16));
     let filtered = |p: &mut FramePainter, mode, color| {
         p.save();
-        p.clip_rrect(
-            RRect::from_rect_circular(Rect::from_xywh(6.25, 6.25, 12.0, 12.0), 3.0),
-            Clip::AntiAlias,
-        );
+        clip_by_a_mask(p);
         p.draw_image_region(
             &source,
             Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
@@ -287,6 +283,18 @@ pub(super) fn filtered_image_independent_clip_coverage() {
     assert!(partial > 0, "the oracle must exercise fractional coverage");
 }
 
+/// Clips `p` to a rounded square inside a wider one. Two rounded shapes take a
+/// coverage mask whatever the draw's mode, so the coverage one mode is read
+/// by is, to the sample, the coverage another blends by; the slot of a lone
+/// one gives the area, and an isolated mode still counts samples.
+fn clip_by_a_mask(p: &mut FramePainter) {
+    use flui_foundation::geometry::RRect;
+    use flui_painting::paint::Clip;
+    let square = RRect::from_rect_circular(Rect::from_xywh(6.25, 6.25, 12.0, 12.0), 3.0);
+    p.clip_rrect(square.inflate(4.0), Clip::AntiAlias);
+    p.clip_rrect(square, Clip::AntiAlias);
+}
+
 fn draw(size: u32, draw: impl FnOnce(&mut FramePainter)) -> Vec<u8> {
     draw_clear(size, wgpu::Color::BLUE, draw)
 }
@@ -306,7 +314,7 @@ fn draw_clear(size: u32, clear: wgpu::Color, draw: impl FnOnce(&mut FramePainter
         READBACK_FORMAT,
         (size, size),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -432,14 +440,9 @@ pub(super) fn src_transparency() {
 }
 
 pub(super) fn feathered_src_transparency() {
-    use flui_foundation::geometry::RRect;
-    use flui_painting::paint::Clip;
     let clipped = |p: &mut FramePainter, source: &Image, mode: BlendMode| {
         p.save();
-        p.clip_rrect(
-            RRect::from_rect_circular(Rect::from_xywh(6.25, 6.25, 12.0, 12.0), 3.0),
-            Clip::AntiAlias,
-        );
+        clip_by_a_mask(p);
         p.draw_image(source, Rect::from_xywh(4.0, 4.0, 20.0, 20.0), mode);
         p.restore();
     };
@@ -752,7 +755,7 @@ pub(super) fn standalone_original_edge() {
     original_edge(1024);
 }
 
-pub(super) fn crop_keeps_original_neighbors() {
+pub(super) fn crop_clamps_to_source_bounds() {
     let source = Image::from_rgba8(
         4,
         4,
@@ -771,10 +774,10 @@ pub(super) fn crop_keeps_original_neighbors() {
         );
         replay_canvas(p, canvas);
     });
-    // Fractional taps at each crop boundary still interpolate the original
-    // adjacent red/blue texel instead of clamping the crop to solid green.
-    near(pixel_at(&rgba, 32, 8, 9), [96, 159, 0, 255]);
-    near(pixel_at(&rgba, 32, 11, 9), [0, 159, 96, 255]);
+    // Fractional taps at each crop boundary clamp strictly to the cropped
+    // green column rather than bleeding the adjacent red/blue texels.
+    near(pixel_at(&rgba, 32, 8, 9), [0, 255, 0, 255]);
+    near(pixel_at(&rgba, 32, 11, 9), [0, 255, 0, 255]);
     near(pixel_at(&rgba, 32, 7, 9), [0, 0, 255, 255]);
 }
 

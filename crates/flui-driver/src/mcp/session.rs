@@ -1,0 +1,704 @@
+//! The adapter's connections to the app: one that reads, opened by the first call an observer may
+//! make, and one that acts, opened by the first call an observer may not, so a model that only
+//! reads leaves the driver's seat to a person (ADR-0421 §7). Each [wait](super::waits) gets one more,
+//! which closes with it. All are to one run of the app: a connection that finds another closes the
+//! ones kept from before. A server that keeps traces makes every call over one of the two, so that
+//! a trace holds them all in the order they were made.
+
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
+use flui_protocol::method::ServedBy;
+use flui_protocol::report::Report;
+use flui_protocol::session::{ClientRole, Empty, Epoch, Holds, Qualified, RunMark, WindowHolds};
+use serde_json::Value;
+
+use super::calls::Call;
+use super::traces::Traces;
+use super::{App, Grant, Host};
+use crate::rows::{Arguments, Row, qualify_refusal};
+use crate::{Driver, Error, Interrupt};
+
+/// How long a call waits for an app that has not bound its endpoint yet (still building, or
+/// restarting), and for the driver's seat.
+const CONNECT_WAIT: Duration = Duration::from_secs(10);
+
+/// How long one try to connect takes at most, before the app's address is asked for again.
+const TRY: Duration = Duration::from_millis(500);
+
+/// How often a connection with a trace is looked after between two calls. What a person does in the app
+/// meanwhile are rows for the trace, some hundreds a second while a pointer moves, and one look takes the
+/// few that wait for the driver; past a bounded number behind them the app drops the rest.
+const LOOK: Duration = Duration::from_millis(20);
+
+/// How long to wait between two tries.
+const PAUSE: Duration = Duration::from_millis(100);
+
+/// The answer to a call, or the refusal of it, its handles as the model reads them.
+pub(super) type Outcome = Result<Answer, ErrorObject>;
+
+/// What happened to the connections that the model has to hear.
+#[derive(Debug, Default)]
+pub(super) struct News {
+    pub(super) lost: Option<Lost>,
+    /// What became of the trace of the connection.
+    pub(super) trace: Option<Traced>,
+}
+
+impl News {
+    /// Adds what happened `later`, a loss never made smaller.
+    pub(super) fn add(&mut self, later: Self) {
+        self.lost = self.lost.max(later.lost);
+        self.trace = later.trace.or_else(|| self.trace.take());
+    }
+}
+
+/// What a model hears of the trace of its calls.
+#[derive(Debug)]
+pub(super) enum Traced {
+    /// A new connection has one, in this directory.
+    In(PathBuf),
+    /// It could no longer be written, for this reason: no call after it is in it.
+    Ended(String),
+}
+
+/// What went between two calls, the greater loss last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Lost {
+    /// A connection, with what it held in the app.
+    Connection,
+    /// The app: another run of it answers now.
+    App,
+}
+
+/// Why no connection was opened.
+#[derive(Debug)]
+enum NotOpen {
+    /// The app was not reached, or refused it.
+    App(Error),
+    /// Its trace could not start.
+    Trace(Error),
+}
+
+impl NotOpen {
+    /// Whether another try may open one: the app is starting or was replaced, or another client leaves
+    /// its seat.
+    fn may_pass(&self) -> bool {
+        match self {
+            Self::App(error) => {
+                matches!(
+                    error,
+                    Error::Io(_) | Error::Protocol { .. } | Error::NotDriver { .. }
+                ) || is_gone(error)
+            }
+            Self::Trace(error) => is_gone(error) || error.is_of_another_run(),
+        }
+    }
+
+    /// The answer to the call it was to be opened for, which was not sent.
+    fn into_answer(self) -> ErrorObject {
+        match self {
+            Self::Trace(error) if !is_gone(&error) => {
+                let mut object = error.to_wire();
+                object.message = format!(
+                    "not sent, since its trace could not start: {}",
+                    object.message
+                );
+                // What it says of the trace's own calls is not said of this one, which may be sent.
+                object.effect = None;
+                object.kind = None;
+                object.handle = None;
+                if error.is_of_another_run() {
+                    // `stale` alone would say that a handle of the call's is old.
+                    object.code = ErrorCode::Gone;
+                    object.kind = Some(HandleKind::Process);
+                }
+                if matches!(object.code, ErrorCode::Timeout | ErrorCode::Gone) {
+                    object.retry = Retry::Soon;
+                }
+                object
+            }
+            Self::App(error) | Self::Trace(error) => unreachable_app(&error),
+        }
+    }
+}
+
+/// What the app answered with.
+#[derive(Debug)]
+pub(super) struct Answer {
+    pub(super) value: Value,
+    /// The pixels that followed it.
+    pub(super) image: Option<Vec<u8>>,
+    /// The run of the app its handles are of; `None` where no run gave it.
+    pub(super) run: Option<RunMark>,
+}
+
+/// One connection.
+#[derive(Debug)]
+struct Seat {
+    connection: Option<Driver>,
+    /// When its last call was answered, later by as long as calls on the other took since.
+    last_call: Instant,
+}
+
+/// The two connections, by the role each has in the app.
+#[derive(Debug)]
+struct Seats {
+    observer: Seat,
+    driver: Seat,
+}
+
+impl Seats {
+    fn of(&mut self, role: ClientRole) -> &mut Seat {
+        if role.is_driver() {
+            &mut self.driver
+        } else {
+            &mut self.observer
+        }
+    }
+
+    /// Stops the idle clock of both for a call that `took` this long.
+    fn waited(&mut self, took: Duration) {
+        for role in ROLES {
+            self.of(role).last_call += took;
+        }
+    }
+
+    /// Starts the idle clock of both anew where a wait beside them lasted `until` a later time than
+    /// their calls.
+    fn were_waited_beside(&mut self, until: Option<Instant>) {
+        for role in ROLES {
+            let seat = self.of(role);
+            seat.last_call = until.map_or(seat.last_call, |until| seat.last_call.max(until));
+        }
+    }
+}
+
+/// The roles of the two connections, the one that reads first.
+const ROLES: [ClientRole; 2] = [ClientRole::Observer, ClientRole::Driver];
+
+/// The adapter's connections.
+pub(super) struct Session<H> {
+    host: H,
+    seats: Seats,
+    /// The run of the app the last connection reached; `None` before the first.
+    app: Option<Epoch>,
+    /// What happened to the connections, while no result has said so.
+    news: News,
+    /// How long a connection that had no call and holds nothing is kept, where it has no trace.
+    idle_timeout: Option<Duration>,
+    /// Raised once nobody waits for what it does: the client, for the call it makes, and the server,
+    /// for what it does between two.
+    interrupt: Interrupt,
+    /// The traces it keeps of its calls.
+    traces: Option<Traces>,
+}
+
+impl<H: Host> Session<H> {
+    /// One that gives up what it does between two calls once `left` is raised.
+    pub(super) fn new(host: H, grant: &Grant, left: Interrupt) -> Self {
+        let seat = || Seat {
+            connection: None,
+            last_call: Instant::now(),
+        };
+        Self {
+            host,
+            seats: Seats {
+                observer: seat(),
+                driver: seat(),
+            },
+            app: None,
+            news: News::default(),
+            idle_timeout: grant.idle_timeout,
+            interrupt: left,
+            traces: Traces::of(grant),
+        }
+    }
+
+    /// A connection for a wait alone, beside the two: it holds nothing, so nothing is lost where it is
+    /// closed. `None` where the app takes no more of them: the wait is then a call like the others.
+    /// It is given up once the call's interrupt is raised. Answers also with what went before it, for
+    /// the first result after to say.
+    pub(super) fn connect_a_wait(
+        &mut self,
+        wait: &Call,
+    ) -> (Result<Option<Driver>, ErrorObject>, News) {
+        let between_calls = std::mem::replace(&mut self.interrupt, wait.interrupt.clone());
+        // An app that is there is not waited for: one that takes no other has no room.
+        let is_there = ROLES.into_iter().any(|role| self.is_open(role));
+        let within = if is_there {
+            Duration::ZERO
+        } else {
+            CONNECT_WAIT
+        };
+        let reached = self.reach(ClientRole::Observer, wait.row.name, within);
+        self.interrupt = between_calls;
+        let connection = match reached {
+            // It has no trace: a server that keeps traces makes every call over one connection.
+            Ok((connection, _)) => Ok(Some(connection)),
+            Err(_) if is_there => Ok(None),
+            Err(why) => Err(why),
+        };
+        let news = News {
+            lost: self
+                .news
+                .lost
+                .take_if(|_| matches!(connection, Ok(Some(_)))),
+            trace: None,
+        };
+        (connection, news)
+    }
+
+    /// Calls `row`'s method with `arguments`, a window left out being the app's only one. It is given
+    /// up once `interrupt` is raised. Answers also with what went before the call, for the first
+    /// result after to say.
+    pub(super) fn call(
+        &mut self,
+        row: &Row,
+        arguments: &Arguments,
+        interrupt: Interrupt,
+    ) -> (Outcome, News) {
+        let between_calls = std::mem::replace(&mut self.interrupt, interrupt);
+        let asked = Instant::now();
+        let made = self.make(row, arguments);
+        self.interrupt = between_calls;
+        self.seats.waited(asked.elapsed());
+        made
+    }
+
+    fn make(&mut self, row: &Row, arguments: &Arguments) -> (Outcome, News) {
+        if row.method().served_by == ServedBy::Supervisor {
+            let answer = arguments
+                .for_run(None)
+                .and_then(|params| self.host.run(row.name, params, &self.interrupt))
+                .map(|value| Answer {
+                    value,
+                    image: None,
+                    run: None,
+                });
+            return (answer, News::default());
+        }
+        if row.name == "session.holds" {
+            return (self.holds(), News::default());
+        }
+        let role = if row.only_waits() && self.seats.observer.connection.is_none() {
+            // The app had no room for one more, so the wait goes over the one it has.
+            self.seats
+                .driver
+                .connection
+                .as_ref()
+                .map(|_| ClientRole::Driver)
+        } else {
+            None
+        };
+        let mut role = role.unwrap_or_else(|| self.role(row));
+        let asked = Instant::now();
+        let answer = self.call_as(&mut role, row, arguments);
+        self.give_up_a_lost_trace(role);
+        let seat = self.seats.of(role);
+        // `call` adds the time since.
+        seat.last_call = asked;
+        let is_open = seat.connection.is_some();
+        // Another connection says what went with this one. What became of its trace is the model's to
+        // hear either way: a call that ended the app is the last in it.
+        let news = News {
+            lost: self.news.lost.take_if(|_| is_open),
+            trace: self.news.trace.take(),
+        };
+        (answer, news)
+    }
+
+    /// The connection `row` is called over.
+    fn role(&self, row: &Row) -> ClientRole {
+        if let Some(traces) = &self.traces {
+            traces.role()
+        } else if ClientRole::Observer.may_call(row.method().effect) {
+            ClientRole::Observer
+        } else {
+            ClientRole::Driver
+        }
+    }
+
+    /// What the two connections hold, as one lease: a model asks what its calls left, whichever
+    /// connection made them.
+    fn holds(&mut self) -> Outcome {
+        let mut windows: Vec<WindowHolds> = Vec::new();
+        let mut app_subscriptions = Vec::new();
+        for role in ROLES {
+            // A connection that is not open holds nothing.
+            let held = self.held(role).map_err(|error| error.to_wire())?;
+            let Some(held) = held else { continue };
+            app_subscriptions.extend(held.app_subscriptions);
+            for held in held.windows {
+                match windows.iter_mut().find(|known| known.window == held.window) {
+                    Some(known) => join(known, held),
+                    None => windows.push(held),
+                }
+            }
+        }
+        windows.sort_by_key(|held| held.window);
+        let run = self.app.map(Epoch::mark);
+        serde_json::to_value(Holds::new(windows, app_subscriptions))
+            .map(|value| Answer {
+                value,
+                image: None,
+                run,
+            })
+            .map_err(|error| ErrorObject::new(ErrorCode::Platform, error.to_string()))
+    }
+
+    /// When the connections are to be tended, with no call to make: never while none is open. The last
+    /// wait beside them lasted `until` then.
+    pub(super) fn next_tending(&mut self, until: Option<Instant>) -> Option<Instant> {
+        self.seats.were_waited_beside(until);
+        let mut open = [&self.seats.observer, &self.seats.driver]
+            .into_iter()
+            .filter(|seat| seat.connection.is_some());
+        if self.traces.is_some() {
+            open.next().map(|_| Instant::now() + LOOK)
+        } else {
+            let timeout = self.idle_timeout?;
+            open.filter_map(|seat| seat.last_call.checked_add(timeout))
+                .min()
+        }
+    }
+
+    /// Tends the connections, with no call to make: takes what the app sent for a trace, or closes
+    /// what went idle. One with a trace is never idle, since the trace is of it from its first call
+    /// to its last. The last wait beside them lasted `until` then.
+    pub(super) fn tend(&mut self, until: Option<Instant>) {
+        self.seats.were_waited_beside(until);
+        if self.traces.is_some() {
+            for role in ROLES {
+                // The look hands the trace what came, and lets a connection that broke go.
+                self.is_open(role);
+                self.give_up_a_lost_trace(role);
+            }
+        } else if let Some(timeout) = self.idle_timeout {
+            self.close_idle(timeout);
+        }
+    }
+
+    /// Tells the host of a trace that can no longer be written, once. The calls go on without it:
+    /// what the model is at is worth more than the rest of its trace.
+    fn give_up_a_lost_trace(&mut self, role: ClientRole) {
+        if let Some(connection) = &mut self.seats.of(role).connection
+            && connection.has_lost_its_trace()
+        {
+            let kept = connection.finish_trace(&mut Report::new());
+            if let Err(why) = &kept {
+                self.news.trace = Some(Traced::Ended(why.to_string()));
+            }
+            self.host.kept(kept);
+        }
+    }
+
+    /// Closes each connection that has had no call for `timeout` and holds nothing, so the seat
+    /// of a model that went silent is a person's to take. One that holds something is asked again
+    /// after as long.
+    fn close_idle(&mut self, timeout: Duration) {
+        for role in ROLES {
+            let seat = self.seats.of(role);
+            if seat.connection.is_none() || seat.last_call.elapsed() < timeout {
+                continue;
+            }
+            let held = self.held(role);
+            let seat = self.seats.of(role);
+            match held {
+                Ok(Some(held)) if !is_empty(&held) => seat.last_call = Instant::now(),
+                Ok(_) => self.close(role),
+                Err(_) => seat.last_call = Instant::now(),
+            }
+        }
+    }
+
+    /// Makes the call over the connection of `role`, opening it first where it is not open. One
+    /// that broke is replaced, and the call goes again when it repeats, or when the app that
+    /// answered was another run and did not look at it. A call meant for another run than the one
+    /// that answers is not sent. `role` is that of the one that answered in the end: a wait goes over
+    /// the one that acts only while it is open, and takes no seat of a person's in the next run.
+    fn call_as(&mut self, role: &mut ClientRole, row: &Row, arguments: &Arguments) -> Outcome {
+        let mut again = true;
+        loop {
+            // Asked first, so that a call never goes to a connection already gone: one that acts
+            // could not go again.
+            if !self.is_open(*role) {
+                *role = self.role(row);
+                self.dial(*role, row.name)?;
+            }
+            let connection = self.seats.of(*role).connection.as_mut();
+            let connection = connection.expect("BUG: it is open or was dialed above");
+            let run = connection.hello().epoch.mark();
+            let params = arguments.for_run(Some(run))?;
+            let answered = connection.interruptible(&self.interrupt, |connection| {
+                let params = with_a_window(connection, run, row, params)?;
+                connection.call_with_payload(row.name, params)
+            });
+            let error = match answered {
+                Ok((value, image)) => {
+                    let run = Some(run);
+                    return Ok(Answer { value, image, run });
+                }
+                Err(error) => error,
+            };
+            let has_lost_it = has_lost_the_app(&error);
+            if has_lost_it {
+                self.lose(*role);
+            }
+            // A run that refused the call because it is another did not look at it.
+            let may_go_again = has_lost_it && (arguments.repeats() || error.is_of_another_run());
+            if !(may_go_again && std::mem::take(&mut again)) {
+                return Err(refusal(&error, run));
+            }
+        }
+    }
+
+    /// Closes the connection of `role`, which ends the trace of it.
+    fn close(&mut self, role: ClientRole) {
+        let connection = self.seats.of(role).connection.take();
+        if let Some(mut connection) = connection
+            && connection.is_tracing()
+        {
+            self.host.kept(connection.finish_trace(&mut Report::new()));
+        }
+    }
+
+    /// Closes the connections: no call is to come.
+    pub(super) fn end(mut self) {
+        for role in ROLES {
+            self.close(role);
+        }
+    }
+
+    /// Lets the connection of `role` go, which broke, and keeps that a result has to say so.
+    fn lose(&mut self, role: ClientRole) {
+        self.close(role);
+        self.news.lost = self.news.lost.max(Some(Lost::Connection));
+    }
+
+    /// Whether the connection of `role` is open, letting one that broke go.
+    fn is_open(&mut self, role: ClientRole) -> bool {
+        let Some(connection) = &mut self.seats.of(role).connection else {
+            return false;
+        };
+        let is_open = connection.is_connected();
+        if !is_open {
+            self.lose(role);
+        }
+        is_open
+    }
+
+    /// What the connection of `role` holds, `None` when none is open or its app is gone. The
+    /// recording a trace started is not something a call left.
+    fn held(&mut self, role: ClientRole) -> crate::Result<Option<Holds>> {
+        if !self.is_open(role) {
+            return Ok(None);
+        }
+        let connection = self.seats.of(role).connection.as_mut();
+        let connection = connection.expect("BUG: it was found open");
+        let interrupt = &self.interrupt;
+        let called = connection.interruptible(interrupt, |connection| {
+            connection.call::<flui_protocol::method::SessionHolds>(Empty {})
+        });
+        let mut held = match called {
+            Ok(held) => held,
+            Err(error) if has_lost_the_app(&error) => {
+                self.lose(role);
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some((window, recording)) = connection.traced_recording() {
+            for held in held.windows.iter_mut().filter(|held| held.window == window) {
+                held.recordings.retain(|held| *held != recording);
+            }
+            held.windows
+                .retain(|held| *held != WindowHolds::new(held.window));
+        }
+        Ok(Some(held))
+    }
+
+    /// Connects to `app` in `role`, and starts the trace of the connection where one is kept, whose
+    /// directory is the second.
+    fn connect(&self, app: &App, role: ClientRole) -> Result<(Driver, Option<PathBuf>), NotOpen> {
+        let mut connection = Driver::connect(&app.endpoint, &app.token, role, TRY, &self.interrupt)
+            .map_err(NotOpen::App)?;
+        connection.hold_out_for_a_window(CONNECT_WAIT);
+        let trace = match &self.traces {
+            Some(traces) => Some(
+                connection
+                    .interruptible(&self.interrupt, |connection| traces.start(connection))
+                    .map_err(NotOpen::Trace)?,
+            ),
+            None => None,
+        };
+        Ok((connection, trace))
+    }
+
+    /// Opens the connection of `role` for a call of `method`.
+    fn dial(&mut self, role: ClientRole, method: &str) -> Result<(), ErrorObject> {
+        let (connection, trace) = self.reach(role, method, CONNECT_WAIT)?;
+        self.seats.of(role).connection = Some(connection);
+        self.news.trace = trace.map(Traced::In);
+        Ok(())
+    }
+
+    /// A new connection to the app the host names, and the directory of its trace. It is tried once,
+    /// and again `within` that time while the app does not answer or another client, this adapter's own
+    /// last conversation perhaps, has the driver's seat. It gives up once nobody waits for the call of
+    /// `method` it is for.
+    fn reach(
+        &mut self,
+        role: ClientRole,
+        method: &str,
+        within: Duration,
+    ) -> Result<(Driver, Option<PathBuf>), ErrorObject> {
+        let deadline = Instant::now() + within;
+        loop {
+            if self.interrupt.is_raised() {
+                return Err(crate::connection::not_sent(method).to_wire());
+            }
+            let app = self.host.app()?;
+            let error = match self.connect(&app, role) {
+                Ok((connection, trace)) => {
+                    let app = connection.hello().epoch;
+                    let before = self.app.replace(app);
+                    if before.is_some_and(|before| before != app) {
+                        // Left open, they would go on answering for the run before.
+                        for role in ROLES {
+                            self.close(role);
+                        }
+                        self.news.lost = Some(Lost::App);
+                    }
+                    return Ok((connection, trace));
+                }
+                Err(error) => error,
+            };
+            if self.interrupt.is_raised() {
+                continue;
+            }
+            if !error.may_pass() || Instant::now() >= deadline {
+                return Err(error.into_answer());
+            }
+            thread::sleep(PAUSE);
+        }
+    }
+}
+
+/// `params` for a call of `row`'s method to the app, which is `run`: with its only window named where
+/// they name none.
+pub(super) fn with_a_window(
+    connection: &mut Driver,
+    run: RunMark,
+    row: &Row,
+    mut params: Value,
+) -> crate::Result<Value> {
+    if row.name_window(&mut params, None) {
+        let windows = connection.windows_once_shown()?;
+        let [only] = windows.as_slice() else {
+            return Err(which_window(&windows, run));
+        };
+        let only = only.to_string();
+        row.name_window(&mut params, Some(&only));
+    }
+    Ok(params)
+}
+
+fn which_window(windows: &[flui_protocol::tree::WindowId], run: RunMark) -> Error {
+    if windows.is_empty() {
+        return Error::NotFound {
+            message: "the app shows no window".to_owned(),
+            candidates: Vec::new(),
+            effect: None,
+            retry: Retry::Soon,
+        };
+    }
+    let named = windows.iter().map(|window| Qualified::new(window, run));
+    let named: Vec<String> = named.map(|window| window.to_string()).collect();
+    let element = Qualified::new(format!("{}/e12", windows[0]), run);
+    Error::invalid_argument(format!(
+        "the app has {} windows ({}): name one in `window`, or in the element (`{element}`)",
+        named.len(),
+        named.join(", "),
+    ))
+}
+
+/// Whether the connection a call failed on reaches the app no more: it broke, or another run is
+/// behind it.
+pub(super) fn has_lost_the_app(error: &Error) -> bool {
+    is_gone(error) || error.is_of_another_run()
+}
+
+/// The answer to a call that `run` of the app failed with `error`.
+pub(super) fn refusal(error: &Error, run: RunMark) -> ErrorObject {
+    let mut refusal = error.to_wire();
+    qualify_refusal(&mut refusal, run);
+    refusal
+}
+
+fn is_gone(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Gone {
+            kind: Some(HandleKind::Process),
+            ..
+        }
+    )
+}
+
+/// The answer to a call that found no app to make it to.
+fn unreachable_app(error: &Error) -> ErrorObject {
+    if !matches!(error, Error::Io(_) | Error::Protocol { .. }) && !is_gone(error) {
+        return error.to_wire();
+    }
+    let mut object = ErrorObject::new(
+        ErrorCode::Gone,
+        format!("{error}. Is the app running? Start it with `flui run --agent`."),
+    );
+    object.kind = Some(HandleKind::Process);
+    object.retry = Retry::WhenAppears;
+    object
+}
+
+/// Joins what one connection holds in a window with what the other does.
+fn join(known: &mut WindowHolds, held: WindowHolds) {
+    known.pointers.extend(held.pointers);
+    known.keys.extend(held.keys);
+    known.gesture |= held.gesture;
+    known.input_queued |= held.input_queued;
+    known.clock_rate = known.clock_rate.or(held.clock_rate);
+    known.span |= held.span;
+    known.recordings.extend(held.recordings);
+    known.subscriptions.extend(held.subscriptions);
+    known.build_status |= held.build_status;
+}
+
+fn is_empty(held: &Holds) -> bool {
+    held.app_subscriptions.is_empty()
+        && held
+            .windows
+            .iter()
+            .all(|holds| *holds == WindowHolds::new(holds.window))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A relay that hands out the hello of a run that is gone lets no trace start for as long as the
+    /// call waits, ten seconds: a test through the server would wait them too.
+    #[test]
+    fn a_call_whose_app_goes_on_being_replaced_is_not_told_that_a_handle_is_old() {
+        let mut refusal = ErrorObject::new(ErrorCode::Stale, "it is meant for run 0000001");
+        refusal.kind = Some(HandleKind::Process);
+        let refusal = NotOpen::Trace(Error::from_wire(refusal));
+        assert!(refusal.may_pass(), "the next hello may be the run's own");
+        let answer = refusal.into_answer();
+        assert_eq!(
+            (answer.code, answer.kind, answer.retry),
+            (ErrorCode::Gone, Some(HandleKind::Process), Retry::Soon)
+        );
+    }
+}

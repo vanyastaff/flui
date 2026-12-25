@@ -34,13 +34,14 @@ pub(in crate::pipeline::owner) struct BoundaryRecord {
     pub(super) followers: SmallVec<[(RenderId, EntryIndex, Offset); 1]>,
     /// The boundaries the content slots.
     pub(super) children: SmallVec<[(RenderId, SceneNodeId); 4]>,
-    /// How far the content's ink reaches, in its own space: what a parent's clips are held
-    /// against to leave the boundary out (ADR-0442 §1). A composited-layer update keeps it:
-    /// the walk reads no effect of a node's own as a bound.
+    /// How far what the content holds reaches, in its own space: what a parent's clips are held
+    /// against to leave the boundary out (ADR-0490 §6). What the content's own clips left out of
+    /// it is not counted. A composited-layer update keeps it: one that would change what a node's
+    /// own effects do with the reach is a paint instead ([`OwnReach`](super::own_reach::OwnReach)).
     pub(super) reach: Reach,
     /// Whether `reach` may no longer hold: a boundary the content slots, or one slotted
     /// below it, reaches elsewhere since this content was painted. The next paint that
-    /// places the boundary paints it again first (ADR-0442 §3).
+    /// places the boundary paints it again first (ADR-0490 §7).
     pub(super) reach_stale: bool,
     /// Dropped by the residue scan: a paint was owed and never made, so the
     /// next frame that reaches the boundary repaints it into the same node.
@@ -48,9 +49,12 @@ pub(in crate::pipeline::owner) struct BoundaryRecord {
 }
 
 impl BoundaryRecord {
-    /// The node the boundary is published at.
-    pub(in crate::pipeline::owner) fn node(&self) -> SceneNodeId {
-        self.node
+    /// What a removal of the boundary leaves to retire.
+    pub(in crate::pipeline::owner) fn into_orphan(self) -> Orphan {
+        Orphan {
+            node: self.node,
+            children: self.children,
+        }
     }
 
     /// Each node whose own effect layers the content holds, with their
@@ -58,6 +62,16 @@ impl BoundaryRecord {
     pub(super) fn effect_slots(&self) -> &[(RenderId, EffectSlots)] {
         self.effect_slots.as_deref().unwrap_or_default()
     }
+}
+
+/// What the scene still holds of a boundary that left the tree: its node, retired by the paint that
+/// republishes the parent that named it, and the boundaries the content published there slots. One of
+/// those may have moved to another parent before the removal: its record names a node no content
+/// slots once this one is retired, unless its new parent slotted it.
+#[derive(Clone, Debug)]
+pub(in crate::pipeline::owner) struct Orphan {
+    pub(super) node: SceneNodeId,
+    pub(super) children: SmallVec<[(RenderId, SceneNodeId); 4]>,
 }
 
 /// What a paint pass made of a boundary it served: a record that replaces
@@ -113,7 +127,7 @@ pub(super) struct Placed {
     /// Its node's offset in the parent's content: `origin` plus its position.
     pub(super) placement: Offset,
     /// Whether a clip the parent's content opens around the slot may hide it: the parent
-    /// placed it by its reach (ADR-0442 §3).
+    /// placed it by its reach (ADR-0490 §7).
     pub(super) clipped: bool,
 }
 
@@ -163,9 +177,9 @@ pub(in crate::pipeline::owner) struct StagedScene {
     /// Records whose reach a boundary served alone below them made stale.
     pub(super) reach_stale: Vec<RenderId>,
     pub(super) frame: Option<FrameRecord>,
-    /// Nodes of removed boundaries still named by a parent the pass did not
+    /// Removed boundaries whose node is still named by a parent the pass did not
     /// republish.
-    pub(super) orphans: Vec<SceneNodeId>,
+    pub(super) orphans: Vec<Orphan>,
     /// How many entries of the owner's orphan list the pass read; a
     /// removal after the pass adds its nodes after them.
     pub(super) orphans_read: usize,
@@ -178,6 +192,23 @@ pub(in crate::pipeline::owner) struct StagedScene {
 }
 
 impl PipelineOwner {
+    /// Tells the scheduler that each boundary whose record `staged` drops holds no retained
+    /// layer: a mark for paint inside it walks on to the boundary above, whose paint reaches it
+    /// again, instead of stopping at a boundary no paint serves alone. The flag is set again
+    /// when the walk next paints it.
+    ///
+    /// Made as the pass commits and not in its walk: where a pass unwinds, the record stands and
+    /// a mark has to stop at it.
+    pub(super) fn release_dropped_layers(&self, staged: &StagedScene) {
+        for (&id, record) in &staged.records {
+            if record.is_none()
+                && let Some(node) = self.render_tree.get(id)
+            {
+                node.set_was_repaint_boundary(false);
+            }
+        }
+    }
+
     /// Takes in what the patch this owner's last paint buffered became: the
     /// version it was applied as (ADR-0304 §8).
     ///
@@ -209,7 +240,7 @@ impl PipelineOwner {
         } = staged;
         // Boundaries removed since the pass read the owner's list left their
         // nodes after the entries it read: they wait for a later pass.
-        if let Some(late) = self.orphaned_nodes.get(orphans_read..) {
+        if let Some(late) = self.orphans.get(orphans_read..) {
             orphans.extend_from_slice(late);
         }
         for (id, refreshed) in records.drain() {
@@ -220,7 +251,7 @@ impl PipelineOwner {
                     {
                         scratch.composer.effect_slot_vecs.give_back(slots);
                     }
-                    orphans.push(record.node);
+                    orphans.push(record.into_orphan());
                 }
                 Some(Refreshed::Repainted(record)) => {
                     if record.followers.is_empty() {
@@ -267,7 +298,7 @@ impl PipelineOwner {
                 record.reach_stale = true;
             }
         }
-        let previous_orphans = std::mem::replace(&mut self.orphaned_nodes, orphans);
+        let previous_orphans = std::mem::replace(&mut self.orphans, orphans);
         if let Some(scratch) = self.paint_scratch.as_mut() {
             scratch.recycle_staged(records, placed, stale, previous_orphans);
         }
@@ -387,7 +418,8 @@ impl PipelineOwner {
         let boundaries = self.boundary_records.drain().map(|(_, record)| record.node);
         self.abandoned_nodes
             .extend(frame.into_iter().chain(boundaries));
-        self.abandoned_nodes.append(&mut self.orphaned_nodes);
+        self.abandoned_nodes
+            .extend(self.orphans.drain(..).map(|orphan| orphan.node));
         self.follower_boundaries.clear();
         self.staged_scene = None;
         // A kept reach is the extent of a recording the scene held; with the
@@ -409,7 +441,7 @@ impl PipelineOwner {
     pub(super) fn holds_a_scene(&self, current: &SceneVersion) -> bool {
         self.scene_frame.is_some()
             || !self.boundary_records.is_empty()
-            || !self.orphaned_nodes.is_empty()
+            || !self.orphans.is_empty()
             || self.staged_scene.is_some()
             || self.abandoned_in(current).next().is_some()
     }
@@ -480,7 +512,7 @@ impl PipelineOwner {
     /// or an inspector reads a boundary's published content through.
     #[must_use]
     pub fn boundary_scene_node(&self, id: RenderId) -> Option<flui_layer::SceneNodeId> {
-        self.boundary_records.get(&id).map(BoundaryRecord::node)
+        self.boundary_records.get(&id).map(|record| record.node)
     }
 
     /// The content this owner keeps for its frame node, as the last patch reported applied left

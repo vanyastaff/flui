@@ -90,12 +90,13 @@ notify = "9.0"
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "signal", "process", "io-util"] }
 
 # CLI framework
-clap = { workspace = true }
+# `string`: the flags of `flui drive` are named by a schema read at run time.
+clap = { workspace = true, features = ["string"] }
 clap_complete = "4.5"
 
 # The shape of an edit (ADR-0393 §2): `flui run` parses each edited source of a
 # reloadable crate and digests its items without their bodies.
-proc-macro2 = { workspace = true }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote = "1"
 syn = { workspace = true, features = ["full", "visit", "visit-mut"] }
 
@@ -122,14 +123,16 @@ which = { workspace = true }
 # `flui-protocol` defines.
 getrandom = { workspace = true }
 interprocess = { workspace = true }
-flui-protocol = { workspace = true, features = ["serde"] }
+flui-protocol = { workspace = true, features = ["page", "schemars", "serde"] }
+# `flui drive`: the flags of a method are read off the schema of its parameters.
+schemars = { workspace = true }
 # `flui record --native`: the native recording files a driver's trace writes too, by the
 # driver's one writer.
-flui-driver = { workspace = true }
-# `flui run --agent` in a browser: the WebSocket the browser's own remote
-# protocol (WebDriver BiDi in Firefox, the DevTools protocol in Chromium) is
-# spoken over. A loopback `ws://` connection to a browser this command
-# started, so the client handshake alone: no TLS.
+flui-driver = { workspace = true, features = ["mcp"] }
+# `flui run --agent` in a browser: the WebSocket the remote protocol of a
+# browser with no pipes (WebDriver BiDi in Firefox, the DevTools protocol in a
+# Chromium on Windows) is spoken over. A loopback `ws://` connection to a
+# browser this command started, so the client handshake alone: no TLS.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # Terminal drawing (`ui.rs`) and the prompts of `flui create` / `platform
@@ -138,7 +141,11 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 # (no password editor, no fuzzy matcher).
 console = "0.16"
 dialoguer = { version = "0.12", default-features = false }
-zip = { workspace = true }
+# Reads the icon `[app] icon` names and writes the smaller ones a desktop shows
+# (`build/app_icon.rs`).
+png = { workspace = true }
+# `deflate`: an app bundle is an upload, whose libraries go in compressed.
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 # `flui doctor --manifest`: reads an AndroidManifest.xml or an XML property
 # list FLUI did not write, to list what the linked crates declare and it lacks.
@@ -150,22 +157,28 @@ roxmltree = { workspace = true }
 # read as a `plist::Value`.
 plist = { version = "1.10", default-features = false }
 
-# `flui doctor --domains`: fetches each associated domain's files with the
+# `flui doctor --domains` and `flui upload` reach the network with the
 # client the built-in HTTP capability runs on Linux (ADR-0280), rustls with
 # the platform's verifier, so the system's trust store decides.
 ureq = { workspace = true }
 rustls = { workspace = true, features = ["std", "aws_lc_rs"] }
+# `flui upload ios`: the token App Store Connect knows the caller by, a JSON Web Token
+# signed with ES256 by the crypto library rustls runs on (`app_store/key.rs`).
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
+data-encoding = "2.11"
 
 
-# Terminal mode for `flui run`'s hot-keys (see commands/run.rs `raw_mode`):
+# The terminal mode of the hot-keys (see keys.rs `terminal`):
 # canonical mode and echo off for the session, restored on every exit path.
 # `rustix` gives safe termios wrappers, so the CLI stays free of `unsafe` on
 # Unix, the effective user, as root runs Chromium only without its sandbox,
 # and `O_NONBLOCK`, with which the dev server opens a file so a FIFO never
-# holds a connection (serve.rs `open_inside`).
+# holds a connection (serve.rs `open_inside`), and `poll`, with which a browser's
+# pipes are waited on for as long as an answer may take (agent/browser/pipe.rs).
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = [
     "std",
+    "event",
     "termios",
     "stdio",
     "process",
@@ -204,6 +217,8 @@ flui-platform = { path = "../flui-platform" }
 insta = { workspace = true }
 # `testing::ScriptedPipe` for the tests of what the served endpoints write.
 flui-protocol = { workspace = true, features = ["serde", "testing"] }
+# The application icon of the live packaging scenario (`tests/cli_live_package.rs`).
+image = { workspace = true }
 # Writes a Mach-O image on any host, for the test of how its exports are named.
 object = { version = "0.41", default-features = false, features = ["read", "std", "write"] }
 

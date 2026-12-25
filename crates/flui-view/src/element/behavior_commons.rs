@@ -39,7 +39,7 @@ use super::{
 };
 use crate::{
     owner::{LifecycleHook, RecoveredAt, RecoveredPanic},
-    view::{BoxedView, FrameworkError, IntoView},
+    view::{BoxedView, FrameworkError, IntoView, NoErrorViewAbove, recovery_view_for},
 };
 
 // ============================================================================
@@ -65,7 +65,7 @@ where
 }
 
 fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
-    if state.dirty.get() && state.lifecycle.can_build() {
+    if state.is_dirty() && state.lifecycle.can_build() {
         tracing::debug!("{}::perform_build starting", behavior_name);
         true
     } else {
@@ -79,11 +79,11 @@ fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
 /// data alone.
 ///
 /// Two callers, one invariant ("every direct render child of a sparse
-/// sliver host carries its logical index"): `RenderBehavior::on_mount`
-/// stamps at adoption for freshly-mounted render objects, however deep
-/// below the sparse child they sit; `SparseChildren::ensure` stamps the
-/// first render descendants of a subtree that arrived by GlobalKey
-/// relocation, which never re-mounts.
+/// sliver host carries its logical index"): `render_custody::create`
+/// stamps a render object as it attaches, however deep below the sparse
+/// child it sits; `SparseChildren::ensure` stamps the first render
+/// descendants of a subtree that arrived by GlobalKey relocation, whose
+/// render objects exist already.
 ///
 /// A node that already carries `SliverMultiBoxAdaptorParentData` — a
 /// relocated child that was laid out under its previous host — has only its
@@ -134,21 +134,21 @@ pub(crate) fn stamp_sliver_slot(
 /// captures just the immutable build inputs (`&V` / `&V::State` /
 /// `&BuildContext`) — asserted unwind-safe because a user
 /// `build()` is logically pure and a half-finished one leaks no shared
-/// state into `core`. The child reconcile — the id-reconciler the
-/// surrounding `BuildOwner::build_scope` drives once `build_into_views`
-/// has returned — runs strictly *after* this function, so a panic can
-/// never be observed mid-reconcile (which would leave `core` half-mutated).
+/// state into `core`. The children are mounted or matched by the
+/// surrounding `BuildOwner::build_scope` once `build_into_views` has
+/// returned, strictly *after* this function, so a panic of `build` never
+/// meets a half-changed child list.
 ///
 /// # Recovery on a caught panic
 ///
 /// The element does not own a child graph,
 /// so there is no half-built child subtree to tear down here. On a caught
 /// panic this returns the substituted `ErrorView` box; the caller
-/// (`build_into_views`) returns it as the single child view, and the slab
-/// id-reconciler in `build_scope` replaces the prior child element with a
-/// fresh `ErrorElement`. That id-reconcile (type mismatch → remove old +
-/// insert new) is the slab-resident form of a force-from-null rebuild: the
-/// old child is deactivated and the error view mounted fresh.
+/// (`build_into_views`) returns it as the single child view. In a first build
+/// `build_scope` mounts it; on a later one the reconcile replaces the prior
+/// child element with a fresh `ErrorElement` (type mismatch: remove the old
+/// one, insert the new), so the old child is deactivated and the error view
+/// mounted fresh.
 ///
 /// `behavior_name` names what was building (e.g. `"building
 /// StatelessElement"`) for the `FrameworkError` breadcrumb.
@@ -162,16 +162,21 @@ pub(crate) fn stamp_sliver_slot(
 /// hand-rolled element that bypassed `ElementTree::insert`; test fixtures
 /// only), there is no slab id to attach the record to, so the push is
 /// skipped and a `tracing::error!` is the only signal.
-pub(crate) fn build_or_recover_begun<V, A, F>(
+///
+/// `T` is what the build answers: the one child of most behaviors, or a
+/// [`Child`](crate::Child) where there may be none. The `ErrorView` of a
+/// failed build is a child in either.
+pub(crate) fn build_or_recover_begun<V, A, F, T>(
     core: &mut ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
     behavior_name: &'static str,
     build: F,
-) -> BoxedView
+) -> T
 where
     V: Clone + 'static,
     A: ElementArity,
-    F: FnOnce() -> BoxedView,
+    F: FnOnce() -> T,
+    T: From<BoxedView>,
 {
     // Only `build()` is inside the catch — see the panic-safety note.
     // The typed `impl IntoView` from `StatelessView::build` /
@@ -196,13 +201,13 @@ where
             }
             child_view
         }
-        None => recover_build(
+        None => T::from(recover_build(
             core.state(),
             owner,
             behavior_name,
             TypeId::of::<V>(),
             caught,
-        ),
+        )),
     }
 }
 
@@ -221,6 +226,18 @@ fn recover_build(
     let payload = caught
         .into_payload()
         .expect("BUG: a build that returned no view holds its panic");
+    // Below an error view there is no other to stand in: the failure takes the
+    // whole substitute out of the tree, in the seam this panic goes on to.
+    let place = match (building, owner.build_view) {
+        (Some(element), Some(build_view)) => NoErrorViewAbove::over(build_view.tree, element),
+        _ => Some(NoErrorViewAbove::without_a_tree()),
+    };
+    let Some(place) = place else {
+        if let Some(element) = building {
+            owner.reactive.end_element_build(element, false);
+        }
+        std::panic::resume_unwind(payload);
+    };
     {
         // Classification borrows the original; retire it before recovery
         // invokes user factories or diagnostics. Opaque aggregate drop glue
@@ -239,10 +256,7 @@ fn recover_build(
                      (no element id to record)"
                 );
             });
-            return crate::view::ErrorView::build_error_view(
-                &error,
-                owner.capabilities.error_view_builder,
-            );
+            return recovery_view_for(&error, owner.capabilities.error_view_builder, place);
         };
         let panic = RecoveredPanic::from_payload(
             RecoveredAt::Element {
@@ -259,10 +273,8 @@ fn recover_build(
         owner.reactive.end_element_build(element, false);
         // A recovery factory failure retains its existing authority. No
         // successful recovery record is published until it returns a view.
-        let error_view = crate::view::ErrorView::build_error_view(
-            &panic.error,
-            owner.capabilities.error_view_builder,
-        );
+        let error_view =
+            recovery_view_for(&panic.error, owner.capabilities.error_view_builder, place);
         if let Some(flag) = owner.build_recovered {
             flag.set(true);
         }
@@ -335,9 +347,24 @@ where
     child
 }
 
+/// [`single_child_views`] for a behavior whose build half may produce no
+/// child, a render object that takes none.
+#[must_use]
+pub(crate) fn optional_child_views(
+    core: &CoreState,
+    child: crate::Child,
+    behavior_name: &'static str,
+) -> crate::view::ChildViews {
+    let child = child
+        .into_inner()
+        .map_or_else(crate::view::ChildViews::none, crate::view::ChildViews::one);
+    finish_child_views(core, behavior_name);
+    child
+}
+
 /// Clears the dirty flag once a build half is complete, and traces it.
 fn finish_child_views(state: &CoreState, behavior_name: &'static str) {
-    state.dirty.set(false);
+    state.clear_dirty();
     tracing::debug!("{}::build_into_views completed", behavior_name);
 }
 

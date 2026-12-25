@@ -3,7 +3,7 @@
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderIcon;
 use flui_painting::styling::Color;
-use flui_painting::typography::{FontVariation, OpenTypeTag, SharedSlice, TextStyle};
+use flui_painting::typography::{FontVariation, OpenTypeTag, SharedSlice, TextFill, TextStyle};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::StatelessView;
 use flui_view::{BuildContext, IntoView, RenderView, ViewExt, impl_render_view};
@@ -58,31 +58,27 @@ pub struct Icon {
 }
 
 impl Default for Icon {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::empty(CreationSite::here())
-    }
-}
-
-impl Icon {
-    fn empty(site: CreationSite) -> Self {
         Self {
             data: None,
             size: None,
             color: None,
             semantic_label: None,
             effect: None,
-            site,
+            site: CreationSite::here(),
         }
     }
+}
 
+impl Icon {
     /// An icon drawing the glyph described by `data`.
     #[must_use]
     #[track_caller]
     pub fn new(data: IconData) -> Self {
         Self {
             data: Some(data),
-            ..Self::empty(CreationSite::here())
+            ..Self::default()
         }
     }
 
@@ -91,7 +87,7 @@ impl Icon {
     #[must_use]
     #[track_caller]
     pub fn none() -> Self {
-        Self::empty(CreationSite::here())
+        Self::default()
     }
 
     /// Override the icon's side length in logical pixels. Defaults to the
@@ -169,16 +165,14 @@ impl Icon {
             }
             _ => color,
         };
-        TextStyle {
-            color,
-            font_size: Some(size),
-            font_family: icon.font_family.clone(),
-            font_family_fallback: icon.font_family_fallback.clone(),
-            height: Some(1.0),
-            font_variations: Self::font_variations(theme),
-            shadows: theme.shadows.clone(),
-            ..TextStyle::default()
-        }
+        TextStyle::new()
+            .with_font_family_or_inherit(icon.font_family.clone())
+            .with_fill(color.map(TextFill::Color))
+            .with_font_size(size)
+            .with_font_family_fallback(icon.font_family_fallback.clone())
+            .with_height(1.0)
+            .with_font_variations(Self::font_variations(theme))
+            .with_shadows(theme.shadows.clone())
     }
 }
 

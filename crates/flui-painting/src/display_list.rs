@@ -16,25 +16,35 @@ use flui_foundation::geometry::{Matrix4, Rect};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 
 mod blur;
+mod box_shadow;
+mod clip_box;
 mod command;
 mod command_ops;
 pub(crate) mod fingerprint;
 mod finite;
+mod glyph_fill;
+#[cfg(debug_assertions)]
+mod inked;
 mod paragraph;
 mod payload;
 
 pub use blur::BlurSigma;
+pub use box_shadow::BoxShadowSide;
+pub(crate) use clip_box::ClipBox;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
+pub(crate) use command_ops::{paragraph_box, paragraph_extent, paragraph_shadow_extent};
 pub use fingerprint::CommandValues;
-pub use finite::NonFiniteOps;
-use finite::{NonFinite, Refused, payload_finite};
-pub(crate) use finite::{matrix_finite, paint_finite};
-pub use paragraph::{FontBlob, FontFace, ShapedGlyph, ShapedParagraph, ShapedRun};
+pub use finite::RefusedOps;
+use finite::{RefusalReason, Replacement, payload_finite};
+pub(crate) use finite::{TransformRefusal, paint_finite};
+pub use glyph_fill::{GlyphFill, PlacedGradient};
+pub(crate) use glyph_fill::{OwnFill, PlacedFills, UNFILLED};
+#[cfg(debug_assertions)]
+pub(crate) use inked::Inked;
+pub use paragraph::{FontBlob, FontFace, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
-pub(crate) use paragraph::{
-    INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_LINES, INLINE_RUNS, INLINE_SPANS,
-};
+pub(crate) use paragraph::{INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS};
 use payload::StoredPayload;
 pub use payload::{
     ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
@@ -146,14 +156,13 @@ pub struct DisplayList {
     /// [`Self::volatile_extent`].
     pub(crate) volatile: Option<DamageExtent>,
 
-    /// The ops refused at record because they were not finite — see
-    /// [`Self::non_finite`].
-    pub(crate) non_finite: NonFiniteOps,
+    /// The ops refused at record, which [`Self::refused`] reports.
+    pub(crate) refused: RefusedOps,
 }
 
 /// Folds one command's bounds into an accumulating union: the one place that
 /// decides whether a rect *seeds* the union or *joins* it, shared by
-/// [`DisplayList::push`] and [`DisplayList::append`].
+/// [`DisplayList::account`], [`DisplayList::note`] and [`DisplayList::append`].
 fn accumulate_bounds(acc: &mut Option<Rect<f64>>, cmd_bounds: Rect<f64>) {
     *acc = Some(match *acc {
         Some(current) => current.union(&cmd_bounds),
@@ -178,10 +187,13 @@ impl Inspect for DisplayList {
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("commands", &self.commands.len());
         out.field("bounds", &self.bounds).unit(Unit::LogicalPx);
-        // Printed only when something was refused, so a clean list reads as before.
-        if !self.non_finite.is_empty() {
-            out.field("non_finite_transform", &self.non_finite.transform);
-            out.field("non_finite_geometry", &self.non_finite.geometry);
+        // Printed only when something was refused or dropped, so a clean list
+        // reads as before.
+        if !self.refused.is_empty() {
+            out.field("refused_transform", &self.refused.transform);
+            out.field("refused_geometry", &self.refused.geometry);
+            out.field("refused_perspective", &self.refused.perspective);
+            out.field("dropped_mask_filters", &self.refused.dropped_mask_filters);
         }
     }
 }
@@ -197,27 +209,88 @@ impl DisplayList {
             bounds: None,
             damage: None,
             volatile: None,
-            non_finite: NonFiniteOps::default(),
+            refused: RefusedOps::default(),
         }
     }
 
     /// Empties the list and keeps its room, so a buffer a scene let go of is
-    /// recorded into again without allocating. The payloads, which run no
-    /// user code, drop first and the commands last, once the empty state is
-    /// committed, so a destructor that panics leaves an empty list
-    /// (ADR-0306 §7). The commands are emptied outside the list: a panic
-    /// there leaves the list its fresh empty buffer and drops the commands
-    /// still standing as the taken buffer unwinds.
+    /// recorded into again without allocating. The commands and the payloads
+    /// drop last, once the empty state is committed, so a destructor of either
+    /// that panics (a payload's scene can hold a caller's font bytes) leaves an
+    /// empty list (ADR-0306 §7). Both are emptied outside the list: a panic
+    /// there leaves the list its fresh empty buffers and drops what still
+    /// stands as the taken ones unwind.
     pub fn clear(&mut self) {
         self.bounds = None;
         self.damage = None;
         self.volatile = None;
-        self.non_finite = NonFiniteOps::default();
+        self.refused = RefusedOps::default();
         self.transforms.clear();
-        self.payloads.clear();
         let mut commands = std::mem::take(&mut self.commands);
+        let mut payloads = std::mem::take(&mut self.payloads);
         commands.clear();
         self.commands = commands;
+        payloads.clear();
+        self.payloads = payloads;
+    }
+
+    /// Whether dropping the list can run a caller's code: it holds a paragraph, whose font
+    /// bytes may be a caller's `Arc<dyn AsRef<[u8]>>`, or a scene, whose materials hold lists
+    /// recorded elsewhere.
+    #[must_use]
+    pub fn holds_callers_value(&self) -> bool {
+        self.commands
+            .iter()
+            .any(|command| command.op.holds_callers_value())
+    }
+
+    /// Whether every value of a caller's the list holds ([`Self::holds_callers_value`]) is one
+    /// `kept` holds too, at the same command: while `kept` stands, dropping the list runs no
+    /// caller's code. A scene is told apart always, as its lists may be another recording.
+    #[must_use]
+    pub fn shares_callers_values(&self, kept: &Self) -> bool {
+        self.commands.iter().enumerate().all(|(at, command)| {
+            !command.op.holds_callers_value()
+                || kept
+                    .commands
+                    .get(at)
+                    .is_some_and(|kept| command.op.shares_paragraph(&kept.op))
+        })
+    }
+
+    /// Takes the buffers of `emptied` that have more room than this list's: a list whose one
+    /// command stood inline may hold room for payloads, and the reverse. Does nothing where
+    /// either of them holds a command.
+    pub fn take_room(&mut self, emptied: &mut Self) {
+        if !self.is_empty() || !emptied.is_empty() {
+            return;
+        }
+        if self.transforms.capacity() < emptied.transforms.capacity() {
+            std::mem::swap(&mut self.transforms, &mut emptied.transforms);
+        }
+        if self.commands.capacity() < emptied.commands.capacity() {
+            std::mem::swap(&mut self.commands, &mut emptied.commands);
+        }
+        if self.payloads.capacity() < emptied.payloads.capacity() {
+            std::mem::swap(&mut self.payloads, &mut emptied.payloads);
+        }
+    }
+
+    /// Gives back what room past `room` commands an empty list holds, as [`Vec::shrink_to`]
+    /// does: a painter passes its buffers on from run to run, so the room of the
+    /// longest one would go round with them for good. Does nothing where the list holds a
+    /// command.
+    pub fn shrink_to(&mut self, room: usize) {
+        if !self.is_empty() {
+            return;
+        }
+        if self.transforms.capacity() > room {
+            self.transforms = SmallVec::with_capacity(room);
+        }
+        if self.commands.capacity() > room {
+            self.commands = SmallVec::with_capacity(room);
+        }
+        self.payloads.shrink_to(room);
     }
 
     /// The commands the list holds room for without allocating.
@@ -226,16 +299,21 @@ impl DisplayList {
         self.commands.capacity()
     }
 
-    /// The ops refused at record because they were not finite, by reason
-    /// (ADR-0306 §4).
+    /// The ops refused at record, by reason: a value that is not finite (ADR-0306 §4), or a
+    /// transform with a perspective row (ADR-0465 §2); and the draws kept
+    /// whole whose paint's mask filter no engine route draws: an image, an
+    /// atlas, a vertex mesh, an arc or a double rounded rectangle (ADR-0455
+    /// §2).
     ///
     /// A refused draw is absent from the list, a refused clip clips
-    /// everything, a refused save-layer opens unbounded, and the list's
-    /// [`bounds`](Self::bounds) and [`damage_extent`](Self::damage_extent)
-    /// hold only finite values. [`Self::append`] sums the counts.
+    /// everything until its scope's restore, a refused save-layer opens
+    /// unbounded, and no command of the list holds a non-finite matrix or a
+    /// perspective row, so its [`bounds`](Self::bounds) and
+    /// [`damage_extent`](Self::damage_extent) hold only finite values.
+    /// [`Self::append`] sums the counts.
     #[must_use]
-    pub fn non_finite(&self) -> NonFiniteOps {
-        self.non_finite
+    pub fn refused(&self) -> RefusedOps {
+        self.refused
     }
 
     /// The commands, in recording order.
@@ -283,9 +361,20 @@ impl DisplayList {
     /// contributes its glyph overflow as well as its laid-out box, a shadow
     /// its blur, a stroke its joins, and a full-canvas fill (`drawColor`,
     /// `drawPaint`, an unbounded save-layer) makes the extent
-    /// [`DamageExtent::Unbounded`]. Clips are ignored, which only ever makes
-    /// the answer larger. This is what a damage region is built from: a rect
-    /// that misses a pixel the list changed leaves that pixel stale.
+    /// [`DamageExtent::Unbounded`]. What the list's own clips keep from
+    /// showing is cut: a draw under a clip reaches no farther than the box
+    /// around it, a full-canvas fill included. This is what a damage region
+    /// is built from: a rect that misses a pixel the list changed leaves that
+    /// pixel stale.
+    ///
+    /// A drawing its painter bounded ([`Canvas::draw_within`](crate::Canvas::draw_within))
+    /// counts as the bound it stated, not as what it drew: there the extent is as true as the bound.
+    ///
+    /// A cut extent is what a draw and its clips share, or a strip of the clip where they
+    /// share nothing, so it meets every pixel that touches both while the pixels stand
+    /// upright in the list's space. One that a transform outside the list turns touches the
+    /// two beside it: a reader under such a transform takes the extent grown by
+    /// [`Matrix4::pixel_reach`] of it.
     #[must_use]
     pub fn damage_extent(&self) -> Option<DamageExtent> {
         self.damage
@@ -330,17 +419,20 @@ impl DisplayList {
 
     /// Records `op` under `ctm`: the canvas's one way in.
     ///
-    /// An op under a non-finite `ctm`, or holding a non-finite value, is
-    /// refused by its kind and counted in [`Self::non_finite`] (ADR-0306 §4);
-    /// `paint_finite` answers for the op's paint. Nothing here runs user code.
+    /// An op under a `ctm` the canvas refuses (`transform_refusal`, which it keeps
+    /// equal to [`TransformRefusal::of`] of `ctm`), or holding a non-finite value, is
+    /// refused by its kind and counted in [`Self::refused`] (ADR-0306 §4,
+    /// ADR-0465 §2); `finite` answers for the op's paint. Nothing here runs
+    /// user code.
     pub(crate) fn record(
         &mut self,
         ctm: &Matrix4,
-        ctm_finite: bool,
+        transform_refusal: Option<TransformRefusal>,
+        clip: &mut ClipBox,
         op: DrawOp,
-        paint_finite: impl Fn(&Arc<Paint>) -> bool,
+        finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
-        self.record_parts(ctm, ctm_finite, op, None, paint_finite);
+        self.record_parts(ctm, transform_refusal, clip, op, None, finite);
     }
 
     /// Records the op `op` builds around `payload`'s id under `ctm`, as
@@ -350,21 +442,22 @@ impl DisplayList {
     pub(crate) fn record_with<T: Payload>(
         &mut self,
         ctm: &Matrix4,
-        ctm_finite: bool,
+        transform_refusal: Option<TransformRefusal>,
+        clip: &mut ClipBox,
         payload: T,
         op: impl FnOnce(PayloadId<T>) -> DrawOp,
-        paint_finite: impl Fn(&Arc<Paint>) -> bool,
+        finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
         let stored = payload.into_stored();
         match self.payloads.last() {
             // The stored entry passed the finite check when its op was kept.
             Some(last) if last.known_equal(&stored) => {
                 let op = op(PayloadId::at(self.payloads.len() - 1));
-                self.record_parts(ctm, ctm_finite, op, None, paint_finite);
+                self.record_parts(ctm, transform_refusal, clip, op, None, finite);
             }
             _ => {
                 let op = op(PayloadId::at(self.payloads.len()));
-                self.record_parts(ctm, ctm_finite, op, Some(stored), paint_finite);
+                self.record_parts(ctm, transform_refusal, clip, op, Some(stored), finite);
             }
         }
     }
@@ -374,48 +467,119 @@ impl DisplayList {
     fn record_parts(
         &mut self,
         ctm: &Matrix4,
-        ctm_finite: bool,
+        transform_refusal: Option<TransformRefusal>,
+        clip: &mut ClipBox,
         op: DrawOp,
         payload: Option<StoredPayload>,
-        paint_finite: impl Fn(&Arc<Paint>) -> bool,
+        finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
-        debug_assert_eq!(ctm_finite, matrix_finite(ctm));
-        let reason = if !ctm_finite {
-            NonFinite::Transform
-        } else if !op.is_finite(paint_finite) || !payload.as_ref().is_none_or(payload_finite) {
-            NonFinite::Geometry
+        debug_assert_eq!(transform_refusal, TransformRefusal::of(ctm));
+        // The transform is answered before the op's values, so an op under a
+        // refused transform counts under the transform's reason whatever it
+        // holds, as `refuse_non_finite_draw` counts it.
+        let reason = if let Some(refusal) = transform_refusal {
+            refusal.reason()
+        } else if !op.is_finite(finite) || !payload.as_ref().is_none_or(payload_finite) {
+            RefusalReason::Geometry
         } else {
+            if op.drops_mask_filter() {
+                self.refused.count_dropped_mask_filter();
+            }
             self.payloads.extend(payload);
+            self.account(ctm, clip, &op);
             self.push(ctm, op);
             return;
         };
-        // A replacement keeps a finite CTM; under a non-finite one it is
+        // A replacement for a value keeps the CTM; under a refused CTM it is
         // recorded under the identity, which only the replaced op's own
-        // geometry would have needed. No replacement names a payload, so the
-        // refused op's is dropped.
+        // geometry would have needed, so no command of the list holds a
+        // non-finite matrix or a perspective row. No replacement names a
+        // payload, so the refused op's is dropped.
         let transform = match reason {
-            NonFinite::Transform => IDENTITY,
-            NonFinite::Geometry => ctm,
+            RefusalReason::Transform | RefusalReason::Perspective => IDENTITY,
+            RefusalReason::Geometry => ctm,
         };
-        match finite::refusal(op) {
-            Refused::Omitted => self.non_finite.count(reason),
-            Refused::Replaced(op) => {
-                self.non_finite.count(reason);
+        match finite::replacement(op, reason) {
+            Replacement::Omitted => self.refused.count(reason),
+            Replacement::Replaced(op) => {
+                self.refused.count(reason);
+                self.account(transform, clip, &op);
                 self.push(transform, op);
             }
-            Refused::Marker(op) => self.push(transform, op),
+            Replacement::Marker(op) => self.push(transform, op),
         }
     }
 
+    /// Counts a draw that records no command under `ctm`, which is finite, and `clip`, the box the
+    /// open clips leave open: its `bounds` and its `extent`, both in its own space, are what
+    /// recording the draw would have added to [`bounds`](Self::bounds) and
+    /// [`damage_extent`](Self::damage_extent).
+    pub(crate) fn note(
+        &mut self,
+        ctm: &Matrix4,
+        clip: ClipBox,
+        bounds: Rect<f64>,
+        extent: DamageExtent,
+    ) {
+        accumulate_bounds(&mut self.bounds, ctm.transform_rect(&bounds));
+        self.note_extent(ctm, clip, extent);
+    }
+
+    /// [`Self::note`] of a draw whose box is not told.
+    pub(crate) fn note_extent(&mut self, ctm: &Matrix4, clip: ClipBox, extent: DamageExtent) {
+        if let Some(extent) = clip.cut(extent.transformed(ctm)) {
+            accumulate_damage(&mut self.damage, extent);
+        }
+    }
+
+    /// Puts the commands from `first` on in a save of their own, so that a clip among them ends
+    /// with them. They are balanced.
+    pub(crate) fn isolate_from(&mut self, first: usize) {
+        self.make_room(2);
+        self.commands.insert(
+            first,
+            RecordedOp {
+                transform: TransformId::IDENTITY,
+                op: DrawOp::Save,
+            },
+        );
+        self.push(IDENTITY, DrawOp::Restore);
+    }
+
     /// Counts a draw refused before constructing its op (for instance, a shadow
-    /// whose blur radius is not finite).
-    pub(crate) fn refuse_non_finite_draw(&mut self, ctm_finite: bool) {
-        let reason = if ctm_finite {
-            NonFinite::Geometry
-        } else {
-            NonFinite::Transform
+    /// whose blur radius is not finite), under the reason `record_parts` would
+    /// count it under: the transform's refusal first, then the value.
+    pub(crate) fn refuse_non_finite_draw(&mut self, transform_refusal: Option<TransformRefusal>) {
+        self.refused
+            .count(transform_refusal.map_or(RefusalReason::Geometry, TransformRefusal::reason));
+    }
+
+    /// Folds `op`, recorded under `ctm` and `clip`, into the cached bounds and extents, and
+    /// has `clip` follow it. The op's payload, when it names one, is stored.
+    fn account(&mut self, ctm: &Matrix4, clip: &mut ClipBox, op: &DrawOp) {
+        let command = DrawCommand {
+            transform: ctm,
+            op,
+            payloads: &self.payloads,
         };
-        self.non_finite.count(reason);
+        if let Some(bounds) = command.bounds() {
+            accumulate_bounds(&mut self.bounds, bounds);
+        }
+        if let Some(extent) = command.damage_extent().and_then(|extent| clip.cut(extent)) {
+            accumulate_damage(&mut self.damage, extent);
+            let has_volatile_tex = match command.op {
+                DrawOp::Texture { .. } => true,
+                DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
+                    payload::SpatialPlacement::Scene3d(scene) => scene.has_texture(),
+                    payload::SpatialPlacement::CardScene3d(group) => group.has_texture(),
+                },
+                _ => false,
+            };
+            if has_volatile_tex {
+                accumulate_damage(&mut self.volatile, extent);
+            }
+        }
+        clip.follow(command);
     }
 
     /// Stores `op` under `ctm`, which is finite: the identity takes no
@@ -430,16 +594,6 @@ impl DisplayList {
             }
             TransformId(NonZeroUsize::new(self.transforms.len()))
         };
-        account(
-            &mut self.bounds,
-            &mut self.damage,
-            &mut self.volatile,
-            DrawCommand {
-                transform: ctm,
-                op: &op,
-                payloads: &self.payloads,
-            },
-        );
         self.make_room(1);
         self.commands.push(RecordedOp { transform, op });
     }
@@ -456,23 +610,54 @@ impl DisplayList {
         }
     }
 
+    /// Holds what `recording` does in place of its own commands, and leaves `recording` empty with
+    /// room for the next run, which the canvas records into
+    /// ([`Canvas::record_into`](crate::Canvas::record_into)): how a scene keeps a run.
+    ///
+    /// The commands are moved, whatever their number: each buffer of this list is written again where
+    /// it has the room, and is otherwise made for exactly what it holds. `recording` keeps its own, so a
+    /// recording grows no buffer for a run no longer than the last ones.
+    pub fn refill(&mut self, recording: &mut Self) {
+        self.clear();
+        self.refused = std::mem::take(&mut recording.refused);
+        self.bounds = recording.bounds.take();
+        self.damage = recording.damage.take();
+        self.volatile = recording.volatile.take();
+        if self.transforms.capacity() < recording.transforms.len() {
+            self.transforms = SmallVec::with_capacity(recording.transforms.len());
+        }
+        self.transforms.append(&mut recording.transforms);
+        if self.commands.capacity() < recording.commands.len() {
+            self.commands = SmallVec::with_capacity(recording.commands.len());
+        }
+        self.commands.append(&mut recording.commands);
+        if self.payloads.capacity() < recording.payloads.len() {
+            self.payloads = Vec::with_capacity(recording.payloads.len());
+        }
+        self.payloads.append(&mut recording.payloads);
+    }
+
     /// Moves every command of `other` onto the end of this list, unioning
-    /// the cached bounds and summing the [`non_finite`](Self::non_finite)
-    /// counts.
+    /// the cached bounds and summing the [`refused`](Self::refused) counts, and leaves
+    /// `other` empty with the room of its buffers, or of this list's where this one was empty.
     ///
     /// Concatenates replay state too: a root clip in this list affects `other`,
     /// even when both lists have balanced save/restore pairs. Use
     /// [`Self::append_isolated`] for each independently recorded paint run
     /// when building an accumulator.
-    pub fn append(&mut self, mut other: DisplayList) {
-        self.non_finite = self.non_finite.saturating_add(other.non_finite);
+    pub fn append(&mut self, other: &mut Self) {
+        let refused = std::mem::take(&mut other.refused);
+        self.refused = self.refused.saturating_add(refused);
+        let (bounds, damage, volatile) = (
+            other.bounds.take(),
+            other.damage.take(),
+            other.volatile.take(),
+        );
         if self.commands.is_empty() {
             std::mem::swap(&mut self.transforms, &mut other.transforms);
             std::mem::swap(&mut self.commands, &mut other.commands);
             std::mem::swap(&mut self.payloads, &mut other.payloads);
-            self.bounds = other.bounds;
-            self.damage = other.damage;
-            self.volatile = other.volatile;
+            (self.bounds, self.damage, self.volatile) = (bounds, damage, volatile);
         } else if !other.commands.is_empty() {
             let offset = self.transforms.len();
             let payload_offset = self.payloads.len();
@@ -491,87 +676,44 @@ impl DisplayList {
                         }
                     }));
             }
-            if let Some(other_bounds) = other.bounds {
-                accumulate_bounds(&mut self.bounds, other_bounds);
+            if let Some(bounds) = bounds {
+                accumulate_bounds(&mut self.bounds, bounds);
             }
-            if let Some(other_damage) = other.damage {
-                accumulate_damage(&mut self.damage, other_damage);
+            if let Some(damage) = damage {
+                accumulate_damage(&mut self.damage, damage);
             }
-            if let Some(other_volatile) = other.volatile {
-                accumulate_damage(&mut self.volatile, other_volatile);
+            if let Some(volatile) = volatile {
+                accumulate_damage(&mut self.volatile, volatile);
             }
         }
     }
 
-    /// Appends a balanced paint run inside its own save/restore scope.
+    /// Appends `run`, a balanced paint run, inside its own save/restore scope, and leaves it
+    /// empty as [`Self::append`] does, for the next one to be recorded into
+    /// ([`Canvas::record_into`](crate::Canvas::record_into)).
     ///
     /// The run inherits the caller's clip state, but its clips do not affect
     /// subsequent commands. A run that changes no replay state (no clip, save,
     /// restore or layer scope) is appended as it stands, since a scope around
     /// it would change nothing. An empty run records no command but still adds
-    /// its [`non_finite`](Self::non_finite) counts: a run whose every op was
+    /// its [`refused`](Self::refused) counts: a run whose every op was
     /// refused is empty. The caller must provide balanced save/restore
     /// commands within the run.
-    pub fn append_isolated(&mut self, mut other: DisplayList) {
-        if other.is_empty() {
-            self.non_finite = self.non_finite.saturating_add(other.non_finite);
-            return;
-        }
-        if !other
-            .commands
-            .iter()
-            .any(|recorded| recorded.op.scopes_replay())
-        {
-            self.append(other);
-            return;
-        }
-        if self.commands.is_empty() {
+    pub fn append_isolated(&mut self, run: &mut Self) {
+        let scoped = (run.commands.iter()).any(|recorded| recorded.op.scopes_replay());
+        if !scoped {
+            self.append(run);
+        } else if self.commands.is_empty() {
             // The first run is wrapped in its own buffer, which becomes this
             // list's: splicing it allocates nothing while the run has room
             // for the two scope commands. The markers hold no geometry, so
             // they move no cached extent.
-            other.make_room(2);
-            other.commands.insert(
-                0,
-                RecordedOp {
-                    transform: TransformId::IDENTITY,
-                    op: DrawOp::Save,
-                },
-            );
-            other.push(IDENTITY, DrawOp::Restore);
-            other.non_finite = other.non_finite.saturating_add(self.non_finite);
-            *self = other;
-            return;
-        }
-        self.push(IDENTITY, DrawOp::Save);
-        self.append(other);
-        self.push(IDENTITY, DrawOp::Restore);
-    }
-}
-
-/// Folds `command` into a list's cached bounds and extents, as recording it
-/// does.
-fn account(
-    bounds: &mut Option<Rect<f64>>,
-    damage: &mut Option<DamageExtent>,
-    volatile: &mut Option<DamageExtent>,
-    command: DrawCommand<'_>,
-) {
-    if let Some(cmd_bounds) = command.bounds() {
-        accumulate_bounds(bounds, cmd_bounds);
-    }
-    if let Some(extent) = command.damage_extent() {
-        accumulate_damage(damage, extent);
-        let has_volatile_tex = match command.op {
-            DrawOp::Texture { .. } => true,
-            DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
-                payload::SpatialPlacement::Scene3d(scene) => scene.has_texture(),
-                payload::SpatialPlacement::CardScene3d(group) => group.has_texture(),
-            },
-            _ => false,
-        };
-        if has_volatile_tex {
-            accumulate_damage(volatile, extent);
+            run.isolate_from(0);
+            self.append(run);
+        } else {
+            self.push(IDENTITY, DrawOp::Save);
+            self.append(run);
+            self.push(IDENTITY, DrawOp::Restore);
         }
     }
 }
@@ -700,7 +842,7 @@ mod tests {
         };
         for (held, appended, room) in [(1, 1, 4), (1, 3, 4), (1, 5, 6), (2, 2, 4)] {
             let mut list = filled(held);
-            list.append(filled(appended));
+            list.append(&mut filled(appended));
             assert_eq!(
                 (list.len(), list.room()),
                 (held + appended, room),

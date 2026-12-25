@@ -15,8 +15,8 @@ use flui_platform::capability::{
     CompletionSource, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope, PendingCompletions, Resolver,
 };
 use flui_platform::{
-    ClipboardEntryId, ClipboardError, ClipboardExpiry, ClipboardRead, ClipboardWrite,
-    ClipboardWritten, Concealment, ExpiryClearing,
+    ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardExpiry, ClipboardPayloadRead,
+    ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
 };
 
 use super::{CLEAR_RETRY, ClipboardExpiries, MAX_CLEAR_RETRIES};
@@ -65,6 +65,10 @@ impl HostClipboard {
 
 impl NativeClipboard for HostClipboard {
     fn read_text(&self, answer: Resolver<ClipboardRead>) {
+        let _ = answer.resolve(Ok(None));
+    }
+
+    fn read(&self, _ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
         let _ = answer.resolve(Ok(None));
     }
 

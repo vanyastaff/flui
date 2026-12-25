@@ -13,16 +13,15 @@
 //! instead — unchanged behavior for every caller that does not opt into
 //! substitution.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 
 use flui_foundation::ElementId;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, payload_text};
 
 use crate::owner::{LifecycleHook, RecoveredAt, RecoveredPanic, StagedRecoveredPanic};
-use crate::view::View;
-use crate::view::recovery_view_for;
+use crate::view::{ErrorView, FailureSubstitute, NoErrorViewAbove, View, recovery_view_for};
 
-use super::element_tree::{ElementTree, InsertedChild};
+use super::element_tree::{ElementNode, ElementTree, InsertedChild};
 use super::{ProvisionalOrder, SubtreeRemoval};
 
 /// A lifecycle-hook panic caught inside a per-child containment window —
@@ -31,11 +30,12 @@ use super::{ProvisionalOrder, SubtreeRemoval};
 ///
 /// # The region a containment window covers
 ///
-/// A fresh mount's window runs from `View::create_element()` through the
-/// end of `mount` — every call in between can reach user code
-/// (`View::create_element`, `RenderView::create_render_object`; `ViewState::
-/// init_state` is NOT inside this window — it runs later, in the
-/// `build_scope` drain). A `GlobalKey` retake's window is split in
+/// A fresh mount's window runs from `View::create_element()`, which is user
+/// code, through the end of `mount`. `ViewState::init_state` and
+/// `RenderView::create_render_object` are not inside this window: they run in
+/// the first build of the element, which has a seam of its own
+/// (`BuildOwner::replace_failed_lifecycle_element`). A `GlobalKey` retake's
+/// window is split in
 /// two: `activate_subtree` alone, then (separately) the retake's own
 /// `update`. Everything ELSE (the debug-only eager duplicate-`GlobalKey`
 /// rejection, the retake preflight, `recompute_subtree_ancestry` before
@@ -46,15 +46,16 @@ use super::{ProvisionalOrder, SubtreeRemoval};
 /// framework code, not user code, and propagates. This is a permanent boundary
 /// invariant: the eager duplicate-`GlobalKey` rejection panics outside
 /// every window and is never swallowed by a containment catch.
+///
+/// Inside a window or outside, a failed insert takes back what it put in the
+/// tree before its panic goes on (`ElementTree::withdraw_insert`), so whoever
+/// catches it has nothing to undo.
 pub(crate) struct ChildHookPanic {
-    /// What the window had committed by the time the panic unwound through
-    /// it, beyond the id the primitive already has, so the primitive knows
-    /// what to undo before mounting the substitute. `None` in two cases: a
-    /// fresh mount's `View::create_element()` itself panicked, before
-    /// anything existed to undo; or the panic came from
-    /// `ElementTree::update`'s window, whose caller already names the live
-    /// element directly and has no separate insert disposition to consult.
-    pub(crate) inserted: Option<InsertedChild>,
+    /// The element the failed insert put in the tree and took out again: the
+    /// post-mortem identity of the record. `None` when `View::create_element()`
+    /// panicked, before there was one, and for a panic of
+    /// `ElementTree::update`'s window, whose caller names the live element.
+    pub(crate) withdrawn: Option<ElementId>,
     /// Which lifecycle hook was running when the panic happened.
     pub(crate) hook: LifecycleHook,
     /// Exact behavior-attributed diagnostic staged by the innermost catch.
@@ -66,6 +67,14 @@ pub(crate) struct ChildHookPanic {
     /// The caught panic payload, unconverted — the primitive builds the
     /// `FrameworkError`/`RecoveredPanic` from it exactly once.
     pub(crate) payload: Box<dyn Any + Send>,
+}
+
+impl ChildHookPanic {
+    /// Go on with the caught panic, for a caller that puts nothing in the
+    /// place of the element.
+    pub(super) fn resume(self) -> ! {
+        std::panic::resume_unwind(self.payload)
+    }
 }
 
 /// Run one containment window: its value, or the payload of the panic that
@@ -80,22 +89,60 @@ pub(super) fn contain_window<R>(window: impl FnOnce() -> R) -> Result<R, Box<dyn
     })
 }
 
+/// Run the cleanup that follows a failure. The failure stays the first one: a
+/// panic of `cleanup`, which runs destructors of the application, is logged and
+/// destroyed.
+#[cold]
+pub(crate) fn contain_cleanup(cleanup: impl FnOnce()) {
+    let mut second = FirstPanic::new();
+    if second.contain(cleanup).is_none() {
+        let message = second.held().and_then(payload_text).map(str::to_owned);
+        drop(second);
+        // A subscriber is the application's code too.
+        FirstPanic::new().contain(|| {
+            tracing::error!(
+                panic = message.as_deref().unwrap_or("not a string"),
+                "a destructor panicked while a failed element was taken out of the tree"
+            );
+        });
+    }
+}
+
 impl ElementTree {
+    /// The error view that `id` is or stands below, in the place of a child
+    /// that failed: the [`FailureSubstitute`] around an application's, or the
+    /// framework's own [`ErrorView`], which has nothing below it.
+    #[cold]
+    pub(crate) fn failure_substitute_over(&self, id: ElementId) -> Option<ElementId> {
+        let shows = |id: ElementId, view: TypeId| {
+            // An element that is being built is out of its slot, and neither
+            // view fails in its own build.
+            self.get(id)
+                .and_then(ElementNode::element_opt)
+                .is_some_and(|element| element.view_type_id() == view)
+        };
+        std::iter::successors(Some(id), |&id| self.get(id)?.parent())
+            .find(|&id| shows(id, TypeId::of::<FailureSubstitute>()))
+            .or_else(|| shows(id, TypeId::of::<ErrorView>()).then_some(id))
+    }
+
     /// Mount `view` at `(parent, slot)`, substituting the registered
     /// `ErrorView` when a user lifecycle hook inside the containment window
     /// panics (see [`ChildHookPanic`]).
     ///
     /// On success this behaves exactly like [`insert`](Self::insert). On a
-    /// caught panic it undoes whatever the window had committed (discards
-    /// an unannounced mint via [`discard_unannounced`](Self::discard_unannounced),
-    /// finalizes a reactivated retake via [`remove_subtree`](Self::remove_subtree)),
-    /// mounts the substitute unbounded at the same `(parent, slot)` through
+    /// caught panic the insert has taken its element out again; this mounts
+    /// the substitute unbounded at the same `(parent, slot)` through
     /// the same insert path, then records at most one [`RecoveredPanic`]
     /// through `owner`. A staged exact behavior record is committed only after
     /// the substitute mounts; otherwise this window creates its own coarser
     /// record after that same commit. A panicking
     /// substitute factory is deliberately left to propagate, naming a
     /// broken factory instead of hiding it.
+    ///
+    /// Below an error view there is no substitute: the panic goes on, to the
+    /// caller that takes the whole error view out of the tree
+    /// (`BuildOwner::withdraw_error_view`).
     ///
     /// The pushed record's subject is a post-mortem identity: by the time
     /// a later drain reads it, the element it names has already been
@@ -118,32 +165,19 @@ impl ElementTree {
         owner: &mut crate::ElementOwner<'_>,
         order: ProvisionalOrder<'_>,
         context: impl Into<String>,
-    ) -> ElementId {
+    ) -> InsertedChild {
         match self.try_insert_with_provisional_order(view, parent, slot, owner, order) {
-            Ok(id) => id,
-            Err(ChildHookPanic {
-                inserted,
-                hook,
-                mut staged,
-                payload,
-            }) => {
-                // A staged record names an element of the subtree removed below, which the drain
-                // could no longer find: read its path while it is a node.
-                if let Some(staged) = staged.as_mut() {
-                    staged.locate_in(self);
-                }
-                let stranded = match inserted {
-                    Some(InsertedChild::Minted(id)) => {
-                        self.discard_unannounced(id, owner);
-                        Some(id)
-                    }
-                    Some(InsertedChild::Retaken(id)) => {
-                        self.remove_subtree(id, owner, SubtreeRemoval::Finalize);
-                        Some(id)
-                    }
-                    None => None,
+            Ok(inserted) => inserted,
+            Err(panic) => {
+                let Some(place) = NoErrorViewAbove::over(self, parent) else {
+                    panic.resume()
                 };
-
+                let ChildHookPanic {
+                    withdrawn,
+                    hook,
+                    staged,
+                    payload,
+                } = panic;
                 // Build the FrameworkError ONCE: it renders the substitute
                 // view below, and — when this window turns out to be the
                 // one staging the panic — is reused for the committed
@@ -151,16 +185,14 @@ impl ElementTree {
                 // re-derived from the payload a second time.
                 let error = crate::view::FrameworkError::from_panic(payload.as_ref(), context);
                 let substitute_view =
-                    recovery_view_for(&error, owner.capabilities.error_view_builder);
+                    recovery_view_for(&error, owner.capabilities.error_view_builder, place);
                 // Deliberately unbounded: if the registered error-view
                 // factory panics on mount too, there is nothing left to
                 // substitute, and the crash names a broken factory instead
                 // of hiding it.
-                let substitute_id = self
+                let substitute = self
                     .try_insert_with_provisional_order(&substitute_view, parent, slot, owner, order)
-                    .unwrap_or_else(|substitute_panic| {
-                        std::panic::resume_unwind(substitute_panic.payload)
-                    });
+                    .unwrap_or_else(|substitute_panic| substitute_panic.resume());
 
                 // An inner seam (e.g. `StatefulBehavior::on_activate`)
                 // staged this exact panic under its own accurate identity
@@ -171,8 +203,8 @@ impl ElementTree {
                 } else {
                     let panic = RecoveredPanic::with_error(
                         RecoveredAt::Substituted {
-                            element: stranded,
-                            substitute: substitute_id,
+                            element: withdrawn,
+                            substitute: substitute.id(),
                             parent,
                             slot,
                         },
@@ -185,7 +217,7 @@ impl ElementTree {
                     owner.push_recovered_panic(panic);
                 }
                 flui_foundation::panic::discard_payload(payload);
-                substitute_id
+                substitute
             }
         }
     }
@@ -209,6 +241,10 @@ impl ElementTree {
     /// substitute mounts, otherwise this seam constructs the one coarser
     /// record after that same commit. `context` becomes its `FrameworkError`
     /// breadcrumb.
+    ///
+    /// Below an error view the panic goes on and the element stays, for the
+    /// caller that takes the whole error view out of the tree, as in
+    /// [`mount_or_substitute`](Self::mount_or_substitute).
     #[must_use = "a substitute mount re-points whatever id the caller was tracking"]
     #[inline]
     pub(crate) fn update_or_substitute(
@@ -234,13 +270,17 @@ impl ElementTree {
         replacement_slot: usize,
         owner: &mut crate::ElementOwner<'_>,
         context: impl Into<String>,
-        ChildHookPanic {
+        panic: ChildHookPanic,
+    ) -> ElementId {
+        let Some(place) = NoErrorViewAbove::over(self, id) else {
+            panic.resume()
+        };
+        let ChildHookPanic {
             hook,
             mut staged,
             payload,
             ..
-        }: ChildHookPanic,
-    ) -> ElementId {
+        } = panic;
         if let Some(staged) = staged.as_mut() {
             staged.locate_in(self);
         }
@@ -258,10 +298,11 @@ impl ElementTree {
              never calls this primitive",
         );
 
-        self.remove_subtree(id, owner, SubtreeRemoval::Finalize);
+        contain_cleanup(|| self.remove_subtree(id, owner, SubtreeRemoval::Finalize));
 
         let error = crate::view::FrameworkError::from_panic(payload.as_ref(), context);
-        let substitute_view = recovery_view_for(&error, owner.capabilities.error_view_builder);
+        let substitute_view =
+            recovery_view_for(&error, owner.capabilities.error_view_builder, place);
         let substitute_id = self
             .try_insert_with_provisional_order(
                 &substitute_view,
@@ -270,7 +311,8 @@ impl ElementTree {
                 owner,
                 ProvisionalOrder::NONE,
             )
-            .unwrap_or_else(|substitute_panic| std::panic::resume_unwind(substitute_panic.payload));
+            .unwrap_or_else(|substitute_panic| substitute_panic.resume())
+            .id();
 
         if let Some(staged) = staged {
             owner.commit_staged_lifecycle_panic(staged);

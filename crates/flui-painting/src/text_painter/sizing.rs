@@ -64,11 +64,36 @@ impl AttemptRef {
     }
 }
 
+/// How a [`TextSizing`] turns an authored size into a logical one, read by whoever describes the
+/// policy rather than measures with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum TextSizingKind {
+    /// An authored size is used as it is.
+    Fixed,
+    /// Every size is multiplied by this factor.
+    Linear(f64),
+    /// The platform answers each size by itself: there is no one factor.
+    Exact,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Policy {
     Fixed,
     Linear(f64),
     Exact(TextSizingSource),
+}
+
+impl Policy {
+    /// Whether `sizing` resolves every size as this does, whatever attempt it belongs to.
+    pub(super) fn matches(&self, sizing: &TextSizing) -> bool {
+        match (self, &sizing.0) {
+            (Self::Fixed, Self::Fixed) => true,
+            (Self::Linear(a), Self::Linear(b)) => a.to_bits() == b.to_bits(),
+            (Self::Exact(a), Self::Exact(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -440,6 +465,16 @@ impl TextSizing {
         }
     }
 
+    /// How this policy sizes text.
+    #[must_use]
+    pub const fn kind(&self) -> TextSizingKind {
+        match &self.0 {
+            Policy::Fixed => TextSizingKind::Fixed,
+            Policy::Linear(factor) => TextSizingKind::Linear(*factor),
+            Policy::Exact(_) => TextSizingKind::Exact,
+        }
+    }
+
     pub(super) const fn linear_unchecked(factor: f64) -> Self {
         Self(Policy::Linear(factor), None)
     }
@@ -623,15 +658,6 @@ impl TextSizing {
         }
     }
 
-    pub(super) fn matches(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Policy::Fixed, Policy::Fixed) => true,
-            (Policy::Linear(a), Policy::Linear(b)) => a.to_bits() == b.to_bits(),
-            (Policy::Exact(a), Policy::Exact(b)) => a == b,
-            _ => false,
-        }
-    }
-
     pub(super) fn linear_factor(&self) -> Option<f64> {
         if let Policy::Linear(factor) = self.0 {
             Some(factor)
@@ -650,7 +676,7 @@ impl TextSizing {
 
 impl PartialEq for TextSizing {
     fn eq(&self, other: &Self) -> bool {
-        self.matches(other)
+        self.0.matches(other)
     }
 }
 

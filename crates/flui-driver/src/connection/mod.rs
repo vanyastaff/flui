@@ -3,30 +3,36 @@
 //! answers kept aside.
 //!
 //! A [`Transport`] carries that conversation: a local socket to a launched or attached
-//! app ([`socket`]), a web app's page export reached through the Chrome lane's BiDi session
-//! (`bidi`, feature `chrome`), or the headless target's agent served in process (`in_process`,
+//! app ([`socket`]), a web app's page export reached through the Chrome lane's session
+//! (`page`, feature `chrome`), or the headless target's agent served in process (`in_process`,
 //! feature `headless`). It is private: front ends see the `Driver`.
 
-#[cfg(feature = "chrome")]
-pub(crate) mod bidi;
 #[cfg(feature = "headless")]
 pub(crate) mod in_process;
+#[cfg(feature = "chrome")]
+pub(crate) mod page;
 #[cfg(any(unix, windows))]
 pub(crate) mod socket;
+#[cfg(any(unix, windows))]
+pub(crate) mod waiting;
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
 use flui_protocol::act::{Effect, EffectKind};
-use flui_protocol::envelope::{Greeting, Request, RequestId, ServerLine};
-use flui_protocol::error::Retry;
+use flui_protocol::envelope::{Cancel, Greeting, Request, RequestId, ServerLine};
+use flui_protocol::error::{ErrorCode, HandleKind, Retry};
 use flui_protocol::events::Event;
-use flui_protocol::method::MethodEffect;
-use flui_protocol::session::{Hello, HelloReply};
+use flui_protocol::framing::Frame;
+use flui_protocol::method::Method;
+use flui_protocol::session::{ClientRole, Epoch, Hello, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
+use flui_protocol::window::BlobRef;
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::interrupt::Interrupt;
 
 /// How the driver names itself in its hello.
 pub(crate) const CLIENT: &str = concat!("flui-driver/", env!("CARGO_PKG_VERSION"));
@@ -47,42 +53,69 @@ const EVENT_ROOM: usize = 1024;
 pub(crate) struct Call {
     /// The wire name.
     pub(crate) method: &'static str,
-    /// What the method can change: an acting call that gets no answer is reported
-    /// `may_have_run`, never resent.
-    pub(crate) effect: MethodEffect,
+    /// Whether it may be sent again when its answer does not arrive ([`Method::repeats`]): one
+    /// that does not is reported `may_have_run`, never resent.
+    pub(crate) repeats: bool,
     /// Its parameters.
     pub(crate) params: Value,
     /// How long the answer may take: the agent's reply bound, and as long again as the app may
     /// hold the request (a wait's timeout). The in-process target counts it on its virtual clock.
     pub(crate) budget: Duration,
+    /// Any raised is a caller that stopped waiting for it.
+    pub(crate) interrupts: Vec<Interrupt>,
+    /// Whether one that is raised does not withdraw it, and only leaves it a moment to be answered in.
+    pub(crate) outlasts_interrupts: bool,
+}
+
+impl Call {
+    /// How long to wait for its answer: the agent holds a request at most a day (a wait's longest
+    /// timeout) past its reply bound.
+    pub(crate) fn longest(&self) -> Duration {
+        self.budget.min(MAX_BUDGET)
+    }
+
+    /// Whether whoever asked for it stopped waiting.
+    pub(crate) fn is_interrupted(&self) -> bool {
+        self.interrupts.iter().any(Interrupt::is_raised)
+    }
 }
 
 /// A transport of the conversation, beneath the `Driver`'s typed calls.
 pub(crate) trait Transport: Send {
-    /// What the app answered the hello with.
-    fn hello(&self) -> &HelloReply;
-
-    /// Send `call` and wait for its answer within its budget.
+    /// Send `call` and wait for its answer within its budget. A call whose caller stops waiting,
+    /// or whose budget ends, is withdrawn from the app: it does not run if it had not begun.
     ///
     /// # Errors
     ///
     /// The app's error, read into its variant; [`Error::Timeout`] when no answer came within the
     /// budget, `may_have_run` for an acting call; [`Error::Gone`] of the process once the app went,
     /// for this call and every later one.
-    fn call(&mut self, call: Call) -> Result<Value>;
+    fn call(&mut self, call: Call) -> Result<Reply>;
 
     /// The events the app sent since the last take, oldest first, and how many were dropped
     /// because nobody took them.
     fn take_events(&mut self) -> (Vec<Event>, u64);
+
+    /// Why the conversation ended, once it did, as far as is known without sending: every call
+    /// after it fails with this before anything is sent.
+    fn ended(&mut self) -> Option<String>;
+
+    /// The code the app exited with, where the conversation tells: a process the driver started tells
+    /// it itself.
+    fn exit_code(&self) -> Option<i32> {
+        None
+    }
 
     /// How long the connection has been open on the clock its budgets are counted in: the wall
     /// clock over a socket, the app's virtual clock on the headless target.
     fn clock(&self) -> Duration;
 }
 
-/// The hello line presenting `token`, as the app's driver.
-pub(crate) fn hello_line(token: &str) -> Result<Vec<u8>> {
-    let hello = Hello::new(token, PROTOCOL_VERSION).client(CLIENT);
+/// The hello line presenting `token` in `role`.
+pub(crate) fn hello_line(token: &str, role: ClientRole) -> Result<Vec<u8>> {
+    let hello = Hello::new(token, PROTOCOL_VERSION)
+        .client(CLIENT)
+        .with_role(role);
     line(&Greeting::new(hello))
 }
 
@@ -95,73 +128,255 @@ pub(crate) fn line(value: &impl serde::Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Request `id`'s line.
-pub(crate) fn request_line(id: u64, call: &Call) -> Result<Vec<u8>> {
-    line(&Request::new(
-        RequestId::Number(id),
-        call.method,
-        &call.params,
-    ))
+/// The requests of a conversation, numbered from one and each meant for the run its hello named: a
+/// conversation is with one run of the app, and the app is what checks it (ADR-0421 §5).
+#[derive(Debug, Default)]
+pub(crate) struct Requests {
+    sent: u64,
+    /// `None` until the hello.
+    run: Option<Epoch>,
 }
 
-/// What one line from the app means to a caller waiting for request `waiting`.
+impl Requests {
+    /// Takes note of the run that `hello` names.
+    pub(crate) fn greeted(&mut self, hello: &HelloReply) {
+        self.run = Some(hello.epoch);
+    }
+
+    /// The line that asks for `call`, and the number its answer names.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Protocol`] before the hello, when no run is known to ask.
+    pub(crate) fn line(&mut self, call: &Call) -> Result<(u64, Vec<u8>)> {
+        let run = self.run.ok_or_else(|| Error::Protocol {
+            message: "nothing is asked of an app before its hello".into(),
+        })?;
+        self.sent += 1;
+        let id = RequestId::Number(self.sent);
+        let mut request = Request::new(id, call.method, &call.params);
+        request.epoch = Some(run);
+        Ok((self.sent, line(&request)?))
+    }
+}
+
+/// The line that withdraws request `id`.
+pub(crate) fn cancel_line(id: u64) -> Result<Vec<u8>> {
+    line(&Cancel::new(RequestId::Number(id)))
+}
+
+/// An answer, and the payload it announced.
+#[derive(Debug)]
+pub(crate) struct Reply {
+    pub(crate) result: Value,
+    pub(crate) payload: Option<Vec<u8>>,
+}
+
+impl From<Value> for Reply {
+    fn from(result: Value) -> Self {
+        Self {
+            result,
+            payload: None,
+        }
+    }
+}
+
+/// What a caller waits for: the answer to a request, then the payload that answer announces.
+#[derive(Debug, Default)]
+pub(crate) struct PendingReply {
+    request: Option<u64>,
+    /// The answer that came, and what it announced: the payload is the next frame.
+    announced: Option<(Value, BlobRef)>,
+}
+
+impl PendingReply {
+    /// The answer to request `id`.
+    pub(crate) const fn answer_to(id: u64) -> Self {
+        Self {
+            request: Some(id),
+            announced: None,
+        }
+    }
+
+    /// What `frame` means to the caller.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Protocol`] for a line that is not one of the protocol's, and for a payload that
+    /// is not the one the answer announced.
+    pub(crate) fn hear(&mut self, frame: Frame) -> Result<Heard> {
+        let bytes = match (frame, self.announced.take()) {
+            (Frame::Line(bytes), None) => bytes,
+            (Frame::Payload { id, bytes }, Some((result, blob)))
+                if blob.id == id && blob.bytes == bytes.len() as u64 =>
+            {
+                return Ok(Heard::Answer(Ok(Reply {
+                    result,
+                    payload: Some(bytes),
+                })));
+            }
+            // A late answer's payload: nobody waits for either.
+            (Frame::Payload { .. }, None) => return Ok(Heard::Other),
+            (_, Some((_, blob))) => {
+                return Err(Error::Protocol {
+                    message: format!(
+                        "the app announced payload {} of {} bytes and sent something else",
+                        blob.id, blob.bytes
+                    ),
+                });
+            }
+        };
+        let line = serde_json::from_slice::<ServerLine<Value>>(&bytes).map_err(|error| {
+            Error::Protocol {
+                message: format!("the app sent a line that is not one of the protocol's: {error}"),
+            }
+        })?;
+        let waited = |id: &RequestId| {
+            self.request
+                .is_some_and(|waiting| *id == RequestId::Number(waiting))
+        };
+        Ok(match line {
+            ServerLine::Hello { hello } => Heard::Hello(hello),
+            ServerLine::Event(event) => Heard::Event(event),
+            ServerLine::Answered { id, result } if waited(&id) => {
+                // A result's `blob` announces a payload whatever the method (ADR-0238 §2).
+                let blob = result
+                    .get("blob")
+                    .and_then(|blob| BlobRef::deserialize(blob).ok());
+                if let Some(blob) = blob {
+                    self.announced = Some((result, blob));
+                    return Ok(Heard::Other);
+                }
+                Heard::Answer(Ok(Reply::from(result)))
+            }
+            ServerLine::Failed {
+                id: Some(id),
+                error,
+            } if waited(&id) => Heard::Answer(Err(Error::from_wire(error))),
+            // A refusal that answers no request: of the hello, or of a line that was not a
+            // request, which while a request is out is that request.
+            ServerLine::Failed { id: None, error } => Heard::Answer(Err(Error::from_wire(error))),
+            _ => Heard::Other,
+        })
+    }
+}
+
+/// What one frame from the app means to a caller.
 pub(crate) enum Heard {
     /// The answer to the hello.
     Hello(Box<HelloReply>),
-    /// The answer to the request waited for.
-    Answer(Result<Value>),
+    /// The answer to the request waited for, with the payload it announced.
+    Answer(Result<Reply>),
     /// An event.
     Event(Event),
-    /// A late answer to an earlier request, or a line of a newer app's this driver does not know.
+    /// A late answer to an earlier request or its payload, an answer whose payload is still to
+    /// come, or a line of a newer app's this driver does not know.
     Other,
 }
 
-/// Reads `bytes`, one line without its newline, for a caller waiting for request `waiting`.
-pub(crate) fn hear(bytes: &[u8], waiting: Option<u64>) -> Result<Heard> {
-    let line =
-        serde_json::from_slice::<ServerLine<Value>>(bytes).map_err(|error| Error::Protocol {
-            message: format!("the app sent a line that is not one of the protocol's: {error}"),
-        })?;
-    let waited = |id: &RequestId| waiting.is_some_and(|waiting| *id == RequestId::Number(waiting));
-    Ok(match line {
-        ServerLine::Hello { hello } => Heard::Hello(hello),
-        ServerLine::Event(event) => Heard::Event(event),
-        ServerLine::Answered { id, result } if waited(&id) => Heard::Answer(Ok(result)),
-        ServerLine::Failed {
-            id: Some(id),
-            error,
-        } if waited(&id) => Heard::Answer(Err(Error::from_wire(*error))),
-        // A refusal that answers no request: of the hello, or of a line that was not a request,
-        // which while a request is out is that request.
-        ServerLine::Failed { id: None, error } => Heard::Answer(Err(Error::from_wire(*error))),
-        _ => Heard::Other,
-    })
+/// What a call of `method` fails with whose caller had stopped waiting before it was sent.
+pub(crate) fn not_sent(method: &str) -> Error {
+    Error::Timeout {
+        awaited: crate::error::Awaited::Agent,
+        effect: None,
+        message: format!("`{method}` was not sent: its caller had stopped waiting"),
+        retry: Retry::Soon,
+    }
 }
 
-/// What a call that got no answer within its budget fails with: a call that changes the app may
-/// have run and is never resent; a read or an annotation is asked again (ADR-0395).
+/// What a call that got no answer within its budget fails with (ADR-0421 §4): one that does not
+/// [repeat](Method::repeats) may have run and is never resent; one that repeats (a read, a build
+/// status) is asked again.
 pub(crate) fn unanswered(call: &Call) -> Error {
-    let effect = call.effect.changes_app().then(|| {
+    let effect = (!call.repeats).then(|| {
         Effect::new(EffectKind::MayHaveRun)
-            .detail("the request was accepted and is still queued; read the tree for its effect")
+            .detail("the app did not say whether it had begun; read the tree for its effect")
     });
-    // A read or an annotation can be asked again; an act is never resent as it stands.
-    let retry = if effect.is_some() {
-        Retry::Never
-    } else {
+    let retry = if call.repeats {
         Retry::Soon
+    } else {
+        Retry::Never
     };
     Error::Timeout {
         awaited: crate::error::Awaited::Agent,
         effect,
-        message: format!(
-            "`{}` had no answer within {} ms",
-            call.method,
-            call.budget.as_millis()
-        ),
+        message: if call.is_interrupted() {
+            format!(
+                "`{}` was withdrawn, and the app did not say what came of it",
+                call.method
+            )
+        } else {
+            format!(
+                "`{}` had no answer within {} ms",
+                call.method,
+                call.budget.as_millis()
+            )
+        },
         retry,
     }
 }
+
+/// What a call fails with when the conversation broke, for `why`, after it was sent and before its
+/// answer came (ADR-0421 §4): the app may have run one that does not [repeat](Method::repeats).
+pub(crate) fn broken_off(call: &Call, why: impl std::fmt::Display) -> Error {
+    Error::Gone {
+        kind: Some(HandleKind::Process),
+        handle: None,
+        exit: None,
+        effect: (!call.repeats).then(|| {
+            Effect::new(EffectKind::MayHaveRun)
+                .detail("the conversation broke before the answer came")
+        }),
+        message: format!(
+            "{why} before it answered `{}`{}",
+            call.method,
+            if call.repeats {
+                ""
+            } else {
+                ", which may have run"
+            },
+        ),
+        retry: ErrorCode::Gone.default_retry(),
+    }
+}
+
+/// Whether a call of the table's `method` with `params` may be sent again when its answer did not
+/// arrive: [`Method::repeats`] of its row, read from the parameters as the wire spells them
+/// (ADR-0421 §4). A method the table does not hold, and parameters its row does not read, do not
+/// repeat.
+#[must_use]
+pub fn call_repeats(method: &str, params: &Value) -> bool {
+    parsed_call_repeats(method, params).unwrap_or(false)
+}
+
+/// [`Method::repeats`] of `method`'s row for `params`, or `None` when the table does not hold
+/// `method` or its row's parameters do not read `params` (a trace of an older protocol).
+pub(crate) fn parsed_call_repeats(method: &str, params: &Value) -> Option<bool> {
+    fn repeats<M: Method>(params: &Value) -> Option<bool>
+    where
+        M::Params: serde::de::DeserializeOwned,
+    {
+        M::Params::deserialize(params)
+            .ok()
+            .map(|params| M::repeats(&params))
+    }
+    macro_rules! rows {
+        ($(
+            $(#[$meta:meta])*
+            $ty:ident = $name:literal, $served:ident $(($scope:ident))?, $effect:ident,
+                $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;
+        )+) => {
+            match method {
+                $($name => repeats::<flui_protocol::method::$ty>(params),)+
+                _ => None,
+            }
+        };
+    }
+    flui_protocol::for_each_method!(rows)
+}
+
+/// Who takes a connection's events as they come, on the thread that reads them.
+pub(crate) type EventSink = Box<dyn FnMut(Event) + Send>;
 
 /// Events waiting for the caller, the oldest dropped past [`EVENT_ROOM`].
 #[derive(Debug, Default)]
@@ -194,25 +409,72 @@ impl Events {
 
 #[cfg(test)]
 mod tests {
-    use flui_protocol::method::{Method as _, MethodEffect, OverlayShowBuildStatus};
+    use serde_json::json;
 
     use super::*;
 
-    /// A call that timed out may be asked again exactly when it leaves the app as it was: a read
-    /// or an annotation (ADR-0395), never an act.
+    /// A call that timed out may be asked again exactly when it repeats (ADR-0421 §4): a read and
+    /// a build status, which sets, go again; a start, a stop and an act are reported
+    /// `may_have_run`.
     #[test]
-    fn a_timed_out_call_is_resent_only_when_it_leaves_the_app_as_it_was() {
-        for effect in MethodEffect::ALL.iter().copied() {
+    fn a_timed_out_call_is_resent_only_when_it_repeats() {
+        let window = json!("w1");
+        let cases = [
+            ("window.snapshot", json!({ "window": window }), true),
+            (
+                "overlay.show_build_status",
+                json!({ "window": window, "state": "building" }),
+                true,
+            ),
+            ("perf.start", json!({ "window": window }), false),
+            ("perf.stop", json!({ "window": window }), false),
+            (
+                "recording.start",
+                json!({ "window": window, "layers": ["input"] }),
+                false,
+            ),
+            (
+                "recording.stop",
+                json!({ "window": window, "recording": 1 }),
+                false,
+            ),
+            (
+                "events.subscribe",
+                json!({ "events": [{ "event": "window.frame", "window": window }] }),
+                false,
+            ),
+            (
+                "events.unsubscribe",
+                json!({ "window": window, "subscription": 1 }),
+                false,
+            ),
+            (
+                "clock.set",
+                json!({ "window": window, "request": { "step_ms": 16 } }),
+                false,
+            ),
+            ("no.such_method", json!({}), false),
+        ];
+        for (method, params, again) in cases {
             let call = Call {
-                method: OverlayShowBuildStatus::NAME,
-                effect,
-                params: Value::Null,
+                method,
+                repeats: call_repeats(method, &params),
+                params,
                 budget: Duration::from_millis(5),
+                interrupts: Vec::new(),
+                outlasts_interrupts: false,
             };
-            let Error::Timeout { effect: ran, .. } = unanswered(&call) else {
+            let Error::Timeout {
+                effect: ran, retry, ..
+            } = unanswered(&call)
+            else {
                 panic!("a timeout answers Error::Timeout");
             };
-            assert_eq!(ran.is_some(), effect.changes_app(), "{effect:?}");
+            assert_eq!(
+                (ran.is_some(), retry),
+                (!again, if again { Retry::Soon } else { Retry::Never }),
+                "{method}"
+            );
         }
     }
 }

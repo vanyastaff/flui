@@ -125,10 +125,25 @@ fn factor(
     }
 }
 
-/// `blend_state_for(mode)` applied on the CPU to a PREMULTIPLIED source and
-/// destination.
+/// `Color::blend` of a PREMULTIPLIED source and destination.
+pub(crate) fn blend_by_formula(
+    mode: BlendMode,
+    source: [f32; 4],
+    destination: [f32; 4],
+) -> [f32; 4] {
+    let straight = |[r, g, b, a]: [f32; 4]| {
+        let scale = if a > 0.0 { a.recip() } else { 0.0 };
+        Color::from_rgba_f32_array([r * scale, g * scale, b * scale, a])
+    };
+    premultiplied(straight(source).blend(straight(destination), mode), 1.0)
+}
+
+/// `mode` applied on the CPU to a PREMULTIPLIED source and destination: by its
+/// `blend_state_for`, or, for a mode without one, by the formula of `Color::blend`.
 pub(crate) fn blend(mode: BlendMode, source: [f32; 4], destination: [f32; 4]) -> [f32; 4] {
-    let state = blend_state_for(mode);
+    let Some(state) = blend_state_for(mode) else {
+        return blend_by_formula(mode, source, destination);
+    };
     let mut out = [0.0; 4];
     for channel in 0..4 {
         let component = if channel == 3 {

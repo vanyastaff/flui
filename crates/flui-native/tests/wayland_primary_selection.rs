@@ -175,9 +175,13 @@ mod cases {
         // of its offer: the four that may wait share its answer, and the
         // rest are refused at once.
         assert_eq!(
-            first.reads_at_once(10, "selected in the second", |answer| {
-                selection.read_text(answer);
-            }),
+            first.reads_at_once(
+                10,
+                |text: &Arc<str>| &**text == "selected in the second",
+                |answer| {
+                    selection.read_text(answer);
+                }
+            ),
             (4, 6),
             "(answered, refused)"
         );

@@ -48,15 +48,6 @@ impl TurnDeadline {
         self.armed
     }
 
-    /// The instant armed, if any. A host that schedules a timer for it reads
-    /// it before [`arm`](Self::arm) and keeps the timer it has when the
-    /// instant did not change: AppKit and the web, which time the deadline
-    /// with a timer per answer.
-    #[cfg(any(target_os = "macos", target_arch = "wasm32", test))]
-    pub(crate) fn armed(&self) -> Option<web_time::Instant> {
-        self.armed
-    }
-
     /// Whether the armed instant is due at `now`. When it is, the caller
     /// gives the owner one turn, which serves every deadline not later than
     /// `now`.
@@ -69,38 +60,103 @@ impl TurnDeadline {
     }
 }
 
+/// The turn deadline of a loop that does not wait itself (AppKit, UIKit, the web): one timer of
+/// the system's runs for it, and asks the application again as it fires.
+///
+/// The deadline moves on with every frame the application waits for (ADR-0507 §1), so a later
+/// answer schedules no timer: the one that runs finds it as it fires. An earlier one supersedes
+/// that timer, which then does nothing.
+#[cfg(any(turn_timer, test))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TurnTimer {
+    deadline: TurnDeadline,
+    runs: Option<ScheduledTurn>,
+    /// The number of the timer scheduled last.
+    last: u64,
+}
+
+/// A timer the host schedules, to fire at `at`.
+#[cfg(any(turn_timer, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScheduledTurn {
+    pub(crate) at: web_time::Instant,
+    number: u64,
+}
+
+/// What a timer that fired and asked the application comes to.
+#[cfg(any(turn_timer, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimedTurn {
+    /// The owner takes its turn.
+    Due,
+    /// It does later: the host schedules this timer.
+    Later(ScheduledTurn),
+    /// The application waits for no turn, or one served it.
+    Unasked,
+}
+
+#[cfg(any(turn_timer, test))]
+impl TurnTimer {
+    /// The application answered `answer`: the timer the host schedules for it. `None` where the
+    /// one that runs fires no later, or where nothing is waited for.
+    pub(crate) fn arm(&mut self, answer: Option<web_time::Instant>) -> Option<ScheduledTurn> {
+        let at = self.deadline.arm(answer)?;
+        if self.runs.is_some_and(|runs| runs.at <= at) {
+            return None;
+        }
+        self.last = self
+            .last
+            .checked_add(1)
+            .expect("BUG: a timer for each turn of the owner fits in u64");
+        let timer = ScheduledTurn {
+            at,
+            number: self.last,
+        };
+        self.runs = Some(timer);
+        Some(timer)
+    }
+
+    /// `timer` fired: whether it is the one that runs, whose host asks the application now and
+    /// tells [`asked`](Self::asked) what it answered.
+    pub(crate) fn fired(&mut self, timer: ScheduledTurn) -> bool {
+        self.runs.take_if(|runs| *runs == timer).is_some()
+    }
+
+    /// The application, asked at `now` by the timer that fired, answered `answer`.
+    pub(crate) fn asked(
+        &mut self,
+        answer: Option<web_time::Instant>,
+        now: web_time::Instant,
+    ) -> TimedTurn {
+        let _ = self.deadline.arm(answer);
+        if self.deadline.take_due(now) {
+            return TimedTurn::Due;
+        }
+        self.arm(answer)
+            .map_or(TimedTurn::Unasked, TimedTurn::Later)
+    }
+
+    /// No timer runs: the system refused the one scheduled last, or the loop ended.
+    #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+    pub(crate) fn cancel(&mut self) {
+        self.runs = None;
+    }
+}
+
 /// The last wake deadline the loop delivered. The application's handler
 /// answers with an instant only, so the same instant is either work no frame
 /// has had a chance to service, which must not spin, or work a frame left due
 /// at the instant just serviced, which must be delivered again. The count of
 /// frames that ran is the delivery generation that tells them apart. A run
 /// has one handler, so the instant alone names the answer.
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 struct DeadlineDelivery {
     arm: DeadlineArm,
     /// The count of frames that ran when the delivery was made.
     frames: u64,
 }
 
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 impl DeadlineDelivery {
     /// Whether `deadline` may be armed after this delivery: a different
     /// instant always, the same one whenever a frame callback ran since. An
@@ -111,53 +167,31 @@ impl DeadlineDelivery {
     }
 }
 
-/// How many frames this platform's windows' handlers have produced. The
-/// loop compares it across a deadline delivery to tell an answer repeated
-/// after a serviced frame from one nothing has serviced yet. Each window's
-/// [`WindowDelivery`](crate::owner::window_delivery::WindowDelivery) counts
-/// into it when its handler's `frame_requested` produces a frame, so a frame
-/// request no handler ran a frame for (a declined one, or a window that let go
-/// of its handler) leaves it unchanged.
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32"
-))]
-#[derive(Default)]
-pub(crate) struct FrameCount(std::sync::Arc<std::sync::atomic::AtomicU64>);
+/// How many frames the handlers of a loop's windows have produced. The loop
+/// compares it across a deadline delivery to tell an answer repeated after a
+/// serviced frame from one nothing has serviced yet. The loop and each
+/// window's [`WindowDelivery`](crate::owner::window_delivery::WindowDelivery)
+/// hold a clone of the one count, on the owner thread: the delivery raises it
+/// when its handler's `frame_requested` produces a frame, so a frame request
+/// no handler ran a frame for (a declined one, or a window that let go of its
+/// handler) leaves it unchanged.
+#[derive(Clone, Default)]
+pub(crate) struct FrameCount(std::rc::Rc<std::cell::Cell<u64>>);
 
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32"
-))]
 impl FrameCount {
+    #[cfg(any(native_loop, test))]
     pub(crate) fn get(&self) -> u64 {
-        self.0.load(std::sync::atomic::Ordering::Relaxed)
+        self.0.get()
     }
 
-    /// The counter a window's callbacks increment.
-    pub(crate) fn counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
-        std::sync::Arc::clone(&self.0)
+    /// Count a frame a handler produced.
+    pub(crate) fn raise(&self) {
+        self.0.update(|frames| frames + 1);
     }
 }
 
 /// What a look at the wake deadline found ([`WakeDeadline::turn`]).
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(one_look_deadline, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WakeTurn {
     /// The armed deadline, at the instant it carries, is due and is
@@ -170,13 +204,7 @@ pub(crate) enum WakeTurn {
     Idle,
 }
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(one_look_deadline, test))]
 impl WakeTurn {
     /// Whether the look delivered the deadline. The AppKit pump matches the
     /// variants instead.
@@ -211,16 +239,7 @@ impl WakeTurn {
 }
 
 /// A deadline the loop waits for.
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 struct DeadlineArm {
     deadline: web_time::Instant,
 }
@@ -228,32 +247,14 @@ struct DeadlineArm {
 /// The wake deadline of a loop that waits with a timeout of its own: the
 /// deadline armed, and the last one delivered, by the rule of
 /// [`DeadlineDelivery`].
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 #[derive(Default)]
 pub(crate) struct WakeDeadline {
     armed: Option<DeadlineArm>,
     delivered: Option<DeadlineDelivery>,
 }
 
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 impl WakeDeadline {
     /// Whether the armed deadline is due at `now`. A due deadline is delivery
     /// debt: the caller asks every window for a frame, and the delivery is
@@ -304,13 +305,7 @@ impl WakeDeadline {
     /// that asks for the answer and takes a due deadline in one instant looks
     /// with this; a loop that arms right before it waits calls the two apart,
     /// taking at the start of its next turn what it armed before the wait.
-    #[cfg(any(
-        windows,
-        target_os = "macos",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(one_look_deadline, test))]
     pub(crate) fn turn(
         &mut self,
         answer: Option<web_time::Instant>,
@@ -331,7 +326,7 @@ mod tests {
 
     use web_time::Instant;
 
-    use super::{TurnDeadline, WakeDeadline, WakeTurn};
+    use super::{TimedTurn, TurnDeadline, TurnTimer, WakeDeadline, WakeTurn};
 
     /// A turn delivered for the deadline serves every answer not later than
     /// its time: a past instant answered again is not armed again, a later
@@ -360,8 +355,43 @@ mod tests {
         ];
         for (case, answer, armed) in table {
             assert_eq!(deadline.arm(*answer), *armed, "{case}");
-            assert_eq!(deadline.armed(), *armed, "{case}: what a timer reads");
         }
+    }
+
+    /// The timer a host that does not wait itself keeps for the turn deadline. Frames that move
+    /// the deadline on schedule none, an earlier instant supersedes the one that runs, and the
+    /// one that fires gives the turn by what the application answers then: a frame may have
+    /// served what it was scheduled for.
+    ///
+    /// Red-check: schedule a timer for each answer; or give the turn by the last answer alone.
+    #[test]
+    fn a_timer_asks_again_as_it_fires() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut timer = TurnTimer::default();
+        let scheduled = timer.arm(Some(at(100))).expect("the first is scheduled");
+        assert_eq!(scheduled.at, at(100));
+        for later in [116, 133, 150] {
+            assert_eq!(timer.arm(Some(at(later))), None, "one that runs asks again");
+        }
+        assert_eq!(timer.arm(None), None);
+
+        assert!(timer.fired(scheduled));
+        assert!(!timer.fired(scheduled), "once");
+        let TimedTurn::Later(rest) = timer.asked(Some(at(150)), at(100)) else {
+            panic!("the frames went on");
+        };
+        assert_eq!(rest.at, at(150));
+
+        let sooner = timer.arm(Some(at(120))).expect("an earlier instant");
+        assert!(!timer.fired(rest), "superseded");
+        assert!(timer.fired(sooner));
+        assert_eq!(timer.asked(Some(at(120)), at(120)), TimedTurn::Due);
+        assert_eq!(timer.arm(Some(at(120))), None, "that turn served it");
+
+        let last = timer.arm(Some(at(300))).expect("a new instant");
+        assert!(timer.fired(last));
+        assert_eq!(timer.asked(None, at(300)), TimedTurn::Unasked);
     }
 
     /// A deadline is armed when asked for, delivered once when due, and armed

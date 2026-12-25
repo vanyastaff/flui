@@ -62,7 +62,8 @@ setup = 'build-hot-reload-fixture'
 # Nested-cargo tests: each runs a real `cargo` of its own on a project it
 # generates. The trybuild suites push every compile_fail case through rustc;
 # the flui-cli template tests (`cli_create::generated_*`) build or test a
-# generated project; `flui::facade_it`'s `facade_consumer` module checks external consumer
+# generated project, and those of `flui test --coverage` that count (`cli_test_coverage::counted_*`)
+# need the component `llvm-tools`; `flui::facade_it`'s `facade_consumer` module checks external consumer
 # crates against the facade; `ios_cargo_artifact_fixtures` drives the iOS
 # builder's real `cargo` over 14 generated fixtures. They own the run's wall-clock: in a cold local
 # run of the whole suite 21 of them took 83-305 s each (2026-09-22, e9a5456d, jobs=6),
@@ -73,11 +74,12 @@ setup = 'build-hot-reload-fixture'
 # so CI checks them on Linux only), the generated projects and facade
 # consumers in `nested-cargo` (a native `cargo` with its own feature graph:
 # host-specific). Everything else selects the groups, never the filters.
-# CI's `test` job runs `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`,
+# CI's `test` job runs `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`
+# (the binaries it runs on a GPU, the engine's among them, in steps of their own),
 # its `test-nested` job `-E 'group(nested-cargo)'`, its `test-trybuild` job
 # `-E 'group(trybuild)'` and `perf.yml` (on request) `-E 'binary(perf)'`: complements by
-# construction, so no test runs twice, and on main none is left out (a pull request leaves out
-# the driver's `x11_desktop::` cases). `test-trybuild` runs the trybuild group in three
+# construction, so no test runs twice, and the full lane leaves none out (the wide lane leaves out
+# the driver's cases with a desktop of their own). `test-trybuild` runs the trybuild group in three
 # shards, whose binaries the job's matrix in .github/workflows/ci.yml lists;
 # together they must equal the group's filter, so a suite added here goes
 # into one shard there. `test-nested` builds only the packages its filter
@@ -97,13 +99,13 @@ setup = 'build-hot-reload-fixture'
 # They start first (`priority`, nextest 0.9.91+: higher runs earlier, ties in
 # binary and test name order; https://nexte.st/docs/configuration/test-priorities/).
 # Otherwise lexicographic order starts some of them late and the run ends on
-# their tail. The serial `gpu-readback` chain (below) follows at 90: about
-# 90 s end to end, it is a critical path of its own if it starts late.
+# their tail. The serial `gpu-readback` chain off Linux (below) follows at 90:
+# it is a critical path of its own if it starts late.
 #
-# Budget: 300 s slow, killed after 20 min. Measured on CI's 4-core runner:
-# 64-265 s for a trybuild suite and ~180 s for each template build, varying
-# run to run with cache state -- a 4-minute global killed both template tests
-# once.
+# Budget: 300 s slow, a template build killed after 20 min and a trybuild suite after 30. On CI's
+# 4-core runner a template build takes ~180 s. The suites of one shard build into one directory and
+# wait for each other, so each takes about as long as its shard: 400-810 s with a cache entry
+# (2026-12-23), over 930 s without one (`facade`, which the job's own limit then cut off).
 #
 # One member gets a longer budget, set ahead of the groups (a setting comes
 # from the first override that matches and sets it) and setting no group:
@@ -116,14 +118,28 @@ setup = 'build-hot-reload-fixture'
 filter = 'binary_id(flui::facade_it) & test(=facade_consumer::acceptance_app_runs_through_the_facade)'
 slow-timeout = { period = "600s", terminate-after = 3 }
 
-# The live counter scenarios build a generated app for a device and launch
-# it there (`FLUI_CLI_LIVE_DEVICE`, set only by the nightly platform
-# workflow): a cold Android build of the app, its APK and an emulator boot run
-# well past the nested budget, and the reload and export scenarios each build a development
-# dylib of their own on the desktop before their app starts. Without the
-# variable each returns at once.
+# The live device scenarios build their application for the device from cold, as the counter's
+# does (below), and then wait on the device's system.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-cli::cli_it) & (test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll))'
+filter = 'binary_id(flui-cli::cli_it) & test(/^cli_live_device::/)'
+slow-timeout = { period = "600s", terminate-after = 6 }
+
+# The live counter scenarios build a generated app for a device and launch
+# it there (`FLUI_CLI_LIVE_DEVICE`, or `FLUI_CLI_TALKBACK_EMULATOR` for the one heard through TalkBack,
+# each set only by the nightly platform workflow): a cold Android build of the app, its APK and an
+# emulator boot run well past the nested budget, and the reload and export scenarios each build a
+# development dylib of their own on the desktop before their app starts, and the exploration builds
+# its counter and then a run of it. Without its variable each returns at once.
+[[profile.default.overrides]]
+filter = 'binary_id(flui-cli::cli_it) & (test(=cli_drive_explore::a_counter_that_fails_at_three_is_found) | test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_talkback::the_counter_is_used_by_ear_through_talkback))'
+slow-timeout = { period = "600s", terminate-after = 6 }
+
+# The store package scenarios each build a counter's release from cold, the app bundle's for two
+# Android ABIs, and read or run the package (`FLUI_CLI_LIVE_BUNDLE`, `FLUI_CLI_LIVE_IPA`,
+# `FLUI_CLI_LIVE_LINUX`, `FLUI_CLI_LIVE_MSIX`, set only by store-packages.yml). Without its variable
+# each returns at once.
+[[profile.default.overrides]]
+filter = 'binary_id(flui-cli::cli_it) & test(/^cli_live_package::/)'
 slow-timeout = { period = "600s", terminate-after = 6 }
 
 # The reload timing builds a counter twice from cold on Windows, once for the static build and
@@ -162,57 +178,83 @@ test-group = 'live-acceptance-app'
 
 [[profile.default.overrides]]
 filter = 'binary_id(flui-engine::compile_fail) | binary_id(flui-rendering::compile_fail) | binary_id(flui-interaction::compile_fail) | binary_id(flui-platform::compile_fail) | binary_id(flui-widgets::routable_ui) | binary_id(flui-widgets::nested_scroll_ui) | binary_id(flui-testing::scenario_ui) | binary_id(flui::thread_boundary_ui) | (binary_id(flui-painting::painting_it) & test(=compile_fail::trybuild_ui)) | test(=trybuild_ui::ui_tests)'
-slow-timeout = { period = "300s", terminate-after = 4 }
+slow-timeout = { period = "300s", terminate-after = 6 }
 priority = 100
 test-group = 'trybuild'
 
 [[profile.default.overrides]]
-filter = '(binary_id(flui-cli::cli_it) & test(/^cli_create::generated_/)) | (binary_id(flui::facade_it) & test(/^facade_consumer::/)) | (binary_id(flui-cli::bin/flui) & test(=build::tests::ios_artifacts::ios_cargo_artifact_fixtures))'
+filter = '(binary_id(flui-cli::cli_it) & test(/^cli_(create::generated|test_coverage::counted|build_pgo::trained)_/)) | (binary_id(flui::facade_it) & test(/^facade_consumer::/)) | (binary_id(flui-cli::bin/flui) & test(=build::tests::ios_artifacts::ios_cargo_artifact_fixtures))'
 slow-timeout = { period = "300s", terminate-after = 4 }
 priority = 100
 test-group = 'nested-cargo'
+
+# The tests that build a format's whole key space through the adapter's driver. A software
+# rasterizer compiles each pipeline into the test's own memory: on lavapipe a test that builds
+# the space once peaks at 2.0 to 2.2 GB and the one that rebuilds its device at 4.1 GB, on GL
+# the two that run there at 1.7 and 1.9 GB (peak resident memory of each alone at 092dc91c2; the
+# Direct3D 12 one was not measured). All four at once would hold 10.5 GB of a hosted runner's 16,
+# where a long test outside the group takes up to 0.9: two at a time hold 6.3 at most, which leaves
+# room for those and for a new test of the group. They start first, since they are among the longest.
+# A test that only counts what is built belongs on wgpu's no-op backend, which compiles nothing,
+# and stays out; one that needs the driver joins the filter.
+[[profile.default.overrides]]
+filter = 'binary_id(flui-engine) & (test(/^(replay::pipeline_deferred::tests::the_adapter_builds_every_pipeline|gpu_context::warm_up_tests::(the_adapter_draws_through_every_cache|the_worker_saves_the_pipeline_cache|device_rebuild_preserves_warmed_pipeline_cache))_/) | test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12))'
+test-group = 'gpu-key-space'
+priority = 90
 
 # The X11 lane's desktop tests build the scenario app (`Launch::cargo_example`, a cargo build of
 # the example's own feature set) in whichever runs first, the others waiting on cargo's lock, and
 # each starts an Xvfb, a session bus and the AT-SPI bus of its own: a cold build gets the nested
 # budget, and they start with the nested builds.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-driver::driver_it) & test(/^x11_desktop::/)'
+filter = 'binary_id(flui-driver::driver_it) & test(/^(x11_desktop|input_methods)::/)'
 slow-timeout = { period = "300s", terminate-after = 3 }
 priority = 100
 
-# GPU readback tests share one software rasterizer (lavapipe locally, WARP on
-# the CI GPU job), and each builds its own `wgpu::Device`. Submitting from
-# several processes at once can saturate that single driver and make an
-# oracle mismatch out of contention rather than out of a real pixel
-# difference — three `tests::coverage_blend_readback` cases failed exactly that
-# way locally once the facade gained a readback test of its own, and all nine
-# passed immediately when re-run serially.
-#
-# The `test` job's GPU readback steps already pass `--test-threads 1` for this
-# reason. That flag does not help the `test` job, where these same tests run
-# (they are gated on `cfg(test)` alone, not on `testing`) alongside
-# thousands of others that SHOULD stay parallel. A test group is the targeted
-# form of the same rule: these run one at a time, everything else is untouched.
+# The same desktop with the real Orca on it (`orca::`). Orca runs once per user and refuses to
+# start beside another, whatever buses each was given.
+[[profile.default.overrides]]
+filter = 'binary_id(flui-driver::driver_it) & test(/^orca::/)'
+slow-timeout = { period = "300s", terminate-after = 3 }
+priority = 100
+test-group = 'orca'
+
+# The real NVDA and Microsoft IME on the desktop that takes the user's input, where the scenario app is
+# built first and drawn by WARP.
+[[profile.default.overrides]]
+filter = 'binary_id(flui-driver::driver_it) & test(/^(nvda|microsoft_ime|windows_desktop|macos_desktop)::/)'
+slow-timeout = { period = "300s", terminate-after = 3 }
+
+# GPU readback tests, each of which builds its own `wgpu::Device`, run one at
+# a time off Linux: a developer's one GPU serves every process, and what it
+# does under several devices at once is not measured. On Linux they run beside
+# the rest: lavapipe and llvmpipe are a library in each process, and a
+# readback test keeps about one core busy (it
+# takes as long with 0, 1 or 4 raster threads). Measured 2026-12-22: the 88
+# tests of five readback modules passed four at a time on a 4-core machine that
+# was also building, and the coverage-blend test, on Vulkan and on GL, 24 times
+# of 24 at eight at a time.
 [test-groups]
 gpu-readback = { max-threads = 1 }
+# Bounded by memory, not by the adapter: see the pipeline warm-up override above.
+gpu-key-space = { max-threads = 2 }
 system-clipboard = { max-threads = 1 }
 # flui-native's Win32 and AppKit window tests share one desktop's activation
 # (and AppKit's Spaces; see `desktop-foreground` below).
 desktop-foreground = { max-threads = 1 }
-# flui-native's X11 window tests share the one X server `xvfb-run` starts for
-# the run (see `x11-server` below).
+# flui-native's tests of the one X server `xvfb-run` starts for the run (see `x11-server` below).
 x11-server = { max-threads = 1 }
-# One XDND source at a time owns `XdndSelection` (see `xdnd-selection` below).
-xdnd-selection = { max-threads = 1 }
 # The acceptance application's build, then its scenario on the same target
 # directory (see the overrides at the top).
 live-acceptance-app = { max-threads = 1 }
+# One Orca per user (see the override at the top).
+orca = { max-threads = 1 }
 # Named, not limited: see the trybuild and nested-cargo overrides at the top.
 nested-cargo = { max-threads = "num-cpus" }
 trybuild = { max-threads = "num-cpus" }
 
 [[profile.default.overrides]]
+platform = 'cfg(not(target_os = "linux"))'
 filter = 'binary_id(flui-engine::golden) | (binary_id(flui::facade_it) & test(/^(composited_layer_update_readback|focus_ring_readback|image_paint_readback|sliver_clip_readback)::/)) | (binary_id(flui-engine::painter_warm_path_allocation) & test(=warm_path_recording_has_no_per_draw_vertex_allocation)) | (binary_id(flui-engine) & (test(/^(tests::[a-z0-9_]+_readback|tests::layer_effect|headless::[a-z_]+_readback_tests)::/) | test(/^tests::blur_filter::foreground::/) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(=painter::tests::painter_vertices_use_effective_colors_for_compositing) | test(=painter::tests::painter_solid_shaders_use_effective_colors_for_compositing) | test(=device::domain::tests::prepared_quota_failure_and_retirement)))'
 test-group = 'gpu-readback'
 priority = 90
@@ -239,9 +281,11 @@ test-group = 'system-clipboard'
 # process each, so no in-process lock can keep them apart: the group runs them
 # one at a time, the contract's Win32 cases with them. The OLE drag table of
 # the library runs with them on the input desktop (`nightly-platforms.yml`):
-# it raises windows topmost and runs `DoDragDrop`'s modal loop there.
+# it raises windows topmost and runs `DoDragDrop`'s modal loop there. So do the
+# library's frame tests: a window another test's covers presents nothing, and its
+# frames wait for no swap chain.
 [[profile.default.overrides]]
-filter = 'package(flui-native) & ((binary(platform_it) & (test(/^windows_/) | test(/^contract::/))) | test(=drag::windows::tests::ole_drag_and_drop_on_real_windows))'
+filter = 'package(flui-native) & ((binary(platform_it) & (test(/^windows_/) | test(/^contract::/))) | test(=drag::windows::tests::ole_drag_and_drop_on_real_windows) | test(/^window::windows::frame_tests::/))'
 test-group = 'desktop-foreground'
 
 # The AppKit window cases share the one desktop the same way, and its Spaces
@@ -255,25 +299,26 @@ test-group = 'desktop-foreground'
 filter = 'package(flui-native) & (binary(appkit_window) | binary(os_extensions))'
 test-group = 'desktop-foreground'
 
-# flui-native's X11 window tests map real windows on the one X server the run
-# shares and read back what the server holds (map state, position, stacking),
-# so another test's window opened or moved meanwhile makes a report not its
-# own: `x11_window_takes_commands_and_publishes_what_the_server_holds` failed
-# once in a full local run beside the other X tests and passes alone. They
-# keep to separate screen regions, but only a process-wide lock rules the
-# overlap out, and nextest's process per test cannot share an in-process one:
-# the group runs them one at a time.
+# flui-native's X11 tests whose subject is the one X server the run shares, one at a time. A window
+# mapped there is what another process finds under a point: a drag test's pointer came back to its
+# target, found a focus test's window over it, and waited its ten seconds for a message nobody sent.
+# The window tests read back what the server holds (map state, position, stacking), so a window
+# moved meanwhile makes a report not their own, and the drag tests press the server's one pointer
+# and own `XdndSelection`, whose conversions another process's source would answer. Nextest runs a
+# process per test, so no in-process lock keeps them apart. A test outside these modules opens its
+# windows hidden, or on a server of its own (`testing::xvfb`).
 [[profile.default.overrides]]
-filter = 'package(flui-native) & test(/^window::linux::x11::/)'
+filter = 'package(flui-native) & test(/^(window|owner|drag)::linux::x11::/)'
 test-group = 'x11-server'
 
-# flui-native's XDND tests each drag from a source that owns `XdndSelection`,
-# which is the X server's, one for every client: a source in another test's
-# process takes it, and a conversion meant for one test's source is answered by
-# the other's, or by nobody until the transfer times out
-# (`an_accepted_drop_is_fetched_and_finished` read `SourceGone` after five
-# seconds on CI). The `SERVER` lock in the tests covers plain `cargo test`
-# only; the group runs them one at a time under nextest.
-[[profile.default.overrides]]
-filter = 'package(flui-native) & test(/^drag::linux::x11::tests::/)'
-test-group = 'xdnd-selection'
+# A Windows machine without a GPU, a hosted runner included: `cargo nextest run --profile warp`.
+# WARP draws on the CPU, a library in each process as lavapipe is on Linux, so the readbacks run
+# beside each other. It compiles a shader at its first draw, an antialiased clip's in over a
+# minute, and the test that draws the most of them takes 15 minutes beside three others (4-core
+# runner, 2026-12-22). The tests that build a format's whole key space keep their group.
+[profile.warp]
+slow-timeout = { period = "300s", terminate-after = 6 }
+
+[[profile.warp.overrides]]
+filter = '(binary_id(flui-engine) & not test(/^(replay::pipeline_deferred::tests::the_adapter_builds_every_pipeline|gpu_context::warm_up_tests::(the_adapter_draws_through_every_cache|the_worker_saves_the_pipeline_cache|device_rebuild_preserves_warmed_pipeline_cache))_/) & not test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12)) | binary_id(flui-engine::painter_warm_path_allocation) | binary_id(flui::facade_it)'
+test-group = '@global'

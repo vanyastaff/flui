@@ -16,7 +16,6 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::{Leaf, Variable};
-use flui_objects::{RenderFractionalTranslation, TranslationFraction};
 use flui_rendering::{
     constraints::BoxConstraints,
     context::BoxLayoutContext,
@@ -86,20 +85,14 @@ pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
     owner.set_root_constraints(Some(constraints()));
     owner.set_semantics_enabled(true);
     owner.layout_pass().run_layout().expect("layout");
-    owner.layout_pass().into_compositing().run_compositing();
     let mut scene = SceneHost::new();
     let (painted, _) = scene.drive(&mut owner, |owner, writer| {
-        owner
-            .layout_pass()
-            .into_compositing()
-            .into_paint()
-            .run_paint(writer)
+        owner.layout_pass().into_paint().run_paint(writer)
     });
     painted.expect("paint");
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
@@ -157,7 +150,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
             let capture = PanicsOnDrop(Arc::clone(&self.0));
             config.add_action(
                 SemanticsAction::Click,
-                std::rc::Rc::new(move |_| {
+                flui_semantics::SemanticsActionHandler::new(move |_| {
                     let _ = &capture;
                 }),
             );
@@ -375,428 +368,324 @@ pub(crate) fn a_removed_root_empties_the_semantics_tree() {
     assert!(!owner.has_stale_semantics(), "an empty tree is not stale");
 }
 
-/// The pass after a root left the slot assembles the whole tree afresh, once: the next pass,
-/// after one leaf's label changed, re-assembles only that leaf's group and grafts it in its slot.
-///
-/// Fails if the pass after the root left plans grafts over the nodes the old root built or
-/// assembles nothing, if the vacated root outlives the pass that served it so the next pass
-/// rebuilds the tree, or if a small edit falls back to the whole-tree rebuild.
-pub(crate) fn a_vacated_root_assembles_afresh_once_and_the_next_edit_grafts() {
-    use flui_rendering::pipeline::SemanticsAssemblyKind;
-    const GROUPS: usize = 4;
-    let mut tree = box_node(SemanticsContainer::default().with_boundary()).label("root");
-    for _ in 0..GROUPS {
-        tree = tree.child(
-            box_node(SemanticsContainer::default().with_boundary()).child(box_node(
-                SemanticsLeaf {
-                    side: 4.0,
-                    boundary: true,
-                    label: Some("leaf"),
-                    ..Default::default()
-                },
-            )),
-        );
-    }
-    let mut run = RenderTester::mount(tree)
-        .with_constraints(constraints())
-        .with_semantics_enabled()
-        .run_frame();
-    let assembled = |run: &FrameRun| {
-        run.owner()
-            .last_semantics_assembly()
-            .map(|assembly| (assembly.kind, assembly.nodes))
-    };
-    let tree_len = |run: &FrameRun| {
-        run.owner()
-            .semantics_owner()
-            .expect("semantics is enabled")
-            .tree()
-            .len()
-    };
-    let whole = tree_len(&run);
-    assert_eq!(whole, 1 + 2 * GROUPS, "the root, each group and each leaf");
-
-    let root = run.id("root");
-    run.owner_mut().set_root_id(None);
-    run.owner_mut().set_root_id(Some(root));
-    assert!(
-        run.owner().has_stale_semantics(),
-        "the nodes are the vacated root's"
-    );
-    run.pump();
-    assert_eq!(
-        assembled(&run),
-        Some((SemanticsAssemblyKind::WholeTree, whole)),
-        "the pass after the root left assembles the whole tree afresh"
-    );
-    assert!(!run.owner().has_stale_semantics());
-
-    let group = run.owner().render_tree().children(root)[0];
-    let leaf = run.owner().render_tree().children(group)[0];
-    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), leaf, |leaf| {
-        leaf.label = Some("edited");
-    });
-    run.owner_mut().mark_needs_semantics(leaf);
-    run.pump();
-    assert_eq!(
-        assembled(&run),
-        Some((
-            SemanticsAssemblyKind::Grafts {
-                anchors: 1,
-                placed: 0
-            },
-            2
-        )),
-        "the next edit re-assembles the leaf's group alone, grafted in its slot"
-    );
-    assert_eq!(tree_len(&run), whole, "the graft keeps every other node");
-}
-
-/// Each graft pass plans from its own marks: the sets and lists the plan keeps between passes
-/// start empty, so the edit of one group re-assembles that group alone however many groups the
-/// passes before it grafted, and an anchor inside another anchor's subtree is covered by it.
-///
-/// Fails if a pass plans over the last pass's marks, anchors or survivors (each edit would
-/// re-assemble every group edited before it), or if an anchor under another one is assembled
-/// as a graft of its own.
-pub(crate) fn a_graft_pass_plans_from_its_own_marks_alone() {
-    use flui_rendering::pipeline::SemanticsAssemblyKind;
-    const GROUPS: usize = 4;
-    let mut tree = box_node(SemanticsContainer::default().with_boundary()).label("root");
-    for _ in 0..GROUPS {
-        tree = tree.child(
-            box_node(SemanticsContainer::default().with_boundary()).child(box_node(
-                SemanticsLeaf {
-                    side: 4.0,
-                    boundary: true,
-                    label: Some("leaf"),
-                    ..Default::default()
-                },
-            )),
-        );
-    }
-    let mut run = RenderTester::mount(tree)
-        .with_constraints(constraints())
-        .with_semantics_enabled()
-        .run_frame();
-    let whole = 1 + 2 * GROUPS;
-    let root = run.id("root");
-    let groups = run.owner().render_tree().children(root).to_vec();
-    let leaf_of = |run: &FrameRun, group: RenderId| run.owner().render_tree().children(group)[0];
-
-    for (edit, &group) in groups.iter().enumerate() {
-        let leaf = leaf_of(&run, group);
-        edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), leaf, |leaf| {
-            leaf.label = Some(if edit % 2 == 0 { "edited" } else { "leaf" });
-        });
-        run.owner_mut().mark_needs_semantics(leaf);
-        run.pump();
-        let assembly = run
-            .owner()
-            .last_semantics_assembly()
-            .expect("the edit ran a semantics pass");
-        assert_eq!(
-            (assembly.kind, assembly.nodes),
-            (
-                SemanticsAssemblyKind::Grafts {
-                    anchors: 1,
-                    placed: 0
-                },
-                2
-            ),
-            "edit {edit} re-assembles its own group alone"
-        );
-    }
-
-    // The first leaf's anchor is its group; the second group's anchor is the root, which
-    // holds the first group, so the pass re-assembles the root alone.
-    let leaf = leaf_of(&run, groups[0]);
-    run.owner_mut().mark_needs_semantics(leaf);
-    run.owner_mut().mark_needs_semantics(groups[1]);
-    run.pump();
-    let assembly = run
-        .owner()
-        .last_semantics_assembly()
-        .expect("the marks ran a semantics pass");
-    assert_eq!(
-        (assembly.kind, assembly.nodes),
-        (
-            SemanticsAssemblyKind::Grafts {
-                anchors: 1,
-                placed: 0
-            },
-            whole
-        ),
-        "the group's anchor inside the root's subtree is covered by the root's graft"
-    );
-}
-
-/// A graft whose subtree holds a set is refused for the whole tree, and the check that refused
-/// it leaves nothing behind: the next edit, in a group with no set, grafts. An edit that gives a
-/// node a set is refused too, since the set's members are counted across the graft's edge.
-///
-/// Fails if the collection check starts from the nodes a refused check had yet to look at (the
-/// next edit would meet the first group's sets and rebuild the whole tree), or if a graft that
-/// builds a new set is committed.
-pub(crate) fn a_refused_collection_check_leaves_the_next_graft_alone() {
-    use flui_rendering::pipeline::SemanticsAssemblyKind;
-    use flui_semantics::SetSize;
-    fn set(label: &'static str) -> SemanticsLeaf {
-        let mut configuration = SemanticsConfiguration::new();
-        configuration.set_label(label);
-        configuration.set_size_of_set(SetSize::Known(2));
-        SemanticsLeaf {
-            side: 4.0,
-            boundary: true,
-            configuration: Some(configuration),
-            ..Default::default()
-        }
-    }
-    // The first group holds a set beside a container that holds another, so a check that stops
-    // at either still has the other to look at.
-    let tree = box_node(SemanticsContainer::default().with_boundary())
-        .label("root")
-        .child(
-            box_node(SemanticsContainer::default().with_boundary())
-                .label("sets")
-                .child(
-                    box_node(SemanticsContainer::default().with_boundary())
-                        .label("holder")
-                        .child(box_node(set("inner"))),
-                )
-                .child(box_node(set("outer"))),
-        )
-        .child(
-            box_node(SemanticsContainer::default().with_boundary()).child(
-                box_node(SemanticsLeaf {
-                    side: 4.0,
-                    boundary: true,
-                    label: Some("plain"),
-                    ..Default::default()
-                })
-                .label("plain"),
-            ),
-        );
-    let mut run = RenderTester::mount(tree)
-        .with_constraints(constraints())
-        .with_semantics_enabled()
-        .run_frame();
-    let kind = |run: &FrameRun| {
-        run.owner()
-            .last_semantics_assembly()
-            .expect("the mark ran a semantics pass")
-            .kind
-    };
-
-    let holder = run.id("holder");
-    run.owner_mut().mark_needs_semantics(holder);
-    run.pump();
-    assert_eq!(
-        kind(&run),
-        SemanticsAssemblyKind::WholeTree,
-        "a graft over the first group's sets is refused"
-    );
-
-    let plain = run.id("plain");
-    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), plain, |leaf| {
-        leaf.label = Some("edited");
-    });
-    run.owner_mut().mark_needs_semantics(plain);
-    run.pump();
-    assert_eq!(
-        kind(&run),
-        SemanticsAssemblyKind::Grafts {
-            anchors: 1,
-            placed: 0
-        },
-        "the edit in the group with no set grafts"
-    );
-
-    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), plain, |leaf| {
-        let mut configuration = SemanticsConfiguration::new();
-        configuration.set_label("now a set");
-        configuration.set_size_of_set(SetSize::Known(1));
-        leaf.configuration = Some(configuration);
-    });
-    run.owner_mut().mark_needs_semantics(plain);
-    run.pump();
-    assert_eq!(
-        kind(&run),
-        SemanticsAssemblyKind::WholeTree,
-        "a graft that builds a new set is refused"
-    );
-}
-
-/// A field the pass rebuilds forgets the runs it no longer has: the run that stays keeps its
-/// identity, and a run that leaves and comes back takes a new one (ADR-0204).
-///
-/// Fails if the pass stops recording which fields it rebuilt while runs are kept, so a run
-/// that left keeps its identity and hands the old one back when it returns.
-pub(crate) fn a_rebuilt_field_forgets_the_runs_it_no_longer_has() {
+/// A field that holds `lines`, one run to a line.
+fn text_field(lines: &[&str]) -> SemanticsLeaf {
     use flui_foundation::TextDirection;
     use flui_semantics::{TextContent, TextRun, TextRunParts};
-    fn field(lines: &[&str]) -> SemanticsLeaf {
-        let mut start = 0;
-        let mut runs = Vec::new();
-        for (line, text) in lines.iter().enumerate() {
-            let top = 10.0 * f64::from(u8::try_from(line).expect("a few lines"));
-            let mut parts = TextRunParts::new(
-                text,
-                start,
-                line,
-                TextDirection::Ltr,
-                semantics_rect(0.0, top, 40.0, 10.0),
-            );
-            // One byte and ten pixels to a character: the lines are ASCII.
-            parts.character_lengths = vec![1; text.len()];
-            parts.character_positions = (0..text.len()).map(|at| 10.0 * at as f32).collect();
-            parts.character_widths = vec![10.0; text.len()];
-            runs.push(TextRun::try_new(parts).expect("a run of plain text"));
-            start += text.len();
-        }
-        let mut configuration = SemanticsConfiguration::new();
-        configuration.set_label(lines.concat());
-        configuration.set_text_content(TextContent::try_new(runs).expect("contiguous runs"));
-        SemanticsLeaf {
-            side: 40.0,
-            boundary: true,
-            configuration: Some(configuration),
-            ..Default::default()
-        }
+    let mut start = 0;
+    let mut runs = Vec::new();
+    for (line, text) in lines.iter().enumerate() {
+        let top = 10.0 * f64::from(u8::try_from(line).expect("a few lines"));
+        let mut parts = TextRunParts::new(
+            text,
+            start,
+            line,
+            TextDirection::Ltr,
+            semantics_rect(0.0, top, 40.0, 10.0),
+        );
+        // One byte and ten pixels to a character: the lines are ASCII.
+        parts.character_lengths = vec![1; text.len()];
+        parts.character_positions = (0..text.len()).map(|at| 10.0 * at as f32).collect();
+        parts.character_widths = vec![10.0; text.len()];
+        runs.push(TextRun::try_new(parts).expect("a run of plain text"));
+        start += text.len();
     }
-    let tree = box_node(SemanticsContainer::default().with_boundary())
-        .label("root")
-        .child(box_node(field(&["one", "two"])).label("field"));
-    let mut run = RenderTester::mount(tree)
-        .with_constraints(constraints())
-        .with_semantics_enabled()
-        .run_frame();
-    let identities = |run: &FrameRun| -> Vec<AccessibilityNodeId> {
-        let owner = run.owner().semantics_owner().expect("semantics enabled");
+    let mut configuration = SemanticsConfiguration::new();
+    configuration.set_label(lines.concat());
+    configuration.set_text_content(TextContent::try_new(runs).expect("contiguous runs"));
+    SemanticsLeaf {
+        side: 40.0,
+        boundary: true,
+        configuration: Some(configuration),
+        ..Default::default()
+    }
+}
+
+/// A published [`text_field`] that takes edits.
+struct EditedField(FrameRun);
+
+impl EditedField {
+    fn publish(lines: &[&str]) -> Self {
+        let tree = box_node(SemanticsContainer::default().with_boundary())
+            .label("root")
+            .child(box_node(text_field(lines)).label("field"));
+        Self(
+            RenderTester::mount(tree)
+                .with_constraints(constraints())
+                .with_semantics_enabled()
+                .run_frame(),
+        )
+    }
+
+    /// The identities of its runs, in order; none where it publishes no text.
+    fn identities(&self) -> Vec<AccessibilityNodeId> {
+        let owner = self.0.owner().semantics_owner().expect("semantics enabled");
         owner
             .tree()
             .iter()
             .find_map(|(_, node)| node.config().text_content()?.run_identities())
-            .expect("the field publishes its runs")
+            .unwrap_or_default()
             .to_vec()
-    };
-    let first = identities(&run);
-    assert_eq!(first.len(), 2, "one identity per run");
+    }
 
-    let field_id = run.id("field");
-    let edit = |run: &mut FrameRun, lines: &[&str]| {
-        let edited = field(lines);
-        edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), field_id, |leaf| {
+    fn becomes(&mut self, edited: SemanticsLeaf) {
+        let field = self.0.id("field");
+        edit_render_object::<SemanticsLeaf, _>(self.0.owner_mut(), field, |leaf| {
             leaf.configuration = edited.configuration;
         });
-        run.owner_mut().mark_needs_semantics(field_id);
-        run.pump();
-    };
-    edit(&mut run, &["one"]);
+        self.0.owner_mut().mark_needs_semantics(field);
+        self.0.pump();
+    }
+}
+
+/// A position a screen reader took before an edit still names a line of the field after it: the
+/// edited line keeps its identity, and so does every other, wherever the edit moved it
+/// (ADR-0487). Only a line the edit added has a new one.
+///
+/// Fails where a run's identity depends on its text or on its place.
+pub(crate) fn a_run_keeps_its_identity_through_an_edit() {
+    // What the lines were, what they are, and which of the old lines each new one is.
+    type Edit = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [Option<usize>],
+    );
+    const EDITS: &[Edit] = &[
+        (
+            "no edit",
+            &["one\n", "two"],
+            &["one\n", "two"],
+            &[Some(0), Some(1)],
+        ),
+        ("a letter typed", &["ada"], &["adam"], &[Some(0)]),
+        ("a letter erased", &["ada"], &["aa"], &[Some(0)]),
+        ("the text erased", &["ada"], &[""], &[Some(0)]),
+        (
+            "a letter erased from the first line, which moves the others",
+            &["one\n", "two\n", "ten"],
+            &["on\n", "two\n", "ten"],
+            &[Some(0), Some(1), Some(2)],
+        ),
+        (
+            "a line added above",
+            &["one\n", "two"],
+            &["zero\n", "one\n", "two"],
+            &[None, Some(0), Some(1)],
+        ),
+        (
+            "a line added below",
+            &["one\n", "two"],
+            &["one\n", "two\n", ""],
+            &[Some(0), Some(1), None],
+        ),
+        (
+            "a line cut in two",
+            &["one\n", "twoten\n", "end"],
+            &["one\n", "two\n", "ten\n", "end"],
+            &[Some(0), Some(1), None, Some(2)],
+        ),
+        (
+            "two lines joined",
+            &["one\n", "two\n", "ten"],
+            &["onetwo\n", "ten"],
+            &[Some(0), Some(2)],
+        ),
+        (
+            "a line removed",
+            &["one\n", "two\n", "ten"],
+            &["one\n", "ten"],
+            &[Some(0), Some(2)],
+        ),
+        (
+            "one of three equal lines removed",
+            &["a\n", "a\n", "a\n"],
+            &["a\n", "a\n"],
+            &[Some(0), Some(1)],
+        ),
+        (
+            "all of it replaced by more",
+            &["one\n", "two"],
+            &["a\n", "b\n", "c"],
+            &[Some(0), Some(1), None],
+        ),
+        (
+            "a log drops its first line and takes a new last one",
+            &["one\n", "two\n", "ten\n", ""],
+            &["two\n", "ten\n", "end\n", ""],
+            &[Some(1), Some(2), None, Some(3)],
+        ),
+        (
+            "a line added above, and the first and the last edited",
+            &["one\n", "two\n", "ten\n", "end"],
+            &["zero\n", "ones\n", "two\n", "ten\n", "ends"],
+            &[Some(0), None, Some(1), Some(2), Some(3)],
+        ),
+        (
+            "a word replaced in two lines, with equal ones between them, under a new first line",
+            &["a one\n", "\n", "\n", "mid\n", "\n", "a two\n", "\n"],
+            &[
+                "new\n",
+                "the one\n",
+                "\n",
+                "\n",
+                "mid\n",
+                "\n",
+                "the two\n",
+                "\n",
+            ],
+            &[
+                Some(0),
+                None,
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6),
+            ],
+        ),
+        (
+            "a line moved below the next",
+            &["one\n", "two\n", "ten\n", "end"],
+            &["two\n", "ten\n", "one\n", "end"],
+            &[Some(1), Some(2), None, Some(3)],
+        ),
+        (
+            "a line that stands alone between two others, but not in the text",
+            &["a\n", "=\n", "x\n", "y\n", "b\n", "="],
+            &["a\n", "z\n", "=\n", "w\n", "b\n", "=\n", "end"],
+            &[Some(0), None, Some(1), Some(2), Some(4), Some(5), None],
+        ),
+        (
+            "an equal line before the one that stands alone, with a line added",
+            &["x\n", "=\n", "a\n", "y"],
+            &["one\n", "two\n", "=\n", "a\n", "ten"],
+            &[Some(0), None, Some(1), Some(2), Some(3)],
+        ),
+        (
+            "two lines that repeat, taken by their place",
+            &["get\n", "ok\n", "get\n", "ok\n"],
+            &["ok\n", "get\n", "ok\n", "get\n"],
+            &[Some(0), Some(1), Some(2), Some(3)],
+        ),
+        (
+            "one of two equal lines between the same ones removed",
+            &["x\n", "=\n", "a\n", "=\n", "=\n", "b\n", "=\n", "y\n"],
+            &["w\n", "=\n", "a\n", "=\n", "b\n", "=\n", "z\n"],
+            &[
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(5),
+                Some(6),
+                Some(7),
+            ],
+        ),
+    ];
+    for &(edit, before, after, expected) in EDITS {
+        let mut field = EditedField::publish(before);
+        let old = field.identities();
+        assert_eq!(old.len(), before.len(), "{edit}: one identity per run");
+        field.becomes(text_field(after));
+        let new = field.identities();
+        let from: Vec<Option<usize>> = new
+            .iter()
+            .map(|id| old.iter().position(|old| old == id))
+            .collect();
+        assert_eq!(from, expected, "{edit}");
+        let distinct: std::collections::BTreeSet<_> = new.iter().map(|id| id.as_u64()).collect();
+        assert_eq!(distinct.len(), new.len(), "{edit}: no two runs share one");
+    }
+}
+
+/// A run that left gives its identity back: one that returns, alone or with the field's whole
+/// text, is a new run (ADR-0487).
+///
+/// Fails if a pass keeps the identity of a run its field no longer has.
+pub(crate) fn a_run_that_left_comes_back_as_a_new_one() {
+    let mut field = EditedField::publish(&["one", "two"]);
+    let first = field.identities();
+    assert_eq!(first.len(), 2, "one identity per run");
+
+    field.becomes(text_field(&["one"]));
     assert_eq!(
-        identities(&run),
+        field.identities(),
         first[..1],
         "the run that stays keeps its identity"
     );
 
-    edit(&mut run, &["one", "two"]);
-    let again = identities(&run);
+    field.becomes(text_field(&["one", "two"]));
+    let again = field.identities();
     assert_eq!(again[0], first[0]);
     assert_ne!(
         again[1], first[1],
         "a run that left and came back is a new run"
     );
+
+    field.becomes(SemanticsLeaf {
+        configuration: Some(SemanticsConfiguration::new()),
+        ..text_field(&[""])
+    });
+    assert!(field.identities().is_empty(), "a field without text");
+    field.becomes(text_field(&["one", "two"]));
+    let returned = field.identities();
+    assert_eq!(returned.len(), 2, "one identity per run");
+    assert!(
+        returned.iter().all(|id| !again.contains(id)),
+        "a text that left and came back is new runs"
+    );
 }
 
-/// A subtree that moves while nothing it describes changes is placed: the pass re-assembles the
-/// semantics node inside it in its own slot, not the node above the move.
+/// A field that leaves the tree gives its runs' identities back: the runs another field adds take
+/// their slots, each under its next generation (ADR-0320), and the space does not run out as
+/// fields come and go.
 ///
-/// Fails if a move falls back to an ordinary mark, which re-assembles the root's whole tree
-/// through the anchor above the moved node, or if the placement is not committed.
-pub(crate) fn a_moved_subtree_is_placed_in_its_slot_without_its_parent() {
-    use flui_rendering::pipeline::SemanticsAssemblyKind;
-    const GROUPS: usize = 3;
-    let group = || {
-        box_node(
-            SemanticsContainer::default()
-                .with_boundary()
-                .with_side(50.0),
-        )
-        .child(box_node(SemanticsLeaf {
-            side: 4.0,
-            boundary: true,
-            label: Some("leaf"),
-            ..Default::default()
-        }))
-    };
-    let mut tree = box_node(SemanticsContainer::default().with_boundary())
-        .label("root")
-        // Forms no semantics node: it only translates the group under it at paint time.
-        .child(
-            box_node(RenderFractionalTranslation::translated(TranslationFraction::new(
-                0.0, 0.0,
-            )))
-                .label("shift")
-                .child(group().label("moved")),
-        );
-    for _ in 1..GROUPS {
-        tree = tree.child(group());
-    }
-    let mut run = RenderTester::mount(tree)
+/// Fails if a pass forgets a field without giving its identities back.
+pub(crate) fn a_field_that_left_gives_its_identities_back() {
+    let tree = box_node(SemanticsContainer::default().with_boundary())
+        .child(box_node(text_field(&["one\n", "two"])).label("leaves"))
+        .child(box_node(text_field(&["a"])).label("field"));
+    let run = RenderTester::mount(tree)
         .with_constraints(constraints())
         .with_semantics_enabled()
         .run_frame();
-    let whole = run
+    let mut field = EditedField(run);
+    let owner = field
+        .0
         .owner()
         .semantics_owner()
-        .expect("semantics is enabled")
+        .expect("semantics enabled");
+    let both: Vec<AccessibilityNodeId> = owner
         .tree()
-        .len();
-    assert_eq!(whole, 1 + 2 * GROUPS, "the root, each group and each leaf");
-    let moved = run.id("moved");
-    let placement = |run: &FrameRun| {
-        let tree = run
-            .owner()
-            .semantics_owner()
-            .expect("semantics is enabled")
-            .tree();
-        let node = tree
-            .find_by_accessibility_id(accessibility_id(moved))
-            .and_then(|sid| tree.get(sid))
-            .expect("the moved group forms a semantics node");
-        (node.rect(), node.transform().copied())
-    };
-    let before = placement(&run);
+        .iter()
+        .filter_map(|(_, node)| node.config().text_content()?.run_identities())
+        .flatten()
+        .copied()
+        .collect();
+    assert_eq!(both.len(), 3, "one identity per run of both fields");
 
-    let shift = run.id("shift");
-    flui_rendering::testing::update_render_object::<RenderFractionalTranslation>(
-        run.owner_mut(),
-        shift,
-        |translation| translation.set_translation(TranslationFraction::new(0.1, 0.1)),
-    );
-    run.pump();
+    let leaves = field.0.id("leaves");
+    field.0.owner_mut().remove_render_object(leaves);
+    field.0.pump();
+    let stays = field.identities();
+    assert_eq!(stays.len(), 1, "the field that stays");
+
+    field.becomes(text_field(&["a", "b\n", "c"]));
+    let slots = |ids: &[AccessibilityNodeId]| -> std::collections::BTreeSet<u64> {
+        let slot = |id: &AccessibilityNodeId| id.as_u64() & u64::from(u32::MAX);
+        ids.iter().map(slot).collect()
+    };
+    let now = field.identities();
+    assert_eq!(slots(&now), slots(&both), "no slot is lost");
     assert_eq!(
-        run.owner()
-            .last_semantics_assembly()
-            .map(|assembly| (assembly.kind, assembly.nodes)),
-        Some((
-            SemanticsAssemblyKind::Grafts {
-                anchors: 1,
-                placed: 1
-            },
-            2
-        )),
-        "the pass re-assembles the moved group and its leaf in the group's slot"
-    );
-    assert_ne!(placement(&run), before, "the group moved");
-    assert_eq!(
-        run.owner()
-            .semantics_owner()
-            .expect("semantics is enabled")
-            .tree()
-            .len(),
-        whole,
-        "the placement keeps every other node"
+        now.iter()
+            .filter(|id| both.contains(id))
+            .copied()
+            .collect::<Vec<_>>(),
+        stays,
+        "and no identity is handed out twice"
     );
 }
 
@@ -805,31 +694,31 @@ pub(crate) fn a_moved_subtree_is_placed_in_its_slot_without_its_parent() {
 /// Stands in for a `Semantics`/button-like leaf widget — the real
 /// `RenderSemanticsAnnotations` is not built yet.
 #[derive(Debug, Default)]
-struct SemanticsLeaf {
-    side: f64,
-    configuration: Option<SemanticsConfiguration>,
-    label: Option<&'static str>,
-    button: bool,
-    boundary: bool,
-    tap_action: bool,
-    block_user_actions: bool,
-    role: Option<SemanticsRole>,
+pub(crate) struct SemanticsLeaf {
+    pub(crate) side: f64,
+    pub(crate) configuration: Option<SemanticsConfiguration>,
+    pub(crate) label: Option<&'static str>,
+    pub(crate) button: bool,
+    pub(crate) boundary: bool,
+    pub(crate) tap_action: bool,
+    pub(crate) block_user_actions: bool,
+    pub(crate) role: Option<SemanticsRole>,
 }
 
 impl SemanticsLeaf {
-    fn new(side: f64) -> Self {
+    pub(crate) fn new(side: f64) -> Self {
         Self {
             side,
             ..Default::default()
         }
     }
 
-    fn with_label(mut self, label: &'static str) -> Self {
+    pub(crate) fn with_label(mut self, label: &'static str) -> Self {
         self.label = Some(label);
         self
     }
 
-    fn with_button(mut self) -> Self {
+    pub(crate) fn with_button(mut self) -> Self {
         self.button = true;
         self
     }
@@ -837,7 +726,7 @@ impl SemanticsLeaf {
     /// Declares this leaf its own semantics boundary — simulates a nested
     /// `container: true` `Semantics` widget (or another accidental
     /// boundary) appearing *inside* a `MergeSemantics` subtree.
-    fn with_boundary(mut self) -> Self {
+    pub(crate) fn with_boundary(mut self) -> Self {
         self.boundary = true;
         self
     }
@@ -876,7 +765,10 @@ impl RenderBox for SemanticsLeaf {
             config.set_role(SemanticsRole::Button);
         }
         if self.tap_action {
-            config.add_action(SemanticsAction::Click, std::rc::Rc::new(|_| {}));
+            config.add_action(
+                SemanticsAction::Click,
+                flui_semantics::SemanticsActionHandler::new(|_| {}),
+            );
         }
         if self.block_user_actions {
             config.set_blocks_user_actions(true);
@@ -893,23 +785,28 @@ impl RenderBox for SemanticsLeaf {
 /// merge-descendants boundary, or an excluded subtree, purely to exercise
 /// the assembly walk's boundary/merge decisions.
 #[derive(Debug, Default)]
-struct SemanticsContainer {
-    configuration: Option<SemanticsConfiguration>,
-    boundary: bool,
-    explicit_child_nodes: bool,
-    merging_descendants: bool,
-    excludes_subtree: bool,
-    block_user_actions: bool,
-    side: Option<f64>,
-    child_offset: Option<Offset>,
-    semantics_clip: Option<Rect<f64>>,
-    paint_clip: Option<Rect<f64>>,
+pub(crate) struct SemanticsContainer {
+    pub(crate) configuration: Option<SemanticsConfiguration>,
+    pub(crate) boundary: bool,
+    pub(crate) explicit_child_nodes: bool,
+    pub(crate) merging_descendants: bool,
+    pub(crate) excludes_subtree: bool,
+    pub(crate) block_user_actions: bool,
+    pub(crate) side: Option<f64>,
+    pub(crate) child_offset: Option<Offset>,
+    pub(crate) semantics_clip: Option<Rect<f64>>,
+    pub(crate) paint_clip: Option<Rect<f64>>,
+    /// The cache of a viewport, in place of `semantics_clip`.
+    pub(crate) scroll_cache: Option<Rect<f64>>,
+    /// How far below the last each child stands.
+    pub(crate) spacing: f64,
+    pub(crate) regions: Vec<flui_semantics::SemanticsRegion>,
 }
 
 impl SemanticsContainer {
     /// `RenderMergeSemantics` parity: `isSemanticBoundary = true` and
     /// `isMergingSemanticsOfDescendants = true`.
-    fn merge_semantics() -> Self {
+    pub(crate) fn merge_semantics() -> Self {
         Self {
             boundary: true,
             merging_descendants: true,
@@ -917,40 +814,40 @@ impl SemanticsContainer {
         }
     }
 
-    fn with_configuration(mut self, configuration: SemanticsConfiguration) -> Self {
+    pub(crate) fn with_configuration(mut self, configuration: SemanticsConfiguration) -> Self {
         self.configuration = Some(configuration);
         self
     }
 
-    fn with_boundary(mut self) -> Self {
+    pub(crate) fn with_boundary(mut self) -> Self {
         self.boundary = true;
         self
     }
 
-    fn with_explicit_child_nodes(mut self, value: bool) -> Self {
+    pub(crate) fn with_explicit_child_nodes(mut self, value: bool) -> Self {
         self.explicit_child_nodes = value;
         self
     }
 
-    fn with_side(mut self, side: f64) -> Self {
+    pub(crate) fn with_side(mut self, side: f64) -> Self {
         self.side = Some(side);
         self
     }
 
-    fn with_child_offset(mut self, dx: f64, dy: f64) -> Self {
+    pub(crate) fn with_child_offset(mut self, dx: f64, dy: f64) -> Self {
         self.child_offset = Some(Offset::new(dx, dy));
         self
     }
 
     /// Reported from `describe_semantics_clip`, in this node's coordinates.
-    fn with_semantics_clip(mut self, top: f64, bottom: f64) -> Self {
+    pub(crate) fn with_semantics_clip(mut self, top: f64, bottom: f64) -> Self {
         self.semantics_clip = Some(Rect::from_ltrb(0.0, top, 200.0, bottom));
         self
     }
 
     /// `RenderExcludeSemantics` parity: drops the child subtree from the
     /// walk without itself becoming a boundary.
-    fn exclude_semantics() -> Self {
+    pub(crate) fn exclude_semantics() -> Self {
         Self {
             excludes_subtree: true,
             ..Default::default()
@@ -978,7 +875,10 @@ impl RenderBox for SemanticsContainer {
             let constraints = *ctx.constraints();
             for i in 0..ctx.child_count() {
                 ctx.layout_child(i, constraints.loosen())?;
-                ctx.position_child(i, self.child_offset.unwrap_or(Offset::ZERO));
+                let first = self.child_offset.unwrap_or(Offset::ZERO);
+                #[expect(clippy::cast_precision_loss, reason = "a test has few children")]
+                let below = i as f64 * self.spacing;
+                ctx.position_child(i, first + Offset::new(0.0, below));
             }
             self.side.map_or_else(
                 || constraints.biggest(),
@@ -1009,13 +909,23 @@ impl RenderBox for SemanticsContainer {
         self.excludes_subtree
     }
 
+    fn semantics_regions(&self, _size: Size) -> flui_semantics::SemanticsRegions {
+        flui_semantics::SemanticsRegions {
+            after_children: self.regions.clone(),
+            ..Default::default()
+        }
+    }
+
     fn describe_semantics_clip(
         &self,
         _child_slot: usize,
         _size: Size,
     ) -> Option<flui_rendering::traits::SemanticsClip> {
-        self.semantics_clip
-            .map(flui_rendering::traits::SemanticsClip::Bounds)
+        self.scroll_cache
+            .map(flui_rendering::traits::SemanticsClip::ScrollCache)
+            .or(self
+                .semantics_clip
+                .map(flui_rendering::traits::SemanticsClip::Bounds))
     }
 
     fn describe_approximate_paint_clip(
@@ -1027,7 +937,7 @@ impl RenderBox for SemanticsContainer {
     }
 }
 
-fn constraints() -> BoxConstraints {
+pub(crate) fn constraints() -> BoxConstraints {
     BoxConstraints::new(0.0, 200.0, 0.0, 200.0)
 }
 
@@ -1121,7 +1031,7 @@ fn snapshot(run: &FrameRun) -> Published {
             role: node.config().role(),
             states: *node.config().states(),
             actions: node.config().effective_actions_as_bits(),
-            rect: node.rect(),
+            rect: tree.window_rect(sid).expect("a live node has a rect"),
         });
     }
     Published {
@@ -1130,7 +1040,7 @@ fn snapshot(run: &FrameRun) -> Published {
     }
 }
 
-fn accessibility_id(render_id: RenderId) -> AccessibilityNodeId {
+pub(crate) fn accessibility_id(render_id: RenderId) -> AccessibilityNodeId {
     render_id.into()
 }
 
@@ -1649,16 +1559,14 @@ pub(crate) fn a_table_shape_the_role_drops_bounds_no_cell() {
     );
 }
 
-/// Re-assembling several marked subtrees reports the same refusal as
-/// assembling the whole tree: the marked anchors are visited in render
-/// preorder, not in the order a hash set yields them or the order they were
-/// marked in.
-///
+/// Describing several marked subtrees again reports the same refusal as
+/// assembling the whole tree: they are walked in the order of the tree, not in
+/// the order a hash set yields them or they were marked in.
 /// Eight sibling groups each hold a leaf that authors a non-finite reading
 /// order. The whole-tree assembly names the last leaf in preorder; marking all
-/// eight leaves on a mounted tree re-assembles under eight group anchors and
+/// eight leaves on a mounted tree describes the eight groups again and
 /// must name that same host.
-pub(crate) fn re_assembling_marked_subtrees_refuses_like_the_whole_tree() {
+pub(crate) fn describing_marked_subtrees_again_refuses_like_the_whole_tree() {
     use flui_semantics::SemanticsSortKey;
     const GROUPS: usize = 8;
     fn invalid() -> SemanticsConfiguration {
@@ -1711,21 +1619,19 @@ pub(crate) fn re_assembling_marked_subtrees_refuses_like_the_whole_tree() {
     }
     let marked = run
         .try_pump()
-        .expect_err("re-assembling the marked subtrees must refuse a non-finite reading order")
+        .expect_err("describing the marked subtrees again must refuse a non-finite reading order")
         .to_string();
 
     assert_eq!(
         marked, whole_tree,
-        "the marked re-assembly must name the host the whole-tree assembly names",
+        "the walk to the marks must name the host the whole-tree assembly names",
     );
 }
 
-/// A handler a graft replaces panics as the graft destroys it. The pass that
-/// unwinds leaves its containment table unknown, so the next pass assembles
-/// afresh: the holder whose last uncontained child became contained then
-/// clips its children. Deciding that pass's graft from the table the unwind
-/// emptied would keep the holder's flag off.
-pub(crate) fn a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild() {
+/// A handler a pass replaces panics as it is destroyed. What the next passes keep of the tree
+/// still describes it: the holder whose last uncontained child became contained clips its
+/// children.
+pub(crate) fn a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole() {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1745,7 +1651,7 @@ pub(crate) fn a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild()
         let capture = PanicsOnDrop(Rc::clone(armed));
         config.add_action(
             SemanticsAction::Click,
-            Rc::new(move |_| {
+            flui_semantics::SemanticsActionHandler::new(move |_| {
                 let _ = &capture;
             }),
         );
@@ -1834,7 +1740,7 @@ pub(crate) fn a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild()
         "a child that is not contained keeps the holder's flag off"
     );
 
-    // The graft anchored at alpha destroys its old handler, which panics.
+    // The pass that describes alpha again destroys its old handler, which panics.
     armed.set(true);
     edit_leaf(&mut run, alpha, |leaf| {
         leaf.configuration = Some(pressable(&Rc::new(Cell::new(false))));
@@ -1854,8 +1760,7 @@ pub(crate) fn a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild()
     // The next frame finishes the work the panicked one left.
     run.pump();
 
-    // Gamma stops contributing, so kappa and beta are contained. The graft
-    // is anchored at kappa, gamma's published parent, below the holder.
+    // Gamma, below kappa, stops contributing, so kappa and beta are contained.
     edit_leaf(&mut run, gamma, |leaf| leaf.label = None);
     run.owner_mut().mark_needs_semantics(gamma);
     run.pump();
@@ -1866,10 +1771,10 @@ pub(crate) fn a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild()
 }
 
 /// A change below a control an annotation names keeps the annotation on the control's node
-/// (ADR-0407 §2): the mark re-assembles the annotation, whose assembly is what names the node,
-/// not only the control's subtree.
+/// (ADR-0407 §2): the pass forms the control under the annotation, whose assembly is what names the
+/// node, and does not put it in place by itself.
 ///
-/// Fails if a graft anchored at the control assembles it without the annotation above it, which
+/// Fails if the control counts as contributing what it did before the annotation joined it, which
 /// drops the annotation's label and identifier from the node.
 pub(crate) fn a_change_below_a_named_control_keeps_the_annotation_on_its_node() {
     let mut control = labelled("Go");
@@ -1934,7 +1839,7 @@ pub(crate) fn a_change_below_a_named_control_keeps_the_annotation_on_its_node() 
 }
 
 /// A configuration with `label` and nothing else.
-fn labelled(label: &str) -> SemanticsConfiguration {
+pub(crate) fn labelled(label: &str) -> SemanticsConfiguration {
     let mut config = SemanticsConfiguration::new();
     config.set_label(label);
     config

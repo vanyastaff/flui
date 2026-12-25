@@ -1,8 +1,9 @@
 //! [`VisibilityGate`] — lays its child out but paints it only while visible.
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderVisibility;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Keeps its child laid out — occupying its full space — while suppressing
 /// the child's paint and semantics when `visible` is false. Explicit
@@ -21,14 +22,17 @@ pub struct VisibilityGate {
     visible: bool,
     maintain_semantics: bool,
     child: Child,
+    site: CreationSite,
 }
 
 impl Default for VisibilityGate {
+    #[track_caller]
     fn default() -> Self {
         Self {
             visible: true,
             maintain_semantics: false,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -36,6 +40,7 @@ impl Default for VisibilityGate {
 impl VisibilityGate {
     /// Create a gate that paints its child (`visible = true`).
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }
@@ -62,29 +67,18 @@ impl VisibilityGate {
     }
 }
 
-impl_render_view!(VisibilityGate);
+impl_render_view!(VisibilityGate, site = site);
 
-impl RenderView for VisibilityGate {
+impl ConfiguredView for VisibilityGate {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderVisibility;
+    type Render = RenderVisibility;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut render_object = RenderVisibility::new(self.visible);
-        // The object is not attached yet; its first semantics pass reads this policy.
-        let _ = render_object.set_maintain_semantics(self.maintain_semantics);
-        render_object
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_visible(self.visible)
-            | render_object.set_maintain_semantics(self.maintain_semantics)
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderVisibility>,
+    ) -> RenderVisibility {
+        RenderVisibility::new(self.visible).with_maintain_semantics(self.maintain_semantics)
     }
 
     flui_view::single_child_view_children!();

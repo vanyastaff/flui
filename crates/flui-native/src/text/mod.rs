@@ -3,7 +3,9 @@
 //!
 //! The model is what more than one platform uses: `ime`, what the Android
 //! and web hosts mirror of a focused field (its text with a protected field
-//! masked, and the one edit between two versions of it), `sizing`, the native
+//! masked, and the one edit between two versions of it), `mirror_host`, how
+//! every host but Windows moves the input method between fields, over the
+//! `host_queue` of requests made inside a store call, `sizing`, the native
 //! text size an owner captures for a presentation, and [`TextInput`], the
 //! text position of a host's table. Beside it:
 //!
@@ -33,23 +35,13 @@ use flui_platform::text::store::TextStoreHost;
 use crate::host::{Absent, position};
 
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", target_os = "ios", test, feature = "testing"))]
+#[cfg(any(apple_host, test, feature = "testing"))]
 pub(crate) mod apple;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub mod conformance;
 pub(crate) mod headless;
-#[cfg(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    wayland_host,
-    x11_host,
-    target_arch = "wasm32",
-    windows,
-    test,
-    feature = "testing"
-))]
+#[cfg(any(native_loop, test, feature = "testing"))]
 pub(crate) mod host_queue;
 #[cfg(any(
     target_os = "android",
@@ -65,21 +57,13 @@ pub(crate) mod host_queue;
     )
 )]
 pub(crate) mod ime;
-#[cfg(any(wayland_host, x11_host, test))]
+#[cfg(any(linux_host, test))]
 pub(crate) mod linux;
+#[cfg(any(mirrored_text, test, feature = "testing"))]
+pub(crate) mod mirror_host;
 // Every host that commits a composition in place: TSF, the web and Android
 // mirrors, AppKit and UIKit, the Wayland text input.
-#[cfg(any(
-    windows,
-    target_arch = "wasm32",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    wayland_host,
-    x11_host,
-    test,
-    feature = "testing"
-))]
+#[cfg(any(native_loop, test, feature = "testing"))]
 pub(crate) mod refusal;
 pub(crate) mod sizing;
 pub(crate) mod web;

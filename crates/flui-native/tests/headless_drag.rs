@@ -2,7 +2,7 @@
 //! delivers, a test that drives the double out of order, and how the double
 //! holds the provider a FLUI drag serves its representations from.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
@@ -16,11 +16,12 @@ use flui_platform::DragDropEvent;
 use flui_platform::WindowOptions;
 use flui_platform::input::pointer::PressId;
 use flui_platform::transfer::data::{
-    DragTransport, DropFeedback, RepresentationDescriptor, RepresentationIndex, TransferActions,
-    TransferError, TransferFormat, TransferLimits, TransferPayload, TransferRequest,
+    DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
+    TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
+    TransferRequest,
 };
 use flui_platform::transfer::drag::{
-    DragError, DragSessionKey, OsDragProvider, OsDragRequest, OsDragStart, OsDragTerms,
+    DragError, DragSessionKey, OsDragEnd, OsDragProvider, OsDragRequest, OsDragStart, OsDragTerms,
     ProcessNonce,
 };
 use flui_platform::{DispatchEventResult, PlatformInput};
@@ -36,6 +37,8 @@ struct Desktop {
     transfer: Rc<dyn DragTransport>,
     window: Rc<dyn HostWindow>,
     seen: Rc<RefCell<Vec<DragDropEvent>>>,
+    /// How the last drag [`Desktop::start`]ed ended, as its source was told.
+    ended: Rc<Cell<Option<OsDragEnd>>>,
     _owner: flui_native::OwnerPlatform,
 }
 
@@ -79,6 +82,7 @@ fn desktop(accept: Option<TransferActions>) -> Desktop {
         transfer,
         window,
         seen,
+        ended: Rc::default(),
         _owner: owner,
     }
 }
@@ -141,7 +145,10 @@ impl Desktop {
             COPY,
         )
         .expect("one text representation under COPY");
-        source.start(OsDragRequest::new(terms, press, provider, Box::new(|_| {})))
+        self.ended.set(None);
+        let ended = Rc::clone(&self.ended);
+        let on_end = Box::new(move |end| ended.set(Some(end)));
+        source.start(OsDragRequest::new(terms, press, provider, on_end))
     }
 
     /// Inject a primary-button `Down` or `Up` of pointer 3 in the press
@@ -242,6 +249,30 @@ fn a_drop_takes_one_action_the_source_permits() {
             _ => None,
         });
         assert_eq!(delivered, Some(taken), "the window is told the same action");
+        assert_eq!(
+            desktop.dnd.is_active(),
+            taken.is_some(),
+            "a dropped session runs until the target is done with it"
+        );
+    }
+}
+
+/// A source hears how its drop ended once the target is done with it, and of the action
+/// only where the target has the data.
+fn a_source_is_told_what_became_of_its_drop() {
+    for (conclusion, end) in [
+        (DropConclusion::Taken, OsDragEnd::Dropped(COPY)),
+        (DropConclusion::Failed, OsDragEnd::Cancelled),
+    ] {
+        let desktop = desktop(Some(COPY));
+        desktop.start(Box::new(|_| Ok(TransferPayload::Text("served".to_owned()))));
+        desktop.hover();
+        let offer = desktop.offer();
+        assert_eq!(desktop.dnd.drop_here(), Ok(Some(COPY)));
+        assert_eq!(desktop.ended.get(), None, "the target is not done with it");
+        assert_eq!(desktop.dnd.drop_here(), Err(DragError::SessionClosed));
+        desktop.transfer.conclude_drop(offer, conclusion);
+        assert_eq!(desktop.ended.get(), Some(end));
         assert!(!desktop.dnd.is_active());
     }
 }
@@ -335,7 +366,7 @@ fn a_concluded_drop_retires_its_provider_outside_the_double() {
             1,
             "open until the target concludes"
         );
-        desktop.transfer.conclude_drop(offer);
+        desktop.transfer.conclude_drop(offer, DropConclusion::Taken);
     });
     assert_eq!(
         open_at_retirement.recv_timeout(Duration::from_secs(20)),
@@ -349,6 +380,10 @@ fn headless_drag_contracts() {
     crate::run_table(
         "headless_drag_contracts",
         &[
+            (
+                "a_source_is_told_what_became_of_its_drop",
+                a_source_is_told_what_became_of_its_drop,
+            ),
             (
                 "a_drop_takes_one_action_the_source_permits",
                 a_drop_takes_one_action_the_source_permits,

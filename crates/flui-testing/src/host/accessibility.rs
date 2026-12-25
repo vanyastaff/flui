@@ -9,7 +9,7 @@ use flui_semantics::platform::{
     AccessibilityActionListener, AccessibilityActivationListener, AssistiveFocusListener,
     PlatformAccessibility,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 
 /// The accessibility bridge of a [`HeadlessHost`]'s window: assistive
 /// technology attaches when a test asks, published updates are folded into
@@ -53,37 +53,48 @@ impl HeadlessAccessibility {
 impl PlatformAccessibility for HeadlessAccessibility {
     /// Fold `update` into the published tree as an adapter does: an update
     /// carrying tree data replaces it, any other replaces the nodes it names,
-    /// adds the rest, and drops those no longer reachable from the root.
-    fn publish(&self, update: accesskit::TreeUpdate) {
+    /// adds the rest, and drops those no longer reachable from the root, which
+    /// only an update that lists other children can leave.
+    fn publish(&self, update: &accesskit::TreeUpdate) {
         let mut published = self.published.borrow_mut();
-        match published.as_mut() {
-            Some(tree) if update.tree.is_none() => {
-                for (id, node) in update.nodes {
-                    match tree.nodes.iter_mut().find(|(known, _)| *known == id) {
-                        Some(slot) => slot.1 = node,
-                        None => tree.nodes.push((id, node)),
-                    }
-                }
-                tree.focus = update.focus;
-                // An adapter drops the nodes no longer reachable from the
-                // root, so the kept tree tracks the live one instead of
-                // accumulating every node ever published.
-                if let Some(root) = tree.tree.as_ref().map(|data| data.root) {
-                    let mut reachable = FxHashSet::<accesskit::NodeId>::from_iter([root]);
-                    let mut pending = vec![root];
-                    while let Some(id) = pending.pop() {
-                        if let Some((_, node)) = tree.nodes.iter().find(|(known, _)| *known == id) {
-                            for &child in node.children() {
-                                if reachable.insert(child) {
-                                    pending.push(child);
-                                }
-                            }
-                        }
-                    }
-                    tree.nodes.retain(|(id, _)| reachable.contains(id));
+        let Some(tree) = published.as_mut().filter(|_| update.tree.is_none()) else {
+            *published = Some(update.clone());
+            return;
+        };
+        let mut places: FxHashMap<accesskit::NodeId, usize> = tree
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(place, (id, _))| (*id, place))
+            .collect();
+        let mut reshaped = false;
+        for (id, node) in &update.nodes {
+            if let Some(&place) = places.get(id) {
+                let slot = &mut tree.nodes[place].1;
+                reshaped |= slot.children() != node.children();
+                slot.clone_from(node);
+            } else {
+                places.insert(*id, tree.nodes.len());
+                tree.nodes.push((*id, node.clone()));
+            }
+        }
+        tree.focus = update.focus;
+        // An adapter drops the nodes no longer reachable from the root, so the
+        // kept tree tracks the live one instead of accumulating every node
+        // ever published.
+        if reshaped && let Some(root) = tree.tree.as_ref().map(|data| data.root) {
+            let mut reached = vec![false; tree.nodes.len()];
+            let mut pending = vec![root];
+            while let Some(id) = pending.pop() {
+                let Some(&place) = places.get(&id) else {
+                    continue;
+                };
+                if !std::mem::replace(&mut reached[place], true) {
+                    pending.extend_from_slice(tree.nodes[place].1.children());
                 }
             }
-            _ => *published = Some(update),
+            let mut reached = reached.into_iter();
+            tree.nodes.retain(|_| reached.next().unwrap_or(false));
         }
     }
 

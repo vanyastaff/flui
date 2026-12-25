@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use flui_animation::{AnimatedValueView, Animation, MotionSpec, MotionUpdate, Vsync, VsyncUpdate};
-use flui_foundation::ChangeNotifier;
+use flui_foundation::{ChangeNotifier, CreationSite};
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
 
@@ -49,15 +49,19 @@ pub struct AnimatedPositioned {
     placement: [Option<f64>; 6],
     motion: MotionSpec,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedPositioned {
     /// A child with no placement yet: chain the edge and size builders.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             placement: [None; 6],
             motion: MotionSpec::default(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

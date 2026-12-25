@@ -1,0 +1,452 @@
+//! The engine's shaders as Direct3D bytecode, compiled once and kept between runs (ADR-0519).
+//!
+//! wgpu compiles a shader for Direct3D 12 with FXC, which takes from tens of milliseconds to a
+//! second each, and keeps nothing of it: every launch compiles every shader again. Here a stage
+//! is written as the HLSL wgpu would have given the compiler ([`hlsl`]), its bytecode is found
+//! by that text, and the pipeline is created from the bytecode. A stage nothing is kept of is
+//! compiled by the same compiler ([`fxc`]).
+//!
+//! The text is the whole of what bytecode is made from, so a key never answers for another
+//! shader: a new version of the engine, of naga or of wgpu writes another text, or the same one.
+//! No adapter and no driver has a part in it.
+
+#[cfg(windows)]
+pub(crate) mod fxc;
+pub(crate) mod hlsl;
+
+use std::{
+    borrow::Cow,
+    hash::Hasher as _,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use flui_foundation::sync::CrossThreadMutex;
+use rustc_hash::FxHashMap;
+use siphasher::sip128::{Hasher128 as _, SipHasher24};
+
+use self::hlsl::{Group, Hlsl, NotWritten, ParsedStage};
+use crate::device::{
+    built_once::{Found, Interned},
+    pipeline_descriptor::{PipelineDescriptor, Stage},
+    pipeline_device::Modules,
+};
+
+/// The longest payload written, in bytes, over twenty times the engine's own shaders. What does
+/// not fit beside the rest is compiled at every launch.
+const MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
+
+/// How many times bytecode is saved again by a run that did not use it. A page an application
+/// rarely shows keeps its shaders; those of an earlier build go.
+const MAX_IDLE_RUNS: u8 = 16;
+
+/// The bytes of an entry of a payload beside its code: its key, its idle runs and its length.
+const ENTRY_HEADER_BYTES: usize = Key::BYTES + 1 + 4;
+
+/// A compiler of stages. A clone names the same.
+#[derive(Clone)]
+pub(crate) struct Compiler {
+    name: Arc<str>,
+    compile: Arc<Compile>,
+}
+
+/// Answers with a stage's bytecode, or with why it has none.
+type Compile = dyn Fn(&Hlsl) -> Result<Box<[u8]>, String> + Send + Sync;
+
+impl Compiler {
+    /// `compile`, whose bytecode is saved under `name`. The name tells it from every compiler that
+    /// answers a stage with other bytecode, one of another version or flags included.
+    pub(crate) fn new(
+        name: &str,
+        compile: impl Fn(&Hlsl) -> Result<Box<[u8]>, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            compile: Arc::new(compile),
+        }
+    }
+
+    /// The compiler of the system; `None` on one that has none.
+    #[cfg(windows)]
+    pub(crate) fn of_system() -> Option<Self> {
+        fxc::of_system()
+    }
+
+    /// Direct3D's compiler is Windows' own. Elsewhere a test sees what it would be given.
+    #[cfg(not(windows))]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "it stands where the system's compiler does, which may be missing"
+    )]
+    pub(crate) fn of_system() -> Option<Self> {
+        Some(Self::new("the text itself", |hlsl| {
+            Ok(hlsl.source.as_bytes().into())
+        }))
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl std::fmt::Debug for Compiler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Compiler").field(&self.name).finish()
+    }
+}
+
+/// Why a pipeline of a device that takes bytecode was left to wgpu to compile.
+#[derive(Clone, Debug, thiserror::Error)]
+pub(crate) enum LeftToWgpu {
+    #[error("a shader has no HLSL of the engine's: {0}")]
+    NotWritten(#[from] NotWritten),
+    #[error("a shader was not compiled: {0}")]
+    NotCompiled(Arc<str>),
+    /// The device took the text of a pipeline whose bytecode it had refused.
+    #[error("the device refused the bytecode of a shader: {0}")]
+    Refused(Arc<str>),
+}
+
+/// A hash of everything the compiler is given: 128 bits, so that no two stages of any number an
+/// application has share one. It does not hold against texts made to collide, and need not: who
+/// writes the texts writes what they draw, and who writes the storage writes the bytecode itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Key([u8; Self::BYTES]);
+
+impl Key {
+    const BYTES: usize = 16;
+
+    fn of(hlsl: &Hlsl) -> Self {
+        let Hlsl {
+            source,
+            entry_point,
+            profile,
+        } = hlsl;
+        let mut hasher = SipHasher24::new();
+        // The last text needs no length: nothing follows it.
+        for text in [profile, entry_point] {
+            hasher.write(&(text.len() as u64).to_le_bytes());
+            hasher.write(text.as_bytes());
+        }
+        hasher.write(source.as_bytes());
+        Self(hasher.finish128().as_bytes())
+    }
+}
+
+/// The bytecode of a stage.
+#[derive(Debug)]
+struct Code {
+    bytes: Box<[u8]>,
+    /// Why no pipeline is created from it any more.
+    refused: OnceLock<Arc<str>>,
+}
+
+impl Code {
+    fn new(bytes: Box<[u8]>) -> Arc<Self> {
+        Arc::new(Self {
+            bytes,
+            refused: OnceLock::new(),
+        })
+    }
+}
+
+/// The bytecode of a pipeline's stages.
+pub(super) struct Stages {
+    vertex: Arc<Code>,
+    fragment: Option<Arc<Code>>,
+}
+
+impl Stages {
+    /// The modules a pipeline of `descriptor`'s entry points is created from. An error of
+    /// `device` is its scope's or its handler's.
+    #[expect(
+        unsafe_code,
+        clippy::disallowed_methods,
+        reason = "ADR-0519 §3: the one site that hands wgpu bytecode, which is an unsafe call"
+    )]
+    pub(super) fn modules(
+        &self,
+        device: &wgpu::Device,
+        descriptor: &PipelineDescriptor<'_>,
+    ) -> Modules {
+        let module = |stage: Stage<'_>, code: &Code| {
+            // SAFETY: the bytes are what `Compiler` answered for this stage, in this run or, under
+            // the contract of `PipelineStore::load`, in the one that saved them. They read the
+            // registers wgpu's root signature gives the pipeline's layout (`hlsl::options`), and
+            // Direct3D refuses a container that does not match its own checksum.
+            unsafe {
+                device.create_shader_module_passthrough(wgpu::ShaderModuleDescriptorPassthrough {
+                    label: Some(stage.shader.label()),
+                    entry_points: Cow::Owned(vec![wgpu::PassthroughShaderEntryPoint {
+                        name: Cow::Borrowed(stage.entry_point),
+                        workgroup_size: (0, 0, 0),
+                    }]),
+                    dxil: Some(Cow::Borrowed(&code.bytes)),
+                    ..Default::default()
+                })
+            }
+        };
+        Modules {
+            vertex: module(descriptor.vertex, &self.vertex),
+            fragment: descriptor
+                .fragment
+                .zip(self.fragment.as_deref())
+                .map(|((stage, _), code)| module(stage, code)),
+        }
+    }
+}
+
+/// The bytecode kept of the engine's shaders. A clone names the same.
+#[derive(Clone, Debug)]
+pub(crate) struct Bytecode(Arc<Kept>);
+
+/// A stage is in one of the two tables, and stays there: `left` where an earlier run compiled
+/// it, `compiled` where this one did.
+#[derive(Debug)]
+struct Kept {
+    compiler: Compiler,
+    left: CrossThreadMutex<FxHashMap<Key, Left>>,
+    /// Each compiled by one thread while the others wait; one the compiler refused is not tried
+    /// again.
+    compiled: Interned<Key, Result<Arc<Code>, Arc<str>>>,
+    /// Whether the stored payload is out of date.
+    unsaved: AtomicBool,
+}
+
+/// Bytecode of an earlier run.
+#[derive(Debug)]
+struct Left {
+    code: Arc<Code>,
+    /// How many runs up to the one that saved it passed it by.
+    idle_runs: u8,
+    now: InThisRun,
+}
+
+/// What this run has done with bytecode of an earlier one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InThisRun {
+    Nothing,
+    /// It saved the bytecode as passed by once more.
+    SavedAsIdle,
+    Used,
+}
+
+/// A payload that does not divide into entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Malformed;
+
+impl Bytecode {
+    /// Nothing kept yet, and `compiler` for what is asked.
+    pub(crate) fn empty(compiler: Compiler) -> Self {
+        Self::with(compiler, FxHashMap::default())
+    }
+
+    /// What [`Self::unsaved_payload`] wrote in an earlier run with `compiler`.
+    pub(crate) fn from_payload(compiler: Compiler, payload: &[u8]) -> Result<Self, Malformed> {
+        let mut left = FxHashMap::default();
+        let mut rest = payload;
+        while !rest.is_empty() {
+            let (key, after) = rest
+                .split_first_chunk::<{ Key::BYTES }>()
+                .ok_or(Malformed)?;
+            let ([idle_runs], after) = after.split_first_chunk::<1>().ok_or(Malformed)?;
+            let (len, after) = after.split_first_chunk::<4>().ok_or(Malformed)?;
+            let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| Malformed)?;
+            let (bytes, after) = after.split_at_checked(len).ok_or(Malformed)?;
+            if bytes.is_empty() {
+                return Err(Malformed);
+            }
+            left.insert(
+                Key(*key),
+                Left {
+                    code: Code::new(bytes.into()),
+                    idle_runs: *idle_runs,
+                    now: InThisRun::Nothing,
+                },
+            );
+            rest = after;
+        }
+        Ok(Self::with(compiler, left))
+    }
+
+    fn with(compiler: Compiler, left: FxHashMap<Key, Left>) -> Self {
+        Self(Arc::new(Kept {
+            compiler,
+            left: CrossThreadMutex::new(left),
+            compiled: Interned::default(),
+            unsaved: AtomicBool::new(false),
+        }))
+    }
+
+    /// What the bytecode is saved under ([`Compiler::name`]).
+    pub(crate) fn compiler_name(&self) -> &str {
+        self.0.compiler.name()
+    }
+
+    /// The bytecode of the stages of a pipeline of `descriptor` that binds `groups`.
+    pub(super) fn stages(
+        &self,
+        groups: &[Group<'_>],
+        descriptor: &PipelineDescriptor<'_>,
+    ) -> Result<Stages, LeftToWgpu> {
+        let multisampled = descriptor.multisample.count > 1;
+        let vertex_shader = descriptor.vertex.shader.parsed()?;
+        let vertex = ParsedStage {
+            parsed: &vertex_shader,
+            stage: descriptor.vertex,
+        };
+        let fragment_shader = descriptor
+            .fragment
+            .map(|(stage, _)| Ok::<_, NotWritten>((stage.shader.parsed()?, stage)))
+            .transpose()?;
+        let fragment = fragment_shader.as_ref().map(|(parsed, stage)| ParsedStage {
+            parsed,
+            stage: *stage,
+        });
+        let vertex = hlsl::vertex(groups, vertex, fragment, multisampled)?;
+        let fragment = fragment
+            .map(|fragment| hlsl::fragment(groups, fragment, multisampled))
+            .transpose()?;
+        let vertex = self.code(&vertex);
+        let fragment = fragment.map(|hlsl| self.code(&hlsl)).transpose();
+        Ok(Stages {
+            vertex: vertex?,
+            fragment: fragment?,
+        })
+    }
+
+    /// The bytecode of `hlsl`: what an earlier run or this one kept, or compiled now.
+    fn code(&self, hlsl: &Hlsl) -> Result<Arc<Code>, LeftToWgpu> {
+        let key = Key::of(hlsl);
+        let code = match self.left(key) {
+            Some(code) => code,
+            None => self.compiled(key, hlsl).map_err(LeftToWgpu::NotCompiled)?,
+        };
+        match code.refused.get() {
+            Some(reason) => Err(LeftToWgpu::Refused(Arc::clone(reason))),
+            None => Ok(code),
+        }
+    }
+
+    /// The bytecode an earlier run left of the stage of `key`, which this run uses from now on.
+    fn left(&self, key: Key) -> Option<Arc<Code>> {
+        let mut table = self.0.left.lock();
+        let left = table.get_mut(&key)?;
+        let before = std::mem::replace(&mut left.now, InThisRun::Used);
+        let code = Arc::clone(&left.code);
+        drop(table);
+        if before == InThisRun::SavedAsIdle {
+            self.save_again();
+        }
+        Some(code)
+    }
+
+    /// The bytecode of `hlsl`, whose key is `key`, compiled the first time this run asks.
+    fn compiled(&self, key: Key, hlsl: &Hlsl) -> Result<Arc<Code>, Arc<str>> {
+        let kept = &*self.0;
+        let (code, found) = kept.compiled.get_or_build(key, || {
+            (kept.compiler.compile)(hlsl)
+                .map(Code::new)
+                .map_err(Arc::from)
+        });
+        if found == Found::Built && code.is_ok() {
+            // Once the table has it: a save on another thread that sees this finds the code there.
+            self.save_again();
+        }
+        code
+    }
+
+    /// What an earlier run left, and `compiler` for the rest.
+    #[cfg(all(test, feature = "testing", windows))]
+    pub(crate) fn compiled_by(&self, compiler: Compiler) -> Self {
+        Self::with(compiler, std::mem::take(&mut *self.0.left.lock()))
+    }
+
+    /// Whether the bytecode of `hlsl`, which there is, has to be compiled to be had.
+    #[cfg(all(test, feature = "testing", not(windows)))]
+    pub(crate) fn compiles(&self, hlsl: &Hlsl) -> bool {
+        let before = self.0.compiled.built().len();
+        assert!(self.code(hlsl).is_ok());
+        self.0.compiled.built().len() > before
+    }
+
+    /// Has no pipeline created from `stages` again, in this run or a later one, for `reason`.
+    pub(super) fn refuse(&self, stages: &Stages, reason: &Arc<str>) {
+        for code in [Some(&stages.vertex), stages.fragment.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            // The first reason stays.
+            let _ = code.refused.set(Arc::clone(reason));
+        }
+        self.save_again();
+    }
+
+    /// Has the next [`Self::unsaved_payload`] answer, whatever was saved before.
+    pub(crate) fn save_again(&self) {
+        self.0.unsaved.store(true, Ordering::Release);
+    }
+
+    /// What to save for the next run, where what is saved no longer is that: since the last call
+    /// this run compiled something, used what it had saved as passed by, or had bytecode refused.
+    /// What the run used comes first, then what earlier runs left, the latest used first, as far
+    /// as [`MAX_PAYLOAD_BYTES`] goes.
+    pub(crate) fn unsaved_payload(&self) -> Option<Vec<u8>> {
+        let kept = &*self.0;
+        if !kept.unsaved.swap(false, Ordering::Acquire) {
+            return None;
+        }
+        let mut entries: Vec<_> = kept
+            .compiled
+            .built()
+            .into_iter()
+            .filter_map(|(key, code)| Some((0, key, code.ok()?)))
+            .collect();
+        let mut table = kept.left.lock();
+        entries.extend(table.iter_mut().map(|(key, left)| {
+            let idle_runs = if left.now == InThisRun::Used {
+                0
+            } else {
+                left.now = InThisRun::SavedAsIdle;
+                left.idle_runs.saturating_add(1)
+            };
+            (idle_runs, *key, Arc::clone(&left.code))
+        }));
+        drop(table);
+        entries.retain(|(idle_runs, _, code)| {
+            *idle_runs <= MAX_IDLE_RUNS && code.refused.get().is_none()
+        });
+        entries.sort_unstable_by_key(|(idle_runs, key, _)| (*idle_runs, *key));
+        let mut payload = Payload::default();
+        for (idle_runs, key, code) in &entries {
+            payload.push(*key, *idle_runs, &code.bytes);
+        }
+        Some(payload.0)
+    }
+}
+
+/// Entries one after another, each its key, its idle runs, its length as `u32` little-endian
+/// and its code.
+#[derive(Default)]
+struct Payload(Vec<u8>);
+
+impl Payload {
+    /// Adds an entry, where it fits.
+    fn push(&mut self, key: Key, idle_runs: u8, bytes: &[u8]) {
+        let Ok(len) = u32::try_from(bytes.len()) else {
+            return;
+        };
+        if self.0.len() + ENTRY_HEADER_BYTES + bytes.len() > MAX_PAYLOAD_BYTES {
+            return;
+        }
+        self.0.extend_from_slice(&key.0);
+        self.0.push(idle_runs);
+        self.0.extend_from_slice(&len.to_le_bytes());
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -23,7 +23,12 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_layer::{Layer, LayerTree};
 use flui_objects::{RenderClipRect, RenderColoredBox, RenderPadding, RenderRepaintBoundary};
-use flui_painting::{paint::Paint, styling::Color};
+use flui_painting::{
+    paint::{Clip, Paint},
+    styling::Color,
+};
+use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext, FragmentOp, FragmentRecorder, PaintContext},
@@ -35,18 +40,13 @@ use flui_rendering::{
 
 use crate::common::BoxedRenderObject;
 
-/// Runs layout → compositing → paint and returns the produced layer
+/// Runs layout → paint and returns the produced layer
 /// tree.
 fn paint_frame(mut owner: PipelineOwner) -> (LayerTree, flui_rendering::pipeline::PipelineOwner) {
     owner.layout_pass().run_layout().expect("layout succeeds");
-    owner.layout_pass().into_compositing().run_compositing();
     let mut scene = SceneHost::new();
     let (painted, tree) = scene.drive(&mut owner, |owner, writer| {
-        owner
-            .layout_pass()
-            .into_compositing()
-            .into_paint()
-            .run_paint(writer)
+        owner.layout_pass().into_paint().run_paint(writer)
     });
     painted.expect("paint succeeds");
     let tree = tree.expect("run_paint must produce a layer tree");
@@ -225,7 +225,10 @@ pub(crate) fn repaint_boundary_child_splits_into_rebased_offset_layer() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let padding_id = owner.insert(Box::new(RenderPadding::all(5.0)) as BoxedRenderObject);
     let boundary_id = owner
-        .insert_child_render_object(padding_id, Box::new(RenderRepaintBoundary::new()))
+        .insert_child_render_object::<BoxProtocol>(
+            padding_id,
+            Box::new(Mounted::new(RenderRepaintBoundary)),
+        )
         .expect("boundary insert");
     owner
         .insert_child_render_object(boundary_id, Box::new(RenderColoredBox::red(40.0, 40.0)))
@@ -259,7 +262,8 @@ pub(crate) fn repaint_boundary_child_splits_into_rebased_offset_layer() {
 
 pub(crate) fn clip_rect_object_brackets_child_in_clip_layer() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let clip_id = owner.insert(Box::new(RenderClipRect::hard_edge()) as BoxedRenderObject);
+    let clip_id = owner
+        .insert(Box::new(Mounted::new(RenderClipRect::new(Clip::HardEdge))) as BoxedRenderObject);
     owner
         .insert_child_render_object(clip_id, Box::new(RenderColoredBox::red(40.0, 40.0)))
         .expect("colored insert");

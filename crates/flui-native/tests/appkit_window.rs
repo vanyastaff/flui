@@ -3,11 +3,17 @@
 //!
 //! Its own harness: AppKit windows are built on the main thread, which a
 //! libtest worker is not. The cases build wherever the macOS target is
-//! type-checked; they run only on a Mac.
+//! type-checked; they run only on a Mac. Started with
+//! `FLUI_APPKIT_ACTIVATION_PEER` set, the binary is instead the other
+//! application of the activation case.
 
 fn main() {
     #[cfg(target_os = "macos")]
     {
+        if std::env::var_os(cases::ACTIVATION_PEER).is_some() {
+            cases::activation_peer();
+            return;
+        }
         let mut arguments = libtest_mimic::Arguments::from_args();
         // One thread: the cases run on the main thread.
         arguments.test_threads = Some(1);
@@ -24,6 +30,15 @@ fn main() {
     }
 }
 
+// A window carried from one run to the next.
+#[cfg(target_os = "macos")]
+#[path = "support/placement.rs"]
+mod placement;
+
+#[cfg(target_os = "macos")]
+#[path = "appkit_window/application.rs"]
+mod application;
+
 #[cfg(target_os = "macos")]
 mod cases {
     use std::rc::Rc;
@@ -32,19 +47,40 @@ mod cases {
     use flui_foundation::geometry::{Size, WindowMetrics};
     use flui_native::testing::appkit;
     use flui_native::{HostWindow, MacOSPlatform, Platform as _};
-    use flui_platform::{PlatformWindow, WindowCommand, WindowMaterial, WindowOptions};
+    use flui_platform::{
+        CloseDecision, PlatformWindow, WindowCommand, WindowMaterial, WindowOptions,
+    };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_conformance::{self, Readback, WindowFixture};
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
     use objc2::MainThreadMarker;
     use objc2::rc::Retained;
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSView, NSVisualEffectMaterial,
-        NSVisualEffectView, NSWindow, NSWindowOcclusionState,
+        NSApplication, NSApplicationActivationPolicy, NSRunningApplication, NSView,
+        NSVisualEffectMaterial, NSVisualEffectView, NSWindow, NSWindowOcclusionState, NSWorkspace,
     };
 
+    use super::application;
+    use super::placement::{self, Place};
+
     pub(super) const CASES: &[(&str, fn())] = &[
+        (
+            "a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consent",
+            application::a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consent,
+        ),
+        (
+            "a_link_reaches_the_running_application",
+            application::a_link_reaches_the_running_application,
+        ),
+        (
+            "a_document_reaches_the_running_application",
+            application::a_document_reaches_the_running_application,
+        ),
         ("the_appkit_window_conforms", the_appkit_window_conforms),
+        (
+            "a_window_opens_where_the_last_run_left_it",
+            a_window_opens_where_the_last_run_left_it,
+        ),
         (
             "a_window_zoomed_before_full_screen_returns_to_normal",
             a_window_zoomed_before_full_screen_returns_to_normal,
@@ -82,12 +118,32 @@ mod cases {
             a_minimized_window_is_still_shown,
         ),
         (
+            "a_minimized_window_returns_to_the_size_it_was_last_asked_for",
+            a_minimized_window_returns_to_the_size_it_was_last_asked_for,
+        ),
+        (
             "a_size_outside_the_constraints_is_held_to_them",
             a_size_outside_the_constraints_is_held_to_them,
         ),
         (
             "a_closed_window_frees_its_view",
             a_closed_window_frees_its_view,
+        ),
+        (
+            "a_close_the_handler_refuses_keeps_the_window",
+            a_close_the_handler_refuses_keeps_the_window,
+        ),
+        (
+            "a_window_is_unseen_until_its_first_frame_is_presented",
+            a_window_is_unseen_until_its_first_frame_is_presented,
+        ),
+        (
+            "the_window_sets_the_cursor_it_is_asked_for",
+            the_window_sets_the_cursor_it_is_asked_for,
+        ),
+        (
+            "keys_reach_the_window_with_their_modifiers_and_repeat",
+            keys_reach_the_window_with_their_modifiers_and_repeat,
         ),
         (
             "the_pointer_entering_and_leaving_reaches_the_view",
@@ -100,6 +156,17 @@ mod cases {
         (
             "each_display_reports_the_colour_appkit_reports",
             each_display_reports_the_colour_appkit_reports,
+        ),
+        (
+            "the_keyboard_layout_is_read_and_its_change_heard",
+            the_keyboard_layout_is_read_and_its_change_heard,
+        ),
+        // Last: one that fails before the other application yields leaves
+        // this one behind, where a later case in the same process would
+        // start.
+        (
+            "an_activation_from_behind_follows_the_systems_answer",
+            an_activation_from_behind_follows_the_systems_answer,
         ),
     ];
 
@@ -174,6 +241,54 @@ mod cases {
         }
     }
 
+    /// The host reads the current keyboard layout's localized name, which a
+    /// Mac always has, and calls the layout callback once Text Input Sources'
+    /// notice that the selected source changed reaches the run loop. The
+    /// notice is posted here rather than caused by switching the input
+    /// source, which would change the machine's settings: the case shows the
+    /// loop hears the notification, not that a switch posts it. With the
+    /// table's input position `Absent` the read is empty and the callback is
+    /// dropped unheard, so both assertions fail; that red run is owed on a
+    /// Mac.
+    #[expect(
+        unsafe_code,
+        reason = "posting a distributed notification, an `unsafe` method of its centre"
+    )]
+    fn the_keyboard_layout_is_read_and_its_change_heard() {
+        use std::cell::Cell;
+
+        use flui_native::testing::keyboard_layout;
+        use objc2_foundation::{NSDistributedNotificationCenter, NSString};
+
+        let mtm = MainThreadMarker::new().expect("the cases run on the main thread");
+        let _app = launched(mtm);
+        let platform = MacOSPlatform::try_new().expect("the AppKit platform");
+        let layout = keyboard_layout::current(&platform);
+        println!("keyboard layout: {layout:?}");
+        assert!(!layout.is_empty(), "the current keyboard layout has a name");
+
+        let heard = Rc::new(Cell::new(0_u32));
+        let counted = Rc::clone(&heard);
+        keyboard_layout::on_change(&platform, Box::new(move || counted.set(counted.get() + 1)));
+        let name =
+            NSString::from_str("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged");
+        // SAFETY: the notice carries no user info, so none of the wrong type.
+        // Delivered immediately: the centre suspends delivery to an inactive
+        // application otherwise.
+        unsafe {
+            NSDistributedNotificationCenter::defaultCenter()
+                .postNotificationName_object_userInfo_deliverImmediately(&name, None, None, true);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while heard.get() == 0 && Instant::now() < deadline {
+            appkit::run_for(Duration::from_millis(50));
+        }
+        assert!(
+            heard.get() >= 1,
+            "the layout callback heard the change once the run loop turned"
+        );
+    }
+
     /// The application as `MacOSPlatform::run` makes it before its loop: a
     /// regular application that has finished launching and is active, so its
     /// window can become key and enter full screen.
@@ -181,9 +296,15 @@ mod cases {
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         app.finishLaunching();
+        take_the_front(&app);
+        app
+    }
+
+    /// Bring `app` in front of every other application, as the start of
+    /// `MacOSPlatform::run` does.
+    fn take_the_front(app: &NSApplication) {
         #[expect(deprecated, reason = "the call `MacOSPlatform::run` makes")]
         app.activateIgnoringOtherApps(true);
-        app
     }
 
     /// The FLUI view an open FLUI window's raw handle names.
@@ -437,15 +558,18 @@ mod cases {
 
     /// A shown AppKit window, settled.
     fn open(title: &str) -> AppKitFixture {
+        open_with(|_| WindowOptions::default().title(title))
+    }
+
+    /// A shown AppKit window with the options `options` gives for its platform,
+    /// settled.
+    fn open_with(options: impl FnOnce(&MacOSPlatform) -> WindowOptions) -> AppKitFixture {
         let mtm = MainThreadMarker::new().expect("the cases run on the main thread");
         let app = launched(mtm);
         let platform = MacOSPlatform::try_new().expect("the AppKit platform");
         let handler = RecordingWindowHandler::new();
         let window = platform
-            .open_window(
-                WindowOptions::default().title(title),
-                Rc::clone(&handler) as _,
-            )
+            .open_window(options(&platform), Rc::clone(&handler) as _)
             .expect("an AppKit window opens");
         let ns_window = ns_window_of(window.as_ref());
         let mut fixture = AppKitFixture {
@@ -464,6 +588,43 @@ mod cases {
     fn the_appkit_window_conforms() {
         let mut fixture = open("window conformance");
         window_conformance::assert_conforms(&mut fixture);
+    }
+
+    /// A window left normal, zoomed or full screen opens in the next run in
+    /// that mode, over the size and place it had in normal mode: a window in
+    /// full screen has no title bar, and what it returns to has one.
+    fn a_window_opens_where_the_last_run_left_it() {
+        use flui_platform::WindowMode::{Fullscreen, Maximized, Normal};
+
+        for left_in in [Normal, Maximized, Fullscreen] {
+            let mut last = open_with(|platform| placement::first_run(platform));
+            let was = Place::of(&last.platform, &last.window.state());
+            if left_in != Normal {
+                last.window
+                    .admit_and_apply(WindowCommand::SetMode(left_in))
+                    .unwrap_or_else(|refusal| panic!("SetMode({left_in:?}): {refusal:?}"));
+                last.settle();
+            }
+            let left = last.window.state();
+            assert_eq!(left.mode, left_in);
+            Place::of(&last.platform, &left).assert_same(&was, "left");
+            let stored = placement::remember(&last.platform, &left);
+            drop(last);
+
+            let mut next = open_with(|platform| placement::next_run(platform, &stored));
+            let state = next.window.state();
+            assert_eq!(state.mode, left_in, "opened in the mode it was left in");
+            Place::of(&next.platform, &state).assert_same(&was, "opened");
+            if left_in != Normal {
+                next.window
+                    .admit_and_apply(WindowCommand::SetMode(Normal))
+                    .unwrap_or_else(|refusal| panic!("SetMode(Normal): {refusal:?}"));
+                next.settle();
+            }
+            let state = next.window.state();
+            assert_eq!(state.mode, Normal);
+            Place::of(&next.platform, &state).assert_same(&was, "in normal mode");
+        }
     }
 
     /// A redraw asked for on another thread is queued for the main thread,
@@ -629,6 +790,572 @@ mod cases {
         assert!(state.visible, "a minimized window reads as shown");
     }
 
+    /// A window resized while it is in the Dock takes the size there, and its
+    /// snapshot says at once that it returns to it.
+    fn a_minimized_window_returns_to_the_size_it_was_last_asked_for() {
+        use flui_foundation::geometry::Size;
+        use flui_platform::WindowMode::{Minimized, Normal};
+
+        let mut fixture = open("resized while minimized");
+        let asked = Size::new(360.0, 280.0);
+        for command in [
+            WindowCommand::SetMode(Minimized),
+            WindowCommand::SetSize(flui_platform::WindowExtent::try_new(asked).expect("an extent")),
+        ] {
+            fixture
+                .window
+                .admit_and_apply(command.clone())
+                .unwrap_or_else(|refusal| panic!("{command:?} was refused: {refusal:?}"));
+            fixture.settle();
+        }
+        let state = fixture.window.state();
+        assert_eq!(state.mode, Minimized);
+        let normal = state.normal_geometry.expect("it returns somewhere");
+        assert_eq!(normal.content_size(), asked);
+
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::SetMode(Normal))
+            .unwrap_or_else(|refusal| panic!("SetMode(Normal) was refused: {refusal:?}"));
+        fixture.settle();
+        let state = fixture.window.state();
+        assert_eq!(state.mode, Normal);
+        assert_eq!(state.content_size, asked);
+    }
+
+    /// `Activate` while the application is in front makes the window key and
+    /// asks for no attention. While another application is in front, one that
+    /// handed this one no turn, it asks AppKit to bring the application
+    /// forward, and the system decides ([`Answer`]). Whatever it decides, the
+    /// window has the keyboard only while its application has the front, and
+    /// an application left behind asks for the user's attention once, by the
+    /// Dock icon. It asks for none when its window takes the keyboard before
+    /// the system's answer is due (even if it loses it again), when the
+    /// application comes forward, or when its window closes first, and an
+    /// `Activate` made in front asks for none even when the application goes
+    /// behind before the answer is due.
+    ///
+    /// Where the other application cannot take the front the case cannot
+    /// verify, and fails when `FLUI_REQUIRE_APPKIT_FRONT` is set. It prints
+    /// each answer of the system, which the nightly run keeps.
+    fn an_activation_from_behind_follows_the_systems_answer() {
+        use objc2::sel;
+        use objc2_foundation::NSObjectProtocol as _;
+
+        let mut fixture = open("activated from behind");
+        let asked = attention_requests(|| activate(&mut fixture));
+        assert!(fixture.app.isActive(), "the application is in front");
+        assert!(
+            fixture.ns_window.isKeyWindow(),
+            "the window took the keyboard"
+        );
+        assert!(
+            asked.is_empty(),
+            "an application in front asks for no attention: {asked:?}"
+        );
+
+        if !NSRunningApplication::currentApplication()
+            .respondsToSelector(sel!(activateFromApplication:options:))
+        {
+            cannot_verify("cooperative activation is macOS 14 on");
+            return;
+        }
+        let mut peer = Peer::start();
+        if !peer.take_the_front_from(&fixture.app) {
+            cannot_verify("the other application did not take the front");
+            return;
+        }
+
+        // The system's choice, and the window follows it.
+        let (answer, asked) = ask_from_behind(&fixture.app, || {
+            command(&fixture, WindowCommand::Activate);
+        });
+        assert_eq!(
+            fixture.ns_window.isKeyWindow(),
+            fixture.app.isActive(),
+            "the window has the keyboard only with the front, which {} has",
+            in_front()
+        );
+        assert_attention(answer, &asked, "one window asked");
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
+
+        // Hidden, then minimized, before the system's answer was due: a
+        // window put away asks for no attention.
+        let asked = attention_requests(|| {
+            command(&fixture, WindowCommand::Activate);
+            command(&fixture, WindowCommand::Hide);
+            appkit::run_for(Duration::from_millis(600));
+        });
+        assert!(
+            asked.is_empty(),
+            "a hidden window asks for no attention: {asked:?}"
+        );
+        command(&fixture, WindowCommand::Show);
+        fixture.settle();
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
+        let asked = attention_requests(|| {
+            command(&fixture, WindowCommand::Activate);
+            command(
+                &fixture,
+                WindowCommand::SetMode(flui_platform::WindowMode::Minimized),
+            );
+            appkit::run_for(Duration::from_millis(600));
+        });
+        assert!(
+            asked.is_empty(),
+            "a minimized window asks for no attention: {asked:?}"
+        );
+        command(
+            &fixture,
+            WindowCommand::SetMode(flui_platform::WindowMode::Normal),
+        );
+        fixture.settle();
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
+
+        // Two windows ask together: the application owes one request, and the
+        // newer window put away leaves the older one's standing.
+        let second = fixture
+            .platform
+            .open_window(
+                WindowOptions::default().title("activated second"),
+                RecordingWindowHandler::new() as _,
+            )
+            .expect("a second AppKit window opens");
+        fixture.settle();
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
+        let (answer, asked) = ask_from_behind(&fixture.app, || {
+            command(&fixture, WindowCommand::Activate);
+            command_to(&*second, WindowCommand::Activate);
+        });
+        assert_attention(answer, &asked, "two windows of one application asked");
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
+        let (answer, asked) = ask_from_behind(&fixture.app, || {
+            command(&fixture, WindowCommand::Activate);
+            command_to(&*second, WindowCommand::Activate);
+            command_to(&*second, WindowCommand::Hide);
+        });
+        assert_attention(answer, &asked, "the older window still asks");
+        second.close_for_cleanup();
+        fixture.settle();
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
+
+        // The window took the keyboard and lost it again before the system's
+        // answer was due. The key-window notices are the delegate's own, sent
+        // by hand: a real hand-over and back cannot be timed inside the wait.
+        // An application left behind is what shows that they settle the
+        // request; one that comes forward asks for nothing either way.
+        let (answer, asked) = ask_from_behind(&fixture.app, || {
+            command(&fixture, WindowCommand::Activate);
+            key_window_notice(&fixture.ns_window, true);
+            key_window_notice(&fixture.ns_window, false);
+        });
+        assert!(
+            asked.is_empty(),
+            "a window that took the keyboard meanwhile asks for no attention: {asked:?}, {answer:?}"
+        );
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
+
+        // Granted before the system's answer was due: the other application
+        // hands the front over, and the window takes the keyboard.
+        let asked = attention_requests(|| {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::Activate)
+                .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
+            assert_eq!(
+                peer.ask(&format!("front {}", std::process::id())),
+                "fronted"
+            );
+            fixture.settle();
+        });
+        assert!(
+            fixture.app.isActive(),
+            "the other application handed the front over"
+        );
+        assert!(
+            fixture.ns_window.isKeyWindow(),
+            "the window took the keyboard"
+        );
+        assert!(
+            asked.is_empty(),
+            "an application that came forward asks for no attention: {asked:?}"
+        );
+
+        // In front when asked, behind before the system's answer was due: an
+        // `Activate` the application in front made owes nothing.
+        let mut behind = false;
+        let asked = attention_requests(|| {
+            command(&fixture, WindowCommand::Activate);
+            behind = peer.take_the_front_from(&fixture.app);
+            appkit::run_for(Duration::from_millis(600));
+        });
+        if !behind {
+            cannot_verify("the other application did not take the front again");
+            return;
+        }
+        assert!(
+            asked.is_empty(),
+            "an Activate made in front asks for no attention: {asked:?}"
+        );
+
+        // Closed before the system's answer was due.
+        if !peer.take_the_front_from(&fixture.app) {
+            cannot_verify("the other application did not take the front again");
+            return;
+        }
+        let asked = attention_requests(|| {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::Activate)
+                .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
+            fixture.window.close_for_cleanup();
+            appkit::run_for(Duration::from_millis(600));
+        });
+        assert!(
+            asked.is_empty(),
+            "a closed window asks for no attention: {asked:?}"
+        );
+    }
+
+    /// The case cannot verify on this host: say so, and fail where the run
+    /// must verify it (`FLUI_REQUIRE_APPKIT_FRONT`).
+    fn cannot_verify(why: &str) {
+        let front = in_front();
+        assert!(
+            std::env::var_os("FLUI_REQUIRE_APPKIT_FRONT").is_none(),
+            "FLUI_REQUIRE_APPKIT_FRONT is set and {why}: {front} is in front"
+        );
+        eprintln!("CANNOT_VERIFY: {why}: {front} is in front");
+    }
+
+    /// The application the system has in front, for a message.
+    fn in_front() -> String {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map_or_else(
+                || "no application".to_owned(),
+                |app| {
+                    let name = app.localizedName().map(|name| name.to_string());
+                    format!(
+                        "{} (process {})",
+                        name.as_deref().unwrap_or("an application without a name"),
+                        app.processIdentifier()
+                    )
+                },
+            )
+    }
+
+    /// What the system answered an `Activate` made while another application
+    /// is in front. AppKit returns no answer, and neither one is certain: the
+    /// system "dynamically determines whether to grant activation state based
+    /// on the context" (Apple, "Passing control from one app to another with
+    /// cooperative activation"). On one hosted runner (macOS 26.7.3) the same
+    /// binary found the other application still in front in one run and not
+    /// in a later one.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Answer {
+        /// The application came forward this long after the first request.
+        CameForward(Duration),
+        /// It was behind for as long as the case watched.
+        StayedBehind,
+    }
+
+    /// `asking` run while another application is in front, then AppKit until
+    /// the system's answer is long due: the answer, and the requests for the
+    /// user's attention made meanwhile.
+    fn ask_from_behind(app: &NSApplication, asking: impl FnOnce()) -> (Answer, Vec<String>) {
+        let mut answer = Answer::StayedBehind;
+        let asked = attention_requests(|| {
+            let start = Instant::now();
+            asking();
+            while start.elapsed() < Duration::from_millis(600) {
+                appkit::run_for(Duration::from_millis(10));
+                if answer == Answer::StayedBehind && app.isActive() {
+                    answer = Answer::CameForward(start.elapsed());
+                }
+            }
+        });
+        eprintln!(
+            "asked from behind: {answer:?}, attention {asked:?}, {} is in front",
+            in_front()
+        );
+        (answer, asked)
+    }
+
+    /// Checks the requests for attention that go with `answer`: one from an
+    /// application left behind, none from one that came forward before its
+    /// request was due.
+    #[track_caller]
+    fn assert_attention(answer: Answer, asked: &[String], who: &str) {
+        /// Below the host's wait for the answer (250 ms) by more than one
+        /// turn of the loop that watches: an application that came forward
+        /// later may have asked first, and coming forward ends the request.
+        const IN_TIME: Duration = Duration::from_millis(200);
+
+        match answer {
+            Answer::StayedBehind => assert_eq!(
+                asked,
+                ["informational"],
+                "{who}, and the application stayed behind: it asks for attention once"
+            ),
+            Answer::CameForward(after) if after < IN_TIME => assert!(
+                asked.is_empty(),
+                "{who}, and the application came forward after {after:?}: it asks for none"
+            ),
+            Answer::CameForward(after) => assert!(
+                asked.len() <= 1,
+                "{who}, and the application came forward after {after:?}: it asked {asked:?}"
+            ),
+        }
+    }
+
+    /// The window delegate's notice that the window became (`key`) or stopped
+    /// being the key window, as AppKit sends it.
+    #[expect(unsafe_code, reason = "the window delegate's key-window notices")]
+    fn key_window_notice(window: &NSWindow, key: bool) {
+        use objc2::msg_send;
+        use objc2_foundation::{NSNotification, NSString};
+
+        let delegate = window.delegate().expect("the window has its delegate");
+        let name = NSString::from_str(if key {
+            "NSWindowDidBecomeKeyNotification"
+        } else {
+            "NSWindowDidResignKeyNotification"
+        });
+        // SAFETY: FLUI's window delegate implements both methods, each taking
+        // the notification and returning nothing; the notification names no
+        // object.
+        unsafe {
+            let notice = NSNotification::notificationWithName_object(&name, None);
+            if key {
+                let () = msg_send![&*delegate, windowDidBecomeKey: &*notice];
+            } else {
+                let () = msg_send![&*delegate, windowDidResignKey: &*notice];
+            }
+        }
+    }
+
+    /// `command` applied to the fixture's window.
+    fn command(fixture: &AppKitFixture, command: WindowCommand) {
+        command_to(&*fixture.window, command);
+    }
+
+    /// `command` applied to `window`.
+    fn command_to(window: &dyn HostWindow, command: WindowCommand) {
+        window
+            .admit_and_apply(command.clone())
+            .unwrap_or_else(|refusal| panic!("{command:?} was refused: {refusal:?}"));
+    }
+
+    /// The other application takes the front again where a step gave it to
+    /// this one; `false` when it could not, after saying the case cannot
+    /// verify, and the case then ends.
+    #[must_use = "a case that cannot verify ends"]
+    fn front_to(peer: &mut Peer, fixture: &AppKitFixture) -> bool {
+        let fronted = peer.take_the_front_from(&fixture.app);
+        if !fronted {
+            cannot_verify("the other application did not take the front again");
+        }
+        fronted
+    }
+
+    /// `Activate` on the fixture's window, settled.
+    fn activate(fixture: &mut AppKitFixture) {
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::Activate)
+            .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
+        fixture.settle();
+    }
+
+    /// The requests for the user's attention the application made while
+    /// `body` ran on this thread: the `kind` of each line
+    /// `flui.window.activation` writes (`window::apple::macos::attention`).
+    /// The identifier AppKit answered is not read: on macOS 27.0 it was 0 for
+    /// every informational request, which another version need not repeat.
+    fn attention_requests(body: impl FnOnce()) -> Vec<String> {
+        let ((), log) = flui_testing::log_capture::capture(body);
+        log.records()
+            .iter()
+            .filter(|record| record.target == "flui.window.activation")
+            .map(|record| {
+                record
+                    .field("kind")
+                    .expect("each line names its kind of request")
+                    .trim_matches('"')
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    /// AppKit run until `done`, for 5 s at most: whether it is.
+    fn run_until(done: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() && Instant::now() < deadline {
+            appkit::run_for(Duration::from_millis(50));
+        }
+        done()
+    }
+
+    /// The environment variable that starts this binary as the other
+    /// application of the activation case ([`activation_peer`]).
+    pub(super) const ACTIVATION_PEER: &str = "FLUI_APPKIT_ACTIVATION_PEER";
+
+    /// The other application of the activation case: a regular application
+    /// with no window, answering its starter one line at a time. It says
+    /// `ready` once launched; told `front <pid>`, while it is in front, it
+    /// hands that process the front (`activateFromApplication:options:`) and
+    /// says `fronted`. It ends when its input closes.
+    pub(super) fn activation_peer() {
+        use std::io::{BufRead as _, Write as _};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        use objc2_app_kit::NSApplicationActivationOptions;
+
+        let mtm = MainThreadMarker::new().expect("the peer runs on the main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.finishLaunching();
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut out = std::io::stdout().lock();
+        let mut say = |line: &str| {
+            writeln!(out, "{line}")
+                .and_then(|()| out.flush())
+                .expect("the starter reads the peer");
+        };
+        say("ready");
+        loop {
+            appkit::run_for(Duration::from_millis(20));
+            match lines.try_recv() {
+                Ok(line) => {
+                    let to = line
+                        .strip_prefix("front ")
+                        .and_then(|pid| pid.parse::<i32>().ok())
+                        .and_then(NSRunningApplication::runningApplicationWithProcessIdentifier);
+                    match to {
+                        Some(to) => {
+                            to.activateFromApplication_options(
+                                &NSRunningApplication::currentApplication(),
+                                NSApplicationActivationOptions::empty(),
+                            );
+                            say("fronted");
+                        }
+                        None => say("no such application"),
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => return,
+            }
+        }
+    }
+
+    /// This binary started again as [`activation_peer`]; killed when dropped.
+    struct Peer {
+        child: std::process::Child,
+        input: std::process::ChildStdin,
+        output: std::io::BufReader<std::process::ChildStdout>,
+        app: Retained<NSRunningApplication>,
+    }
+
+    impl Peer {
+        fn start() -> Self {
+            use std::process::{Command, Stdio};
+
+            let mut child = Command::new(std::env::current_exe().expect("this test binary"))
+                .env(ACTIVATION_PEER, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("the other application starts");
+            let input = child.stdin.take().expect("the peer's input is piped");
+            let output =
+                std::io::BufReader::new(child.stdout.take().expect("the peer's output is piped"));
+            let pid = i32::try_from(child.id()).expect("a process id fits a pid_t");
+            let mut app = None;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.is_none() && Instant::now() < deadline {
+                appkit::run_for(Duration::from_millis(50));
+                app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
+            }
+            let mut peer = Self {
+                child,
+                input,
+                output,
+                app: app.expect("the other application registers with the system"),
+            };
+            assert_eq!(peer.read(), "ready", "the other application launched");
+            peer
+        }
+
+        /// Hand the peer the front from `app`, as a click on it would give it,
+        /// and whether it took it within 5 s.
+        fn take_the_front_from(&mut self, app: &NSApplication) -> bool {
+            use objc2_app_kit::NSApplicationActivationOptions;
+
+            if !app.isActive() && !self.app.isActive() {
+                // A third application has the front, and only the one in front
+                // hands it over.
+                take_the_front(app);
+                run_until(|| app.isActive());
+            }
+            self.app.activateFromApplication_options(
+                &NSRunningApplication::currentApplication(),
+                NSApplicationActivationOptions::empty(),
+            );
+            run_until(|| !app.isActive() && self.app.isActive())
+        }
+
+        /// The peer's next line.
+        fn read(&mut self) -> String {
+            use std::io::BufRead as _;
+
+            let mut line = String::new();
+            self.output
+                .read_line(&mut line)
+                .expect("the peer's output reads");
+            line.trim_end().to_owned()
+        }
+
+        /// Tell the peer `line`, and its answer.
+        fn ask(&mut self, line: &str) -> String {
+            use std::io::Write as _;
+
+            writeln!(self.input, "{line}")
+                .and_then(|()| self.input.flush())
+                .expect("the peer reads its input");
+            self.read()
+        }
+    }
+
+    impl Drop for Peer {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
     /// A size outside the window's constraints is held to them, as a resize
     /// by the user is: AppKit itself applies a content size below the
     /// minimum.
@@ -701,6 +1428,150 @@ mod cases {
             view.load().is_none(),
             "the closed window's FLUI view outlived it"
         );
+    }
+
+    /// The title bar's close button asks the handler each time: a window it
+    /// keeps stays shown, and closes once it is let go.
+    fn a_close_the_handler_refuses_keeps_the_window() {
+        let mut fixture = open("a refused close");
+        fixture
+            .handler
+            .react_to_close_request(|| CloseDecision::KeepOpen);
+        fixture.close();
+        assert_eq!(fixture.handler.count(&HandlerCall::CloseRequested), 1);
+        assert_eq!(fixture.handler.count(&HandlerCall::Closed), 0);
+        assert!(fixture.ns_window.isVisible(), "the kept window is shown");
+
+        fixture
+            .handler
+            .react_to_close_request(|| CloseDecision::Close);
+        fixture.close();
+        assert_eq!(fixture.handler.count(&HandlerCall::CloseRequested), 2);
+        assert_eq!(fixture.handler.count(&HandlerCall::Closed), 1);
+        assert!(!fixture.ns_window.isVisible(), "the closed window is gone");
+    }
+
+    /// A window that waits for its first frame is ordered on screen unseen,
+    /// with its alpha at zero, until the frame is presented.
+    fn a_window_is_unseen_until_its_first_frame_is_presented() {
+        use flui_platform::WindowReveal;
+
+        let mtm = MainThreadMarker::new().expect("the cases run on the main thread");
+        let _app = launched(mtm);
+        let platform = MacOSPlatform::try_new().expect("the AppKit platform");
+        let window = platform
+            .open_window(
+                WindowOptions::default()
+                    .title("a first frame")
+                    .reveal(WindowReveal::AfterFirstFrame),
+                RecordingWindowHandler::new() as _,
+            )
+            .expect("an AppKit window opens");
+        appkit::run_for(Duration::from_millis(200));
+        let ns_window = ns_window_of(window.as_ref());
+        assert!(ns_window.isVisible(), "the window is ordered on screen");
+        assert_eq!(ns_window.alphaValue(), 0.0, "nobody sees it yet");
+        window.reveal_after_first_frame();
+        assert_eq!(ns_window.alphaValue(), 1.0, "its first frame shows it");
+        window.close_for_cleanup();
+        appkit::run_for(Duration::from_millis(100));
+    }
+
+    /// The window makes the cursor it is asked for the application's: a
+    /// system one, one that shows nothing, and an image at its size and
+    /// hotspot.
+    fn the_window_sets_the_cursor_it_is_asked_for() {
+        use flui_platform::{Cursor, CursorIcon, CursorImage};
+        use objc2_app_kit::NSCursor;
+
+        let fixture = open("a cursor");
+        let shown = |cursor: Cursor| {
+            fixture.window.set_cursor(&cursor).expect("AppKit's cursor");
+            NSCursor::currentCursor()
+        };
+        assert_eq!(shown(CursorIcon::Text.into()), NSCursor::IBeamCursor());
+        let hidden = shown(Cursor::Hidden);
+        assert_ne!(hidden, NSCursor::arrowCursor());
+        assert_ne!(hidden, NSCursor::IBeamCursor());
+        let image = CursorImage::try_new(8, 4, (6, 2), [255_u8; 8 * 4 * 4]).expect("its pixels");
+        let shown_image = shown(Cursor::Image(image));
+        let scale = fixture.ns_window.backingScaleFactor();
+        let size = shown_image.image().size();
+        assert_eq!((size.width * scale, size.height * scale), (8.0, 4.0));
+        let spot = shown_image.hotSpot();
+        assert_eq!((spot.x * scale, spot.y * scale), (6.0, 2.0));
+        assert_eq!(shown(CursorIcon::Default.into()), NSCursor::arrowCursor());
+    }
+
+    /// The keys the window server sends the window reach its handler with
+    /// what they mean, which key they are, the modifiers held and whether
+    /// they repeat, after the window's own input capabilities.
+    fn keys_reach_the_window_with_their_modifiers_and_repeat() {
+        use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers};
+        use flui_platform::{Availability, PlatformInput};
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+        use objc2_foundation::{NSPoint, NSString};
+
+        /// `kVK_ANSI_K`.
+        const K: u16 = 40;
+
+        let fixture = open("keys");
+        let inputs = fixture.handler.inputs();
+        let Some(PlatformInput::Capabilities(capabilities)) = inputs.first() else {
+            panic!("a window first hears what input it can have: {inputs:?}");
+        };
+        assert_eq!(capabilities.precise_scroll(), Availability::Native);
+        assert_eq!(capabilities.trackpad_gestures(), Availability::Native);
+
+        let view = ns_view_of(fixture.window.as_ref());
+        let text = NSString::from_str("K");
+        for (kind, repeats) in [
+            (NSEventType::KeyDown, false),
+            (NSEventType::KeyDown, true),
+            (NSEventType::KeyUp, false),
+        ] {
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind,
+                NSPoint::new(0.0, 0.0),
+                NSEventModifierFlags::Shift,
+                0.0,
+                fixture.ns_window.windowNumber(),
+                None,
+                &text,
+                &text,
+                repeats,
+                K,
+            )
+            .expect("AppKit makes a key event");
+            if kind == NSEventType::KeyDown {
+                view.keyDown(&event);
+            } else {
+                view.keyUp(&event);
+            }
+        }
+        let keys: Vec<KeyEvent> = fixture
+            .handler
+            .inputs()
+            .into_iter()
+            .filter_map(|input| match input {
+                PlatformInput::Keyboard(key) => Some(key),
+                _ => None,
+            })
+            .collect();
+        let states: Vec<KeyState> = keys.iter().map(|key| key.state).collect();
+        assert_eq!(
+            states,
+            [
+                KeyState::Down(KeyPress::First),
+                KeyState::Down(KeyPress::AutoRepeat),
+                KeyState::Up
+            ]
+        );
+        for key in &keys {
+            assert_eq!(key.key, Key::character("K"));
+            assert_eq!(key.code, Code::KeyK);
+            assert!(key.modifiers.contains(Modifiers::SHIFT), "{key:?}");
+        }
     }
 
     /// The tracking area's `mouseEntered:` and `mouseExited:` reach the view

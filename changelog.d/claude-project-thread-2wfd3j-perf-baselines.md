@@ -6,15 +6,13 @@
 
 ### Changed
 
-- CI's `test` job checks the perf baseline files of flui-rendering, flui-view, flui-widgets,
-  flui-material, flui-cupertino and the facade (the acceptance application's start, idle
-  frame and the steps a user takes from Home) on every pull request
-  (`FLUI_PERF_BASELINE=check`); `perf-gates` on main checks only their `instructions` lines,
-  counted under callgrind. The files are blessed with the
-  `test` job's features: `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest
-  run --locked --no-fail-fast --workspace --exclude flui-native --features
-  flui/material,flui/cupertino,flui/native,flui/serde --test perf`. The `test` job runs with
-  `flui/serde`, which the acceptance application's session document needs.
+- `perf.yml`, a workflow run on request, checks the perf baseline files of flui-rendering,
+  flui-view, flui-widgets, flui-material, flui-cupertino and the facade (the acceptance
+  application's start, idle frame and the steps a user takes from Home): `perf-counts` their
+  work and heap lines (`FLUI_PERF_BASELINE=check`), `perf-gates` their `instructions` lines,
+  counted under callgrind. `flui_testing::perf::BLESS_COMMAND` is the command that blesses the
+  files, and names the features they are counted with; `flui/serde`, which the acceptance
+  application's session document needs, is one of them.
 
 ### Removed
 

@@ -28,10 +28,13 @@ testing = []
 # compositor of its own (ADR-0238 §5); off by default, since no Wayland session runs OS input
 # without one.
 wayland = ["dep:reis"]
-# The Chrome lane: a web build of the app served on the loopback, driven in headless Chrome through
-# ChromeDriver's WebDriver BiDi session (trusted input, the Chrome DevTools input method, the
-# canvas's screenshot), with the agent reached through the page's export (ADR-0238 §5, ADR-0239).
-chrome = ["dep:base64", "dep:icu_segmenter", "dep:rustls", "dep:tungstenite", "dep:ureq", "dep:zip"]
+# The Chrome lane: a web build of the app served on the loopback, driven in headless Chrome over two pipes
+# of its DevTools protocol (trusted input, an input method, the
+# canvas's screenshot), with the agent reached through the page's export (ADR-0238 §5, ADR-0239, ADR-0531).
+chrome = ["dep:base64", "flui-protocol/page", "dep:icu_segmenter"]
+# The MCP server of `flui mcp`: the protocol's methods as tools, a screenshot in base64
+# (ADR-0421 §10).
+mcp = ["dep:base64"]
 
 [dependencies]
 # The wire: the method table, its parameters and outputs, the envelope and the launch contract.
@@ -52,44 +55,35 @@ flui-platform = { workspace = true, optional = true }
 # The containment of a panic out of the headless host, which ends the app, and out of a lane's
 # code on its worker (ADR-0287).
 flui-foundation = { workspace = true }
+# The choices of an exploration, from its seed.
+fastrand = { workspace = true }
 # The instants the in-process agent's conversation is polled at (std's on native targets).
 web-time = { workspace = true, optional = true }
 # Baselines, a trace's captured evidence and the Chrome lane's screenshots are PNG files: the
 # codec `image` already brings into the workspace, without `image`'s other formats. The Android
 # lane decodes a `screencap` PNG with it too.
 png = "0.18"
-# A trace's evidence is named by the SHA-256 of its bytes, so a capture taken twice is kept once;
-# the Chrome lane records a fetched ChromeDriver's, and checks a kept one's
-# before it runs.
+# A trace's evidence is named by the SHA-256 of its bytes, so a capture taken twice is kept once.
 sha2 = { workspace = true }
 # The Android lane, which runs on every host: the accessibility nodes `uiautomator dump` writes.
 roxmltree = { workspace = true }
-# The Chrome lane (`chrome`): the BiDi WebSocket to a ChromeDriver on the loopback, so the client
-# handshake alone and no TLS (the version `flui-cli`'s browser relay speaks); a screenshot's base64;
-# text typed a grapheme cluster at a time, the unit a WebDriver key action takes, as ICU4X segments
-# it (FLUI's one Unicode source, ADR-0416 §6).
-tungstenite = { version = "0.30", default-features = false, features = [
-    "handshake",
-], optional = true }
+# The Chrome lane (`chrome`): a screenshot's base64; text typed a grapheme cluster at a time, as ICU4X
+# segments it (FLUI's one Unicode source, ADR-0416 §6).
 base64 = { version = "0.23", optional = true }
 icu_segmenter = { workspace = true, optional = true }
-# The one ChromeDriver archive fetched from Chrome for Testing when the launch allows it (rustls
-# with the platform's verifier, as `flui-cli` fetches), and the WebDriver session ChromeDriver
-# opens over HTTP on the loopback; the archive's deflated entry.
-ureq = { workspace = true, optional = true }
-rustls = { workspace = true, features = ["std", "aws_lc_rs"], optional = true }
-zip = { workspace = true, features = ["deflate-flate2-zlib-rs"], optional = true }
 
 # Local sockets: a named pipe on Windows, a Unix domain socket elsewhere.
 [target.'cfg(any(unix, windows))'.dependencies]
 interprocess = { workspace = true }
-
-# The private directory a launched app's Unix socket lives in.
-[target.'cfg(unix)'.dependencies]
+# The private directory a launched app's Unix socket lives in, and the profile of the Chrome lane's browser.
 tempfile = { workspace = true }
-# The user id that names the private directory of the OS-input lock; on Linux, the process group
-# and parent-death signal a launched app starts with.
-rustix = { workspace = true, features = ["process"] }
+
+[target.'cfg(unix)'.dependencies]
+# The user id that names the private directory of the OS-input lock, and the process group a launched
+# app is in; how the session file is opened.
+rustix = { workspace = true, features = ["fs", "process"] }
+# The dispositions of the signals held back while OS input is out.
+libc = { workspace = true }
 
 # The Linux lanes. X11: the X server's own protocol in pure Rust (no libxcb), with XTEST for input,
 # XInput 2 for the guard's raw events, X-Resource for the process a window's client runs in, and
@@ -99,7 +93,7 @@ rustix = { workspace = true, features = ["process"] }
 # `futures-lite`'s `block_on` on the lane's thread; the Wayland lane's portal goes over the same
 # connection type.
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { workspace = true, features = ["xtest", "xinput", "res"] }
+x11rb = { workspace = true, features = ["xtest", "xinput", "xkb", "res"] }
 atspi = { version = "0.30", default-features = false, features = ["proxies", "zbus"] }
 async-io = "2.6"
 futures-lite = "2.6"
@@ -127,7 +121,9 @@ windows = { workspace = true, features = [
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
@@ -191,7 +187,7 @@ objc2-core-graphics = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-flui-driver = { path = ".", features = ["chrome", "headless", "testing", "wayland"] }
+flui-driver = { path = ".", features = ["chrome", "headless", "mcp", "testing", "wayland"] }
 flui-foundation = { workspace = true }
 # `testing::ScriptedPipe` for the test of how a line is written to the app.
 flui-protocol = { workspace = true, features = ["serde", "schemars", "testing"] }
@@ -205,10 +201,8 @@ flui-widgets = { workspace = true }
 flui-runtime = { workspace = true }
 flui-interaction = { workspace = true }
 tempfile = { workspace = true }
-# The Chrome lane's tests: the screenshots its stand-in browser answers with, and the ChromeDriver
-# archive its stand-in Chrome for Testing serves.
+# The Chrome lane's tests: the screenshots its stand-in browser answers with.
 base64 = "0.23"
-zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 # The scenario apps in a window (`examples/scenario_app.rs`): the Windows, macOS and X11 lanes'
 # runs only. A dev-dependency, never linked into the library, which reaches no host
@@ -225,24 +219,29 @@ objc2-core-graphics = { workspace = true, features = [
     "CGRemoteOperation",
 ] }
 
+# The recordings of real input methods: the journal's codec, which replays one.
+[target.'cfg(any(windows, target_os = "linux"))'.dev-dependencies]
+flui-native = { workspace = true, features = ["testing"] }
+
 # The Windows tests' own foreign input.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_System_Console",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 # The X11 lane's runs start an X server of their own (`flui-native`'s Xvfb launcher, which picks a
 # free display); the X11 tests' own foreign input is a second XTEST client. The Wayland lane's
 # tests play the compositor's EIS server with `reis`'s server half.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-flui-native = { workspace = true, features = ["testing"] }
 x11rb = { workspace = true, features = ["xtest"] }
 reis = "0.7"
 enumflags2 = "0.7"
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "net"] }
 
 [[test]]
 name = "driver_it"

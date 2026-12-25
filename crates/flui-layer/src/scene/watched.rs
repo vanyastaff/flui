@@ -1,0 +1,423 @@
+//! Which of the leaders somebody watches a new version may draw elsewhere (ADR-0304 §7).
+//!
+//! Where a leader is drawn is read over its chain: the nodes from the one that publishes it up
+//! to the root, their placements, and the effects over it in their contents. A frame changes a
+//! few of them, and most watched leaders stand under none. [`WatchedLeaders`] keeps the nodes
+//! that stand over a watched leader in the version last read, each with the entries of its
+//! content that lead to one, and walks down from what a new version changes: a node placed
+//! elsewhere, an effect replaced, an entry painted under other effects. A leader under nothing
+//! of the kind is not visited.
+
+use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::content::{BoundaryContent, EntryIndex};
+use super::geometry::Geometry;
+use super::id::{NodeKey, SceneVersionId};
+use super::version::{Address, LinkUsers, NodeRecord, SceneVersion, VersionInner};
+use crate::link::LayerLink;
+
+/// The leaders somebody watches, and which of them each new version may draw elsewhere
+/// ([`Self::moved`]).
+#[derive(Debug, Default)]
+pub struct WatchedLeaders {
+    leaders: Leaders,
+    /// Every node that stands over a leader [`Place::Under`] one.
+    nodes: FxHashMap<NodeKey, Over>,
+    /// The leaders [`Place::ReadEachTime`].
+    each_time: FxHashSet<LayerLink>,
+    /// The version the places are of; `None` where there is none, or its reading did not end.
+    read: Option<SceneVersionId>,
+    /// The nodes whose leaders are yet to be marked, kept for its room.
+    walk: Vec<NodeKey>,
+}
+
+/// The watched leaders, and those of them the next version may draw elsewhere or that were
+/// not read yet.
+#[derive(Debug, Default)]
+struct Leaders {
+    /// Where the version last read has each.
+    watched: FxHashMap<LayerLink, Place>,
+    moved: FxHashSet<LayerLink>,
+}
+
+/// Where the version last read has a watched leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// No node publishes it.
+    Nowhere,
+    /// At this entry, which the root reaches through no follower: the nodes and effects over
+    /// it tell where it is drawn.
+    Under(Address),
+    /// Where more than what stands over it tells: several nodes publish it, the root does not
+    /// reach it, or it is drawn where a follower of another leader is.
+    ReadEachTime,
+}
+
+/// A node over a watched leader.
+#[derive(Debug)]
+struct Over {
+    /// The slot that names it in its parent's content; `None` for the root.
+    slot: Option<Address>,
+    /// What its content holds on the way to a watched leader, by entry.
+    holds: BTreeMap<EntryIndex, Held>,
+}
+
+/// What an entry on the way to a watched leader is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// The leader.
+    Leader(LayerLink),
+    /// The slot of a node over one.
+    Child(NodeKey),
+}
+
+impl WatchedLeaders {
+    /// Watches the leader publishing `link`, whether one does yet or not. The next
+    /// [`Self::moved`] names it.
+    pub fn watch(&mut self, link: LayerLink) {
+        if let Entry::Vacant(entry) = self.leaders.watched.entry(link) {
+            entry.insert(Place::Nowhere);
+            self.leaders.moved.insert(link);
+        }
+    }
+
+    /// Watches the leader publishing `link` no more.
+    pub fn unwatch(&mut self, link: LayerLink) {
+        if let Some(place) = self.leaders.watched.remove(&link) {
+            self.leaders.moved.remove(&link);
+            self.leave(link, place);
+        }
+    }
+
+    /// The watched leaders `after` may draw elsewhere than `before`, the version last given
+    /// here as `after`, or at another size or under another clip: each one once, in no order.
+    /// What [`SceneVersion::leader_placement`], [`leader_origin`](SceneVersion::leader_origin)
+    /// and [`leader_size`](SceneVersion::leader_size) answer for the others is the same in both.
+    ///
+    /// Without `before`, or with another version than the last, it is every one of them. So a
+    /// caller that did not come to read what a call named gives the version before it once more.
+    pub fn moved(
+        &mut self,
+        before: Option<&SceneVersion>,
+        after: &SceneVersion,
+    ) -> impl Iterator<Item = LayerLink> {
+        // Put back once `after` is read to the end: a panic on the way leaves the places of
+        // neither version, and the next call reads them all.
+        let read = self.read.take();
+        let last = before.filter(|before| {
+            read == Some(before.id())
+                && before.id().lineage() == after.id().lineage()
+                && before.inner().root == after.inner().root
+        });
+        match last {
+            Some(before) => self.compare(before.inner(), after.inner()),
+            None => self.forget_places(),
+        }
+        let moved = std::mem::take(&mut self.leaders.moved);
+        for &link in &moved {
+            let Some(stands) = self.leaders.watched.get_mut(&link) else {
+                continue;
+            };
+            let place = Place::of(link, after.inner());
+            let left = std::mem::replace(stands, place);
+            if left != place {
+                self.leave(link, left);
+                self.enter(link, place, after.inner());
+            }
+        }
+        self.leaders.moved = moved;
+        self.read = Some(after.id());
+        self.leaders.moved.drain()
+    }
+
+    /// Marks what may be drawn elsewhere in `after` than in `before`, and keeps the entries of
+    /// what stands where it did.
+    fn compare(&mut self, before: &VersionInner, after: &VersionInner) {
+        if self.leaders.watched.is_empty() {
+            return;
+        }
+        for &link in &self.each_time {
+            self.leaders.mark(link);
+        }
+        before.links.changes(&after.links, &mut |id, was, is| {
+            let published_there_still = match (leaders_of(was), leaders_of(is)) {
+                // What stands over it there tells: its node's content is another.
+                ([was], [is]) => was.node == is.node,
+                (was, is) => was == is,
+            };
+            if !published_there_still && let Some(link) = LayerLink::from_id(id) {
+                self.leaders.mark(link);
+            }
+        });
+        if !self.nodes.is_empty() {
+            before.nodes.changes(&after.nodes, &mut |_, was, is| {
+                if let Some(was) = was {
+                    self.node_changed(was, is, after);
+                }
+            });
+        }
+    }
+
+    /// Marks the leaders the node `was`, which `after` has as `is`, may draw elsewhere.
+    fn node_changed(&mut self, was: &NodeRecord, is: Option<&NodeRecord>, after: &VersionInner) {
+        let node = was.key();
+        let Some(over) = self.nodes.get(&node) else {
+            return;
+        };
+        let Some(is) = is.filter(|is| is.is(node) && is.parent() == was.parent()) else {
+            // Its subtree stands elsewhere or nowhere, and with it every node of it kept here.
+            self.uproot(node);
+            return;
+        };
+        let (old, new) = (was.content(), is.content());
+        let moved = is.placement() != was.placement();
+        if moved {
+            self.walk.push(node);
+        } else if Arc::ptr_eq(old, new) {
+            return;
+        } else if old.shares_stream(new) {
+            let mut end = 0;
+            for (at, effect) in old.effects().iter().enumerate() {
+                if effect.entry.get() >= end && !old.layer_at(at).same_effect(new.layer_at(at)) {
+                    end = effect.end();
+                    for (_, &held) in over.holds.range(effect.entry..EntryIndex::at(end)) {
+                        held.mark(&mut self.leaders, &mut self.walk);
+                    }
+                }
+            }
+        } else {
+            for (&entry, &held) in &over.holds {
+                if !(held.entry_in(node, new, after))
+                    .is_some_and(|to| same_way(old, entry, new, to))
+                {
+                    held.mark(&mut self.leaders, &mut self.walk);
+                }
+            }
+        }
+        self.mark_walked();
+        if !old.shares_stream(new) {
+            self.follow_entries(node, new, after);
+        }
+    }
+
+    /// Gives what `node` holds the entries `content`, its stream in `after`, has it at. What it
+    /// holds no more goes: that is marked, or its own change takes it out of the tree.
+    fn follow_entries(&mut self, node: NodeKey, content: &BoundaryContent, after: &VersionInner) {
+        let Some(over) = self.nodes.get_mut(&node) else {
+            return;
+        };
+        let to = |held: Held| held.entry_in(node, content, after);
+        if over.holds.iter().all(|(&at, &held)| to(held) == Some(at)) {
+            return;
+        }
+        let holds: BTreeMap<EntryIndex, Held> = std::mem::take(&mut over.holds)
+            .into_values()
+            .filter_map(|held| Some((to(held)?, held)))
+            .collect();
+        for (&entry, &held) in &holds {
+            let at = Address { node, entry };
+            match held {
+                Held::Leader(link) => {
+                    if let Some(place) = self.leaders.watched.get_mut(&link) {
+                        *place = Place::Under(at);
+                    }
+                }
+                Held::Child(child) => {
+                    if let Some(child) = self.nodes.get_mut(&child) {
+                        child.slot = Some(at);
+                    }
+                }
+            }
+        }
+        if let Some(over) = self.nodes.get_mut(&node) {
+            over.holds = holds;
+        }
+    }
+
+    /// Marks every leader, each standing nowhere until it is read.
+    fn forget_places(&mut self) {
+        self.nodes.clear();
+        self.each_time.clear();
+        self.walk.clear();
+        let Leaders { watched, moved } = &mut self.leaders;
+        for place in watched.values_mut() {
+            *place = Place::Nowhere;
+        }
+        moved.extend(watched.keys());
+    }
+
+    /// Marks the leaders under each node of the walk.
+    fn mark_walked(&mut self) {
+        while let Some(node) = self.walk.pop() {
+            let Some(over) = self.nodes.get(&node) else {
+                continue;
+            };
+            for held in over.holds.values() {
+                held.mark(&mut self.leaders, &mut self.walk);
+            }
+        }
+    }
+
+    /// Takes `node` and every node under it out of the tree, their leaders marked and standing
+    /// nowhere.
+    fn uproot(&mut self, node: NodeKey) {
+        let slot = self.nodes.get(&node).and_then(|over| over.slot);
+        self.walk.push(node);
+        while let Some(node) = self.walk.pop() {
+            let Some(over) = self.nodes.remove(&node) else {
+                continue;
+            };
+            for held in over.holds.into_values() {
+                held.mark(&mut self.leaders, &mut self.walk);
+                if let Held::Leader(link) = held
+                    && let Some(place) = self.leaders.watched.get_mut(&link)
+                {
+                    *place = Place::Nowhere;
+                }
+            }
+        }
+        if let Some(slot) = slot {
+            self.let_go(slot, Held::Child(node));
+        }
+    }
+
+    /// Puts the leader publishing `link` where `version` has it.
+    fn enter(&mut self, link: LayerLink, place: Place, version: &VersionInner) {
+        let (mut at, mut held) = match place {
+            Place::Nowhere => return,
+            Place::ReadEachTime => {
+                self.each_time.insert(link);
+                return;
+            }
+            Place::Under(at) => (at, Held::Leader(link)),
+        };
+        loop {
+            let entry = match self.nodes.entry(at.node) {
+                Entry::Occupied(over) => {
+                    over.into_mut().holds.insert(at.entry, held);
+                    return;
+                }
+                Entry::Vacant(entry) => entry,
+            };
+            let slot = version.slot_of(at.node);
+            entry.insert(Over {
+                slot,
+                holds: BTreeMap::from([(at.entry, held)]),
+            });
+            let Some(slot) = slot else {
+                return;
+            };
+            held = Held::Child(at.node);
+            at = slot;
+        }
+    }
+
+    /// Takes the leader publishing `link` from `place`.
+    fn leave(&mut self, link: LayerLink, place: Place) {
+        match place {
+            Place::Nowhere => {}
+            Place::ReadEachTime => {
+                self.each_time.remove(&link);
+            }
+            Place::Under(at) => self.let_go(at, Held::Leader(link)),
+        }
+    }
+
+    /// Takes `held` from the node that held it at `at`, and drops the node where no watched
+    /// leader stands under it any more, and each node over it that is left so.
+    fn let_go(&mut self, mut at: Address, mut held: Held) {
+        while let Entry::Occupied(mut entry) = self.nodes.entry(at.node) {
+            let over = entry.get_mut();
+            // Another may be at the entry since: the node's content was painted again.
+            if over.holds.get(&at.entry) == Some(&held) {
+                over.holds.remove(&at.entry);
+            }
+            if !over.holds.is_empty() {
+                return;
+            }
+            let Some(slot) = entry.remove().slot else {
+                return;
+            };
+            held = Held::Child(at.node);
+            at = slot;
+        }
+    }
+}
+
+impl Leaders {
+    /// Marks the leader publishing `link`, if somebody watches it.
+    fn mark(&mut self, link: LayerLink) {
+        if self.watched.contains_key(&link) {
+            self.moved.insert(link);
+        }
+    }
+}
+
+impl Held {
+    /// Marks the leader, or puts the node in `walk`.
+    fn mark(self, leaders: &mut Leaders, walk: &mut Vec<NodeKey>) {
+        match self {
+            Self::Leader(link) => leaders.mark(link),
+            Self::Child(node) => walk.push(node),
+        }
+    }
+
+    /// The entry `content`, that of `node` in `version`, has it at.
+    fn entry_in(
+        self,
+        node: NodeKey,
+        content: &BoundaryContent,
+        version: &VersionInner,
+    ) -> Option<EntryIndex> {
+        match self {
+            Self::Leader(link) => match leaders_of(version.links.get(link.id())) {
+                [at] if at.node == node => Some(at.entry),
+                _ => None,
+            },
+            Self::Child(child) => content.slot_entry(child),
+        }
+    }
+}
+
+impl Place {
+    /// Where `version` has the leader publishing `link`.
+    fn of(link: LayerLink, version: &VersionInner) -> Self {
+        match leaders_of(version.links.get(link.id())) {
+            [] => Self::Nowhere,
+            &[at] if Geometry::shown(version).stands_by_its_chain(at) => Self::Under(at),
+            _ => Self::ReadEachTime,
+        }
+    }
+}
+
+/// The entries that publish a link with `users`.
+fn leaders_of(users: Option<&LinkUsers>) -> &[Address] {
+    users.map_or_default(|users| &users.leaders[..])
+}
+
+/// Whether the effects over the entry `at` of `old`, its own included, are those over the
+/// entry `to` of `new`.
+fn same_way(old: &BoundaryContent, at: EntryIndex, new: &BoundaryContent, to: EntryIndex) -> bool {
+    let (mut at, mut to) = (at, to);
+    loop {
+        let alike = match (old.effect_layer(at), new.effect_layer(to)) {
+            (Some(was), Some(is)) => was.same_effect(is),
+            (None, None) => true,
+            _ => false,
+        };
+        if !alike {
+            return false;
+        }
+        match (
+            old.entries()[at.get()].parent(),
+            new.entries()[to.get()].parent(),
+        ) {
+            (Some(over), Some(over_new)) => (at, to) = (over, over_new),
+            (over, over_new) => return over == over_new,
+        }
+    }
+}

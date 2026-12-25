@@ -9,11 +9,12 @@ use flui_protocol::events::ReloadEvent;
 use flui_protocol::reload::{
     CodeVersion as WireVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting, ViewsBehind,
 };
-use flui_protocol::session::AppDescription;
+use flui_protocol::session::Epoch;
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
 use flui_view::dev_reload::{ReloadOutcome, RestartFailure};
 
 use super::super::Disconnect;
+use super::account::AppAccount;
 use super::launch::Launch;
 use super::transport::{self, Running};
 
@@ -22,22 +23,24 @@ use super::transport::{self, Running};
 /// [module docs](self).
 pub(crate) struct DriverAgent {
     launch: Launch,
-    app: AppDescription,
+    app: AppAccount,
     /// `Some` when the launch asked to exit when the driver goes.
     disconnect: Option<Arc<Disconnect>>,
     /// Whether the loop journals its backend: the hello lists the `native` layer then.
     records_native: bool,
+    /// Where each serving draws its epoch: the system's random source, the page's in a browser.
+    random: fn() -> Result<u32, getrandom::Error>,
     /// Between a successful bind at `attach` and `detach`.
     running: Option<Running>,
 }
 
 impl DriverAgent {
-    /// An agent for `launch`, introducing itself as `app`, recording the `native` layer when
+    /// An agent for `launch`, answering for `app`, recording the `native` layer when
     /// `records_native`. `disconnect` is
     /// what a driver's disconnect does when the launch asked to exit on one.
     pub(crate) fn new(
         launch: Launch,
-        app: AppDescription,
+        app: AppAccount,
         disconnect: Arc<Disconnect>,
         records_native: bool,
     ) -> Self {
@@ -47,12 +50,21 @@ impl DriverAgent {
             app,
             disconnect,
             records_native,
+            random: getrandom::u32,
             running: None,
         }
     }
 
+    /// The same agent with its epochs drawn from `random`.
+    #[cfg(test)]
+    pub(super) fn drawing_from(mut self, random: fn() -> Result<u32, getrandom::Error>) -> Self {
+        self.random = random;
+        self
+    }
+
     fn stop(&mut self) {
         if let Some(running) = self.running.take() {
+            self.app.answer_through(None);
             running.stop();
         }
     }
@@ -61,13 +73,26 @@ impl DriverAgent {
 impl DevAgentHook for DriverAgent {
     fn attach(&mut self) -> bool {
         self.stop();
+        let epoch = match Epoch::try_new(self.random) {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the driver agent could not tell this run from another; the app runs without \
+                     it"
+                );
+                return false;
+            }
+        };
         match transport::listen(
             &self.launch,
-            self.app.clone(),
+            epoch,
+            self.app.composed(),
             self.disconnect.clone(),
             self.records_native,
         ) {
             Ok(running) => {
+                self.app.answer_through(Some(running.service()));
                 tracing::info!("driver agent listening");
                 self.running = Some(running);
                 true

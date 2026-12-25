@@ -223,8 +223,15 @@ pub(crate) fn icon_text_sizing_keeps_box_and_glyph_together() {
                             let key = registry.prepare_run(&run).expect("real icon face");
                             for glyph in run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0) {
                                 assert_ne!(glyph.key.glyph_id(), 0, "the icon must not be tofu");
+                                // The painted key holds the run's size,
+                                // rounded to the key's step.
                                 assert_eq!(
-                                    f64::from(glyph.key.size()),
+                                    glyph.key.size(),
+                                    flui_painting::glyphs::GlyphKey::rounded_size(run.font_size()),
+                                    "the painted icon is keyed at its run's size"
+                                );
+                                assert_eq!(
+                                    f64::from(run.font_size()),
                                     expected,
                                     "painted icon retains resolved size under constraints: theme={theme_size:?}, explicit={explicit_size:?}, scaling={scaling:?}, tight={tight}"
                                 );
@@ -553,7 +560,10 @@ pub(crate) fn a_rich_text_reads_the_style_and_weight_around_it() {
         (text.expect("the paragraph has text"), adjustment)
     };
     let root_size = |text: &InlineSpan| match text {
-        InlineSpan::Text(span) => span.style.as_ref().and_then(|style| style.font_size),
+        InlineSpan::Text(span) => span
+            .style
+            .as_ref()
+            .and_then(flui_painting::typography::TextStyle::font_size),
         InlineSpan::Placeholder(_) => None,
     };
     let bold = |view: BoxedView| {
@@ -609,12 +619,12 @@ pub(crate) fn a_rich_text_reads_the_style_and_weight_around_it() {
     );
     // The tree's own spans name no such values, so each comes from its field.
     assert!(
-        described.starts_with("Text {")
+        described.starts_with("LinkedText { text: Text {")
             && described.contains("content: Rich(")
-            && ["31.5", "Center", "Rtl", "Some(7)", "on_link: true"]
+            && ["31.5", "Center", "Rtl", "Some(7)"]
                 .iter()
                 .all(|field| described.contains(field)),
-        "a Text describes its content, style, layout and whether it handles links: {described}"
+        "a text describes its content, style and layout, and that its links open: {described}"
     );
 }
 
@@ -720,9 +730,9 @@ pub(crate) fn a_named_direction_takes_no_dependency_on_the_ambient_one() {
     use flui_view::ViewExt;
     use flui_widgets::{Directionality, RichText};
 
-    // The run's `RichText` element, which reads it as it configures its render
-    // object, is the only reader of the ambient direction here, so the count
-    // of its dependents tells whether the run took the dependency.
+    // The run's element, which reads it as it configures its paragraph, is
+    // the only reader of the ambient direction here, so the count of its
+    // dependents tells whether the run took the dependency.
     for (name, view, dependents) in [
         ("Text", Text::new("abc").boxed(), 1),
         (
@@ -774,7 +784,7 @@ pub(crate) fn a_named_direction_takes_no_dependency_on_the_ambient_one() {
 /// An enclosing `DefaultTextStyle` styles a bare `Text` run: the ambient
 /// `font_size` shapes the glyphs, so the box grows with it (`text.dart:720`).
 ///
-/// Red-check: drop the `depend_on::<DefaultTextStyle, _>` read from `Text::build`
+/// Red-check: drop the `depend_on::<DefaultTextStyle, _>` read from `Text`'s paragraph
 /// — both boxes measure identically.
 pub(crate) fn an_enclosing_default_text_style_styles_a_bare_run() {
     let bare = paragraph_size(1000.0, Text::new("ambient type"));
@@ -801,9 +811,9 @@ const PLAIN: std::ops::Range<usize> = 0..6;
 const LINK: std::ops::Range<usize> = 6..10;
 const HELP: std::ops::Range<usize> = 10..15;
 
-/// `RichText` with one link between plain runs: "plain ", "link" (to
+/// A text with one link between plain runs: "plain ", "link" (to
 /// `app://terms`), then " help", whose span asks for the help cursor.
-fn linked_paragraph(opened: &Rc<RefCell<Vec<String>>>) -> flui_widgets::Text {
+fn linked_paragraph(opened: &Rc<RefCell<Vec<String>>>) -> flui_widgets::LinkedText {
     use flui_painting::typography::TextSpan;
     use flui_platform::CursorIcon;
 
@@ -826,7 +836,7 @@ fn glyph_boxes(
     use flui_objects::RenderParagraph;
 
     let boxes = laid.pipeline_owner().with(|owner| {
-        // The one concrete render object `RichText` mounts, reached through
+        // The one concrete render object a text mounts, reached through
         // the storage layer's erasure.
         let render = owner
             .render_tree()
@@ -928,9 +938,10 @@ pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
             "theme {color:?}/{opacity:?}: one shadow under the glyph: {shadows:?}"
         );
         assert_eq!(shadows[0].1, Color::RED, "the shadow keeps its own colour");
-        let DrawOp::Paragraph { color: painted, .. } = &ops[glyph].op else {
+        let DrawOp::Paragraph { fill, .. } = &ops[glyph].op else {
             unreachable!("found by position above");
         };
+        let painted = fill.color().expect("an icon has one colour");
         assert!(
             (painted.opacity() - alpha).abs() < 0.01,
             "theme {color:?}/{opacity:?}: glyph alpha {} instead of {alpha}",
@@ -1481,8 +1492,12 @@ pub(crate) fn select_opens_a_link_and_space_activates_nothing_around_it() {
 /// A link that `max_lines` cut is no Tab stop: it shows nothing to focus,
 /// ring or announce. The link the line keeps still is one.
 ///
+/// It stays none when it links elsewhere: no glyph moves, but the paragraph
+/// is laid out for its new links and reports them.
+///
 /// Red-check: leave every link focusable (Tab stops on the cut link and
-/// Enter opens it).
+/// Enter opens it), or ask for no layout when only the links change (the
+/// link that replaced the cut one is a stop).
 pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
     use flui_painting::typography::TextSpan;
     use flui_view::ViewExt;
@@ -1490,42 +1505,138 @@ pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
 
     let opened = Rc::new(RefCell::new(Vec::new()));
     let after = Rc::new(std::cell::Cell::new(0));
-    let (record, pressed) = (Rc::clone(&opened), Rc::clone(&after));
-    let mut t = Tester::mount(loose_space(
-        400.0,
-        Column::new(vec![
-            RawButton::new(Text::new("before"))
-                .on_pressed(|_ctx| {})
-                .boxed(),
-            SizedBox::new(80.0, 100.0)
-                .child(
-                    Text::rich(
-                        TextSpan::new("")
-                            .with_child(TextSpan::new("shown").with_link("app://shown"))
-                            .with_child(TextSpan::new(" and a long run of words before "))
-                            .with_child(TextSpan::new("cut").with_link("app://cut")),
+    let page = |cut: &'static str| {
+        let (record, pressed) = (Rc::clone(&opened), Rc::clone(&after));
+        loose_space(
+            400.0,
+            Column::new(vec![
+                RawButton::new(Text::new("before"))
+                    .on_pressed(|_ctx| {})
+                    .boxed(),
+                SizedBox::new(80.0, 100.0)
+                    .child(
+                        Text::rich(
+                            TextSpan::new("")
+                                .with_child(TextSpan::new("shown").with_link("app://shown"))
+                                .with_child(TextSpan::new(" and a long run of words before "))
+                                .with_child(TextSpan::new("cut").with_link(cut)),
+                        )
+                        .max_lines(1)
+                        .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
                     )
-                    .max_lines(1)
-                    .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
-                )
-                .boxed(),
-            RawButton::new(Text::new("after"))
-                .on_pressed(move |_ctx| pressed.set(pressed.get() + 1))
-                .boxed(),
-        ]),
-    ));
+                    .boxed(),
+                RawButton::new(Text::new("after"))
+                    .on_pressed(move |_ctx| pressed.set(pressed.get() + 1))
+                    .boxed(),
+            ]),
+        )
+    };
+    let mut t = Tester::mount(page("app://cut"));
 
     t.press_keys(&["Tab", "Tab", "Enter"]);
     assert_eq!(*opened.borrow(), ["app://shown"], "the kept link is a stop");
     t.press_keys(&["Tab", "Enter"]);
     assert_eq!(after.get(), 1, "the next stop is the button after");
     assert_eq!(opened.borrow().len(), 1, "the cut link never opened");
+
+    t.replace_root(page("app://elsewhere"));
+    t.settle();
+    t.press_keys(&["Shift+Tab", "Enter"]);
+    assert_eq!(
+        *opened.borrow(),
+        ["app://shown", "app://shown"],
+        "the stop before the button is the kept link still"
+    );
     t.finish();
 }
 
-/// `RichText` whose links are `names`, each linking `app://<name>`, between
+/// Which links a layout shows is each link's own, also when others join or
+/// leave the text: on one line that shows a word before the cut, the focus
+/// stays on a link that stays in sight, a link that comes into sight becomes
+/// a stop, and one that is cut stops being one.
+///
+/// Red-check: keep the paragraph's report by a link's place in the text (the
+/// focus leaves the link behind the new one), or ask for no layout when only
+/// the links change (the cut words that became a link are a stop).
+pub(crate) fn a_link_is_a_stop_while_the_layout_shows_it() {
+    use flui_painting::typography::TextSpan;
+    use flui_widgets::SizedBox;
+
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    // "terms", "help" and "more" fit the line; whatever follows the filler
+    // is cut.
+    let page = |names: &[&'static str], cut: Option<&'static str>| {
+        let linked = |name: &'static str| TextSpan::new(name).with_link(format!("app://{name}"));
+        let mut spans: Vec<TextSpan> = Vec::new();
+        for name in names {
+            spans.extend([linked(name), TextSpan::new(" ")]);
+        }
+        spans.push(TextSpan::new(
+            "and a long run of words that fills the line ",
+        ));
+        spans.push(match cut {
+            Some(name) => linked(name),
+            None => TextSpan::new("cut"),
+        });
+        let record = Rc::clone(&opened);
+        loose_space(
+            400.0,
+            SizedBox::new(200.0, 100.0).child(
+                Text::rich(TextSpan::with_children(spans))
+                    .max_lines(1)
+                    .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
+            ),
+        )
+    };
+    let mut t = Tester::mount(page(&["terms"], Some("cut")));
+    t.settle();
+    let opens = |t: &mut Tester, keys: &[&str]| {
+        opened.borrow_mut().clear();
+        t.press_keys(keys);
+        opened.borrow().clone()
+    };
+    assert_eq!(opens(&mut t, &["Tab", "Enter"]), ["app://terms"]);
+
+    t.replace_root(page(&["help", "terms"], Some("cut")));
+    t.settle();
+    assert_eq!(opens(&mut t, &["Enter"]), ["app://terms"], "in sight still");
+    assert_eq!(
+        opens(&mut t, &["Shift+Tab", "Enter"]),
+        ["app://help"],
+        "the new link in sight is a stop"
+    );
+    assert_eq!(
+        opens(&mut t, &["Tab", "Enter", "Tab", "Enter"]),
+        ["app://terms", "app://help"],
+        "the cut link is none"
+    );
+
+    // Neither change moves a glyph: the text is the same.
+    for cut in [None, Some("cut")] {
+        t.replace_root(page(&["help", "terms"], cut));
+        t.settle();
+        assert_eq!(
+            opens(&mut t, &["Tab", "Enter", "Tab", "Enter"]),
+            ["app://terms", "app://help"],
+            "the cut words are no stop, a link or not"
+        );
+    }
+
+    t.replace_root(page(&["cut", "terms"], None));
+    t.settle();
+    let mut stops = opens(&mut t, &["Tab", "Enter", "Tab", "Enter"]);
+    stops.sort();
+    assert_eq!(
+        stops,
+        ["app://cut", "app://terms"],
+        "a link that comes into sight is a stop"
+    );
+    t.finish();
+}
+
+/// A text whose links are `names`, each linking `app://<name>`, between
 /// single spaces.
-fn named_links(opened: &Rc<RefCell<Vec<String>>>, names: &[&str]) -> flui_widgets::Text {
+fn named_links(opened: &Rc<RefCell<Vec<String>>>, names: &[&str]) -> flui_widgets::LinkedText {
     use flui_painting::typography::TextSpan;
 
     let mut spans = Vec::new();

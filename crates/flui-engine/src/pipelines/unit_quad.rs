@@ -1,10 +1,18 @@
-//! Shared unit-quad instanced pipeline constructors and Early-Z depth states.
+//! Shared constructors of the instanced pipelines that draw a quad or a box, and Early-Z depth
+//! states.
 //!
-//! Every instanced 2D primitive pipeline (rectangles, circles, arcs, textures,
-//! glyphs, gradients, analytical shadows) shares the unit-quad vertex buffer
-//! in slot 0 and binds its per-primitive instance layout in slot 1.
+//! Every instanced 2D primitive pipeline (rectangles, circles, arcs, textures, glyphs, gradients,
+//! analytical shadows) reads corners from the vertex buffer in slot 0 and its per-primitive
+//! instance layout in slot 1. A draw chooses by its indices between the unit square and the two
+//! parts of a box (`replay/quad.rs`).
 
-use crate::pipelines::PipelineDevice;
+use crate::device::{
+    pipeline_descriptor::{PipelineDescriptor, Stage},
+    pipeline_device::PipelineDevice,
+    pipeline_table::PipelineLayout,
+    samples::Samples,
+};
+use crate::shaders::ShaderText;
 
 fn instanced_quad_primitive_state() -> wgpu::PrimitiveState {
     wgpu::PrimitiveState {
@@ -18,9 +26,9 @@ fn instanced_quad_primitive_state() -> wgpu::PrimitiveState {
     }
 }
 
-fn single_sample_multisample_state() -> wgpu::MultisampleState {
+fn multisample_state(samples: Samples) -> wgpu::MultisampleState {
     wgpu::MultisampleState {
-        count: 1,
+        count: samples.count(),
         mask: !0,
         alpha_to_coverage_enabled: false,
     }
@@ -65,162 +73,57 @@ fn unit_quad_vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
 pub(crate) struct QuadPipelineSpec<'a> {
     pub(crate) shader_label: &'a str,
     pub(crate) pipeline_label: &'a str,
-    /// WGSL source with `vs_main`/`fs_main` entry points over the shared
-    /// unit-quad vertex layout (slot 0) and one instance buffer (slot 1).
-    pub(crate) shader_source: &'static str,
+    /// WGSL source with `vertex_entry` and `fragment_entry` over the shared
+    /// corner layout (slot 0) and one instance buffer (slot 1).
+    pub(crate) shader_source: ShaderText,
+    pub(crate) vertex_entry: &'static str,
+    pub(crate) fragment_entry: &'static str,
     pub(crate) instance_layout: wgpu::VertexBufferLayout<'static>,
-    pub(crate) blend: wgpu::BlendState,
     /// Pipeline-override constants read by the fragment stage.
     pub(crate) constants: &'a [(&'static str, f64)],
 }
 
-/// Pre-compiled shader module and specialization parameters for a unit-quad pipeline.
-pub(crate) struct ModuleQuadSpec<'a> {
-    pub(crate) shader: &'a wgpu::ShaderModule,
-    pub(crate) pipeline_label: &'a str,
-    pub(crate) vertex_entry: &'static str,
-    pub(crate) instance_layout: wgpu::VertexBufferLayout<'static>,
-    pub(crate) constants: &'a [(&'static str, f64)],
-}
-
-/// Build a single-sample, depth-free unit-quad instanced pipeline writing one
-/// color target in `surface_format`.
-pub(crate) fn create_unit_quad_pipeline(
-    gpu: PipelineDevice<'_>,
-    surface_format: wgpu::TextureFormat,
-    layout: &wgpu::PipelineLayout,
-    spec: &QuadPipelineSpec<'_>,
-) -> wgpu::RenderPipeline {
-    let targets = [Some(wgpu::ColorTargetState {
-        format: surface_format,
-        blend: Some(spec.blend),
-        write_mask: wgpu::ColorWrites::ALL,
-    })];
-    create_unit_quad_pipeline_with_targets(gpu, layout, spec, &targets, "vs_main")
-}
-
-/// Build a single-sample unit-quad instanced pipeline with an Early-Z
-/// `DepthStencilState`.
-pub(crate) fn create_unit_quad_pipeline_with_depth(
-    gpu: PipelineDevice<'_>,
-    surface_format: wgpu::TextureFormat,
-    layout: &wgpu::PipelineLayout,
-    spec: &QuadPipelineSpec<'_>,
-    depth_stencil: wgpu::DepthStencilState,
-) -> wgpu::RenderPipeline {
-    let shader = gpu
-        .device()
-        .create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(spec.shader_label),
-            source: wgpu::ShaderSource::Wgsl(spec.shader_source.into()),
-        });
-    let targets = [Some(wgpu::ColorTargetState {
-        format: surface_format,
-        blend: Some(spec.blend),
-        write_mask: wgpu::ColorWrites::ALL,
-    })];
-    gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(spec.pipeline_label),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[
-                Some(unit_quad_vertex_buffer_layout()),
-                Some(spec.instance_layout.clone()),
-            ],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &targets,
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants: spec.constants,
-                ..Default::default()
-            },
-        }),
-        primitive: instanced_quad_primitive_state(),
-        depth_stencil: Some(depth_stencil),
-        multisample: single_sample_multisample_state(),
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
-pub(crate) fn create_unit_quad_pipeline_from_module(
-    gpu: PipelineDevice<'_>,
-    surface_format: wgpu::TextureFormat,
-    layout: &wgpu::PipelineLayout,
+/// The one colour target of a pipeline that draws `format` under `blend`.
+pub(crate) fn blended_target(
+    format: wgpu::TextureFormat,
     blend: wgpu::BlendState,
-    spec: ModuleQuadSpec<'_>,
-) -> wgpu::RenderPipeline {
-    let targets = [Some(wgpu::ColorTargetState {
-        format: surface_format,
+) -> [Option<wgpu::ColorTargetState>; 1] {
+    [Some(wgpu::ColorTargetState {
+        format,
         blend: Some(blend),
         write_mask: wgpu::ColorWrites::ALL,
-    })];
-    create_unit_quad_pipeline_with_targets_from_module(gpu, layout, &targets, spec)
+    })]
 }
 
-pub(crate) fn create_unit_quad_pipeline_with_targets_from_module(
+/// Builds the unit-quad instanced pipeline `spec` describes, writing
+/// `targets`, for a pass at `samples` with the depth attachment
+/// `depth_stencil` states: a stroke-depth pass's (`PassDepth::state`) or
+/// early-Z's, which takes one sample only (ADR-0454 §1, ADR-0481 §4).
+pub(crate) fn create_unit_quad_pipeline(
     gpu: PipelineDevice<'_>,
-    layout: &wgpu::PipelineLayout,
+    layout: &PipelineLayout,
     targets: &[Option<wgpu::ColorTargetState>],
-    spec: ModuleQuadSpec<'_>,
+    spec: QuadPipelineSpec<'_>,
+    samples: Samples,
+    depth_stencil: Option<wgpu::DepthStencilState>,
 ) -> wgpu::RenderPipeline {
-    gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(spec.pipeline_label),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: spec.shader,
-            entry_point: Some(spec.vertex_entry),
+    let shader = gpu.shader(spec.shader_label, spec.shader_source);
+    gpu.render_pipeline(
+        layout,
+        &PipelineDescriptor {
+            label: spec.pipeline_label,
+            vertex: Stage::new(&shader, spec.vertex_entry),
             buffers: &[
                 Some(unit_quad_vertex_buffer_layout()),
                 Some(spec.instance_layout),
             ],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: spec.shader,
-            entry_point: Some("fs_main"),
-            targets,
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants: spec.constants,
-                ..Default::default()
-            },
-        }),
-        primitive: instanced_quad_primitive_state(),
-        depth_stencil: None,
-        multisample: single_sample_multisample_state(),
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
-pub(crate) fn create_unit_quad_pipeline_with_targets(
-    gpu: PipelineDevice<'_>,
-    layout: &wgpu::PipelineLayout,
-    spec: &QuadPipelineSpec<'_>,
-    targets: &[Option<wgpu::ColorTargetState>],
-    vertex_entry: &'static str,
-) -> wgpu::RenderPipeline {
-    let shader = gpu
-        .device()
-        .create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(spec.shader_label),
-            source: wgpu::ShaderSource::Wgsl(spec.shader_source.into()),
-        });
-    create_unit_quad_pipeline_with_targets_from_module(
-        gpu,
-        layout,
-        targets,
-        ModuleQuadSpec {
-            shader: &shader,
-            pipeline_label: spec.pipeline_label,
-            vertex_entry,
-            instance_layout: spec.instance_layout.clone(),
-            constants: spec.constants,
+            fragment: Some((
+                Stage::new(&shader, spec.fragment_entry).with_constants(spec.constants),
+                targets,
+            )),
+            primitive: instanced_quad_primitive_state(),
+            depth_stencil,
+            multisample: multisample_state(samples),
         },
     )
 }

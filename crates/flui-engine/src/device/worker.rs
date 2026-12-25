@@ -8,8 +8,8 @@ use std::{any::Any, sync::mpsc};
 use flui_foundation::panic::{FirstPanic, discard_payload};
 
 use crate::{
+    device::request::{DeviceRequestId, DeviceWaker},
     error::{Error, Result},
-    executor::{DeviceRequestId, DeviceWaker},
 };
 
 /// What the worker hands back: the request's answer, or the payload of a
@@ -137,8 +137,8 @@ mod tests {
 
     use super::DeviceWorker;
     use crate::{
+        device::request::{DeviceRequestId, DeviceWaker},
         error::Error,
-        executor::{DeviceRequestId, DeviceWaker},
     };
 
     fn ticket() -> DeviceRequestId {

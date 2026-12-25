@@ -128,7 +128,7 @@ impl std::fmt::Debug for InboxState {
 /// What a row's menu does when it opens: in a mounted inbox, it fills the
 /// inbox's menu slot.
 fn present_into(menu: Signal<Option<MenuRequest>>) -> MenuPresenter {
-    Rc::new(move |ctx, request| {
+    MenuPresenter::new(move |ctx, request| {
         menu.set(ctx, Some(request))
             .expect("the inbox menu slot is alive while its row is mounted");
     })
@@ -136,7 +136,7 @@ fn present_into(menu: Signal<Option<MenuRequest>>) -> MenuPresenter {
 
 /// The presenter of a row built only to read its commands, never mounted.
 fn unmounted_presenter() -> MenuPresenter {
-    Rc::new(|_ctx, _request| {})
+    MenuPresenter::new(|_ctx, _request| {})
 }
 
 fn row_alternatives(
@@ -152,9 +152,9 @@ fn row_alternatives(
             SizedBox::new(16.0, 16.0).child(Text::new("x")),
         )),
         Rows::Menu => {
-            let presenter = Rc::clone(presenter);
+            let presenter = presenter.clone();
             Alternative::ContextMenu(
-                MenuSpec::new(delete, move |ctx, request| presenter(ctx, request)).item(
+                MenuSpec::new(delete, move |ctx, request| presenter.present(ctx, request)).item(
                     GestureCommand::new(format!("Archive {name}"), Archive(name)),
                 ),
             )
@@ -393,7 +393,7 @@ fn swipe_row(rows: SwipeRows, name: &'static str, presenter: &MenuPresenter) -> 
     let alternative = match rows {
         SwipeRows::Controls => SwipeAlternative::VisibleControls(ControlPlacement::Trailing),
         SwipeRows::PlainMenu => SwipeAlternative::ContextMenu,
-        SwipeRows::PresentedMenu => SwipeAlternative::PresentedMenu(Rc::clone(presenter)),
+        SwipeRows::PresentedMenu => SwipeAlternative::PresentedMenu(presenter.clone()),
     };
     SwipeActions::try_new(
         SizedBox::new(300.0, 50.0)
@@ -873,7 +873,6 @@ pub(crate) fn the_revealed_menu_control_follows_focus_and_reading_direction() {
                 direction,
                 alternatives.child(
                     Semantics::new()
-                        .container(true)
                         .label("Alice")
                         .child(SizedBox::new(300.0, 50.0)),
                 ),
@@ -1210,6 +1209,43 @@ pub(crate) fn controls_follow_the_reading_direction() {
     }
 }
 
+/// The commands of a row are offered on a group, and a group is not named by
+/// what is in it: the row's target names it, unless the content does.
+pub(crate) fn a_row_is_named_by_its_target_unless_its_content_names_it() {
+    let silent = || SizedBox::new(300.0, 50.0).boxed();
+    let named = || {
+        Semantics::new()
+            .label("Alice Smith")
+            .child(silent())
+            .boxed()
+    };
+    for (target, content, name) in [
+        (Some("Alice"), silent(), Some("Alice")),
+        (Some("Alice"), named(), Some("Alice Smith")),
+        (Some(""), silent(), None),
+        (None, silent(), None),
+    ] {
+        let alternatives = GestureAlternatives::try_new(Alternative::ContextMenu(MenuSpec::new(
+            GestureCommand::new("Delete Alice", Delete("Alice")),
+            |_ctx, _request| {},
+        )))
+        .expect("one labelled command");
+        let alternatives = match target {
+            Some(target) => alternatives.target(target),
+            None => alternatives,
+        };
+        let mut laid = lay_out(alternatives.child(content), tight(400.0, 300.0));
+        laid.enable_semantics();
+        laid.pump();
+        let tree = laid.a11y_tree().expect("semantics enabled");
+        let row = tree
+            .nodes()
+            .find(|node| !node.raw().custom_actions().is_empty())
+            .expect("the row offers its command");
+        assert_eq!(row.label(), name, "target {target:?}");
+    }
+}
+
 /// The control focus reveals names the row's target ("Actions for Alice"),
 /// and a generic label without one; it offers a click and appears only
 /// with keyboard or assistive-technology focus in the row.
@@ -1474,9 +1510,13 @@ impl ViewState<PageButtons> for PageButtonsState {
             .on_pressed(move |_ctx| {
                 let curve = flui_animation::SharedCurve::new(flui_animation::curves::EASE_IN_OUT);
                 if forward {
-                    pager.next_page(Duration::from_millis(300), curve);
+                    pager
+                        .next_page(Duration::from_millis(300), curve)
+                        .expect("no build runs");
                 } else {
-                    pager.previous_page(Duration::from_millis(300), curve);
+                    pager
+                        .previous_page(Duration::from_millis(300), curve)
+                        .expect("no build runs");
                 }
             })
             .boxed()

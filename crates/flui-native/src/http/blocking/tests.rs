@@ -1,22 +1,42 @@
-//! The blocking client over a scripted stack: what a request answers, how
-//! its body waits for the reader, and how a dropped request, a dropped body
-//! and a passed deadline end the request's thread.
+//! The blocking client over a scripted stack: what a request answers and
+//! follows, and how a body waits for its reader; its codings, its places and
+//! its limits in the modules beside.
+
+mod codings;
+mod limits;
+mod places;
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering as AtomicOrdering;
-use std::task::{Context, Poll};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use flui_platform::http::{HeaderName, HeaderValue, Http, HttpError, HttpRequest, StatusCode};
+use flui_foundation::testing::CountingWaker;
+use flui_platform::http::{
+    HeaderName, HeaderValue, Http, HttpClient, HttpError, HttpRequest, HttpResponse, HttpUrl,
+    Method, StatusCode,
+};
 
 use super::{BlockingClient, CHUNKS_IN_FLIGHT};
-use crate::testing::http::{Body, Scripted};
+use crate::testing::http::{Body, Counters, Decoding, Reply, Scripted};
+
+fn address(url: &str) -> HttpUrl {
+    HttpUrl::try_new(url).expect("an address")
+}
+
+fn get(url: &str) -> HttpRequest {
+    HttpRequest::get(address(url))
+}
+
+fn text<'a>(response: &'a HttpResponse, header: &str) -> Option<&'a str> {
+    response.headers().get(header).and_then(HeaderValue::to_str)
+}
 
 /// Polls `future` to its end on this thread; a future still pending after
 /// five seconds fails the test.
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
     let thread = std::thread::current();
-    let waker = flui_foundation::testing::CountingWaker::calling(move || thread.unpark())
+    let waker = CountingWaker::calling(move || thread.unpark())
         .shared()
         .waker();
     let mut ctx = Context::from_waker(&waker);
@@ -40,6 +60,17 @@ fn eventually(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// A caller's waker that panics whenever it is woken, and how often it was.
+fn panicking() -> (Waker, Arc<AtomicUsize>) {
+    let woken = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&woken);
+    let waker = CountingWaker::calling(move || {
+        counted.fetch_add(1, AtomicOrdering::SeqCst);
+        panic!("the caller's waker");
+    });
+    (waker.shared().waker(), woken)
+}
+
 fn http(stack: Scripted) -> Http {
     Http::new(Arc::new(BlockingClient::new(stack)))
 }
@@ -47,38 +78,164 @@ fn http(stack: Scripted) -> Http {
 /// A request answers its head and its whole body, and a stack's failure
 /// reaches the caller as it is.
 #[test]
-fn a_request_on_its_own_thread_answers_its_head_and_body() {
+fn a_request_on_the_clients_threads_answers_its_head_and_body() {
     let (stack, counters) = Scripted::new(Body::Chunks(3));
-    let http = http(stack);
-    let response =
-        block_on(http.send(HttpRequest::get("https://example.test/a"))).expect("the stack answers");
+    let response = block_on(http(stack).send(get("https://example.test/a")));
+    let response = response.expect("the stack answers");
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(block_on(response.into_body().into_bytes()), Ok(vec![7; 24]));
-    eventually("the request's thread leaves", || {
+    eventually("the request's thread lets the connection go", || {
         counters.closed.load(AtomicOrdering::SeqCst) == 1
     });
     assert_eq!(counters.aborted.load(AtomicOrdering::SeqCst), 0);
 
+    let failure = HttpError::Tls {
+        detail: "not trusted".to_owned(),
+    };
+    let failed = failure.clone();
+    let (stack, _) = Scripted::answering(move |_| Err(failed.clone()));
     assert_eq!(
-        block_on(http.send(HttpRequest::get("ftp://example.test/a"))).map(|_| ()),
-        Err(HttpError::InvalidUrl {
-            url: "ftp://example.test/a".to_owned()
-        })
+        block_on(http(stack).send(get("https://example.test/a"))).map(|_| ()),
+        Err(failure)
     );
 
-    let (mut declared, _) = Scripted::new(Body::Chunks(1));
-    declared.headers.append(
-        HeaderName::try_new("content-length").expect("a token"),
-        HeaderValue::try_new("1000").expect("a value"),
-    );
+    let declared = Reply::new(200, Body::Chunks(1)).header("content-length", "1000");
+    let (stack, _) = Scripted::answering(move |_| Ok(declared.clone()));
     assert_eq!(
-        block_on(
-            Http::new(Arc::new(BlockingClient::new(declared)))
-                .send(HttpRequest::get("https://example.test/large").body_limit(100))
-        )
-        .map(|_| ()),
+        block_on(http(stack).send(get("https://example.test/large").body_limit(100))).map(|_| ()),
         Err(HttpError::TooLarge { limit: 100 })
     );
+}
+
+/// A `HEAD` answers the head of a resource larger than the request accepts,
+/// a coded one too: what the head says is of the body a `GET` would answer,
+/// and none follows it.
+#[test]
+fn a_head_request_answers_the_length_of_a_resource_past_its_limit() {
+    let declared = Reply::new(200, Body::Chunks(0))
+        .header("content-length", "1000")
+        .header("content-encoding", "gzip");
+    let (stack, _) = Scripted::answering(move |_| Ok(declared.clone()));
+    let request = HttpRequest::new(Method::Head, address("https://example.test/large"));
+    let response =
+        block_on(http(stack).send(request.body_limit(100))).expect("the head is answered");
+    assert_eq!(text(&response, "content-length"), Some("1000"));
+    assert_eq!(text(&response, "content-encoding"), Some("gzip"));
+    assert_eq!(block_on(response.into_body().into_bytes()), Ok(Vec::new()));
+}
+
+/// The client follows a redirect itself: each
+/// hop is one request to the stack, with what [`HttpRequest::follow`] made of
+/// it, and the caller sees the last answer alone.
+///
+/// Red-check: answer the redirect (the caller sees 302); read every redirect's
+/// body (the second never ends).
+#[test]
+fn a_redirect_is_followed_to_its_answer() {
+    let (stack, counters) = Scripted::answering(|request| {
+        Ok(match request.url.path_and_query() {
+            "/a" => Reply::new(302, Body::Chunks(2))
+                .header("location", "/b?q")
+                .header("content-length", "16"),
+            "/b?q" => Reply::new(307, Body::Endless).header("location", "https://other.test/c"),
+            _ => Reply::new(200, Body::Chunks(1)),
+        })
+    });
+    let http = http(stack);
+    let request = HttpRequest::new(Method::Post, address("https://example.test/a"))
+        .header(
+            HeaderName::try_new("x-api-key").expect("a token"),
+            HeaderValue::try_new("secret").expect("a value"),
+        )
+        .body(b"sent".to_vec());
+    let response = block_on(http.send(request)).expect("the last hop answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(block_on(response.into_body().into_bytes()), Ok(vec![7; 8]));
+    let sent: Vec<(String, Method, usize, bool)> = counters
+        .sent
+        .lock()
+        .iter()
+        .map(|request| {
+            (
+                request.url.to_string(),
+                request.method,
+                request.body.as_bytes().len(),
+                request.headers.get("x-api-key").is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("https://example.test/a".to_owned(), Method::Post, 4, true),
+            ("https://example.test/b?q".to_owned(), Method::Get, 0, true),
+            ("https://other.test/c".to_owned(), Method::Get, 0, false),
+        ]
+    );
+    assert_eq!(
+        counters.read.load(AtomicOrdering::SeqCst),
+        2 + 1,
+        "a redirect's body is read when its head says that it is short"
+    );
+
+    let (stack, counters) =
+        Scripted::answering(|_| Ok(Reply::new(302, Body::Chunks(0)).header("location", "/a")));
+    let around = block_on(self::http(stack).send(get("https://example.test/a")));
+    assert!(
+        matches!(around, Err(HttpError::Protocol { .. })),
+        "{around:?}"
+    );
+    assert_eq!(
+        counters.opened(),
+        usize::from(HttpRequest::MAX_REDIRECTS) + 1
+    );
+}
+
+/// A body whose type the application did not name goes out as bytes of no known
+/// type, on every hop that carries it; a request without one names none.
+///
+/// Red-check: leave the type out (two systems send the body as a form's
+/// fields).
+#[test]
+fn a_body_goes_out_with_a_type() {
+    let types = |request: HttpRequest| {
+        let (stack, counters) = Scripted::answering(|request| {
+            Ok(match request.url.path_and_query() {
+                "/a" => Reply::new(307, Body::Chunks(0)).header("location", "/b"),
+                _ => Reply::new(200, Body::Chunks(0)),
+            })
+        });
+        assert!(block_on(http(stack).send(request)).is_ok());
+        let sent = counters.sent.lock();
+        sent.iter()
+            .map(|request| {
+                let types = request
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| name.as_str() == "content-type");
+                types
+                    .filter_map(|(_, value)| value.to_str())
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect::<Vec<_>>()
+    };
+    let post = || HttpRequest::new(Method::Post, address("https://example.test/a"));
+    let json = HeaderValue::try_new("application/json").expect("a value");
+    let named = post()
+        .body(b"{}".to_vec())
+        .header(HeaderName::try_new("Content-Type").expect("a token"), json);
+    assert_eq!(
+        types(post().body(b"sent".to_vec())),
+        ["application/octet-stream"; 2]
+    );
+    assert_eq!(types(named), ["application/json"; 2]);
+    assert_eq!(types(post()), [""; 2]);
+}
+
+fn answer(reply: Reply, request: HttpRequest) -> (Result<HttpResponse, HttpError>, Arc<Counters>) {
+    let (stack, counters) = Scripted::answering(move |_| Ok(reply.clone()));
+    (block_on(http(stack).send(request)), counters)
 }
 
 /// The request's thread reads ahead only as far as the queue holds, and a
@@ -88,8 +245,8 @@ fn a_request_on_its_own_thread_answers_its_head_and_body() {
 fn a_body_left_unread_holds_the_download_until_it_is_dropped() {
     let (stack, counters) = Scripted::new(Body::Endless);
     let http = http(stack);
-    let response = block_on(http.send(HttpRequest::get("https://example.test/stream")))
-        .expect("the stack answers");
+    let response =
+        block_on(http.send(get("https://example.test/stream"))).expect("the stack answers");
     // The queue fills, and one more chunk waits for room.
     eventually("the queue fills", || {
         counters.read.load(AtomicOrdering::SeqCst) == CHUNKS_IN_FLIGHT + 1
@@ -110,145 +267,4 @@ fn a_body_left_unread_holds_the_download_until_it_is_dropped() {
         counters.closed.load(AtomicOrdering::SeqCst) == 1
     });
     assert_eq!(counters.aborted.load(AtomicOrdering::SeqCst), 1);
-}
-
-/// A request dropped before its head aborts the connection and ends its
-/// thread; a passed deadline does the same and answers `Timeout`, before the
-/// head and while the reader holds the body unread, and the connection is
-/// aborted before its thread releases it.
-#[test]
-fn a_request_left_or_past_its_deadline_aborts_its_connection() {
-    let (mut silent, counters) = Scripted::new(Body::Endless);
-    silent.silent = true;
-    let http = http(silent);
-    let pending = http.send(HttpRequest::get("https://example.test/silent"));
-    std::thread::sleep(Duration::from_millis(20));
-    drop(pending);
-    eventually("the dropped request ends its thread", || {
-        counters.closed.load(AtomicOrdering::SeqCst) == 1
-    });
-    assert_eq!(counters.aborted.load(AtomicOrdering::SeqCst), 1);
-
-    let late =
-        block_on(http.send(
-            HttpRequest::get("https://example.test/silent").deadline(Duration::from_millis(50)),
-        ));
-    assert_eq!(late.map(|_| ()), Err(HttpError::Timeout));
-    eventually("the deadline ends the request's thread", || {
-        counters.closed.load(AtomicOrdering::SeqCst) == 2
-    });
-
-    // A slow abort: the stop aborts the connection before its thread may
-    // leave and release it.
-    let (mut stack, counters) = Scripted::new(Body::Endless);
-    stack.abort_delay = Duration::from_millis(100);
-    let held = block_on(Http::new(Arc::new(BlockingClient::new(stack))).send(
-        HttpRequest::get("https://example.test/stream").deadline(Duration::from_millis(100)),
-    ))
-    .expect("the head arrives within the deadline");
-    eventually(
-        "a body held unread past its deadline ends the thread",
-        || counters.closed.load(AtomicOrdering::SeqCst) == 1,
-    );
-    assert_eq!(counters.aborted.load(AtomicOrdering::SeqCst), 1);
-    assert_eq!(
-        block_on(held.into_body().into_bytes()),
-        Err(HttpError::Timeout),
-        "the reader learns the deadline passed after the chunks it left"
-    );
-}
-
-#[test]
-fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_after_drop() {
-    use super::{Chunks, Exchange, Stop};
-    use flui_platform::http::BodySource;
-
-    // Direct `BodySource::poll_chunk` check on `Chunks` itself (without `ResponseBody`'s outer fuse).
-    let exchange = Arc::new(Exchange::default());
-    exchange.stop(Stop::Timeout);
-    let mut chunks = Chunks { exchange };
-    let noop_waker = flui_foundation::testing::CountingWaker::new()
-        .shared()
-        .waker();
-    let mut ctx = Context::from_waker(&noop_waker);
-    assert_eq!(
-        std::pin::Pin::new(&mut chunks).poll_chunk(&mut ctx),
-        Poll::Ready(Some(Err(HttpError::Timeout))),
-        "first Chunks::poll_chunk after Stop::Timeout must emit HttpError::Timeout"
-    );
-    assert_eq!(
-        std::pin::Pin::new(&mut chunks).poll_chunk(&mut ctx),
-        Poll::Ready(None),
-        "second Chunks::poll_chunk after Stop::Timeout must terminate with None"
-    );
-    drop(chunks);
-
-    let (stack, _counters) = Scripted::new(Body::Endless);
-    let client = Arc::new(BlockingClient::new(stack));
-    let response = block_on(
-        Http::new(Arc::clone(&client) as Arc<dyn flui_platform::http::HttpClient>).send(
-            HttpRequest::get("https://example.test/stream").deadline(Duration::from_millis(40)),
-        ),
-    )
-    .expect("head arrives");
-    let mut body = response.into_body();
-    std::thread::sleep(Duration::from_millis(80));
-    // Drain any prefetched chunks, then observe `Timeout` once followed by `None`.
-    let mut saw_timeout = false;
-    for _ in 0..(CHUNKS_IN_FLIGHT + 4) {
-        match block_on(body.next_chunk()) {
-            Some(Ok(_)) => {}
-            Some(Err(HttpError::Timeout)) => {
-                saw_timeout = true;
-                break;
-            }
-            other => panic!("unexpected chunk before timeout: {other:?}"),
-        }
-    }
-    assert!(saw_timeout, "stream must emit HttpError::Timeout");
-    assert_eq!(
-        block_on(body.next_chunk()),
-        None,
-        "after emitting Timeout once, subsequent body polls must terminate with None"
-    );
-    drop(body);
-    drop(client);
-
-    // Watchdog spawn failure leaves `running == false` and preserves any pre-queued deadlines,
-    // and dropping `BlockingClient` while an `Exchange` (`resp`) is still held alive exits
-    // promptly as soon as `Exchange::drop` wakes the closed watchdog!
-    let (fast_stack, _) = Scripted::new(Body::Chunks(1));
-    let fast_client = Arc::new(BlockingClient::new(fast_stack));
-    let watchdog = Arc::clone(&fast_client.watchdog);
-    watchdog.fail_next_spawn.store(true, AtomicOrdering::SeqCst);
-    let fast_http = Http::new(fast_client as Arc<dyn flui_platform::http::HttpClient>);
-    assert!(matches!(
-        block_on(fast_http.send(
-            HttpRequest::get("https://example.test/fail").deadline(Duration::from_secs(3600)),
-        )),
-        Err(HttpError::Host { .. })
-    ));
-    assert!(
-        !watchdog.is_running(),
-        "failed thread spawn must leave Watchdog::running false"
-    );
-
-    let resp =
-        block_on(fast_http.send(
-            HttpRequest::get("https://example.test/fast").deadline(Duration::from_secs(3600)),
-        ))
-        .expect("fast head");
-    // Drop `BlockingClient` (`fast_http`) BEFORE reading/dropping `resp`, so `Watchdog::close()`
-    // runs while `Exchange` is still alive (`strong_count >= 1`) and `Exchange::drop` must wake it!
-    drop(fast_http);
-    assert_eq!(block_on(resp.into_body().into_bytes()), Ok(vec![7; 8]));
-
-    let deadline = Instant::now() + Duration::from_millis(300);
-    while watchdog.is_running() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        !watchdog.is_running(),
-        "Watchdog thread must prune dead Weak deadlines and exit promptly once Exchange drops after client close"
-    );
 }

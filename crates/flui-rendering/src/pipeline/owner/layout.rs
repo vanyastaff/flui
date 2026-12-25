@@ -1,7 +1,7 @@
 //! Layout phase implementation: the body of `FramePass<Layout>::run_layout`.
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
+use flui_foundation::{RenderId, SlotSet};
 
 use crate::{constraints::BoxConstraints, pipeline::scheduler::PhaseKind};
 
@@ -17,7 +17,7 @@ impl PipelineOwner {
     ///
     /// This is phase 1 of the rendering pipeline. During layout:
     /// - Sizes and positions are calculated
-    /// - Objects may dirty paint or compositing
+    /// - Objects may dirty paint
     ///
     /// Nodes are sorted by depth (shallow first) so parents are laid out
     /// before their children.
@@ -41,6 +41,7 @@ impl PipelineOwner {
         // The wake goes out on every exit, an error or a panic included. When
         // the pass already failed, that failure is the first one: a wake that
         // panics after it is discarded (ADR-0281 §2).
+        let has_work = self.scheduler.has_layout_work();
         let mut paint_queued = false;
         #[expect(
             clippy::disallowed_methods,
@@ -49,6 +50,9 @@ impl PipelineOwner {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.run_layout_batches(&mut paint_queued)
         }));
+        if has_work {
+            self.layout_buffers.end_pass();
+        }
         if paint_queued {
             if matches!(outcome, Ok(Ok(()))) {
                 self.scheduler.notify_visual_update();
@@ -188,10 +192,9 @@ impl PipelineOwner {
             // Skip entries whose NEEDS_LAYOUT flag was already
             // cleared earlier in this iteration. Common case: a
             // parent's layout_child callback recursively lays out
-            // a child whose dirty-queue entry was queued
-            // separately (e.g., insert_child_render_object
-            // enqueues both). Re-laying out the child would be
-            // redundant + potentially side-effectful.
+            // a child whose own mark queued it, being a relayout
+            // boundary. Re-laying out the child would be redundant +
+            // potentially side-effectful.
             let already_clean = self
                 .render_tree
                 .get(dirty_node.id)
@@ -215,25 +218,18 @@ impl PipelineOwner {
                 //      when constraints land, so the next
                 //      run_layout picks up the deferred work
                 //      automatically.
-                //   2. Non-root id with no cached constraints
-                //      AND no parent-driven layout yet — the
-                //      shallow-first dirty queue sort means the
-                //      parent should have processed first; if
-                //      it didn't (parent's perform_layout didn't
-                //      call layout_child for this id), the entry
-                //      is correctly dropped because the parent
-                //      is the authority on child constraints.
-                //      This is ORDINARY for a child mounted during
-                //      layout (ADR-0017: `LayoutBuilder`, the
-                //      sliver builders) that its parent chose not
-                //      to lay out this pass — a list item built
-                //      and found off-screen, say — and the child
-                //      keeps NEEDS_LAYOUT until the parent does.
-                //      A Scaffold body under a LayoutBuilder hit
-                //      it once per launch and a scrolling
-                //      ListView::builder once per frame, so it is
-                //      a debug line, not a warning (measured
-                //      in the macOS lifecycle run).
+                //   2. Non-root id with no cached constraints: a
+                //      node inserted with no parent and not made
+                //      the root, one that lost its parent before
+                //      it was laid out, or, after a `reassemble`,
+                //      which queues every node, a child its parent
+                //      does not lay out. No constraints reach it
+                //      until a parent lays it out, so the entry is
+                //      dropped and the node keeps NEEDS_LAYOUT for
+                //      that parent. A child mounted under its
+                //      parent has no entry of its own
+                //      (`insert_child_render_object`), so mounting
+                //      an off-screen list item does not come here.
                 // Case 1 stays at warn: the root having no
                 // constraints is a binding bug, and a launch that
                 // draws nothing is what it looks like.
@@ -248,8 +244,8 @@ impl PipelineOwner {
                     tracing::debug!(
                         id = dirty_node.id.as_u64(),
                         "run_layout: non-root dirty entry has no cached constraints \
-                         and its parent did not lay it out this pass; it keeps \
-                         NEEDS_LAYOUT until the parent's perform_layout calls \
+                         because no parent has laid it out yet; it keeps \
+                         NEEDS_LAYOUT until a parent's perform_layout calls \
                          ctx.layout_child for it"
                     );
                 }
@@ -429,14 +425,9 @@ impl PipelineOwner {
     /// Production disjoint-borrow layout walk.
     ///
     /// Lays out the subtree rooted at `id` with the supplied
-    /// `constraints`, running `RenderObject::perform_layout_raw` against a
-    /// typed [`crate::protocol::RawBoxLayoutContext`] populated with the parent's
-    /// direct children. Returns the parent's computed `Size` on success.
-    ///
-    /// Replaces the recursion shape of `layout_node_with_children`
-    /// (which only walks the dirty tree without invoking per-node
-    /// layout — see the audit comment in that method). The
-    /// pipeline-side `run_layout` outer loop is wired to this method.
+    /// `constraints`, running `RenderObject::perform_layout_raw` of each node over the
+    /// erased answers of the walk ([`crate::protocol::ErasedLayoutContext`]). Returns the
+    /// root's computed `Size` on success. `run_layout` calls it for each dirty root.
     ///
     /// # Mechanism (a lease, nodes acquired on demand)
     ///
@@ -454,13 +445,13 @@ impl PipelineOwner {
     ///    refuses a cycle or an id that is not a child of the frame asking.
     ///    The leaf path delegates to
     ///    [`RenderEntry::layout_leaf_only`](crate::storage::RenderEntry::layout_leaf_only).
-    ///    The non-leaf path constructs a Direct-storage `RawBoxLayoutContext`
-    ///    via the erased driver context ([`crate::protocol::DriverBoxLayoutContext`]) with a closure
-    ///    that captures `&SubtreeArena` (`!Send`, and never needs to be: it
+    ///    The non-leaf path builds the walk's driver context
+    ///    ([`crate::protocol::DriverBoxLayoutContext`]) over the node's child states, with
+    ///    a closure that captures `&SubtreeArena` (`!Send`, and never needs to be: it
     ///    runs on this thread) and re-enters `layout_subtree_borrowed` for
-    ///    each child. The bridge in `traits/render_box.rs` reconstructs
-    ///    a typed `RawBoxLayoutContext<T::Arity, T::ParentData>` (Proxy
-    ///    variant) and forwards to `RenderBox::perform_layout`.
+    ///    each child. `perform_layout_raw` wraps it in the typed
+    ///    [`BoxLayoutContext`](crate::context::BoxLayoutContext) of the object's arity and
+    ///    parent data and calls `RenderBox::perform_layout`.
     ///    Synchronous `ctx.layout_child(i, c)` calls dispatch through
     ///    the callback, recursing into the child's subtree, which the
     ///    callee enters in turn.
@@ -519,19 +510,12 @@ impl PipelineOwner {
     /// - **Stale tree state** (id not in tree → `NodeNotFound`; id is
     ///   present but wrong protocol → `ProtocolMismatch`).
     ///
-    /// # ParentData scope (current limitation)
+    /// # Parent data
     ///
-    /// The pipeline-side Direct `RawBoxLayoutContext` is parameterised over
-    /// [`crate::parent_data::BoxParentData`], so widgets whose `T::ParentData` is the default
-    /// (`RenderPadding`, `RenderCenter`, `RenderColoredBox`,
-    /// `RenderOpacity`, `RenderTransform`, `RenderSizedBox`) drive
-    /// through correctly. Non-default parent-data types (e.g.,
-    /// `FlexParentData` on `RenderFlex`) trigger a
-    /// `RawBoxLayoutContext::from_erased` debug-assert mismatch in debug builds
-    /// and silently fail to downcast in release builds. Pipeline-driven
-    /// flex layout is out of scope for this method; per-render-object
-    /// `T::ParentData` dispatch lands as a Core.1 follow-up alongside the
-    /// real `RenderFlex` slice integration.
+    /// The driver context lends each child's parent data untyped, from the child's own
+    /// state. The typed context names `T::ParentData` and refuses, in a debug build, children
+    /// whose parent data is of another type; the element tree refuses such a pair at attach,
+    /// before any layout.
     ///
     /// # Cycle / depth safety
     ///
@@ -742,6 +726,14 @@ impl PipelineOwner {
         // not have finished. The root keeps its flag then, and the retry lays
         // it out again; every other parent finished its frame.
         let unwound = walked.is_err();
+        // A layout that failed advanced no generation, yet the object may describe or show
+        // something else since.
+        self.semantics_regions.kept.evict(
+            &layout_failures
+                .iter()
+                .map(|&(_, failed, _, _)| failed)
+                .collect::<SlotSet<RenderId>>(),
+        );
         let poison_reports = self.layout_poison.note_failures(&layout_failures);
         for &(parent, failed, _, _) in &poison_reports {
             if let Some(node) = self.render_tree.get(failed) {
@@ -787,20 +779,16 @@ impl PipelineOwner {
         }
         self.layout_buffers.keep_laid_out(laid_out);
 
-        // A node that lays out re-publishes its semantics geometry. Without
-        // that, a frame that only
-        // re-laid-out publishes nothing, and a scroll — which is exactly that
-        // frame, since the viewport's offset listener requests layout and
-        // nothing else — leaves the accessibility tree describing where the
-        // content used to be.
+        // A node that lays out has its semantics assembled again. A frame that only
+        // laid out would otherwise publish nothing, and a scroll is exactly that
+        // frame, since the viewport's offset listener requests layout and nothing
+        // else: the accessibility tree would go on describing where the content
+        // used to be.
         //
-        // ONE entry, on the dirty root, not one per laid-out node. The arena
-        // walks the subtree of `id`, so every node that laid out is under it,
-        // and `plan_graft_pass` re-assembles a marked node's whole subtree —
-        // marking each descendant as well would be strictly redundant while
-        // costing a per-node ancestor walk in the graft, i.e. O(N·depth) for a
-        // deep relayout. A session with no accessibility client attached pays
-        // one predictable branch.
+        // ONE entry, on the dirty root, not one per laid-out node: each of the
+        // others advanced its layout generation, which the semantics pass compares
+        // before it keeps a subtree. A session with no accessibility client
+        // attached pays one predictable branch.
         if self.semantics_enabled()
             && let Some(node) = self.render_tree.get(id)
         {

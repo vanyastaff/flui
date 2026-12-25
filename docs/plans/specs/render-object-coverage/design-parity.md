@@ -204,8 +204,8 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 
 - **Shape.** `RenderSliverClip<S: SliverClipGeometry>` (`sliver/sliver_clip.rs`), with aliases
   `RenderSliverClipRect = RenderSliverClip<Rect>` and `RenderSliverClipRRect =
-  RenderSliverClip<RRect>`, the shape parameters `RenderClipRect` and `RenderClipRRect` use.
-  `SliverClipGeometry` is a sealed trait of the sliver module, not built on `ClipGeometry` of
+  RenderSliverClip<RRect>`.
+  `SliverClipGeometry` is a sealed trait of the sliver module, not built on `ClipShape` of
   `proxy/clip.rs`, since `proxy` imports `sliver` and the modules import one way (ADR-0081 §5):
   a sliver clip needs the shape built over a rectangle from its corners, its bounds, a copy moved
   to new bounds, the extent that may slide under an overlap, its containment and its paint clip.
@@ -777,8 +777,8 @@ same three behaviours with extents measured from children.
 Flutter's `RenderTapRegionSurface` wraps the application, caches the hit-test result of each
 pointer, and on a down or up event compares it with a registry of `RenderTapRegion`s. FLUI's
 hit path is owned by the driver, a `PointerTarget` is data, and a render object's handler does
-not see the path. What a render object can do is mark its entry: `RenderBox::metadata()`
-returns a `HitMetadata`, and the gesture binding already reads one kind of it on the path
+not see the path. What a render object can do is mark its entry: `RenderBox::targets`
+carries a `HitMetadata`, and the gesture binding already reads one kind of it on the path
 (`FirstClickTarget`, read by `first_click_route` in
 `crates/flui-interaction/src/binding/mod.rs`).
 
@@ -1188,7 +1188,7 @@ The seam is designed once and both text objects use it.
     deleted before it. The application supplies no second text, so a span tree whose text
     differs from the value cannot be made (#107432). A read-only paragraph has no edits and
     keeps ordinals. A field with no inline-child builder draws a U+FFFC as the replacement
-    glyph, as today. The field has no undo stack today; one that lands restores values, and
+    glyph, as today. The undo history keeps text alone today; it restores values then, and
     a value carries its ids.
   - *An obscured field.* `RenderEditable` is given masked text and "never sees the source
     characters" (`editable.rs`); the mask maps one character to one obscuring character. A

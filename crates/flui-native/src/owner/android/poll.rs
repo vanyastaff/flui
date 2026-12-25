@@ -32,8 +32,9 @@ pub(crate) struct LoopTurn {
     /// When preferences, scroll factors and insets are read next
     /// ([`LoopReads::next`]); `None` while their changes are reported instead.
     pub(crate) next_preference_sample: Option<Instant>,
-    /// When the oldest request for a result the Java main thread has not
-    /// taken is due to end, running or not.
+    /// When the oldest of what the Java main thread owes is due to end without
+    /// it, running or not: a request for a result it has not taken, or the flag
+    /// that keeps the window out of captures.
     pub(crate) hand_off_deadline: Option<Instant>,
     /// When the earliest intent still waiting for its documents is due to
     /// refuse the ones not opened, running or not.

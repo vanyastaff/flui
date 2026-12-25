@@ -68,7 +68,7 @@ fn every_method_is_named_group_dot_member_once_and_listed_in_order() {
 fn every_row_fits_the_kind_of_its_group() {
     macro_rules! outputs {
         ($($(#[$meta:meta])* $ty:ident = $name:literal, $served:ident $(($scope:ident))?,
-            $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+            $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             [$(($name, std::any::type_name::<$output>())),+]
         };
     }
@@ -164,7 +164,6 @@ fn the_core_set_is_the_thirteen_tools_mcp_lists_by_default() {
     assert_eq!(
         core,
         [
-            "app.launch",
             "audit.screen",
             "element.locate",
             "element.perform_action",
@@ -175,6 +174,7 @@ fn the_core_set_is_the_thirteen_tools_mcp_lists_by_default() {
             "session.close",
             "wait.until",
             "window.list",
+            "window.log",
             "window.screenshot",
             "window.snapshot",
         ],
@@ -216,6 +216,7 @@ fn only_these_rows_change_the_app() {
     assert_eq!(
         changing,
         [
+            "app.explore",
             "app.launch",
             "app.reload",
             "clock.set",
@@ -243,8 +244,9 @@ fn only_these_rows_change_the_app() {
         .filter(|row| row.effect == MethodEffect::Destructive)
         .map(|row| row.name)
         .collect();
-    // A reload may replace the process, losing its state, as closing the session ends it.
-    assert_eq!(destructive, ["app.reload", "session.close"]);
+    // A reload may replace the process, losing its state, as closing the session ends it. An exploration does
+    // whatever the application's own buttons do to what it keeps.
+    assert_eq!(destructive, ["app.explore", "app.reload", "session.close"]);
 }
 
 /// A name `BREAKING` respelled is a method under the last name its chain of respellings reaches,
@@ -283,17 +285,23 @@ fn every_respelled_method_is_a_method_under_its_latest_name() {
 }
 
 /// Every row the agent serves is a window method, served through a window's lease (ADR-0421 §1),
-/// but the conversation's own: `window.list`, the app's windows, and `session.holds`, which
+/// but the conversation's own: `app.trail` and `window.list`, the app's, and `session.holds`, which
 /// asks each lease it holds (§6).
 #[test]
 fn every_method_the_agent_serves_is_a_window_method_but_the_apps_own() {
     macro_rules! names {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             [$($name),+]
         };
     }
     let window_methods: &[&str] = &flui_protocol::for_each_window_method!(names);
-    let apps_own = ["session.holds", "window.list"];
+    let apps_own = [
+        "app.build",
+        "app.config",
+        "app.trail",
+        "session.holds",
+        "window.list",
+    ];
     let expected: Vec<&str> = METHODS
         .iter()
         .filter(|row| row.served_by == ServedBy::Agent && !apps_own.contains(&row.name))
@@ -312,8 +320,8 @@ fn a_window_methods_parameters_name_the_window_they_address() {
         wait::Condition, wait::WaitParams, wire::ActionName,
     };
 
-    let window = WindowId::from_u64(3).expect("non-zero");
-    let element = ElementRef::new(window, ElementId::from_u64(9).expect("non-zero"));
+    let window = WindowId::nth(3).expect("non-zero");
+    let element = ElementRef::new(window, ElementId::nth(9).expect("non-zero"));
     let act = |target| ActParams::new(target, ActionName::Invoke);
     let mut named = Locator::default();
     named.window = Some(window);
@@ -371,9 +379,9 @@ fn addressing_names_a_window_only_where_the_parameters_name_none() {
         method::Addressed, tree::ElementId, tree::ElementRef, tree::WindowId, wire::ActionName,
     };
 
-    let connection = WindowId::from_u64(3).expect("non-zero");
-    let other = WindowId::from_u64(4).expect("non-zero");
-    let element = ElementRef::new(other, ElementId::from_u64(9).expect("non-zero"));
+    let connection = WindowId::nth(3).expect("non-zero");
+    let other = WindowId::nth(4).expect("non-zero");
+    let element = ElementRef::new(other, ElementId::nth(9).expect("non-zero"));
     let point = Target::Point {
         window: other,
         at: LogicalPoint::new(1.0, 2.0),
@@ -425,9 +433,9 @@ fn addressing_names_a_window_only_where_the_parameters_name_none() {
     }
 }
 
-/// What an observer may call and what a timeout lets a client resend is one rule over the
-/// effects (ADR-0395): a read and an annotation leave the app as it was, an act and a destructive
-/// call change it.
+/// What an observer may call is one rule over the effects (ADR-0395): a read and an annotation
+/// leave the app as it was, an act and a destructive call change it. Whether a call may be sent
+/// again is `Method::repeats` (ADR-0421 §4, `row_leaves`).
 #[test]
 fn only_an_act_or_a_destructive_call_changes_the_app() {
     let changes: Vec<(MethodEffect, bool)> = MethodEffect::ALL
@@ -508,10 +516,10 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
         "what only the driver composes: the `os` path of a gesture is `input.perform_actions`'s"
     );
 
-    let window = WindowId::from_u64(3).expect("non-zero");
+    let window = WindowId::nth(3).expect("non-zero");
     let element = Target::Element(ElementRef::new(
         window,
-        ElementId::from_u64(9).expect("non-zero"),
+        ElementId::nth(9).expect("non-zero"),
     ));
     let mut tap = TapParams::new(element);
     assert_eq!(tap.window(), Some(window));

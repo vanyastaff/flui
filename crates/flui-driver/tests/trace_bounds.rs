@@ -12,6 +12,7 @@ use flui_driver::trace::{self, GapReason, Row, Trace, TraceOptions, native};
 use flui_driver::{Driver, Error, Launch, Locator};
 
 use crate::fixtures::{Counter, Probe};
+use crate::trace::notes;
 
 fn counter() -> Driver {
     Driver::launch(
@@ -24,7 +25,7 @@ fn counter() -> Driver {
 }
 
 /// The header of a trace that holds the native layer.
-const NATIVE_HEADER: &str = r#"{"flui_trace":1,"protocol":"0.28","target":{"kind":"attached","os":"any"},"isolation":"shared","fidelity":{"positions":"exact"},"started_unix_ms":0,"privacy":"redact","layers":["input","native"]}"#;
+const NATIVE_HEADER: &str = r#"{"flui_trace":2,"protocol":"0.28","target":{"kind":"attached","os":"any"},"isolation":"shared","fidelity":{"positions":"exact"},"started_unix_ms":0,"privacy":"redact","layers":["input","native"]}"#;
 
 /// A native recording of one row, as a trace's `native/<n>.jsonl` holds it.
 const ONE_ROW: &str =
@@ -290,22 +291,27 @@ fn native_streams_past_their_total_budget_are_refused_before_any_is_read() {
 }
 
 #[test]
-fn a_command_numbered_twice_is_refused() {
+fn a_command_whose_number_is_not_past_the_last_one_is_refused() {
     let root = tempfile::tempdir().expect("a temporary directory");
-    let dir = root.path().join("twice.flui-trace");
+    let dir = root.path().join("numbers.flui-trace");
     std::fs::create_dir_all(&dir).expect("the directory");
-    let command = r#"{"command":{"seq":1,"t_ms":0,"method":"window.list","params":{}}}"#;
-    std::fs::write(
-        dir.join("trace.jsonl"),
-        format!("{NATIVE_HEADER}\n{command}\n{command}\n"),
-    )
-    .expect("the rows");
-    let refused = Trace::open(&dir).expect_err("two commands numbered 1");
-    let Error::Unreadable { message, line, .. } = &refused else {
-        panic!("{refused:?}");
-    };
-    assert!(message.contains("second command numbered 1"), "{message}");
-    assert_eq!(*line, Some(3));
+    for (first, second) in [(1, 1), (5, 3)] {
+        let [first_row, second_row] = [first, second].map(|seq| {
+            serde_json::json!({ "command": { "seq": seq, "t_ms": 0, "method": "window.list", "params": {} } })
+        });
+        std::fs::write(
+            dir.join("trace.jsonl"),
+            format!("{NATIVE_HEADER}\n{first_row}\n{second_row}\n"),
+        )
+        .expect("the rows");
+        let refused = Trace::open(&dir).expect_err("the numbers do not grow");
+        let Error::Unreadable { message, line, .. } = &refused else {
+            panic!("{refused:?}");
+        };
+        let why = format!("a command numbered {second} after {first}");
+        assert!(message.contains(&why), "{message}");
+        assert_eq!(*line, Some(3));
+    }
 }
 
 #[test]
@@ -353,14 +359,14 @@ fn a_native_recording_past_its_byte_or_row_budget_or_reading_an_undeclared_devic
 fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = root.path().join("typed.flui-trace");
-    let mut driver = counter();
+    let mut driver = notes();
     driver
         .start_trace(TraceOptions::new(&dir))
         .expect("the trace starts");
     driver
         .main_window()
         .expect("a window")
-        .locate(Locator::named("Increment"))
+        .locate(Locator::identifier("note"))
         .type_text("hunter2")
         .expect("typed");
     driver.windows().expect("a command after the typing");
@@ -374,7 +380,7 @@ fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
         .command
         .seq;
 
-    let report = trace::replay(&trace, &mut counter()).expect("the replay runs");
+    let report = trace::replay(&trace, &mut notes()).expect("the replay runs");
     let refused = report.refused.clone().expect("the typing is refused");
     assert_eq!(
         (refused.seq, refused.method.as_str()),
@@ -412,7 +418,7 @@ fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
     let dir = root.path().join("written.flui-trace");
     std::fs::create_dir_all(&dir).expect("the directory");
     let header = format!(
-        r#"{{"flui_trace":1,"protocol":"{PROTOCOL_VERSION}","target":{{"kind":"headless","os":"any"}},"isolation":"in_process","fidelity":{{"positions":"exact"}},"started_unix_ms":0,"privacy":"redact"}}"#
+        r#"{{"flui_trace":2,"protocol":"{PROTOCOL_VERSION}","target":{{"kind":"headless","os":"any"}},"isolation":"in_process","fidelity":{{"positions":"exact"}},"started_unix_ms":0,"privacy":"redact"}}"#
     );
     let perform = serde_json::json!({ "command": { "seq": 1, "t_ms": 0, "method": "input.perform_actions", "params": {
         "actions": { "sources": [
@@ -432,8 +438,9 @@ mod scripted {
     use flui_foundation::sync::CrossThreadMutex;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
 
-    use flui_driver::protocol::error::{ErrorCode, ErrorObject};
+    use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind};
     use flui_driver::protocol::events::Event;
     use flui_driver::protocol::record::RecordLayer;
     use flui_driver::protocol::session::Capabilities;
@@ -589,6 +596,115 @@ mod scripted {
             .expect("the stand-in ends");
     }
 
+    /// The connection keeps the newest 1024 events. A session that waits for its next command while
+    /// somebody uses the app hands them to its trace each time it looks whether the app is there.
+    #[test]
+    fn a_trace_takes_what_comes_while_its_session_only_looks_at_the_app() {
+        const BURST: usize = 1000;
+        let burst = || -> Vec<Value> {
+            let row = json!({ "gap": { "rows": 1 } });
+            let event = json!({
+                "event": "recording.row",
+                "params": { "recording": 1, "window": "w1", "row": row },
+            });
+            vec![event; BURST]
+        };
+        let mut listed = 0;
+        let agent = ScriptedAgent::start_with(
+            capabilities(),
+            Box::new(move |method, _| match method {
+                "window.list" => {
+                    listed += 1;
+                    Reply::LinesThenResult {
+                        // The first is the trace's own read of the main window.
+                        lines: if listed == 2 { burst() } else { Vec::new() },
+                        result: json!({ "windows": ["w1"] }),
+                    }
+                }
+                "window.placement" => Reply::Result(placement()),
+                "recording.start" => Reply::ResultThenLines {
+                    result: recording(),
+                    lines: burst(),
+                    then: AfterLines::Serve,
+                },
+                "recording.stop" => {
+                    Reply::Result(json!({ "rows": 0, "lost_rows": 0, "complete": true }))
+                }
+                _ => Reply::Close,
+            }),
+        )
+        .expect("the stand-in starts");
+        let mut driver = attach(&agent);
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let dir = root.path().join("idle.flui-trace");
+        driver
+            .start_trace(TraceOptions::new(&dir))
+            .expect("the trace starts");
+        let taken = || {
+            let input = std::fs::read_to_string(dir.join("input.jsonl")).expect("it reads");
+            input.lines().count() - 1
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        while taken() < BURST {
+            assert!(Instant::now() < until, "{} rows taken by looks", taken());
+            assert!(driver.is_connected());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        driver.windows().expect("as many again before an answer");
+        let summary = driver.finish_trace(&mut Report::new()).expect("finished");
+        assert_eq!(summary.gaps, 0);
+        assert_eq!(taken(), 2 * BURST);
+        drop(driver);
+        agent
+            .join(Duration::from_secs(5))
+            .expect("the stand-in ends");
+    }
+
+    /// A window that closes before its recording starts was the app's first, and another is now, or none.
+    #[test]
+    fn a_trace_that_starts_as_a_window_closes_takes_the_next() {
+        for (next, recorded) in [(json!(["w2"]), Some("w2")), (json!([]), None)] {
+            let mut closed = false;
+            let agent = ScriptedAgent::start_with(
+                capabilities(),
+                Box::new(move |method, params| match method {
+                    "window.list" if closed => Reply::Result(json!({ "windows": next })),
+                    "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                    "window.placement" => {
+                        let mut placement = placement();
+                        placement["window"] = params["window"].clone();
+                        Reply::Result(placement)
+                    }
+                    "recording.start" if params["window"] == "w1" => {
+                        closed = true;
+                        let gone = ErrorObject::new(ErrorCode::Gone, "the window has closed");
+                        Reply::Error(gone.handle(HandleKind::Window, "w1"))
+                    }
+                    "recording.start" => {
+                        let mut recording = recording();
+                        recording["window"] = params["window"].clone();
+                        Reply::Result(recording)
+                    }
+                    "recording.stop" => {
+                        Reply::Result(json!({ "rows": 0, "lost_rows": 0, "complete": true }))
+                    }
+                    _ => Reply::Close,
+                }),
+            )
+            .expect("the stand-in starts");
+            let mut driver = attach(&agent);
+            let root = tempfile::tempdir().expect("a temporary directory");
+            let dir = root.path().join("splash.flui-trace");
+            let options = TraceOptions::new(&dir);
+            driver.start_trace(options).expect("it starts");
+            driver.finish_trace(&mut Report::new()).expect("it ends");
+            let trace = Trace::open(&dir).expect("it reads");
+            let window = trace.header().window.as_ref().and_then(|window| window.id);
+            assert_eq!(window.map(|id| id.to_string()).as_deref(), recorded);
+            assert_eq!(trace.header().layers.is_empty(), recorded.is_none());
+        }
+    }
+
     /// A stand-in that serves a recording and counts the starts and stops it was sent.
     /// A stand-in that serves a recording (number 1), refusing to start one when `refuse`, and
     /// counts the starts it was sent and the stops of recording 1.
@@ -724,7 +840,7 @@ mod scripted {
         let dir = root.path().join("handles.flui-trace");
         std::fs::create_dir_all(&dir).expect("the directory");
         let header = format!(
-            r#"{{"flui_trace":1,"protocol":"{PROTOCOL_VERSION}","target":{{"kind":"attached","os":"any"}},"isolation":"shared","fidelity":{{"positions":"exact"}},"started_unix_ms":0,"privacy":"keep_text"}}"#
+            r#"{{"flui_trace":2,"protocol":"{PROTOCOL_VERSION}","target":{{"kind":"attached","os":"any"}},"isolation":"shared","fidelity":{{"positions":"exact"}},"started_unix_ms":0,"privacy":"keep_text"}}"#
         );
         let found = |element: &str, id: &str| {
             json!({ "matches": [{ "element": element, "revision": 1, "node": {
@@ -821,5 +937,68 @@ mod scripted {
         agent
             .join(Duration::from_secs(5))
             .expect("the stand-in ends");
+    }
+
+    /// What the app that runs answered otherwise is of its run, the element quoted in a line
+    /// included; what the trace holds is of a run it does not name.
+    #[test]
+    fn what_a_replay_was_answered_is_marked_with_its_run() {
+        let line = "- dialog \"Rename\" [ref=e9]";
+        let answer = |covered_by: Option<&str>| {
+            json!({
+                "attached": true, "visible": true, "stable": true, "enabled": true,
+                "receives": covered_by.is_none(), "revision": 1, "covered_by": covered_by,
+            })
+        };
+        let went = json!({ "code": "gone", "message": "it went" });
+        for (held, at, place) in [
+            (
+                json!({ "ok": answer(Some("- list [ref=e2]")) }),
+                "/covered_by",
+                "",
+            ),
+            (json!({ "error": went }), "", "/covered_by"),
+        ] {
+            let root = tempfile::tempdir().expect("a temporary directory");
+            let dir = root.path().join("covered.flui-trace");
+            std::fs::create_dir_all(&dir).expect("the directory");
+            let mut result = json!({ "seq": 1, "t_ms": 0 });
+            let fields = result.as_object_mut().expect("an object");
+            fields.extend(held.as_object().expect("an object").clone());
+            let rows = [
+                json!({ "flui_trace": 2, "protocol": PROTOCOL_VERSION.to_string(),
+                    "target": { "kind": "attached", "os": "any" }, "isolation": "shared",
+                    "fidelity": { "positions": "exact" }, "started_unix_ms": 0,
+                    "privacy": "keep_text" }),
+                json!({ "command": { "seq": 1, "t_ms": 0, "method": "element.actionability",
+                    "params": { "element": "w1/e3" } } }),
+                json!({ "result": result }),
+                json!({ "end": {} }),
+            ];
+            let rows = rows.map(|row| row.to_string() + "\n").concat();
+            std::fs::write(dir.join("trace.jsonl"), rows).expect("the rows");
+            let agent = ScriptedAgent::start(
+                &["element.actionability"],
+                Box::new(move |_, _| Reply::Result(answer(Some(line)))),
+            )
+            .expect("the stand-in starts");
+            let mut driver = attach(&agent);
+            let report = trace::replay(&Trace::open(&dir).expect("it reads"), &mut driver)
+                .expect("the replay runs");
+            let run = driver.hello().epoch.mark();
+            let mut divergence = report.divergence.expect("another element covers it");
+            assert_eq!(divergence.at, at);
+            let expected = divergence.expected.clone();
+            divergence.qualify(run);
+            assert_eq!(
+                divergence.actual.pointer(place),
+                Some(&json!(format!("- dialog \"Rename\" [ref=e9@{run}]")))
+            );
+            assert_eq!(divergence.expected, expected);
+            drop(driver);
+            agent
+                .join(Duration::from_secs(5))
+                .expect("the stand-in ends");
+        }
     }
 }

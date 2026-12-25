@@ -292,7 +292,6 @@ fn a_runtime_driven_fade_reaches_the_profiler() {
             Phase::AnimationTick,
             Phase::AnimationSampling,
             Phase::AnimationListeners,
-            Phase::Compositing,
         ] {
             assert!(frame.phase(phase).is_some(), "runtime {phase:?}: {frame:?}");
         }
@@ -341,9 +340,9 @@ fn retained_rendering_spans_cannot_charge_a_later_frame() {
     impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Retain {
         fn on_enter(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
             if self.armed.load(Ordering::Relaxed)
-                && ctx.span(id).is_some_and(|span| {
-                    matches!(span.name(), "build" | "layout" | "paint" | "compositing")
-                })
+                && ctx
+                    .span(id)
+                    .is_some_and(|span| matches!(span.name(), "build" | "layout" | "paint"))
             {
                 self.spans.lock().push(tracing::Span::current());
             }
@@ -364,26 +363,21 @@ fn retained_rendering_spans_cannot_charge_a_later_frame() {
         let root = laid.root();
         laid.pipeline_owner().with_mut(|owner| {
             owner.mark_needs_layout(root);
-            owner.mark_needs_compositing_bits_update(root);
             owner.mark_needs_paint(root);
         });
         armed.store(true, Ordering::Relaxed);
         laid.pump_for(Duration::from_millis(16));
         armed.store(false, Ordering::Relaxed);
         let original = profiler.frame_stats().expect("rendered frame");
-        let current_is_complete = [
-            Phase::Build,
-            Phase::Layout,
-            Phase::Paint,
-            Phase::Compositing,
-        ]
-        .into_iter()
-        .all(|phase| {
-            original
-                .phase(phase)
-                .is_some_and(|info| info.duration() <= original.duration())
-        });
-        for name in ["build", "layout", "paint", "compositing"] {
+        let current_is_complete =
+            [Phase::Build, Phase::Layout, Phase::Paint]
+                .into_iter()
+                .all(|phase| {
+                    original
+                        .phase(phase)
+                        .is_some_and(|info| info.duration() <= original.duration())
+                });
+        for name in ["build", "layout", "paint"] {
             assert!(
                 retained.lock().iter().any(|span| span
                     .metadata()

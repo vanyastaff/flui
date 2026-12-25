@@ -10,9 +10,9 @@
 //! functions and the tests below run them, naming every failing row.
 //!
 //! Convention (mirrors `flui-view/tests/main.rs`): tests that WRITE
-//! process-global state get their own [[test]] target instead. None of
-//! flui-painting's integration tests do: the crate keeps no process-global
-//! font state.
+//! process-global state get their own [[test]] target instead: the warnings a
+//! decoration gives once in a process are in `decoration_warnings`. The crate
+//! keeps no process-global font state.
 
 #![allow(
     clippy::disallowed_methods,
@@ -127,6 +127,10 @@ fn caret_contract() {
                 cc::crlf_is_one_break_for_carets,
             ),
             (
+                "a_vertical_tab_and_a_form_feed_are_text_of_their_line",
+                cc::a_vertical_tab_and_a_form_feed_are_text_of_their_line,
+            ),
+            (
                 "multi_line_selection_boxes_follow_their_line",
                 cc::multi_line_selection_boxes_follow_their_line,
             ),
@@ -139,8 +143,8 @@ fn caret_contract() {
                 cc::a_soft_wrap_caret_follows_its_affinity,
             ),
             (
-                "truncated_carets_stay_in_kept_lines",
-                cc::truncated_carets_stay_in_kept_lines,
+                "lines_answer_their_bounds_and_the_line_of_a_caret",
+                cc::lines_answer_their_bounds_and_the_line_of_a_caret,
             ),
             (
                 "truncated_text_without_an_ellipsis_stays_in_its_kept_line",
@@ -157,12 +161,186 @@ fn caret_contract() {
         ],
     );
 }
+#[path = "bitmap_strike.rs"]
+mod bitmap_strike;
+#[path = "blur_kernel.rs"]
+mod blur_kernel;
+#[path = "bounded_drawing.rs"]
+mod bounded_drawing;
+#[path = "device_kernel.rs"]
+mod device_kernel;
+#[path = "filter_identity.rs"]
+mod filter_identity;
+#[path = "filter_parameters.rs"]
+mod filter_parameters;
+#[path = "fragment_program.rs"]
+mod fragment_program;
+#[path = "glyph_key.rs"]
+mod glyph_key;
+#[path = "glyph_mask.rs"]
+mod glyph_mask;
+#[path = "local_reach.rs"]
+mod local_reach;
+
+/// Every non-colour glyph mask the rasterizer draws has one channel
+/// (`GlyphContent::Mask`, `data.len() == width * height`) without stripes, and is
+/// the middle one of three with them (ADR-0528 §1).
+#[test]
+fn glyph_masks_are_one_channel() {
+    glyph_mask::glyph_masks_are_one_channel();
+}
+
+/// Red is the coverage of the left stripe of an LCD pixel, blue of the right one (ADR-0528 §1).
+#[test]
+fn the_left_stripe_covers_what_lies_left() {
+    glyph_mask::the_left_stripe_covers_what_lies_left();
+}
+
+/// What a glyph key holds and how the rasterizer draws it: a key's size
+/// step and `COLR` foreground, and a bitmap strike drawn at another size
+/// than its own (ADR-0413 §2, ADR-0416 §5).
+#[test]
+fn glyph_raster_contract() {
+    run_cases(
+        "glyph_raster",
+        &[
+            (
+                "a_strike_drawn_smaller_averages_the_texels_each_pixel_covers",
+                bitmap_strike::a_strike_drawn_smaller_averages_the_texels_each_pixel_covers,
+            ),
+            (
+                "a_strike_drawn_larger_interpolates_between_its_texels",
+                bitmap_strike::a_strike_drawn_larger_interpolates_between_its_texels,
+            ),
+            (
+                "a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing",
+                glyph_key::a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing,
+            ),
+            (
+                "only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it",
+                glyph_key::only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it,
+            ),
+            (
+                "the_face_names_its_color_glyphs",
+                glyph_key::the_face_names_its_color_glyphs,
+            ),
+            (
+                "a_color_image_lies_where_its_raster_lies",
+                glyph_key::a_color_image_lies_where_its_raster_lies,
+            ),
+        ],
+    );
+}
+#[path = "svg_glyph.rs"]
+mod svg_glyph;
+#[path = "svg_glyph_bounds.rs"]
+mod svg_glyph_bounds;
+#[path = "svg_glyph_cache.rs"]
+mod svg_glyph_cache;
+#[path = "svg_glyph_paint.rs"]
+mod svg_glyph_paint;
+
+/// An `SVG ` glyph is read by the bounded subset interpreter into the
+/// colour-glyph canvas, its colour resolved at the raster, and draws its
+/// outline where it uses more (ADR-0476).
+#[test]
+fn svg_glyph_contract() {
+    use svg_glyph as sg;
+    run_cases(
+        "svg_glyph",
+        &[
+            (
+                "an_svg_glyph_matches_its_reference",
+                sg::an_svg_glyph_matches_its_reference,
+            ),
+            (
+                "an_arc_in_an_svg_glyph_draws_its_circle",
+                sg::an_arc_in_an_svg_glyph_draws_its_circle,
+            ),
+            (
+                "each_branch_of_the_subset_draws_what_svg_specifies",
+                svg_glyph_paint::each_branch_of_the_subset_draws_what_svg_specifies,
+            ),
+            (
+                "current_color_follows_the_run",
+                sg::current_color_follows_the_run,
+            ),
+            (
+                "a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour",
+                sg::a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour,
+            ),
+            (
+                "a_palette_variable_takes_its_entry_or_fallback",
+                sg::a_palette_variable_takes_its_entry_or_fallback,
+            ),
+            (
+                "each_bound_draws_at_its_limit_and_refuses_past_it",
+                svg_glyph_bounds::each_bound_draws_at_its_limit_and_refuses_past_it,
+            ),
+            (
+                "svg_bounds_refuse_before_their_work",
+                svg_glyph_bounds::svg_bounds_refuse_before_their_work,
+            ),
+            (
+                "a_gzip_document_is_read_by_its_header",
+                svg_glyph_bounds::a_gzip_document_is_read_by_its_header,
+            ),
+            (
+                "a_glyph_of_more_passes_has_a_smaller_image_side",
+                svg_glyph_bounds::a_glyph_of_more_passes_has_a_smaller_image_side,
+            ),
+            (
+                "the_glyph_cache_keeps_512_entries",
+                svg_glyph_cache::the_glyph_cache_keeps_512_entries,
+            ),
+            (
+                "the_glyph_cache_drops_the_least_recent_past_its_bytes",
+                svg_glyph_cache::the_glyph_cache_drops_the_least_recent_past_its_bytes,
+            ),
+            (
+                "a_document_is_inflated_once_for_its_glyphs",
+                svg_glyph_cache::a_document_is_inflated_once_for_its_glyphs,
+            ),
+            (
+                "records_at_one_offset_read_the_bytes_their_lengths_name",
+                svg_glyph_cache::records_at_one_offset_read_the_bytes_their_lengths_name,
+            ),
+            (
+                "a_refusal_is_kept_before_its_event",
+                svg_glyph_cache::a_refusal_is_kept_before_its_event,
+            ),
+            (
+                "one_glyphs_refusal_leaves_its_neighbours",
+                sg::one_glyphs_refusal_leaves_its_neighbours,
+            ),
+            (
+                "a_refused_svg_glyph_is_read_once",
+                sg::a_refused_svg_glyph_is_read_once,
+            ),
+            (
+                "a_vector_colour_glyph_keeps_its_subpixel_offset",
+                sg::a_vector_colour_glyph_keeps_its_subpixel_offset,
+            ),
+        ],
+    );
+}
+
+/// A glyph converts in time linear in its paths (ADR-0476): its own
+/// test, so the timing runs alone in its process under nextest.
+#[test]
+fn an_svg_glyph_converts_in_time_linear_in_its_paths() {
+    svg_glyph::an_svg_glyph_converts_in_time_linear_in_its_paths();
+}
 #[path = "support/cases.rs"]
 mod cases;
+#[path = "clipped_extent.rs"]
+mod clipped_extent;
 #[path = "color_blend.rs"]
 mod color_blend;
 #[path = "color_property.rs"]
 mod color_property;
+#[path = "color_ramp.rs"]
+mod color_ramp;
 #[path = "compile_fail.rs"]
 mod compile_fail;
 #[path = "damage_extent.rs"]
@@ -188,22 +366,72 @@ mod host_faces_oracle;
 mod hue_lerp;
 #[path = "image_decode.rs"]
 mod image_decode;
+#[path = "image_gain_map.rs"]
+mod image_gain_map;
+#[path = "image_hdr.rs"]
+mod image_hdr;
+#[path = "image_orientation.rs"]
+mod image_orientation;
 #[path = "image_placement.rs"]
 mod image_placement;
+#[path = "image_profile.rs"]
+mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "long_text.rs"]
+mod long_text;
+#[path = "support/painting_warnings.rs"]
+mod painting_warnings;
 #[path = "parley_metrics_oracle.rs"]
 mod parley_metrics_oracle;
 #[path = "parley_oracle.rs"]
 mod parley_oracle;
 #[path = "path_geometry.rs"]
 mod path_geometry;
+#[path = "perspective_refusal.rs"]
+mod perspective_refusal;
+#[path = "support/png_chunks.rs"]
+mod png_chunks;
 #[path = "recording.rs"]
 mod recording;
 #[path = "rich_text_example.rs"]
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+
+#[test]
+fn scene3d_contract() {
+    use scene3d_contract as s3d;
+    run_cases(
+        "scene3d",
+        &[
+            (
+                "glb_roundtrip_and_malformed_chunk_rejection",
+                s3d::glb_roundtrip_and_malformed_chunk_rejection,
+            ),
+            (
+                "bvh_sah_split_and_watertight_raycast",
+                s3d::bvh_sah_split_and_watertight_raycast,
+            ),
+            (
+                "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
+                s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
+            ),
+            (
+                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
+                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
+            ),
+            (
+                "security_and_validator_hardening",
+                s3d::security_and_validator_hardening,
+            ),
+            (
+                "content_hash_follows_equality_and_every_builder",
+                s3d::content_hash_follows_equality_and_every_builder,
+            ),
+        ],
+    );
+}
 #[path = "shape_cache.rs"]
 mod shape_cache;
 #[path = "shapes_contract.rs"]
@@ -212,16 +440,236 @@ mod shapes_contract;
 mod text_boundaries;
 #[path = "text_context.rs"]
 mod text_context;
+#[path = "text_counted_lines.rs"]
+mod text_counted_lines;
 #[path = "text_decorations.rs"]
 mod text_decorations;
+#[path = "text_fill.rs"]
+mod text_fill;
+#[path = "text_memory.rs"]
+mod text_memory;
+
+/// A laid-out text keeps the heap it fills, not the room of the buffers it was built in.
+#[test]
+fn text_memory_contract() {
+    use text_memory as tm;
+    run_cases(
+        "text_memory",
+        &[
+            (
+                "a_label_holds_what_its_line_shows",
+                tm::a_label_holds_what_its_line_shows,
+            ),
+            (
+                "a_changed_label_is_shaped_in_the_contexts_buffers",
+                tm::a_changed_label_is_shaped_in_the_contexts_buffers,
+            ),
+            (
+                "a_text_measured_after_a_label_unlike_it_keeps_what_it_fills",
+                tm::a_text_measured_after_a_label_unlike_it_keeps_what_it_fills,
+            ),
+            (
+                "a_text_keeps_the_heap_it_fills",
+                tm::a_text_keeps_the_heap_it_fills,
+            ),
+            (
+                "a_new_text_asks_for_what_it_keeps",
+                tm::a_new_text_asks_for_what_it_keeps,
+            ),
+            (
+                "a_changed_text_is_shaped_where_the_last_one_was",
+                tm::a_changed_text_is_shaped_where_the_last_one_was,
+            ),
+            (
+                "a_question_before_the_layout_keeps_the_buffers",
+                tm::a_question_before_the_layout_keeps_the_buffers,
+            ),
+            (
+                "a_text_does_not_keep_the_room_of_one_unlike_it",
+                tm::a_text_does_not_keep_the_room_of_one_unlike_it,
+            ),
+            (
+                "a_text_shaped_again_keeps_the_heap_it_fills",
+                tm::a_text_shaped_again_keeps_the_heap_it_fills,
+            ),
+            (
+                "a_further_layout_is_counted_with_the_room_of_its_lines",
+                tm::a_further_layout_is_counted_with_the_room_of_its_lines,
+            ),
+            (
+                "the_cache_counts_what_its_texts_hold",
+                tm::the_cache_counts_what_its_texts_hold,
+            ),
+        ],
+    );
+}
+
+/// A text is filled with a colour or a gradient, laid over the text it was set for (ADR-0509).
+#[test]
+fn text_fill_contract() {
+    use text_fill as tf;
+    run_cases(
+        "text_fill",
+        &[
+            (
+                "a_gradient_is_laid_over_the_text_it_was_set_for",
+                tf::a_gradient_is_laid_over_the_text_it_was_set_for,
+            ),
+            (
+                "a_new_gradient_shapes_and_lays_out_nothing",
+                tf::a_new_gradient_shapes_and_lays_out_nothing,
+            ),
+            (
+                "two_trees_over_one_shaping_keep_their_gradients",
+                tf::two_trees_over_one_shaping_keep_their_gradients,
+            ),
+            (
+                "each_word_has_the_fill_of_its_own",
+                tf::each_word_has_the_fill_of_its_own,
+            ),
+            (
+                "a_fill_no_text_shows_changes_nothing",
+                tf::a_fill_no_text_shows_changes_nothing,
+            ),
+            (
+                "a_decoration_takes_the_gradient_of_its_glyphs",
+                tf::a_decoration_takes_the_gradient_of_its_glyphs,
+            ),
+            (
+                "a_gradient_that_cannot_be_drawn_paints_its_flat_colour",
+                tf::a_gradient_that_cannot_be_drawn_paints_its_flat_colour,
+            ),
+            ("fills_are_interpolated", tf::fills_are_interpolated),
+            ("a_long_text_is_one_box", tf::a_long_text_is_one_box),
+            (
+                "a_long_text_is_filled_from_its_top_however_far_down",
+                tf::a_long_text_is_filled_from_its_top_however_far_down,
+            ),
+        ],
+    );
+}
 #[path = "text_layout_pipeline.rs"]
 mod text_layout_pipeline;
+#[path = "text_overflow.rs"]
+mod text_overflow;
+
+/// What does not fit its box is hidden, an ellipsis stands for it, and what the ellipsis
+/// stands for has a place (ADR-0503).
+#[test]
+fn text_overflow_contract() {
+    use text_overflow as to;
+    run_cases(
+        "text_overflow",
+        &[
+            (
+                "what_is_kept_is_the_longest_that_fits",
+                to::what_is_kept_is_the_longest_that_fits,
+            ),
+            (
+                "a_cut_word_is_filled_up_to_the_ellipsis",
+                to::a_cut_word_is_filled_up_to_the_ellipsis,
+            ),
+            (
+                "a_carriage_return_takes_no_room_beside_the_ellipsis",
+                to::a_carriage_return_takes_no_room_beside_the_ellipsis,
+            ),
+            (
+                "a_box_without_room_shows_the_ellipsis_alone",
+                to::a_box_without_room_shows_the_ellipsis_alone,
+            ),
+            (
+                "the_ellipsis_stands_where_the_text_goes_on",
+                to::the_ellipsis_stands_where_the_text_goes_on,
+            ),
+            (
+                "a_cut_line_has_the_box_of_what_it_shows",
+                to::a_cut_line_has_the_box_of_what_it_shows,
+            ),
+            (
+                "the_ellipsis_is_painted_as_the_root_is",
+                to::the_ellipsis_is_painted_as_the_root_is,
+            ),
+            (
+                "a_box_keeps_the_lines_it_is_high_for",
+                to::a_box_keeps_the_lines_it_is_high_for,
+            ),
+            (
+                "the_ellipsis_is_the_place_of_the_hidden_text",
+                to::the_ellipsis_is_the_place_of_the_hidden_text,
+            ),
+            (
+                "a_drag_of_a_cut_label_shapes_nothing",
+                to::a_drag_of_a_cut_label_shapes_nothing,
+            ),
+        ],
+    );
+}
+
 #[path = "text_overflow_unit.rs"]
 mod text_overflow_unit;
 #[path = "text_paint_attributes.rs"]
 mod text_paint_attributes;
 #[path = "text_painter_unit.rs"]
 mod text_painter_unit;
+#[path = "text_probe.rs"]
+mod text_probe;
+
+/// What a measurement shapes of a text not laid out yet serves the questions after it and
+/// the layout.
+#[test]
+fn text_probe_contract() {
+    use text_probe as tp;
+    run_cases(
+        "text_probe",
+        &[
+            (
+                "a_text_asked_before_its_layout_is_shaped_once",
+                tp::a_text_asked_before_its_layout_is_shaped_once,
+            ),
+            (
+                "a_label_is_shaped_again_once",
+                tp::a_label_is_shaped_again_once,
+            ),
+            (
+                "a_painter_keeps_the_lines_only_it_has",
+                tp::a_painter_keeps_the_lines_only_it_has,
+            ),
+            (
+                "a_measured_label_is_laid_out_as_it_is",
+                tp::a_measured_label_is_laid_out_as_it_is,
+            ),
+            (
+                "a_text_laid_out_answers_for_other_boxes_without_shaping",
+                tp::a_text_laid_out_answers_for_other_boxes_without_shaping,
+            ),
+            (
+                "a_text_asked_before_answers_as_a_fresh_one",
+                tp::a_text_asked_before_answers_as_a_fresh_one,
+            ),
+            (
+                "asking_moves_no_line_of_the_layout",
+                tp::asking_moves_no_line_of_the_layout,
+            ),
+            (
+                "a_change_after_a_question_is_what_the_next_one_reads",
+                tp::a_change_after_a_question_is_what_the_next_one_reads,
+            ),
+            (
+                "a_question_under_other_fonts_or_sizes_is_shaped_for_them",
+                tp::a_question_under_other_fonts_or_sizes_is_shaped_for_them,
+            ),
+            (
+                "a_refused_question_leaves_the_next_one_its_answer",
+                tp::a_refused_question_leaves_the_next_one_its_answer,
+            ),
+            (
+                "a_measured_text_is_answered_at_the_sizes_it_was_shaped_at",
+                tp::a_measured_text_is_answered_at_the_sizes_it_was_shaped_at,
+            ),
+        ],
+    );
+}
+
 #[path = "text_rewrap.rs"]
 mod text_rewrap;
 #[path = "values.rs"]
@@ -229,8 +677,56 @@ mod values;
 
 use cases::run_cases;
 
-/// A painter laid out again at another width breaks the text it shaped into
-/// new lines, and lays out what a fresh shaping at that width does.
+/// The lines counted for a width from the sums of a shaped text are the lines the
+/// breaker gives it there, and what was read off the lines before goes with them.
+#[test]
+fn text_counted_lines_contract() {
+    use text_counted_lines as tc;
+    run_cases(
+        "text_counted_lines",
+        &[
+            (
+                "a_text_fits_the_width_it_says_it_has",
+                tc::a_text_fits_the_width_it_says_it_has,
+            ),
+            (
+                "a_line_whose_last_space_is_shaped_again_fits_its_own_width",
+                tc::a_line_whose_last_space_is_shaped_again_fits_its_own_width,
+            ),
+            (
+                "a_caret_behind_the_last_break_is_on_the_line_it_opens",
+                tc::a_caret_behind_the_last_break_is_on_the_line_it_opens,
+            ),
+            (
+                "a_width_that_drops_lines_sets_the_ellipsis",
+                tc::a_width_that_drops_lines_sets_the_ellipsis,
+            ),
+            (
+                "an_ellipsis_alone_on_a_line_is_a_line",
+                tc::an_ellipsis_alone_on_a_line_is_a_line,
+            ),
+            (
+                "a_line_that_fits_by_a_rounding_is_as_wide_as_each_box",
+                tc::a_line_that_fits_by_a_rounding_is_as_wide_as_each_box,
+            ),
+            (
+                "what_is_drawn_beside_the_glyphs_moves_with_the_lines",
+                tc::what_is_drawn_beside_the_glyphs_moves_with_the_lines,
+            ),
+            (
+                "lines_read_at_every_width_are_placed_in_one_layout",
+                tc::lines_read_at_every_width_are_placed_in_one_layout,
+            ),
+            (
+                "placed_lines_stand_where_a_fresh_layout_has_them",
+                tc::placed_lines_stand_where_a_fresh_layout_has_them,
+            ),
+        ],
+    );
+}
+
+/// A painter laid out again at another width takes the text it shaped there, and
+/// lays out what a fresh shaping at that width does.
 #[test]
 fn text_rewrap_contract() {
     use text_rewrap as tr;
@@ -238,8 +734,8 @@ fn text_rewrap_contract() {
         "text_rewrap",
         &[
             (
-                "a_new_width_breaks_the_shaped_text_again_without_shaping",
-                tr::a_new_width_breaks_the_shaped_text_again_without_shaping,
+                "a_new_width_takes_the_shaped_text_without_shaping",
+                tr::a_new_width_takes_the_shaped_text_without_shaping,
             ),
             (
                 "new_text_at_a_new_width_is_shaped",
@@ -250,8 +746,84 @@ fn text_rewrap_contract() {
                 tr::a_layout_broken_again_lays_out_what_a_fresh_one_does,
             ),
             (
+                "a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_lines",
+                tr::a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_lines,
+            ),
+            (
+                "a_dragged_layout_lays_out_what_a_fresh_one_does",
+                tr::a_dragged_layout_lays_out_what_a_fresh_one_does,
+            ),
+            (
+                "words_a_line_edge_reshapes_lay_out_what_a_fresh_one_does",
+                tr::words_a_line_edge_reshapes_lay_out_what_a_fresh_one_does,
+            ),
+            (
+                "a_space_at_the_end_is_measured_at_every_width",
+                tr::a_space_at_the_end_is_measured_at_every_width,
+            ),
+            (
+                "a_width_that_moves_no_line_keeps_the_painting",
+                tr::a_width_that_moves_no_line_keeps_the_painting,
+            ),
+            (
+                "a_text_that_fits_moves_where_a_fresh_one_does",
+                tr::a_text_that_fits_moves_where_a_fresh_one_does,
+            ),
+            (
+                "any_text_dragged_lays_out_what_a_fresh_one_does",
+                tr::any_text_dragged_lays_out_what_a_fresh_one_does,
+            ),
+            (
+                "a_paragraph_nobody_reads_is_laid_out_by_addition",
+                tr::a_paragraph_nobody_reads_is_laid_out_by_addition,
+            ),
+            (
+                "a_paragraph_nobody_read_in_a_narrow_box_is_right_in_a_wide_one",
+                tr::a_paragraph_nobody_read_in_a_narrow_box_is_right_in_a_wide_one,
+            ),
+            (
+                "a_second_move_reads_where_the_lines_may_end",
+                tr::a_second_move_reads_where_the_lines_may_end,
+            ),
+            (
+                "a_line_past_the_limit_widens_nothing",
+                tr::a_line_past_the_limit_widens_nothing,
+            ),
+            (
+                "a_least_width_moves_the_size_where_no_line_moves",
+                tr::a_least_width_moves_the_size_where_no_line_moves,
+            ),
+            (
+                "a_dry_measure_answers_as_a_layout_does",
+                tr::a_dry_measure_answers_as_a_layout_does,
+            ),
+            (
                 "a_recoloured_layout_broken_again_paints_its_new_colours",
                 tr::a_recoloured_layout_broken_again_paints_its_new_colours,
+            ),
+            (
+                "a_measuring_canvas_learns_the_extent_a_drawing_has",
+                tr::a_measuring_canvas_learns_the_extent_a_drawing_has,
+            ),
+            (
+                "a_measure_collects_no_glyph",
+                tr::a_measure_collects_no_glyph,
+            ),
+            (
+                "a_recolour_before_the_first_drawing_is_drawn",
+                tr::a_recolour_before_the_first_drawing_is_drawn,
+            ),
+            (
+                "a_paragraph_collects_its_glyphs_when_it_is_drawn",
+                tr::a_paragraph_collects_its_glyphs_when_it_is_drawn,
+            ),
+            (
+                "a_width_that_moves_no_line_asks_the_heap_for_nothing",
+                tr::a_width_that_moves_no_line_asks_the_heap_for_nothing,
+            ),
+            (
+                "a_subscriber_may_draw_the_text_whose_drawing_it_hears_of",
+                tr::a_subscriber_may_draw_the_text_whose_drawing_it_hears_of,
             ),
         ],
     );
@@ -299,8 +871,81 @@ fn path_geometry_contract() {
                 path_geometry::a_shape_reads_alike_before_and_after_its_curves_are_built,
             ),
             (
+                "a_path_holds_the_corners_it_is_drawn_with",
+                path_geometry::a_path_holds_the_corners_it_is_drawn_with,
+            ),
+            (
+                "a_corner_square_on_one_axis_takes_no_room_from_the_others",
+                path_geometry::a_corner_square_on_one_axis_takes_no_room_from_the_others,
+            ),
+            (
+                "a_moved_pill_keeps_radii_that_fit_its_sides",
+                path_geometry::a_moved_pill_keeps_radii_that_fit_its_sides,
+            ),
+            (
                 "boolean_union_of_dense_comb_keeps_its_crossings_and_gaps",
                 path_geometry::boolean_union_of_dense_comb_keeps_its_crossings_and_gaps,
+            ),
+        ],
+    );
+}
+
+#[path = "path_svg.rs"]
+mod path_svg;
+
+/// SVG path data becomes the curves it draws, and curves become data that reads back as them.
+#[test]
+fn path_svg_contract() {
+    run_cases(
+        "path_svg",
+        &[
+            (
+                "each_command_reads_as_its_segment",
+                path_svg::each_command_reads_as_its_segment,
+            ),
+            (
+                "a_smooth_curve_reflects_a_curve_of_its_own_kind",
+                path_svg::a_smooth_curve_reflects_a_curve_of_its_own_kind,
+            ),
+            (
+                "a_close_returns_to_the_start_of_its_contour",
+                path_svg::a_close_returns_to_the_start_of_its_contour,
+            ),
+            (
+                "an_arc_is_the_one_its_flags_choose",
+                path_svg::an_arc_is_the_one_its_flags_choose,
+            ),
+            (
+                "an_arc_follows_its_ellipse_as_it_is_turned",
+                path_svg::an_arc_follows_its_ellipse_as_it_is_turned,
+            ),
+            (
+                "an_arc_its_radii_do_not_fit_is_still_drawn",
+                path_svg::an_arc_its_radii_do_not_fit_is_still_drawn,
+            ),
+            (
+                "an_arc_is_turned_by_what_is_left_of_its_half_turns",
+                path_svg::an_arc_is_turned_by_what_is_left_of_its_half_turns,
+            ),
+            (
+                "a_half_circle_is_two_curves_in_every_direction",
+                path_svg::a_half_circle_is_two_curves_in_every_direction,
+            ),
+            (
+                "an_all_but_straight_arc_stays_on_its_chord",
+                path_svg::an_all_but_straight_arc_stays_on_its_chord,
+            ),
+            (
+                "extreme_numbers_give_a_finite_path_or_an_error",
+                path_svg::extreme_numbers_give_a_finite_path_or_an_error,
+            ),
+            (
+                "malformed_data_is_refused",
+                path_svg::malformed_data_is_refused,
+            ),
+            (
+                "a_path_reads_back_as_it_was_written",
+                path_svg::a_path_reads_back_as_it_was_written,
             ),
         ],
     );
@@ -376,6 +1021,10 @@ fn color_contract() {
                 "normalized_admission_and_hashing_are_canonical",
                 color_property::normalized_admission_and_hashing_are_canonical,
             ),
+            (
+                "color_extended_range_is_finite_and_hashable",
+                color_property::color_extended_range_is_finite_and_hashable,
+            ),
             #[cfg(feature = "serde")]
             (
                 "color_wire_validates_normalized_units_before_narrowing",
@@ -388,10 +1037,6 @@ fn color_contract() {
             (
                 "blend_over_is_source_over_alpha_blend",
                 color_blend::blend_over_is_source_over_alpha_blend,
-            ),
-            (
-                "lerp_multi_stop_brackets_and_clamps",
-                color_property::lerp_multi_stop_brackets_and_clamps,
             ),
             (
                 "channels_round_to_the_nearest_step",
@@ -458,6 +1103,23 @@ fn value_contract() {
             (
                 "a_style_copy_and_merge_share_its_font_lists",
                 values::a_style_copy_and_merge_share_its_font_lists,
+            ),
+            (
+                "a_style_property_is_set_replaced_inherited_and_cleared",
+                values::a_style_property_is_set_replaced_inherited_and_cleared,
+            ),
+            (
+                "a_common_style_allocates_nothing",
+                values::a_common_style_allocates_nothing,
+            ),
+            (
+                "a_shared_style_compares_as_one_made_alike",
+                values::a_shared_style_compares_as_one_made_alike,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "a_style_serializes_as_its_properties",
+                values::a_style_serializes_as_its_properties,
             ),
             (
                 "spoken_text_compares_without_being_built",
@@ -528,56 +1190,12 @@ fn value_contract() {
                 values::decoration_tween_moves_color_radius_and_shadow,
             ),
             (
-                "negative_linear_stops_are_rejected",
-                values::negative_linear_stops_are_rejected,
-            ),
-            (
-                "radial_stops_above_one_are_rejected",
-                values::radial_stops_above_one_are_rejected,
-            ),
-            (
-                "extreme_negative_sweep_stops_are_rejected",
-                values::extreme_negative_sweep_stops_are_rejected,
-            ),
-            (
-                "extreme_positive_linear_stops_are_rejected",
-                values::extreme_positive_linear_stops_are_rejected,
-            ),
-            (
-                "linear_nan_stops_are_rejected",
-                values::linear_nan_stops_are_rejected,
-            ),
-            (
-                "radial_infinite_stops_are_rejected",
-                values::radial_infinite_stops_are_rejected,
-            ),
-            (
-                "sweep_descending_stops_are_rejected",
-                values::sweep_descending_stops_are_rejected,
-            ),
-            (
-                "empty_equal_gradients_are_rejected",
-                values::empty_equal_gradients_are_rejected,
-            ),
-            (
-                "mismatched_equal_gradient_stops_are_rejected",
-                values::mismatched_equal_gradient_stops_are_rejected,
-            ),
-            (
                 "nan_gradient_interpolation_is_rejected",
                 values::nan_gradient_interpolation_is_rejected,
             ),
             (
-                "linear_interpolation_keeps_hard_transitions",
-                values::linear_interpolation_keeps_hard_transitions,
-            ),
-            (
-                "radial_interpolation_keeps_hard_transitions",
-                values::radial_interpolation_keeps_hard_transitions,
-            ),
-            (
-                "sweep_interpolation_keeps_hard_transitions",
-                values::sweep_interpolation_keeps_hard_transitions,
+                "an_interpolated_gradient_keeps_its_hard_edges",
+                values::an_interpolated_gradient_keeps_its_hard_edges,
             ),
             (
                 "a_font_weight_is_any_css_weight",
@@ -599,6 +1217,10 @@ fn value_contract() {
                 "rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners",
                 values::rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners,
             ),
+            (
+                "dash_pattern_is_valid_checks_odd_cycle_overflow_and_zero_dashes",
+                values::dash_pattern_is_valid_checks_odd_cycle_overflow_and_zero_dashes,
+            ),
             #[cfg(feature = "serde")]
             (
                 "deserialized_paths_keep_geometry_authoritative",
@@ -616,11 +1238,111 @@ fn value_contract() {
             ),
             #[cfg(feature = "serde")]
             (
+                "a_ktx2_image_round_trips_through_serde",
+                values::a_ktx2_image_round_trips_through_serde,
+            ),
+            #[cfg(feature = "serde")]
+            (
                 "a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend",
                 values::a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend,
             ),
         ],
     );
+}
+
+/// An op recorded under a transform with a perspective row is refused by its
+/// kind and counted, and the refusal follows the matrix (ADR-0465 §2).
+#[test]
+fn perspective_refusal_contract() {
+    use perspective_refusal as pr;
+    run_cases(
+        "perspective_refusal",
+        &[
+            (
+                "a_canvas_op_under_a_perspective_row_is_refused_by_its_kind",
+                pr::a_canvas_op_under_a_perspective_row_is_refused_by_its_kind,
+            ),
+            (
+                "every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op",
+                pr::every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op,
+            ),
+            (
+                "a_non_finite_op_under_a_perspective_row_counts_under_perspective",
+                pr::a_non_finite_op_under_a_perspective_row_counts_under_perspective,
+            ),
+            (
+                "a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation",
+                pr::a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation,
+            ),
+            (
+                "refused_ops_under_a_perspective_row_are_recorded_under_the_identity",
+                pr::refused_ops_under_a_perspective_row_are_recorded_under_the_identity,
+            ),
+            (
+                "a_save_layer_under_a_perspective_row_composites_nothing",
+                pr::a_save_layer_under_a_perspective_row_composites_nothing,
+            ),
+            (
+                "a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore",
+                pr::a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore,
+            ),
+            (
+                "a_color_fill_under_a_perspective_row_is_refused_by_its_kind",
+                pr::a_color_fill_under_a_perspective_row_is_refused_by_its_kind,
+            ),
+            (
+                "a_decoration_refused_under_a_perspective_row_counts_one_refusal",
+                pr::a_decoration_refused_under_a_perspective_row_counts_one_refusal,
+            ),
+            (
+                "refused_ops_count_a_perspective_refusal_in_every_reader",
+                pr::refused_ops_count_a_perspective_refusal_in_every_reader,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn color_ramp_contract() {
+    use color_ramp as cr;
+    let rows: &[(&str, fn())] = &[
+        (
+            "a_ramp_puts_its_stops_in_order",
+            cr::a_ramp_puts_its_stops_in_order,
+        ),
+        (
+            "colors_with_no_places_stand_at_even_steps",
+            cr::colors_with_no_places_stand_at_even_steps,
+        ),
+        (
+            "a_ramp_has_a_color_everywhere",
+            cr::a_ramp_has_a_color_everywhere,
+        ),
+        ("a_ramp_blends_in_its_space", cr::a_ramp_blends_in_its_space),
+        (
+            "a_transparent_stop_shows_its_color_only_in_straight_alpha",
+            cr::a_transparent_stop_shows_its_color_only_in_straight_alpha,
+        ),
+        (
+            "encoded_stops_blend_to_the_ramps_color",
+            cr::encoded_stops_blend_to_the_ramps_color,
+        ),
+        (
+            "a_blend_leaves_srgb_no_further_than_its_ends",
+            cr::a_blend_leaves_srgb_no_further_than_its_ends,
+        ),
+        (
+            "a_ramp_on_its_way_to_another_changes_its_space_half_way",
+            cr::a_ramp_on_its_way_to_another_changes_its_space_half_way,
+        ),
+        (
+            "ramps_that_blend_otherwise_are_told_apart",
+            cr::ramps_that_blend_otherwise_are_told_apart,
+        ),
+        #[cfg(feature = "serde")]
+        ("a_stored_ramp_is_read_back", cr::a_stored_ramp_is_read_back),
+    ];
+    run_cases("color_ramp", rows);
 }
 
 #[test]
@@ -674,6 +1396,18 @@ fn recording_contract() {
                 recording::a_taken_recording_shares_its_plain_paints_with_the_next,
             ),
             (
+                "a_page_of_plain_paints_is_shared_by_the_recordings_after",
+                recording::a_page_of_plain_paints_is_shared_by_the_recordings_after,
+            ),
+            (
+                "a_run_is_recorded_into_the_buffers_of_the_one_before",
+                recording::a_run_is_recorded_into_the_buffers_of_the_one_before,
+            ),
+            (
+                "a_kept_run_fills_its_buffers",
+                recording::a_kept_run_fills_its_buffers,
+            ),
+            (
                 "a_taken_recording_lets_go_of_a_heavy_frames_room",
                 recording::a_taken_recording_lets_go_of_a_heavy_frames_room,
             ),
@@ -702,8 +1436,12 @@ fn recording_contract() {
                 recording::a_fingerprint_reads_what_the_commands_draw,
             ),
             (
-                "a_canvas_reports_that_its_placement_was_used_until_its_recording_ends",
-                recording::a_canvas_reports_that_its_placement_was_used_until_its_recording_ends,
+                "paint_fingerprint_distinguishes_extended_colours",
+                recording::paint_fingerprint_distinguishes_extended_colours,
+            ),
+            (
+                "a_recording_moves_with_its_start_until_the_painter_uses_where_it_is",
+                recording::a_recording_moves_with_its_start_until_the_painter_uses_where_it_is,
             ),
             (
                 "a_list_draws_as_another_that_holds_the_same_values",
@@ -712,6 +1450,10 @@ fn recording_contract() {
             (
                 "a_comparison_allocates_only_for_the_room_its_values_take",
                 recording::a_comparison_allocates_only_for_the_room_its_values_take,
+            ),
+            (
+                "a_comparison_reads_no_paragraph_both_lists_draw",
+                recording::a_comparison_reads_no_paragraph_both_lists_draw,
             ),
             (
                 "a_finished_display_list_is_sendable_to_another_thread",
@@ -726,12 +1468,164 @@ fn recording_contract() {
                 recording::a_destructor_that_panics_during_reset_leaves_the_canvas_empty,
             ),
             (
+                "a_measure_hands_back_what_a_callers_code_may_drop",
+                recording::a_measure_hands_back_what_a_callers_code_may_drop,
+            ),
+            (
+                "a_list_tells_which_paragraphs_another_holds",
+                recording::a_list_tells_which_paragraphs_another_holds,
+            ),
+            (
+                "a_painter_that_reads_or_replaces_a_measure_is_told_of",
+                recording::a_painter_that_reads_or_replaces_a_measure_is_told_of,
+            ),
+            (
+                "a_count_a_shadow_may_not_be_in_is_told_of",
+                recording::a_count_a_shadow_may_not_be_in_is_told_of,
+            ),
+            (
+                "a_buffer_handed_to_a_measure_leaves_its_extent",
+                recording::a_buffer_handed_to_a_measure_leaves_its_extent,
+            ),
+            (
+                "a_measuring_canvas_keeps_room_up_to_a_bound",
+                recording::a_measuring_canvas_keeps_room_up_to_a_bound,
+            ),
+            (
                 "a_destructor_that_panics_during_clear_leaves_the_list_empty",
                 recording::a_destructor_that_panics_during_clear_leaves_the_list_empty,
             ),
             (
                 "a_balanced_recording_is_silent_at_the_default_filter",
                 recording::a_balanced_recording_is_silent_at_the_default_filter,
+            ),
+        ],
+    );
+}
+
+/// A filter that changes no pixel is known by its value (ADR-0447 §1).
+#[test]
+fn filter_identity_contract() {
+    run_cases(
+        "filter_identity",
+        &[
+            (
+                "a_colour_filter_is_an_identity_at_one_value_of_its_kind",
+                filter_identity::a_colour_filter_is_an_identity_at_one_value_of_its_kind,
+            ),
+            (
+                "an_image_filter_is_an_identity_at_one_value_of_its_kind",
+                filter_identity::an_image_filter_is_an_identity_at_one_value_of_its_kind,
+            ),
+        ],
+    );
+}
+
+/// The numbers a filter holds are finite, however they reach it (ADR-0447 §8).
+#[test]
+fn filter_parameters_contract() {
+    run_cases(
+        "filter_parameters",
+        &[
+            (
+                "a_filter_parameter_that_is_not_finite_is_refused",
+                filter_parameters::a_filter_parameter_that_is_not_finite_is_refused,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "a_filter_parameter_that_is_not_finite_fails_its_read",
+                filter_parameters::a_filter_parameter_that_is_not_finite_fails_its_read,
+            ),
+            (
+                "a_negative_length_filters_nothing",
+                filter_parameters::a_negative_length_filters_nothing,
+            ),
+            (
+                "a_unit_amount_past_an_end_is_that_end",
+                filter_parameters::a_unit_amount_past_an_end_is_that_end,
+            ),
+            (
+                "every_adjustment_of_a_finite_amount_gives_a_finite_matrix",
+                filter_parameters::every_adjustment_of_a_finite_amount_gives_a_finite_matrix,
+            ),
+            (
+                "a_filter_parameter_built_from_nan_panics_naming_try_new",
+                filter_parameters::a_filter_parameter_built_from_nan_panics_naming_try_new,
+            ),
+        ],
+    );
+}
+
+/// The kernel a blur and a morphology are drawn with under a map (ADR-0447 §5).
+#[test]
+fn device_kernel_contract() {
+    run_cases(
+        "device_kernel",
+        &[
+            (
+                "a_kernel_is_mapped_axis_by_axis",
+                device_kernel::a_kernel_is_mapped_axis_by_axis,
+            ),
+            (
+                "a_kernel_is_exact_up_to_rounding",
+                device_kernel::a_kernel_is_exact_up_to_rounding,
+            ),
+            (
+                "the_drawn_kernel_bounds_the_stated_one",
+                device_kernel::the_drawn_kernel_bounds_the_stated_one,
+            ),
+        ],
+    );
+}
+
+/// How far a filter draws past its input holds under any map above it, so a scene stores it once
+/// (ADR-0447 §6).
+#[test]
+fn local_reach_contract() {
+    run_cases(
+        "local_reach",
+        &[
+            (
+                "the_linear_bound_covers_the_renderer_reach_at_every_sigma",
+                local_reach::the_linear_bound_covers_the_renderer_reach_at_every_sigma,
+            ),
+            (
+                "a_composition_folds_the_reach_of_its_stages",
+                local_reach::a_composition_folds_the_reach_of_its_stages,
+            ),
+            (
+                "a_filter_no_length_bounds_has_no_reach",
+                local_reach::a_filter_no_length_bounds_has_no_reach,
+            ),
+            (
+                "the_margin_covers_the_drawn_kernel_under_any_turn",
+                local_reach::the_margin_covers_the_drawn_kernel_under_any_turn,
+            ),
+        ],
+    );
+}
+
+/// A blur draws the sigma it is given, whatever it is halved.
+#[test]
+fn blur_kernel_contract() {
+    run_cases(
+        "blur_kernel",
+        &[
+            (
+                "the_levels_and_the_gaussian_draw_the_sigma_asked_for",
+                blur_kernel::the_levels_and_the_gaussian_draw_the_sigma_asked_for,
+            ),
+            (
+                "a_blur_is_halved_while_a_texel_and_a_half_of_sigma_is_left",
+                blur_kernel::a_blur_is_halved_while_a_texel_and_a_half_of_sigma_is_left,
+            ),
+            (
+                "a_sigma_outside_the_drawn_range_is_none_or_the_largest",
+                blur_kernel::a_sigma_outside_the_drawn_range_is_none_or_the_largest,
+            ),
+            (
+                "a_reach_grows_with_sigma_within_five_of_it",
+                blur_kernel::a_reach_grows_with_sigma_within_five_of_it,
             ),
         ],
     );
@@ -751,6 +1645,14 @@ fn damage_extent_contract() {
                 damage_extent::paragraph_extent_covers_every_rasterized_glyph,
             ),
             (
+                "a_mark_off_the_baseline_takes_the_ink_with_it",
+                damage_extent::a_mark_off_the_baseline_takes_the_ink_with_it,
+            ),
+            (
+                "an_ink_box_is_the_faces_bounds_about_the_pens",
+                damage_extent::an_ink_box_is_the_faces_bounds_about_the_pens,
+            ),
+            (
                 "stroke_and_shadow_extents_cover_their_outsets",
                 damage_extent::stroke_and_shadow_extents_cover_their_outsets,
             ),
@@ -759,8 +1661,24 @@ fn damage_extent_contract() {
                 damage_extent::shadow_extent_spreads_by_the_largest_scale_on_both_axes,
             ),
             (
+                "a_box_shadow_extent_is_its_moved_silhouette_and_its_blur",
+                damage_extent::a_box_shadow_extent_is_its_moved_silhouette_and_its_blur,
+            ),
+            (
+                "a_mask_filter_extent_spreads_by_its_blur",
+                damage_extent::a_mask_filter_extent_spreads_by_its_blur,
+            ),
+            (
                 "fill_style_lines_and_points_reach_their_stroke_width",
                 damage_extent::fill_style_lines_and_points_reach_their_stroke_width,
+            ),
+            (
+                "a_mitred_join_extent_reaches_its_miter_limit",
+                damage_extent::a_mitred_join_extent_reaches_its_miter_limit,
+            ),
+            (
+                "an_extent_past_the_f64_range_is_unbounded",
+                damage_extent::an_extent_past_the_f64_range_is_unbounded,
             ),
             (
                 "atlas_extent_covers_the_sprite_destination",
@@ -777,6 +1695,100 @@ fn damage_extent_contract() {
             (
                 "transparent_black_predicates",
                 damage_extent::transparent_black_predicates,
+            ),
+        ],
+    );
+}
+
+/// What a drawing with a stated bound reaches, leaves and is refused for.
+#[test]
+fn bounded_drawing_contract() {
+    run_cases(
+        "bounded_drawing",
+        &[
+            (
+                "a_bounded_drawing_reaches_its_bound_whether_drawn_or_measured",
+                bounded_drawing::a_bounded_drawing_reaches_its_bound_whether_drawn_or_measured,
+            ),
+            (
+                "a_bounded_drawing_is_a_scope_of_its_canvas",
+                bounded_drawing::a_bounded_drawing_is_a_scope_of_its_canvas,
+            ),
+            (
+                "a_bounded_drawing_that_starts_the_canvas_anew_is_refused_and_leaves_it_so",
+                bounded_drawing::a_bounded_drawing_that_starts_the_canvas_anew_is_refused_and_leaves_it_so,
+            ),
+            (
+                "a_count_after_a_bounded_drawing_is_in_doubt",
+                bounded_drawing::a_count_after_a_bounded_drawing_is_in_doubt,
+            ),
+            (
+                "a_bound_adds_no_volatile_part_and_no_empty_drawing",
+                bounded_drawing::a_bound_adds_no_volatile_part_and_no_empty_drawing,
+            ),
+            #[cfg(debug_assertions)]
+            (
+                "a_bound_its_ink_leaves_is_refused",
+                bounded_drawing::a_bound_its_ink_leaves_is_refused,
+            ),
+            #[cfg(debug_assertions)]
+            (
+                "each_side_a_shape_leaves_its_bound_by_is_told",
+                bounded_drawing::each_side_a_shape_leaves_its_bound_by_is_told,
+            ),
+            (
+                "a_bound_that_holds_is_never_refused",
+                bounded_drawing::a_bound_that_holds_is_never_refused,
+            ),
+            (
+                "a_text_states_its_ink_where_its_lines_tell_it",
+                bounded_drawing::a_text_states_its_ink_where_its_lines_tell_it,
+            ),
+            (
+                "a_blur_leaves_its_shape_by_the_reach_of_its_sigma",
+                bounded_drawing::a_blur_leaves_its_shape_by_the_reach_of_its_sigma,
+            ),
+        ],
+    );
+}
+
+/// What a recording's own clips cut of its damage extent.
+#[test]
+fn clipped_extent_contract() {
+    run_cases(
+        "clipped_extent",
+        &[
+            (
+                "a_clip_cuts_how_far_a_draw_reaches",
+                clipped_extent::a_clip_cuts_how_far_a_draw_reaches,
+            ),
+            (
+                "a_clip_cuts_only_what_is_drawn_under_it",
+                clipped_extent::a_clip_cuts_only_what_is_drawn_under_it,
+            ),
+            (
+                "a_refused_clip_leaves_nothing_to_reach",
+                clipped_extent::a_refused_clip_leaves_nothing_to_reach,
+            ),
+            (
+                "a_clip_cuts_the_volatile_extent",
+                clipped_extent::a_clip_cuts_the_volatile_extent,
+            ),
+            (
+                "a_pixel_shared_by_ink_and_clip_is_in_the_extent",
+                clipped_extent::a_pixel_shared_by_ink_and_clip_is_in_the_extent,
+            ),
+            (
+                "ink_beside_a_clip_reaches_a_strip_of_it",
+                clipped_extent::ink_beside_a_clip_reaches_a_strip_of_it,
+            ),
+            (
+                "a_blurred_draw_reaches_no_more_than_its_clip",
+                clipped_extent::a_blurred_draw_reaches_no_more_than_its_clip,
+            ),
+            (
+                "a_measure_cuts_as_a_recording_does",
+                clipped_extent::a_measure_cuts_as_a_recording_does,
             ),
         ],
     );
@@ -867,6 +1879,42 @@ fn decoration_contract() {
                 "inset_shadow_paints_inside_padding_box_below_border",
                 decoration_unit::inset_shadow_paints_inside_padding_box_below_border,
             ),
+            (
+                "an_inset_silhouette_drawn_by_itself_is_fitted_to_its_sides",
+                decoration_unit::an_inset_silhouette_drawn_by_itself_is_fitted_to_its_sides,
+            ),
+            (
+                "an_outer_shadow_keeps_its_offset_blur_and_color",
+                decoration_unit::an_outer_shadow_keeps_its_offset_blur_and_color,
+            ),
+            (
+                "a_shadow_spread_shapes_its_corners_by_the_css_curve",
+                decoration_unit::a_shadow_spread_shapes_its_corners_by_the_css_curve,
+            ),
+            (
+                "overlapping_radii_are_fitted_once_for_every_edge",
+                decoration_unit::overlapping_radii_are_fitted_once_for_every_edge,
+            ),
+            (
+                "a_circle_border_of_uneven_widths_is_one_ring",
+                decoration_unit::a_circle_border_of_uneven_widths_is_one_ring,
+            ),
+            (
+                "a_circle_cuts_its_image_where_it_stands",
+                decoration_unit::a_circle_cuts_its_image_where_it_stands,
+            ),
+            (
+                "decoration_image_filter_quality_propagates_to_display_list",
+                decoration_unit::decoration_image_filter_quality_propagates_to_display_list,
+            ),
+            (
+                "a_decoration_stays_in_the_bounds_it_states",
+                decoration_unit::a_decoration_stays_in_the_bounds_it_states,
+            ),
+            (
+                "a_decorations_gradient_paints_over_an_opaque_paint",
+                decoration_unit::a_decorations_gradient_paints_over_an_opaque_paint,
+            ),
         ],
     );
 }
@@ -916,14 +1964,6 @@ fn text_contract() {
             ),
             ("a_reshaped_painter_keeps_nothing_of_its_previous_text", text_painter_unit::a_reshaped_painter_keeps_nothing_of_its_previous_text),
             ("a_truncated_layout_caches_the_authored_intrinsic_widths", text_painter_unit::a_truncated_layout_caches_the_authored_intrinsic_widths),
-            (
-                "wide_ellipsis_floors_min_intrinsic_width",
-                text_painter_unit::wide_ellipsis_floors_min_intrinsic_width,
-            ),
-            (
-                "a_rich_span_ellipsis_floors_min_intrinsic_width",
-                text_painter_unit::a_rich_span_ellipsis_floors_min_intrinsic_width,
-            ),
             (
                 "an_empty_paragraph_measures_a_line_of_its_style",
                 text_painter_unit::an_empty_paragraph_measures_a_line_of_its_style,
@@ -1032,10 +2072,6 @@ fn text_decorations_contract() {
                 td::trailing_whitespace_and_breaks_are_not_decorated,
             ),
             (
-                "an_ellipsis_takes_its_spans_decoration",
-                td::an_ellipsis_takes_its_spans_decoration,
-            ),
-            (
                 "a_decoration_only_change_repaints_without_relayout",
                 td::a_decoration_only_change_repaints_without_relayout,
             ),
@@ -1091,10 +2127,6 @@ fn text_paint_attributes_contract() {
                 tpa::span_shadows_and_backgrounds_reach_the_display_list,
             ),
             (
-                "an_ellipsis_takes_its_spans_shadow_and_background",
-                tpa::an_ellipsis_takes_its_spans_shadow_and_background,
-            ),
-            (
                 "a_shadow_only_change_repaints_without_relayout",
                 tpa::a_shadow_only_change_repaints_without_relayout,
             ),
@@ -1103,12 +2135,20 @@ fn text_paint_attributes_contract() {
                 tpa::refused_shadows_are_dropped_and_the_rest_painted,
             ),
             (
+                "a_span_without_a_glyph_leaves_the_next_its_shadow",
+                tpa::a_span_without_a_glyph_leaves_the_next_its_shadow,
+            ),
+            (
                 "blur_sigma_converts_and_bounds_a_blur_radius",
                 tpa::blur_sigma_converts_and_bounds_a_blur_radius,
             ),
             (
                 "synthetic_bold_adds_the_weight_the_face_lacks",
                 tpa::synthetic_bold_adds_the_weight_the_face_lacks,
+            ),
+            (
+                "synthetic_bold_advances_each_cluster_by_its_growth",
+                tpa::synthetic_bold_advances_each_cluster_by_its_growth,
             ),
             (
                 "a_face_with_no_css_weight_class_is_not_emboldened",
@@ -1190,6 +2230,18 @@ fn image_decode_contract() {
                 image_decode::each_format_decodes_to_its_pixels,
             ),
             (
+                "a_jpeg_decodes_to_its_pixels_at_any_width",
+                image_decode::a_jpeg_decodes_to_its_pixels_at_any_width,
+            ),
+            (
+                "a_jpeg_cut_short_stays_opaque",
+                image_decode::a_jpeg_cut_short_stays_opaque,
+            ),
+            (
+                "each_png_form_decodes_to_its_pixels",
+                image_decode::each_png_form_decodes_to_its_pixels,
+            ),
+            (
                 "a_header_past_the_limit_is_refused_before_decoding",
                 image_decode::a_header_past_the_limit_is_refused_before_decoding,
             ),
@@ -1249,6 +2301,147 @@ fn image_decode_contract() {
     );
 }
 
+/// An image's ICC profile converts into the working encoding at decode, and a
+/// refused one decodes as sRGB (ADR-0470 §3).
+#[test]
+fn image_profile_contract() {
+    run_cases(
+        "image_profile",
+        &[
+            (
+                "an_icc_tagged_png_converts_at_decode",
+                image_profile::an_icc_tagged_png_converts_at_decode,
+            ),
+            (
+                "a_large_tagged_image_converts_as_a_small_one",
+                image_profile::a_large_tagged_image_converts_as_a_small_one,
+            ),
+            (
+                "a_lone_wide_colour_keeps_an_image_wide",
+                image_profile::a_lone_wide_colour_keeps_an_image_wide,
+            ),
+            (
+                "a_refused_profile_decodes_as_srgb",
+                image_profile::a_refused_profile_decodes_as_srgb,
+            ),
+            (
+                "a_float_image_is_bounded_at_its_stored_depth",
+                image_profile::a_float_image_is_bounded_at_its_stored_depth,
+            ),
+            (
+                "a_float_image_refuses_a_channel_that_is_not_finite",
+                image_profile::a_float_image_refuses_a_channel_that_is_not_finite,
+            ),
+            (
+                "a_reduced_icc_tagged_png_converts_at_its_size",
+                image_profile::a_reduced_icc_tagged_png_converts_at_its_size,
+            ),
+            (
+                "a_grey_profile_converts_at_decode",
+                image_profile::a_grey_profile_converts_at_decode,
+            ),
+            (
+                "a_float_sky_projects_its_own_radiance",
+                image_profile::a_float_sky_projects_its_own_radiance,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "an_image_serde_form_carries_its_pixels",
+                image_profile::an_image_serde_form_carries_its_pixels,
+            ),
+        ],
+    );
+}
+
+/// A PQ or HLG image decodes scene-referred relative to 203-nit white, and a PNG's
+/// `cICP` names its colour before its profile does (ADR-0477 §1).
+#[test]
+fn image_hdr_contract() {
+    run_cases(
+        "image_hdr",
+        &[
+            (
+                "a_pq_image_decodes_relative_to_203_nits",
+                image_hdr::a_pq_image_decodes_relative_to_203_nits,
+            ),
+            (
+                "an_hlg_image_applies_its_ootf",
+                image_hdr::an_hlg_image_applies_its_ootf,
+            ),
+            (
+                "a_cicp_tagged_png_converts_at_decode",
+                image_hdr::a_cicp_tagged_png_converts_at_decode,
+            ),
+            (
+                "pq_and_hlg_convert_from_each_primaries",
+                image_hdr::pq_and_hlg_convert_from_each_primaries,
+            ),
+        ],
+    );
+}
+
+/// A JPEG's gain map is kept beside its base, and a refused one keeps the base
+/// (ADR-0477 §1).
+#[test]
+fn image_gain_map_contract() {
+    run_cases(
+        "image_gain_map",
+        &[
+            (
+                "a_gain_mapped_jpeg_keeps_its_map_and_metadata",
+                image_gain_map::a_gain_mapped_jpeg_keeps_its_map_and_metadata,
+            ),
+            (
+                "a_refused_gain_map_keeps_its_base",
+                image_gain_map::a_refused_gain_map_keeps_its_base,
+            ),
+            (
+                "a_gain_map_outside_its_ranges_is_refused",
+                image_gain_map::a_gain_map_outside_its_ranges_is_refused,
+            ),
+            (
+                "an_image_with_a_range_is_a_new_image_of_pixels",
+                image_gain_map::an_image_with_a_range_is_a_new_image_of_pixels,
+            ),
+        ],
+    );
+}
+
+/// An image decodes the way its Exif says to show it: its pixels, its size, a
+/// reduction and its gain map (ADR-0422 §7).
+#[test]
+fn image_orientation_contract() {
+    run_cases(
+        "image_orientation",
+        &[
+            (
+                "each_orientation_shows_its_pixels_in_place",
+                image_orientation::each_orientation_shows_its_pixels_in_place,
+            ),
+            (
+                "a_large_image_turns_whole",
+                image_orientation::a_large_image_turns_whole,
+            ),
+            (
+                "a_turned_image_reduces_to_the_size_it_is_shown_at",
+                image_orientation::a_turned_image_reduces_to_the_size_it_is_shown_at,
+            ),
+            (
+                "a_converted_image_turns_too",
+                image_orientation::a_converted_image_turns_too,
+            ),
+            (
+                "a_models_texture_stays_as_it_is_stored",
+                image_orientation::a_models_texture_stays_as_it_is_stored,
+            ),
+            (
+                "a_gain_map_turns_with_its_base",
+                image_orientation::a_gain_map_turns_with_its_base,
+            ),
+        ],
+    );
+}
+
 /// A text context keeps a paragraph laid out a second time, by every field of
 /// its spec, and a third layout shares the kept layout instead of shaping;
 /// registrations and memory pressure drop what it keeps.
@@ -1267,8 +2460,96 @@ fn shape_cache_contract() {
                 sc::a_paragraph_seen_once_is_not_kept,
             ),
             (
-                "every_field_of_the_spec_keys_a_kept_paragraph",
-                sc::every_field_of_the_spec_keys_a_kept_paragraph,
+                "a_kept_text_is_shaped_again_only_for_other_glyphs",
+                sc::a_kept_text_is_shaped_again_only_for_other_glyphs,
+            ),
+            (
+                "a_height_keys_only_a_paragraph_that_reads_it",
+                sc::a_height_keys_only_a_paragraph_that_reads_it,
+            ),
+            (
+                "a_text_is_kept_the_second_time_it_is_shaped_in_any_box",
+                sc::a_text_is_kept_the_second_time_it_is_shaped_in_any_box,
+            ),
+            (
+                "a_kept_text_lays_out_what_one_shaped_for_its_box_does",
+                sc::a_kept_text_lays_out_what_one_shaped_for_its_box_does,
+            ),
+            (
+                "a_text_cut_from_a_kept_one_is_cut_right_at_every_width",
+                sc::a_text_cut_from_a_kept_one_is_cut_right_at_every_width,
+            ),
+            (
+                "a_kept_label_shares_its_glyphs_in_every_box_it_fits",
+                sc::a_kept_label_shares_its_glyphs_in_every_box_it_fits,
+            ),
+            (
+                "a_text_is_found_while_any_of_its_layouts_is_kept",
+                sc::a_text_is_found_while_any_of_its_layouts_is_kept,
+            ),
+            (
+                "a_text_in_a_new_box_shares_the_layout_it_fits",
+                sc::a_text_in_a_new_box_shares_the_layout_it_fits,
+            ),
+            (
+                "a_text_is_kept_in_so_many_boxes",
+                sc::a_text_is_kept_in_so_many_boxes,
+            ),
+            (
+                "the_lines_of_a_label_are_kept_whoever_holds_it",
+                sc::the_lines_of_a_label_are_kept_whoever_holds_it,
+            ),
+            (
+                "a_measured_label_is_kept_where_it_is_laid_out",
+                sc::a_measured_label_is_kept_where_it_is_laid_out,
+            ),
+            (
+                "a_gradient_is_counted_in_every_box",
+                sc::a_gradient_is_counted_in_every_box,
+            ),
+            (
+                "a_painting_is_kept_in_gradients_its_text_is_counted_for",
+                sc::a_painting_is_kept_in_gradients_its_text_is_counted_for,
+            ),
+            (
+                "pages_shown_in_turn_each_have_the_whole_bound",
+                sc::pages_shown_in_turn_each_have_the_whole_bound,
+            ),
+            (
+                "a_page_past_the_bound_comes_back_with_the_bounds_worth",
+                sc::a_page_past_the_bound_comes_back_with_the_bounds_worth,
+            ),
+            (
+                "pages_past_the_bound_shown_in_turn_each_keep_the_bounds_worth",
+                sc::pages_past_the_bound_shown_in_turn_each_keep_the_bounds_worth,
+            ),
+            (
+                "a_trim_comes_down_to_the_bound_past_a_page_on_screen",
+                sc::a_trim_comes_down_to_the_bound_past_a_page_on_screen,
+            ),
+            (
+                "texts_measured_and_dropped_do_not_pile_up_before_a_trim",
+                sc::texts_measured_and_dropped_do_not_pile_up_before_a_trim,
+            ),
+            (
+                "a_paragraph_whose_lines_moved_is_held_until_it_has_a_copy",
+                sc::a_paragraph_whose_lines_moved_is_held_until_it_has_a_copy,
+            ),
+            (
+                "a_shaping_kept_in_several_boxes_is_counted_once",
+                sc::a_shaping_kept_in_several_boxes_is_counted_once,
+            ),
+            (
+                "a_trim_takes_no_more_of_shared_shapings_than_it_has_to",
+                sc::a_trim_takes_no_more_of_shared_shapings_than_it_has_to,
+            ),
+            (
+                "a_paragraph_a_painter_holds_never_leaves",
+                sc::a_paragraph_a_painter_holds_never_leaves,
+            ),
+            (
+                "a_paragraph_past_the_count_waits_for_room",
+                sc::a_paragraph_past_the_count_waits_for_room,
             ),
             (
                 "a_registered_face_drops_the_kept_paragraphs",
@@ -1319,16 +2600,12 @@ fn shape_cache_contract() {
                 sc::a_page_of_labels_shown_again_is_not_shaped,
             ),
             (
-                "an_evicted_layout_is_built_into",
-                sc::an_evicted_layout_is_built_into,
-            ),
-            (
                 "the_painters_of_a_kept_paragraph_share_its_glyphs",
                 sc::the_painters_of_a_kept_paragraph_share_its_glyphs,
             ),
             (
-                "a_kept_paragraph_under_another_root_colour_is_painted_apart",
-                sc::a_kept_paragraph_under_another_root_colour_is_painted_apart,
+                "a_kept_paragraph_in_another_colour_is_painted_apart",
+                sc::a_kept_paragraph_in_another_colour_is_painted_apart,
             ),
             (
                 "same_text_with_distinct_styles_coexists_in_shape_cache",
@@ -1337,36 +2614,6 @@ fn shape_cache_contract() {
             (
                 "oversized_offer_does_not_evict_live_entries",
                 sc::oversized_offer_does_not_evict_live_entries,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn scene3d_contract() {
-    use scene3d_contract as s3d;
-    run_cases(
-        "scene3d",
-        &[
-            (
-                "glb_roundtrip_and_malformed_chunk_rejection",
-                s3d::glb_roundtrip_and_malformed_chunk_rejection,
-            ),
-            (
-                "bvh_sah_split_and_watertight_raycast",
-                s3d::bvh_sah_split_and_watertight_raycast,
-            ),
-            (
-                "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
-                s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
-            ),
-            (
-                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
-                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
-            ),
-            (
-                "security_and_validator_hardening",
-                s3d::security_and_validator_hardening,
             ),
         ],
     );
@@ -1406,6 +2653,101 @@ fn hue_lerp_takes_the_shorter_arc() {
             (
                 "overshoot_holds_a_borrowed_hue_and_clamps_every_channel",
                 hue_lerp::overshoot_holds_a_borrowed_hue_and_clamps_every_channel,
+            ),
+        ],
+    );
+}
+
+/// A text laid out in blocks answers what it answers as one paragraph (ADR-0492).
+#[test]
+fn long_text_contract() {
+    use long_text as lt;
+    run_cases(
+        "long_text",
+        &[
+            (
+                "a_long_text_answers_as_one_paragraph_does",
+                lt::a_long_text_answers_as_one_paragraph_does,
+            ),
+            (
+                "an_edited_text_is_the_text_laid_out_afresh",
+                lt::an_edited_text_is_the_text_laid_out_afresh,
+            ),
+            (
+                "an_edit_shapes_only_the_blocks_it_touches",
+                lt::an_edit_shapes_only_the_blocks_it_touches,
+            ),
+            (
+                "typing_on_and_on_stays_in_a_block_or_two",
+                lt::typing_on_and_on_stays_in_a_block_or_two,
+            ),
+            (
+                "an_edit_at_an_end_or_a_cut_is_laid_out_afresh",
+                lt::an_edit_at_an_end_or_a_cut_is_laid_out_afresh,
+            ),
+            (
+                "blocks_that_fit_in_one_become_one",
+                lt::blocks_that_fit_in_one_become_one,
+            ),
+            (
+                "a_block_that_changes_is_laid_out_into_its_own_buffers",
+                lt::a_block_that_changes_is_laid_out_into_its_own_buffers,
+            ),
+            (
+                "a_new_widest_line_breaks_the_touched_block_alone",
+                lt::a_new_widest_line_breaks_the_touched_block_alone,
+            ),
+            (
+                "a_setting_that_shapes_lays_every_block_out",
+                lt::a_setting_that_shapes_lays_every_block_out,
+            ),
+            (
+                "a_refused_layout_leaves_none_to_read",
+                lt::a_refused_layout_leaves_none_to_read,
+            ),
+            (
+                "an_edge_belongs_to_the_line_below_it",
+                lt::an_edge_belongs_to_the_line_below_it,
+            ),
+            (
+                "a_dry_measurement_is_what_a_layout_gives",
+                lt::a_dry_measurement_is_what_a_layout_gives,
+            ),
+            (
+                "a_dry_measurement_shapes_what_no_layout_holds",
+                lt::a_dry_measurement_shapes_what_no_layout_holds,
+            ),
+            (
+                "a_layout_that_is_kept_hands_its_sizes_to_the_attempt",
+                lt::a_layout_that_is_kept_hands_its_sizes_to_the_attempt,
+            ),
+            (
+                "a_colour_set_after_a_layout_is_the_one_painted",
+                lt::a_colour_set_after_a_layout_is_the_one_painted,
+            ),
+            (
+                "blocks_are_painted_as_one_paragraph",
+                lt::blocks_are_painted_as_one_paragraph,
+            ),
+            (
+                "a_viewport_paints_the_blocks_it_shows",
+                lt::a_viewport_paints_the_blocks_it_shows,
+            ),
+            (
+                "a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph",
+                lt::a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph,
+            ),
+            (
+                "lines_far_down_keep_their_distances_at_any_scale",
+                lt::lines_far_down_keep_their_distances_at_any_scale,
+            ),
+            (
+                "a_line_is_painted_where_it_lies_however_far_down",
+                lt::a_line_is_painted_where_it_lies_however_far_down,
+            ),
+            (
+                "ink_that_reaches_into_view_is_painted",
+                lt::ink_that_reaches_into_view_is_painted,
             ),
         ],
     );

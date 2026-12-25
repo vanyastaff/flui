@@ -1024,7 +1024,7 @@ pub(crate) fn the_menu_labels_contrast_with_its_surface_under_any_text_colour() 
         .commands()
         .iter()
         .filter_map(|command| match &command.op {
-            DrawOp::Paragraph { color, .. } => Some(*color),
+            DrawOp::Paragraph { fill, .. } => fill.color(),
             _ => None,
         })
         .collect();

@@ -6,73 +6,41 @@ struct VertexInput {
     @location(0) position: vec2<f32>,  // Quad corner [0 to 1]
 }
 
-// Instance input (80 bytes per image quad)
+// Instance input (96 bytes per image quad)
 struct InstanceInput {
     @location(2) origin_and_x: vec4<f32>, // [ox, oy, xx, xy] device quad
     @location(3) src_uv: vec4<f32>,        // [u_min, v_min, u_max, v_max] in 0-1 range
-    @location(4) tint: vec4<f32>,          // [r, g, b, a] in 0-1 range
+    @location(4) tint: vec4<f32>,          // premultiplied [r, g, b, a] in 0-1 range
     @location(5) axis_y: vec2<f32>,        // [yx, yy] device quad
-    @location(6) clip_and_mode: vec2<u32>, // [clip_id, source_mode]
-    @location(7) original_image_uv: vec4<f32>, // full image in atlas, not crop
+    @location(6) clip_and_read: vec2<u32>, // [clip_id, read], the read as `READ_*` packs it
+    @location(7) near: vec4<f32>,          // UV of the first and the last texel centre read of a level
+    @location(8) far: vec4<f32>,           // the same of the level after it
 }
 
 // Vertex output / Fragment input
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,            // Texture coordinates
-    @location(1) @interpolate(flat) tint: vec4<f32>,          // Tint color
+    @location(1) @interpolate(flat) tint: vec4<f32>,
     @location(2) world_pos: vec2<f32>,     // Device-pixel position for the clip SDF
     @location(3) @interpolate(flat) clip_id: u32,
-    @location(4) @interpolate(flat) source_mode: u32,
-    @location(5) @interpolate(flat) original_image_uv: vec4<f32>,
+    @location(4) @interpolate(flat) read: u32,
+    @location(5) @interpolate(flat) near: vec4<f32>,
+    @location(6) @interpolate(flat) far: vec4<f32>,
+    // The viewport's headroom, handed on so the fragment stage binds no uniform
+    // buffer for it: a device may allow only two per stage.
+    @location(7) @interpolate(flat) headroom: f32,
+    @location(8) clip_place: vec2<f32>,
 }
-
-// =============================================================================
-// SDF helpers
-// =============================================================================
-//
-// Inlined rather than imported: WGSL here has no include mechanism, and
-// `rect_instanced.wgsl` sets the convention of carrying its own copy. Both
-// must stay identical — a clip that rounds differently per primitive is worse
-// than no clip at all, because the seam only shows where two primitives meet.
-
-// Whether the sampled texel is PREMULTIPLIED.
-//
-// It changes what a clip's coverage has to scale. A straight-alpha texel keeps
-// its colour and scales only alpha; a premultiplied one carries its alpha in
-// every channel, so all four must scale together. Scaling only alpha on a
-// premultiplied source leaves `rgb > a`, and the premultiplied blend (src
-// factor `One`) then contributes the fringe's colour at FULL strength over a
-// destination that was only partly uncovered — a bright halo along the clip
-// edge, brightest exactly where the feather is doing its work.
-//
-// `bool`, not a scale factor: a texel is premultiplied or it is not, and a
-// numeric override would make "half premultiplied" representable and silently
-// meaningless. The host passes 1.0/0.0 and naga maps it (`Scalar::BOOL` in
-// `map_value_to_literal`).
-//
-// A pipeline-overridable constant rather than an instance lane because it is a
-// property of the PIPELINE (`instanced_texture` vs `instanced_texture_premul`
-// and the SSAA tile composites), not of any one quad. `TextureSourceAlpha` in
-// `pipelines.rs` chooses it and the blend state together; the default here is
-// the straight-alpha pipeline, which passes no constants.
-override premultiplied_source: bool = false;
-
-// Whether the pipeline's blend replaces the destination under a transparent
-// source (`Clear`, `Src`, `SrcIn`, `DstIn`, `SrcOut`, `DstAtop`, `Modulate`).
-//
-// A layer composited with such a mode changes every pixel of its region, the
-// ones its content left transparent included, so a transparent texel is a
-// write, not a skip: discarding it would keep the destination exactly where
-// the mode asks to replace it. Only a fragment the clip excludes outright is
-// discarded then. Every other pipeline discards transparent texels, which
-// leaves the destination as the blend would.
-override replaces_destination: bool = false;
 
 // Viewport uniform (for screen-space to clip-space conversion)
 struct Viewport {
     size: vec2<f32>,      // Viewport size in pixels
     root_origin: vec2<f32>,
+    // The window's headroom over SDR white, `1` with no presentation blit
+    // (`GpuReplay::output_headroom`), read by an image's range. Its size makes the
+    // block 32 bytes: WebGL2 and ANGLE bind a uniform block in multiples of 16.
+    @size(16) headroom: f32,
 }
 
 @group(0) @binding(0)
@@ -116,88 +84,26 @@ fn vertexStage(
     // The clip is evaluated in device pixels, so hand the fragment the same
     // world position the vertex was placed at, before viewport projection.
     out.world_pos = world_pos;
-    out.clip_id = instance.clip_and_mode.x;
-    out.source_mode = instance.clip_and_mode.y;
-    out.original_image_uv = instance.original_image_uv;
+    out.clip_place = placeInClip(instance.clip_and_read.x, world_pos);
+    out.clip_id = instance.clip_and_read.x;
+    out.read = instance.clip_and_read.y;
+    out.near = instance.near;
+    out.far = instance.far;
+    out.headroom = viewport.headroom;
 
     return out;
 }
 
-// Straight-alpha coverage must be premultiplied BEFORE filtering; multiplying
-// the hardware-filtered RGB by its filtered alpha compounds edge attenuation.
-fn load_filtered_premultiplied_texel(coord: vec2<i32>, size: vec2<i32>, bounds: vec4<f32>) -> vec4<f32> {
-    let first = vec2<i32>(round(bounds.xy * vec2<f32>(size)));
-    let last = vec2<i32>(round(bounds.zw * vec2<f32>(size))) - vec2<i32>(1);
-    let clamped = clamp(coord, first, last);
-    let texel = textureLoad(texture_view, clamped, 0);
-    return filterSourceTexel(texel);
-}
-
-fn filter_straight_coverage(uv: vec2<f32>, bounds: vec4<f32>) -> vec4<f32> {
-    let size = vec2<i32>(textureDimensions(texture_view, 0));
-    let position = uv * vec2<f32>(size) - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(position));
-    let weight = fract(position);
-    let tl = load_filtered_premultiplied_texel(base, size, bounds);
-    let tr = load_filtered_premultiplied_texel(base + vec2<i32>(1, 0), size, bounds);
-    let bl = load_filtered_premultiplied_texel(base + vec2<i32>(0, 1), size, bounds);
-    let br = load_filtered_premultiplied_texel(base + vec2<i32>(1, 1), size, bounds);
-    return mix(mix(tl, tr, weight.x), mix(bl, br, weight.x), weight.y);
-}
-
-fn sampledImage(in: VertexOutput) -> vec4<f32> {
-    // Derivatives are computed in uniform control flow; source mode is per
-    // instance and does not justify implicit derivatives inside either branch.
-    let uv_dx = dpdx(in.uv);
-    let uv_dy = dpdy(in.uv);
-    var tex_color: vec4<f32>;
-    if (in.source_mode == 2u) {
-        tex_color = filter_straight_coverage(in.uv, in.original_image_uv);
-    } else if (in.source_mode == 3u) {
-        tex_color = filterSourceTexel(
-            textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy),
-        );
-    } else {
-        // Preserve hardware sampling and LOD for premultiplied and external image paths.
-        tex_color = textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy);
-        if (in.source_mode == 1u) {
-            tex_color.a = 1.0;
-        }
-    }
-
-    // Apply tint (multiply)
-    tex_color = tex_color * in.tint;
-
-    return tex_color;
-}
-
-// The clip's coverage folded into a tinted source colour, shared by every
+// The clip's coverage folded into a tinted premultiplied colour, shared by every
 // fragment entry over this vertex stage.
+//
+// The clip lookup discards a fragment it excludes outright, and nothing here
+// discards another: a transparent texel is a write, because a blend mode that
+// replaces the destination (`Clear`, `Src`, `SrcIn`, ...) changes the pixels its
+// source left transparent. A second `discard` on the lookup's answer would also be an
+// internal error of FXC, which optimises a release build's shaders on Direct3D 12.
 fn fold_clip(source: vec4<f32>, in: VertexOutput) -> vec4<f32> {
-    var tex_color = source;
-
-    let clip_alpha = clipAlphaFromTable(
-        in.position.xy,
-        in.world_pos,
-        in.clip_id,
-    );
-
-    // Premultiplied sources scale every channel by the coverage; straight-alpha
-    // ones scale alpha alone. See `premultiplied_source`.
-    let rgb_scale = select(1.0, clip_alpha, premultiplied_source);
-    tex_color = vec4<f32>(tex_color.rgb * rgb_scale, tex_color.a * clip_alpha);
-
-    // Preserve low-alpha fades. Destination-replacing modes also write zero-
-    // alpha sources, but must leave fully clipped-out pixels untouched.
-    if (replaces_destination && clip_alpha <= 0.0) {
-        discard;
-    }
-
-    return tex_color;
-}
-
-fn folded_image(in: VertexOutput) -> vec4<f32> {
-    return fold_clip(sampledImage(in), in);
+    return source * clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
 }
 
 @vertex

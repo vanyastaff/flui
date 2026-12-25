@@ -176,7 +176,9 @@ impl IosDisplays {
                 .version
                 .since::<IosPotentialHeadroom>()
                 .map(|_| screen.potentialEDRHeadroom());
-            display = display.with_color(Ok(screen_color(p3, potential)));
+            display = display
+                .with_color(Ok(screen_color(p3, potential)))
+                .with_subpixels(Err(flui_platform::CapabilityAbsence::NOT_ON_THIS_PLATFORM));
             displays.push(display);
         }
         ledger.release_unlisted(&live);

@@ -261,7 +261,7 @@ fn broadcast_wakes_the_owner_without_a_user_window(message: u32) {
     use flui_native::Platform;
     use std::sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
         mpsc,
     };
     use windows::Win32::{
@@ -297,8 +297,8 @@ fn broadcast_wakes_the_owner_without_a_user_window(message: u32) {
         .into_iter()
         .filter(|hwnd| !before.contains(hwnd))
         .collect();
-    let woke = Arc::new(AtomicBool::new(false));
-    let observed = Arc::clone(&woke);
+    let turns = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&turns);
     let (finished, wait) = mpsc::channel();
     let (watchdog, watchdog_result) = mpsc::channel();
     Box::new(platform)
@@ -306,8 +306,25 @@ fn broadcast_wakes_the_owner_without_a_user_window(message: u32) {
             owner.preferences().expect("initial native observation");
             let quit = owner.proxy();
             owner.on_wake(Box::new(move || {
-                observed.store(true, Ordering::Release);
-                quit.request_quit().expect("quit after preference wake");
+                if observed.fetch_add(1, Ordering::AcqRel) > 0 {
+                    quit.request_quit().expect("quit after preference wake");
+                    return;
+                }
+                // The turn a new source owes: from here only the message can
+                // bring another.
+                for &raw in &receivers {
+                    // SAFETY: only same-thread top-level HWNDs created by this
+                    // platform are targeted. No global broadcast or OS setting is
+                    // changed.
+                    unsafe {
+                        SendMessageW(
+                            HWND(raw as *mut _),
+                            message,
+                            Some(WPARAM(0)),
+                            Some(LPARAM(0)),
+                        )
+                    };
+                }
             }));
             let timeout = owner.proxy();
             watchdog
@@ -320,18 +337,6 @@ fn broadcast_wakes_the_owner_without_a_user_window(message: u32) {
                     }
                 }))
                 .expect("retain watchdog");
-            for raw in receivers {
-                // SAFETY: only same-thread top-level HWNDs created by this platform
-                // are targeted. No global broadcast or OS setting is changed.
-                unsafe {
-                    SendMessageW(
-                        HWND(raw as *mut _),
-                        message,
-                        Some(WPARAM(0)),
-                        Some(LPARAM(0)),
-                    )
-                };
-            }
             Ok(())
         }))
         .expect("native owner loop");
@@ -341,8 +346,9 @@ fn broadcast_wakes_the_owner_without_a_user_window(message: u32) {
         .expect("watchdog handle")
         .join()
         .expect("watchdog finished");
-    assert!(
-        woke.load(Ordering::Acquire),
+    assert_eq!(
+        turns.load(Ordering::Acquire),
+        2,
         "setting notification did not reach the owner"
     );
     assert_eq!(

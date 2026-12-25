@@ -246,7 +246,10 @@ macro_rules! forward_single_child_box_layout {
 
 /// Expands the standard `hit_test` for a pure single-child passthrough proxy:
 /// inside its own bounds, defer to the child at the origin (presence read from
-/// the implementor's `has_child` field); otherwise a miss.
+/// the implementor's `has_child` field); otherwise a miss. It also declares
+/// `RenderBox::HIT_TEST_STAYS_IN_SIZE`, which that body keeps (ADR-0440), so a
+/// type with a hit-test transform or an expanded hit area calls
+/// [`forward_hit_test`] from a `hit_test` of its own instead.
 /// Deliberately concrete over `Single`/`BoxParentData` for the same reason as
 /// [`forward_single_child_box_layout!`]: the helper only supports that shape,
 /// and a concrete signature turns a misapplication into an immediate
@@ -254,6 +257,8 @@ macro_rules! forward_single_child_box_layout {
 #[macro_export]
 macro_rules! forward_single_child_box_hit_test {
     () => {
+        const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
         fn hit_test(
             &self,
             ctx: &mut $crate::context::BoxHitTestContext<

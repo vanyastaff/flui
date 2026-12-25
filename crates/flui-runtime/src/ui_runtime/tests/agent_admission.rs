@@ -34,7 +34,7 @@ fn run_child(action: bool) {
     *target.lock() = Arc::downgrade(&port);
     let request = || {
         ActParams::new(
-            ElementRef::new(window.id(), ElementId::from_u64(1).expect("non-zero")),
+            ElementRef::new(window.id(), ElementId::nth(1).expect("non-zero")),
             ActionName::Invoke,
         )
     };
@@ -152,13 +152,6 @@ fn agent_motion_sets_rate_and_steps_a_paused_window() {
     let window = runtime
         .leased_window(runtime.presentation_id())
         .expect("window");
-    #[cfg_attr(
-        target_pointer_width = "64",
-        expect(
-            clippy::result_large_err,
-            reason = "the protocol's error object is the answer under test"
-        )
-    )]
     let motion = |request| window.call::<method::ClockSet>(ClockParams::new(window.id(), request));
     let mut paused = motion(ClockRequest::new().rate(0.0)).expect("enqueued");
     assert!(
@@ -209,7 +202,7 @@ fn a_closed_port_admits_no_lease() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .dev_agent_window(second, &Trail::new())
         .expect("the ui_runtime hosts the second presentation");
     // A call on another thread that upgraded the window's port and is still
     // enqueueing when the presentation closes.

@@ -21,6 +21,10 @@ fn write(root: &Path, file: &str, name: &str, includes: &[&str]) -> PathBuf {
     path
 }
 
+fn tables(file: &Path) -> Vec<toml::Table> {
+    layers(file).into_iter().map(|layer| layer.table).collect()
+}
+
 fn names(tables: &[toml::Table]) -> Vec<&str> {
     tables
         .iter()
@@ -45,7 +49,7 @@ fn a_file_is_layered_after_its_includes_in_their_order() {
         "a",
         &["b.toml", "missing.toml", "c.conf", "c.toml"],
     );
-    assert_eq!(names(&layers(&file)), ["d", "b", "c", "a"]);
+    assert_eq!(names(&tables(&file)), ["d", "b", "c", "a"]);
 }
 
 /// A cycle through a path that names the same file differently, which a
@@ -59,7 +63,7 @@ fn a_cycle_through_another_spelling_of_the_file_adds_nothing() {
         "own",
         &["../.cargo/config.toml"],
     );
-    assert_eq!(names(&layers(&file)), ["own"]);
+    assert_eq!(names(&tables(&file)), ["own"]);
 }
 
 #[test]
@@ -75,7 +79,7 @@ fn includes_nest_to_the_depth_cap() {
             &[&next],
         );
     }
-    let read = layers(&root.path().join("0.toml"));
+    let read = tables(&root.path().join("0.toml"));
     assert_eq!(read.len(), INCLUDE_DEPTH + 1);
     assert_eq!(names(&read).last(), Some(&"0"));
 }

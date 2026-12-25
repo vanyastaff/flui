@@ -622,9 +622,9 @@ The clipboard landing spells the shape of §3 as follows; the properties of §2 
   `testing` feature turns on with `flui-platform/scripted` (ADR-0154 §10); the feature that names
   the double is `testing`, the name ADR-0243 keeps for test support.
 - **Checked failures.** `capability` on a `BuildContext` is refused with E0599 by
-  `flui-view`'s `tests/ui/build_context_reaches_no_capability.rs`; `ClipboardHandle: Send` and `Completion<T>: Send` are the E0277 cases
-  `a_clipboard_handle_stays_on_its_thread` (`flui-interaction`) and
-  `a_completion_cannot_cross_a_thread` (`flui-platform`).
+  `flui-view`'s `tests/ui/build_context_reaches_no_capability.rs`; `assert_not_impl_any!` beside each
+  refuses a `ClipboardHandle` (`flui-interaction`) or a `Completion<T>` (`flui-platform`) that is
+  `Send` or `Sync`.
 - **The §4 tests** are the `capability_seam` table of `flui-testing`,
   `a_package_declares_registers_and_acquires_its_own_capability` (`flui-sdk`),
   `a_leaf_crate_declares_registers_and_acquires_on_the_contract_alone` (`flui-platform`) and

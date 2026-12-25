@@ -9,23 +9,27 @@
 //!   turns into a distance of its own, so a scroll's distance is not compared, only that it
 //!   arrived. XTEST fakes a core pointer and keyboard only: touch and pen are refused before any
 //!   event, as is an input-method composition, which goes through the app's own input path
-//!   (`input.inject`). A pause is waited out whole, watching the guard as it waits.
+//!   (`input.inject`).
 //! - **One path for keys.** A key event and typed text alike become keystrokes planned against
 //!   the keymap and what the lane holds ([`held::HeldInput`]): the shell-shortcut rule reads those
-//!   strokes before a sequence, and the lane sends them, reading the server again before each.
+//!   strokes before a sequence, and the lane sends them, reading the server again before each. A
+//!   server drops a second press of a key that is down, and repeats the key pressed last by itself:
+//!   the lane waits for that repeat, and refuses the press where none comes.
 //! - **Safety.** Before every event, and every keystroke, the rules of [`safety`] are read again:
-//!   the window is the app's and mapped, it has the keyboard focus, the point reaches it, nothing
-//!   physical is held; before a sequence, `Lane::check` refuses a key the keymap cannot type, a
-//!   device or button the lane does not send, and a chord the desktop takes. What the lane pressed
-//!   or mapped is released or emptied on every exit, and what the server refused stays held to be
-//!   released again.
+//!   the window is the app's and mapped, it has the keyboard focus, nothing physical is held, and
+//!   it is under the point a move goes to. A press and each click of the wheel are aimed besides
+//!   ([`aim`](crate::lane::aim)): the window is where the lane located it, and the pointer is read
+//!   at the point last. A release is sent wherever the pointer is. Before a sequence, `Lane::check`
+//!   refuses a key the keymap cannot type, a device or button the lane does not send, and a chord
+//!   the desktop takes. What the lane pressed or mapped is released or emptied on every exit, and
+//!   what the server refused stays held to be released again.
 //! - **The guard** (`X11Guard`, on Linux) watches XInput 2's raw events for input the lane did
 //!   not send ([`activity`]); a guard whose watcher stopped, or that no longer sees the lane's own
 //!   input, ends the run.
 //! - **Reading.** The window's AT-SPI tree, projected onto the wire's nodes
 //!   ([`atspi`](crate::lane::atspi)), and its pixels through `GetImage` ([`image`]).
-//! - **Process.** A launched app leads a process group of its own and dies with the driver's
-//!   thread that started it (`PR_SET_PDEATHSIG`); the session ends the group.
+//! - **Process.** A launched app and what it starts end with the session, and with the driver's
+//!   process, however that goes (`launch::tree`).
 //!
 //! The pure parts (the keys, the safety rules, the held input and keymap, the activity count and
 //! the image layout) build on every host, so their tables run on any CI; the parts that call the X
@@ -49,6 +53,8 @@ pub use lane::X11Lane;
 
 #[cfg(target_os = "linux")]
 mod lane {
+    use std::time::Instant;
+
     use flui_protocol::input::{PointerButton, PointerDevice};
     use flui_protocol::session::{Isolation, Placement};
     use flui_protocol::tree::Tree;
@@ -61,12 +67,13 @@ mod lane {
     use super::server::{Fake, Server, lane_error};
     use crate::coordinates::{DevicePoint, WindowGeometry};
     use crate::error::{Error, Result};
+    use crate::lane::aim::{self, Desktop, WindowFrame};
     use crate::lane::atspi::client::{A11yBus, WindowTarget};
-    use crate::lane::pacing;
-    use crate::lane::screen;
     use crate::lane::{
         AccessibilityApi, ActivityGuard, Delivered, Lane, LaneCapabilities, PositionFidelity,
+        uninterrupted,
     };
+    use crate::lane::{pacing, screen};
     use crate::steps::OsEvent;
 
     /// How far a window's device size may be from the app's logical size times its scale: the
@@ -81,7 +88,8 @@ mod lane {
         session_bus: Option<String>,
         isolation: Isolation,
         server: Option<Server>,
-        window: Option<Window>,
+        /// The app's window and where its content stood when the lane located it.
+        located: Option<(Window, WindowFrame)>,
         guard: X11Guard,
         keys: HeldInput,
         buttons: HeldButtons,
@@ -106,7 +114,7 @@ mod lane {
                 session_bus: None,
                 isolation,
                 server: None,
-                window: None,
+                located: None,
                 keys: HeldInput::new(),
                 buttons: HeldButtons::default(),
                 keymap: None,
@@ -167,13 +175,13 @@ mod lane {
                     )));
                 }
             };
-            let origin = server.origin(window)?;
-            self.window = Some(window);
-            Ok((window, origin))
+            let frame = server.frame(window)?;
+            self.located = Some((window, frame));
+            Ok((window, frame.corner))
         }
 
-        fn target(&self) -> Result<Window> {
-            self.window.ok_or_else(|| {
+        fn target(&self) -> Result<(Window, WindowFrame)> {
+            self.located.ok_or_else(|| {
                 lane_error("the lane has no target window: it sends nothing before it locates one")
             })
         }
@@ -211,7 +219,7 @@ mod lane {
 
         /// The safety rules over the server as it is now, for an event landing at `landing`.
         fn checked(&mut self, landing: Option<DevicePoint>) -> Result<()> {
-            let window = self.target()?;
+            let (window, _) = self.target()?;
             let held = Held {
                 buttons: self.buttons.bits(),
                 keys: self.keys.keys(),
@@ -270,10 +278,35 @@ mod lane {
                 .plan(input, &keymap)
                 .map_err(Refusal::into_error)?;
             for stroke in strokes {
-                if let Keystroke::Press(_) = stroke {
-                    self.checked(None)?;
+                match stroke {
+                    Keystroke::Press(_) => self.checked(None)?,
+                    Keystroke::Repeat(_) => self.await_repeat(&keymap)?,
+                    _ => {}
                 }
                 self.stroke(stroke, &keymap, delivered)?;
+            }
+            Ok(())
+        }
+
+        /// Wait until the server has repeated the key held since this was asked. The repeat goes to the window
+        /// that has the focus when it comes, so a loss of it seen at a look between two slices is refused, and
+        /// not made good: the repeat may have gone elsewhere.
+        fn await_repeat(&mut self, keymap: &Keymap) -> Result<()> {
+            // It may give the focus back, so only what comes after it counts.
+            self.checked(None)?;
+            let Some(due) = self.keys.repeats_by(keymap, Instant::now()) else {
+                return Ok(());
+            };
+            for slice in pacing::slices(due.saturating_duration_since(Instant::now())) {
+                std::thread::sleep(slice);
+                crate::lane::undisturbed(safety::LANE, Some(&mut self.guard))?;
+                let (window, _) = self.target()?;
+                let server = self.server()?;
+                let (focused, focus) = server.focused(window);
+                if !focused {
+                    let focus = focus.map(|window| server.describe(window));
+                    return Err(Refusal::NotFocused { focus }.into_error());
+                }
             }
             Ok(())
         }
@@ -322,6 +355,12 @@ mod lane {
                     .into_error());
                 }
             };
+            self.button(core, pressed, delivered)
+        }
+
+        /// Press or release the core button `core`, a wheel's click among them, said in `delivered`
+        /// as soon as the server took it.
+        fn button(&mut self, core: u8, pressed: bool, delivered: &mut Delivered) -> Result<()> {
             self.guard.will_send();
             let server = self
                 .server
@@ -343,9 +382,10 @@ mod lane {
             )
         }
 
-        /// Move to `at` and turn the wheel, each click's press and release held by
-        /// [`HeldButtons`] as a button's are, so a click left down is released with the rest;
-        /// each the server took is said in `delivered`, so a turn cut part way is partly sent.
+        /// Turn the wheel at `at`, each click a press and a release of its button, aimed as a press
+        /// is and held by [`HeldButtons`]: a window that opens over the point takes no click, and
+        /// one left down is released with the rest. Each the server took is said in `delivered`, so
+        /// a turn cut part way is partly sent.
         fn scroll(
             &mut self,
             at: DevicePoint,
@@ -353,40 +393,12 @@ mod lane {
             delta_y: i32,
             delivered: &mut Delivered,
         ) -> Result<()> {
-            self.fake(Fake::Motion(at))?;
-            let server = self
-                .server
-                .as_ref()
-                .ok_or_else(|| lane_error("the lane is not connected to the X server"))?;
-            // The guard is told of each click before it goes out and waited on after: two uses
-            // of one guard by the two steps of each click, on this thread.
-            let guard = std::cell::RefCell::new(&mut self.guard);
-            self.buttons.scroll(
-                delta_x,
-                delta_y,
-                delivered,
-                |button, pressed| {
-                    guard.borrow_mut().will_send();
-                    server.fake(if pressed {
-                        Fake::ButtonPress(button)
-                    } else {
-                        Fake::ButtonRelease(button)
-                    })
-                },
-                || guard.borrow_mut().await_echo(),
-            )
-        }
-
-        /// Wait out `pause` whole, looking at the guard between slices.
-        fn pause(&mut self, pause: std::time::Duration) -> Result<()> {
-            for slice in pacing::slices(pause) {
-                if let Some(foreign) = self.guard.foreign_input() {
-                    return Err(Error::InterruptedByUser {
-                        lane: safety::LANE.to_owned(),
-                        event: foreign.description,
-                    });
-                }
-                std::thread::sleep(slice);
+            // A turn of no click moves the pointer all the same.
+            aim::aim_press(self, at)?;
+            for button in held::turn_clicks(delta_x, delta_y) {
+                aim::aim_press(self, at)?;
+                self.button(button, true, delivered)?;
+                self.button(button, false, delivered)?;
             }
             Ok(())
         }
@@ -396,6 +408,8 @@ mod lane {
     fn send_stroke(server: &Server, stroke: Keystroke, per_keycode: u8) -> Result<()> {
         match stroke {
             Keystroke::Press(key) => server.fake(Fake::KeyPress(key)),
+            // The server serves the repeats that are due before a request.
+            Keystroke::Repeat(_) => server.sync("a held key's repeat"),
             Keystroke::Release(key) => server.fake(Fake::KeyRelease(key)),
             Keystroke::Map { key, keysym } => server.map_key(key, keysym, per_keycode),
             Keystroke::Unmap(key) => server.map_key(key, NO_SYMBOL, per_keycode),
@@ -403,6 +417,28 @@ mod lane {
                 std::thread::sleep(held::MAP_SETTLE);
                 Ok(())
             }
+        }
+    }
+
+    impl Desktop for X11Lane {
+        fn uninterrupted(&mut self) -> Result<()> {
+            uninterrupted(safety::LANE, &mut self.guard)
+        }
+
+        /// The safety rules may bring the window to the front, so where it stands is read after
+        /// them.
+        fn admits(&mut self, at: DevicePoint) -> Result<()> {
+            self.checked(Some(at))?;
+            let (window, located) = self.target()?;
+            aim::unmoved(located, self.server()?.frame(window)?)
+        }
+
+        fn pointer(&mut self) -> Option<DevicePoint> {
+            self.server().ok()?.pointer()
+        }
+
+        fn move_pointer(&mut self, at: DevicePoint) -> Result<()> {
+            self.fake(Fake::Motion(at))
         }
     }
 
@@ -485,8 +521,9 @@ mod lane {
             if matches!(event, OsEvent::Composition(_)) {
                 return Err(crate::lane::no_composition(self.name()));
             }
-            if let OsEvent::Pause(duration) = event {
-                return self.pause(*duration);
+            // `send_guarded` waits it out.
+            if matches!(event, OsEvent::Pause(_)) {
+                return Ok(());
             }
             if let Some(input) = Self::key_input(event)? {
                 return self.type_keys(&input, delivered);
@@ -494,24 +531,20 @@ mod lane {
             match event {
                 OsEvent::PointerMove { to, .. } => {
                     self.checked(Some(*to))?;
-                    self.fake(Fake::Motion(*to))
+                    aim::aim_move(self, *to)
                 }
-                OsEvent::PointerDown { button, .. } => {
-                    self.checked(None)?;
+                OsEvent::PointerDown { button, at, .. } => {
+                    aim::aim_press(self, *at)?;
                     self.mouse_button(*button, true, delivered)
                 }
-                OsEvent::PointerUp { button, .. } => {
-                    self.checked(None)?;
-                    self.mouse_button(*button, false, delivered)
-                }
+                OsEvent::PointerUp { button, at, .. } => aim::aim_release(self, *at, |lane| {
+                    lane.mouse_button(*button, false, delivered)
+                }),
                 OsEvent::Scroll {
                     at,
                     delta_x,
                     delta_y,
-                } => {
-                    self.checked(Some(*at))?;
-                    self.scroll(*at, *delta_x, *delta_y, delivered)
-                }
+                } => self.scroll(*at, *delta_x, *delta_y, delivered),
                 _ => Ok(()),
             }
         }
@@ -542,7 +575,7 @@ mod lane {
         fn read_tree(&mut self, placement: &Placement, _app: &Tree) -> Result<Tree> {
             let bus = A11yBus::connect(self.session_bus.as_deref(), safety::LANE)?;
             let mut tree = bus.read(WindowTarget::of(self.pid, placement))?;
-            if let Some(root) = tree.roots.first_mut() {
+            if let Some(root) = tree.nodes.iter_mut().next() {
                 root.window = Some(placement.window);
             }
             Ok(tree)

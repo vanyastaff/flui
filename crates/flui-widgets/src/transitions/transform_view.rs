@@ -3,8 +3,7 @@
 //! place, so an animation tick never rebuilds the element tree.
 
 use flui_foundation::TextDirection;
-use flui_layer::TransformTrack;
-use flui_objects::{RenderAnimatedTransform, TransformMotion};
+use flui_objects::{RenderAnimatedTransform, TransformMotion, ValueTrack};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{Child, RenderObjectContext, RenderView, impl_render_view};
@@ -16,9 +15,9 @@ pub(crate) struct AnimatedTransformView {
     pub(crate) motion: TransformMotion,
     pub(crate) transform_hit_tests: bool,
     pub(crate) text_direction: TextDirection,
-    /// The motion over `motion`'s value the raster side draws (ADR-0439 §2), `None` for
-    /// the animation alone.
-    pub(crate) track: Option<TransformTrack>,
+    /// The whole motion the raster side draws in place of `motion`'s value (ADR-0439 §2),
+    /// `None` for the animation alone.
+    pub(crate) track: Option<ValueTrack>,
     pub(crate) child: Child,
 }
 

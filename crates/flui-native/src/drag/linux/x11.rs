@@ -20,7 +20,8 @@
 //! - **Dropping.** `XdndDrop` resolves the action from the cached feedback;
 //!   a refusal answers `XdndFinished` at once and the window hears `Exited`.
 //!   An accepted drop keeps the offer until the target concludes it, which
-//!   answers `XdndFinished` with the action.
+//!   answers `XdndFinished` with the action, or as not taken when the target
+//!   went without the data it asked for.
 //! - **Losing the source.** From the enter until the hover ends and every
 //!   offer of it is concluded, the source's window is selected for its end
 //!   ([`PeerInterest::DropSource`]): a source that crashes, or destroys its
@@ -34,7 +35,7 @@
 //!   that fetch alone and destroyed as it ends, so an answer a source writes
 //!   late reaches no later fetch. It is read on the owner thread as the
 //!   loop hands over the `SelectionNotify`, `INCR` a chunk at a time. At
-//!   most [`MAX_FETCHES`] run at once, more wait their turn; each is held to
+//!   most [`MAX_TRANSFERS`] run at once, more wait their turn; each is held to
 //!   its request's limit and gets [`TRANSFER_TIMEOUT`] between answers,
 //!   which the loop wakes for, rung when a request from another thread
 //!   starts a fetch.
@@ -66,15 +67,14 @@ use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
 use flui_foundation::panic::{FirstPanic, catch};
 use flui_platform::transfer::data::{
-    DataTransferOffer, DragTransport, DropFeedback, RepresentationDescriptor, RepresentationIndex,
-    TransferActions, TransferCompleter, TransferError, TransferLimits, TransferPayload,
-    TransferRequest,
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
+    RepresentationIndex, TransferActions, TransferCompleter, TransferError, TransferLimits,
+    TransferPayload, TransferRequest,
 };
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{DragDropEvent, PlatformInput};
@@ -92,22 +92,12 @@ use x11rb::{COPY_FROM_PARENT, CURRENT_TIME, NONE};
 use crate::drag::offers::{
     Kind, MAX_OFFERED_TYPES, MAX_TYPE_LEN, OfferTable, representations, too_large,
 };
+use crate::host::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 use crate::owner::linux::x11::{
     InputTarget, LoopDrag, PeerHeard, PeerInterest, PeerSelect, PeerWindows, WindowRef,
     X11Connection,
 };
 use model::{Message, MessageAtoms};
-
-/// How long a fetch waits for the source between answers.
-const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The most fetches converting at once, one property each; more wait.
-const MAX_FETCHES: usize = 4;
-
-/// At most this many requests wait for a fetch slot; a request past this cap
-/// is refused [`TransferError::Busy`]. Dropped requests are pruned before
-/// checking the cap so cancelled waiters do not starve new ones.
-const MAX_WAITING: usize = 64;
 
 /// The most bytes an `INCR` fetch reserves on its announcement.
 const RESERVED: usize = 4 * 1024 * 1024;
@@ -139,6 +129,20 @@ pub(crate) mod model {
     /// the time `XdndSelection` is converted at, and every toolkit speaks
     /// at least that.
     pub(crate) const OLDEST: u32 = 3;
+
+    /// The first version whose `XdndFinished` says whether the target took the drop: a source of an
+    /// older one takes every drop for done.
+    const TELLS_FAILURE: u32 = 5;
+
+    /// What a drag of a source speaking `version` permits, having asked for `asked`. A source that
+    /// cannot hear that a drop failed would delete what its target never got, so its move is a copy
+    /// here, which XDND lets a target answer any drag with.
+    pub(crate) fn permitted(asked: TransferActions, version: u32) -> TransferActions {
+        if version >= TELLS_FAILURE || !asked.contains(TransferActions::MOVE) {
+            return asked;
+        }
+        TransferActions::COPY | (asked & TransferActions::LINK)
+    }
 
     /// The message atoms a target reads.
     #[derive(Debug, Clone, Copy)]
@@ -755,6 +759,8 @@ enum Phase {
 struct Hover {
     source: xproto::Window,
     window: WindowRef,
+    /// The XDND version the source speaks.
+    version: u32,
     /// The type each representation is converted to, by index.
     types: Arc<[(xproto::Atom, Kind)]>,
     phase: Phase,
@@ -838,7 +844,7 @@ struct State {
     windows: FxHashMap<xproto::Window, InputTarget>,
     hover: Option<Hover>,
     offers: FxHashMap<DataTransferId, Offer>,
-    /// The fetches converting, at most [`MAX_FETCHES`].
+    /// The fetches converting, at most [`MAX_TRANSFERS`].
     fetches: Vec<Fetch>,
     /// Requests waiting for a fetch to end.
     waiting: VecDeque<Wanted>,
@@ -1070,7 +1076,7 @@ impl State {
     /// Start the waiting requests the fetches have room for, each with a
     /// requestor of its own.
     fn start_waiting(&mut self, wire: &Wire<'_>, after: &mut After) {
-        while self.fetches.len() < MAX_FETCHES {
+        while self.fetches.len() < MAX_TRANSFERS {
             let Some(wanted) = self.waiting.pop_front() else {
                 return;
             };
@@ -1337,6 +1343,7 @@ impl X11Drag {
                     state.hover = Some(Hover {
                         source,
                         window: target,
+                        version,
                         types: Arc::from([]),
                         phase: Phase::Entered,
                         listed: None,
@@ -1543,11 +1550,12 @@ impl X11Drag {
                     if let Some(listed) = listed {
                         hover.listed = Some(listed);
                     }
-                    let allowed = if ask {
+                    let asked = if ask {
                         hover.listed.unwrap_or_default()
                     } else {
                         self.atoms.actions.actions_of(action)
                     };
+                    let allowed = model::permitted(asked, hover.version);
                     match hover.phase {
                         Phase::Entered => {
                             let representations: Arc<[RepresentationDescriptor]> = hover
@@ -2078,7 +2086,7 @@ impl DragTransport for X11Drag {
                 return TransferRequest::ready(Err(TransferError::SourceGone));
             }
             let time = offer.time;
-            // Prune cancelled waiters before enforcing `MAX_WAITING`, dropping
+            // Prune cancelled waiters before enforcing `MAX_WAITING_TRANSFERS`, dropping
             // cancelled completers after the borrow ends (ADR-0287).
             let mut pruned_completers = Vec::new();
             let mut kept = std::collections::VecDeque::with_capacity(state.waiting.len());
@@ -2090,7 +2098,7 @@ impl DragTransport for X11Drag {
                 }
             }
             state.waiting = kept;
-            let request = if state.waiting.len() >= MAX_WAITING {
+            let request = if state.waiting.len() >= MAX_WAITING_TRANSFERS {
                 TransferRequest::ready(Err(TransferError::Busy))
             } else {
                 let (request, completer) = TransferRequest::pending();
@@ -2125,7 +2133,7 @@ impl DragTransport for X11Drag {
         }
     }
 
-    fn conclude_drop(&self, id: DataTransferId) {
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
         let mut after = After::default();
         let finished = {
             let mut state = self.state.borrow_mut();
@@ -2144,12 +2152,9 @@ impl DragTransport for X11Drag {
                 })
         };
         if let Some((source, window, action)) = finished {
-            let action = self.atoms.actions.atom_of(action);
-            self.send(
-                source,
-                self.atoms.finished,
-                model::finished(window, Some(action)),
-            );
+            let taken = conclusion == DropConclusion::Taken;
+            let action = taken.then(|| self.atoms.actions.atom_of(action));
+            self.send(source, self.atoms.finished, model::finished(window, action));
         }
         self.finish(after);
     }

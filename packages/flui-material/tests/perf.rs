@@ -108,7 +108,7 @@ fn perf_ink_well_over_text() {
 
 /// What an `ElevatedButton` adds to the `Text` it holds under a theme: the
 /// `ButtonStyleButton` composition (size constraints, `Material`, the well,
-/// padding and text style), its button semantics on the well's node.
+/// padding, the label's alignment and text style), its button semantics on the well's node.
 #[test]
 fn perf_elevated_button_over_text() {
     let (cost, _baseline) = held_to_baseline(
@@ -123,15 +123,15 @@ fn perf_elevated_button_over_text() {
         ),
     );
     // The well's three and the composition's own (the button, its core,
-    // its constraints, its `Material`, padding and text style); one
+    // its constraints, its `Material`, padding, alignment and text style); one
     // semantics node, the well's, and no `Semantics` element of its own.
     assert!(
-        cost.elements <= 11,
+        cost.elements <= 12,
         "a button adds {} elements",
         cost.elements
     );
     assert!(
-        cost.render_nodes <= 5,
+        cost.render_nodes <= 6,
         "a button adds {} render nodes",
         cost.render_nodes
     );

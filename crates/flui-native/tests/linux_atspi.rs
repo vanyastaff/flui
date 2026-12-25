@@ -26,6 +26,7 @@ mod cases {
     use std::process::{Child, Command, Stdio};
     use std::rc::Rc;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use atspi::events::EventBodyOwned;
@@ -36,12 +37,13 @@ mod cases {
     use flui_foundation::geometry::{Rect, Size};
     use flui_foundation::{RenderId, SemanticsId, TextDirection};
     use flui_native::{HostWindow, Platform, WaylandPlatform, X11Platform};
-    use flui_platform::WindowOptions;
+    use flui_platform::{WindowCommand, WindowOptions};
     use flui_semantics::{
         Announcements, LiveSetting, NumericRange, SemanticsAction, SemanticsConfiguration,
         SemanticsIdentitySource, SemanticsNode, SemanticsOwner, SemanticsRole, TextContent,
         TextRun, TextRunParts, Toggled, TreeUpdate, Urgency,
     };
+    use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::RecordingWindowHandler;
     use futures_lite::future::block_on;
     use x11rb::rust_connection::RustConnection;
@@ -77,6 +79,10 @@ mod cases {
         (
             "a_node_is_placed_where_its_window_moved_on_the_screen",
             a_node_is_placed_where_its_window_moved_on_the_screen,
+        ),
+        (
+            "a_window_is_named_by_its_title",
+            a_window_is_named_by_its_title,
         ),
     ];
 
@@ -452,8 +458,8 @@ mod cases {
     }
 
     /// A window whose semantics owner publishes to the window's AT-SPI
-    /// adapter, as a presentation's does, rooted at a window node named
-    /// `name`.
+    /// adapter, as a presentation's does, rooted at a window node with no
+    /// name of its own: the window's title, `title`, names it.
     struct Fixture {
         host: Host,
         window: Rc<dyn HostWindow>,
@@ -463,17 +469,17 @@ mod cases {
 
     impl Fixture {
         /// A window of the X11 host.
-        fn new(name: &str) -> Self {
+        fn new(title: &str) -> Self {
             let platform = X11Platform::try_new().expect("the X11 platform");
-            let window = open(&platform);
-            Self::on(Host::X11(platform), window, name)
+            let window = open(&platform, title);
+            Self::on(Host::X11(platform), window)
         }
 
         /// A window of the Wayland host, on the session's Weston.
-        fn on_wayland(name: &str) -> Self {
+        fn on_wayland(title: &str) -> Self {
             let platform = WaylandPlatform::try_new().expect("the session's Weston answers");
-            let window = open(&platform);
-            Self::on(Host::Wayland(platform), window, name)
+            let window = open(&platform, title);
+            Self::on(Host::Wayland(platform), window)
         }
 
         /// Turn the window's loop for a moment, so the window carries out
@@ -487,12 +493,12 @@ mod cases {
             .expect("the loop turns");
         }
 
-        fn on(host: Host, window: Rc<dyn HostWindow>, name: &str) -> Self {
+        fn on(host: Host, window: Rc<dyn HostWindow>) -> Self {
             let accessibility = window
                 .accessibility()
                 .expect("a Linux window is accessible");
             let owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
-                accessibility.publish(update.clone());
+                accessibility.publish(update);
             }));
             let mut fixture = Self {
                 host,
@@ -502,7 +508,6 @@ mod cases {
             };
             fixture.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| {
                 c.set_role(SemanticsRole::Window);
-                c.set_label(name);
             });
             fixture
         }
@@ -631,11 +636,11 @@ mod cases {
         }
     }
 
-    /// A 400 by 300 window of `platform`.
-    fn open<P: Platform>(platform: &P) -> Rc<dyn HostWindow> {
+    /// A 400 by 300 window of `platform`, titled `title`.
+    fn open<P: Platform>(platform: &P, title: &str) -> Rc<dyn HostWindow> {
         platform
             .open_window(
-                WindowOptions::default().size(
+                WindowOptions::default().title(title).size(
                     flui_platform::WindowExtent::try_new(Size::new(400.0, 300.0))
                         .expect("an extent"),
                 ),
@@ -755,14 +760,20 @@ mod cases {
                 c.set_role(SemanticsRole::CheckBox);
                 c.set_label("Subscribe");
                 c.set_toggled(Some(Toggled::On));
-                c.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+                c.add_action(
+                    SemanticsAction::Click,
+                    flui_semantics::SemanticsActionHandler::new(|_| {}),
+                );
             })
             .add(Some(1), 4, (10.0, 90.0, 100.0, 30.0), |c| {
                 c.set_role(SemanticsRole::Button);
                 c.set_label("Delete");
                 c.set_hint("Removes the account");
                 c.set_enabled(Some(false));
-                c.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+                c.add_action(
+                    SemanticsAction::Click,
+                    flui_semantics::SemanticsActionHandler::new(|_| {}),
+                );
             })
             .add(Some(1), 5, (10.0, 130.0, 200.0, 30.0), |c| {
                 c.set_label("Volume");
@@ -865,7 +876,10 @@ mod cases {
             c.set_role(SemanticsRole::Button);
             c.set_label("Save");
             c.set_hint("Writes the file");
-            c.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+            c.add_action(
+                SemanticsAction::Click,
+                flui_semantics::SemanticsActionHandler::new(|_| {}),
+            );
         });
         fixture.owner.flush();
 
@@ -996,6 +1010,65 @@ mod cases {
             );
         }
         drop(manager);
+    }
+
+    /// A window is named on either host by its title, which a client reads
+    /// again after an update that carries the root alone and after the title
+    /// changed; a name the application gave the root stands.
+    fn a_window_is_named_by_its_title(session: &Session) {
+        type Open = fn(&str) -> Fixture;
+        let hosts: [(&str, Open); 2] = [("X11", Fixture::new), ("Wayland", Fixture::on_wayland)];
+        for (host, open) in hosts {
+            if host == "Wayland" && !session.wayland {
+                assert!(
+                    std::env::var_os("FLUI_REQUIRE_WAYLAND").is_none(),
+                    "FLUI_REQUIRE_WAYLAND is set and weston is missing"
+                );
+                eprintln!("skipped: no weston to open a Wayland window on");
+                continue;
+            }
+            let mut fixture = open(&session.marked(&format!("{host} draft")));
+            fixture.owner.flush();
+            let window = session.window(&session.marked(&format!("{host} draft")));
+            let read_name = || block_on(window.name()).expect("the window's name");
+
+            fixture.change(1, |c| c.set_hint("Unsaved"));
+            fixture.owner.flush();
+            assert_eq!(
+                block_on(window.description()).expect("the window's description"),
+                "Unsaved",
+                "{host}: the client reads the updated root"
+            );
+            assert_eq!(read_name(), session.marked(&format!("{host} draft")));
+
+            // The window asks the composition root for the whole tree, which
+            // carries the new name.
+            let asked = Arc::new(AtomicBool::new(false));
+            let listener = Arc::clone(&asked);
+            fixture
+                .window
+                .accessibility()
+                .expect("a Linux window is accessible")
+                .set_activation_listener(Arc::new(move |active| {
+                    listener.store(active, Ordering::SeqCst);
+                }));
+            let renamed = session.marked(&format!("{host} report"));
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::SetTitle(renamed.clone()))
+                .expect("the title changes");
+            assert!(
+                asked.load(Ordering::SeqCst),
+                "{host}: a new title asks for the whole tree"
+            );
+            fixture.owner.schedule_full_publish();
+            fixture.owner.flush();
+            assert_eq!(read_name(), renamed);
+
+            fixture.change(1, |c| c.set_label("Editor"));
+            fixture.owner.flush();
+            assert_eq!(read_name(), "Editor", "{host}: the application names it");
+        }
     }
 
     /// An openbox on the session's X server, stopped when dropped; none
@@ -1226,7 +1299,10 @@ mod cases {
             fixture.add(Some(1), index, (10.0, top, 100.0, 30.0), |c| {
                 c.set_role(SemanticsRole::Button);
                 c.set_label(label);
-                c.add_action(SemanticsAction::Focus, Rc::new(|_| {}));
+                c.add_action(
+                    SemanticsAction::Focus,
+                    flui_semantics::SemanticsActionHandler::new(|_| {}),
+                );
                 c.set_focused(index == 2);
             });
         }

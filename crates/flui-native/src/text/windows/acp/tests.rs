@@ -1,14 +1,14 @@
 //! TSF's `ITextStoreACP` contract over a text store, run on every host:
 //! positions, lock flags and answers, the session slot and error codes.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Point;
 use flui_platform::text::store::{
-    CommitGate, DEFERRED_LOCK_CAPACITY, LockGrant, LockKind, LockOutcome, LockTiming, PointMode,
-    TextStore, TextStoreEdit, TextStoreError, TextStoreRead,
+    CommitGate, DEFERRED_LOCK_CAPACITY, LockKind, LockOutcome, LockTiming, PointMode, TextStore,
+    TextStoreEdit, TextStoreError, TextStoreRead,
     utf16::{OffsetError, Utf16Offset},
 };
 use flui_testing::text_store_kit::InMemoryTextStore;
@@ -40,14 +40,8 @@ fn units(text: &str) -> Vec<u16> {
 /// `f`'s answer, from inside a read lock on a store holding `DOCUMENT`.
 fn reading<R: 'static>(f: impl FnOnce(&dyn TextStoreRead) -> R + 'static) -> R {
     let store = InMemoryTextStore::new(DOCUMENT);
-    let answer = Rc::new(RefCell::new(None));
-    let slot = Rc::clone(&answer);
-    let outcome = store.request_lock(
-        LockGrant::read(move |session| *slot.borrow_mut() = Some(f(session))),
-        LockTiming::Sync,
-    );
-    assert_eq!(outcome, Ok(LockOutcome::Granted), "the read lock runs now");
-    answer.take().expect("the grant ran")
+    let store: &dyn TextStore = &*store;
+    store.read_now(f).expect("a free store reads at once")
 }
 
 /// `f`'s answer, from inside a read-write lock on a store holding
@@ -56,14 +50,8 @@ fn editing<R: 'static>(
     f: impl FnOnce(&mut dyn TextStoreEdit) -> R + 'static,
 ) -> (R, String, AcpSelection) {
     let store = InMemoryTextStore::new(DOCUMENT);
-    let answer = Rc::new(RefCell::new(None));
-    let slot = Rc::clone(&answer);
-    let outcome = store.request_lock(
-        LockGrant::read_write(move |session| *slot.borrow_mut() = Some(f(session))),
-        LockTiming::Sync,
-    );
-    assert_eq!(outcome, Ok(LockOutcome::Granted), "the edit lock runs now");
-    let answer = answer.take().expect("the grant ran");
+    let field: &dyn TextStore = &*store;
+    let answer = field.edit_now(f).expect("a free store edits at once");
     let sel = store.selection().range();
     let active_at_start = store.selection().active < store.selection().anchor;
     (

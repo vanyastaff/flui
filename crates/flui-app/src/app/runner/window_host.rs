@@ -23,7 +23,8 @@
 //! - an installed window is answered at the owner turn after its first frame,
 //!   as the headless host answers after its first pump: `failed` with
 //!   [`OpenError::Panicked`] and closed when its tree recovered from a panic
-//!   while its root mounted ([`FirstMount`]), `installed` otherwise, and
+//!   while its root mounted, or a render object's paint panicked in that
+//!   frame ([`FirstMount`]), `installed` otherwise, and
 //!   `installed` then `closed` when it closed before that turn. That frame is
 //!   the first wake that pumps the window's UI runtime, whether the pump
 //!   returns or panics; a wake whose frames are off (the window hidden,
@@ -355,7 +356,8 @@ fn opened_window_config(application: AppConfig, window: NewWindow) -> AppConfig 
 
 /// What a window opened through [`Windows`] showed by its first frame:
 /// whether a frame of its root ran, and the text of the first panic its tree
-/// recovered from until then, which fails its open (ADR-0446), as the
+/// recovered from until then or of a render object's paint in that frame,
+/// which fails its open (ADR-0446, ADR-0478 §5), as the
 /// headless host's first pump does.
 #[derive(Default)]
 pub(super) struct FirstMount {
@@ -365,12 +367,17 @@ pub(super) struct FirstMount {
 
 impl FirstMount {
     /// Keep the text of a panic `report` says the window's tree recovered
-    /// from, before its first frame ended.
+    /// from, or that a render object's paint raised, before its first frame
+    /// ended.
     pub(super) fn witness(&self, report: &FrameFailureReport) {
         if self.framed.get() {
             return;
         }
-        let FrameFailureKind::RecoveredPanic { message, .. } = &report.kind else {
+        // A paint panic of the first frame fails the open as a panic while mounting does: the
+        // opener asked for content that did not mount whole (ADR-0478 §5).
+        let (FrameFailureKind::RecoveredPanic { message, .. }
+        | FrameFailureKind::PaintPanic { message, .. }) = &report.kind
+        else {
             return;
         };
         let mut panicked = self.panicked.borrow_mut();

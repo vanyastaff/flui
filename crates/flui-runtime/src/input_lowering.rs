@@ -200,6 +200,7 @@ pub fn host_input(
             input: HostInput::Frame {
                 vsync: event_time(tick_start)?,
                 target_present: None,
+                interval: None,
                 presented: None,
             },
         });
@@ -509,36 +510,6 @@ impl Script {
     pub(crate) fn plays_within(&self) -> Duration {
         self.plays
     }
-
-    /// This script, then `next`: `next`'s ticks after this one's, its sources as it names them.
-    pub(crate) fn then(mut self, next: Self) -> Self {
-        let offset = self.sources.len();
-        self.plays = self.plays.saturating_add(next.plays);
-        self.inputs = self.inputs.saturating_add(next.inputs);
-        self.sources.extend(next.sources);
-        self.ticks.extend(next.ticks.into_iter().map(|mut tick| {
-            for step in &mut tick.steps {
-                step.input.shift_source(offset);
-            }
-            tick
-        }));
-        self
-    }
-}
-
-impl Input {
-    /// Name the source `offset` places later.
-    fn shift_source(&mut self, offset: usize) {
-        match self {
-            Self::Down { source, .. }
-            | Self::Up { source, .. }
-            | Self::Move { source, .. }
-            | Self::Cancel { source }
-            | Self::Scroll { source, .. }
-            | Self::Trackpad { source, .. } => *source += offset,
-            Self::Key { .. } | Self::Ime(_) => {}
-        }
-    }
 }
 
 /// The kind of pointer a window takes `device`'s input as.
@@ -607,13 +578,13 @@ fn key_named(name: &str) -> Result<Key, LoweringError> {
 
 /// The name the protocol gives `key`, the inverse of [`key_named`]: its W3C name, the text it
 /// types, or `Dead`.
-pub(crate) fn key_name(key: &Key) -> String {
+pub(crate) fn key_name(key: &Key) -> &str {
     match key {
-        Key::Character(text) => text.as_str().to_owned(),
-        Key::Named(named) => named.as_str().to_owned(),
-        Key::Dead(_) => "Dead".to_owned(),
+        Key::Character(text) => text.as_str(),
+        Key::Named(named) => named.as_str(),
+        Key::Dead(_) => "Dead",
         // A key a later platform release adds, which no sequence can name.
-        _ => NamedKey::Unidentified.as_str().to_owned(),
+        _ => NamedKey::Unidentified.as_str(),
     }
 }
 
@@ -749,6 +720,16 @@ impl AgentDevice {
             held.pointers
                 .iter()
                 .any(|contact| contact.id == under_way.pointer.id)
+        })
+    }
+
+    /// Whether the gesture under way is one a contact of `held` for one of `sources` began.
+    pub(crate) fn gesture_is_from(&self, held: &Held, sources: &[Source]) -> bool {
+        self.under_way.as_ref().is_some_and(|under_way| {
+            held.pointers.iter().any(|contact| {
+                contact.id == under_way.pointer.id
+                    && sources.iter().any(|source| source.name == contact.source)
+            })
         })
     }
 

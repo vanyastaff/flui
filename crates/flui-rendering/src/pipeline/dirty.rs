@@ -4,16 +4,17 @@
 //! queue pointers live together and "what dirty work is pending" reads as one
 //! concept.
 //!
-//! Each phase's vector has a stable sort discipline applied at flush time:
+//! What each phase does with the order of its vector:
 //!
-//! - **Layout / compositing-bits / semantics** sort shallow-first (root
+//! - **Layout** sorts it shallow-first (root
 //!   toward leaves) so ancestor layout can stamp constraints before
 //!   descendants are visited.
-//! - **Paint** sorts deep-first so leaves emit their layers before
-//!   ancestor compositing decisions are taken.
+//! - **Paint** sorts it deep-first so leaves emit their layers before
+//!   their ancestors take them in.
+//! - **Semantics** reads it as it was marked: one walk from the root goes to
+//!   the marked nodes (ADR-0483 §2).
 
-use flui_foundation::{RenderId, SlotIndex};
-use rustc_hash::FxHashSet;
+use flui_foundation::{RenderId, SlotIndex, SlotSet};
 use smallvec::SmallVec;
 
 // ============================================================================
@@ -103,13 +104,6 @@ impl DirtySet {
         self.vec.is_empty()
     }
 
-    /// Sorts the vector by depth (shallow-first).
-    #[inline]
-    pub fn sort_shallow_first(&mut self) {
-        self.vec.sort_unstable_by_key(|n| n.depth);
-        self.index.reindex(self.vec.iter().map(|n| n.id));
-    }
-
     /// Sorts the vector by depth (deep-first).
     #[inline]
     pub fn sort_deep_first(&mut self) {
@@ -118,8 +112,7 @@ impl DirtySet {
         self.index.reindex(self.vec.iter().map(|n| n.id));
     }
 
-    /// Drains the vector, clearing the index with it.
-    /// Gives back the room a burst of marks grew (a mount marks every node),
+    /// Gives back the room a burst of marks grew (every row of a table at once),
     /// keeping the entries still queued. A queue otherwise keeps its room, so
     /// a later frame of the same size does not grow it again; the owner calls
     /// this when the system asks for memory back.
@@ -135,6 +128,7 @@ impl DirtySet {
             + self.index.capacity() * std::mem::size_of::<u32>()
     }
 
+    /// Drains the vector, clearing the index with it.
     pub fn drain(&mut self) -> std::vec::Drain<'_, DirtyNode> {
         self.index.remove_all(self.vec.iter().map(|n| n.id));
         self.vec.drain(..)
@@ -144,13 +138,13 @@ impl DirtySet {
     /// of the two: a removal of a few nodes while many are dirty looks each
     /// one up, and one of many walks the set once. Eviction may reorder the
     /// set, which is sorted before it is read.
-    pub fn evict(&mut self, removed: &FxHashSet<RenderId>) {
+    pub fn evict(&mut self, removed: &SlotSet<RenderId>) {
         if removed.len() < self.vec.len() {
-            for &id in removed {
+            for &id in removed.as_slice() {
                 self.index.swap_remove(&mut self.vec, id, |n| n.id);
             }
         } else {
-            self.retain(|d| !removed.contains(&d.id));
+            self.retain(|d| !removed.contains(d.id));
         }
     }
 
@@ -229,7 +223,7 @@ pub enum PaintKind {
 /// One entry in the paint queue.
 ///
 /// Deliberately NOT `DirtyNode` with an extra field: that type serves the
-/// layout, compositing and semantics queues too, where `PaintKind` would be
+/// layout and semantics queues too, where `PaintKind` would be
 /// meaningless — and it is two words, which a `SmallVec` payload would break.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaintEntry {
@@ -323,11 +317,17 @@ impl PaintQueue {
         &self.entries
     }
 
-    /// Sorts deepest-first and rebuilds the index.
+    /// Sorts deepest-first and rebuilds the index, each entry by the depth its
+    /// node has now: a mark records the depth at mark time, and an adoption
+    /// between mark and flush moves the node. An entry whose node is gone keeps
+    /// the depth it recorded.
     ///
     /// Every reordering or removal moves the positions the index holds, so
     /// each one rewrites them; both are already O(n) in the queue's length.
-    pub fn sort_deep_first(&mut self) {
+    pub fn sort_deep_first(&mut self, depth_of: impl Fn(RenderId) -> Option<usize>) {
+        for entry in &mut self.entries {
+            entry.depth = depth_of(entry.id).unwrap_or(entry.depth);
+        }
         self.entries
             .sort_unstable_by_key(|e| std::cmp::Reverse(e.depth));
         self.index.reindex(self.entries.iter().map(|e| e.id));
@@ -336,19 +336,14 @@ impl PaintQueue {
     /// Drops entries whose id is in `removed`, at the cost of the smaller of
     /// the two, as [`DirtySet::evict`] does. Eviction may reorder the queue,
     /// which is sorted before it is read.
-    pub fn evict(&mut self, removed: &FxHashSet<RenderId>) {
+    pub fn evict(&mut self, removed: &SlotSet<RenderId>) {
         if removed.len() < self.entries.len() {
-            for &id in removed {
+            for &id in removed.as_slice() {
                 self.index.swap_remove(&mut self.entries, id, |e| e.id);
             }
         } else {
-            self.retain(|e| !removed.contains(&e.id));
+            self.retain(|e| !removed.contains(e.id));
         }
-    }
-
-    /// Drops entries matching `remove_ids`.
-    pub fn retain_not_in(&mut self, remove_ids: &FxHashSet<RenderId>) {
-        self.retain(|e| !remove_ids.contains(&e.id));
     }
 
     /// Gives back the room a burst of repaints grew, keeping the entries
@@ -426,20 +421,12 @@ pub struct DirtySets {
     /// Nodes needing layout (sorted shallow-first during flush).
     pub needs_layout: DirtySet,
 
-    /// Nodes needing compositing-bits update (sorted shallow-first during flush).
-    pub needs_compositing: DirtySet,
-
     /// Nodes needing paint (sorted deep-first during flush), each carrying
     /// why it is queued — see [`PaintKind`].
     pub needs_paint: PaintQueue,
 
-    /// Nodes needing semantics update (sorted shallow-first during flush).
+    /// Nodes needing semantics update.
     pub needs_semantics: DirtySet,
-
-    /// Nodes whose subtree's semantics only moved: a transform or a
-    /// translation changed, no configuration did (sorted shallow-first during
-    /// flush). An entry also in [`Self::needs_semantics`] is covered by it.
-    pub needs_semantics_geometry: DirtySet,
 }
 
 impl DirtySets {
@@ -456,22 +443,16 @@ impl DirtySets {
     /// must die WITH the node, or the next phase walks ids whose
     /// generation no longer resolves (the residue scan would warn on
     /// every removal).
-    pub fn evict(&mut self, removed: &FxHashSet<RenderId>) {
+    pub fn evict(&mut self, removed: &SlotSet<RenderId>) {
         self.needs_layout.evict(removed);
-        self.needs_compositing.evict(removed);
         self.needs_paint.evict(removed);
         self.needs_semantics.evict(removed);
-        self.needs_semantics_geometry.evict(removed);
     }
 
     /// Returns the total number of dirty entries across every set.
     #[inline]
     pub fn total(&self) -> usize {
-        self.needs_layout.len()
-            + self.needs_paint.len()
-            + self.needs_compositing.len()
-            + self.needs_semantics.len()
-            + self.needs_semantics_geometry.len()
+        self.needs_layout.len() + self.needs_paint.len() + self.needs_semantics.len()
     }
 
     /// Returns `true` when any phase has at least one dirty entry.
@@ -485,20 +466,16 @@ impl DirtySets {
     /// ([`DirtySet::release_room`]).
     pub fn release_room(&mut self) {
         self.needs_layout.release_room();
-        self.needs_compositing.release_room();
         self.needs_paint.release_room();
         self.needs_semantics.release_room();
-        self.needs_semantics_geometry.release_room();
     }
 
     /// The bytes every set holds, used or not.
     #[must_use]
     pub fn room_bytes(&self) -> usize {
         self.needs_layout.room_bytes()
-            + self.needs_compositing.room_bytes()
             + self.needs_paint.room_bytes()
             + self.needs_semantics.room_bytes()
-            + self.needs_semantics_geometry.room_bytes()
     }
 
     /// Clears every dirty set. Vectors retain their capacity.
@@ -506,9 +483,7 @@ impl DirtySets {
     pub fn clear(&mut self) {
         self.needs_layout.clear();
         self.needs_paint.clear();
-        self.needs_compositing.clear();
         self.needs_semantics.clear();
-        self.needs_semantics_geometry.clear();
     }
 }
 
@@ -572,9 +547,7 @@ mod room_tests {
     fn every_set_gives_back_its_room_and_the_sum_counts_each() {
         let mut sets = DirtySets::new();
         sets.needs_layout = grown_set(100);
-        sets.needs_compositing = grown_set(200);
         sets.needs_semantics = grown_set(300);
-        sets.needs_semantics_geometry = grown_set(400);
         for raw in 1..=500 {
             sets.needs_paint
                 .enqueue(RenderId::new(raw), 0, PaintKind::Repaint);
@@ -582,16 +555,14 @@ mod room_tests {
         let each = |sets: &DirtySets| {
             [
                 sets.needs_layout.room_bytes(),
-                sets.needs_compositing.room_bytes(),
                 sets.needs_paint.room_bytes(),
                 sets.needs_semantics.room_bytes(),
-                sets.needs_semantics_geometry.room_bytes(),
             ]
         };
         assert_eq!(sets.room_bytes(), each(&sets).iter().sum::<usize>());
         sets.clear();
         sets.release_room();
-        assert_eq!(each(&sets), [0; 5], "every set lets its room go");
+        assert_eq!(each(&sets), [0; 3], "every set lets its room go");
         assert_eq!(sets.room_bytes(), 0);
     }
 }

@@ -17,14 +17,14 @@ Citations below name symbols, not line numbers.
 | `OffsetLayer` (and the `offset` field on `ImageFilterLayer`, `TransformLayer`, `OpacityLayer`) | `offset.rs`, and an `offset` field on `image_filter.rs`, `opacity.rs`, `leader.rs` | Translation is a per-variant field; the shared query is `Layer::local_translation` (decision 3). |
 | `ClipRectLayer`, `ClipRRectLayer`, `ClipSuperellipseLayer`, `ClipPathLayer` | `clip_rect.rs`, `clip_rrect.rs`, `clip_superellipse.rs`, `clip_path.rs` | `Clip::None` is accepted by all four and lowered as "no clip" by the engine. |
 | `ColorFilterLayer`, `ImageFilterLayer`, `ShaderMaskLayer`, `BackdropFilterLayer` | `color_filter.rs`, `image_filter.rs`, `shader_mask.rs`, `backdrop_filter.rs` | |
-| `LayerLink`, `LeaderLayer`, `FollowerLayer`, `LeaderClip` | [`src/link.rs`](src/link.rs) `LayerLink`; `SceneVersion::follower_transform` resolves a follower (`src/scene/geometry.rs`), and `resolve_follower_transform` over a hand-built tree (`src/tree/follower.rs`, feature `testing`) is its oracle; `leader.rs`; `follower.rs` | The leader index lives on the tree, not on the link (decision 2); the anchor math lives on the follower layer (decision 4). |
+| `LayerLink`, `LeaderLayer`, `FollowerLayer`, `LeaderClip` | [`src/link.rs`](src/link.rs) `LayerLink`; `SceneVersion::follower_transform` resolves a follower (`src/scene/geometry/followers.rs`), and `resolve_follower_transform` over a hand-built tree (`src/tree/follower.rs`, feature `testing`) is its oracle; `leader.rs`; `follower.rs` | The leader index lives on the tree, not on the link (decision 2); the anchor math lives on the follower layer (decision 4). |
 | `AnnotatedRegionLayer` | `annotated_region.rs` | Carries an `AnnotationValue`; written by `RenderAnnotatedRegion`, read by `SceneVersion::find_annotation`, whose oracle over a hand-built tree is `LayerTree::find_annotations` (`src/tree/annotations.rs`, feature `testing`); see [Producers](#producers). |
 | `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId`, which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
 | `Scene` | [`src/scene.rs`](src/scene.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
-| Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
-| Retained layers across frames | the retained scene (decision 9) | A clean repaint boundary keeps its `BoundaryContent` in the next version and costs no operation; the engine walks the version in place and skips each boundary and each chunk a partial frame's damage cannot reach (`SceneVersion::subtree_cull`). Cross-frame damage is the footprint of the patch (decision 9), not a comparison of frames. |
+| Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp`, `WatchedLeaders` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
+| Retained layers across frames | the retained scene (decision 9) | A clean repaint boundary keeps its `BoundaryContent` in the next version and costs no operation; the engine walks the version in place and steps over each boundary, effect and chunk a partial frame's damage cannot reach (`SceneVersion::subtree_cull`). Cross-frame damage is the footprint of the patch (decision 9), not a comparison of frames. |
 | Composition callbacks | none | They would fire after a scene-add step this architecture does not have. |
 | `TextureLayer`, `PlatformViewLayer` | none | A texture is a `DrawOp::Texture` in a picture (ADR-0233), so it sits under the clips and transforms of its chunk and in its recording; a native view inside the UI has no scene form yet ([`docs/gaps.md`](../../docs/gaps.md), "No native views inside the UI"). |
 
@@ -42,12 +42,13 @@ that match and lands its GPU lowering in the same change. There is no third-part
 extension point, and plugin authors cannot define layer types — the accepted trade-off.
 
 Hot-path payloads (`Picture` at 8 B, `Offset` at 16 B, `ClipRect` at 40 B, `Leader` at 40 B,
-`Opacity` at 40 B with its optional track behind `Arc`, and `Transform` at 64 B storing 2D affine
+`Opacity` at 40 B with its optional track behind `Arc`, `ColorFilter` at 8 B and `ImageFilter` at
+24 B with a filter shared from whoever states it, and `Transform` at 64 B storing 2D affine
 matrices inline in `[f64; 6]` and general 3D matrices behind `Arc<Matrix4>`) sit inline, so a
-sealed picture run, a boundary offset, a rectangle clip, an opacity update or a 2D transform tick
-allocates nothing; the ten larger clip, filter, follower, annotation and surface payloads sit
-behind `Arc` so `Layer` and `Effect` fit in one 64 B cache line on 64-bit targets and clone without
-heap allocation. Pinned by compile-time assertions and
+sealed picture run, a boundary offset, a rectangle clip, an opacity or a filter update or a 2D
+transform tick allocates nothing; the eight larger clip, mask, backdrop, follower, annotation and
+surface payloads sit behind `Arc` so `Layer` and `Effect` fit in one 64 B cache line on 64-bit
+targets and clone without heap allocation. Pinned by compile-time assertions and
 `layer::tests::layer_fits_in_one_cache_line_without_allocating_for_2d_transforms`.
 
 ### 2. Append-only `LayerTree` with a leader index, not a mutable tree plus a side registry
@@ -173,14 +174,18 @@ paint order changed relative to the other kept ones (those outside a longest inc
 their previous order), an added or removed boundary its one region; external texture draws (through
 `DisplayList::volatile_extent`) and anything under a follower
 are damaged every frame; a shader mask or backdrop filter's bounds are not clipped by the clips
-above it (the engine composites the offscreen unscissored), and an opacity layer whose blend
-changes pixels under a transparent source damages the whole surface. The damage then closes
+above it (a superset of what the engine composites), and an opacity layer whose composite
+reaches past its content (`GroupComposite::reaches_past_its_content`) damages all its clips allow. The damage then closes
 over every effect's `read_closure` (`src/damage/closure.rs`, ADR-0304 §6) with `close_over`: a
-backdrop filter reads its bounds grown by the kernel's reach (the larger of its local reach scaled
-by the transform and the renderer's physical-pixel growth, `ceil(sqrt(3) x sigma)` for a blur) and
-writes its bounds; a foreground image filter reads and writes its children's extents moved or
-grown the same way, since the engine composites its whole output; a colour or image filter that
-paints transparent black has no bound and makes the frame `Full(Unbounded)`. Damage that meets a
+backdrop filter reads its bounds grown by the kernel's reach in every tile mode, since it addresses its
+tile mode at the edge of that read (the kernel the renderer draws under the transform,
+`ImageFilter::device_sigma` and `device_radius`, and `BlurAxis::reach` of it for a blur) and
+writes its bounds; a foreground image filter with a kernel, a program or a transform stage reads and
+writes its children's extents moved and grown the same way (`FilterReads::Near`); one that holds a blur
+whose tile mode is not `Decal`, which smears or tiles its input across all its clips show, reads and
+writes the region those clips allow, and the whole surface under none (`FilterReads::Any`); a filter
+whose stages each read one pixel, a tint among them, has no closure, whether or not it paints
+transparent pixels, since each pixel it writes is made from the one at its own place ([ADR-0447](../../docs/adr/ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §6). Damage that meets a
 closure takes all of it, and damage that meets one member of a backdrop group takes the rect over every
 member's (a `Closures` set keys them by `BackdropGroupKey`), to a fixed point of at most 64 rounds. The engine's backdrop planning
 reaches the same two functions through `SceneVersion::close_damage`, and the crate exports them
@@ -220,13 +225,18 @@ one render object's run; its bounds and textures are read from its `DisplayList`
 layer is held beside the stream, one per effect in paint order (`BoundaryContent::effect_layer`);
 the stream sits in an `Arc` with everything that depends on the entries alone: each effect's
 entry, the effects and slots in order, each effect's scope end and the union of its direct
-chunks' bounds, the union of the top-level chunks' bounds, the slots by node, and the chunks'
-texture and closure entries. `SceneWriter::with_effects`, the composited-layer update, copies the
+chunks' bounds, the union of the top-level chunks' bounds, the slots by node, the chunks'
+texture and closure entries, and, for a parent of more than sixteen children, blocks over runs of its
+entries (`src/scene/siblings.rs`). Beside each layer the content keeps what its effect and
+everything under it draw, unless a child boundary or a follower is among them, and the blocks over
+siblings that are effects too. `SceneWriter::with_effects`, the composited-layer update, copies the
 layers into a content the owner reclaimed when it holds one, rebuilds the indexes they feed (links,
-texture layers, filter closures) and shares the stream, so it costs the content's effects and never
-its chunks. A refused update (an index that names no effect, or names one twice) hands the
-layers it was given to the owner, which drops them when the next patch opens, as it does a
-discarded content.
+texture layers, filter closures, what each replaced effect and those around it draw) and shares the
+stream. It copies the blocks and reads again those over an effect that now draws otherwise, so it
+costs the content's effects, up to sixteen siblings of such an effect, and no other chunk. A refused
+update (an index that names no effect, or names one twice) hands the
+layers it was given to the owner, which drops them with what the next apply or completion releases,
+or when the next patch opens if neither comes first, as it does a discarded content.
 
 `SceneOwner::apply` builds the patch on a copy of the version and keeps it only when every
 operation is valid: an id of another lineage, an unknown or stale id, a retired node a slot still
@@ -247,9 +257,19 @@ against (ADR-0304 §11).
 
 An apply's damage is the footprint of its operations (ADR-0304 §4, `src/scene/footprint.rs`),
 read under the version before and the version after. A node record keeps its subtree bounds in
-its own space: `Publish` recomputes them exactly, deepest node first, and every other change
-grows its ancestors' bounds by union, so a footprint over-reports and never under-reports. A
-republished content pairs its entries by key (a chunk and an effect by owner and ordinal, a slot
+its own space: its content folded over its children's bounds, whatever patches led there, so a
+boundary that drew far away once weighs on no later footprint. `BoundsRefit` (`src/scene/bounds.rs`)
+brings them up to date deepest node first. A content that changed is folded in one pass over its
+effects and slots (`bounds_reads`); where the content stands, a child's change is taken from the
+parent's bounds, the child and its nearest slots. The parent is folded instead when the child drew
+back from a side, or its blur from the widest, that neither the bound nor those slots show another part
+to hold, when its kernel changed, when it begins or ends to blur, when a map that mixes
+the four sides, one that scales the axes apart
+where anything blurs, a filter, a clip that cuts it away or one that cuts a sharp child beside a
+blurred one stands above its slot, and when half the parent's effects and slots changed. A footprint
+is a rect, so it can
+over-report and never under-reports. A republished content pairs its entries by key (a chunk and an
+effect by owner and ordinal, a slot
 by its node); a changed chunk or effect, or an unpaired entry, damages its old and new scope, and
 kept entries outside the longest increasing run of their old order damage both positions. A
 content that shares its predecessor's stream skips the pairing: each changed effect none of whose
@@ -260,23 +280,39 @@ reaches draws nothing and never shadows it), and one whose transform changed dam
 under both. Both chains of a follower stop at the lowest common ancestor of it and its leader, as
 `SceneVersion::follower_transform` walks them, so nested followers cost their unshared chains. A picture
 effect changes its display list's damage extent. A subtree carries, beside its local
-bounds, the device-pixel kernel its filters spread by (the renderer takes a kernel in physical
-pixels, which bounds in a boundary's space would shrink under a shrinking ancestor; a filter adds
-its own to the maximum of its children's, a sum along a chain), and a
-footprint adds it once mapped to the surface. The region then closes over the filtered nodes of
+bounds, how far a blur in it reaches (the renderer blurs as wide on both axes as the chain stretches
+the longer one, so a map that scales the axes apart grows the bounds by the rest) and
+a kernel in device pixels. How far a filter reaches is in the bounds, as the lengths of its own space a
+map above it scales with them (`ImageFilter::local_reach`, ADR-0447 §6), so a scale that changes above a
+boundary republishes nothing below it; the kernel holds only the device pixels a kernel is rounded up
+by and those a moving translation carries, the maximum of the children's and a sum along a chain. A
+filter no length bounds, one with a tiled blur or a transform that is not a uniform scale, is unbounded
+up to the nearest clip. A
+footprint adds the kernel once the bounds are mapped to the surface. The region then closes over the filtered nodes of
 both versions. A follower under `LeaderClip::Hide` is damaged when the patch changes a node on its
 leader's branch, and so is every follower whose chains pass through it, since hidden it hides
-them. A scope's footprint folds only its effects and slots, from the last back and without
-recursion, each effect starting from its direct chunks' union; a clip over
-filters with a kernel bounds their scope by the clip, and a clip that cuts its scope away whole
-keeps the strip of itself within one device pixel of it (`edge_of`), judged by the least scale of
-the maps between the clip and the surface that the fold knows (a map out of the plane keeps the
-whole clip), since an anti-aliased edge shows
-content in a pixel the two share ([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4). A node's foreground filter inputs are read
+them. A scope's footprint folds only its effects and slots, in one pass in paint order that keeps
+the effects open around the entry it reads, each effect starting from its direct chunks' union; a
+clip over
+filters with a kernel bounds their scope by the clip. Any other clip keeps what a pixel shows of the
+scope in it (`cut_by`), by the map from it to the surface that the fold knows, with the scope first grown
+to all its blur reaches under that map and the blur spent at the cut: what the two share
+where that map keeps the sides of a rect upright, grown by a pixel's reach there where it turns, the
+strip of the clip within a pixel's reach of the scope where they share nothing, and the whole clip
+under a perspective, since an anti-aliased edge shows
+content in a pixel the two share ([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4).
+Of what a clip cut in a stored bound, which no chain above is known for, the strip nearest to it stands
+for a clip that cut everything away, however far, and the whole clip for one that cuts a blur or
+stands under a turn ([ADR-0517](../../docs/adr/ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)).
+A node's foreground filter inputs are read
 only once the damage meets its subtree footprint, in one fold; until then only the content's
 closure entries are visited, never its other chunks. A surface
 change between applies is
-`Full(SurfaceChanged)`, and `renew` makes the next one `Full(Resync(_))`.
+`Full(SurfaceChanged)`, and `renew` makes the next one `Full(Resync(_))`. A version carries the
+`SceneBackground` every clear of its frame writes ([ADR-0469](../../docs/adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md)
+§1), `Opaque(WHITE)` until a writer sets another (`SceneWriter::set_background`); a patch that
+changes it is `Full(BackgroundChanged)`, since the retained image holds the old one, and a
+`renew` keeps it (`a_background_change_is_a_patch_and_damages_the_whole_frame`).
 
 Each applied version enters a pending log (`src/scene/pending.rs`) until the raster side reports
 holding it or a later one through `completed`. `publication` hands over the current version with
@@ -295,19 +331,38 @@ owner held alone; `SceneOwner::restock` takes them back up to `SPARE_CONTENTS` c
 `SPARE_CHUNKS` chunks, each emptied one bounded in the room it keeps: a chunk only while its
 command list's room is at most `KEPT_CHUNK_ROOM`, a content's stream while its vectors' room is at
 most `KEPT_STREAM_ROOM` and its layer vector and layer indexes while theirs is at most
-`KEPT_LAYER_ROOM`. The owner holds its emptied contents in two lists, those that kept a stream of
+`KEPT_LAYER_ROOM`, its blocks while theirs is at most `KEPT_BLOCK_ROOM`. The owner holds its emptied
+contents in two lists, those that kept a stream of
 their own and those that kept only layer room, so each taker finds its kind whatever order a frame
 released them in. A write that copies a shared table node copies it into an emptied one, an
 apply's version takes an emptied record, `with_effects` writes into an emptied content that kept
-only layer room (of the newest `LAYER_SPARES_READ`, one with room for its layers, else the
+only layer room (of the newest `LAYER_SPARES_READ`, the tightest with room for its layers, else the
 newest; one that kept a stream only when none is held), `SceneWriter::content_builder` starts a
 repainted boundary's content over one that kept a stream (else one that kept only layer room),
-and `SceneWriter::chunk` writes a repainted run into an emptied chunk and hands back its emptied
-command list for the next recording, so a steady layer update and a steady repaint reuse the same
-buffers each frame, in one frame or apart. A
-painter that gives up contents it recorded for a patch never applied hands them to
-`SceneWriter::discard`; the owner drops them when `writer` opens the next patch or `renew` returns
-them, both outside the painter's borrows.
+and `SceneWriter::chunk` moves a repainted run into an emptied chunk (`DisplayList::refill`) and
+leaves the canvas the buffers it recorded into, so a steady layer update and a steady repaint of
+runs within `KEPT_CHUNK_ROOM` reuse the same buffers each frame, in one frame or apart. A chunk that
+has to grow, and one made for a longer run, takes the room of what it draws and no more.
+A painter hands what it gives up to `SceneWriter::discard`:
+a content it recorded for a patch never applied, what a walk of a hidden subtree read (ADR-0490 §4),
+and a chunk `SceneWriter::truncate` takes back whose drop can run a caller's code. The owner drops
+them outside the painter's borrows, with what the next apply or completion releases, or when `writer`
+opens the next patch or `renew` returns them if neither comes first.
+`SceneOwner::apply` itself runs no destructor of a caller's: the contents of a patch it refuses,
+and those of the operations no version holds after it (published then retired, or published over,
+in one patch), go the same way. Each content is let go of even if a value in another panics as it
+drops, and the first panic goes on once the rest are gone.
+
+Two versions tell what a patch changed: `Table::changes` walks the leaves they do not share, so
+it costs what was written between them. `WatchedLeaders` (`src/scene/watched.rs`) names by it the
+leaders a new version may draw elsewhere, of those somebody watches. Where a leader is drawn is
+read over its chain, so it keeps the slots and leaders that lead to a watched one, by their entries
+in each content, as the tree they are in the version last read. A node placed elsewhere names those
+under it; one whose effects were updated, those in the scope of an effect that differs; one painted
+again, those with another chain of effects over them, wherever their entries stand now. A node
+changed only in its stored bounds names none. A leader whose chain does not tell its place alone
+(inside a follower, published by several nodes, or where the root does not reach) is named by every
+version.
 
 Pinned by `layer_it`: `pending_log_contract`, `scene_patch_damage`, `patch_damage_covers_diff_damage` (random patches,
 whose damage must cover what `LayerDiffer` finds between the flattened versions),
@@ -322,7 +377,8 @@ a repaint writes into a reclaimed chunk and never into a held one
 (`a_repaint_records_into_the_chunks_the_owner_reclaimed`), a repaint builds into a reclaimed
 content and never into a held one (`a_repaint_builds_into_the_content_the_owner_reclaimed`), and a
 refused update drops none of its layers while the writer borrows the owner
-(`a_refused_effect_update_drops_its_layers_outside_the_writer`).
+(`a_refused_effect_update_drops_its_layers_outside_the_writer`). `watched_leaders`: a patch names the
+leaders under what it changed and no other, and over random patches no leader moves unnamed.
 
 ### 10. A motion track is a value in the layer it moves ([ADR-0439 §1, §2, §6](../../docs/adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md))
 
@@ -336,9 +392,14 @@ zero velocity exactly, so every reader agrees on when a track rests without a me
 
 `TransformLayer::tracked` and `OpacityLayer::tracked` carry a track. A tracked transform's stored
 matrix is its matrix at rest, so a reader that names no time (`transform()`, bounds, a follower's
-link) sees the resting place; `sample(at)` and `alpha_at(at)` are the value at a time, and the one
-function the painter and the hit test both call. In the scene's geometry a tracked transform is
-followed by `Link::Everywhere`, so nothing under it is culled by the resting matrix, and
+link) sees the resting place; `sample(at)` and `composite_at(at)` are the value at a time, and the one
+function the painter and the hit test both call. In the scene's geometry, asked at no one time, a
+tracked transform is its matrix at a reference place and a `Sweep` over its whole motion (the offsets
+of a translation, the stretch of a scale, the disc of a turn: `src/damage/sweep.rs`), so a bound, a cull or a patch's damage under it holds at every
+tick. An `ImageFilterLayer` or a `BackdropFilterLayer` made of a `BlurTrack` carries it: `filter()` is the strongest blur of the
+motion for the same reason, a blur's reach growing with its deviation, and `filter_at(at)` the one drawn.
+`Geometry::at` answers for one time, and `SceneVersion::track_damage` is the difference of two
+([ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md), `tests/track_damage.rs`).
 `SceneVersion::tracks_settle_at` is the latest settle time of the version's tracks, kept by the
 index of tracked nodes a patch maintains. Tests: `motion_tracks` and
 `sampling_a_track_allocates_nothing` (`tests/track.rs`).
@@ -367,8 +428,8 @@ that drew beside the chunks that draw, and options no row honoured: the readout 
 
 ## Producers
 
-Three variants have no production producer today: `Picture`, `ColorFilter` and `ImageFilter`.
-The other thirteen are written into the retained scene as effect entries of a boundary's content
+One variant has no production producer today: `Picture`.
+The other fifteen are written into the retained scene as effect entries of a boundary's content
 (`ContentBuilder::push_effect`), by `flui-rendering`'s paint composer
 (`crates/flui-rendering/src/pipeline/owner/paint/composer.rs`, `push_layer`) and, for the performance
 overlay, by `flui-runtime`:
@@ -380,6 +441,11 @@ overlay, by `flui-runtime`:
   `ClipRSuperellipse` widget) records; `AnnotatedRegion` comes from `PaintContext::with_annotated_region`,
   which `RenderAnnotatedRegion` calls; `MeshSurface` comes from `PaintContext::with_mesh_surface`,
   which `RenderScene3dView` (`flui-objects`) calls around its surface child;
+- a node's `PaintOpacity` and an opacity scope become an `Opacity` layer that holds their `GroupComposite`
+  whole: its alpha, its mode and whether it is isolated (`RenderBlendGroup` and `RenderMask` in
+  `flui-objects` state the last two);
+- `own_effect_layers` turns the `PaintFilter` a node states into a `ColorFilter` or an `ImageFilter`
+  (`RenderColorFiltered` and `RenderImageFiltered` in `flui-objects`);
 - `FragmentComposer` writes `Offset` (the root at a device pixel ratio of 1) and `Transform` (the
   root's device-pixel-ratio scale, and a node's own paint transform in `own_effect_layers`). A
   sealed recording is a chunk, not a `Picture` (`seal_picture`), and a repaint-boundary child is a
@@ -398,16 +464,13 @@ clone drops. A newer frame of either kind replaces the one waiting for its textu
 view inside the UI has no
 form in the scene: the ADR that brings one decides its compositing, hit-testing and semantics
 ([`docs/gaps.md`](../../docs/gaps.md)). `Picture` is what a hand-built tree and
-`SceneVersion::flatten` draw a chunk as. `ColorFilter` and
-`ImageFilter` are lowered by `flui-engine` (`layers/dispatcher/layer_scope.rs`), but no `FragmentScope` produces
-them ([`docs/gaps.md`](../../docs/gaps.md), "No widget filters its subtree's colours or pixels"): a
-widget's color filter reaches the GPU as a draw command (`DrawOp::ImageFiltered` in
-`flui-painting`) inside a picture. `AnnotatedRegion` has both halves: the writer above and the
+`SceneVersion::flatten` draw a chunk as. A widget that recolours its own image (`Image` with a colour)
+records a draw command (`DrawOp::ImageFiltered` in `flui-painting`) and no layer. `AnnotatedRegion` has
+both halves: the writer above and the
 reader `SceneVersion::find_annotation`, which `flui-runtime`'s `overlay_style.rs` asks for the
 system UI overlay style under a probe point; `LayerTree::find_annotations`
 (`src/tree/annotations.rs`, feature `testing`, tested in `tests/annotations.rs`) answers the same for a hand-built
-tree, the oracle of the version's read. Whether each unproduced variant is "not wired yet" or
-"never" is a roadmap decision, not a crate one — recorded here so it is not re-derived.
+tree, the oracle of the version's read.
 
 ---
 
@@ -424,8 +487,9 @@ tree, the oracle of the version's read. Whether each unproduced variant is "not 
 | `SceneOwner` | owned ledger and `IdMint` | Single owner (the UI runtime); `Send`, not `Sync` |
 | `ContentToken` (feature `testing`) | `Arc<()>`, compared by `Arc::ptr_eq` | Identity only; no data behind the pointer, no `static` |
 | `LayerDiffer` (feature `testing`) | owned records of one tree | Single owner (the test that compares); no lock |
-| `TextureRegistry` | `Arc` of a `parking_lot::Mutex` over the registry state, plus an `Arc<dyn Fn() + Send + Sync>` wake | Shared by one presentation with frame producers on any thread (`src/texture_registry.rs`) |
+| `TextureRegistry` | `Arc` of a `CrossThreadMutex` over the registry state, plus an `Arc<dyn Fn() + Send + Sync>` wake | Shared by one presentation with frame producers on any thread (`src/texture_registry.rs`) |
 
-No `unsafe` in the crate. Its one lock is `TextureRegistry`'s; its `dyn`s are that registry's
+No `unsafe` in the crate. Its two locks are `TextureRegistry`'s and the one that holds how the access
+to an `ExternalSurface` ended (`src/external_surface.rs`); its `dyn`s are the end callback of that access, the registry's
 wake callback and the `Arc<dyn Any + Send + Sync>` inside `AnnotationValue`
 (`src/layer/annotated_region.rs`).

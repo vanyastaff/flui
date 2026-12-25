@@ -16,6 +16,7 @@ macro_rules! shows {
     };
 }
 
+mod app;
 mod clip;
 mod flex;
 mod icon;
@@ -34,6 +35,7 @@ mod wrap;
 pub(super) const SECTION: Section = Section {
     catalog: Catalog::Widgets,
     families: &[
+        app::FAMILY,
         clip::FAMILY,
         flex::FAMILY,
         icon::FAMILY,

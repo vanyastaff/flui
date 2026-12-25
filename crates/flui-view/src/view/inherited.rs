@@ -174,6 +174,21 @@ impl<D> FieldMask<D> {
     pub(crate) const fn erase(self) -> FieldSet {
         self.set
     }
+
+    /// The fields a dependency read through this mask follows. An empty mask
+    /// follows them all: a read that names no field would never rebuild its
+    /// reader, and every public read is a dependency.
+    pub(crate) fn followed(self) -> FieldSet {
+        if self.is_empty() {
+            tracing::debug!(
+                target: "flui.signals",
+                data = std::any::type_name::<D>(),
+                "a read with an empty mask is recorded as a dependency on the whole provider"
+            );
+            return FieldSet::ALL;
+        }
+        self.erase()
+    }
 }
 
 // Manual impls: a derive would demand `D: Clone`/`D: PartialEq`/…, but the
@@ -338,16 +353,29 @@ pub trait InheritedView: Clone + 'static + Sized {
 ///     // ...
 /// }
 /// impl_inherited_view!(MyThemeProvider);
+///
+/// // A view with a `CreationSite` field reports it through `View::creation_site`:
+/// impl_inherited_view!(MyThemeProvider, site = site);
 /// ```
 #[macro_export]
 macro_rules! impl_inherited_view {
-    ($ty:ty) => {
+    ($ty:ty $(, site = $field:ident)?) => {
         impl $crate::View for $ty {
             $crate::__adopt_element!($crate::element::InheritedElement<Self>);
 
             fn create_element(self: std::rc::Rc<Self>) -> $crate::element::ElementKind {
                 $crate::element::ElementKind::inherited(self)
             }
+
+            fn declared_at(&self) -> $crate::__private::CreationSite {
+                $crate::__private::CreationSite::here()
+            }
+
+            $(
+                fn creation_site(&self) -> $crate::__private::CreationSite {
+                    self.$field
+                }
+            )?
         }
         $crate::__adopter_entry!($ty, $crate::element::InheritedElement<$ty>);
     };

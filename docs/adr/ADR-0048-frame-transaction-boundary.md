@@ -2,6 +2,10 @@
 
 - **Status:** Accepted (2026-08-18)
 - **Date:** 2026-08-18
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-23 (§2 and the residuals: the first build of a render element creates its
+  render object, not its mount; what fails below an error view takes the error view out; a render
+  object without its parent data is created again, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md))
 - **Superseded-by:** [ADR-0123](ADR-0123-exceptional-presentation-close.md), in
   part: the remaining-element disposal policy, during a terminal presentation
   close that holds a failure or runs inside an unwind;
@@ -37,11 +41,12 @@ The failure model has two narrower containment layers below the frame seam:
    broken widget is replaced by an `ErrorView`
    (`crates/flui-view/src/element/behavior_commons.rs`; Flutter's
    `ComponentElement.performRebuild` → `ErrorWidget.builder`).
-2. **Layout/paint:** the pipeline wraps `perform_layout_raw`/`paint` in
-   `catch_unwind` and surfaces panics as `RenderError::Poisoned`; geometry is
-   validated **before** it is committed to node state, and a failed node keeps
-   its `NEEDS_LAYOUT` mark for the next frame
-   (`crates/flui-rendering/src/error.rs`, `pipeline/owner/subtree_arena.rs`).
+2. **Layout/paint:** the pipeline catches `perform_layout_raw` and `paint` panics. A layout
+   panic surfaces as `RenderError::Poisoned`; geometry is validated **before** it is committed to
+   node state, and a failed node keeps its `NEEDS_LAYOUT` mark for the next frame
+   (`crates/flui-rendering/src/error.rs`, `pipeline/owner/subtree_arena.rs`). A paint panic
+   leaves the node out of a frame that is still presented, and is reported as a `PaintPanic`
+   (ADR-0478).
 
 Two outer-layer holes require the frame seam:
 
@@ -112,19 +117,29 @@ when it can identify both the failed child and a valid local repair:
    `RecoveredPanic` record. Ordinary `build` panics retain the existing
    behavior-level `ErrorView` recovery.
 2. **Child creation, retake, and update.** A fresh element has one literal
-   catch from `view.create_element()` through the end of its `mount`. A
-   stateful element's `init_state` is not in this catch: FLUI runs it later in
-   the first build-scope drain. Post-catch `GlobalKey` registration, the mount
-   event and observer notification, ancestor `ParentDataView` application, and
-   render reordering remain outside. A `GlobalKey` retake has two separately
+   catch from `view.create_element()` through the end of its `mount`. Neither a
+   stateful element's `init_state` nor a render view's `create_render_object` is
+   in this catch: both run later, in the first build-scope drain, and
+   `create_render_object` is caught and attributed there as phase one's hooks
+   are, with the insertion of the object it answers
+   ([ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)).
+   Post-catch `GlobalKey` registration, the mount event and observer
+   notification remain outside, and so does what an ancestor `ParentDataView`
+   gives the new render object, in the first build. A `GlobalKey` retake has two separately
    labelled literal catches: `Activate`
    wraps only `activate_subtree`, and `Update` wraps only the retaken element's
-   `update`. `InsertedChild::Retaken` is committed before activation so a
-   failure has an element to remove. Retake preflight, duplicate-key and
+   `update`. Retake preflight, duplicate-key and
    registry checks, ancestry repair, render relocation, parent-data reset, and
    every other retake framework tail stay outside or between those catches.
+   Inside a catch or outside, an insert either returns a child or leaves
+   nothing: a mint is discarded, and a retaken element finalized, with its
+   render objects and its key, before the panic is recovered or goes on
+   (`ElementTree::withdraw_insert`). Its parent's claim on the key counts for
+   nothing then (ADR-0050 §2).
    Sparse and dense reconciliation use these same primitives and substitute only the
-   failed final slot before continuing siblings.
+   failed final slot before continuing siblings. Below an error view nothing is
+   substituted, for a hook of phase one or an item builder either: the panic goes on
+   and the whole error view leaves the tree (ADR-0494).
 3. **Removal.** `deactivate`, `dispose`, and
    `did_unmount_render_object` are caught individually, attributed to the
    element, and followed by the framework-owned state transition or teardown.
@@ -330,9 +345,9 @@ benchmarks showed no statistically supported regression above 5%.
 - Locks/borrows: parking_lot guards and `RefCell` borrows release during
   unwind; no poisoning, no deadlock on retry.
 - The render pipeline: a Pipeline segment that unwinds inside the frame (a
-  `tracing` subscriber, a visual-update callback, `always_needs_compositing`)
+  `tracing` subscriber, a visual-update callback)
   leaves the presentation's owner in its `PipelineCell`, each phase having
-  left its phase and kept its unfinished layout, compositing and paint work;
+  left its phase and kept its unfinished layout and paint work;
   the retry at unchanged constraints presents
   (`a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry`).
 - `WidgetsBinding`'s `debug_building_dirty_elements` flag resets via RAII on
@@ -372,9 +387,12 @@ benchmarks showed no statistically supported regression above 5%.
   recovery view preserves and requeues the original element. It drops this
   attempt's owned staged token and retains all earlier committed records.
 - In mount/update recovery the failed child has already been discarded or
-  finalized before the recovery-view factory runs. Replacement creation,
-  replacement mount, and any failure after destructive replacement begins
-  have no rollback.
+  finalized before the recovery-view factory runs, and nothing brings it back
+  when the replacement cannot be created or mounted. In a stateful phase-one
+  recovery the place is then left empty and asks for its child again: a dense
+  parent is queued for a build, a lazy host marked for the layout that calls
+  its delegate for the index. In mount/update recovery the reconciling parent
+  is queued with its child list as it was.
 - An `ErrorView` is a box-protocol substitute. Installing it under a
   sliver-protocol parent can itself fail the protocol adoption, as Flutter's
   `ErrorWidget` can in the equivalent mismatch.
@@ -385,7 +403,11 @@ benchmarks showed no statistically supported regression above 5%.
 - A mounted state whose initialization never completed skips `dispose`;
   what `create_state` acquires is therefore released by the state's drop, not by `dispose`.
 - `ParentDataView` validation and parent-data application straddle the bounded
-  child regions and are not yet locally recovered.
+  child regions, and no error view takes the place of the child they fail for.
+  A render object just created leaves the render tree and its element waits to
+  create another in its next build
+  ([ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md));
+  a retaken child leaves the tree.
 - A deterministic update panic can oscillate between the failing view and its
   substitute on successive parent rebuilds, producing one recovery per pass.
 - Mid-segment work outside these seams is not rolled back globally. The next

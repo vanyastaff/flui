@@ -6,6 +6,7 @@
 //! not settled.
 
 use crate::events::EventFilter;
+use crate::input::InputCount;
 use crate::locator::{Locator, StateFilter, TextMatch};
 use crate::overlay::SourceLocation;
 use crate::tree::{ElementRef, Node, TreeRevision, WindowId};
@@ -66,6 +67,14 @@ pub enum Condition {
     Frames(u32),
     /// An event the filter selects was emitted.
     Event(EventFilter),
+    /// The platform has delivered the window at least this many inputs of the kind, by the count
+    /// its journal keeps ([`Journal::counts`](crate::input::Journal::counts)), which leaves out
+    /// what an agent injected: a count read before the input is sent misses none that arrives
+    /// before the wait does.
+    Input(InputCount),
+    /// The platform has typed at least this much text into the window, in UTF-16 code units, by the
+    /// count its journal keeps ([`Journal::typed`](crate::input::Journal::typed)).
+    Typed(u64),
     /// Every condition holds at once.
     All(Vec<Condition>),
     /// At least one condition holds.
@@ -146,6 +155,24 @@ pub struct SettledParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub timeout_ms: Option<u64>,
+}
+
+impl SettledParams {
+    /// Until `window` settles, at most the default 5 s.
+    #[must_use]
+    pub const fn new(window: WindowId) -> Self {
+        Self {
+            window,
+            timeout_ms: None,
+        }
+    }
+
+    /// Wait at most `timeout_ms`.
+    #[must_use]
+    pub const fn timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.timeout_ms = Some(timeout_ms);
+        self
+    }
 }
 
 /// `wait.frames`: hold out until a window has presented `frames` more frames.

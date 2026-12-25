@@ -1,14 +1,16 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_painting::Canvas;
-use flui_painting::paint::{BlendMode, Clip, ImageFilter, ImageSampling, ImageTransform, Paint};
+use flui_painting::paint::{
+    BlendMode, BlurAxis, Clip, FilterLength, ImageFilter, ImageSampling, ImageTransform, Paint,
+};
 use flui_painting::styling::Color;
 
 use super::{DamageMode, LayerDiffer};
 use crate::{
     BackdropFilterLayer, ClipRectLayer, ContentToken, DamageRect, DamageRegion, FollowerLayer,
-    FullReason, Layer, LayerId, LayerLink, LayerNode, LeaderLayer, OffsetLayer, OpacityLayer,
-    PictureLayer, ResyncReason, StampedTree, TransformLayer,
+    FullReason, GroupComposite, Layer, LayerId, LayerLink, LayerNode, LeaderLayer, OffsetLayer,
+    OpacityLayer, PictureLayer, ResyncReason, StampedTree, TransformLayer,
 };
 
 const SURFACE: (u32, u32) = (400, 400);
@@ -157,6 +159,33 @@ fn a_new_token_damages_that_boundary_in_physical_pixels() {
     differ.diff(&build(&ContentToken::mint(), &root), SURFACE);
     let region = differ.diff(&build(&ContentToken::mint(), &root), SURFACE);
     assert_eq!(partial(region), covering(100.0, 120.0, 140.0, 140.0));
+}
+
+/// Two turns of 45° about Y, one inside the other, show a square at half its
+/// width: each drops the depth its matrix gives (ADR-0437), where the product of
+/// the two would leave none of it.
+#[test]
+fn a_boundary_under_nested_turns_is_damaged_where_it_is_drawn() {
+    let turned = || TransformLayer::at_rest(Matrix4::rotation_y(std::f64::consts::FRAC_PI_4));
+    let root = ContentToken::mint();
+    let build = |child: &ContentToken| {
+        let mut frame = Frame::new(1.0, &root);
+        let parent = frame.root();
+        let outer = frame.push(parent, turned());
+        let inner = frame.push(outer, turned());
+        frame.boundary(
+            inner,
+            2,
+            child,
+            Offset::new(0.5, 60.0),
+            Size::new(98.0, 10.0),
+        );
+        frame.scene()
+    };
+    let mut differ = LayerDiffer::default();
+    differ.diff(&build(&ContentToken::mint()), SURFACE);
+    let region = differ.diff(&build(&ContentToken::mint()), SURFACE);
+    assert_eq!(partial(region), covering(0.25, 60.0, 49.25, 70.0));
 }
 
 /// A differ that damaged only the new bounds would leave the old position
@@ -467,8 +496,8 @@ fn a_shader_mask_under_a_clip_damages_its_unclipped_bounds() {
 }
 
 /// Damage that meets an unchanged foreground blur's footprint takes all of
-/// it: the blur is re-rendered from children recorded under the damage
-/// scissor and composited unscissored.
+/// it: a pixel of the blur is made from others, and a partial frame draws of
+/// its input what the damage meets.
 #[test]
 fn damage_meeting_a_foreground_blur_takes_its_footprint() {
     let (root, blurred) = (ContentToken::mint(), ContentToken::mint());
@@ -478,7 +507,10 @@ fn damage_meeting_a_foreground_blur_takes_its_footprint() {
         let node = LayerNode::new(Layer::from(OffsetLayer::new(Offset::ZERO)))
             .with_boundary(id(3), blurred.clone());
         let boundary = frame.tree.push_child(parent, node);
-        let filter = frame.push(boundary, crate::ImageFilterLayer::blur(4.0));
+        let filter = frame.push(
+            boundary,
+            crate::ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(4.0))),
+        );
         frame.push(filter, picture(Rect::from_xywh(100.0, 100.0, 50.0, 50.0)));
         frame.boundary(parent, 2, moving, at, Size::new(6.0, 6.0));
         frame.scene()
@@ -492,10 +524,11 @@ fn damage_meeting_a_foreground_blur_takes_its_footprint() {
         "damage away from the blur stays small"
     );
     differ.diff(&build(&moving, Offset::new(150.0, 120.0)), SURFACE);
-    // The blur's footprint: its child grown by three sigma.
+    // The blur's footprint: its child grown by the reach of sigma 4,
+    // `BlurAxis::reach`: one halving and 6 of its texels, 2 x 6 + 3 = 15.
     assert_eq!(
         partial(differ.diff(&build(&moving, Offset::new(150.0, 124.0)), SURFACE)),
-        covering(88.0, 88.0, 162.0, 162.0)
+        covering(85.0, 85.0, 165.0, 165.0)
     );
 }
 
@@ -538,9 +571,9 @@ fn a_foreground_transforms_footprint_follows_its_moved_content() {
     );
 }
 
-/// Under a shrinking transform a foreground blur's footprint still reaches
-/// the renderer's kernel half-width in physical pixels, `ceil(sqrt(3) x
-/// sigma)`, which there exceeds three sigma scaled down.
+/// Under a shrinking transform a foreground blur narrows with what it blurs
+/// (ADR-0447 §5): its footprint reaches the renderer's kernel of the shrunk
+/// sigma, which is past three of those, and not that of the stated one.
 #[test]
 fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
     let (root, blurred) = (ContentToken::mint(), ContentToken::mint());
@@ -552,19 +585,30 @@ fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
         ))))
         .with_boundary(id(3), blurred.clone());
         let boundary = frame.tree.push_child(parent, node);
-        let filter = frame.push(boundary, crate::ImageFilterLayer::blur(8.0));
+        let filter = frame.push(
+            boundary,
+            crate::ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(32.0))),
+        );
         // Device rect (100, 100)-(150, 150).
         frame.push(filter, picture(Rect::from_xywh(400.0, 400.0, 200.0, 200.0)));
         frame.boundary(parent, 2, moving, at, Size::new(4.0, 4.0));
         frame.scene()
     };
+    // A sigma of 8 on the surface: two halvings and 6 of their texels.
+    let reach = BlurAxis::of(8.0).reach();
+    assert_eq!(reach, 33.0);
     let moving = ContentToken::mint();
     let mut differ = LayerDiffer::default();
-    differ.diff(&build(&moving, Offset::new(158.0, 120.0)), SURFACE);
-    // 14 px of kernel past the device rect, not 3 x 8 x 0.25 = 6.
+    differ.diff(&build(&moving, Offset::new(178.0, 120.0)), SURFACE);
     assert_eq!(
-        partial(differ.diff(&build(&moving, Offset::new(158.0, 124.0)), SURFACE)),
-        covering(86.0, 86.0, 164.0, 164.0)
+        partial(differ.diff(&build(&moving, Offset::new(178.0, 124.0)), SURFACE)),
+        covering(100.0 - reach, 100.0 - reach, 150.0 + reach, 150.0 + reach)
+    );
+    differ.diff(&build(&moving, Offset::new(190.0, 120.0)), SURFACE);
+    assert_eq!(
+        partial(differ.diff(&build(&moving, Offset::new(190.0, 124.0)), SURFACE)),
+        covering(190.0, 120.0, 194.0, 128.0),
+        "damage past the shrunk kernel leaves the blur alone"
     );
 }
 
@@ -575,7 +619,10 @@ fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
 fn layers_that_paint_transparent_pixels_damage_everything() {
     let root = ContentToken::mint();
     let effects = [
-        Layer::from(OpacityLayer::with_blend(1.0, Offset::ZERO, BlendMode::Src)),
+        Layer::from(OpacityLayer::group(
+            GroupComposite::new(1.0, BlendMode::Src),
+            Offset::ZERO,
+        )),
         Layer::from(crate::ColorFilterLayer::new(
             flui_painting::paint::ColorFilter::Mode {
                 color: Color::BLUE,
@@ -594,19 +641,13 @@ fn layers_that_paint_transparent_pixels_damage_everything() {
             frame.push(layer, picture(Rect::from_xywh(100.0, 100.0, 10.0, 10.0)));
             frame.scene()
         };
-        // A colour filter has no bound on what it writes, so damage under it
-        // is the whole surface by its read closure (ADR-0304 §6); the opacity
-        // layer's own extent is the whole surface.
-        let expected = if matches!(effect, Layer::ColorFilter(_)) {
-            FullReason::Unbounded
-        } else {
-            FullReason::AboveThreshold
-        };
+        // Each colours every pixel of the surface, since no clip holds it: its
+        // own extent is the whole surface.
         let mut differ = LayerDiffer::default();
         differ.diff(&build(&ContentToken::mint()), SURFACE);
         assert_eq!(
             differ.diff(&build(&ContentToken::mint()), SURFACE),
-            DamageRegion::Full(expected),
+            DamageRegion::Full(FullReason::AboveThreshold),
             "{effect:?}"
         );
     }
@@ -740,7 +781,11 @@ fn a_leader_move_damages_its_follower() {
 }
 
 fn backdrop_scene(tokens: &[ContentToken; 2], changed_at: Offset<f64>) -> StampedTree {
-    filtered_backdrop_scene(tokens, changed_at, ImageFilter::blur(2.0))
+    filtered_backdrop_scene(
+        tokens,
+        changed_at,
+        ImageFilter::blur(FilterLength::new(2.0)),
+    )
 }
 
 fn filtered_backdrop_scene(
@@ -772,15 +817,16 @@ fn damage_meeting_a_backdrop_includes_the_backdrop() {
         SURFACE,
     );
     let region = differ.diff(&backdrop_scene(&[root, ContentToken::mint()], at), SURFACE);
-    // The backdrop's bounds and what its blur reads around them (three sigma
-    // and a pixel), which must be redrawn before it samples them.
-    assert_eq!(partial(region), covering(190.0, 190.0, 307.0, 307.0));
+    // The backdrop's bounds and what its blur reads around them (its kernel's
+    // radius of 7 and a pixel), which must be redrawn before it samples them.
+    assert_eq!(partial(region), covering(190.0, 190.0, 308.0, 308.0));
 }
 
 #[test]
 fn damage_disjoint_from_a_backdrop_does_not_expand() {
     let root = ContentToken::mint();
-    // Further from the backdrop than its blur reads (3 sigma = 6 px).
+    // Further from the backdrop than its blur reads (its kernel's radius of 7
+    // and a pixel).
     let at = Offset::new(10.0, 10.0);
     let mut differ = LayerDiffer::default();
     differ.diff(
@@ -805,8 +851,12 @@ fn damage_meeting_one_grouped_backdrop_takes_the_whole_group() {
         ] {
             frame.push(
                 parent,
-                BackdropFilterLayer::new(ImageFilter::blur(2.0), BlendMode::SrcOver, bounds)
-                    .with_group(Some(group.clone())),
+                BackdropFilterLayer::new(
+                    ImageFilter::blur(FilterLength::new(2.0)),
+                    BlendMode::SrcOver,
+                    bounds,
+                )
+                .with_group(Some(group.clone())),
             );
         }
         frame.boundary(
@@ -822,7 +872,7 @@ fn damage_meeting_one_grouped_backdrop_takes_the_whole_group() {
     let mut differ = LayerDiffer::default();
     differ.diff(&build(&[root.clone(), ContentToken::mint()]), SURFACE);
     let region = differ.diff(&build(&[root, ContentToken::mint()]), SURFACE);
-    assert_eq!(partial(region), covering(190.0, 190.0, 387.0, 307.0));
+    assert_eq!(partial(region), covering(190.0, 190.0, 388.0, 308.0));
 }
 
 /// A member that leaves its group moves the group's capture to the member
@@ -838,7 +888,7 @@ fn a_member_leaving_its_group_damages_the_member_left() {
         frame.push(
             boundary,
             BackdropFilterLayer::new(
-                ImageFilter::blur(2.0),
+                ImageFilter::blur(FilterLength::new(2.0)),
                 BlendMode::SrcOver,
                 Rect::from_xywh(20.0, 20.0, 40.0, 40.0),
             )
@@ -847,7 +897,7 @@ fn a_member_leaving_its_group_damages_the_member_left() {
         frame.push(
             parent,
             BackdropFilterLayer::new(
-                ImageFilter::blur(2.0),
+                ImageFilter::blur(FilterLength::new(2.0)),
                 BlendMode::SrcOver,
                 Rect::from_xywh(150.0, 20.0, 40.0, 40.0),
             )
@@ -859,7 +909,7 @@ fn a_member_leaving_its_group_damages_the_member_left() {
     let mut differ = LayerDiffer::default();
     differ.diff(&build(&[root.clone(), ContentToken::mint()], true), SURFACE);
     let region = differ.diff(&build(&[root, ContentToken::mint()], false), SURFACE);
-    assert_eq!(partial(region), covering(0.0, 0.0, 197.0, 67.0));
+    assert_eq!(partial(region), covering(0.0, 0.0, 198.0, 68.0));
 }
 
 #[test]

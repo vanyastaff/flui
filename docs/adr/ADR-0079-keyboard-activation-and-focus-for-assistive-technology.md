@@ -4,7 +4,9 @@
 - **Date:** 2026-09-24
 - **Superseded-by:** [ADR-0203](ADR-0203-semantics-vocabulary.md), in part: the semantics focus
   action. `Focus` and `Blur` are published and routed through the widget's owner-local action
-  lane (ADR-0086 §3), so the focus node never crosses the `Send + Sync` handler seam.
+  lane (ADR-0086 §3), so the focus node never crosses the `Send + Sync` handler seam; and
+  [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
+  for the clause of the links amendment that a link an ellipsis cut has nothing to announce.
 - **Amended:** below ("Amendment: activation keys, navigation keys and the focus indicator"),
   for §1 and the `Escape` item of "Not implemented".
 - **Amended:** 2026-10-21, below ("Amendment: links"), for §1: a link opens on Enter and Select

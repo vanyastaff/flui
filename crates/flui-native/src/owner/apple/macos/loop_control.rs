@@ -36,7 +36,7 @@ use crate::{
     owner::apple::terminate_gate::Termination,
     owner::panic_boundary::{AfterPanic, ContainedIvars, contain_os_entry, os_entry},
     owner::signal::OwnerTurnSlot,
-    owner::wake_deadline::TurnDeadline,
+    owner::wake_deadline::{ScheduledTurn, TimedTurn, TurnTimer},
 };
 
 /// Whether finishing a session end also answers a waiting
@@ -83,11 +83,10 @@ struct OwnerPart {
     terminate_gate: Cell<TerminateGate>,
     /// The application's wake callback between owner turns.
     turn: Rc<OwnerTurnSlot>,
-    /// The application's turn deadline and the generation of the timer
-    /// scheduled for it. AppKit's loop has no idle wait of its own to bound,
-    /// so each answer schedules a timer on the main queue and supersedes the
-    /// last ([`LoopControl::schedule_turn_deadline`]).
-    turn_timer: Cell<(TurnDeadline, u64)>,
+    /// The timer of the main queue that asks for the application's turn
+    /// deadline ([`LoopControl::schedule_turn_deadline`]): AppKit's loop has no
+    /// idle wait of its own to bound.
+    turn_timer: Cell<TurnTimer>,
 }
 
 impl LoopControl {
@@ -252,62 +251,44 @@ impl LoopControl {
     /// Ask the application's turn deadline, with nothing borrowed, and
     /// schedule the owner turn it asks for on the main queue: at that instant
     /// the owner gets a turn whether or not a window is open, and no window is
-    /// asked for a frame. Called after each owner turn and once the run's
-    /// handler has bootstrapped. An answer that changes the instant armed
-    /// supersedes the timer an earlier one scheduled, the same instant keeps
-    /// it, and an instant a turn served is not scheduled again
-    /// ([`TurnDeadline`]).
+    /// asked for a frame. Called after each owner turn, at each look of the
+    /// wake pump, whose frames may not come (ADR-0507 §1), and once the run's
+    /// handler has bootstrapped.
     pub(crate) fn schedule_turn_deadline(self: &Arc<Self>, main: MainThreadMarker) {
-        let answer = if self.owner_signal.accepting() {
-            self.owner(main).app.turn_deadline().or_resume(None)
-        } else {
-            None
-        };
-        let changed = transition(&self.owner(main).turn_timer, |(deadline, _)| {
-            let before = deadline.armed();
-            let armed = deadline.arm(answer);
-            // The same instant keeps the timer scheduled for it.
-            (armed != before).then_some(armed)
-        });
-        if let Some(armed) = changed {
-            self.schedule_turn_timer(main, armed);
+        let answer = self.turn_answer(main);
+        let timer = transition(&self.owner(main).turn_timer, |timer| timer.arm(answer));
+        if let Some(timer) = timer {
+            self.schedule_turn_timer(timer);
         }
     }
 
-    /// Schedule the main-queue timer for `armed`, superseding the one
-    /// scheduled before; `None` only supersedes it. A timer that fires before
-    /// its instant schedules the rest of the wait, so the armed instant always
-    /// has a timer.
-    fn schedule_turn_timer(
-        self: &Arc<Self>,
-        main: MainThreadMarker,
-        armed: Option<web_time::Instant>,
-    ) {
-        let generation = transition(&self.owner(main).turn_timer, |(_, generation)| {
-            *generation = generation
-                .checked_add(1)
-                .expect("BUG: a turn-deadline generation per owner turn fits in u64");
-            *generation
-        });
-        let Some(at) = armed else {
-            return;
-        };
-        let delay = at.saturating_duration_since(web_time::Instant::now());
+    /// The application's turn deadline, `None` once it takes no turns.
+    fn turn_answer(&self, main: MainThreadMarker) -> Option<web_time::Instant> {
+        if self.owner_signal.accepting() {
+            self.owner(main).app.turn_deadline().or_resume(None)
+        } else {
+            None
+        }
+    }
+
+    /// Schedule `timer` on the main queue. As it fires it asks the
+    /// application again, and gives the owner the turn that is due or schedules
+    /// the rest of the wait ([`TurnTimer`]).
+    fn schedule_turn_timer(self: &Arc<Self>, timer: ScheduledTurn) {
+        let delay = (timer.at).saturating_duration_since(web_time::Instant::now());
         self.run_after(delay, move |control, main| {
-            let (current, due) =
-                transition(&control.owner(main).turn_timer, |(deadline, scheduled)| {
-                    let current = *scheduled == generation;
-                    (
-                        current,
-                        current && deadline.take_due(web_time::Instant::now()),
-                    )
-                });
-            if due {
-                let _ = control.owner_signal.wake();
-            } else if current {
-                // The queue ran the timer before its instant: schedule the
-                // rest of the wait.
-                control.schedule_turn_timer(main, Some(at));
+            let turn_timer = &control.owner(main).turn_timer;
+            if !transition(turn_timer, |kept| kept.fired(timer)) {
+                return;
+            }
+            let answer = control.turn_answer(main);
+            let now = web_time::Instant::now();
+            match transition(turn_timer, |kept| kept.asked(answer, now)) {
+                TimedTurn::Due => {
+                    let _ = control.owner_signal.wake();
+                }
+                TimedTurn::Later(timer) => control.schedule_turn_timer(timer),
+                TimedTurn::Unasked => {}
             }
         });
     }
@@ -374,6 +355,9 @@ impl LoopControl {
     /// `application:openURLs:`: the application hears what `urls`, the
     /// absolute strings of AppKit's `NSURL`s, open, as its launch until
     /// `applicationDidFinishLaunching:` and as reaching it running after.
+    /// AppKit calls the delegate's open before that notice when the open
+    /// launched the application, and posts the notice after its loop has
+    /// started, so an open sent from the loop's first turns is the launch.
     fn opened_urls(&self, main: MainThreadMarker, urls: Vec<String>) {
         let launch = if self.owner(main).requests.get().launched() {
             Launch::Running
@@ -471,7 +455,7 @@ impl LoopControl {
             return;
         }
         let owner = self.owner(main);
-        if !owner.windows.borrow().is_empty() {
+        if !owner.windows.is_empty() {
             return;
         }
         // The handler may open a window, request another turn, or quit: it is
@@ -485,7 +469,7 @@ impl LoopControl {
                 "the application's exit policy",
             )
             .ends_loop(true);
-        if allowed && owner.requests.get().running() && owner.windows.borrow().is_empty() {
+        if allowed && owner.requests.get().running() && owner.windows.is_empty() {
             self.quit(main);
         }
     }
@@ -511,13 +495,13 @@ impl LoopControl {
         self.close_signal(main);
         let owner = self.owner(main);
         // No queued cleanup: these resources must be released while main is alive.
-        let windows: Vec<Rc<dyn crate::HostWindow>> =
-            owner.windows.borrow().values().cloned().collect();
-        for window in &windows {
-            cleanup_step(|| crate::host_window::delivery_of(window.as_ref()).clear());
+        // Each handle goes inside its step: it may be the last one of a
+        // window its handler closed.
+        for window in owner.windows.walk() {
+            cleanup_step(move || crate::host_window::delivery_of(window.as_ref()).clear());
         }
-        for window in &windows {
-            cleanup_step(|| {
+        for window in owner.windows.walk() {
+            cleanup_step(move || {
                 // An AppKit window always takes a close; the one failure left
                 // is a window already closed, which is what quitting wants.
                 if let Err(refusal) =
@@ -527,14 +511,7 @@ impl LoopControl {
                 }
             });
         }
-        let remaining: Vec<Rc<dyn crate::HostWindow>> = owner
-            .windows
-            .borrow_mut()
-            .drain()
-            .map(|(_, window)| window)
-            .collect();
-        cleanup_step(|| drop(remaining));
-        cleanup_step(|| drop(windows));
+        cleanup_step(|| drop(owner.windows.take_all()));
         owner
             .app
             .quit_requested()
@@ -584,8 +561,12 @@ define_class!(
 
         // What AppKit opens: the links and documents that launched the
         // application come before `applicationDidFinishLaunching:`, later
-        // ones while it runs. Implementing this, AppKit hands documents here
-        // as `file:` URLs and calls no `application:openFiles:`.
+        // ones while it runs. AppKit tells the delegate the launch finished
+        // after its loop has started, so the loop's first turns (the main
+        // queue's work that bootstrap queued) run inside the launch, and an
+        // open they send is heard as the launch too: nothing tells it from
+        // the one that launched the process. Implementing this, AppKit hands
+        // documents here as `file:` URLs and calls no `application:openFiles:`.
         #[unsafe(method(application:openURLs:))]
         fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
             os_entry("application:openURLs:", (), AfterPanic::Answer(|()| ()), || {

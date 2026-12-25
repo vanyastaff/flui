@@ -2,7 +2,7 @@
 
 use super::Focus;
 use crate::localization::Directionality;
-use flui_foundation::TextDirection;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::focus::{
     FocusNode, FocusNodeRegistration, FocusTraversalPolicy, ReadingOrderPolicy,
     TraversalEdgeBehavior,
@@ -20,16 +20,20 @@ pub struct FocusTraversalGroup {
     child: BoxedView,
     policy: Rc<dyn FocusTraversalPolicy>,
     edge: TraversalEdgeBehavior,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl FocusTraversalGroup {
     /// Group the child's focus nodes into one policy-ordered traversal block.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
             policy: Rc::new(ReadingOrderPolicy),
             edge: TraversalEdgeBehavior::ParentScope,
+            site: CreationSite::here(),
         }
     }
     /// Use a custom ordering policy for this group.

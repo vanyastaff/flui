@@ -44,7 +44,8 @@ fn etagere_atlas_reclaims_slots_preserves_sub_permille_entries_and_batches_sprit
     let mut painter = FramePainter::with_domain(domain, wgpu::TextureFormat::Rgba8Unorm, (96, 64));
 
     // 1. Sub-permille live entry (`< 4194` texels on a `2048x2048` page, so
-    //    `occupancy_permille() == 0`) must NOT reset the page during `maybe_reset_atlas`.
+    //    `occupancy_permille() == 0`) must NOT reset the page during `repack_atlas`.
+    painter.begin_draw();
     let tiny_live = Image::from_rgba8(4, 4, [255u8, 0, 0, 255].repeat(16));
     let tiny_stale = Image::from_rgba8(4, 4, [0u8, 0, 255, 255].repeat(16));
     let tiny_next = Image::from_rgba8(4, 4, [0u8, 255, 0, 255].repeat(16));
@@ -59,16 +60,14 @@ fn etagere_atlas_reclaims_slots_preserves_sub_permille_entries_and_batches_sprit
         .load_image(&tiny_stale)
         .expect("load tiny stale");
     assert_eq!(painter.texture_cache_mut().atlas_occupancy_permille(), 0);
-    // End frame 1 so `use_count` resets to 0 on both entries.
-    let _ = painter.texture_cache_mut().end_frame_maintenance();
-    // Frame 2 touches ONLY `tiny_live` (`use_count = 1`), leaving `tiny_stale` at `use_count = 0`.
+    // The next draw touches ONLY `tiny_live`, leaving `tiny_stale` at the draw before.
+    painter.begin_draw();
     let _ = painter
         .texture_cache_mut()
         .get(&TextureKey::from_image(&tiny_live))
         .expect("tiny_live hit");
     painter.texture_cache_mut().mark_atlas_full();
-    let maint = painter.texture_cache_mut().end_frame_maintenance();
-    assert!(maint.atlas_reset);
+    assert!(painter.texture_cache_mut().repack_atlas());
     let uv_tiny_next = painter
         .texture_cache_mut()
         .load_image(&tiny_next)
@@ -166,8 +165,7 @@ fn etagere_atlas_reclaims_slots_preserves_sub_permille_entries_and_batches_sprit
 }
 
 #[test]
-fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_isolates_and_epoch_syncs()
- {
+fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_isolates() {
     use flui_foundation::memory::MemoryPressureLevel;
     use flui_painting::{
         paint::Paint,
@@ -204,10 +202,11 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         "oversized width > max_texture_dimension_2d must be rejected"
     );
 
-    // 2. First-frame survival (`maybe_reset_atlas`, `evict_over_budget`, and `reclaim(Moderate)`):
-    //    entries uploaded on frame 0 survive frame 0's `end_frame_maintenance` even over budget,
-    //    and unused entries are evicted on frame 1 once `use_count` resets to `0`.
-    painter.texture_cache_mut().set_max_memory_bytes(1024);
+    // 2. Current-draw survival (`repack_atlas`, the budget, and `reclaim(Moderate)`): entries
+    //    uploaded in a draw survive that draw's memory pass even over the budget, and the
+    //    ones the next draw leaves unused are evicted by its pass.
+    painter.begin_draw();
+    painter.memory_mut().set_explicit_budget(Some(1024));
     let fresh_icon = Image::from_rgba8(8, 8, [200u8, 100, 50, 255].repeat(64));
     let fresh_standalone = Image::from_rgba8(300, 300, vec![180u8; 300 * 300 * 4]);
     let _ = painter
@@ -219,41 +218,44 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         .load_image(&fresh_standalone)
         .expect("upload fresh standalone");
     painter.texture_cache_mut().mark_atlas_full();
-    let maint = painter.texture_cache_mut().end_frame_maintenance();
+    painter.end_frame_memory();
     assert!(
-        !maint.atlas_reset && maint.evicted == 0,
-        "frame 0 uploads must survive both maybe_reset_atlas and evict_over_budget on frame 0: {maint:?}"
+        [&fresh_icon, &fresh_standalone]
+            .into_iter()
+            .all(|image| painter
+                .texture_cache_mut()
+                .textures_contains_test(&TextureKey::from_image(image))),
+        "uploads of the current draw survive both repack_atlas and the budget"
     );
+    painter.reclaim(MemoryPressureLevel::Moderate);
+    assert!(
+        painter
+            .texture_cache_mut()
+            .textures_contains_test(&TextureKey::from_image(&fresh_standalone)),
+        "a standalone texture the last draw used survives moderate pressure"
+    );
+    // The next draw uses only `fresh_icon`; `fresh_standalone` is older and over the
+    // 1024 B budget, so the draw's pass evicts it.
+    painter.begin_draw();
     assert!(
         painter
             .texture_cache_mut()
             .get(&TextureKey::from_image(&fresh_icon))
             .is_some(),
-        "fresh atlas icon uploaded in frame 0 must survive frame 0 maintenance"
+        "fresh atlas icon survives the draw it was uploaded in"
     );
-    painter
-        .texture_cache_mut()
-        .reclaim(MemoryPressureLevel::Moderate);
-    // Neither entry is touched in frame 1 except `fresh_icon` above; `fresh_standalone` now has
-    // `use_count == 0` and exceeds the 1024 B budget, so frame 1 maintenance evicts it.
+    painter.end_frame_memory();
     assert!(
-        painter
+        !painter
             .texture_cache_mut()
             .textures_contains_test(&TextureKey::from_image(&fresh_standalone)),
-        "standalone texture uploaded in frame 0 had drawn_last_frame == true and survives Moderate pressure"
+        "an unused over-budget standalone texture is evicted by the next draw's pass"
     );
-    let maint_f1 = painter.texture_cache_mut().end_frame_maintenance();
-    assert_eq!(
-        maint_f1.evicted, 1,
-        "unused over-budget standalone texture must evict on frame 1 maintenance"
-    );
-    painter
-        .texture_cache_mut()
-        .set_max_memory_bytes(100 * 1024 * 1024);
+    painter.memory_mut().set_explicit_budget(None);
 
     // 3. Both `1x1` and `16x16` images packed into the 2D atlas coexist simultaneously with
     //    their `force_mipmaps = true` (`Scene3d` material) standalone counterparts under
-    //    `TextureKey::with_options(image, true)`, preserving BOTH the 2D atlas UVs and the
+    //    `TextureKey::as_given(image, true)`, preserving BOTH the 2D atlas UVs and the
     //    isolated 3D material texture in the same frame!
     let red_1x1 = Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
     let mut split_16x16_rgba = Vec::with_capacity(16 * 16 * 4);
@@ -282,7 +284,10 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         .expect("pack 64x64 cyan neighbor into 2D atlas");
     let upgraded_1x1 = painter
         .texture_cache_mut()
-        .load_image_with_options(&red_1x1, true)
+        .load_admitted(
+            TextureKey::as_given(&red_1x1, true),
+            &mut crate::resources::memory::MemoryLedger::default(),
+        )
         .expect("standalone 1x1 for 3D material");
     assert!(
         !upgraded_1x1.is_atlas_entry()
@@ -328,13 +333,16 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         px_3d_l[0] > 100 && px_3d_l[1] < 20 && px_3d_r[1] > 100 && px_3d_r[0] < 20,
         "16x16 base_color_image on 3D quad must sample standalone left=red ({px_3d_l:?}), right=green ({px_3d_r:?})"
     );
-    let _ = painter.texture_cache_mut().end_frame_maintenance();
+    // The atlas marked full in part 2 repacks its entries unused since this
+    // draw, which clears the mark before part 4 counts its bindings.
+    painter.begin_draw();
+    painter.end_frame_memory();
 
-    // 4. `FramePainter::end_frame_maintenance` syncs `GpuReplay`'s cached standalone bind groups
-    //    immediately when `TextureCache::bind_group_epoch` advances, even if no later frame draws images.
+    // 4. `FramePainter::memory_pass` drops `GpuReplay`'s cached standalone bind group
+    //    as soon as it evicts the texture, even if no later frame draws images.
     let (target, view) = crate::tests::support::create_sampleable_target(
         &device,
-        "epoch sync target",
+        "evicted binding target",
         64,
         64,
         wgpu::TextureFormat::Rgba8Unorm,
@@ -359,7 +367,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         )
         .expect("record standalone image");
     }
-    let mut enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut enc = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut enc)
         .expect("render standalone image");
@@ -372,14 +380,24 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
             .texture_cache_mut()
             .evict_entry(&TextureKey::from_image(&fresh_standalone))
     );
-    painter.end_frame_maintenance();
+    painter.end_frame_memory();
     assert_eq!(
         painter.cached_standalone_bind_group_count(),
         0,
-        "evicted standalone texture bind group must be dropped during end_frame_maintenance without waiting for another image frame"
+        "evicted standalone texture bind group must be dropped by the memory pass without waiting for another image frame"
     );
 
-    // 5. Tessellated batches sharing one clip deduplicate their `ClipUniform` bind group (`2` binds, not `1 + K`).
+    // 5. Tessellated batches sharing one clip deduplicate their clip bind group (`2` binds, not `1 + K`).
+    // A path whose edges are shared is a mesh of triangles.
+    let square = |left: f64, top: f64, side: f64| {
+        let corner = |x: f64, y: f64| flui_foundation::geometry::Point::new(left + x, top + y);
+        flui_painting::paint::Path::polygon(&[
+            corner(0.0, 0.0),
+            corner(side, 0.0),
+            corner(side, side),
+            corner(0.0, side),
+        ])
+    };
     painter.begin_frame().expect("begin tess dedup frame");
     for i in 0..8 {
         let color = if i % 2 == 0 {
@@ -387,14 +405,18 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         } else {
             Color::rgba(60, 120, 200, 180)
         };
-        painter.draw_rect(
-            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
-            &Paint::stroke(color, 2.0),
+        painter.draw_path(
+            &square(4.0, 4.0, 24.0),
+            &Paint::fill(color).with_shared_edges(true),
         );
     }
-    let mut tess_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut tess_enc = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
-        .render_to_texture(&target, &mut tess_enc)
+        .render_to_texture_with_load(
+            &target,
+            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            &mut tess_enc,
+        )
         .expect("render 8 alternating tessellated batches");
     let tess_work = tess_enc.work();
     painter.submit_encoder(tess_enc).expect("submit tess");
@@ -406,9 +428,9 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         tess_work.bind_group_binds
     );
 
-    // Distinct rounded clips (`radius = 0.0` vs `radius = 14.0`) keep distinct `ClipUniform`
-    // bind groups (verified by pixel readback at the unclipped vs rounded-out corner!), and
-    // `> 8` (`10`) distinct rounded clips promote cleanly to the SipHash slot index.
+    // Distinct rounded clips (`radius = 0.0` vs `radius = 14.0`) keep distinct clip bind groups
+    // (verified by pixel readback at the unclipped vs rounded-out corner!), and so do ten clips
+    // that each cut the corners of what is drawn in them.
     use flui_foundation::geometry::RRect;
     use flui_painting::paint::Clip;
     crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
@@ -419,9 +441,9 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         RRect::from_rect_circular(Rect::from_xywh(2.0, 2.0, 28.0, 28.0), 0.0),
         Clip::HardEdge,
     );
-    painter.draw_rect(
-        Rect::from_xywh(3.0, 3.0, 26.0, 26.0),
-        &Paint::stroke(Color::rgb(255, 0, 0), 4.0),
+    painter.draw_path(
+        &square(1.0, 1.0, 30.0),
+        &Paint::fill(Color::rgb(255, 0, 0)).with_shared_edges(true),
     );
     painter.restore();
     // Batch 1: `radius = 14.0` circle clip at `(34..62, 2..30)` clips out corner `(35, 3)`.
@@ -430,12 +452,12 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         RRect::from_rect_circular(Rect::from_xywh(34.0, 2.0, 28.0, 28.0), 14.0),
         Clip::HardEdge,
     );
-    painter.draw_rect(
-        Rect::from_xywh(35.0, 3.0, 26.0, 26.0),
-        &Paint::stroke(Color::rgb(0, 255, 0), 4.0),
+    painter.draw_path(
+        &square(33.0, 1.0, 30.0),
+        &Paint::fill(Color::rgb(0, 255, 0)).with_shared_edges(true),
     );
     painter.restore();
-    let mut mc_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut mc_enc = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut mc_enc)
         .expect("render distinct rounded-clip tess batches");
@@ -450,7 +472,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
     assert_eq!(
         pixel_at(&mc_bytes, 64, 35, 3),
         [0, 0, 0, 255],
-        "batch 1 (radius 14) must clip out corner (35, 3) via its own ClipUniform slot"
+        "batch 1 (radius 14) must clip out corner (35, 3) via its own clip slot"
     );
     assert_eq!(
         pixel_at(&mc_bytes, 64, 48, 3),
@@ -468,16 +490,20 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
             ),
             Clip::HardEdge,
         );
-        painter.draw_rect(
-            Rect::from_xywh(16.0, 16.0, 16.0, 16.0),
-            &Paint::stroke(Color::rgb(80, 200, 120), 2.0),
+        painter.draw_path(
+            &square(0.0, 0.0, 60.0),
+            &Paint::fill(Color::rgb(80, 200, 120)).with_shared_edges(true),
         );
         painter.restore();
     }
-    let mut ten_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut ten_enc = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
-        .render_to_texture(&target, &mut ten_enc)
-        .expect("render 10 distinct rounded-clip tess batches past CLIP_INDEX_THRESHOLD");
+        .render_to_texture_with_load(
+            &target,
+            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            &mut ten_enc,
+        )
+        .expect("render 10 distinct rounded-clip tess batches");
     let ten_work = ten_enc.work();
     painter.submit_encoder(ten_enc).expect("submit 10-clip");
     painter.finish_frame();
@@ -538,7 +564,7 @@ fn reclaimed_atlas_slot_does_not_bleed_evicted_pixels_on_left_or_top_edges() {
         BlendMode::SrcOver,
     );
     painter.restore();
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut encoder)
         .expect("render rotated green sprite");

@@ -13,8 +13,16 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 
 #[path = "annotations.rs"]
 mod annotations;
+#[path = "clipped_ink.rs"]
+mod clipped_ink;
+#[path = "composite.rs"]
+mod composite;
 #[path = "external_surface.rs"]
 mod external_surface;
+#[path = "filter_closure.rs"]
+mod filter_closure;
+#[path = "filter_damage.rs"]
+mod filter_damage;
 #[path = "follower.rs"]
 mod follower;
 #[path = "inspect.rs"]
@@ -27,6 +35,10 @@ mod pending_log;
 mod region;
 #[path = "scene.rs"]
 mod scene;
+#[path = "scene_bounds.rs"]
+mod scene_bounds;
+#[path = "scene_cull.rs"]
+mod scene_cull;
 #[path = "scene_damage.rs"]
 mod scene_damage;
 #[path = "scene_effect_update.rs"]
@@ -39,6 +51,10 @@ mod scene_reclaim;
 mod texture_registry;
 #[path = "track.rs"]
 mod track;
+#[path = "track_damage.rs"]
+mod track_damage;
+#[path = "watched_leaders.rs"]
+mod watched_leaders;
 
 /// Each row is a plain function; a failing row is named.
 fn run_rows(family: &str, rows: &[(&str, fn())]) {
@@ -70,6 +86,10 @@ fn annotation_lookup() {
             (
                 "singular_transforms_hide_their_subtree",
                 a::singular_transforms_hide_their_subtree,
+            ),
+            (
+                "a_transform_of_no_depth_shows_its_subtree",
+                a::a_transform_of_no_depth_shows_its_subtree,
             ),
             (
                 "perspective_hides_what_lies_behind_the_camera",
@@ -145,8 +165,12 @@ fn follower_resolution() {
                 f::a_scaled_follower_parent_keeps_the_affine_shape,
             ),
             (
-                "the_clip_test_keeps_the_anchors_depth_through_the_chain",
-                f::the_clip_test_keeps_the_anchors_depth_through_the_chain,
+                "the_clip_test_reads_the_anchor_where_nested_turns_show_it",
+                f::the_clip_test_reads_the_anchor_where_nested_turns_show_it,
+            ),
+            (
+                "a_follower_stands_where_nested_turns_show_its_leader",
+                f::a_follower_stands_where_nested_turns_show_its_leader,
             ),
             (
                 "an_unlinked_follower_takes_the_unlinked_contract",
@@ -292,6 +316,10 @@ fn scene_apply_contract() {
             (
                 "a_patch_is_empty_until_an_op_is_buffered",
                 s::a_patch_is_empty_until_an_op_is_buffered,
+            ),
+            (
+                "a_background_change_is_a_patch_and_damages_the_whole_frame",
+                s::a_background_change_is_a_patch_and_damages_the_whole_frame,
             ),
             (
                 "a_slot_naming_its_own_ancestor_is_refused",
@@ -470,12 +498,12 @@ fn scene_patch_damage() {
                 d::a_deep_effect_chain_applies_without_recursion,
             ),
             (
-                "a_clip_over_a_shrunk_filter_keeps_its_device_kernel",
-                d::a_clip_over_a_shrunk_filter_keeps_its_device_kernel,
+                "a_clip_over_a_shrunk_filter_keeps_its_kernel",
+                d::a_clip_over_a_shrunk_filter_keeps_its_kernel,
             ),
             (
-                "a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel",
-                d::a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel,
+                "a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel",
+                d::a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel,
             ),
             (
                 "filter_inputs_are_read_once_the_damage_reaches_them",
@@ -518,8 +546,12 @@ fn scene_patch_damage() {
                 d::a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixel_it_shares,
             ),
             (
-                "a_clip_under_a_map_out_of_the_plane_keeps_the_whole_clip",
-                d::a_clip_under_a_map_out_of_the_plane_keeps_the_whole_clip,
+                "a_clip_under_a_perspective_keeps_the_whole_clip",
+                d::a_clip_under_a_perspective_keeps_the_whole_clip,
+            ),
+            (
+                "a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows",
+                d::a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows,
             ),
             (
                 "a_follower_over_a_content_clip_takes_the_scale_it_resolves_to",
@@ -538,12 +570,16 @@ fn scene_patch_damage() {
                 d::a_repaint_in_a_scrolled_viewport_damages_only_what_it_shows,
             ),
             (
-                "an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares",
-                d::an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares,
+                "an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares",
+                d::an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares,
             ),
             (
-                "a_filter_under_a_shrinking_ancestor_damages_its_device_kernel",
-                d::a_filter_under_a_shrinking_ancestor_damages_its_device_kernel,
+                "a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both",
+                d::a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both,
+            ),
+            (
+                "a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel",
+                d::a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel,
             ),
         ],
     );
@@ -594,11 +630,107 @@ fn pending_log_contract() {
     );
 }
 
+/// A foreground filter is damaged by the kernel its lengths draw under the maps above it, and by
+/// its clips alone where nothing else bounds what it draws.
+#[test]
+fn filter_damage_contract() {
+    use filter_damage as f;
+    run_rows(
+        "filter_damage",
+        &[
+            (
+                "a_filter_that_changes_nothing_widens_no_damage",
+                f::a_filter_that_changes_nothing_widens_no_damage,
+            ),
+            (
+                "a_stored_bound_covers_a_blur_under_any_map_above_it",
+                f::a_stored_bound_covers_a_blur_under_any_map_above_it,
+            ),
+            (
+                "a_clip_that_misses_a_programs_input_keeps_what_it_draws_under_a_turn",
+                f::a_clip_that_misses_a_programs_input_keeps_what_it_draws_under_a_turn,
+            ),
+            (
+                "a_tiled_blurs_footprint_is_what_its_clips_allow",
+                f::a_tiled_blurs_footprint_is_what_its_clips_allow,
+            ),
+            (
+                "damage_beside_a_clipped_tint_stays_partial",
+                f::damage_beside_a_clipped_tint_stays_partial,
+            ),
+            (
+                "damage_beside_a_clipped_tiled_blur_stays_partial",
+                f::damage_beside_a_clipped_tiled_blur_stays_partial,
+            ),
+            (
+                "a_repaint_inside_a_mask_damages_the_masks_box_alone",
+                f::a_repaint_inside_a_mask_damages_the_masks_box_alone,
+            ),
+            (
+                "damage_that_meets_a_tiled_blur_takes_its_clips",
+                f::damage_that_meets_a_tiled_blur_takes_its_clips,
+            ),
+        ],
+    );
+}
+
 /// The patch damage covers the full diff on 10 000 random cases and misses
 /// it once a patch drops one operation's footprint (ADR-0304 §11).
 #[test]
 fn patch_damage_covers_diff_damage() {
     scene_damage::patch_damage_covers_diff_damage();
+}
+
+/// A boundary's stored bounds are what one patch of the same scene stores,
+/// on 4 000 random trees of six patches each (ADR-0304 §4).
+#[test]
+fn stored_bounds_are_a_function_of_the_version() {
+    scene_bounds::stored_bounds_are_a_function_of_the_version();
+}
+
+/// What a boundary drew once weighs on no later footprint, and an effect
+/// update keeps the children its content slots (ADR-0304 §3, §4).
+#[test]
+fn scene_bounds_follow_the_scene() {
+    use scene_bounds as b;
+    run_rows(
+        "scene_bounds_follow_the_scene",
+        &[
+            (
+                "a_track_leaves_its_ancestors_bounded",
+                b::a_track_leaves_its_ancestors_bounded,
+            ),
+            (
+                "a_child_that_drew_back_shrinks_its_ancestors",
+                b::a_child_that_drew_back_shrinks_its_ancestors,
+            ),
+            (
+                "rows_under_one_effect_keep_the_lists_bound",
+                b::rows_under_one_effect_keep_the_lists_bound,
+            ),
+            (
+                "rows_under_effects_of_their_own_keep_the_lists_bound",
+                b::rows_under_effects_of_their_own_keep_the_lists_bound,
+            ),
+            (
+                "a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel",
+                b::a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel,
+            ),
+            ("a_reach_past_f64_is_none", b::a_reach_past_f64_is_none),
+            (
+                "a_patch_over_a_list_reads_only_what_it_has_to",
+                b::a_patch_over_a_list_reads_only_what_it_has_to,
+            ),
+            (
+                "a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts",
+                b::a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts,
+            ),
+            (
+                "an_effect_update_still_holds_its_children",
+                b::an_effect_update_still_holds_its_children,
+            ),
+        ],
+    );
 }
 
 /// Damage read through each node's chain folded once equals damage read
@@ -662,22 +794,90 @@ fn scene_effect_update() {
     }
 }
 
-/// A cull asked in walk order answers each slot as one asked about that slot
+/// A cull steps over whole siblings only, and over nothing that could have
+/// landed in its rect (ADR-0304 §9).
+#[test]
+fn a_cull_steps_over_only_what_cannot_land_in_its_rect() {
+    scene_cull::a_cull_steps_over_only_what_cannot_land_in_its_rect();
+}
+
+/// A cull asked in walk order answers each entry as one asked about that entry
 /// alone (ADR-0304 §9).
 #[test]
 fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
-    scene_damage::a_cull_asked_in_walk_order_answers_as_one_asked_alone();
+    scene_cull::a_cull_asked_in_walk_order_answers_as_one_asked_alone();
 }
 
-/// A cull skips a run of chunks only where it would skip each of them alone,
-/// under one parent (ADR-0304 §9).
+/// A walk under a region's cull reaches what its rects' walks reach together
+/// (ADR-0304 §9).
 #[test]
-fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
-    scene_damage::a_cull_skips_a_run_of_chunks_only_where_it_skips_each();
+fn a_region_cull_reaches_what_its_rects_reach() {
+    scene_cull::a_region_cull_reaches_what_its_rects_reach();
+}
+
+/// An address is read through its node's placement, and one that names no entry
+/// is not stepped over (ADR-0304 §9).
+#[test]
+fn an_address_is_read_where_its_node_stands() {
+    scene_cull::an_address_is_read_where_its_node_stands();
+}
+
+/// An effect is stepped over with everything under it where what they draw
+/// together cannot land in the rect (ADR-0304 §9).
+#[test]
+fn an_effect_is_stepped_over_with_its_scope() {
+    scene_cull::an_effect_is_stepped_over_with_its_scope();
+}
+
+/// A clip that cuts part of what it holds is entered in every pixel both touch
+/// (ADR-0304 §9).
+#[test]
+fn a_clip_is_entered_in_a_pixel_beside_what_it_shows() {
+    scene_cull::a_clip_is_entered_in_a_pixel_beside_what_it_shows();
+}
+
+/// No reader of a scene loses a pixel where ink and its clip meet, however the two are turned
+/// (ADR-0304 §4).
+#[test]
+fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
+    clipped_ink::a_pixel_that_shows_ink_through_a_clip_is_never_lost();
+}
+
+/// A blur a clip cuts is spent there, beside ink that has no bound too (ADR-0517).
+#[test]
+fn a_blur_beside_ink_without_a_bound_ends_at_the_clip() {
+    clipped_ink::a_blur_beside_ink_without_a_bound_ends_at_the_clip();
+}
+
+/// A cull flattens each turn out of the plane as the renderer does (ADR-0437).
+#[test]
+fn nested_turns_land_what_they_hold_on_the_plane() {
+    scene_cull::nested_turns_land_what_they_hold_on_the_plane();
+}
+
+/// Many siblings, chunks or effects, take a test per block of them
+/// (ADR-0304 §9).
+#[test]
+fn many_siblings_take_a_test_per_block() {
+    scene_cull::many_siblings_take_a_test_per_block();
+}
+
+/// A content updated an effect at a time is culled as one built anew
+/// (ADR-0304 §9).
+#[test]
+fn an_updated_content_is_culled_as_one_built_anew() {
+    scene_cull::an_updated_content_is_culled_as_one_built_anew();
+}
+
+/// A cull reads an effect where an update of it alone moved it
+/// (ADR-0304 §9, ADR-0367).
+#[test]
+fn a_cull_reads_an_effect_where_an_update_moved_it() {
+    scene_cull::a_cull_reads_an_effect_where_an_update_moved_it();
 }
 
 /// `ContentBuilder::truncate` refuses a mark while an effect opened after it is open
-/// (ADR-0411 §3).
+/// (ADR-0490 §3).
 #[test]
 #[should_panic(expected = "BUG: a content is truncated to a mark with an effect opened after it")]
 fn a_content_is_not_truncated_under_an_effect_opened_after_the_mark() {
@@ -685,7 +885,7 @@ fn a_content_is_not_truncated_under_an_effect_opened_after_the_mark() {
 }
 
 /// `ContentBuilder::truncate` refuses a mark that is not a place of its content
-/// (ADR-0411 §3).
+/// (ADR-0490 §3).
 #[test]
 #[should_panic(expected = "BUG: a content is truncated to a mark that is not a place of it")]
 fn a_content_is_not_truncated_to_a_mark_of_another_content() {
@@ -730,6 +930,10 @@ fn motion_tracks() {
                 t::a_refused_track_names_its_reason,
             ),
             (
+                "a_scale_and_a_turn_go_about_their_point",
+                t::a_scale_and_a_turn_go_about_their_point,
+            ),
+            (
                 "a_tracked_layer_samples_its_matrix_and_alpha",
                 t::a_tracked_layer_samples_its_matrix_and_alpha,
             ),
@@ -745,6 +949,60 @@ fn motion_tracks() {
 #[test]
 fn sampling_a_track_allocates_nothing() {
     track::sampling_a_track_allocates_nothing();
+}
+
+/// A tick damages where its tracks had each layer and where they have it, and the bounds a
+/// version stores hold at every tick (ADR-0530).
+#[test]
+fn track_damage() {
+    use track_damage as d;
+    run_rows(
+        "track_damage",
+        &[
+            (
+                "a_tick_damages_what_its_tracks_changed",
+                d::a_tick_damages_what_its_tracks_changed,
+            ),
+            (
+                "a_tick_leaves_out_the_way_between",
+                d::a_tick_leaves_out_the_way_between,
+            ),
+            (
+                "a_fade_and_a_clipped_slide_damage_what_they_show",
+                d::a_fade_and_a_clipped_slide_damage_what_they_show,
+            ),
+            (
+                "a_tick_closes_over_the_backdrops_it_meets",
+                d::a_tick_closes_over_the_backdrops_it_meets,
+            ),
+            (
+                "a_follower_stands_where_its_leader_stops",
+                d::a_follower_stands_where_its_leader_stops,
+            ),
+            (
+                "a_slide_under_a_perspective_damages_the_window",
+                d::a_slide_under_a_perspective_damages_the_window,
+            ),
+            (
+                "a_bound_holds_a_turn_and_a_scale_at_every_time",
+                d::a_bound_holds_a_turn_and_a_scale_at_every_time,
+            ),
+            (
+                "a_scale_about_the_middle_is_bounded_by_its_largest_box",
+                d::a_scale_about_the_middle_is_bounded_by_its_largest_box,
+            ),
+            (
+                "a_tracks_extent_holds_its_motion",
+                d::a_tracks_extent_holds_its_motion,
+            ),
+        ],
+    );
+}
+
+/// A tick's damage allocates nothing in a scratch that has the room.
+#[test]
+fn a_warm_ticks_damage_allocates_nothing() {
+    track_damage::a_warm_ticks_damage_allocates_nothing();
 }
 
 /// Warm `LayerDiffer::diff` over 200 boundaries allocates zero heap blocks.
@@ -784,6 +1042,10 @@ fn leader_placement() {
                 p::a_link_with_no_leader_gives_no_placement,
             ),
             (
+                "nested_turns_place_the_leader_and_its_clip_where_they_are_drawn",
+                p::nested_turns_place_the_leader_and_its_clip_where_they_are_drawn,
+            ),
+            (
                 "clips_cut_along_each_axis_alike",
                 p::clips_cut_along_each_axis_alike,
             ),
@@ -802,6 +1064,46 @@ fn leader_placement() {
             (
                 "a_clip_projected_onto_a_line_covers_nothing",
                 p::a_clip_projected_onto_a_line_covers_nothing,
+            ),
+        ],
+    );
+}
+
+/// Each new version names the watched leaders it may draw elsewhere: those under what it
+/// changed, and no other.
+#[test]
+fn watched_leaders() {
+    use watched_leaders as w;
+    run_rows(
+        "watched_leaders",
+        &[
+            (
+                "a_patch_names_the_leaders_under_the_effects_it_changed",
+                w::a_patch_names_the_leaders_under_the_effects_it_changed,
+            ),
+            (
+                "a_patch_names_the_leaders_under_what_it_changed",
+                w::a_patch_names_the_leaders_under_what_it_changed,
+            ),
+            (
+                "a_leader_is_named_as_it_comes_and_goes",
+                w::a_leader_is_named_as_it_comes_and_goes,
+            ),
+            (
+                "a_leader_let_go_leaves_nothing_of_the_nodes_over_it",
+                w::a_leader_let_go_leaves_nothing_of_the_nodes_over_it,
+            ),
+            (
+                "a_leader_another_chain_places_is_named_each_time",
+                w::a_leader_another_chain_places_is_named_each_time,
+            ),
+            (
+                "a_version_out_of_turn_names_every_leader",
+                w::a_version_out_of_turn_names_every_leader,
+            ),
+            (
+                "no_patch_moves_a_leader_it_does_not_name",
+                w::no_patch_moves_a_leader_it_does_not_name,
             ),
         ],
     );

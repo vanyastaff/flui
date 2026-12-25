@@ -348,6 +348,10 @@ impl RenderBox for RenderFlow {
     type Arity = Variable;
     type ParentData = BoxParentData;
 
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
@@ -455,8 +459,9 @@ impl RenderBox for RenderFlow {
         // The new record is built in the spare buffer, so no borrow is held
         // while user code runs, and swapped in only once the delegate has
         // finished. A delegate that panics leaves the last record in place:
-        // the failed frame is discarded, so what it describes is still what
-        // is on screen.
+        // the pipeline fills the flow's box and leaves its children out of the
+        // frame and the hit test (ADR-0478), and a pass that unwinds presents
+        // nothing, so what the record describes is still the last frame's.
         self.bump_replay_epoch();
         let mut record_rc = std::mem::take(&mut *self.spare.borrow_mut());
         {
@@ -526,10 +531,10 @@ impl RenderBox for RenderFlow {
             let Some(transform) = record.transforms.get(index).copied().flatten() else {
                 continue;
             };
-            // A degenerate (non-invertible) transform means nothing of
+            // A transform whose map of the plane has no inverse means nothing of
             // the child is visible at any position — RenderTransform
             // parity, not a bug to propagate.
-            let Some(inverse) = transform.try_inverse() else {
+            let Some(inverse) = transform.flattened().try_inverse() else {
                 continue;
             };
             let Some((local_x, local_y)) = inverse.unproject_to_plane(position.dx, position.dy)

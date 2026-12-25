@@ -15,6 +15,16 @@ use flui_view::prelude::*;
 use flui_widgets::MotionBuilder;
 use flui_widgets::ScrollView;
 
+/// A straight run no track states, so it stays an animation of the vsync.
+#[derive(Debug)]
+struct Straight;
+
+impl flui_animation::Curve for Straight {
+    fn transform(&self, t: f64) -> f64 {
+        t
+    }
+}
+
 type ObservedMetrics = Rc<RefCell<Vec<(Size<f64>, f64)>>>;
 
 #[derive(Clone, StatelessView)]
@@ -27,9 +37,7 @@ impl StatelessView for OpacityTarget {
                 flui_painting::styling::Color::rgb(255, 0, 0),
             ))
             .duration(std::time::Duration::from_secs(1))
-            .curve(flui_animation::SharedCurve::new(
-                flui_animation::curves::LINEAR,
-            ))
+            .curve(Straight)
     }
 }
 
@@ -1220,10 +1228,9 @@ fn bold_text_changes_the_painted_glyphs() {
             let mut reference = flui_painting::TextPainter::new()
                 .with_text(TextSpan::styled(
                     "AA",
-                    TextStyle {
-                        font_variations: [FontVariation::new(OpenTypeTag::WEIGHT, expected)].into(),
-                        ..style.clone()
-                    },
+                    style
+                        .clone()
+                        .with_font_variations([FontVariation::new(OpenTypeTag::WEIGHT, expected)]),
                 ))
                 .with_text_direction(TextDirection::Ltr);
             reference
@@ -1515,22 +1522,26 @@ fn preferred_locales_select_resources_and_direction() {
         let owner = OwnerHost::new();
         let runtime = crate::owner_publication::runtime();
         let observed = Rc::new(RefCell::new(Vec::new()));
+        let supported = vec![
+            Locale::en_us(),
+            Locale::try_new("ar", None::<&str>).expect("valid Arabic locale"),
+            "ca-ES".parse().expect("valid Catalan resource locale"),
+            "ca-ES-valencia"
+                .parse()
+                .expect("valid Valencian resource locale"),
+        ];
         let app = flui_widgets::WidgetsApp::new(LocalizedContent(Rc::clone(&observed)))
-            .supported_locales(vec![
-                Locale::en_us(),
-                Locale::try_new("ar", None::<&str>).expect("valid Arabic locale"),
-                "ca-ES".parse().expect("valid Catalan resource locale"),
-                "ca-ES-valencia"
-                    .parse()
-                    .expect("valid Valencian resource locale"),
-            ])
             .localizations_delegates(vec![
                 BoxedLocalizationsDelegate::new(Greetings),
                 BoxedLocalizationsDelegate::new(GlobalWidgetsLocalizationsDelegate),
             ]);
-        let app = match explicit {
-            Some(locale) => app.locale(locale),
-            None => app,
+        let app = if let Some(locale) = explicit {
+            app.supported_locales(supported).locale(locale)
+        } else {
+            // The application names none, so it supports what its package
+            // declares.
+            runtime.set_application_locales(Some(supported.into()));
+            app
         };
         runtime
             .attach_root_widget(&app)

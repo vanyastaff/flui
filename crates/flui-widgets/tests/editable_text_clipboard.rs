@@ -774,9 +774,6 @@ pub(crate) fn a_field_follows_the_platform_convention_it_is_built_under() {
     use flui_platform::TargetPlatform;
     use flui_view::environment::PlatformConvention;
 
-    /// Where a word jump from the start of "one two" lands: past the word
-    /// and its trailing space; a character step lands at 1.
-    const WORD: usize = 4;
     let arrow = |modifiers: Modifiers| {
         KeyEventBuilder::new(Code::ArrowRight)
             .key(Key::Named(NamedKey::ArrowRight))
@@ -798,13 +795,16 @@ pub(crate) fn a_field_follows_the_platform_convention_it_is_built_under() {
         assert!(focus_node.has_primary_focus(), "precondition: focused");
         (harness, controller)
     };
-    for (window, wrapped, word, other, command) in [
+    // `word` is where a word jump from the start of "one two" lands: the end of the word on
+    // Apple platforms, the start of the next elsewhere. A character step lands at 1.
+    for (window, wrapped, jump, other, command, word) in [
         (
             TargetPlatform::MacOS,
             None,
             Modifiers::ALT,
             Modifiers::CONTROL,
             Modifiers::META,
+            3,
         ),
         (
             TargetPlatform::Linux,
@@ -812,6 +812,7 @@ pub(crate) fn a_field_follows_the_platform_convention_it_is_built_under() {
             Modifiers::CONTROL,
             Modifiers::META,
             Modifiers::CONTROL,
+            4,
         ),
         (
             TargetPlatform::Linux,
@@ -819,22 +820,23 @@ pub(crate) fn a_field_follows_the_platform_convention_it_is_built_under() {
             Modifiers::ALT,
             Modifiers::CONTROL,
             Modifiers::META,
+            3,
         ),
     ] {
         let row = format!("window {window:?}, wrapped {wrapped:?}");
         let (harness, controller) = mount(window, wrapped);
         controller.set_caret_byte_offset(0);
-        let _ = harness.focus_manager().dispatch_key_event(&arrow(word));
+        let _ = harness.focus_manager().dispatch_key_event(&arrow(jump));
         assert_eq!(
             controller.caret_byte_offset(),
-            WORD,
+            word,
             "{row}: the word-jump modifier moves past the word"
         );
         controller.set_caret_byte_offset(0);
         let _ = harness.focus_manager().dispatch_key_event(&arrow(other));
         assert_ne!(
             controller.caret_byte_offset(),
-            WORD,
+            word,
             "{row}: the other platform's modifier does not jump by word"
         );
         controller.set_selection(0, 3);

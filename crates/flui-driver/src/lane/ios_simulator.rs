@@ -3,7 +3,7 @@
 //!
 //! - **Input.** None: every touch, key, text, scroll and button is refused as `not_supported`
 //!   naming [`xcode::HID_CAPABILITY`], with the Xcode and runtime the simulator runs, before
-//!   anything is sent ([`xcode`] says why no channel qualifies). A pause alone is waited out. The
+//!   anything is sent ([`xcode`] says why no channel qualifies). The
 //!   app's own input path (`input.inject`, the synthetic path) reaches it as on any target.
 //! - **Isolation.** The simulator itself: nothing the lane does touches the host's desktop, so it
 //!   has no guard and takes no permission.
@@ -32,6 +32,7 @@
 
 pub mod accessibility;
 pub mod device;
+pub mod display;
 pub mod roles;
 pub mod screenshot;
 pub mod tree;
@@ -235,6 +236,9 @@ pub struct IosSimulatorLane {
     simulator: Simulator,
     xcode: Option<XcodeVersion>,
     bundle: String,
+    /// The displays the device has of its own, listed before the first capture; a list that could
+    /// not be read is asked for again.
+    displays: Option<Vec<display::Display>>,
     /// The Mac's accessibility API on the Simulator's window, which the lane reads the app's tree
     /// through; `None` reads no tree.
     accessibility: Option<Box<dyn HostAccessibility>>,
@@ -282,6 +286,7 @@ impl IosSimulatorLane {
             simulator,
             xcode,
             bundle,
+            displays: None,
             accessibility: None,
             app_started: false,
             #[cfg(unix)]
@@ -408,7 +413,7 @@ impl IosSimulatorLane {
         let mut env: Vec<(String, String)> = app
             .env
             .iter()
-            .filter(|(key, _)| key != ENDPOINT_ENV && key != TOKEN_ENV)
+            .filter(|(key, _)| ![ENDPOINT_ENV, TOKEN_ENV].contains(&key.as_str()))
             .cloned()
             .collect();
         env.push((ENDPOINT_ENV.to_owned(), address.clone()));
@@ -458,9 +463,23 @@ impl IosSimulatorLane {
         xcode::hid_refusal(self.xcode.as_ref(), &self.simulator.runtime_name())
     }
 
-    /// The screenshot of the simulator's screen, as PNG bytes.
-    fn screenshot(&mut self) -> Result<Vec<u8>> {
-        self.xcrun.screenshot(&self.simulator.udid, CAPTURE)
+    /// The screenshot of the display the window `placement` describes is on, as PNG bytes.
+    fn screenshot(&mut self, placement: &Placement) -> Result<Vec<u8>> {
+        if self.displays.is_none() {
+            let command = XcrunCommand::Displays {
+                udid: self.simulator.udid.clone(),
+            };
+            // Without the list `simctl` chooses the display, and the capture's size is checked.
+            self.displays = checked(self.xcrun.as_mut(), &command, SMALL, SHORT)
+                .ok()
+                .map(|listed| display::parse_displays(&listed.text()));
+        }
+        let display = self
+            .displays
+            .as_deref()
+            .and_then(|displays| display::showing(displays, placement));
+        self.xcrun
+            .screenshot(&self.simulator.udid, display, CAPTURE)
     }
 }
 
@@ -508,7 +527,7 @@ impl Lane for IosSimulatorLane {
     }
 
     fn locate_window(&mut self, placement: &Placement) -> Result<WindowGeometry> {
-        let png = self.screenshot()?;
+        let png = self.screenshot(placement)?;
         let (width, height) = screenshot::png_size(&png)
             .ok_or_else(|| xcrun::lane_error("the Simulator's screenshot is no PNG"))?;
         screenshot::check_fills(placement, width, height)?;
@@ -530,14 +549,12 @@ impl Lane for IosSimulatorLane {
     }
 
     fn send(&mut self, event: &OsEvent) -> Result<()> {
-        // `check` refuses it first; a caller that sends directly hears the same.
-        let OsEvent::Pause(pause) = event else {
-            return Err(self.refusal());
-        };
-        for slice in crate::lane::pacing::slices(*pause) {
-            std::thread::sleep(slice);
+        match event {
+            // `send_guarded` waits it out.
+            OsEvent::Pause(_) => Ok(()),
+            // `check` refuses it first; a caller that sends directly hears the same.
+            _ => Err(self.refusal()),
         }
-        Ok(())
     }
 
     fn release_all(&mut self) -> Result<()> {
@@ -549,7 +566,7 @@ impl Lane for IosSimulatorLane {
         let (_, screen, placing) = self.screen(placement, "os_accessibility_tree")?;
         let mut projected =
             tree::read(&screen, app, placing).map_err(tree::TreeError::into_error)?;
-        for root in &mut projected.roots {
+        if let Some(root) = projected.nodes.iter_mut().next() {
             root.window = Some(placement.window);
         }
         Ok(projected)
@@ -557,7 +574,7 @@ impl Lane for IosSimulatorLane {
 
     fn invoke(&mut self, placement: &Placement, identifier: &str, app: &Tree) -> Result<()> {
         self.host_accessibility("os_invoke")?;
-        if tree::element_of(&app.roots, identifier).is_none() {
+        if tree::element_of(&app.nodes, identifier).is_none() {
             return Err(Error::not_found(format!(
                 "the app publishes no element whose identifier is {identifier:?}"
             )));
@@ -577,7 +594,7 @@ impl Lane for IosSimulatorLane {
     }
 
     fn capture_window(&mut self, placement: &Placement) -> Result<Image> {
-        let png = self.screenshot()?;
+        let png = self.screenshot(placement)?;
         screenshot::window_image(&png, placement)
     }
 }

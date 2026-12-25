@@ -8,6 +8,18 @@ fn main() {
         wayland_host: { all(target_os = "linux", feature = "wayland") },
         // The native X11 host.
         x11_host: { all(target_os = "linux", feature = "x11") },
+        // A Linux host, X11's or Wayland's: they share the session's own
+        // sources (the Settings portal, logind, memory pressure), the launch
+        // and the desktop's conventions.
+        linux_host: { any(wayland_host, x11_host) },
+        // A host whose window starts its frames as late before their refresh as they allow
+        // (ADR-0514).
+        lead_host: { any(windows, linux_host, target_os = "macos") },
+        // One whose frame waits for a swap chain by a count of its presents.
+        room_host: { any(windows, x11_host, target_os = "macos") },
+        // The AppKit host or the UIKit one, which share Foundation, Core
+        // Text and the CFRunLoop.
+        apple_host: { any(target_os = "macos", target_os = "ios") },
         // The `ureq` HTTP client: the native hosts without a system stack
         // (Linux and the BSDs), under the `http` feature.
         ureq_host: {
@@ -22,27 +34,93 @@ fn main() {
                 ))
             )
         },
+        // A host whose event loop is the system's, so it wakes for the
+        // application's turn deadline by a timer of the system's.
+        turn_timer: { any(apple_host, target_arch = "wasm32") },
         // A native host with an event loop of its own, which turns at the
         // application's turn deadline: every host but the headless one.
         native_loop: {
             any(
                 windows,
-                target_os = "macos",
-                target_os = "ios",
+                apple_host,
                 target_os = "android",
                 target_arch = "wasm32",
-                wayland_host,
-                x11_host
+                linux_host
             )
         },
-        // A Linux host whose loop reads the session's own sources: the
-        // Settings portal, logind and memory pressure. A Linux host joins it
-        // here by its feature.
-        linux_host: {
-            all(
-                target_os = "linux",
-                any(feature = "wayland", feature = "x11")
+        // A native host whose windows can stand on a display the last sample
+        // lacks and which reads the displays again for it: X11 hears of each
+        // display from the server, and a page has one.
+        misses_displays: {
+            any(
+                windows,
+                apple_host,
+                target_os = "android",
+                wayland_host
             )
+        },
+        // A host that reads each display's scale itself, in one sample, and
+        // may be refused it: the Linux servers send theirs.
+        sampled_scales: {
+            any(
+                windows,
+                apple_host,
+                target_os = "android",
+                target_arch = "wasm32"
+            )
+        },
+        // A host that is told that a setting changed and reads the settings
+        // then (`NoticedPreferences`); the Settings portal sends the values,
+        // and UIKit's traits carry them.
+        noticed_preferences: {
+            any(
+                windows,
+                target_os = "macos",
+                target_os = "android",
+                target_arch = "wasm32"
+            )
+        },
+        // One of them whose source registers its own observers with the
+        // system; Android's activity tells its source.
+        observed_preferences: {
+            any(windows, target_os = "macos", target_arch = "wasm32")
+        },
+        // A loop that asks for its wake deadline and takes the due one in one
+        // look (`WakeDeadline::turn`); the UIKit, X11 and Wayland loops arm it
+        // before they wait and take it as their next turn starts.
+        one_look_deadline: {
+            any(
+                windows,
+                target_os = "macos",
+                target_os = "android",
+                target_arch = "wasm32"
+            )
+        },
+        // A host that mirrors the focused field to the platform's text input
+        // and queues what arrives meanwhile (`MirrorHostOp`); TSF reads the
+        // store itself.
+        mirrored_text: {
+            any(
+                apple_host,
+                target_os = "android",
+                target_arch = "wasm32",
+                linux_host
+            )
+        },
+        // A host whose drags name the types they carry, as many and as long as
+        // their source likes; AppKit and UIKit answer for the types asked.
+        named_types: {
+            any(
+                windows,
+                target_os = "android",
+                target_arch = "wasm32",
+                linux_host
+            )
+        },
+        // One of them whose type names are media types; Windows' are clipboard
+        // formats.
+        media_types: {
+            any(target_os = "android", target_arch = "wasm32", linux_host)
         },
     }
 }

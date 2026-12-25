@@ -77,6 +77,7 @@ fn shape(row: &TimedHostInput) -> (Duration, &'static str, EventTime, Option<(f6
         HostInput::Frame {
             vsync,
             target_present: None,
+            interval: None,
             presented: None,
         } => (row.at, "frame", *vsync, None),
         other => panic!("a row this test does not expect: {other:?}"),
@@ -208,7 +209,7 @@ fn a_sequence_that_ends_holding_input_is_refused() {
         "a key pressed and let go"
     );
     let refused = host_input(&pressed, START).expect_err("a press left down");
-    let window = WindowId::from_u64(1).expect("a window id");
+    let window = WindowId::nth(1).expect("a window id");
     assert_eq!(
         refused.into_error(window).code,
         ErrorCode::InvalidArgument,
@@ -1120,7 +1121,7 @@ fn input_a_window_does_not_take_is_refused_as_not_supported() {
     let refused = LoweringError::NotSupported {
         reason: "this app's windows do not know that kind of input",
     };
-    let error = refused.into_error(WindowId::from_u64(1).expect("a window id"));
+    let error = refused.into_error(WindowId::nth(1).expect("a window id"));
     assert_eq!(error.code, ErrorCode::NotSupported);
     assert_eq!(error.capability.as_deref(), Some("input.inject"));
 }

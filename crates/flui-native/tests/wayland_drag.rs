@@ -51,8 +51,9 @@ mod cases {
 
     use flui_foundation::{DataTransferId, DragSessionId, UiRuntimeId};
     use flui_platform::transfer::data::{
-        DropFeedback, RepresentationDescriptor, RepresentationIndex, TransferActions,
-        TransferError, TransferFormat, TransferLimits, TransferPayload, TransferRequest,
+        DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
+        TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
+        TransferRequest,
     };
     use flui_platform::transfer::drag::{
         DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
@@ -416,7 +417,7 @@ mod cases {
                 "request {at} of six: {payload:?}"
             );
         }
-        transfer.conclude_drop(id);
+        transfer.conclude_drop(id, DropConclusion::Taken);
         until_heard(&target, &source, &Heard::Finished);
         let stale = resolve(
             &target,
@@ -525,8 +526,8 @@ mod cases {
                 .iter()
                 .any(|event| matches!(event, DragDropEvent::Dropped { .. }))
         });
-        transfer.conclude_drop(id);
-        until_heard(&target, &source, &Heard::Finished);
+        transfer.conclude_drop(id, DropConclusion::Failed);
+        until_heard(&target, &source, &Heard::Cancelled);
         target.window.close_for_cleanup();
     }
 

@@ -272,6 +272,13 @@ impl<I: MintedId> IdMint<I> {
         self.last.set(self.last.get().max(value));
     }
 
+    /// The last value issued or reserved, 0 before the first: every identity
+    /// issued from here on is above it.
+    #[must_use]
+    pub fn last(&self) -> u64 {
+        self.last.get()
+    }
+
     /// Whether the next [`next`](Self::next) refuses.
     #[must_use]
     pub fn is_exhausted(&self) -> bool {

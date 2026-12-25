@@ -414,7 +414,8 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 target,
                 Some(ActionData::CustomAction(id)),
             ))
-            .ok()
+            .ok()?;
+        Some(())
     }
 
     /// Move focus to the node offering `label` as a custom action: by Tab,
@@ -575,7 +576,8 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             mounted
                 .laid
                 .invoke_semantics_action(request(Action::Click, node, None))
-                .ok()
+                .ok()?;
+            Some(())
         }) {
             self.compare(label, reference, (path, outcome), initial);
         }
@@ -615,7 +617,8 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 mounted
                     .laid
                     .invoke_semantics_action(request(Action::Click, target, None))
-                    .ok()
+                    .ok()?;
+                Some(())
             }) {
                 self.compare(label, reference, (&path, outcome), initial);
             }
@@ -702,10 +705,12 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                     // Pressed at its centre, which is where nothing else may
                     // cover it (WCAG 2.2, 2.4.11).
                     Some(device) => mounted.laid.replay(&device.tap(center_of(bounds))),
-                    None => mounted
-                        .laid
-                        .invoke_semantics_action(request(Action::Click, revealed, None))
-                        .ok()?,
+                    None => {
+                        mounted
+                            .laid
+                            .invoke_semantics_action(request(Action::Click, revealed, None))
+                            .ok()?;
+                    }
                 }
             }
         }

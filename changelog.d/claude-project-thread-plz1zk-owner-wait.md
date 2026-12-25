@@ -4,4 +4,4 @@
 
 ### Changed
 
-- `RasterExecutor::spawn` takes the platform's `OwnerWait`. `ExecutorHandle::detach`, `ExecutorHandle::await_attach` and the stop wait through it where the platform has one, and the raster thread notifies it after each turn and once it stopped.
+- `RasterExecutor::spawn` takes the platform's `OwnerWait`. `ExecutorHandle::detach`, `ExecutorHandle::await_attach` and the stop wait through it where the platform has one, and the raster thread notifies it once it answered the lifecycle commands of a turn, after each turn and once it stopped.

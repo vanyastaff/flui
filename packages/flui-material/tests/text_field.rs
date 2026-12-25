@@ -38,6 +38,7 @@ use common::{lay_out, tight};
 use flui_material::{InputDecoration, TextField, Theme, ThemeData};
 use flui_objects::{RenderDecoratedBox, RenderEditable, RenderParagraph};
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::Rect;
 use flui_sdk::interaction::FocusNode;
 use flui_sdk::painting::DrawOp;
@@ -61,8 +62,8 @@ fn tap_at_centre(t: &mut Tester, at: Rect) {
 /// The decoration of the field's one decorated container, as its `Debug` spells it.
 fn decoration(t: &mut Tester) -> String {
     t.frame()
-        .read::<RenderDecoratedBox, String>(&find::root(), |container| {
-            format!("{:?}", container.decoration())
+        .read::<Mounted<RenderDecoratedBox>, String>(&find::root(), |container| {
+            format!("{:?}", container.configuration().decoration())
         })
         .expect("TextField must compose an InputDecorator's DecoratedBox")
 }
@@ -116,7 +117,7 @@ pub fn tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator() 
     // A real tap inside the decorated area — not a direct
     // `FocusManager::request_focus` call. The container keeps its content
     // height inside the window, so the tap aims at its own centre.
-    let container = rect_of::<RenderDecoratedBox>(&mut t);
+    let container = rect_of::<Mounted<RenderDecoratedBox>>(&mut t);
     tap_at_centre(&mut t, container);
     t.pump();
 
@@ -329,7 +330,7 @@ pub fn error_line_sits_below_the_indicator_outside_the_tap_target() {
         window(300, 150),
     );
 
-    let container = rect_of::<RenderDecoratedBox>(&mut t);
+    let container = rect_of::<Mounted<RenderDecoratedBox>>(&mut t);
     let indicator_bottom = container.bottom();
     let indicator_top = indicator_bottom - 1.0;
 
@@ -595,5 +596,53 @@ fn labelled() -> InputDecoration {
     InputDecoration {
         label_text: Some("Title".to_owned()),
         ..InputDecoration::default()
+    }
+}
+
+/// `lines` reaches the field inside a `TextField` and a `TextFormField`: it
+/// stands three lines tall under its label before a character is typed, its
+/// decoration around it, grows to five and takes a break from Enter.
+pub fn a_field_of_many_lines_stands_tall_and_takes_breaks() {
+    use flui_material::TextFormField;
+    use flui_sdk::widgets::FieldLines;
+
+    let decoration = || InputDecoration {
+        label_text: Some("Comment".into()),
+        helper_text: Some("Any length".into()),
+        ..InputDecoration::default()
+    };
+    let height = |t: &mut Tester| rect_of::<RenderEditable>(t).height();
+    let mut one = Tester::mount_in(
+        Theme::new(
+            ThemeData::light(),
+            TextField::new(TextEditingController::new()).decoration(decoration()),
+        ),
+        window(300, 300),
+    );
+    let line = height(&mut one);
+    one.finish();
+
+    let (plain, form) = (TextEditingController::new(), TextEditingController::new());
+    let lines = FieldLines::many(3..=5);
+    let plain_field = TextField::new(plain.clone())
+        .decoration(decoration())
+        .lines(lines)
+        .boxed();
+    let form_field = TextFormField::new(form.clone())
+        .decoration(decoration())
+        .lines(lines)
+        .boxed();
+    for (controller, field) in [(plain, plain_field), (form, form_field)] {
+        // The page gives the field a loose height, as a column does.
+        let page = flui_sdk::widgets::Column::new((field,));
+        let mut t = Tester::mount_in(Theme::new(ThemeData::light(), page), window(300, 300));
+        assert!((height(&mut t) - 3.0 * line).abs() < 0.5, "three at rest");
+        let container = rect_of::<Mounted<RenderDecoratedBox>>(&mut t);
+        assert!(container.height() > 4.0 * line, "the label above them");
+        tap_at_centre(&mut t, container);
+        t.press_keys(&["a", "Enter", "b", "Enter", "Enter", "Enter", "c"]);
+        assert_eq!(controller.text(), "a\nb\n\n\nc");
+        assert!((height(&mut t) - 5.0 * line).abs() < 0.5, "it grew to five");
+        t.finish();
     }
 }

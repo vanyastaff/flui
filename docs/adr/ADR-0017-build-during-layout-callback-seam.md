@@ -2,11 +2,16 @@
 
 - **Status:** Accepted (2026-07-09)
 - **Date:** 2026-07-08
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Amended:** 2026-10-11 — the implemented between-pass boundary uses `PipelineCell` checkout, not the former shared pipeline lock; fixpoint semantics remain unchanged.
 - **Revised:** 2026-09-26 (a LayoutCallbackScope spike; the decision stands)
+- **Revised:** 2026-12-23 (§3: the element registers in its first build, where its render object is
+  created, and not in `on_mount`)
 - **Amended:** 2026-09-30 — the R1/R2 landing conditions no longer ask for `## Mapping decisions` entries; FLUI records no divergence from Flutter as such ([`AGENTS.md`](../../AGENTS.md) Design stance). The decision is unchanged.
 - **Superseded-by:** [ADR-0308](ADR-0308-layout-build-fixpoint-charges-only-passes-without-progress.md)
-  for §7 only (the convergence bound and its debug panic) and the §8 sentence on the `BUG:` bound
+  for §7 only (the convergence bound and its debug panic) and the §8 sentence on the `BUG:` bound;
+  [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
+  for §1 and §5, how a layout hands its constraints to a builder (the cell it publishes to)
 - **Related:** ADR-0003 (lazy slivers use the same fixpoint)
 
 ## Context
@@ -94,9 +99,10 @@ Its `debug_assert!(pipeline.is_free())` rejects servicing with an active checkou
 registered builder whose cell has `needs_build`, `service_layout_builders` marks the element dirty,
 runs one `build_scope` for the batch (the builder reads `cell.constraints()`; the returned view is
 reconciled through the ordinary `update` path), commits the cell, marks the render object
-`needs_layout`, finalizes the tree, and returns whether anything rebuilt. Registration happens in
-the element's `on_mount` (the only hook with `&mut ElementOwner`); deregistration in `on_unmount`,
-before the render object is disposed.
+`needs_layout`, finalizes the tree, and returns whether anything rebuilt. The element registers in its
+first build, right after it created the render object it registers
+([ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)), and
+deregisters in `on_unmount`, before the render object is disposed.
 
 ### 4. Dirty-flag interaction
 
@@ -118,7 +124,7 @@ private `Cell`: the owner thread publishes and reads it with no lock.
 
 The builder's output is reconciled by the standard element `update` path: same view type at the
 same slot preserves the child element and its state; a different type remounts. `mark_needs_layout`
-guarantees the replacement is laid out by the next pass, before compositing.
+guarantees the replacement is laid out by the next pass, before paint.
 
 ### 7. Guards
 
@@ -266,7 +272,7 @@ Stable node storage (boxed or chunked) is a prerequisite the spike already showe
 **A separable candidate change.** Two invalidation rules, measured alone as B against C:
 
 - **R1.** A service pass that only evicted children the band-emitting pass did not place does not
-  re-dirty the sliver's layout; it marks paint, compositing bits and semantics instead.
+  re-dirty the sliver's layout; it marks paint and semantics instead.
 - **R2.** A layout mark on a child its sliver parent did not place in its last pass stops there.
   The spike checks this in its scheduler (`scheduler.rs:240` on the branch) through
   `as_sliver()`, so it applies to every sliver parent.
@@ -287,7 +293,7 @@ Until then R1 and R2 are candidates only.
 
 ## Consequences
 
-- Flutter-observable semantics with no `flui-rendering` change: no new `LayoutContextApi`
+- Flutter-observable semantics with no `flui-rendering` change: no new layout-context
   capability, no arena surgery, layout hot path untouched. The unsafe mid-pass mutation is never
   introduced.
 - Up to a bounded number of layout passes per frame when constraints change; steady state is one.

@@ -39,6 +39,15 @@ impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
         self
     }
 
+    /// Run beside another instance of the application, whose name the desktop
+    /// calls ([`OwnerPlatform::answers_the_desktop`](crate::OwnerPlatform::answers_the_desktop)).
+    #[must_use]
+    pub fn beside_another_instance(self) -> Self {
+        self.owner()
+            .with_state(|state| state.answers_the_desktop = false);
+        self
+    }
+
     /// A handle that attaches and removes simulated input devices, valid
     /// across [`Platform::run`](crate::Platform::run). Each change reaches every open window as a
     /// device event and a capability change, in order with its other input;
@@ -84,16 +93,15 @@ impl HeadlessInputDevices {
     pub fn attach(&self, kind: PointerKind) -> Option<DeviceId> {
         use flui_platform::input::pointer::PointerEvent;
         let state = self.state.upgrade()?;
-        let (change, windows, present) = {
+        let (change, windows) = {
             let mut state = state.borrow_mut();
             let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
             let change = state.devices.attach(kind, time)?;
             let windows = state.windows.deliveries_of_all();
-            (change, windows, state.devices.present())
+            (change, windows)
         };
         for callbacks in windows {
             callbacks.dispatch_input(PlatformInput::Pointer(PointerEvent::DeviceAdded(change)));
-            callbacks.set_input_capabilities(callbacks.input_capabilities().with_present(present));
         }
         Some(change.device)
     }
@@ -131,18 +139,17 @@ impl HeadlessInputDevices {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
-        let (removed, windows, present) = {
+        let (removed, windows) = {
             let mut state = state.borrow_mut();
             let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
             let Some(removed) = state.devices.remove(id, time) else {
                 return false;
             };
             let windows = state.windows.deliveries_of_all();
-            (removed, windows, state.devices.present())
+            (removed, windows)
         };
         for callbacks in windows {
             callbacks.dispatch_input(PlatformInput::Pointer(PointerEvent::DeviceRemoved(removed)));
-            callbacks.set_input_capabilities(callbacks.input_capabilities().with_present(present));
         }
         true
     }

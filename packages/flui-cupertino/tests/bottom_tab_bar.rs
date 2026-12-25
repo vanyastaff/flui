@@ -75,12 +75,12 @@ pub fn each_item_is_one_node_its_click_reaches_on_tap() {
         }
         let mut t = Tester::mount_in(bar, bar_window());
         let tree = t.snapshot();
-        let shown = outline(&tree.roots);
+        let shown = outline(&tree.nodes);
         for (label, selected) in [("Home", false), ("Settings", true)] {
             let node = t.read(&find::text(label).within(find::role(Role::TabList)));
             assert_eq!(node.role, Role::Tab, "{name}: {label}\n{shown}");
             assert!(
-                children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+                children_of(&tree, node.id).is_some_and(|below| below.is_empty()),
                 "{name}: {label} holds its label alone\n{shown}"
             );
             assert_eq!(node.selected, Some(selected), "{name}: {label}\n{shown}");

@@ -10,7 +10,7 @@ name: Weekly
 #                 `debug_assertions` on and nothing else. Release turns it
 #                 off, which deletes `cfg(debug_assertions)` code and can
 #                 strand imports, make a receiver unused, or unfulfil an
-#                 expectation. Advisory.
+#                 expectation.
 #   nightly-canary — `cargo +nightly check` + `clippy` over the workspace,
 #                 then the future-incompatibility report and a duplicate-
 #                 versions metric. ADVISORY: nightly is where the next
@@ -22,8 +22,8 @@ name: Weekly
 #   cli-live-build — `flui create --local` + `flui build desktop` of the
 #                 generated project (FLUI_CLI_LIVE_BUILD=1), the only run of
 #                 the CLI test that compiles a scaffolded app end to end.
-# Runs Monday ~05:17 UTC (off the :00/:30 herd marks). Not a merge gate;
-# failures surface in the Actions tab. Benchmark numbers are not collected
+# Runs Monday ~05:17 UTC (off the :00/:30 herd marks). Not a merge gate: a red run keeps the
+# "Weekly run is red" issue open until a green one. Benchmark numbers are not collected
 # here: shared runners are too noisy for a trend, and A/B comparisons happen
 # locally, one target at a time, with `cargo bench -p <crate> --bench <target>
 # -- --save-baseline <name>` and `critcmp`.
@@ -56,7 +56,13 @@ jobs:
   latest-deps:
     name: latest deps (cargo update + build + nextest)
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    # The build takes half of it: a fresh lockfile shares no cache.
+    timeout-minutes: 90
+    # The values of ci.yml's `test` job, which says why each is set: the build links what the tests
+    # run, so they compile nothing again.
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 0
+      TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde,flui/golden
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,7 +80,7 @@ jobs:
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9
 
@@ -86,8 +92,12 @@ jobs:
       - name: cargo update (a fresh lockfile, never committed)
         run: cargo update
 
-      - name: cargo build --workspace
-        run: cargo build --workspace --all-targets
+      - name: cargo build (every target, with the tests' features)
+        run: cargo build --workspace --exclude flui-native --all-targets --features "$TEST_FEATURES"
+
+      # Apart: its features differ from the tests' and would build the rest again for them.
+      - name: cargo build -p flui-native
+        run: cargo build -p flui-native --all-targets --all-features
 
       # ci.yml's `test` job scope, against the lockfile `cargo update` rewrote
       # on disk above, so no step here needs `--locked` (nor does the fixture
@@ -105,7 +115,7 @@ jobs:
           cargo nextest run
           --workspace --exclude flui-native
           --lib --bins --tests
-          --features flui/material,flui/cupertino,flui/native,flui/serde
+          --features "$TEST_FEATURES"
           --no-fail-fast
           -E 'not (group(trybuild) | test(/_the_locked_/))'
 
@@ -150,13 +160,11 @@ jobs:
         run: cargo tree --workspace --duplicates --edges normal
 
   release-lints:
-    name: release-profile clippy (advisory)
+    name: release-profile clippy
     runs-on: ubuntu-26.04
     timeout-minutes: 45
-    # Advisory: nothing in PR CI compiles most of the workspace in release,
-    # so a finding here is latent debt to schedule, not a broken build. It is
-    # what a release build of the workspace would hit.
-    continue-on-error: true
+    # Nothing in PR CI compiles most of the workspace in release, so a finding
+    # here is what a release build of the workspace would hit.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -196,7 +204,7 @@ jobs:
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9
 
@@ -207,3 +215,34 @@ jobs:
         env:
           FLUI_CLI_LIVE_BUILD: "1"
         run: cargo nextest run -p flui-cli --locked -E 'test(live_desktop_build_produces_an_artifact_on_disk)'
+
+  report:
+    name: report
+    # The canary stays out: it fails on what a coming stable release changes.
+    needs: [latest-deps, release-lints, cli-live-build]
+    # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
+    # is not, and is a failure.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Keep the tracking issue
+        uses: ./.github/actions/tracking-issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        with:
+          title: Weekly run is red
+          outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
+          body: >-
+            The weekly run failed on main: the workspace against the newest compatible
+            dependencies, clippy in the release profile, or the build of a created project.
+            The run names the job, and a cancelled one ran out of its time:
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

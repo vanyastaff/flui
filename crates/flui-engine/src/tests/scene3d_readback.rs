@@ -1,5 +1,5 @@
 //! GPU readback, `.glb` PBR, shadow map, MSAA, live 2D-on-3D surface, SAH BVH
-//! raycasting, `PassTiming`, and single-frame >256-mesh overflow tests.
+//! raycasting, pass scopes, and single-frame >256-mesh overflow tests.
 
 use std::sync::Arc;
 
@@ -113,21 +113,13 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_surface_and_bvh_raycast() {
         .render_scene(&build_scene(), (96, 96))
         .expect("render 3D-in-2D PBR scene frame 1");
     assert_eq!(
-        renderer.context().pass_profiler_map_async_calls(),
-        0,
-        "pass profiler must issue zero map_async calls while disarmed"
-    );
-    assert_eq!(
-        renderer
-            .take_pass_timings()
+        crate::testing::take_pass_times(&renderer)
             .expect("idle timings")
             .as_slice(),
         &[],
-        "disarmed pass profiler records no timings"
+        "disarmed pass scopes time nothing"
     );
-    renderer
-        .set_pass_profiling(true)
-        .expect("enable pass profiling");
+    crate::testing::arm_pass_scopes(&renderer, true).expect("arm the pass scopes");
     let frame_2 = renderer
         .render_scene(&build_scene(), (96, 96))
         .expect("render 3D-in-2D PBR scene frame 2");
@@ -150,30 +142,44 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_surface_and_bvh_raycast() {
     assert_eq!(diff.max_channel_diff(), 0);
     assert_eq!((diff.width(), diff.height()), (96, 96));
 
-    let timings = renderer.take_pass_timings().expect("take pass timings");
-    assert!(!timings.is_empty(), "an armed frame's passes are timed");
-    for timing in &timings {
-        assert_ne!(timing.label, "");
-        if let Some(ns) = timing.duration_ns {
-            assert!(ns.is_finite() && ns >= 0.0);
-        }
+    let times = crate::testing::take_pass_times(&renderer).expect("take pass times");
+    if timestamps_written(&renderer) {
+        assert!(!times.is_empty(), "an armed frame's passes are timed");
+    } else {
+        assert!(
+            times.is_empty(),
+            "a device without timestamps times nothing"
+        );
+    }
+    for time in &times {
+        assert_ne!(time.label, "");
+        assert!(time.gpu > std::time::Duration::ZERO);
     }
 }
 
-/// A renderer armed before it drew anything, so before its painter exists,
-/// times its first frame's passes: the context keeps the arm and hands it to
-/// the painter it builds.
+/// Whether `renderer`'s device writes timestamps, so an armed capture is
+/// timed.
+fn timestamps_written(renderer: &crate::HeadlessRenderer) -> bool {
+    renderer
+        .context()
+        .domain()
+        .device()
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+}
+
+/// A renderer armed before it drew anything, so before its capture slot and
+/// its ring exist, times its first frame's passes: the context keeps the arm
+/// and hands it to the ring it builds.
 ///
-/// Red-check: drop `painter.set_pass_profiling(self.pass_profiling)` from
-/// `GpuContext::take_painter` and the first frame records no timing.
+/// Red-check: drop `ring.arm_pass_scopes(armed)` from `slot_timestamps` and
+/// the first frame records no pass time.
 #[test]
 fn a_renderer_armed_before_its_first_frame_times_that_frame() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    renderer
-        .set_pass_profiling(true)
-        .expect("arm pass profiling");
+    crate::testing::arm_pass_scopes(&renderer, true).expect("arm the pass scopes");
     let camera = Camera3d {
         eye: [0.0, 0.0, 2.5],
         target: [0.0, 0.0, 0.0],
@@ -199,13 +205,29 @@ fn a_renderer_armed_before_its_first_frame_times_that_frame() {
     canvas.draw_scene3d(Rect::from_xywh(4.0, 4.0, 56.0, 56.0), scene3d);
     let mut builder = SceneBuilder::new();
     builder.add_picture(canvas.finish());
+    let scene = builder.build();
     let _pixels = renderer
-        .render_scene(&builder.build(), (64, 64))
+        .render_scene(&scene, (64, 64))
         .expect("the first frame renders");
-    let timings = renderer.take_pass_timings().expect("take pass timings");
+    let times = crate::testing::take_pass_times(&renderer).expect("take pass times");
+    if !timestamps_written(&renderer) {
+        assert!(
+            times.is_empty(),
+            "a device without timestamps times nothing"
+        );
+        return;
+    }
     assert!(
-        !timings.is_empty() && timings.iter().all(|timing| !timing.label.is_empty()),
-        "the first frame's passes are timed: {timings:?}"
+        !times.is_empty() && times.iter().all(|time| !time.label.is_empty()),
+        "the first frame's passes are timed: {times:?}"
+    );
+    let _hdr = renderer
+        .render_scene_rgba16f(&scene, (64, 64))
+        .expect("an rgba16f capture renders");
+    let hdr_times = crate::testing::take_pass_times(&renderer).expect("take rgba16f pass times");
+    assert!(
+        !hdr_times.is_empty() && hdr_times.iter().all(|time| !time.label.is_empty()),
+        "an rgba16f capture's passes are timed from its own slot: {hdr_times:?}"
     );
 }
 #[test]

@@ -6,8 +6,13 @@
 //! instead: the window's raw handles and the pre-present notification, and
 //! nothing else of the window.
 
-use flui_foundation::FrameStamp;
+use std::time::Duration;
+
+use flui_foundation::{FrameStamp, GpuFrameTime};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+
+use super::layers::SurfaceLayers;
+use super::swap_chain::NewSwapChain;
 
 /// The surface of one window, as the thread that presents its frames holds
 /// it.
@@ -75,23 +80,121 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// `statistics` is what the presenter read from its swap chain about the
     /// frames it presented before this one, for a host whose platform reports
     /// presentation there and nowhere the host can reach on its own (DXGI on
-    /// Windows): the host turns it into the window's
+    /// Windows), or names a shown present by its number alone (X11): the host
+    /// turns it into the window's
     /// [`FrameRequest::presented`](crate::FrameRequest::presented). A presenter
     /// that reads nothing passes [`SwapChainStatistics::None`].
     fn pre_present_notify(&self, frame: Option<FrameStamp>, statistics: SwapChainStatistics);
 
-    /// No frame of the window is on its way to a present: the frame under way
-    /// had no work or ended without a present. Called from any thread: by the
-    /// renderer, on the thread that renders, for a frame the window sent that
-    /// it ends without presenting (no damage, occluded, stale, failed; never
-    /// for a tick of an animation it draws alone), before the settlement that
-    /// wakes the window; and by the app runner, on the window's thread, after
-    /// a wake that leaves no frame of the window on a raster thread.
+    /// A frame is about to be seen, by its present or by its layer's
+    /// ([`SurfaceLayers::show`]): called on the thread that presents, once it has
+    /// nothing else to do for the frame but that. `finish` waits until the GPU has
+    /// drawn it, for a tenth of a second at the longest.
     ///
-    /// On Wayland a configure waits for the frame under way to present before
-    /// the frame drawn at its size starts; this ends the wait for a frame that
-    /// will not present. A host that waits on no frame ignores it, the default.
-    fn frames_settled_notify(&self) {}
+    /// Win32 has no word for a window's size and its content together. While the
+    /// user drags an edge its host has the frame of the next size drawn before the
+    /// window takes that size, and here it calls `finish` and waits until both fall
+    /// between the same two compositions of the desktop (ADR-0523 §2). Every other
+    /// host, and Win32 outside a drag, returns at once, the default. A target that
+    /// wraps another passes it on.
+    fn before_shown(&self, _finish: &dyn Fn()) {}
+
+    /// The surface has another swap chain, about to make its first present, or
+    /// none. With a chain it is called by the thread that presents, right before
+    /// that present's [`pre_present_notify`](Self::pre_present_notify), after every
+    /// configure of the surface, and also as soon as a configure changed how many
+    /// presents the chain holds, which another may change again before a present;
+    /// with `None` as the surface is given up or its device lost, when nothing of
+    /// the chain before is waited for any more.
+    ///
+    /// A host that starts a window's frame by what its swap chain holds
+    /// (ADR-0514) counts the chain's presents from here (ADR-0495): X11 against the
+    /// presents the server completes, Win32 against the signal the chain itself
+    /// gives. A host that waits for something else (Wayland's frame callback, a
+    /// display link, the browser's animation frame) ignores it, the default. A
+    /// target that wraps another passes it on, or the frames of the wrapped
+    /// window start over a full chain.
+    fn swap_chain_notify(&self, _chain: Option<NewSwapChain>) {}
+
+    /// The layers this window is composed of, for a presenter whose swap chains
+    /// go on layers and not on the window itself (ADR-0500). Called on the thread
+    /// that presents, once for each surface it is given, after the layers of the
+    /// surface before are dropped.
+    ///
+    /// Win32 answers with `DirectComposition`'s. `None`, the default, where the
+    /// swap chain is made on the window: the window system then keeps what the
+    /// window showed until the chain's first present (Wayland, X11), or a chain
+    /// changes its size without a new one (Metal, the browser). A target that
+    /// wraps another passes it on.
+    fn layers(&self) -> Option<Box<dyn SurfaceLayers>> {
+        None
+    }
+
+    /// `frame` of the window is on its way to a present another thread makes:
+    /// the app runner calls it on the window's thread, right before it hands
+    /// the frame to a raster thread, and holds its own state meanwhile, so the
+    /// host returns at once and calls nothing back. A
+    /// [`pre_present_notify`](Self::pre_present_notify) of it or of a later frame
+    /// ends it, and so does a
+    /// [`frames_settled_notify`](Self::frames_settled_notify) of it. A frame
+    /// drawn on the window's thread presents before its wake returns and is
+    /// not told.
+    ///
+    /// A host that starts a frame by what its swap chain holds counts
+    /// the frames on their way: each keeps the room it started with, or the
+    /// next would start with the same (ADR-0495). A host that counts none
+    /// ignores it, the default. A target that wraps another passes it on.
+    fn frame_sent_notify(&self, _frame: FrameStamp) {}
+
+    /// A frame of the window, if it was on its way to a present, ends without one,
+    /// or none of them is on its way. Called from any thread: by the renderer, on
+    /// the thread that renders, for a frame the window drew that it ends without
+    /// presenting (never for a tick of an animation it draws alone), before the
+    /// settlement that wakes the window; and by the app runner, on the window's
+    /// thread, for a frame that another took the place of while it waited for a
+    /// raster thread, and with [`SettledFrames::All`] after a wake that leaves no
+    /// frame of the window on one.
+    ///
+    /// On Wayland, where one frame at most is under way, a configure waits for
+    /// it to present before the frame drawn at its size starts; this ends the
+    /// wait for a frame that will not present. On Win32 and X11 one frame fewer
+    /// keeps room in the swap chain ([`frame_sent_notify`](Self::frame_sent_notify)),
+    /// and an X11 window tells its window manager that it drew a size once a frame
+    /// of that size is seen, or changed nothing.
+    /// A host that waits on no frame ignores it, the default.
+    fn frames_settled_notify(&self, _settled: SettledFrames) {}
+
+    /// How long the GPU took for a frame of the window that presented. The app runner tells
+    /// it on the window's thread as the window builds a later frame, in the order of the
+    /// frames, those left out that no device timed. It holds its own state meanwhile, so
+    /// the host returns at once and calls nothing back.
+    ///
+    /// A host that starts a frame as late as the ones before it allow (Win32, X11) learns
+    /// from it how long those took (ADR-0514). A host that does not ignores it, the
+    /// default. A target that wraps another passes it on.
+    fn frame_gpu_time_notify(&self, _time: GpuFrameTime) {}
+
+    /// Whether the renderer may draw a tick now: a scene the window sent before,
+    /// drawn again for an animation in it, one every `interval`, with no frame of
+    /// the window's (ADR-0439 §3). A raster thread asks before each tick, but for
+    /// the one an animation ends in. A tick refused is asked for again a few times
+    /// until the next one is due, since the window's frame may turn out to have nothing
+    /// to draw.
+    ///
+    /// On Win32 and Wayland a tick would otherwise take the room in the swap chain, or the
+    /// commit, that the window's next frame waits for, at every refresh. `true`, the default, where
+    /// no frame of the window waits for what a tick takes. A target that wraps
+    /// another passes it on.
+    fn tick_has_room(&self, _interval: Duration) -> bool {
+        true
+    }
+
+    /// The tick that [had room](Self::tick_has_room) ends without a present, so a
+    /// host that kept the room for it has it back. One that presents ends with its
+    /// [`pre_present_notify`](Self::pre_present_notify), which names the frame the
+    /// tick draws again. Called on the thread that renders. A target that wraps
+    /// another passes it on.
+    fn tick_settled_notify(&self) {}
 
     /// Who decides when this surface's frames are shown: a fact of the host,
     /// fixed for the life of the target, which a renderer reads once when it
@@ -133,7 +236,8 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FramePacing {
-    /// The display: a present that waits for its refresh is the pacer.
+    /// The display: the swap chain gives room for a present as the display takes
+    /// one, and a host that hears of it starts no frame before (ADR-0495).
     #[default]
     Display,
     /// The compositor: the host withholds the next frame until the frame
@@ -151,8 +255,9 @@ pub enum FramePacing {
 /// and the next window's surface would then find no display. The host hands
 /// out its own connection instead, which lives as long as anything holds it:
 ///
-/// - **X11** and **Wayland**: the connection the host's windows are made on,
-///   so it answers the same display handle as every target of the host;
+/// - **Wayland**: the connection the host's windows are made on, and **X11**: one that only
+///   the graphics driver reads. Each answers the same display handle as every target of the
+///   host;
 /// - **Win32**, **AppKit**, **UIKit**, **Android** and **the web**: their
 ///   display handle, which carries no pointer;
 /// - **headless**: no display; it answers
@@ -162,7 +267,46 @@ pub enum FramePacing {
 /// A connection that answered a handle once answers the same one for as long
 /// as it is held, on any thread. Not implemented for a window's target, so
 /// passing one where the connection belongs does not compile.
-pub trait DisplayConnection: HasDisplayHandle + Send + Sync + 'static {}
+pub trait DisplayConnection: HasDisplayHandle + Send + Sync + 'static {
+    /// Whether the host waits for a window's swap chain before it starts a frame, by
+    /// the signal the chain gives as it has room for a present
+    /// ([`NewSwapChain::room`], ADR-0495).
+    ///
+    /// The presenter then never waits for that signal itself, which takes room
+    /// each time it is waited for, and hands it to the host. With `false`, the
+    /// default, the presenter waits for room as it takes the chain's next
+    /// image. Read when a surface's instance is made, and the same for as long as
+    /// the connection is held.
+    fn waits_for_room(&self) -> bool {
+        false
+    }
+}
+
+/// Which frames of a window are on no way to a present any more
+/// ([`SurfaceTarget::frames_settled_notify`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SettledFrames {
+    /// This one, which changed nothing: the window shows already what it drew.
+    Unchanged(FrameStamp),
+    /// This one, which was not drawn or not shown: it failed, its window was covered or
+    /// hidden, its surface was another, or a later frame took its place. What it was to
+    /// show is still to come.
+    Undrawn(FrameStamp),
+    /// Every one: none of the window's frames is on its way.
+    All,
+}
+
+impl SettledFrames {
+    /// The one frame it is about, where it is about one.
+    #[must_use]
+    pub const fn frame(self) -> Option<FrameStamp> {
+        match self {
+            Self::Unchanged(frame) | Self::Undrawn(frame) => Some(frame),
+            Self::All => None,
+        }
+    }
+}
 
 /// What a presenter read from its swap chain before a present: the platform's
 /// own record of when its earlier frames reached the screen, in the platform's
@@ -173,6 +317,12 @@ pub enum SwapChainStatistics {
     /// The presenter read nothing.
     #[default]
     None,
+    /// How many presents the swap chain made before this one, as the presenter
+    /// counted them, for a system that tells nothing of the kind: the present
+    /// about to be made is number `made + 1` of its swap chain, and a count
+    /// lower than the one before is a new swap chain. The X server names a
+    /// shown present by that number (its Present extension).
+    Presents(u64),
     /// A DXGI swap chain's counters.
     Dxgi(DxgiStatistics),
 }

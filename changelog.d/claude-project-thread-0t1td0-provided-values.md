@@ -9,5 +9,5 @@
 - `Focus`, `FocusScope` and `Actions` publish the focus parent and the action chain from their
   own elements; each mounts one element fewer.
 - `InheritedElementAccess::view_as_any` is replaced by `provided(type_id)` and `provided_types`,
-  and `InheritedBehavior::dependents` is no longer a public field (the `dependents()` method
-  stays). `StatelessBehavior` is no longer `Copy`.
+  and `InheritedBehavior::dependents` is no longer a public field. `StatelessBehavior` is no longer
+  `Copy`.

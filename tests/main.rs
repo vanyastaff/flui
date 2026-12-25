@@ -40,6 +40,10 @@ pub(crate) fn run_rows(family: &str, rows: &[(&str, fn())]) {
 #[cfg(all(feature = "testing", feature = "material"))]
 mod agent_workflow;
 
+// As above, and a build that keeps the places of its code, as one with debug assertions does.
+#[cfg(all(feature = "testing", feature = "material", debug_assertions))]
+mod agent_trail;
+
 // The GPU readback of update-only composited-layer commits; `#[ignore]`d without an adapter.
 mod composited_layer_update_readback;
 
@@ -60,6 +64,10 @@ mod facade_serde;
 #[cfg(feature = "testing")]
 mod facade_scenarios;
 mod facade_smoke;
+
+// `flui::testing` exists only with `testing`.
+#[cfg(feature = "testing")]
+mod host_events_app;
 
 // The GPU readbacks of two adjacent clipped slivers: at a whole-pixel scroll offset, in CI's
 // readback filter, and at a fractional one, which CI leaves out until the engine snaps edges

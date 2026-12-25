@@ -424,7 +424,8 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
     report.record_snapshot(&snapshot);
     assert_eq!(report.raster, Some(expected));
 
-    // 3. Verify flui_devtools::Capture ProducedFrame carries exact RasterCounters.
+    // 3. Verify flui_devtools::Capture ProducedFrame carries exact RasterCounters,
+    //    each holder's bytes included.
     let produced = capture.produced_frames_of(runtime.id());
     assert_eq!(produced.len(), 1, "{produced:?}");
     assert_eq!(produced[0].raster(), Some(expected));
@@ -463,7 +464,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
 /// Every raster counter an inline sink reports for the frame it presented rides the frame's
 /// `frame_telemetry` event, the captured [`ProducedFrame`] and the Chrome trace args under its
 /// own key. Every counter is distinct, so a key read into another field, or one the trace leaves
-/// out, shows.
+/// out, shows; a phase the frame did not run reaches neither as a time.
 ///
 /// Fails when the runtime does not take the inline sink's counters
 /// (`FrameSink::take_raster_counters`) before it records the frame, and when the capture or the
@@ -471,7 +472,10 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_the_trace() {
-    use flui_sdk::foundation::{GpuWork, RasterCounters};
+    use flui_sdk::foundation::geometry::{Point, Rect};
+    use flui_sdk::foundation::{
+        GpuWork, LayerFault, LeftOut, MemoryHolderKind, PhaseTime, RasterCounters,
+    };
 
     let mut counters = RasterCounters::default();
     counters.nodes_entered = 1;
@@ -480,19 +484,52 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     counters.region_passes = 4;
     counters.recording_cache_hits = 5;
     counters.recording_cache_evictions = 6;
-    counters.recording_cache_bytes = 7;
-    counters.pipeline_builds = 8;
-    counters.glyph_atlas_occupancy_permille = 9;
-    counters.texture_atlas_occupancy_permille = 10;
-    counters.inbox_wait_us = 11;
-    counters.raster_cpu_us = 12;
+    counters.memory.pinned = 7;
+    counters.memory.cache = 8;
+    counters.memory.transient = 9;
+    counters.memory.retained = 10;
+    counters.memory.budget = 11;
+    counters.pipeline_builds = 12;
+    counters.glyph_atlas_occupancy_permille = 13;
+    counters.texture_atlas_occupancy_permille = 14;
+    counters.inbox_wait_us = 15;
+    counters.raster_cpu_us = 16;
     counters.gpu = GpuWork::default()
-        .render_passes(13)
-        .pipeline_binds(14)
-        .bind_group_binds(15)
-        .draws(16)
-        .texture_copies(17)
-        .clip_masks(18);
+        .render_passes(17)
+        .pipeline_binds(18)
+        .bind_group_binds(19)
+        .draws(20)
+        .texture_copies(21)
+        .clip_masks(22)
+        .multisample_passes(23)
+        .sample_downgrades(24)
+        .texture_creations(25)
+        .bind_group_creations(95)
+        .uploaded_bytes(94)
+        .copied_bytes(101)
+        .resolved_bytes(102);
+    counters.ktx2_levels_decoded = 26;
+    counters.ktx2_images_refused = 27;
+    counters.memory.overrun = 28;
+    for (bytes, kind) in (29_u64..).zip(MemoryHolderKind::ALL) {
+        counters.memory = counters.memory.with_holder(kind, bytes);
+    }
+    counters.chunks_left_out = 98;
+    counters.first_left_out = Some(LeftOut::new(
+        LayerFault::External,
+        Rect::from_min_max(Point::new(12, 24), Point::new(48, 72)),
+    ));
+    counters.color_glyphs_unplaced = 99;
+    counters.svg_glyphs_drawn_as_fallback = 97;
+    counters.dashed_strokes_drawn_solid = 96;
+    counters.scene3d_viewports_clamped = 98;
+    counters.shader_images_missing = 95;
+    // An offscreen frame's steps: it plans, blits, draws no overlay and
+    // presents nothing, so those four stay unrun.
+    counters.phases.record = PhaseTime::Micros(91);
+    counters.phases.lower = PhaseTime::Micros(92);
+    counters.phases.replay = PhaseTime::Micros(93);
+    counters.phases.submit = PhaseTime::Micros(94);
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
     host.attach(&SizedBox::new(32.0, 32.0))
@@ -524,7 +561,11 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         "region_passes",
         "recording_cache_hits",
         "recording_cache_evictions",
-        "recording_cache_bytes",
+        "memory_pinned_bytes",
+        "memory_cache_bytes",
+        "memory_transient_bytes",
+        "memory_retained_bytes",
+        "memory_budget_bytes",
         "pipeline_builds",
         "glyph_atlas_occupancy_permille",
         "texture_atlas_occupancy_permille",
@@ -536,8 +577,68 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         "draws",
         "texture_copies",
         "clip_masks",
+        "multisample_passes",
+        "sample_downgrades",
+        "texture_creations",
+        "ktx2_levels_decoded",
+        "ktx2_images_refused",
     ];
     for (value, key) in (1_u64..).zip(keys) {
         assert_eq!(args[key].as_u64(), Some(value), "{key}: {args}");
+    }
+    assert_eq!(args["bind_group_creations"].as_u64(), Some(95), "{args}");
+    assert_eq!(args["uploaded_bytes"].as_u64(), Some(94), "{args}");
+    assert_eq!(args["copied_bytes"].as_u64(), Some(101), "{args}");
+    assert_eq!(args["resolved_bytes"].as_u64(), Some(102), "{args}");
+    assert_eq!(args["chunks_left_out"].as_u64(), Some(98), "{args}");
+    assert_eq!(
+        args["first_left_out_kind"].as_str(),
+        Some("external"),
+        "{args}"
+    );
+    assert_eq!(args["first_left_out_x"].as_i64(), Some(12), "{args}");
+    assert_eq!(args["first_left_out_y"].as_i64(), Some(24), "{args}");
+    assert_eq!(args["first_left_out_width"].as_i64(), Some(36), "{args}");
+    assert_eq!(args["first_left_out_height"].as_i64(), Some(48), "{args}");
+    assert_eq!(args["color_glyphs_unplaced"].as_u64(), Some(99), "{args}");
+    assert_eq!(
+        args["svg_glyphs_drawn_as_fallback"].as_u64(),
+        Some(97),
+        "{args}"
+    );
+    assert_eq!(
+        args["dashed_strokes_drawn_solid"].as_u64(),
+        Some(96),
+        "{args}"
+    );
+    assert_eq!(
+        args["scene3d_viewports_clamped"].as_u64(),
+        Some(98),
+        "{args}"
+    );
+    assert_eq!(args["shader_images_missing"].as_u64(), Some(95), "{args}");
+    assert_eq!(args["memory_overrun_bytes"].as_u64(), Some(28), "{args}");
+    for (value, kind) in (29_u64..).zip(MemoryHolderKind::ALL) {
+        let key = format!("memory_{}_bytes", kind.name());
+        assert_eq!(args[key.as_str()].as_u64(), Some(value), "{key}: {args}");
+    }
+    for (key, value) in [
+        ("raster_record_us", 91),
+        ("raster_lower_us", 92),
+        ("raster_replay_us", 93),
+        ("raster_submit_us", 94),
+    ] {
+        assert_eq!(args[key].as_u64(), Some(value), "{key}: {args}");
+    }
+    for key in [
+        "raster_plan_us",
+        "raster_blit_us",
+        "raster_overlay_us",
+        "raster_present_us",
+    ] {
+        assert!(
+            args.get(key).is_none(),
+            "a step not run has no {key}: {args}"
+        );
     }
 }

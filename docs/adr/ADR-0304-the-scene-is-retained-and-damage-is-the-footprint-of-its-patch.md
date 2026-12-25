@@ -23,6 +23,11 @@
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) for §4's kernel (one device pixel added for a paragraph
   and for each moving translation on a chain) and its stored bound under a scale below 1, and §9's
   bits of `RasterKey` only.
+  [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md) for §9's clause
+  that a font-source switch advances `ResourceEpoch` only: each source has an epoch, which a reset of
+  its fonts advances.
+  [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §5 and §6 for the
+  kernel a filter adds (§4) and the closures of a filter (§6) only.
 - **Amends:** [ADR-0006](ADR-0006-c-ir-record-replay-seam.md) §1 and §6 (a chunk's IR outlives the
   frame under a recording key; replay determinism becomes load-bearing and gains its test);
   [ADR-0276](ADR-0276-a-follower-takes-its-leaders-full-transform-and-may-hide-with-its-clips.md)
@@ -44,10 +49,22 @@
   scene); [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (a replaced value
   is released after the owner's state commits); [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
   §4 and §6 (float cache keys by canonical bits; covering bounds round outward);
+  [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)
+  (what §4's stored bound keeps for the chain above its node);
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the lineage mint is a granted `counter`)
 - **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
   the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
-  through recorded its background again.
+  through recorded its background again. 2026-12-23: §4 has a node's stored bounds and kernel follow
+  from the version alone; they grew by the maximum and shrank only when the node was published
+  again. §8's writer releases what a refused update gave up with the next apply, no longer only
+  when a patch opens. §4 has a chain take each transform by what it makes of the plane, as the
+  renderer does; it multiplied the matrices with their depth, and a clip under a map that turns
+  its sides keeps the pixels beside the corner of what it shows, as does a box a display list cut by
+  its own clips, whose extent took no account of them. §9's walk steps over effects with
+  what they hold and over blocks of siblings of every kind; it stepped over blocks of chunks alone.
+  2026-12-24: §7 reads the watched leaders the patch may have moved, and no longer each of them; §4
+  has a stored bound hold under any upright scale above its node, where it took one below 1 as 1,
+  and a blur reach as far along the axis a map stretches less as along the other.
 
 ## Context and problem statement
 
@@ -87,7 +104,8 @@ what exists?
 - Identity is a typed ID with a generation; no counter wraps.
 - No non-finite geometry is published; a rectangle that cannot be computed widens damage, never
   narrows it.
-- A panic in paint changes no published state (ADR-0062).
+- A paint pass that unwinds changes no published state (ADR-0062); a render object's paint panic
+  is contained in its node, and the pass commits with its box filled (ADR-0478).
 - The full comparison stays available as an oracle for the incremental one.
 
 ## Considered options
@@ -120,7 +138,7 @@ struct NodeRecord {
     depth: u32,
     placement: Placement,                                  // in the parent's slot space
     content: Arc<BoundaryContent>,
-    subtree_bounds: Bounds,                                // §4
+    drawn: Scope,                                          // its box, how far a blur in it reaches, its kernel: §4
 }
 pub struct SceneNode<'a> { lineage: Lineage, record: &'a NodeRecord }   // read through a version
 ```
@@ -256,7 +274,8 @@ impl SceneWriter<'_> {
     pub fn chunk(&mut self, owner: RenderId, ordinal: u32, version: ContentVersion,
         commands: &mut DisplayList) -> Arc<Chunk>;
     // a composited-layer update: `content`'s stream shared, the named effects replaced;
-    // a refused one leaves its layers with the owner until the next patch opens
+    // a refused one leaves its layers with the owner, which drops them with what the next
+    // apply or completion releases, or when the next patch opens
     pub fn with_effects(&mut self, content: &BoundaryContent,
         replaced: impl IntoIterator<Item = (EntryIndex, Layer)>)
         -> Result<Arc<BoundaryContent>, EntryIndex>;
@@ -275,9 +294,10 @@ read), an unknown or stale id, a retired node a slot still names, a node named b
 slot that names its own ancestor (found by walking up from the parent, at most as many nodes as
 the version holds) and a depth past `u32`. `apply` runs no code the scene does not own and hashes
 nothing: its working sets are slot-indexed, kept by the owner and cleared per patch. A republished
-content costs the slots it gains or loses, since a child named before and after keeps its parent
-unwritten. On `Ok` it hands back, beside the new id, the version it replaced and the contents a
-fold of the pending log let go of (§7), to drop once the owner is free. On `Err` the version and
+content reads its old and its new slots and writes only the children it gains or loses, since a child
+named before and after keeps its parent; one that keeps its predecessor's stream reads none. On `Ok`
+it hands back, beside the new id, the version it replaced and the contents a fold of the pending log
+let go of (§7), to drop once the owner is free. On `Err` the version and
 the pending log are as they were, and the node ids and content
 versions minted for the refused patch stay spent.
 
@@ -313,36 +333,71 @@ version before and after it:
   frame. The followers of a republished
   boundary pair with its old ones in one pass over each side's links (`follower_pairing_reads`).
 
-A subtree's footprint is its `subtree_bounds` mapped through the chain to the surface, grown by
-its kernel and rounded outward (ADR-0098 §6). A node's `subtree_bounds`, in its own space, covers
-its content's bounds and each child's `subtree_bounds` mapped through the child's placement and the
+A subtree's footprint is its stored bound (`NodeRecord::drawn`) mapped through the chain to the surface, grown by
+its kernel and rounded outward (ADR-0098 §6). A node's bound, in its own space, covers
+its content's bounds and each child's bound mapped through the child's placement and the
 effects above its slot. Its kernel is how far, in device pixels, the filters in the subtree spread
 past those bounds once mapped: the renderer takes a blur or morphology kernel in physical pixels
 whatever the transform, so a bound in the boundary's space, which a shrinking ancestor shrinks,
 cannot hold it; a magnifier scales the kernel it takes, with the source pixel its input covers in
 part, which it reads whole, and a transform filter that is not a uniform scale has no kernel bound
-inside its boundary. A filter adds its own kernel to the maximum of its
-children's, so kernels sum along a chain and take the maximum across siblings; inside a boundary a
+inside its boundary. A blur a draw carries, a shadow's or a mask's, is measured in the units of its
+space and is in the bound, and how far it reaches is kept beside the bound as well: the renderer
+blurs as wide on both axes as the chain stretches the longer one, so a map that scales the axes
+apart grows what it takes along the other axis by the rest of that reach. A filter adds its own
+kernel to the maximum of its children's, so kernels sum along a chain and take the maximum across
+siblings; inside a boundary a
 filter moves what it takes and leaves its spread to the kernel, and a clip over a scope with a kernel
-bounds it by the clip, its kernel spent. `Publish`
-recomputes both from the children (O(children)); every other change grows the ancestors'
-bounds by union and their kernel by maximum
-up to the root (O(depth)) and never shrinks them, so a footprint can over-report and never
-under-report. A clip on the chain from the surface to a node cuts the node's footprint by the whole
+bounds it by the clip, its kernel spent. Both follow from the version alone, whatever patches led to
+it: a boundary that drew far away once, or held a motion track its producer has taken out, weighs on
+no later footprint. A track weighs for as long as the content holds it, settled or not
+([gap](../gaps.md#a-settled-motion-track-can-stay-in-the-scene)). A patch refits the nodes whose
+content, transform or children's bounds it changed, deepest first. Content that changed is folded
+over its effects and slots, O(entries). Where the content stands, the change of a child is taken on
+its own, O(depth), as long as another part of the parent reaches as far as the child did on each side
+the child gave up, and blurs as wide where the child gave that up: the parent's bound lies further out
+there, or one of the few entries next to its slot holds it too, as the rows of a list do. Otherwise the
+parent is folded, and so it is when the child's kernel changed, when it begins or ends to blur, when
+a map that mixes the four sides, one that scales the axes apart where anything blurs, a filter or a
+clip that cuts the child away stands above its slot, and when half of the parent's effects and slots changed at once
+(`bounds_reads` counts the effects and slots read). A fold on each change would be exact and simple,
+and reads a list of 10,000 rows for a row that repaints inside it; bounds that only grow, as this
+record had them, read O(depth) and keep every place a boundary ever drew; an extreme kept for each
+side over the slots, in a tree beside the content, answers any change in O(log entries), and makes
+each content carry and copy that tree whether or not a child ever draws back. The refit pays the fold
+only for the child that alone held a side
+([gap](../gaps.md#a-child-that-alone-held-a-side-folds-its-parent)). A footprint is a rect over what
+may be scattered or turned, so it can over-report and never under-reports. A clip on the chain from
+the surface to a node cuts the node's footprint by the whole
 pixels it touches once mapped to the surface, since
 an anti-aliased clip's edge can show content in a pixel it covers in part (for a hard clip,
-which snaps, that is an over-report). A clip inside a node's own content cuts the node's stored
-bound in the node's space, where the device scale is not known: a cut that leaves something is
-exact, and rounding it once mapped matches the pixels; a clip that cuts the content away whole
-keeps the strip of itself within one device pixel of the content, a pixel the two can share. The
-strip's width is one pixel over the least scale of the maps between the clip and the surface that
-the footprint knows: the node's own content for its stored bound, which the cull and the
-footprint of a placed or slotted node read, and the whole chain for the footprint of an entry of
-the content; a follower's map counts at the scale it resolves to, and a map that moves the plane
-out of itself keeps the whole clip. A stored bound takes the chain above its node at a scale of 1
-or more ([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). A
-child's growth takes its own strip, which the fold of a parent's content can leave out where
-the parent's other content already meets the clip: an over-report, as any growth may be. The
+which snaps, that is an over-report). A clip inside a node's own content cuts what it holds in the
+space of the clip, and keeps there what a pixel of the surface can show of the two: a pixel's reach
+along each axis of that space is read from the map to the surface that the footprint knows. Where
+the map keeps the sides of a rect upright, a pixel that touches the clip and the content touches
+what they share, and the cut is exact. Where it turns, a pixel can touch both beside a corner of
+that, so what is kept grows by that reach, within the clip. Where they share nothing, what is kept is the
+strip of the clip within that reach of the content, and nothing where the clip stands further. A blur is in
+the content by then, as far as the renderer takes it on the surface, and a cut spends it; a perspective
+bounds no reach and keeps the whole clip. A display list is cut the same way by the clips it
+records, in its own space and with no map to read: its extent holds the box a draw and its clips
+share, or a strip of the clip where they share nothing. An upright pixel that touches the two
+touches that box or that strip whatever its size, since the three meet on each axis. One that is
+turned there touches the two beside it, within the pixel's reach. So a map that turns what it takes
+first grows each box by that reach, a box a node stores as one read from a list. A footprint of an
+entry of the content knows the whole chain, but for what an effect a patch only composites again
+holds, which is folded once for both versions. A node's stored bound, which the cull and the footprint
+of a placed or slotted node read, knows the content's own maps, and what it keeps of a clip holds
+under any upright scale above the node (ADR-0517); a turn above it grows it where it is read. A clip
+that cuts a blur, and a clip layer that cuts what it holds under a turn inside the content, it keeps
+whole. A box that a display list or a child node cut under such a turn, or an effect read alone, it
+cannot measure for the chain above: that grows by what a pixel no wider than a unit of the node's
+space reaches, where one under a scale below 1 is wider
+([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). A
+follower's map counts as it resolves. A chain takes
+each transform as the renderer does, by what it makes of the plane: two turns out of the plane, one
+inside the other, flatten one after another and do not add up as their product would (ADR-0437). A
+follower and its leader are placed by the same chains, so one stands where the other is drawn. The
 engine culls with the
 same bounds. A chain, placement or
 bound that is not finite makes the frame `Full(NonFinite)`; a singular chain draws nothing and
@@ -497,9 +552,9 @@ boundary's content into an emptied one
 layer vector and `Arc` reused, and its stream's `Arc` and vectors too while the emptied content
 kept a stream of its own (each emptied content keeps bounded room; `flui-layer`'s
 `ARCHITECTURE.md` names the caps), and writes each run into an emptied chunk
-(`SceneWriter::chunk`), which hands the run's buffer the chunk's emptied command list for the
-canvas to record the next run into (`Canvas::record_into`); a chunk someone else still
-holds is dropped, never emptied.
+(`SceneWriter::chunk`): the run is moved into the chunk's own command list and leaves the canvas its
+buffers (`DisplayList::refill`), which records the next run into them (`Canvas::record_into`); a
+chunk someone else still holds is dropped, never emptied.
 Buffers come back with the completion while only the `Copy` id crosses up (ADR-0045 §1). A refused
 submit changes nothing: the next publication's damage still starts at `acked`.
 
@@ -544,24 +599,29 @@ the patch where it now freezes the per-frame tree
 overlay, republished when the overlay's numbers change; the overlay-style probe, input regions,
 leader watches and follower hit-test placement read the applied version. The runtime reports it to
 `PipelineOwner::scene_applied`, which reads off it each follower's transform for hit-testing and
-input regions (`SceneVersion::follower_transform`, the resolution the engine draws by) and each
-watched leader's geometry (`leader_size`, `leader_origin`, and `leader_placement`, the map onto
-the surface and the clips on its chain); the runtime then probes the overlay
+input regions (`SceneVersion::follower_transform`, the resolution the engine draws by) and the
+geometry of the watched leaders the patch may have moved (`WatchedLeaders`, which compares the
+version with the one before it; `leader_size`, `leader_origin`, and `leader_placement`, the map
+onto the surface and the clips on its chain); the runtime then probes the overlay
 style (`SceneVersion::find_annotation`) and collects the input regions. A device-pixel-ratio
 change re-records every chunk,
 as the captures are dropped today (`paint.rs:116-120`), and changes the root placement:
 `Full(SurfaceChanged)`.
 
 A frame whose paint emits nothing applies no patch and publishes nothing: the version the raster
-side holds is what the window shows, so an idle frame costs no submit. Two frames publish the
+side holds is what the window shows, so an idle frame costs no submit. These frames publish the
 current version again with nothing painted, its damage still counted from the acknowledged base:
-the retry of a version the surface withheld (§7), and a frame of an external texture. A texture
+the retry of a version the surface withheld (§7), a frame of an external texture, the frame a
+window that lost what it showed is owed, and the frame a window whose background changed is owed,
+which publishes a version of its own with the new background and full damage (ADR-0469 §1). The
+last three are one answer, `PresentationState::owes_publication`, which every frame gate reads
+beside tree work. A texture
 frame or retirement waits in the presentation's `TextureRegistry` and wakes the runtime, as
 Flutter's `markTextureFrameAvailable` schedules a frame. The held version owes a publication for
 it when it was applied for the target the pipeline now lays out for, the window has not refused
 it, and a retirement waits or an attached entry of the version draws a texture with a pending
 frame (`PresentationScene::owes_texture_frame` over `TextureRegistry::has_updates_for` and
-`SceneVersion::draws_texture`). That one answer is what the runner's gate counts as tree work
+`SceneVersion::draws_texture`). That answer, through `owes_publication`, is what the runner's gate counts as tree work
 (`UiRuntime::has_pending_tree_work`, under the holds tree work has: not hidden, no dropped-frame
 backoff, not saturated, device not given up), what admits the presentation's segment and what the
 frame republishes for. So a frame fed while the previous one renders, after the host took the
@@ -584,10 +644,14 @@ repaints for a frame; its leaf repaints only when it is given another texture
 (`crates/flui-widgets/src/image/texture.rs`, `crates/flui-runtime/src/ui_runtime/frame.rs`).
 
 §9. **The raster side retains recordings and redraws a region rect by rect or under its box,
-whichever costs less.** The engine walks the held version and culls nodes by their subtree
-footprint and chunks by their bounds, each through the chain above it, a run of chunks under one
-parent (the boundary itself or one effect) by the union of their bounds a block at a time; chunks
-that each sit under an effect of their own share no block and are culled one by one. A partial
+whichever costs less.** The engine walks the held version and steps over what cannot land in the
+damage: a chunk by its bounds, a child boundary by its subtree footprint, and an effect with
+everything under it by what they draw together, each through the chain above it. Many siblings, the
+entries of one parent (the boundary itself or one effect), are stepped over a block at a time, by
+the union of what each block draws. An effect that holds a child boundary or a follower is entered,
+since what they draw is its version's to know and not its content's, and slots are asked about one
+by one for the same reason. What an effect draws is kept in the space around it, whatever maps that
+space, so a clip that cuts any of its content counts there whole. A partial
 frame redraws its `Region` in one pass per rect, at most `Region::MAX`, or in one pass under the
 region's bounding box, counted as `region_passes`: each pass clears its rect under that rect's
 scissor and redraws
@@ -598,40 +662,47 @@ with culling per rect breaks it: the pixels between the rects are cleared and no
 and blended twice.
 
 The choice is made each time the damage is closed over its backdrop readers, at most
-`Region::MAX` rounds a frame, from a walk of the version culled by the bounding box
-(`crates/flui-engine/src/frame/region_cost.rs`). For each chunk it reaches, the walk counts its commands
-and the rects its device bounds meet, `m`, and predicts:
+`Region::MAX` rounds a frame (`crates/flui-engine/src/frame/region_cost.rs`). A pass over a rect is
+priced from the chunks that rect reaches, in units of one replayed command:
 
 ```text
-per rect  = Σ commands · m + PIXEL_COST · Σ rect area + PASS_COST · rects
-box       = Σ commands     + PIXEL_COST · box area    + PASS_COST
+pass(rect) = Σ (commands + CHUNK_COST) over the chunks reached + PIXEL_COST · area + PASS_COST
+per rect   = Σ pass(rect)
+box        = pass(bounding box)
 ```
 
-The cheaper is taken, the rects on a tie. A chunk meets at most every rect, so the rects cost at
-most `(rects − 1) · C` commands more than the box, `C` being every command of the version, summed
-once per version from each boundary's own count, which its content takes when it is built, with no
-cull: when `PIXEL_COST · (box area − Σ rect area)
-− PASS_COST · (rects − 1)` is at least that, the rects are taken without the walk. An effect costs
-only through the commands under it: what a pass pays for each effect it reaches (a backdrop
+The cheaper is taken, the rects on a tie. One walk of the version, culled by every rect at
+once, prices the rects. The box replays at least the chunks they reach, so when those and the box's
+pixels already cost as much as the rects, the box is not walked; otherwise its walk stops at the
+chunk that brings it to their cost. Each walk still tests every child boundary once: over 3 600
+boundaries planning took 0.3 to 0.8 ms of CPU in the
+`region_cost` bench. An effect costs only
+through the chunks under it: what a pass pays for each effect it reaches (a backdrop
 snapshot, a save-layer's offscreen, an opacity group) is not weighed, so the rule prices a region
-over many effects as if they were free, which is part of the hypothesis. When the box is taken it is closed again, since it can
+over many effects as if they were free. When the box is taken it is closed again, since it can
 meet readers the rects did not, until one rect is owed or the rects win; a closure that has not
 settled after `Region::MAX` rounds becomes a full frame. With the rects, a reader in the gap
 between them, which no rect meets, is left as the last frame drew it. The precedents are Flutter,
 whose raster cache redraws one bounding rect of the frame's damage, and Chromium, whose compositor
-keeps a few damage rects or their union. Neither rule alone fits what was measured under lavapipe: on the `raster_share` bench at 1200², two cells in
-opposite corners of a 60 × 60 grid redraw 0.12 % of the surface in 4.2 ms per rect against 95 % in
-90 ms under the box, which replays the 7 000 chunks inside it; at 512² over one chunk of 20 000
-rects, eight small rects cost 81 ms per rect against 25 ms under the box, which replays the chunk
-once instead of eight times. `PIXEL_COST` (0.15 commands a pixel), `PASS_COST` (500 commands) and
-the cap `Region::MAX` are hypotheses fitted on lavapipe so that every measured case picks the
-faster plan (the `raster_share` bench's region rows and
-`a_region_is_redrawn_the_way_predicted_cheaper`); a desktop and a tiling mobile GPU are
-owed a run ([docs/gaps.md](../gaps.md#accepted-adr-sections-not-built-yet)). The decision walk
-costs under 1 ms at the bench's largest box, and nothing for a region of one rect or one whose
-box cannot win, two corner cells of the 60 × 60 grid among them. A chunk that
+keeps a few damage rects or their union. Neither rule alone fits what was measured: in the
+`region_cost` bench of `flui-engine` on an RTX 3070 Ti, two cells in opposite corners of a 60 × 60
+grid at 1200² cost 0.24 ms of CPU and GPU time per rect against 3.5 ms under the box, and eight
+spread rects over one chunk of 20 000 rects cost 5.2 ms per rect against 0.85 ms under the box, which
+replays the chunk once instead of eight times.
+
+`CHUNK_COST` (40 commands), `PIXEL_COST` (0.015) and `PASS_COST` (2 000) are fitted to that bench
+under Direct3D 12 on an RTX 3070 Ti and an Intel UHD Graphics 770, over six flat scenes with five
+damages each; three scenes of rounded cards and one of nested boundaries were kept out of the
+fit. The weights are a compromise: a pixel costs the integrated GPU several times what it costs the discrete one. The
+fits give a chunk 33 to 57 commands, a pixel 0.002 on the discrete GPU and 0.016 on the integrated
+one, and a pass 1 200 to 3 000; a chunk from 20 to 60 and a pixel from 0.012 to 0.015 pick the same
+plans. Over the 50 cases the plan taken is more than 5%
+slower than the other in three on the discrete GPU and two on the integrated one, at worst by 28% on
+each; the weights fitted on lavapipe, with no price for a chunk, miss in twelve and six, at worst by
+a factor of 6.1 and 2.9. The cap `Region::MAX` is not fitted, and a tiling
+mobile GPU is owed a run ([docs/gaps.md](../gaps.md#accepted-adr-sections-not-built-yet)). A chunk that
 meets several rects and has no kept recording is recorded once per pass; recording it once and
-splicing it into the later passes is not built, since on that bench no chunk was recorded in more
+splicing it into the later passes is not built, since on the `raster_share` bench no chunk was recorded in more
 than one pass ([docs/gaps.md](../gaps.md#accepted-adr-sections-not-built-yet)).
 
 A chunk's IR outlives the frame in a recording cache:
@@ -653,8 +724,10 @@ opacity it is entered at is not in it, since a translucent layer records into a 
 and is composited at replay. The scissor, the SDF clip and the clip chain it is entered under are
 not in it either: ADR-0306 §2 records a chunk with none of them and applies the entry's where the recording
 is spliced, so a chunk scrolled by whole pixels under a fixed clip replays. A chunk under a
-projective transform is not cached. `ResourceEpoch` advances when texels a recording names move: a
-glyph-atlas or image-atlas reset or eviction, device recovery and a font-source switch. No kept recording reads the surface
+projective transform is not cached. `ResourceEpoch` advances when every recording goes at once: a
+font-source switch, whose new glyph atlas packs from its first texel, and a raster panic (§10). A
+rebuilt device brings a new painter, whose recording cache starts empty. A glyph or image evicted or placed again leaves it: a recording holds the generation of
+each glyph and image it names, and its splice misses when one changed (ADR-0461 §3). No kept recording reads the surface
 format (a backdrop, which does, is a draw item and is never kept), so a format change keeps them.
 A chunk's recording is captured only when the chunk is drawn under one key on a second frame:
 capture copies every arena the chunk appended, and a chunk drawn once (every chunk of a first
@@ -676,9 +749,12 @@ the candidates with the recordings. Flutter's second rule, which
 skips a picture too simple to be worth caching, is not taken: the measured frames capture nothing
 once admission waits for a second draw, so it has nothing left to save there. An admitted entry
 is inserted only after its recording completed and placed every glyph it asked for; a refused
-capture starts its key over as a candidate. Eviction is least recently rastered first under a byte budget (a hypothesis), and a presentation's
-entries go when its slot detaches. Counters: `recording_cache_bytes`, `recording_cache_hits`,
-`recording_cache_evictions`. A chunk has one parent entry, so it never straddles an effect scope,
+capture starts its key over as a candidate. Eviction is least recently rastered first, by the
+engine's memory ledger and its one budget
+([ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)),
+and a presentation's entries go when its slot detaches. Counters: `recording_cache_hits` and
+`recording_cache_evictions`; the cache's bytes are the `Recordings` holder of
+`RasterCounters::memory`. A chunk has one parent entry, so it never straddles an effect scope,
 and a destination-reading chunk across a pass's rect is redrawn whole because the damage is
 closed over it (§6): the renderer keeps no straddle self-heal. The raster side draws one form. A
 scene authored by hand is a `LayerTree` that `Scene::new` converts into a version
@@ -689,7 +765,7 @@ A texture frame or retirement drained with a publication (`RasterHost::submit`; 
 changed, the held version §8 publishes for it) damages the device
 footprints of that texture's users in the version it draws, closed under §6
 (`SceneVersion::texture_damage`, which reads the texture-user index and works in a
-`TextureDamageScratch` the host keeps between frames); a texture no entry draws damages nothing.
+`RedrawScratch` the host keeps between frames); a texture no entry draws damages nothing.
 Damage already `Full` takes no union, and the union is held to the threshold the publication's
 damage was (`RasterBase::thresholded`, which `damage_for` answers through). A frame that carries a
 texture frame and is not shown loses neither: a frame superseded in the slot's inbox folds its
@@ -706,7 +782,7 @@ a frame whose numbers hold still damages nothing.
 
 | Point | What holds after it |
 |-------|---------------------|
-| A panic in one boundary's paint | The pass commits nothing (ADR-0062): no patch is applied, the version and log are unchanged, the paint queue keeps the boundary, and the next publication's damage still starts at `acked`. Ids and content versions minted for the failed pass stay spent and are never reissued. |
+| A paint pass that unwinds (a render object's own paint panic is contained in its node, ADR-0478) | The pass commits nothing (ADR-0062): no patch is applied, the version and log are unchanged, the paint queue keeps the boundary, and the next publication's damage still starts at `acked`. Ids and content versions minted for the failed pass stay spent and are never reissued. |
 | A refused patch (`SceneError`) | A defect in the producer: a debug build panics with `BUG:`. A release build calls `renew(Rebuilt)`, the pipeline owner drops its boundary records and marks the root for a full paint, the frame is not presented, and a frame is requested; that frame publishes `Full(Resync(Rebuilt))`. A second refusal in a row is a defect the rebuild did not cure: that frame fails without asking for a retry, and the next frame waits for a change (`a_second_refusal_in_a_row_asks_for_no_retry`). |
 | `seq` exhausted | `IdMint` refuses with `IdExhausted` (it never wraps), `apply` returns `VersionsExhausted`, and the refused-patch path renews the lineage, so `seq` starts over where no old version can equal a new one; a renewal with sequence left runs it on. |
 | Owner retirement | Published versions stay valid on the raster side until the presentation's slot detaches; a new owner has a new lineage, so its first publication is `Full(FirstFrame)` and no recording of the old lineage is replayed for it. |
@@ -724,8 +800,9 @@ consecutive versions. The patch damage must cover the diff damage.
 
 ### Consequences
 
-- Good, because a frame costs O(patch) in paint, damage and recording, plus O(followers × depth)
-  for follower resolution and O(filtered × depth) for the closure; nothing walks the whole scene.
+- Good, because a frame costs O(patch) in paint and recording, and in damage O(patch) plus
+  O(followers × depth) for follower resolution, O(filtered × depth) for the closure and one fold of
+  the effects and slots of each parent §4 names; nothing walks the whole scene.
 - Good, because two distant changes repaint two rects, and a boundary holding a follower and the
   performance overlay stop being repainted or damaged every frame.
 - Good, because the pixels redrawn, the damage reported and the filter reads come from one function.
@@ -735,7 +812,9 @@ consecutive versions. The patch damage must cover the diff damage.
   the owner and raster threads, and a table `flui-layer` has to write and test itself.
 - Bad, because the contract spans `flui-layer`, `flui-rendering`, `flui-runtime`, `flui-app` and
   `flui-engine` and changes as one.
-- Bad, because grow-only bounds and a folded log over-report, which costs pixels, and the recording
+- Bad, because a child that draws back from a side it alone held has its parent folded over all its
+  effects and slots, on every frame it shrinks (§4).
+- Bad, because bounding rects and a folded log over-report, which costs pixels, and the recording
   cache costs memory under a budget still to measure.
 - Good, because a retry after an unshown frame republishes the held version and re-records
   nothing (§7), where ADR-0068 §3 repainted the whole tree.
@@ -768,11 +847,14 @@ consecutive versions. The patch damage must cover the diff damage.
   `a_lost_completion_over_reports_and_never_under_reports`,
   `a_surface_change_in_the_log_publishes_full`); and the property test
   `patch_damage_covers_diff_damage`, which runs random trees, marks, moves and followers against the
-  §11 oracle and fails on a planted patch that drops one operation's footprint. The existing
+  §11 oracle and fails on a planted patch that drops one operation's footprint;
+  `stored_bounds_are_a_function_of_the_version`, which compares the bounds of random patched trees
+  with those of the same scene published at once; and the `scene_bounds_follow_the_scene` table (a
+  settled track and a child that drew back leave their ancestors as small as they are). The existing
   `union_table` and `bounds_round_outward_with_aa_margin` (`scene_snapshot.rs:213`, `:227`) are
   rewritten for `Region`.
 - `flui-rendering` (to be added): `a_clean_boundary_emits_no_operation`,
-  `a_paint_panic_applies_no_patch_and_keeps_the_presented_version`,
+  `a_paint_pass_that_unwinds_applies_no_patch_and_keeps_the_presented_version`,
   `a_boundary_holding_a_leader_is_retained`,
   `a_boundary_painted_alone_reads_the_anchor_its_parent_gave_it`. The existing
   `retained_frames_match_a_full_repaint_over_random_trees_and_marks`
@@ -818,13 +900,13 @@ consecutive versions. The patch damage must cover the diff damage.
   `the_candidate_table_stays_bounded`, `stable_keys_are_admitted_under_churn`,
   `a_cached_chunk_replays_the_command_stream_it_recorded`
   (ADR-0006 §6), `a_chunk_moved_by_whole_pixels_hits_the_recording_cache`,
-  `an_atlas_reset_misses_every_cached_recording`, `the_renderer_kernel_stays_inside_read_closure`,
+  `an_atlas_reset_misses_the_recordings_that_name_its_texels`, `a_blurs_reach_stays_inside_its_read_closure`,
   `a_base_mismatch_renders_full`,
   `a_raster_panic_renders_the_next_frame_in_full`, and the readback row
   `region_frames_match_a_full_frame`, whose two damaged rects sit in opposite corners with
   translucent content between them, so a plan that clears the gap without redrawing it, or blends
   it twice, fails; `a_region_is_redrawn_the_way_predicted_cheaper`, whose cases fail with the
-  plan fixed to either shape, and `a_heavy_chunk_redraws_a_region_under_its_bounding_box`. The
+  plan fixed to either shape, and `a_region_redrawn_under_its_bounding_box_matches_a_full_frame`. The
   existing
   `latest_frame_wins_and_superseded_damage_folds_into_the_survivor`
   (`crates/flui-engine/tests/executor.rs`) and
@@ -879,8 +961,8 @@ consecutive versions. The patch damage must cover the diff damage.
 
 ### 3. A retained scene changed by typed operations (chosen)
 
-- Good, because paint, damage and recording are each O(patch), and the raster side needs only the
-  version and its base.
+- Good, because paint and recording are each O(patch), damage adds only the folds §4 names, and the
+  raster side needs only the version and its base.
 - Good, because footprints are computed where the structure is, before the hand-over, and the full
   diff stays as an oracle for them.
 - Bad, because it adds a persistent structure and its invariants (parent, depth, links, bounds) to
@@ -897,6 +979,6 @@ consecutive versions. The patch damage must cover the diff damage.
 - The measurements cited are `flui-engine`'s `damage_scissor` bench (ADR-0061), `flui-layer`'s
   `damage_diff` bench (`crates/flui-layer/ARCHITECTURE.md:172-173`) and `flui-app`'s
   `raster_share` bench.
-- Revisit `Region::MAX`, the region cost's `PIXEL_COST` and `PASS_COST` (§9), the pending log's 16 entries and the
+- Revisit `Region::MAX`, the region cost's three weights (§9), the pending log's 16 entries and the
   recording cache's budget and admission threshold when the `caret_blink_in_10k_list` counts or a
   readback bench show another value wins; each is a constant, not a contract.

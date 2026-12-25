@@ -63,10 +63,19 @@ fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [
         ))),
         1 => {
             let scale = 0.5 + rng.unit() * 1.5;
+            // What is drawn lies in a plane, whatever depth it is given.
+            let depth = if rng.chance(10) { 0.0 } else { 1.0 };
+            // Out of the plane, a chain of layers is not the product of its
+            // matrices: each drops the depth its own gives (ADR-0437).
+            let turn = if rng.chance(30) {
+                Matrix4::rotation_y(rng.signed(1.2))
+            } else {
+                Matrix4::rotation_z(rng.signed(1.0))
+            };
             Effect::from(TransformLayer::at_rest(
                 Matrix4::translation(rng.signed(40.0), rng.signed(40.0), 0.0)
-                    * Matrix4::rotation_z(rng.signed(1.0))
-                    * Matrix4::scaling(scale, scale, 1.0),
+                    * turn
+                    * Matrix4::scaling(scale, scale, depth),
             ))
         }
         2 => {

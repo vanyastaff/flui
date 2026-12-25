@@ -17,7 +17,7 @@ use flui_foundation::ElementId;
 use flui_interaction::events::PointerEvent;
 use flui_platform::PlatformInput;
 use flui_rendering::pipeline::PipelineCell;
-use flui_view::__runtime::ElementTree;
+use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 
@@ -161,6 +161,11 @@ impl WidgetHost {
             .ui_runtime()
             .widgets()
             .with_element_tree_mut(f)
+    }
+
+    /// Run `f` over the UI runtime's build owner.
+    pub(super) fn with_build_owner<R>(&self, f: impl FnOnce(&BuildOwner) -> R) -> R {
+        self.ui_runtime.ui_runtime().widgets().with_build_owner(f)
     }
 
     /// Run `f` over the UI runtime's element tree with a predicate that says

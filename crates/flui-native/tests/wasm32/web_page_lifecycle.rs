@@ -119,6 +119,26 @@ export function removeKeyboard() {
     delete globalThis.innerWidth;
     delete globalThis.innerHeight;
 }
+// `navigator.wakeLock`, which gives each lock asked for once `giveWakeLocks`
+// is called.
+let wakeLocks = null;
+export function installWakeLocks() {
+    wakeLocks = { asked: [], held: 0 };
+    globalThis.navigator.wakeLock = {
+        request: (kind) => new Promise((give) => wakeLocks.asked.push(() => {
+            if (kind !== 'screen') throw new Error(`a lock on ${kind}`);
+            wakeLocks.held += 1;
+            give({ release: async () => { wakeLocks.held -= 1; } });
+        })),
+    };
+}
+export function removeWakeLocks() { delete globalThis.navigator.wakeLock; }
+export function giveWakeLocks() {
+    const asked = wakeLocks.asked.splice(0);
+    for (const give of asked) give();
+    return asked.length;
+}
+export function wakeLocksHeld() { return wakeLocks.held; }
 export function keyboardOverlaysContent() { return keyboard.overlaysContent; }
 // An ancestor of the canvas scrolled, moving it to `top` in the viewport; the
 // window's capture-phase `scroll` listener hears it.
@@ -172,6 +192,14 @@ extern "C" {
     fn install_keyboard(virtual_keyboard: bool);
     #[wasm_bindgen(js_name = removeKeyboard)]
     fn remove_keyboard();
+    #[wasm_bindgen(js_name = installWakeLocks)]
+    fn install_wake_locks();
+    #[wasm_bindgen(js_name = removeWakeLocks)]
+    fn remove_wake_locks();
+    #[wasm_bindgen(js_name = giveWakeLocks)]
+    fn give_wake_locks() -> u32;
+    #[wasm_bindgen(js_name = wakeLocksHeld)]
+    fn wake_locks_held() -> i32;
     #[wasm_bindgen(js_name = setVisualViewport)]
     fn set_visual_viewport(height: f64, scale: f64);
     #[wasm_bindgen(js_name = keyboardOverlaysContent)]
@@ -493,6 +521,10 @@ async fn web_window_reports_what_a_page_can_do() {
     // confinement, level, resize steps or proportion (`NONE`'s absence).
     expected.cursor_image = flui_platform::Availability::Native;
     expected.locks_cursor = flui_platform::WindowCapability::Native;
+    // The page has no `navigator.wakeLock`.
+    expected.keeps_screen_on = flui_platform::WindowCapability::Absent(
+        flui_platform::CapabilityAbsence::NOT_ON_THIS_DEVICE,
+    );
     let expected = expected.into_capabilities();
     assert_eq!(window.state().capabilities, expected);
     assert_eq!(
@@ -598,6 +630,54 @@ async fn web_window_has_the_virtual_keyboard_overlay_its_page() {
         "the page's setting is restored"
     );
     remove_keyboard();
+    running.quit();
+    settle().await;
+}
+
+/// A page keeps its screen on by one wake lock, asked for once however often
+/// the window is told, and lets it go at the window's word or with the window;
+/// a lock the browser gives after that is let go as it comes.
+#[wasm_bindgen_test]
+async fn web_window_keeps_its_screen_on_by_a_wake_lock() {
+    install_probe("none");
+    let _probe = Probe;
+    watch_page();
+    install_wake_locks();
+    let running = Running::start();
+    settle().await;
+    let window = open(&running);
+    assert_eq!(
+        window.state().capabilities.keeps_screen_on(),
+        flui_platform::WindowCapability::Native
+    );
+    let keep = |on| {
+        window
+            .admit_and_apply(flui_platform::WindowCommand::KeepScreenOn(on))
+            .expect("the page has wake locks");
+    };
+
+    keep(true);
+    keep(true);
+    assert_eq!(give_wake_locks(), 1, "asked for once");
+    settle().await;
+    assert_eq!(wake_locks_held(), 1);
+    keep(false);
+    assert_eq!(wake_locks_held(), 0);
+
+    keep(true);
+    keep(false);
+    assert_eq!(give_wake_locks(), 1);
+    settle().await;
+    assert_eq!(wake_locks_held(), 0, "nobody wants it any more");
+
+    keep(true);
+    assert_eq!(give_wake_locks(), 1);
+    settle().await;
+    window
+        .admit_and_apply(flui_platform::WindowCommand::Close)
+        .expect("a page retires its canvas");
+    assert_eq!(wake_locks_held(), 0, "the window took its lock along");
+    remove_wake_locks();
     running.quit();
     settle().await;
 }

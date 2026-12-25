@@ -14,7 +14,7 @@ pub fn xim_server_bytes_decode_or_are_refused(bytes: &[u8]) {
 
 /// Bytes a selection's owner sends decode in every text form to exactly the length the reader
 /// measured before decoding them, the figure it refuses an oversized text by.
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub fn clipboard_owner_bytes_decode_to_their_measured_length(bytes: &[u8]) {
     crate::clipboard::text::owner_bytes_decode_to_their_measured_length(bytes);
 }
@@ -22,7 +22,7 @@ pub fn clipboard_owner_bytes_decode_to_their_measured_length(bytes: &[u8]) {
 /// Bytes an X11 or Wayland drag source sends make a payload of exactly the length measured
 /// before making it, in every kind a drag's types offer: text, HTML, a URI list and a media
 /// type's own bytes.
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub fn drag_source_bytes_make_their_measured_length(bytes: &[u8]) {
     crate::drag::offers::source_bytes_make_their_measured_length(bytes);
 }

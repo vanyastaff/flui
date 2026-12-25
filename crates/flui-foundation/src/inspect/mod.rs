@@ -21,7 +21,7 @@
 
 mod diff;
 mod fields;
-mod node_ref;
+mod link_text;
 mod render;
 pub(crate) mod snapshot;
 mod tree;
@@ -32,14 +32,14 @@ pub use diff::{Change, DiffOptions, NodePath, diff};
 pub use fields::{
     Field, FieldMeta, FieldValue, Fields, Inspect, Level, Meta, Payload, Seq, Sink, Unit,
 };
-pub use node_ref::{NodeRef, ParseRefError};
+pub use link_text::ParseLinkError;
 pub use render::{Ansi, Plain, Role, Style, render, style_for};
 pub use snapshot::{
     FieldError, FromField, INSPECT_FAILED, MatchError, Matches, OwnedField, OwnedValue,
     SnapshotError, SnapshotNode, SnapshotQuery, Variant, snapshot,
 };
 pub use tree::{InspectId, InspectTree, Link, Links, NodeView, SceneLayer};
-pub use type_name::{kind_args_of, kind_of};
+pub use type_name::{kind_args_of, kind_of, module_of};
 #[doc(hidden)]
 pub use value::variant_at;
 pub use value::{Rgba, Shared, ToValue, Untyped, Value};

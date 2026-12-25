@@ -168,12 +168,10 @@ const PROBE_MONO: &[u8] = flui_painting::testing::PROBE_MONO_100;
 /// The width the UI runtime's `RenderParagraph` was laid out at, for `AAAA` in the
 /// probe family at 20 px, centred so the paragraph takes its own width.
 fn probe_paragraph_width(ui_runtime: &UiRuntime) -> f64 {
-    let style = flui_painting::typography::TextStyle {
-        font_family: Some("FLUI Probe Mono".into()),
-        font_weight: Some(flui_painting::typography::FontWeight::W100),
-        font_size: Some(20.0),
-        ..flui_painting::typography::TextStyle::default()
-    };
+    let style = flui_painting::typography::TextStyle::default()
+        .with_font_family("FLUI Probe Mono")
+        .with_font_weight(flui_painting::typography::FontWeight::W100)
+        .with_font_size(20.0);
     ui_runtime
         .enter(|ui_runtime| {
             ui_runtime.attach_root_widget(
@@ -273,10 +271,12 @@ fn the_overlay_shapes_through_the_ui_runtime_text_context() {
                 line_height: None,
                 direction: flui_foundation::TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("the overlay reference uses valid text layout inputs")
-            .to_shaped(None);
+            .to_shaped();
         shaped
             .runs()
             .map(|run| run.face().blob().id())

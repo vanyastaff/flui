@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use flui_sdk::animation::Animatable;
 use flui_sdk::animation::{Animation, AnimationController, DrivenController, Tween};
-use flui_sdk::foundation::TextDirection;
+use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::geometry::Radius;
 use flui_sdk::interaction::GestureEndReason;
 use flui_sdk::painting::paint::Clip;
@@ -39,6 +39,7 @@ use flui_sdk::rendering::objects::TranslationFraction;
 use flui_sdk::rendering::{BoxConstraints, HitTestBehavior};
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{GlobalKey, impl_inherited_view};
 use flui_sdk::widgets::{
@@ -197,17 +198,21 @@ pub struct Drawer {
     elevation: f64,
     width: f64,
     child: Option<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Drawer {
     /// A drawer with M3 defaults and no content.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             background_color: None,
             elevation: ELEVATION,
             width: DEFAULT_DRAWER_WIDTH,
             child: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -258,6 +263,7 @@ impl Drawer {
 }
 
 impl Default for Drawer {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -505,6 +511,8 @@ pub struct DrawerController {
     edge_drag_width: Option<f64>,
     enable_open_drag_gesture: bool,
     barrier_dismissible: bool,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl DrawerController {
@@ -512,6 +520,7 @@ impl DrawerController {
     /// `key` — `crate::Scaffold` keeps one long-lived key per slot so
     /// [`DrawerHandle`] can reach the mounted state later.
     #[must_use]
+    #[track_caller]
     pub fn new(
         key: GlobalKey<DrawerControllerState>,
         alignment: DrawerAlignment,
@@ -528,6 +537,7 @@ impl DrawerController {
             edge_drag_width: None,
             enable_open_drag_gesture: true,
             barrier_dismissible: true,
+            site: CreationSite::here(),
         }
     }
 
@@ -553,12 +563,13 @@ impl DrawerController {
     /// Called whenever the drawer opens or closes — via drag, fling,
     /// `open()`/`close()`, or the scrim tap.
     #[must_use]
+    #[track_caller]
     pub fn on_open_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, bool) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_open_changed = Some(crate::event_callback::value_callback(callback));
+        self.on_open_changed = Some(value_callback(callback));
         self
     }
 

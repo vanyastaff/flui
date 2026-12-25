@@ -14,6 +14,7 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderColoredBox, RenderFlex, RenderPadding, RenderRepaintBoundary};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     BoxProtocol, RenderObject,
     constraints::BoxConstraints,
@@ -89,40 +90,28 @@ pub fn build_wide(n: usize) -> PipelineOwner {
 }
 
 // ============================================================================
-// Paint-ready builders: run layout + compositing, ready for run_paint
+// Paint-ready builders: run layout, ready for run_paint
 // ============================================================================
 
-/// Build a flat tree already advanced through layout and compositing, ready
-/// for `run_paint`. The layout and compositing phases are run in setup so the
+/// Build a flat tree already advanced through layout, ready
+/// for `run_paint`. Layout runs in setup so the
 /// paint bench measures only `run_paint` cost.
 pub fn build_flat_paint_ready(n: usize) -> (PipelineOwner, SceneHost) {
     (advance_to_paint(build_flat(n)), SceneHost::new())
 }
 
-/// Build a deep chain already advanced through layout and compositing, ready
+/// Build a deep chain already advanced through layout, ready
 /// for `run_paint`.
 pub fn build_deep_paint_ready(depth: usize) -> (PipelineOwner, SceneHost) {
     (advance_to_paint(build_deep(depth)), SceneHost::new())
 }
 
-/// Build a compositing-only-ready owner from a flat tree (layout run, not yet
-/// compositing). Used when benching `run_compositing` in isolation.
-pub fn build_flat_compositing_ready(n: usize) -> PipelineOwner {
-    let mut owner = build_flat(n);
-    owner
-        .layout_pass()
-        .run_layout()
-        .expect("run_layout must succeed: tree was built with valid root constraints");
-    owner
-}
-
-/// Lays out and composites `owner`, returning it ready for `run_paint`.
+/// Lays out `owner`, returning it ready for `run_paint`.
 fn advance_to_paint(mut owner: PipelineOwner) -> PipelineOwner {
     let mut layout = owner.layout_pass();
     layout
         .run_layout()
         .expect("run_layout must succeed: tree was built with valid root constraints");
-    layout.into_compositing().run_compositing();
     owner
 }
 
@@ -157,7 +146,7 @@ pub fn build_boundary_tree_painted_once(n: usize) -> (PipelineOwner, SceneHost, 
             Some(&label) => leaf.label(label),
             None => leaf,
         };
-        box_node(RenderRepaintBoundary::new()).child(leaf)
+        box_node(Mounted::new(RenderRepaintBoundary)).child(leaf)
     }));
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
@@ -177,13 +166,9 @@ pub fn build_boundary_tree_painted_once(n: usize) -> (PipelineOwner, SceneHost, 
     let mut owner = advance_to_paint(owner);
     let mut scene = SceneHost::new();
     let (painted, warm_up) = scene.drive(&mut owner, |owner, writer| {
-        owner
-            .layout_pass()
-            .into_compositing()
-            .into_paint()
-            .run_paint(writer)
+        owner.layout_pass().into_paint().run_paint(writer)
     });
-    painted.expect("the first paint must succeed on a freshly composited tree");
+    painted.expect("the first paint must succeed on a laid-out tree");
     drop(warm_up);
     (owner, scene, leaf_ids)
 }
@@ -197,11 +182,11 @@ pub fn build_nested_boundary_tree_painted_once(n: usize) -> (PipelineOwner, Scen
     let spec = box_node(RenderFlex::row()).children((0..n).map(|i| {
         let caret = box_node(RenderColoredBox::red(1.0, 1.0));
         let caret = if i == 0 { caret.label("caret") } else { caret };
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderFlex::row())
                 .child(box_node(RenderColoredBox::red(4.0, 4.0)))
                 .child(box_node(RenderColoredBox::red(4.0, 4.0)))
-                .child(box_node(RenderRepaintBoundary::new()).child(caret)),
+                .child(box_node(Mounted::new(RenderRepaintBoundary)).child(caret)),
         )
     }));
 
@@ -214,13 +199,9 @@ pub fn build_nested_boundary_tree_painted_once(n: usize) -> (PipelineOwner, Scen
     let mut owner = advance_to_paint(owner);
     let mut scene = SceneHost::new();
     let (painted, warm_up) = scene.drive(&mut owner, |owner, writer| {
-        owner
-            .layout_pass()
-            .into_compositing()
-            .into_paint()
-            .run_paint(writer)
+        owner.layout_pass().into_paint().run_paint(writer)
     });
-    painted.expect("the first paint must succeed on a freshly composited tree");
+    painted.expect("the first paint must succeed on a laid-out tree");
     drop(warm_up);
     (owner, scene, caret)
 }
@@ -268,16 +249,17 @@ pub fn build_effect_tree(
     let content = box_node(RenderFlex::row()).children((0..subtree).map(|_| {
         let leaf = box_node(RenderColoredBox::red(1.0, 1.0));
         if layered {
-            box_node(RenderRepaintBoundary::new()).child(leaf)
+            box_node(Mounted::new(RenderRepaintBoundary)).child(leaf)
         } else {
             leaf
         }
     }));
 
     let spec = box_node(RenderFlex::row()).children([
-        box_node(RenderRepaintBoundary::new())
+        box_node(Mounted::new(RenderRepaintBoundary))
             .child(box_node(effect).label("effect").child(content)),
-        box_node(RenderRepaintBoundary::new()).child(box_node(RenderColoredBox::red(1.0, 1.0))),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .child(box_node(RenderColoredBox::red(1.0, 1.0))),
     ]);
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
@@ -289,13 +271,9 @@ pub fn build_effect_tree(
     let mut owner = advance_to_paint(owner);
     let mut scene = SceneHost::new();
     let (painted, warm_up) = scene.drive(&mut owner, |owner, writer| {
-        owner
-            .layout_pass()
-            .into_compositing()
-            .into_paint()
-            .run_paint(writer)
+        owner.layout_pass().into_paint().run_paint(writer)
     });
-    painted.expect("the first paint must succeed on a freshly composited tree");
+    painted.expect("the first paint must succeed on a laid-out tree");
     drop(warm_up);
     (owner, scene, effect_id)
 }

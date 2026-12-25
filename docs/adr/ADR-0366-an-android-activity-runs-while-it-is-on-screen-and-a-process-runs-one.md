@@ -12,6 +12,9 @@
   bullet, the Android lifecycle pair only (`Pause`/`Resume` carry the surface signal); and
   [ADR-0035](ADR-0035-lifecycle-consolidation-and-frames-enabled.md) §4's Android sentence, which
   ADR-0345 restated
+- **Superseded-by:** [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md) for
+  §1's last paragraph and what §1 and the Consequences say of owner jobs only: a stopped Activity's
+  runtime is served by turns of the owner that carry no frame.
 - **Related:** [ADR-0237](ADR-0237-window-state-and-host-notices.md) (Android's three signals),
   [ADR-0350](ADR-0350-a-quit-the-user-asks-for-asks-every-window-and-a-phone-holds-its-background-for-the-writes-in-flight.md)
   (what a phone does on its way to the background), [ADR-0255](ADR-0255-mobile-and-web-hosts.md)
@@ -99,12 +102,9 @@ again; `Pause` ends the input contacts and changes nothing else. While the Activ
 the loop still answers every input event, as unhandled, so the system hears back about the cancel
 it sends for a window it took away.
 
-A stopped Activity draws no frame, so the application's owner jobs, which run in the window's
-frames on Android (`AppRuntime::owner_turn_window_poke`), wait for `Start`, as on iOS, whose
-backgrounded pump also runs only between a frame and the scheduler disabling frames (ADR-0268).
-The loop's own turn still serves the host's queue and the result bridge while stopped: a request
-whose ticket was dropped before the Activity stopped is cancelled at once. What does not run while
-stopped is recorded in `docs/gaps.md` ("A stopped Android Activity runs no owner jobs").
+A stopped Activity draws no frame. The loop's own turns go on: they serve the host's queue, the
+result bridge and the application's owner jobs, timers and tasks (ADR-0507). A request whose ticket
+was dropped, before the Activity stopped or since, is cancelled at once.
 
 ### §2 A process runs one FLUI platform, in a task of its own application
 
@@ -155,9 +155,7 @@ Back) becomes the owner, and the finishing platform hears nothing more. The mani
 - Bad, because a share opens the application in its own task, not inside the sender's, so Back
   returns to the sender through Recents order rather than within one task.
 - Good, because a touch held while the Activity stops is answered, not reported as not responding.
-- Bad, because a stopped Activity runs none of the application's owner jobs: code that would drop a
-  ticket while a full-screen started activity covers FLUI runs when FLUI is shown again. The host's
-  own sweep still ends a request whose ticket was dropped before.
+
 - Bad, because a launcher or a large-screen shell that opens a second window of the application
   (`FLAG_ACTIVITY_MULTIPLE_TASK`) gets the running one brought to the front instead.
 - Neutral, because a visible, paused Activity now pays its frames, which the user sees.

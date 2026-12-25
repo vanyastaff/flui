@@ -1,5 +1,5 @@
-//! `HitSlop` and `ContentShape`: which target a tap reaches when hit areas are
-//! expanded or shaped.
+//! `HitSlop`, `ContentShape` and `ClipPath`: which target a tap reaches when hit areas are
+//! expanded, shaped or clipped.
 //!
 //! Resolution order for expanded areas: a visual hit on another target, then
 //! the nearest edge, then the topmost; an area never takes a point that hit
@@ -10,12 +10,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::gesture_settings::SettingsScope;
-use flui_foundation::geometry::EdgeInsets;
 use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{EdgeInsets, Rect};
 use flui_interaction::events::PointerKind;
 use flui_interaction::gesture::{GestureSettings, GestureSettingsSource};
-use flui_objects::HitShape;
-use flui_painting::paint::TextureId;
+use flui_objects::{ClipSourceToken, HitShape};
+use flui_painting::paint::{Path, TextureId};
 use flui_painting::styling::Color;
 use flui_platform::TargetPlatform;
 use flui_protocol::geometry::LogicalPoint;
@@ -24,8 +24,9 @@ use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::tap_at;
 use flui_view::{IntoView, ViewExt};
 use flui_widgets::{
-    AbsorbPointer, Center, ColoredBox, ContentShape, GestureDetector, HitSlop, InsertPosition,
-    Overlay, OverlayEntry, OverlayHandle, Positioned, RepaintBoundary, SizedBox, Stack, Texture,
+    AbsorbPointer, Center, ClipPath, ColoredBox, ContentShape, GestureDetector, HitSlop,
+    InsertPosition, Overlay, OverlayEntry, OverlayHandle, Positioned, RepaintBoundary, SizedBox,
+    Stack, Texture,
 };
 
 /// A `side`-square tap target that counts its taps.
@@ -364,4 +365,39 @@ pub(crate) fn a_modal_barrier_blocks_slop_on_both_sides() {
         [0, 1],
         "on the dialog"
     );
+}
+
+/// A `ClipPath` rebuilt with the token it had and a new function is hit by the new function, also
+/// when a pointer already asked the old one since the last paint.
+pub(crate) fn a_reused_clip_token_is_hit_by_the_new_function() {
+    let token = ClipSourceToken::fresh();
+    let taps = Arc::new(AtomicUsize::new(0));
+    let clipped = |width: f64| {
+        let token = token.clone();
+        Constrain::tight(Size::new(100.0, 100.0)).child(
+            ClipPath::with_source(token, move |size| {
+                Path::rectangle(Rect::from_xywh(0.0, 0.0, width, size.height))
+            })
+            .child(target(100.0, &taps)),
+        )
+    };
+    let mut t = Tester::mount(clipped(100.0));
+    tap(&mut t, 80.0, 50.0);
+    assert_eq!(
+        counts(&[&taps]),
+        [1],
+        "premise: the first function lets the tap in"
+    );
+
+    t.replace_root(clipped(50.0));
+    t.pump();
+    tap(&mut t, 80.0, 50.0);
+    assert_eq!(
+        counts(&[&taps]),
+        [1],
+        "outside the clip of the new function"
+    );
+    tap(&mut t, 20.0, 50.0);
+    assert_eq!(counts(&[&taps]), [2], "inside it");
+    t.finish();
 }

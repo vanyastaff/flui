@@ -12,12 +12,14 @@
 use std::fmt;
 use std::rc::Rc;
 
-use flui_sdk::painting::styling::Color;
+use flui_sdk::foundation::CreationSite;
+use flui_sdk::painting::styling::{Color, OpaqueColor};
 use flui_sdk::painting::typography::{FontWeight, TextStyle};
 use flui_sdk::platform::{Brightness, Locale};
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::{MediaQuery, PlatformConvention};
 use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::__private::WindowBackground;
 use flui_sdk::widgets::{
     AppBuilder, BoxedLocalizationsDelegate, DefaultSelectionControls, PageTransitions,
     RefreshIndicatorPhase, RefreshIndicatorStyle, Routable, Router, SizedBox, WidgetsApp,
@@ -78,16 +80,13 @@ impl ThemeMode {
 
 /// The deliberately ugly fallback style for text rendered outside a
 /// `Material`/`DefaultTextStyle`, passed to `WidgetsApp` as the
-/// application-level text style. It has no underline decoration — FLUI's
-/// [`TextStyle`] carries no decoration fields yet.
+/// application-level text style. It has no underline.
 fn error_text_style() -> TextStyle {
-    TextStyle {
-        color: Some(Color::from_argb(0xD0FF_0000)),
-        font_family: Some("monospace".into()),
-        font_size: Some(48.0),
-        font_weight: Some(FontWeight::W900),
-        ..TextStyle::default()
-    }
+    TextStyle::new()
+        .with_color(Color::from_argb(0xD0FF_0000))
+        .with_font_family("monospace")
+        .with_font_size(48.0)
+        .with_font_weight(FontWeight::W900)
 }
 
 /// Brightness selects a palette family; contrast selects an authored variant
@@ -202,8 +201,10 @@ pub struct MaterialApp {
     high_contrast_dark_theme: Option<Rc<ThemeData>>,
     theme_mode: ThemeMode,
     locale: Option<Locale>,
-    supported_locales: Vec<Locale>,
+    supported_locales: Option<Vec<Locale>>,
     localizations_delegates: Vec<BoxedLocalizationsDelegate>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for MaterialApp {
@@ -218,6 +219,7 @@ impl fmt::Debug for MaterialApp {
 }
 
 impl MaterialApp {
+    #[track_caller]
     fn bare() -> Self {
         Self {
             routing: Routing::Builder,
@@ -228,8 +230,9 @@ impl MaterialApp {
             high_contrast_dark_theme: None,
             theme_mode: ThemeMode::System,
             locale: None,
-            supported_locales: vec![Locale::en_us()],
+            supported_locales: None,
             localizations_delegates: Vec::new(),
+            site: CreationSite::here(),
         }
     }
 
@@ -237,6 +240,7 @@ impl MaterialApp {
     /// with no URL, on which popups open — see `WidgetsApp::new` for the
     /// seeding contract.
     #[must_use]
+    #[track_caller]
     pub fn new(home: impl IntoView) -> Self {
         Self {
             routing: Routing::Home(home.into_view().boxed()),
@@ -270,6 +274,7 @@ impl MaterialApp {
     /// # let _ = app;
     /// ```
     #[must_use]
+    #[track_caller]
     pub fn router<R: Routable>(router: Router<R>) -> Self {
         Self {
             routing: Routing::Router(Box::new(WidgetsApp::router(router))),
@@ -281,6 +286,7 @@ impl MaterialApp {
     /// supplies the whole subtree — see `WidgetsApp::with_builder`. The
     /// Material bands ([`Theme`](crate::Theme), [`ScaffoldMessenger`]) still wrap it.
     #[must_use]
+    #[track_caller]
     pub fn with_builder(
         builder: impl Fn(&dyn BuildContext, Option<BoxedView>) -> BoxedView + 'static,
     ) -> Self {
@@ -353,7 +359,7 @@ impl MaterialApp {
     }
 
     /// The locales this application supports — see
-    /// `WidgetsApp::supported_locales`.
+    /// `WidgetsApp::supported_locales`, its default included.
     ///
     /// # Panics
     ///
@@ -367,7 +373,7 @@ impl MaterialApp {
             "BUG: supported_locales requires at least one locale \
              (Flutter asserts supportedLocales.isNotEmpty)"
         );
-        self.supported_locales = locales;
+        self.supported_locales = Some(locales);
         self
     }
 
@@ -433,7 +439,11 @@ impl StatelessView for MaterialApp {
             let routes = DefaultSelectionControls::new(routes)
                 .handles(MaterialHandles)
                 .menu(MaterialSelectionMenu);
-            AnimatedTheme::new(resolved, routes).boxed()
+            // The window clears to the colour a `Scaffold` paints by default,
+            // so no frame shows white under a dark theme (ADR-0469 §1); a
+            // translucent surface leaves the window's colour as it is.
+            let background = OpaqueColor::try_new(resolved.color_scheme.surface).ok();
+            WindowBackground::new(background, AnimatedTheme::new(resolved, routes)).boxed()
         };
 
         match &self.routing {
@@ -454,9 +464,12 @@ impl MaterialApp {
     /// The shell configuration both routing forms share.
     fn configure(&self, app: WidgetsApp) -> WidgetsApp {
         let app = app
-            .supported_locales(self.supported_locales.clone())
             .localizations_delegates(self.localizations_delegates.clone())
             .text_style(error_text_style());
+        let app = match &self.supported_locales {
+            Some(locales) => app.supported_locales(locales.clone()),
+            None => app,
+        };
         match &self.locale {
             Some(locale) => app.locale(locale.clone()),
             None => app,

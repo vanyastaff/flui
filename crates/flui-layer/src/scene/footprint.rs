@@ -3,21 +3,22 @@
 //! (ADR-0304 §4, §6).
 
 use std::cell::Cell;
-use std::cmp::Reverse;
 use std::sync::Arc;
 
 use flui_foundation::SlotSet;
 use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
 
-use super::content::{BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
-use super::geometry::{Geometry, Link, Links, Reach, Scope, Watch};
+use super::bounds::BoundsRefit;
+use super::content::{BoundaryContent, Entry, EntryIndex, LinkRole};
+use super::geometry::{ContentLanding, Geometry, Links, Reach, Watch};
 use super::id::NodeKey;
 use super::table::TableCost;
 use super::version::{Address, VersionInner};
-use crate::damage::closure::{Closure, Closures, close_over};
+use crate::damage::closure::{Closure, Closures, FilterReads, close_over};
 use crate::damage::{DamageRect, DamageRegion, FullReason, Region};
 use crate::layer::Layer;
+use crate::track::TrackTime;
 
 /// What the damage pass reads of the patch.
 pub(crate) struct PatchFacts<'p> {
@@ -44,6 +45,10 @@ pub(crate) struct FootprintCost {
     pub(crate) pairing_reads: u64,
     /// Entries folded to read the inputs of foreground image filters.
     pub(crate) filter_input_reads: u64,
+    /// Effects and slots read to bring the stored bounds up to date.
+    pub(crate) bounds_reads: u64,
+    /// Chains to the surface read for the placed boundaries.
+    pub(crate) placed_chains: u64,
 }
 
 impl FootprintCost {
@@ -56,6 +61,8 @@ impl FootprintCost {
         self.filter_input_reads = self
             .filter_input_reads
             .saturating_add(other.filter_input_reads);
+        self.bounds_reads = self.bounds_reads.saturating_add(other.bounds_reads);
+        self.placed_chains = self.placed_chains.saturating_add(other.placed_chains);
     }
 }
 
@@ -69,8 +76,7 @@ pub(crate) struct DamageScratch {
     rects: Vec<Rect<f64>>,
     /// The followers whose transform the patch changed.
     moved: Vec<(Address, Address)>,
-    /// The nodes whose bounds are recomputed, deepest first.
-    exact: Vec<(Reverse<u32>, NodeKey)>,
+    bounds: BoundsRefit,
     pairs: FollowerPairs,
     content: ContentScratch,
     closures: Closures,
@@ -149,13 +155,13 @@ pub(crate) fn patch_damage(
     let DamageScratch {
         rects,
         moved,
-        exact,
+        bounds,
         pairs,
         content,
         closures,
     } = scratch;
     moved_followers(base, next, facts, &mut cost, pairs, moved);
-    update_bounds(base, next, facts, moved, table, exact);
+    bounds.run(base, next, facts, moved, table, &mut cost.bounds_reads);
 
     let (old, new) = (Geometry::new(base), Geometry::new(next));
     let mut footprints = Footprints::new(rects);
@@ -181,6 +187,10 @@ pub(crate) fn patch_damage(
             facts,
         );
     }
+    // The boundaries a scroll places stand in one parent, one after another:
+    // each version's chain into it is folded once for the run.
+    let (mut from, mut to) = (None, None);
+    let chains = &mut cost.placed_chains;
     for &key in facts.placed.as_slice() {
         if Some(key) == facts.skip {
             continue;
@@ -189,8 +199,8 @@ pub(crate) fn patch_damage(
             continue;
         };
         if before.placement() != after.placement() {
-            footprints.add(old.subtree_reach(key));
-            footprints.add(new.subtree_reach(key));
+            footprints.add(placed_reach(old, &mut from, key, facts.share, chains));
+            footprints.add(placed_reach(new, &mut to, key, facts.share, chains));
         }
     }
     for &(before, after) in moved.iter() {
@@ -208,16 +218,132 @@ pub(crate) fn patch_damage(
     (damage, cost)
 }
 
-/// The working vectors of [`SceneVersion::texture_damage`], kept by the
-/// raster side between texture frames so a frame allocates only when it
-/// outgrows them. Each call clears what it uses before it reads it.
+/// Where the subtree of the placed boundary `key` lands in one version,
+/// read through `landing`, the last placed boundary's parent, while the
+/// parent is the same; `share` off reads it through its own chain. `chains`
+/// counts the chains read.
+fn placed_reach<'v>(
+    geometry: Geometry<'v>,
+    landing: &mut Option<ContentLanding<'v>>,
+    key: NodeKey,
+    share: bool,
+    chains: &mut u64,
+) -> Reach {
+    let Some(parent) = geometry.parent(key).filter(|_| share) else {
+        *chains += 1;
+        return geometry.subtree_reach(key);
+    };
+    if landing
+        .as_ref()
+        .is_none_or(|landing| landing.node() != parent)
+    {
+        *landing = Some(geometry.landing(parent, share));
+    }
+    let landing = landing
+        .as_mut()
+        .expect("BUG: the parent's landing was set above");
+    let read = landing.chains();
+    let reach = landing.child_reach(key);
+    *chains += landing.chains() - read;
+    reach
+}
+
+/// The working vectors of [`SceneVersion::texture_damage`],
+/// [`SceneVersion::track_damage`] and [`SceneVersion::close_damage`], kept by
+/// the raster side between frames so a frame allocates only when it outgrows
+/// them. Each call clears what it uses before it reads it.
 ///
+/// [`SceneVersion::close_damage`]: super::SceneVersion::close_damage
 /// [`SceneVersion::texture_damage`]: super::SceneVersion::texture_damage
+/// [`SceneVersion::track_damage`]: super::SceneVersion::track_damage
 #[derive(Debug, Default)]
-pub struct TextureDamageScratch {
+pub struct RedrawScratch {
     /// The users' footprints, in surface pixels.
     rects: Vec<Rect<f64>>,
     closures: Closures,
+}
+
+/// The damage the tracks of `version` make as they move on from `from` to `to`, on a surface
+/// of `surface` device pixels (ADR-0530 §1): where each layer that a track shows otherwise at
+/// the two times stood and where it stands, closed over what filters read at either. The way
+/// between was never drawn. It costs the version's tracked nodes, the depth and the scope of
+/// each effect that moved, one inside another that moved left out, and as the closure of a
+/// patch's damage where anything moved.
+pub(crate) fn track_damage(
+    version: &VersionInner,
+    (from, to): (TrackTime, TrackTime),
+    surface: (u32, u32),
+    scratch: &mut RedrawScratch,
+) -> DamageRegion {
+    if from == to {
+        return DamageRegion::Unchanged;
+    }
+    let geometry = Geometry::new(version);
+    let (before, after) = (geometry.at(from), geometry.at(to));
+    let RedrawScratch { rects, closures } = scratch;
+    let mut footprints = Footprints::new(rects);
+    for (_, &key) in version.tracked.iter() {
+        let Some(record) = version.record(key) else {
+            continue;
+        };
+        let content = record.content();
+        // The end of the last scope damaged at both times, which holds all under it.
+        let mut held = 0;
+        for (entry, layer) in content.tracked_effects() {
+            if entry.get() < held {
+                continue;
+            }
+            match layer {
+                Layer::Transform(transform) if transform.sample(from) != transform.sample(to) => {
+                    held = content.scope_end(entry.get());
+                    footprints.add(before.entry_reach(key, entry));
+                    footprints.add(after.entry_reach(key, entry));
+                }
+                Layer::Opacity(opacity)
+                    if opacity.composite_at(from) != opacity.composite_at(to) =>
+                {
+                    footprints.add(after.entry_reach(key, entry));
+                }
+                // Both are drawn within the reach of the strongest blur of the motion.
+                Layer::ImageFilter(filter) if filter.filter_at(from) != filter.filter_at(to) => {
+                    footprints.add(after.entry_reach(key, entry));
+                }
+                // It shows in its box alone; the closure adds what it reads around it.
+                Layer::BackdropFilter(filter) if filter.filter_at(from) != filter.filter_at(to) => {
+                    footprints.add(after.entry_reach(key, entry));
+                }
+                _ => {}
+            }
+        }
+    }
+    let region = footprints.region(surface);
+    if region == DamageRegion::Unchanged {
+        return region;
+    }
+    close_filtered(
+        region,
+        &[(before, version), (after, version)],
+        surface,
+        &mut FootprintCost::default(),
+        closures,
+    )
+}
+
+/// [`SceneVersion::close_damage`](super::SceneVersion::close_damage) over `scratch`.
+pub(crate) fn close_damage(
+    version: &VersionInner,
+    region: DamageRegion,
+    surface: (u32, u32),
+    at: TrackTime,
+    scratch: &mut RedrawScratch,
+) -> DamageRegion {
+    close_filtered(
+        region,
+        &[(Geometry::shown(version).at(at), version)],
+        surface,
+        &mut FootprintCost::default(),
+        &mut scratch.closures,
+    )
 }
 
 /// The damage new images of `textures` make in `version`, on a surface of
@@ -230,10 +356,10 @@ pub(crate) fn texture_damage(
     version: &VersionInner,
     textures: impl IntoIterator<Item = flui_painting::paint::TextureId>,
     surface: (u32, u32),
-    scratch: &mut TextureDamageScratch,
+    scratch: &mut RedrawScratch,
 ) -> DamageRegion {
     let geometry = Geometry::new(version);
-    let TextureDamageScratch { rects, closures } = scratch;
+    let RedrawScratch { rects, closures } = scratch;
     let mut footprints = Footprints::new(rects);
     for texture in textures {
         for user in version.textures.get(texture.get()).into_iter().flatten() {
@@ -430,104 +556,6 @@ fn pair_followers(
     pairs[start..].sort_unstable_by_key(|(entry, _)| *entry);
 }
 
-/// Recomputes, deepest first, the subtree bounds of every node the patch
-/// published or whose follower moved, then grows each changed node's
-/// ancestors by union until one already covers it.
-fn update_bounds(
-    base: &VersionInner,
-    next: &mut VersionInner,
-    facts: &PatchFacts<'_>,
-    moved: &[(Address, Address)],
-    table: &mut TableCost,
-    exact: &mut Vec<(Reverse<u32>, NodeKey)>,
-) {
-    exact.clear();
-    for &key in facts.touched.as_slice() {
-        if let Some(after) = next.record(key)
-            && base
-                .record(key)
-                .is_none_or(|before| !std::sync::Arc::ptr_eq(before.content(), after.content()))
-        {
-            exact.push((Reverse(after.depth()), key));
-        }
-    }
-    for (_, after) in moved {
-        if let Some(record) = next.record(after.node) {
-            exact.push((Reverse(record.depth()), after.node));
-        }
-    }
-    exact.sort_unstable_by_key(|(depth, key)| (*depth, key.slot()));
-    exact.dedup();
-    for &(_, key) in exact.iter() {
-        let geometry = Geometry::new(next);
-        let scope = geometry.subtree_scope(key);
-        let (bounds, kernel) = (scope.local.bounds(), scope.kernel);
-        let unchanged = next
-            .record(key)
-            .is_some_and(|record| record.subtree() == bounds && record.kernel() == kernel);
-        if !unchanged {
-            let record = next
-                .nodes
-                .get_mut(key.table_key(), table)
-                .expect("BUG: a node whose bounds are recomputed is in the table");
-            record.set_subtree(bounds);
-            record.set_kernel(kernel);
-        }
-    }
-    let grown = exact
-        .iter()
-        .map(|(_, key)| *key)
-        .chain(facts.placed.as_slice().iter().copied());
-    for key in grown {
-        grow_ancestors(next, key, table);
-    }
-}
-
-/// Grows the bounds and kernel above `key` to cover its subtree, stopping at
-/// the first ancestor that already does.
-fn grow_ancestors(next: &mut VersionInner, key: NodeKey, table: &mut TableCost) {
-    let mut child = key;
-    while let Some((parent, grown, kernel)) = growth(next, child) {
-        let record = next
-            .nodes
-            .get_mut(parent.table_key(), table)
-            .expect("BUG: a node's parent is in its version");
-        record.set_subtree(grown);
-        record.set_kernel(kernel);
-        child = parent;
-    }
-}
-
-/// `child`'s parent with the bounds and kernel that cover its subtree too,
-/// `None` when it has no parent or the parent's already do.
-fn growth(next: &VersionInner, child: NodeKey) -> Option<(NodeKey, Bounds, f64)> {
-    let record = next.record(child)?;
-    let parent = record.parent()?;
-    let parent_record = next
-        .record(parent)
-        .expect("BUG: a node's parent is in its version");
-    let slot = parent_record
-        .content()
-        .slot_entry(child)
-        .expect("BUG: a node's parent names it in a slot");
-    let mut links = Links::new();
-    Geometry::new(next).content_links(parent, slot, &mut links, 0);
-    let offset = record.placement().offset();
-    links.push(Link::Translate(offset));
-    // The effects over the slot carry the child's scope as they do in the
-    // parent's own content.
-    let scope = Scope {
-        local: Reach::of(record.subtree()),
-        kernel: record.kernel(),
-    }
-    .through(&links, 1.0);
-    let reach = scope.local;
-    let current = Reach::of(parent_record.subtree());
-    let kernel = scope.kernel.max(parent_record.kernel());
-    (!current.contains(reach) || kernel > parent_record.kernel())
-        .then(|| (parent, current.union(reach).bounds(), kernel))
-}
-
 /// An entry's pairing key: its kind, then its owner or node, then its ordinal.
 type PairingKey = (u8, u64, u32);
 
@@ -687,23 +715,18 @@ fn effects_damage(
     facts: &PatchFacts<'_>,
 ) {
     let (entries, effects) = (after.entries(), after.effects());
-    let (old_layers, new_layers) = (before.layers(), after.layers());
     // Whether each effect, or one it sits under, changed.
     let mut changed: SmallVec<[bool; 32]> = SmallVec::with_capacity(effects.len());
     let mut tops: SmallVec<[EntryIndex; 4]> = SmallVec::new();
-    for (position, index) in effects.iter().map(|effect| effect.entry).enumerate() {
-        let own = !old_layers[position]
-            .as_layer()
-            .same_effect(new_layers[position].as_layer());
-        let above = entries[index.get()].parent().is_some_and(|parent| {
-            let at = effects[..position]
-                .binary_search_by_key(&parent, |effect| effect.entry)
-                .expect("BUG: an effect's parent is an earlier effect");
-            changed[at]
-        });
+    for (position, effect) in effects.iter().enumerate() {
+        let own = !before
+            .layer_at(position)
+            .same_effect(after.layer_at(position));
+        // An effect stands after the one it sits under.
+        let above = effect.outer().is_some_and(|outer| changed[outer]);
         changed.push(own || above);
         if own && !above {
-            tops.push(index);
+            tops.push(effect.entry);
         }
     }
     // An effect none of whose descendants changed, over slots that draw the
@@ -891,12 +914,12 @@ fn out_of_order(
 /// `region` closed over what the entries of the attached filtered nodes of
 /// both versions read and write.
 ///
-/// A backdrop or colour filter and a chunk that reads the destination cost
-/// their chain each. A node's foreground image filters are read, all in one
-/// fold of its content, only once the region meets the node's subtree
-/// footprint, which holds all they write: a patch pays for the filtered
-/// content its damage reaches, not for every filter in the scene. One whose
-/// filter paints transparent black has no bound and is read at once.
+/// A backdrop filter, a chunk that reads the destination and an image filter
+/// that reads any of its input cost their chain each. A node's other
+/// foreground image filters are read, all in one fold of its content, only
+/// once the region meets the node's subtree footprint, which holds all they
+/// write: a patch pays for the filtered content its damage reaches, not for
+/// every filter in the scene.
 pub(crate) fn close_filtered(
     region: DamageRegion,
     versions: &[(Geometry<'_>, &VersionInner)],
@@ -938,15 +961,21 @@ pub(crate) fn close_filtered(
             if !meets(current, reach, surface) {
                 return true;
             }
-            for (at, ctm, input) in geometry.filter_inputs(key, &mut cost.filter_input_reads) {
-                let Some(layer) = version
+            for (at, space, input) in geometry.filter_inputs(key, &mut cost.filter_input_reads) {
+                let Some(layer @ Layer::ImageFilter(filter)) = version
                     .record(key)
                     .and_then(|record| record.content().effect_layer(at.entry))
                 else {
                     continue;
                 };
+                // The others have none, or were read at once.
+                if FilterReads::of(filter.filter()) != FilterReads::Near {
+                    continue;
+                }
                 match input {
-                    Reach::Rect(content) => closures.push_effect(layer, &ctm, content),
+                    Reach::Rect(content) => {
+                        closures.push_moving(layer, &space.ctm, content, &space.sweeps);
+                    }
                     Reach::Nothing => {}
                     Reach::Unbounded | Reach::NonFinite => closures.push(Closure::Unbounded),
                 }
@@ -961,9 +990,11 @@ pub(crate) fn close_filtered(
 }
 
 /// Pushes the closures of `key`'s entries that cost their chain alone: its
-/// backdrop and colour filters, the chunks that read the destination, and
-/// the foreground image filters that paint transparent black. Whether it
-/// holds other foreground image filters, read once the damage reaches it.
+/// backdrop filters, and the chunks that read the destination and the
+/// foreground image filters that read any of their input
+/// ([`FilterReads::Any`]), each the whole of what the clips above it let it
+/// draw. Whether it holds foreground image filters that read near, read once
+/// the damage reaches it.
 ///
 /// Visits only the content's closure entries, each counted in `reads`: a
 /// node's ordinary chunks cost nothing here however many it holds.
@@ -980,39 +1011,40 @@ fn direct_closures(
         let Some(entry) = content.entries().get(index.get()) else {
             continue;
         };
-        let at = Address {
-            node: key,
-            entry: index,
-        };
-        match entry {
+        let whole = match entry {
             Entry::Effect { .. } => match content
                 .effect_layer(index)
                 .expect("BUG: an effect entry has a layer")
             {
-                layer @ (Layer::BackdropFilter(_) | Layer::ColorFilter(_)) => {
-                    if let Some(ctm) = geometry.effect_ctm(at) {
-                        out.push_effect(layer, &ctm, Rect::ZERO);
+                layer @ Layer::BackdropFilter(_) => {
+                    let at = Address {
+                        node: key,
+                        entry: index,
+                    };
+                    if let Some(space) = geometry.effect_space(at) {
+                        out.push_moving(layer, &space.ctm, Rect::ZERO, &space.sweeps);
                     }
+                    false
                 }
-                Layer::ImageFilter(filter) if filter.filter().modifies_transparent_black() => {
-                    if geometry.effect_ctm(at).is_some() {
-                        out.push(Closure::Unbounded);
-                    }
+                Layer::ImageFilter(filter) => {
+                    let reads = FilterReads::of(filter.filter());
+                    foreground |= reads == FilterReads::Near;
+                    reads == FilterReads::Any
                 }
-                Layer::ImageFilter(_) => foreground = true,
-                _ => {}
+                _ => false,
             },
-            Entry::Chunk { chunk, .. } if chunk.reads_destination() => {
-                match geometry.entry_reach(key, at.entry) {
-                    Reach::Rect(bounds) => out.push(Closure::Bounded {
-                        reads: bounds,
-                        writes: bounds,
-                    }),
-                    Reach::Nothing => {}
-                    Reach::Unbounded | Reach::NonFinite => out.push(Closure::Unbounded),
-                }
+            Entry::Chunk { chunk, .. } => chunk.reads_destination(),
+            Entry::Slot { .. } => false,
+        };
+        if whole {
+            match geometry.entry_reach(key, index) {
+                Reach::Rect(bounds) => out.push(Closure::Bounded {
+                    reads: bounds,
+                    writes: bounds,
+                }),
+                Reach::Nothing => {}
+                Reach::Unbounded | Reach::NonFinite => out.push(Closure::Unbounded),
             }
-            Entry::Chunk { .. } | Entry::Slot { .. } => {}
         }
     }
     foreground

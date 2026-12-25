@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::RenderId;
+use flui_foundation::{CreationSite, RenderId};
 use flui_interaction::pointer::{
     TapPhase, TapRegionCell, TapRegionEvent, TapRegionGroup, TapRegionId, TapRegionRegistration,
     TapSide,
@@ -22,27 +22,17 @@ use flui_objects::{RenderTapRegion, RenderTapRegionScope, SubtreeAnchor};
 use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
+use flui_view::handler::{Handler, ref_callback};
 use flui_view::prelude::*;
 use flui_view::{
-    BoxedView, Child, EventContext, EventOutcome, Provided, ProvidedValue, RenderView, ViewExt,
-    WriterSource, impl_render_view,
+    BoxedView, Child, ConfiguredView, EventContext, EventOutcome, Provided, ProvidedValue,
+    RenderObjectContext, ViewExt, WriterSource, impl_render_view,
 };
 
 /// A callback a region runs for one event of a contact.
 type TapCallback = Rc<dyn Fn(&mut EventContext<'_>, &TapRegionEvent)>;
 /// A callback a region runs for every event, with its side.
 type EventCallback = Rc<dyn Fn(&mut EventContext<'_>, &TapRegionEvent, TapSide)>;
-
-/// Store a tap callback, adapted to report its outcome.
-fn tap_callback<F, R>(callback: F) -> TapCallback
-where
-    F: Fn(&mut EventContext<'_>, &TapRegionEvent) -> R + 'static,
-    R: EventOutcome,
-{
-    Rc::new(move |ctx: &mut EventContext<'_>, event: &TapRegionEvent| {
-        callback(ctx, event).report();
-    })
-}
 
 /// A subtree that hears, for every pointer contact of its window, whether the contact's down
 /// was inside or outside it.
@@ -73,6 +63,7 @@ pub struct TapRegion {
     on_tap_outside: Option<TapCallback>,
     on_tap_inside: Option<TapCallback>,
     on_event: Option<EventCallback>,
+    site: CreationSite,
 }
 
 impl fmt::Debug for TapRegion {
@@ -87,6 +78,7 @@ impl fmt::Debug for TapRegion {
 impl TapRegion {
     /// A region around `child`, in a group its state mints.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
@@ -95,6 +87,7 @@ impl TapRegion {
             on_tap_outside: None,
             on_tap_inside: None,
             on_event: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -118,36 +111,40 @@ impl TapRegion {
 
     /// Runs `callback` on the `Tap` of a contact whose down was outside the region.
     #[must_use]
+    #[track_caller]
     pub fn on_tap_outside<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &TapRegionEvent) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_tap_outside = Some(tap_callback(callback));
+        self.on_tap_outside = Some(ref_callback(callback));
         self
     }
 
     /// Runs `callback` on the `Tap` of a contact whose down was inside the region.
     #[must_use]
+    #[track_caller]
     pub fn on_tap_inside<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &TapRegionEvent) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_tap_inside = Some(tap_callback(callback));
+        self.on_tap_inside = Some(ref_callback(callback));
         self
     }
 
     /// Runs `callback` on every event the region hears, with the side of the contact.
     #[must_use]
+    #[track_caller]
     pub fn on_event<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &TapRegionEvent, TapSide) -> R + 'static,
         R: EventOutcome,
     {
+        let handler = Handler::new(callback);
         self.on_event = Some(Rc::new(
             move |ctx: &mut EventContext<'_>, event: &TapRegionEvent, side: TapSide| {
-                callback(ctx, event, side).report();
+                handler.enter(ctx)(ctx, event, side).report();
             },
         ));
         self
@@ -163,6 +160,10 @@ impl TapRegion {
 impl View for TapRegion {
     fn create_element(self: Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -360,22 +361,16 @@ struct TapRegionBox {
     child: Child,
 }
 
-impl RenderView for TapRegionBox {
+impl ConfiguredView for TapRegionBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderTapRegion;
+    type Render = RenderTapRegion;
 
-    fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> RenderTapRegion {
-        RenderTapRegion::new(self.region, self.anchor.clone())
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut RenderTapRegion,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_region(self.region);
-        render_object.set_anchor(self.anchor.clone());
-        flui_rendering::RenderUpdateImpact::NONE
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderTapRegion>,
+    ) -> RenderTapRegion {
+        RenderTapRegion::new(self.region, self.anchor.clone())
     }
 
     flui_view::single_child_view_children!();
@@ -392,38 +387,34 @@ impl_render_view!(TapRegionBox);
 #[derive(Clone, Debug)]
 pub struct TapRegionScope {
     child: Child,
+    site: CreationSite,
 }
 
 impl TapRegionScope {
     /// A scope around `child`.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: Child::some(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 }
 
-impl RenderView for TapRegionScope {
+impl ConfiguredView for TapRegionScope {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderTapRegionScope;
+    type Render = RenderTapRegionScope;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderTapRegionScope>,
     ) -> RenderTapRegionScope {
-        RenderTapRegionScope::new()
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut RenderTapRegionScope,
-    ) -> flui_rendering::RenderUpdateImpact {
-        flui_rendering::RenderUpdateImpact::NONE
+        RenderTapRegionScope
     }
 
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(TapRegionScope);
+impl_render_view!(TapRegionScope, site = site);

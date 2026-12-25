@@ -3,7 +3,7 @@
 use flui_view::LifecycleContext;
 use std::rc::Rc;
 
-use flui_foundation::Listenable;
+use flui_foundation::{CreationSite, Listenable};
 use flui_view::prelude::BuildContext;
 use flui_view::{
     AnimatedView, BoxedView, IntoView, StatefulView, ViewExt, ViewState, impl_animated_view,
@@ -30,10 +30,12 @@ type BuilderFn = Rc<dyn Fn() -> BoxedView>;
 pub struct AnimatedBuilder {
     listenable: std::rc::Rc<dyn Listenable>,
     builder: BuilderFn,
+    site: CreationSite,
 }
 
 impl AnimatedBuilder {
     /// Rebuild `builder()` whenever `listenable` notifies.
+    #[track_caller]
     pub fn new<V, F>(listenable: std::rc::Rc<dyn Listenable>, builder: F) -> Self
     where
         V: IntoView,
@@ -42,6 +44,7 @@ impl AnimatedBuilder {
         Self {
             listenable,
             builder: Rc::new(move || builder().into_view().boxed()),
+            site: CreationSite::here(),
         }
     }
 }
@@ -77,4 +80,4 @@ impl AnimatedView for AnimatedBuilder {
     }
 }
 
-impl_animated_view!(AnimatedBuilder);
+impl_animated_view!(AnimatedBuilder, site = site);

@@ -5,8 +5,8 @@
   process-global state ([ADR-0092](/docs/adr/ADR-0092-per-realm-text-over-parley.md) §10
   step 6a).
 - `FontCollection::with_host_fonts(&HostFonts)`: a collection fed from a host scan. With
-  `bundled-fonts` the bundled Roboto keeps every generic family and a host copy of a bundled
-  family is never added.
+  `bundled-fonts` the bundled Roboto keeps every generic family, and a host face joins it only
+  at a SemiBold or heavier weight it lacks (ADR-0451).
 - `flui_painting::testing::host_fed(&FontCollection)`: whether a collection was fed from a host
   scan.
 

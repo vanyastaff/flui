@@ -21,7 +21,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -29,10 +29,12 @@ use flui_foundation::geometry::{Point, Size, WindowMetrics};
 use flui_native::{HostWindow, Platform as _, WindowsPlatform};
 
 use crate::Opened;
+use crate::placement::{self, Place};
 use flui_platform::{
-    ApplyError, DispatchEventResult, DisplayId, MAX_SURFACE_EXTENT, PlatformFailure,
-    PlatformWindow, SizeConstraints, WindowCommand, WindowExtent, WindowInteraction, WindowMode,
-    WindowOptions, WindowPosition, WindowReveal, WindowState,
+    ApplyError, CapabilityAbsence, DispatchEventResult, DisplayId, IconImage, MAX_SURFACE_EXTENT,
+    NormalGeometry, PlatformFailure, PlatformWindow, SizeConstraints, WindowCapability,
+    WindowCommand, WindowExtent, WindowIcon, WindowInteraction, WindowMode, WindowOptions,
+    WindowPosition, WindowReveal, WindowState,
 };
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
 use windows::Win32::{
@@ -40,31 +42,42 @@ use windows::Win32::{
     Graphics::{
         Dwm::{DWMWA_CLOAK, DWMWA_CLOAKED, DwmGetWindowAttribute, DwmSetWindowAttribute},
         Gdi::{
-            ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
-            MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+            BITMAP, ClientToScreen, DeleteObject, GetMonitorInfoW, GetObjectW,
+            MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
+            MonitorFromWindow,
+        },
+    },
+    System::{
+        LibraryLoader::{GetModuleHandleA, GetProcAddress},
+        Power::{
+            CallNtPowerInformation, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, EXECUTION_STATE,
+            SystemExecutionState,
         },
     },
     UI::{
-        HiDpi::GetDpiForWindow,
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Input::KeyboardAndMouse::{
             GetActiveWindow, GetFocus, SetFocus, VK_ESCAPE, VK_F11, VK_RETURN, VK_RIGHT,
         },
         WindowsAndMessaging::{
             CWPSTRUCT, CallNextHookEx, DispatchMessageW, GUI_INMOVESIZE, GUITHREADINFO,
-            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetGUIThreadInfo, GetWindowLongPtrW,
-            GetWindowRect, GetWindowThreadProcessId, HHOOK, HWND_TOPMOST, IsIconic,
-            IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SC_MOVE,
-            SC_SIZE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetWindowsHookExW,
-            ShowWindow, TranslateMessage, UnhookWindowsHookEx, WA_ACTIVE, WA_INACTIVE,
-            WH_CALLWNDPROC, WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-            WM_GETOBJECT, WM_KEYDOWN, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WS_CAPTION,
+            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetGUIThreadInfo,
+            GetIconInfo, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+            GetWindowThreadProcessId, HHOOK, HICON, HWND_TOPMOST, ICON_BIG, ICON_SMALL, ICONINFO,
+            IsIconic, IsWindowVisible, IsZoomed, MSG, PBT_APMRESUMESUSPEND, PM_REMOVE,
+            PeekMessageW, PostMessageW, SC_MOVE, SC_SIZE, SM_CXICON, SM_CXSMICON, SW_MINIMIZE,
+            SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+            SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetWindowsHookExW, ShowWindow,
+            TranslateMessage, UnhookWindowsHookEx, WA_ACTIVE, WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE,
+            WDA_NONE, WH_CALLWNDPROC, WH_GETMESSAGE, WINDOW_DISPLAY_AFFINITY, WM_ACTIVATE,
+            WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETICON, WM_GETOBJECT, WM_KEYDOWN,
+            WM_POWERBROADCAST, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WS_CAPTION,
             WS_MAXIMIZEBOX, WS_THICKFRAME, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
             WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
 };
-use windows::core::{BOOL, w};
+use windows::core::{BOOL, s, w};
 
 const CONTENT: Size<f64> = Size::new(640.0, 480.0);
 
@@ -239,17 +252,14 @@ fn activating_an_unshown_window_shows_it() {
 
 fn a_maximized_window_is_first_seen_maximized() {
     let platform = platform();
-    let normal = geometry(
-        Some(
-            WindowPosition::try_new(primary(&platform), Point::new(120.0, 100.0)).expect("a point"),
-        ),
-        Size::new(700.0, 500.0),
-    );
+    let at =
+        WindowPosition::try_new(primary(&platform), Point::new(120.0, 100.0)).expect("a point");
     let window = open(
         &platform,
         deferred()
             .mode(WindowMode::Maximized)
-            .normal_geometry(Some(normal)),
+            .size(extent(700.0, 500.0))
+            .position(Some(at)),
     );
     assert!(!shown(&window));
     window.reveal_after_first_frame();
@@ -257,13 +267,110 @@ fn a_maximized_window_is_first_seen_maximized() {
     assert!(unsafe { IsZoomed(hwnd_of(&window)) }.as_bool());
     assert_eq!(window.state().mode, WindowMode::Maximized);
     apply(&window, WindowCommand::SetMode(WindowMode::Normal));
-    let outer = window.state().outer;
-    assert!(near(outer.size().width, 700.0) && near(outer.size().height, 500.0));
-    let at = outer.position().expect("a position");
+    let state = window.state();
+    assert!(content_is(&state, 700.0, 500.0), "restored to {state:?}");
+    let at = state.outer.position().expect("a position");
     assert!(
         near(at.at().x, 120.0) && near(at.at().y, 100.0),
         "restored at {at:?}"
     );
+}
+
+/// A window to be shown maximized is a hidden normal one for Win32 until its
+/// show, and no snapshot says so: read as normal, it would be remembered as
+/// one by an application whose window is closed before its first frame. What
+/// it returns to is the content it was asked for, under the system's title bar
+/// and under one of the application's.
+fn a_window_to_be_shown_maximized_is_never_reported_normal() {
+    for frame in [
+        WindowFrame::System,
+        WindowFrame::AppTitleBar(flui_platform::AppTitleBar::new()),
+    ] {
+        let platform = platform();
+        let window = open(
+            &platform,
+            deferred()
+                .mode(WindowMode::Maximized)
+                .frame(frame)
+                .size(extent(700.0, 500.0)),
+        );
+        let returns_to = |state: &WindowState| {
+            let normal = state.normal_geometry.expect("it returns somewhere");
+            let content = normal.content_size();
+            assert!(
+                near(content.width(), 700.0) && near(content.height(), 500.0),
+                "{frame:?}: {normal:?}"
+            );
+        };
+        let state = window.state();
+        assert_eq!(
+            state.mode,
+            WindowMode::Maximized,
+            "{frame:?}: before it is shown"
+        );
+        returns_to(&state);
+
+        let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        on_changes(&window, move |_, _, next| log.lock().push(next.mode));
+        window.reveal_after_first_frame();
+        settle();
+        returns_to(&window.state());
+        let seen = seen.lock().clone();
+        assert!(
+            !seen.is_empty() && seen.iter().all(|mode| *mode == WindowMode::Maximized),
+            "{frame:?}: {seen:?}"
+        );
+    }
+}
+
+/// The frame a remembered window is fitted to a display by is the frame a
+/// window then opens with, at the scale of the display it opens on.
+fn the_frame_told_before_a_window_opens_is_the_one_it_opens_with() {
+    let platform = platform();
+    let window = open(&platform, options());
+    let state = window.state();
+    let scale = state.metrics.expect("a shown window has metrics").scale();
+    let told = platform.window_frame_inset(scale);
+    let (outer, content) = (state.outer.size(), state.content_size);
+    assert!(told.height > 0.0, "a title bar: {told:?}");
+    assert!(
+        near(told.width, outer.width - content.width())
+            && near(told.height, outer.height - content.height()),
+        "{told:?} told, {outer:?} around {content:?}"
+    );
+}
+
+/// A window left normal, maximized or fullscreen opens in the next run in that
+/// mode, over the size and place it had in normal mode: neither the maximized
+/// size nor the frame around the content counts into what it returns to.
+fn a_window_opens_where_the_last_run_left_it() {
+    for left_in in [
+        WindowMode::Normal,
+        WindowMode::Maximized,
+        WindowMode::Fullscreen,
+    ] {
+        let last = platform();
+        let window = open(&last, placement::first_run(&last));
+        let was = Place::of(&last, &window.state());
+        apply(&window, WindowCommand::SetMode(left_in));
+        let left = window.state();
+        assert_eq!(left.mode, left_in);
+        Place::of(&last, &left).assert_same(&was, "left");
+        let stored = placement::remember(&last, &left);
+        drop(window);
+        drop(last);
+
+        let next = platform();
+        let window = open(&next, placement::next_run(&next, &stored));
+        let state = window.state();
+        assert_eq!(state.mode, left_in, "opened in the mode it was left in");
+        Place::of(&next, &state).assert_same(&was, "opened");
+        apply(&window, WindowCommand::SetMode(WindowMode::Normal));
+        let state = window.state();
+        assert_eq!(state.mode, WindowMode::Normal);
+        Place::of(&next, &state).assert_same(&was, "in normal mode");
+    }
 }
 
 fn a_hidden_window_shown_later_is_shown_in_its_opening_mode() {
@@ -933,7 +1040,10 @@ fn a_fullscreen_window_maximized_again_never_reads_normal() {
     // SAFETY: a plain query of the live window.
     assert!(unsafe { IsZoomed(hwnd_of(&window)) }.as_bool());
     assert_ne!(style(&window) & WS_CAPTION.0, 0, "it has its frame");
-    let returns = state.normal_geometry.expect("a maximized window's normal");
+    let returns = state
+        .normal_geometry
+        .expect("a maximized window's normal")
+        .outer();
     assert!(near(returns.size().width, normal.size().width), "{state:?}");
     assert!(
         near(returns.size().height, normal.size().height),
@@ -977,7 +1087,9 @@ fn a_minimized_fullscreen_window_leaves_in_one_step() {
         let state = window.state();
         assert_eq!(state.mode, target);
         assert!(shown(&window));
-        let returns = state.normal_geometry.unwrap_or(state.outer);
+        let returns = state
+            .normal_geometry
+            .map_or(state.outer, NormalGeometry::outer);
         assert!(near(returns.size().width, normal.size().width), "{state:?}");
         assert!(
             near(returns.size().height, normal.size().height),
@@ -1464,6 +1576,195 @@ fn a_dpi_change_that_keeps_the_client_size_still_delivers_the_scale() {
     assert!(near(scale, 1.5));
     dpi_changed(&window, 96, rect(&window));
     assert_eq!(*resizes.lock(), [1.5, 1.0], "delivered once each");
+}
+
+/// The width of the icon the window says it shows at `size` (`ICON_SMALL`,
+/// `ICON_BIG`); `None` while it has none of its own.
+fn icon_width(window: &Rc<dyn HostWindow>, size: u32) -> Option<i32> {
+    // SAFETY: a message to the live window on its own thread.
+    let handle = unsafe {
+        SendMessageW(
+            hwnd_of(window),
+            WM_GETICON,
+            Some(WPARAM(size as usize)),
+            Some(LPARAM(0)),
+        )
+    };
+    if handle.0 == 0 {
+        return None;
+    }
+    let mut info = ICONINFO::default();
+    let mut bitmap = BITMAP::default();
+    // SAFETY: the handle is an icon the window keeps alive; `info` and
+    // `bitmap` are stack local out-parameters, and the two bitmaps `info` is
+    // given are this function's to delete.
+    unsafe {
+        GetIconInfo(HICON(handle.0 as *mut _), &raw mut info).expect("the icon's bitmaps");
+        let read = GetObjectW(
+            info.hbmColor.into(),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some((&raw mut bitmap).cast()),
+        );
+        assert_ne!(read, 0, "the colour bitmap's header");
+        let _ = DeleteObject(info.hbmColor.into());
+        let _ = DeleteObject(info.hbmMask.into());
+    }
+    Some(bitmap.bmWidth)
+}
+
+fn a_window_shows_its_icon_at_the_sizes_of_its_dpi() {
+    let picture = |pixel: u8| {
+        WindowIcon::from(
+            IconImage::try_new(256, vec![pixel; 256 * 256 * 4]).expect("a square of pixels"),
+        )
+    };
+    let sizes = |dpi: u32| {
+        // SAFETY: plain queries of system metrics at a DPI.
+        unsafe {
+            (
+                Some(GetSystemMetricsForDpi(SM_CXSMICON, dpi)),
+                Some(GetSystemMetricsForDpi(SM_CXICON, dpi)),
+            )
+        }
+    };
+    let platform = platform();
+    let window = open(&platform, options().icon(Some(picture(255))));
+    let shown = || {
+        (
+            icon_width(&window, ICON_SMALL),
+            icon_width(&window, ICON_BIG),
+        )
+    };
+    // SAFETY: a plain query of the live window.
+    let dpi = unsafe { GetDpiForWindow(hwnd_of(&window)) };
+    assert_eq!(shown(), sizes(dpi), "as it opens");
+
+    dpi_changed(&window, 192, rect(&window));
+    assert_eq!(shown(), sizes(192), "made again at another scale");
+
+    apply(&window, WindowCommand::SetIcon(None));
+    assert_eq!(shown(), (None, None), "its class's shows");
+    dpi_changed(&window, 144, rect(&window));
+    assert_eq!(shown(), (None, None), "no icon comes back with a scale");
+    apply(&window, WindowCommand::SetIcon(Some(picture(128))));
+    assert_eq!(shown(), sizes(144));
+}
+
+/// Whether the test runs on Wine and not on Windows.
+fn under_wine() -> bool {
+    // SAFETY: both names are NUL-terminated constants, and the address found
+    // is only compared with none.
+    unsafe {
+        GetModuleHandleA(s!("ntdll.dll"))
+            .is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some())
+    }
+}
+
+/// Kept out of captures from before it is first seen, and as commanded after;
+/// a window the system does not keep out says so.
+///
+/// Red-check: leave the option to the command, ask for a black place, keep the
+/// capability of a window that was refused, or have Wine undo what it refused.
+fn a_window_is_kept_out_of_captures() {
+    let platform = platform();
+    let affinity = |window: &Rc<dyn HostWindow>| {
+        let mut affinity = 0;
+        // SAFETY: writes one `u32` that outlives the call.
+        unsafe { GetWindowDisplayAffinity(hwnd_of(window), &raw mut affinity) }
+            .expect("the window's display affinity");
+        WINDOW_DISPLAY_AFFINITY(affinity)
+    };
+    let plain = open(&platform, options());
+    assert_eq!(affinity(&plain), WDA_NONE);
+
+    let window = open(&platform, options().excluded_from_capture(true));
+    if under_wine() {
+        // Wine refuses every affinity, and each window says so once it was refused.
+        let excludes =
+            |window: &Rc<dyn HostWindow>| window.state().capabilities.excludes_from_capture();
+        let refused = WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE);
+        assert_eq!(
+            (excludes(&window), excludes(&plain)),
+            (refused, WindowCapability::Native)
+        );
+        let asked = plain.admit_and_apply(WindowCommand::ExcludeFromCapture(true));
+        assert!(asked.is_err(), "{asked:?}");
+        assert_eq!(excludes(&plain), refused);
+        // Neither was ever kept out, so there is nothing to undo.
+        for window in [&window, &plain] {
+            apply(window, WindowCommand::ExcludeFromCapture(false));
+        }
+        return;
+    }
+    assert_eq!(affinity(&window), WDA_EXCLUDEFROMCAPTURE, "as it opens");
+    apply(&window, WindowCommand::ExcludeFromCapture(false));
+    assert_eq!(affinity(&window), WDA_NONE);
+    apply(&window, WindowCommand::ExcludeFromCapture(true));
+    assert_eq!(affinity(&window), WDA_EXCLUDEFROMCAPTURE);
+}
+
+/// The system counts the display and the machine as needed while a window keeps
+/// its screen on, and no longer once it lets go or closes.
+///
+/// Red-check: ask for the display alone; leave the request open past the close.
+fn a_window_keeps_the_display_lit() {
+    let platform = platform();
+    let window = open(&platform, options());
+    if under_wine() {
+        // Wine makes no power request, which the window says.
+        let asked = window.admit_and_apply(WindowCommand::KeepScreenOn(true));
+        assert!(asked.is_err(), "{asked:?}");
+        apply(&window, WindowCommand::KeepScreenOn(false));
+        return;
+    }
+    let needed = || {
+        let mut state = 0_u32;
+        // SAFETY: writes one `u32` that outlives the call, as the size says.
+        let status = unsafe {
+            CallNtPowerInformation(
+                SystemExecutionState,
+                None,
+                0,
+                Some((&raw mut state).cast()),
+                size_of::<u32>() as u32,
+            )
+        };
+        assert!(status.is_ok(), "{status:?}");
+        EXECUTION_STATE(state) & (ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
+    };
+    // Another program may need them too.
+    let before = needed();
+    let at_close = Arc::new(AtomicU32::new(u32::MAX));
+    let heard = Arc::clone(&at_close);
+    window
+        .handler
+        .react_to_close(move || heard.store(needed().0, Ordering::SeqCst));
+    // The user is back after a sleep.
+    let back = || {
+        send(&window, WM_POWERBROADCAST, PBT_APMRESUMESUSPEND as usize, 0);
+    };
+    for closes in [false, true] {
+        back();
+        assert_eq!(needed(), before, "nothing was asked for");
+        apply(&window, WindowCommand::KeepScreenOn(true));
+        assert_eq!(needed(), ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        back();
+        assert_eq!(needed(), ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        apply(
+            &window,
+            if closes {
+                WindowCommand::Close
+            } else {
+                WindowCommand::KeepScreenOn(false)
+            },
+        );
+        assert_eq!(needed(), before);
+    }
+    assert_eq!(
+        at_close.load(Ordering::SeqCst),
+        before.0,
+        "let go before the application hears of the close"
+    );
 }
 
 fn a_fullscreen_window_covers_its_monitor_through_a_dpi_change() {
@@ -2308,7 +2609,7 @@ fn a_tree_published_inside_the_activation_answers_it() {
         let root = NodeId(1);
         let mut node = Node::new(Role::Window);
         node.set_label("inside the activation".to_string());
-        publisher.publish(TreeUpdate {
+        publisher.publish(&TreeUpdate {
             nodes: vec![(root, node)],
             tree: Some(TreeInfo::new(root)),
             tree_id: TreeId::ROOT,
@@ -2346,10 +2647,11 @@ fn win32_readback(hwnd: HWND) -> Readback {
     let mut cloaked = 0_u32;
     // SAFETY: plain queries of the live window on its creating thread; the
     // out-parameters are stack locals of the sizes the calls write.
-    let (have_client, dpi, focus, active, shown, cloak_read) = unsafe {
+    let (have_client, dpi, front, focus, active, shown, cloak_read) = unsafe {
         (
             GetClientRect(hwnd, &raw mut client).is_ok(),
             GetDpiForWindow(hwnd),
+            GetForegroundWindow(),
             GetFocus(),
             GetActiveWindow(),
             IsWindowVisible(hwnd).as_bool(),
@@ -2362,6 +2664,9 @@ fn win32_readback(hwnd: HWND) -> Readback {
             .is_ok(),
         )
     };
+    // The active window and the focus are this thread's: another program in
+    // front has the keys. None is in front on a desktop that takes no input.
+    let ahead = front.is_invalid() || front == hwnd;
     Readback {
         metrics: have_client
             .then(|| {
@@ -2373,8 +2678,8 @@ fn win32_readback(hwnd: HWND) -> Readback {
                 .ok()
             })
             .flatten(),
-        focused: focus == hwnd,
-        active: active == hwnd,
+        focused: ahead && focus == hwnd,
+        active: ahead && active == hwnd,
         visible: shown,
         occluded: if cloak_read && cloaked != 0 {
             Some(true)
@@ -2559,7 +2864,7 @@ fn a_dpi_no_screen_has_is_refused_and_the_window_keeps_its_scale() {
 }
 
 /// Activation is a fact of its own: a window whose keyboard focus went
-/// elsewhere (an owned popup, here none) is still the active one.
+/// elsewhere (a child window, here none) is still the active one.
 fn activation_is_a_fact_apart_from_focus() {
     let platform = platform();
     let window = open(&platform, options());
@@ -2967,9 +3272,7 @@ fn take_foreground(hwnd: HWND) -> bool {
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
         VK_SHIFT,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, SetForegroundWindow};
 
     // SAFETY: plain calls on this thread's own window and the thread in
     // front, whose input is joined only for the one call and let go after;
@@ -3112,6 +3415,99 @@ fn cursor_clip_of(hwnd: HWND) -> flui_platform::CursorGrab {
     } else {
         flui_platform::CursorGrab::None
     }
+}
+
+/// Over its client area the window shows the cursor it was asked for: one of
+/// the system's, none, and the application's image at its hotspot. The system
+/// asks for it with `WM_SETCURSOR`, and the thread's cursor is the answer.
+fn a_window_shows_the_cursor_it_is_asked_for() {
+    use flui_platform::{Cursor, CursorIcon, CursorImage};
+    use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursor, GetIconInfo, HCURSOR, HICON, HTCLIENT, ICONINFO, IDC_ARROW, IDC_IBEAM,
+        LoadCursorW, WM_MOUSEMOVE, WM_SETCURSOR,
+    };
+
+    let platform = platform();
+    let window = open(&platform, options());
+    settle();
+    let hwnd = hwnd_of(&window);
+    let shown = |cursor: Cursor| -> HCURSOR {
+        window.set_cursor(&cursor).expect("a Win32 cursor");
+        let over_client = isize::try_from(HTCLIENT | (WM_MOUSEMOVE << 16)).expect("a message word");
+        // SAFETY: integer message data for this thread's own window, sent as
+        // the system sends it for a mouse move over the client area.
+        let answered = unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SETCURSOR,
+                Some(WPARAM(hwnd.0 as usize)),
+                Some(LPARAM(over_client)),
+            )
+        };
+        assert_eq!(answered, LRESULT(1), "the window sets its own cursor");
+        // SAFETY: a plain query of this thread's cursor.
+        unsafe { GetCursor() }
+    };
+    // SAFETY: a system cursor by its ordinal, which the system owns.
+    let system = |ordinal| unsafe { LoadCursorW(None, ordinal) }.expect("a system cursor");
+    assert_eq!(shown(CursorIcon::Text.into()), system(IDC_IBEAM));
+    assert!(shown(Cursor::Hidden).is_invalid(), "no cursor is shown");
+
+    let image = CursorImage::try_new(8, 4, (6, 2), [255_u8; 8 * 4 * 4]).expect("its pixels");
+    let made = shown(Cursor::Image(image));
+    assert!(!made.is_invalid());
+    let mut info = ICONINFO::default();
+    // SAFETY: the live cursor the window shows, and a stack local
+    // out-parameter for the call.
+    unsafe { GetIconInfo(HICON(made.0), &raw mut info) }.expect("the cursor's shape");
+    for bitmap in [info.hbmMask, info.hbmColor] {
+        // SAFETY: `GetIconInfo` made these bitmaps for the caller to delete,
+        // and nothing else holds them; a null one is refused.
+        let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
+    }
+    assert!(!info.fIcon.as_bool(), "a cursor, which has a hotspot");
+    assert_eq!((info.xHotspot, info.yHotspot), (6, 2));
+    assert_eq!(shown(CursorIcon::Default.into()), system(IDC_ARROW));
+}
+
+/// A keyboard layout switched under the focused window is heard by the
+/// platform's callback, and is the one the platform names from then on.
+fn a_switched_keyboard_layout_is_heard_and_named() {
+    use flui_native::testing::keyboard_layout;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        ACTIVATE_KEYBOARD_LAYOUT_FLAGS, ActivateKeyboardLayout, GetKeyboardLayout, KLF_ACTIVATE,
+        LoadKeyboardLayoutW,
+    };
+
+    let platform = platform();
+    let window = open(&platform, options());
+    settle();
+    let hwnd = hwnd_of(&window);
+    let _ = take_foreground(hwnd);
+    // SAFETY: this thread's window.
+    let _ = unsafe { SetFocus(Some(hwnd)) };
+    settle();
+    let heard = Rc::new(Cell::new(0));
+    let hearing = Rc::clone(&heard);
+    keyboard_layout::on_change(&platform, Box::new(move || hearing.set(hearing.get() + 1)));
+    // SAFETY: a plain query of this thread's layout.
+    let previous = unsafe { GetKeyboardLayout(0) };
+    let restored = std::mem::DropGuard::new(previous, |previous| {
+        // SAFETY: the layout this thread had, which it never unloaded.
+        let _ = unsafe { ActivateKeyboardLayout(previous, ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0)) };
+    });
+    for (id, name) in [(w!("00000407"), "00000407"), (w!("0000040C"), "0000040C")] {
+        let before = heard.get();
+        // SAFETY: a static NUL-terminated layout id, activated for this thread.
+        unsafe { LoadKeyboardLayoutW(id, KLF_ACTIVATE) }.expect("a layout Windows ships");
+        assert!(
+            pump_until(Duration::from_secs(5), || heard.get() > before),
+            "the switch to {name} is heard"
+        );
+        assert_eq!(keyboard_layout::current(&platform), name);
+    }
+    drop(restored);
 }
 
 /// A focused window holds the pointer as asked, on the desktop's cursor clip
@@ -3444,7 +3840,7 @@ fn a_frame_drag_keeps_the_steps_and_the_proportion() {
 /// way; kept below is the host's, and back to neither.
 fn a_level_is_what_win32_holds() {
     use flui_platform::WindowLevel;
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WS_EX_TOPMOST};
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
 
     let platform = platform();
     let window = open(&platform, options());
@@ -3481,9 +3877,9 @@ fn a_level_is_what_win32_holds() {
     }
 }
 
-/// A live resize runs Win32's modal sizing loop: each `WM_SIZE` of it
-/// publishes the snapshot, whose metrics are the size and scale Win32 reports
-/// at that step, and announces it, all before the
+/// A live resize runs Win32's modal sizing loop: each step of it
+/// publishes the snapshot, whose metrics are the size and scale Win32 gives the
+/// window in that step, and announces it, all before the
 /// loop returns.
 fn a_live_resize_publishes_inside_its_modal_loop() {
     let platform = platform();
@@ -3632,6 +4028,44 @@ fn a_system_command_states_the_users_placement_and_ends_it() {
         WindowInteraction::None,
         "the command's end ends the user's placement: {events:?}"
     );
+}
+
+/// A maximize the user works, and the restore after it, are never reported
+/// half-done: no snapshot says the window is normal at the maximized
+/// rectangle, which a remembered placement would keep as the normal one, nor
+/// maximized at the normal rectangle.
+fn a_users_maximize_and_restore_are_never_reported_half_done() {
+    let platform = platform();
+    let window = open(&platform, options());
+    settle();
+    let normal = window.state().outer.size();
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    on_changes(&window, move |_, _, next| {
+        log.lock().push((next.mode, next.outer.size()));
+    });
+    let command = |command: u32| send(&window, WM_SYSCOMMAND, command as usize, 0);
+    command(windows::Win32::UI::WindowsAndMessaging::SC_MAXIMIZE);
+    let maximized = window.state().outer.size();
+    assert_eq!(window.state().mode, WindowMode::Maximized);
+    command(windows::Win32::UI::WindowsAndMessaging::SC_RESTORE);
+    assert_eq!(window.state().mode, WindowMode::Normal);
+    let seen = seen.lock().clone();
+    assert!(
+        seen.iter().any(|(mode, _)| *mode == WindowMode::Maximized),
+        "the maximize is reported: {seen:?}"
+    );
+    for (mode, size) in &seen {
+        let wanted = if *mode == WindowMode::Maximized {
+            maximized
+        } else {
+            normal
+        };
+        assert!(
+            near(size.width, wanted.width) && near(size.height, wanted.height),
+            "{mode:?} at {size:?}: {seen:?}"
+        );
+    }
 }
 
 /// The restore the window sends itself before entering fullscreen from
@@ -3899,6 +4333,18 @@ fn native_window_commands() {
             a_maximized_window_is_first_seen_maximized,
         ),
         (
+            "a_window_to_be_shown_maximized_is_never_reported_normal",
+            a_window_to_be_shown_maximized_is_never_reported_normal,
+        ),
+        (
+            "the_frame_told_before_a_window_opens_is_the_one_it_opens_with",
+            the_frame_told_before_a_window_opens_is_the_one_it_opens_with,
+        ),
+        (
+            "a_window_opens_where_the_last_run_left_it",
+            a_window_opens_where_the_last_run_left_it,
+        ),
+        (
             "a_hidden_window_shown_later_is_shown_in_its_opening_mode",
             a_hidden_window_shown_later_is_shown_in_its_opening_mode,
         ),
@@ -4084,6 +4530,14 @@ fn native_window_commands() {
             a_dpi_change_that_keeps_the_client_size_still_delivers_the_scale,
         ),
         (
+            "a_window_is_kept_out_of_captures",
+            a_window_is_kept_out_of_captures,
+        ),
+        (
+            "a_window_keeps_the_display_lit",
+            a_window_keeps_the_display_lit,
+        ),
+        (
             "a_fullscreen_window_covers_its_monitor_through_a_dpi_change",
             a_fullscreen_window_covers_its_monitor_through_a_dpi_change,
         ),
@@ -4129,6 +4583,14 @@ fn native_window_commands() {
             a_live_resize_publishes_inside_its_modal_loop,
         ),
         (
+            "a_window_shows_the_cursor_it_is_asked_for",
+            a_window_shows_the_cursor_it_is_asked_for,
+        ),
+        (
+            "a_switched_keyboard_layout_is_heard_and_named",
+            a_switched_keyboard_layout_is_heard_and_named,
+        ),
+        (
             "a_grab_is_held_while_focused_and_let_go_with_the_focus",
             a_grab_is_held_while_focused_and_let_go_with_the_focus,
         ),
@@ -4158,6 +4620,10 @@ fn native_window_commands() {
             a_system_command_states_the_users_placement_and_ends_it,
         ),
         (
+            "a_users_maximize_and_restore_are_never_reported_half_done",
+            a_users_maximize_and_restore_are_never_reported_half_done,
+        ),
+        (
             "the_applications_own_restore_is_not_the_users",
             the_applications_own_restore_is_not_the_users,
         ),
@@ -4172,6 +4638,10 @@ fn native_window_commands() {
         (
             "a_run_of_zero_dpi_messages_is_reported_once",
             a_run_of_zero_dpi_messages_is_reported_once,
+        ),
+        (
+            "a_window_shows_its_icon_at_the_sizes_of_its_dpi",
+            a_window_shows_its_icon_at_the_sizes_of_its_dpi,
         ),
         (
             "activation_is_a_fact_apart_from_focus",
@@ -4215,17 +4685,8 @@ fn limits(
     flui_platform::SizeConstraints::try_new(min, max).expect("finite limits")
 }
 
-/// A rectangle with this position and size.
-fn geometry(
-    position: Option<WindowPosition>,
-    size: flui_foundation::geometry::Size<f64>,
-) -> flui_platform::WindowGeometry {
-    flui_platform::WindowGeometry::try_new(position, size).expect("a finite rectangle")
-}
-
 #[test]
 fn win32_covering_tracks_opaque_windows_and_uncovers_on_topmost_raise() {
-    use flui_platform::WindowCapability;
     use windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST;
 
     let platform = platform();

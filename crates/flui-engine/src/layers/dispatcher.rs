@@ -9,12 +9,10 @@ mod layer_scope;
 mod state_stack;
 
 use flui_foundation::geometry::Matrix4;
-use smallvec::SmallVec;
 
 use crate::{
-    painter::FramePainter,
+    painter::{ClipFrame, FramePainter, WalkScope},
     record::command_ir::GroupClip,
-    record::command_ir::{ImageFilterPass, MorphOp},
 };
 
 /// Records a scene's layers and draw commands into a [`FramePainter`].
@@ -27,20 +25,6 @@ pub(crate) struct LayerDispatcher<'frame> {
     /// remain active until an explicit scope restore. Layer boundaries flush
     /// the command transform before changing their ambient state.
     active_transform: Option<CommandTransform>,
-    /// One entry per clip layer that is currently open, innermost last.
-    ///
-    /// [`LayerDispatcher::pop_clip`] serves all four `push_clip_*` variants
-    /// and takes no argument, so nothing in the call itself can say whether the
-    /// matching push opened an offscreen. This stack is the only thing that
-    /// can, and [`LayerDispatcher::open_clip_frame`] is the only writer: it performs
-    /// the open and records it in the same call, so a push cannot open a layer
-    /// it did not record or record one it did not open.
-    clip_frames: Vec<ClipFrame>,
-    /// One entry per offset or transform push that is open, innermost last:
-    /// what [`LayerDispatcher::pop_transform`], which takes no argument,
-    /// closes. A transform layer with a perspective row opens an image-filter
-    /// group beside its save (ADR-0437), so the pop cannot be a bare restore.
-    transform_scopes: Vec<crate::painter::TransformScope>,
     /// How many times a command's transform was compared with the installed
     /// one by value, which a test reads to see the address test answer first.
     #[cfg(test)]
@@ -62,30 +46,16 @@ struct CommandTransform {
     parent: crate::record::ctm::Ctm,
 }
 
-/// What one `push_clip_*` did to the painter, and therefore what the matching
-/// `pop_clip` must undo.
-///
-/// The variants name painter operations rather than clip modes on purpose:
-/// `pop_clip` does not need to know which `Clip` was asked for, only what is
-/// open.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ClipFrame {
-    /// `painter.save()` — balanced by `painter.restore()`.
-    Save,
-    /// `painter.save()` then `painter.save_layer_clipped(..)` — balanced by
-    /// `painter.restore_layer()` and then `painter.restore()`, in that order.
-    SaveLayer,
-}
-
 impl<'frame> LayerDispatcher<'frame> {
     /// Create a new LayerDispatcher that borrows the given painter for the frame.
     ///
+    /// The scopes the walk opens live in the painter (ADR-0463 §5): one
+    /// stack, whose capacity outlives this dispatcher and which a frame's
+    /// beginning clears.
     pub(crate) fn new(painter: &'frame mut FramePainter) -> Self {
         Self {
             painter,
             active_transform: None,
-            clip_frames: Vec::new(),
-            transform_scopes: Vec::new(),
             #[cfg(test)]
             value_comparisons: std::cell::Cell::new(0),
         }
@@ -132,10 +102,10 @@ impl<'frame> LayerDispatcher<'frame> {
     /// expression applies at composite; child runs carry their local suffix.
     /// `None` means the push installed its clip per draw and wants no layer.
     ///
-    /// The only writer of `clip_frames`. The open and the record happen here, on
-    /// the two sides of one `if`, so they cannot be set apart: no caller can
-    /// record a `SaveLayer` without opening one, or open one without recording
-    /// it.
+    /// The only writer of a clip's walk scope. The open and the record happen
+    /// here, on the two sides of one `if`, so they cannot be set apart: no
+    /// caller can record a `SaveLayer` without opening one, or open one
+    /// without recording it.
     fn open_clip_frame(&mut self, composite_clip: Option<GroupClip>) {
         let frame = if let Some(clip) = composite_clip {
             // The clip's own scissor, which the caller has just installed: the
@@ -147,7 +117,7 @@ impl<'frame> LayerDispatcher<'frame> {
         } else {
             ClipFrame::Save
         };
-        self.clip_frames.push(frame);
+        self.painter.open_walk_scope(WalkScope::Clip(frame));
     }
 
     /// Install a command's absolute matrix relative to the ambient layer CTM.
@@ -283,154 +253,4 @@ fn recorded_clip_op(op: flui_painting::paint::ClipOp) -> crate::record::clip_cha
         flui_painting::paint::ClipOp::Intersect => crate::record::clip_chain::ClipOp::Intersect,
         flui_painting::paint::ClipOp::Difference => crate::record::clip_chain::ClipOp::Difference,
     }
-}
-
-// ─── Compose flatten ──────────────────────────────────────────────────────────
-
-/// Flatten a `Compose(Vec<ImageFilter>)` AST into an ordered `ImageFilterPass` vec.
-///
-/// Traverses `filters` depth-first, left-to-right (index 0 = innermost = applied
-/// first).
-/// Nested `Compose` nodes are recursed into at record time — the resulting `out`
-/// vec is flat with no GPU-side recursion and no nested IR.
-///
-/// ## Variant mapping
-///
-/// - `Blur{σx,σy}` → [`ImageFilterPass::Blur`]
-/// - `Dilate{r}` → [`ImageFilterPass::Morph`] (op: Dilate)
-/// - `Erode{r}` → [`ImageFilterPass::Morph`] (op: Erode)
-/// - `Matrix(m)` → [`ImageFilterPass::ColorMatrix`] (`m.values`)
-/// - `ColorAdjust(a)` → [`ImageFilterPass::ColorMatrix`] (`a.to_color_matrix().values`)
-/// - nested `Compose(inner)` → recurse (depth-first, index order preserved)
-/// - `OverflowIndicator` (debug only) → [`ImageFilterPass::Identity`] + `tracing::debug!`
-///   (index-faithful: never elide, never shift sibling positions)
-///
-/// ## No `_` catch-all
-///
-/// The inner `match` is exhaustive: adding a new `ImageFilter` variant forces
-/// a compile error here, ensuring the flatten stays up-to-date.
-pub(crate) fn flatten_compose(
-    filters: &[flui_painting::paint::ImageFilter],
-    matrix: &[f64; 16],
-    out: &mut SmallVec<[ImageFilterPass; 4]>,
-) -> Result<(), crate::record::command_ir::RecordError> {
-    use flui_painting::paint::ImageFilter;
-    for filter in filters {
-        match filter {
-            ImageFilter::Blur {
-                sigma_x,
-                sigma_y,
-                tile_mode,
-            } => {
-                out.push(ImageFilterPass::Blur {
-                    sigma_x: (*sigma_x as f32),
-                    sigma_y: (*sigma_y as f32),
-                    tile_mode: *tile_mode,
-                });
-            }
-            ImageFilter::Dilate { radius } => {
-                out.push(ImageFilterPass::Morph {
-                    radius: (*radius as f32),
-                    op: MorphOp::Dilate,
-                });
-            }
-            ImageFilter::Erode { radius } => {
-                out.push(ImageFilterPass::Morph {
-                    radius: (*radius as f32),
-                    op: MorphOp::Erode,
-                });
-            }
-            ImageFilter::Matrix(matrix) => {
-                out.push(ImageFilterPass::ColorMatrix(matrix.values));
-            }
-            ImageFilter::ColorAdjust(adjustment) => {
-                out.push(ImageFilterPass::ColorMatrix(
-                    adjustment.to_color_matrix().values,
-                ));
-            }
-            ImageFilter::ColorLut(lut) => {
-                out.push(ImageFilterPass::Lut(lut.clone()));
-            }
-            ImageFilter::Compose(inner_filters) => {
-                // Depth-first recursion: inner_filters[0] is innermost at this level.
-                flatten_compose(inner_filters, matrix, out)?;
-            }
-            ImageFilter::Transform {
-                transform,
-                sampling,
-            } => out.push(transform_pass(transform, *sampling, matrix)?),
-            #[cfg(debug_assertions)]
-            ImageFilter::OverflowIndicator {
-                overflow_h,
-                overflow_v,
-                ..
-            } => {
-                // Push Identity to preserve index positions — eliding would shift
-                // sibling filter positions, changing the fold order.
-                out.push(ImageFilterPass::Identity);
-                tracing::debug!(
-                    overflow_h,
-                    overflow_v,
-                    "flatten_compose(OverflowIndicator): no GPU pass for overflow \
-                     indicator inside Compose; pushing Identity to preserve chain indices"
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The pass a transform filter lowers to under the 4x4 column-major
-/// `matrix` that maps its layer to root device pixels.
-fn transform_pass(
-    transform: &flui_painting::paint::ImageTransform,
-    sampling: flui_painting::paint::ImageSampling,
-    matrix: &[f64; 16],
-) -> Result<ImageFilterPass, crate::record::command_ir::RecordError> {
-    use crate::record::command_ir::RecordError;
-    let filter = crate::filters::resample::ResampleFilter::from_sampling(sampling).ok_or(
-        RecordError::ImageFilter("a transform image filter has no lowering for this sampling"),
-    )?;
-    let map =
-        crate::filters::resample::device_map(transform, matrix).map_err(RecordError::Geometry)?;
-    Ok(ImageFilterPass::Resample { map, filter })
-}
-/// Reject nonfinite and lossy-to-zero parameters before narrowing to GPU values.
-fn validate_image_filter_parameters(
-    filter: &flui_painting::paint::ImageFilter,
-) -> Result<(), crate::error::GeometryError> {
-    use crate::error::GeometryError;
-    use flui_painting::paint::ImageFilter;
-    let validate = |value: f64| {
-        if !value.is_finite() {
-            return Err(GeometryError::NonFinite {
-                context: "image filter parameter",
-            });
-        }
-        if value < 0.0 {
-            return Err(GeometryError::InvalidRadius);
-        }
-        if !(value as f32).is_finite() || (value > 0.0 && value as f32 == 0.0) {
-            return Err(GeometryError::Unrepresentable {
-                context: "image filter parameter",
-            });
-        }
-        Ok(())
-    };
-    match filter {
-        ImageFilter::Blur {
-            sigma_x, sigma_y, ..
-        } => {
-            validate(*sigma_x)?;
-            validate(*sigma_y)?;
-        }
-        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => validate(*radius)?,
-        ImageFilter::Compose(filters) => {
-            for filter in filters {
-                validate_image_filter_parameters(filter)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }

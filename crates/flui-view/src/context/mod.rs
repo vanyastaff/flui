@@ -11,6 +11,8 @@ pub use build_context::{BuildContext, BuildContextExt, LifecycleContext, Lifecyc
 // Build-time borrowed context + its deferred dependent-record. Crate
 // -internal: constructed by the behaviors during `build_scope`, applied by
 // `BuildOwner`.
-pub(crate) use live_build_context::{BuildCapabilities, DependentRecord, LiveBuildContext};
+pub(crate) use live_build_context::{
+    BuildCapabilities, DependentRecord, LiveBuildContext, read_inherited,
+};
 // The unconstructible-outside-this-crate token gating dependency mutation.
 pub(crate) use build_context::sealed::CrateToken;

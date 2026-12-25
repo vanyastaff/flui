@@ -1,27 +1,52 @@
 // blur.wgsl
 //
-// Separable Gaussian blur (`fs_main`) and Dual Kawase pyramid blur
-// (`fs_kawase_down`, `fs_kawase_up`) with full `TileMode` boundary addressing
-// (`Decal`, `Clamp`, `Repeat`, `Mirror`).
+// The three passes of a Gaussian blur (ADR-0506): `fs_halve` averages its
+// source down to half the size along each axis `u.scale` doubles, `fs_gauss`
+// weighs a row or a column, and `fs_double` enlarges by one bilinear read.
+// Every read is bilinear, so one fetch weighs two texels of an axis.
+//
+// The first pass of a blur addresses the tile mode past `u.content`. What it
+// writes holds the extension, so a later pass covers everything with
+// `u.interior` and reads its source through the clamping sampler alone.
 //
 // Premultiplied-direct, sRGB-encoded (or linear float when bound to an
-// `Rgba16Float` working target), matching Impeller's Gaussian contract.
+// `Rgba16Float` working target).
+
+const DECAL: u32 = 0u;
+const CLAMP: u32 = 1u;
+const REPEAT: u32 = 2u;
+
+// `NEAR_TAPS` and `ALL_TAPS` of `record::blur_plan`.
+const NEAR_TAPS: i32 = 3;
+const ALL_TAPS: i32 = 5;
+
+// Where a halving reads from the middle of the two texels it covers: the
+// place between the texel it covers and the one past it that weighs them
+// 3 to 1.
+const HALVE_OFFSET: f32 = 0.75;
 
 struct BlurUniforms {
-    // Source texture size in pixels (`src_texture` dimensions).
-    texture_size: vec2<f32>,
-    // Gaussian sigma for this sub-pass (`sigma_x` for H, `sigma_y` for V).
-    sigma: f32,
-    // Pass direction: 0.0 = horizontal (U axis), 1.0 = vertical (V axis).
-    direction: f32,
-    // Content rectangle in UV space `[min_u, min_v, max_u, max_v]`.
-    content_rect_uv: vec4<f32>,
-    // Dual Kawase per-axis tap step multiplier.
-    kawase_offset: vec2<f32>,
-    // Boundary addressing mode: 0 = Decal, 1 = Clamp, 2 = Repeat, 3 = Mirror.
+    // A pixel at `position` lies at `position * scale + origin` of the source,
+    // in its texels.
+    scale: vec2<f32>,
+    origin: vec2<f32>,
+    // Where the source holds content, in its texels: left, top, right, bottom.
+    content: vec4<f32>,
+    // The positions from which no read reaches past the content.
+    interior: vec4<f32>,
+    // The size of a source texel in texture coordinates.
+    texel: vec2<f32>,
+    // The Gaussian's axis: `(1, 0)` or `(0, 1)`.
+    direction: vec2<f32>,
     tile_mode: u32,
-    // Reserved flags word keeping the uniform block 16-byte aligned (48 bytes).
-    pass_flags: u32,
+    // 1 when the kernel reaches past `NEAR_TAPS`.
+    far: u32,
+    // The weight of the Gaussian's middle texel.
+    centre: f32,
+    padding: f32,
+    // The Gaussian's taps on one side: how far from the middle each reads and
+    // what it weighs. The other side mirrors them.
+    taps: array<vec4<f32>, 5>,
 }
 
 @group(0) @binding(0)
@@ -33,156 +58,102 @@ var src_texture: texture_2d<f32>;
 @group(0) @binding(2)
 var src_sampler: sampler;
 
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0)       uv:       vec2<f32>,
-}
-
 // Fullscreen oversized CCW triangle synthesized from `vertex_index` (0..3).
 @vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> @builtin(position) vec4<f32> {
     let x = f32(vertex_index & 2u);
     let y = f32((vertex_index << 1u) & 2u);
-    var out: VertexOutput;
-    out.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
-    out.uv = vec2<f32>(x, y);
-    return out;
+    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
 }
 
-// Sample `src_texture` at `uv` honoring `u.tile_mode` over `u.content_rect_uv`.
-fn sample_tiled(uv: vec2<f32>) -> vec4<f32> {
-    if u.tile_mode == 0u {
-        let inside: bool =
-            uv.x >= u.content_rect_uv.x &&
-            uv.y >= u.content_rect_uv.y &&
-            uv.x <= u.content_rect_uv.z &&
-            uv.y <= u.content_rect_uv.w;
-        return select(
-            vec4<f32>(0.0),
-            textureSampleLevel(src_texture, src_sampler, uv, 0.0),
-            inside,
-        );
-    }
-
-    let half_texel: vec2<f32> = vec2<f32>(0.5) / u.texture_size;
-    let center: vec2<f32> = 0.5 * (u.content_rect_uv.xy + u.content_rect_uv.zw);
-    let lo: vec2<f32> = min(u.content_rect_uv.xy + half_texel, center);
-    let hi: vec2<f32> = max(u.content_rect_uv.zw - half_texel, center);
-
-    if u.tile_mode == 1u {
-        return textureSampleLevel(src_texture, src_sampler, clamp(uv, lo, hi), 0.0);
-    }
-
-    let span: vec2<f32> = max(u.content_rect_uv.zw - u.content_rect_uv.xy, half_texel * 2.0);
-    let t: vec2<f32> = (uv - u.content_rect_uv.xy) / span;
-    if u.tile_mode == 2u {
-        let wrapped: vec2<f32> = u.content_rect_uv.xy + (t - floor(t)) * span;
-        return textureSampleLevel(src_texture, src_sampler, clamp(wrapped, lo, hi), 0.0);
-    }
-
-    let t_mod: vec2<f32> = t - 2.0 * floor(t * 0.5);
-    let t_mir: vec2<f32> = vec2<f32>(1.0) - abs(t_mod - vec2<f32>(1.0));
-    let mirrored: vec2<f32> = u.content_rect_uv.xy + t_mir * span;
-    return textureSampleLevel(src_texture, src_sampler, clamp(mirrored, lo, hi), 0.0);
+// The source interpolated at `at`, in texels.
+fn read(at: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(src_texture, src_sampler, at * u.texel, 0.0);
 }
 
-fn is_interior_uv(uv: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>) -> bool {
-    return uv.x >= lo.x && uv.y >= lo.y && uv.x <= hi.x && uv.y <= hi.y;
-}
-
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    if u.sigma <= 0.0 {
-        return sample_tiled(in.uv);
+// The source as the tile mode extends it past `u.content`, interpolated at
+// `at`. Clamping and mirroring map the place between two texels to the place
+// between the two they stand for, so both read once.
+fn read_extended(at: vec2<f32>) -> vec4<f32> {
+    let centre = 0.5 * (u.content.xy + u.content.zw);
+    let first = min(u.content.xy + 0.5, centre);
+    let last = max(u.content.zw - 0.5, centre);
+    if u.tile_mode == CLAMP {
+        return read(clamp(at, first, last));
     }
-
-    let step_uv: vec2<f32> =
-        select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), u.direction > 0.5) / u.texture_size;
-    let r: i32 = i32(ceil(u.sigma * 1.7320508));
-    let inv_2sigma2: f32 = -0.5 / (u.sigma * u.sigma);
-
-    let half_texel: vec2<f32> = vec2<f32>(0.5) / u.texture_size;
-    let center: vec2<f32> = 0.5 * (u.content_rect_uv.xy + u.content_rect_uv.zw);
-    let pair_lo: vec2<f32> = select(
-        min(u.content_rect_uv.xy + half_texel, center),
-        u.content_rect_uv.xy,
-        u.tile_mode == 0u,
-    );
-    let pair_hi: vec2<f32> = select(
-        max(u.content_rect_uv.zw - half_texel, center),
-        u.content_rect_uv.zw,
-        u.tile_mode == 0u,
-    );
-
-    var acc: vec4<f32> = sample_tiled(in.uv);
-    var tally: f32 = 1.0;
-
-    var k: i32 = 1;
-    loop {
-        if k > r {
-            break;
+    if u.tile_mode == DECAL {
+        // Of the two texels around `at` along each axis, those outside the
+        // content weigh nothing.
+        let near = floor(at - 0.5) + 0.5;
+        let far = near + 1.0;
+        let share = at - near;
+        let near_weight = select(vec2<f32>(0.0), 1.0 - share, (near >= u.content.xy) & (near <= u.content.zw));
+        let far_weight = select(vec2<f32>(0.0), share, (far >= u.content.xy) & (far <= u.content.zw));
+        let weight = near_weight + far_weight;
+        return read(near + far_weight / max(weight, vec2<f32>(1e-6))) * (weight.x * weight.y);
+    }
+    let period = max(u.content.zw - u.content.xy, vec2<f32>(1.0));
+    let turns = (at - u.content.xy) / period;
+    if u.tile_mode == REPEAT {
+        let tiled = u.content.xy + (turns - floor(turns)) * period;
+        // Across the seam the content's last texel lies beside its first.
+        let past_last = tiled - last;
+        let before_first = tiled - first + 1.0;
+        let share = select(select(vec2<f32>(0.0), past_last, past_last > vec2<f32>(0.0)), before_first, tiled < first);
+        let from_place = select(clamp(tiled, first, last), last, share > vec2<f32>(0.0));
+        if all(share == vec2<f32>(0.0)) {
+            return read(from_place);
         }
-        let kf: f32 = f32(k);
-        let w1: f32 = exp(kf * kf * inv_2sigma2);
-        if k + 1 <= r {
-            let k2f: f32 = kf + 1.0;
-            let w2: f32 = exp(k2f * k2f * inv_2sigma2);
-            let w_pair: f32 = w1 + w2;
-            let offset: f32 = (kf * w1 + k2f * w2) / w_pair;
-            let uv_p1: vec2<f32> = in.uv + step_uv * kf;
-            let uv_p2: vec2<f32> = in.uv + step_uv * k2f;
-            if is_interior_uv(uv_p1, pair_lo, pair_hi) && is_interior_uv(uv_p2, pair_lo, pair_hi) {
-                acc += textureSampleLevel(src_texture, src_sampler, in.uv + step_uv * offset, 0.0) * w_pair;
-            } else {
-                acc += sample_tiled(uv_p1) * w1 + sample_tiled(uv_p2) * w2;
-            }
+        let to_place = select(from_place, first, share > vec2<f32>(0.0));
+        let top = mix(read(from_place), read(vec2<f32>(to_place.x, from_place.y)), share.x);
+        let bottom = mix(read(vec2<f32>(from_place.x, to_place.y)), read(to_place), share.x);
+        return mix(top, bottom, share.y);
+    }
+    let folded = 1.0 - abs(turns - 2.0 * floor(turns * 0.5) - 1.0);
+    return read(clamp(u.content.xy + folded * period, first, last));
+}
 
-            let uv_n1: vec2<f32> = in.uv - step_uv * kf;
-            let uv_n2: vec2<f32> = in.uv - step_uv * k2f;
-            if is_interior_uv(uv_n1, pair_lo, pair_hi) && is_interior_uv(uv_n2, pair_lo, pair_hi) {
-                acc += textureSampleLevel(src_texture, src_sampler, in.uv - step_uv * offset, 0.0) * w_pair;
-            } else {
-                acc += sample_tiled(uv_n1) * w1 + sample_tiled(uv_n2) * w2;
-            }
-            tally += 2.0 * w_pair;
-            k += 2;
-        } else {
-            acc += sample_tiled(in.uv + step_uv * kf) * w1;
-            acc += sample_tiled(in.uv - step_uv * kf) * w1;
-            tally += 2.0 * w1;
-            k += 1;
+fn is_interior(at: vec2<f32>) -> bool {
+    return all(at >= u.interior.xy) && all(at <= u.interior.zw);
+}
+
+@fragment
+fn fs_halve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = position.xy * u.scale + u.origin;
+    let d = select(vec2<f32>(0.0), vec2<f32>(HALVE_OFFSET), u.scale > vec2<f32>(1.0));
+    let e = vec2<f32>(d.x, -d.y);
+    if is_interior(at) {
+        return 0.25 * (read(at - d) + read(at + e) + read(at - e) + read(at + d));
+    }
+    return 0.25 * (read_extended(at - d) + read_extended(at + e) + read_extended(at - e) + read_extended(at + d));
+}
+
+@fragment
+fn fs_gauss(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = position.xy * u.scale + u.origin;
+    if is_interior(at) {
+        var sum = read(at) * u.centre;
+        for (var i = 0; i < NEAR_TAPS; i++) {
+            let tap = u.taps[i];
+            sum += (read(at - u.direction * tap.x) + read(at + u.direction * tap.x)) * tap.y;
         }
+        if u.far != 0u {
+            for (var i = NEAR_TAPS; i < ALL_TAPS; i++) {
+                let tap = u.taps[i];
+                sum += (read(at - u.direction * tap.x) + read(at + u.direction * tap.x)) * tap.y;
+            }
+        }
+        return sum;
     }
-
-    if tally > 0.0 {
-        return acc / tally;
+    var sum = read_extended(at) * u.centre;
+    for (var i = 0; i < ALL_TAPS; i++) {
+        let tap = u.taps[i];
+        sum += (read_extended(at - u.direction * tap.x) + read_extended(at + u.direction * tap.x)) * tap.y;
     }
-    return acc;
+    return sum;
 }
 
-// 5-tap Dual Kawase downsample pass (2x reduction per level).
 @fragment
-fn fs_kawase_down(in: VertexOutput) -> @location(0) vec4<f32> {
-    let step: vec2<f32> = (vec2<f32>(1.0) / u.texture_size) * u.kawase_offset;
-    let c0: vec4<f32> = sample_tiled(in.uv) * 4.0;
-    let c1: vec4<f32> = sample_tiled(in.uv + vec2<f32>(-step.x, -step.y));
-    let c2: vec4<f32> = sample_tiled(in.uv + vec2<f32>( step.x, -step.y));
-    let c3: vec4<f32> = sample_tiled(in.uv + vec2<f32>(-step.x,  step.y));
-    let c4: vec4<f32> = sample_tiled(in.uv + vec2<f32>( step.x,  step.y));
-    return (c0 + c1 + c2 + c3 + c4) * 0.125;
-}
-
-// 8-tap Dual Kawase tent upsample pass (2x expansion per level).
-@fragment
-fn fs_kawase_up(in: VertexOutput) -> @location(0) vec4<f32> {
-    let half_px: vec2<f32> = (vec2<f32>(0.5) / u.texture_size) * u.kawase_offset;
-    var acc: vec4<f32> = sample_tiled(in.uv + vec2<f32>(-2.0 * half_px.x, 0.0));
-    acc += sample_tiled(in.uv + vec2<f32>(-half_px.x, half_px.y)) * 2.0;
-    acc += sample_tiled(in.uv + vec2<f32>(0.0, 2.0 * half_px.y));
-    acc += sample_tiled(in.uv + vec2<f32>(half_px.x, half_px.y)) * 2.0;
-    acc += sample_tiled(in.uv + vec2<f32>(2.0 * half_px.x, 0.0));
-    acc += sample_tiled(in.uv + vec2<f32>(half_px.x, -half_px.y)) * 2.0;
-    acc += sample_tiled(in.uv + vec2<f32>(0.0, -2.0 * half_px.y));
-    acc += sample_tiled(in.uv + vec2<f32>(-half_px.x, -half_px.y)) * 2.0;
-    return acc * (1.0 / 12.0);
+fn fs_double(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return read(position.xy * u.scale + u.origin);
 }

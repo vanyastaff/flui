@@ -1,24 +1,14 @@
 //! The `draw_*` methods, each recording one [`DrawOp`] under the current
 //! transform (`Canvas::record`).
 //!
-//! # Allocation hot path
-//!
-//! `Paint` is now interned through `Canvas::intern_paint` (crate-private).
-//! On the second-and-later draw of an identical paint, the call
-//! returns an `Arc::clone` (single atomic refcount bump) instead of
-//! a full `Paint::clone` (~80–200 bytes incl. optional `Box<Shader>`
-//! payload). First-use still allocates one `Arc::new(paint.clone())`
-//! to seed the pool; subsequent uses are O(1) refcount bumps
-//! amortised across the recording.
-//!
-//! `Path` clones are O(1): its command buffer is copy-on-write
-//! (an `Arc`-shared geometry buffer), so `draw_path`, `draw_shadow`, and `clip_path`
-//! share the caller's buffer until either side mutates.
+//! Each paint goes through `Canvas::intern_paint`: a draw with a paint the canvas has met
+//! shares its allocation. A `Path` shares the caller's commands, which are copied when either
+//! side changes them.
 
 use std::sync::Arc;
 
 use crate::{
-    paint::{Image, Path},
+    paint::{Image, Path, VertexBlendMode},
     styling::Color,
 };
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect};
@@ -28,7 +18,7 @@ use crate::display_list::{
     BlendMode, ColorFilter, DrawOp, FilterQuality, ImageRegionPlacement, ImageRepeat, NestedRRects,
     Paint, PointMode, TextureId,
 };
-use crate::display_list::{BlurSigma, ShapedParagraph};
+use crate::display_list::{BlurSigma, BoxShadowSide, GlyphFill, ShapedParagraph};
 
 impl Canvas {
     // ===== Drawing Primitives =====
@@ -97,17 +87,17 @@ impl Canvas {
     /// `paragraph` is the very paragraph the caller measured
     /// (`TextPainter::paint` hands over its cache's `Arc`), so line breaks,
     /// truncation, and the ellipsis paint exactly as they were laid out.
-    /// `color` paints every glyph without a span colour of its own.
+    /// `fill`, a colour or a gradient, paints every glyph without a span fill of its own.
     pub fn draw_paragraph(
         &mut self,
         paragraph: &Arc<ShapedParagraph>,
         offset: Offset<f64>,
-        color: Color,
+        fill: impl Into<GlyphFill>,
     ) {
         self.record(DrawOp::Paragraph {
             paragraph: Arc::clone(paragraph),
             offset,
-            color,
+            fill: fill.into(),
         });
     }
 
@@ -117,7 +107,7 @@ impl Canvas {
     ///
     /// `TextPainter::paint` records one per shadow of a span, before the
     /// paragraph itself. A non-finite `offset` records nothing and is counted
-    /// in [`DisplayList::non_finite`](crate::DisplayList::non_finite).
+    /// in [`DisplayList::refused`](crate::DisplayList::refused).
     pub fn draw_paragraph_shadow(
         &mut self,
         paragraph: &Arc<ShapedParagraph>,
@@ -257,7 +247,9 @@ impl Canvas {
         );
     }
 
-    /// Draws a shadow.
+    /// Draws the shadow of a path lifted by `elevation`: its silhouette blurred by a
+    /// Gaussian of one elevation, half an elevation down, at 32% of the alpha of `color`
+    /// (ADR-0428). A box decoration's shadow is [`Self::draw_box_shadow`].
     ///
     /// # Panics
     ///
@@ -276,21 +268,44 @@ impl Canvas {
         });
     }
 
-    /// Draws an inner shadow clipped to `silhouette`, displaced by `offset`,
-    /// contracted inward by `spread` logical pixels before blurring with `sigma`.
-    pub fn draw_inset_shadow(
+    /// Draws the shadow of a box on `side` of its edge, `offset` from it,
+    /// blurred by `sigma`, in `color` as authored ([`DrawOp::BoxShadow`]).
+    ///
+    /// Outside, `silhouette` is the shape the shadow is of, its spread already
+    /// applied, and all of it is drawn, the part under the box included.
+    /// Inside, `silhouette` is the box that cuts the shadow: a padding box. Its corners are fitted
+    /// to its sides ([`RRect::normalized`]).
+    pub fn draw_box_shadow(
         &mut self,
         silhouette: RRect,
+        side: BoxShadowSide,
         offset: Offset<f64>,
         sigma: BlurSigma,
-        spread: f64,
         color: Color,
     ) {
-        self.record_with(silhouette, |silhouette| DrawOp::InsetShadow {
+        // One that is not finite stays so, and is refused.
+        let silhouette = if side != BoxShadowSide::Outer && silhouette.is_finite() {
+            silhouette.normalized()
+        } else {
+            silhouette
+        };
+        self.draw_shadow_of(silhouette, side, offset, sigma, color);
+    }
+
+    /// [`Self::draw_box_shadow`] of a silhouette that has the corners it is drawn with.
+    pub(crate) fn draw_shadow_of(
+        &mut self,
+        silhouette: RRect,
+        side: BoxShadowSide,
+        offset: Offset<f64>,
+        sigma: BlurSigma,
+        color: Color,
+    ) {
+        self.record_with(silhouette, |silhouette| DrawOp::BoxShadow {
             silhouette,
+            side,
             offset,
             sigma,
-            spread,
             color,
         });
     }
@@ -314,7 +329,12 @@ impl Canvas {
         });
     }
 
-    /// Draws difference between two rounded rectangles (ring/border).
+    /// Draws the difference between two rounded rectangles: a ring, or a border.
+    ///
+    /// The corners of both are fitted to their sides ([`RRect::normalized`]), but for a corner of
+    /// `inner` beside a square one, longer than a side of `inner` and no longer than the same
+    /// corner of `outer`: a band leaves such a corner of one as tall as its box, and the side cuts
+    /// its arc. So `inner` is derived from an `outer` whose corners are fitted.
     pub fn draw_drrect(&mut self, outer: RRect, inner: RRect, paint: &Paint) {
         let paint = self.intern_paint(paint);
         self.record_with(NestedRRects::new(outer, inner), |rrects| DrawOp::DRRect {
@@ -338,21 +358,35 @@ impl Canvas {
         });
     }
 
-    /// Draws custom vertices with optional colors and texture
-    /// coordinates.
+    /// Draws `mesh`, as Flutter's `Canvas.drawVertices(vertices, blendMode, paint)`.
+    ///
+    /// Where the paint has a shader, each fragment reads it at its interpolated
+    /// texture coordinate (its position, where the mesh has none) and combines
+    /// it with its interpolated vertex colour by `blend_mode`;
+    /// [`VertexBlendMode::Modulate`] tints the shader by the colours. A
+    /// gradient takes the coordinate as a point of the canvas, an image as one
+    /// from the corner of the mesh's bounds, each as it reads a point of any
+    /// shape, and a fragment program as its `uv`, which spans the mesh's
+    /// bounds. Without colours the shader is drawn alone; without a
+    /// shader the vertex colours are drawn, or the paint's colour where the
+    /// mesh has none. The paint's blend mode composites the result.
+    ///
+    /// Indices are `u32`, so one mesh may name more than 65 536 vertices; an
+    /// index at or past the vertex count is refused by the engine with a typed
+    /// error, which leaves the display list it is in out of the frame
+    /// (ADR-0457 §2, ADR-0463 §2).
     pub fn draw_vertices(
         &mut self,
-        vertices: Vec<Point<f64>>,
-        colors: Option<Vec<Color>>,
-        tex_coords: Option<Vec<Point<f64>>>,
-        indices: Vec<u16>,
+        mesh: crate::display_list::VertexMesh,
+        blend_mode: VertexBlendMode,
         paint: &Paint,
     ) {
         let paint = self.intern_paint(paint);
-        self.record_with(
-            crate::display_list::VertexMesh::new(vertices, colors, tex_coords, indices),
-            |mesh| DrawOp::Vertices { mesh, paint },
-        );
+        self.record_with(mesh, |mesh| DrawOp::Vertices {
+            mesh,
+            blend_mode,
+            paint,
+        });
     }
 
     /// Fills entire canvas with a color (respects clipping).
@@ -368,13 +402,13 @@ impl Canvas {
 
     /// Draws multiple sprites from a texture atlas.
     ///
-    /// `sprites[i]` is drawn under `transforms[i]`; if `colors` is
-    /// `Some`, `colors[i]` tints the i-th sprite. The renderer
-    /// (`flui-engine`) walks these vectors with `zip`, which silently
-    /// truncates if lengths differ. A debug assertion catches the
-    /// shape mismatch up front during tests; the release path falls
-    /// through to `zip`'s truncation (cheaper than runtime checking
-    /// in the hot path).
+    /// `sprites[i]` is drawn under `transforms[i]`. If `colors` is `Some`,
+    /// `blend_mode` combines `colors[i]` with the i-th sprite, the sprite as
+    /// the source and the colour as the destination: `Modulate` tints the
+    /// sprite, `Src` draws it alone, `Dst` draws the colour where the sprite
+    /// lies. The paint's blend mode composites the result. The renderer
+    /// (`flui-engine`) draws nothing of an atlas whose lengths differ; a
+    /// debug assertion catches the mismatch here.
     pub fn draw_atlas(
         &mut self,
         image: Image,

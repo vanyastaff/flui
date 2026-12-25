@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-20)
 - **Date:** 2026-10-18
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Superseded-by:** [ADR-0398](ADR-0398-the-release-build-mode-leaves-trace-and-debug-events-out.md)
   for §7's bullet on `max_level_*` features (the CLI's release mode sets `tracing`'s ceiling)
 - **Amends:** [ADR-0040](ADR-0040-tree-observation-seam.md) (consumers of the observer seam join
@@ -74,7 +75,7 @@ properties.
    - Contract targets are `flui.<subsystem>`.
    - Spans are intervals and events are points.
    - Frame-path fields are primitives only, with ids as `u64` and kinds as `&'static str`.
-   - Phase spans (build, layout, compositing, paint, semantics, commit, submit) are DEBUG. Per-node
+   - Phase spans (build, layout, paint, semantics, commit, submit) are DEBUG. Per-node
      spans are TRACE, at relayout-boundary and rebuild roots only.
    - Costly fields are gated behind `tracing::enabled!`, and nothing allocates while disabled.
    - No framework crate turns a `max_level_*` feature on: `flui-log`'s `release-max-level-info`
@@ -85,8 +86,12 @@ properties.
    profiler, the timeline (now a view over the capture), the driver and a Chrome/Perfetto export
    with `X` events. Phases are matched by `(target, name)` from one table.
 9. **Creation sites.** `CreationSite` moves from `flui-animation` to `flui-foundation`. It is
-   debug-only and zero-sized in release, and is filled by `#[track_caller]` constructors and builders
-   (the widget derive generates them). Elements copy it at mount.
+   debug-only and zero-sized in release unless the build asks for it (`creation-site`), and is
+   filled by `#[track_caller]` constructors: a view keeps it in a field its derive or its
+   `impl_…_view!` names (`site`), and every view the three catalogs export has one. It has no
+   default value, so a derived `Default` cannot lose the place. Elements copy it at mount. A view
+   built by struct literal has none; `View::declared_at`, which the derive and the macros write,
+   names the line of its type.
 10. **Tree context on errors.** `TreeError<E> { source: E, context: TreeContext }`, with
     `TreeContext { path, site }` capped. The owning boundary (pipeline owner, build owner) attaches
     it, so hot-path errors stay id-only and stay `thiserror` enums. Frame containment adds phase and

@@ -1,5 +1,5 @@
 //! Per-pixel ColorFilter::Mode blend pass: composites a solid filter color
-//! (SRC) over each layer pixel (DST) using one of the 28 Porter-Duff / W3C
+//! (SRC) over each layer pixel (DST) using one of the 29 Porter-Duff / W3C
 //! blend modes.
 //!
 //! The only entry point is `apply_mode`, called by `fold_layer_filter_chain`
@@ -28,7 +28,6 @@ use bytemuck::cast_slice;
 use flui_painting::paint::BlendMode;
 
 pub(crate) use pipeline::ModePipeline;
-pub(crate) use pipeline::blend_mode_to_u32;
 
 use generated::mode;
 
@@ -62,9 +61,10 @@ pub(crate) fn apply_mode(
     pipeline: &ModePipeline,
     uniform_pool: &mut UniformPool,
     device: &wgpu::Device,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
 ) {
-    let uniform = mode::ModeUniforms::new(filter_color, blend_mode_to_u32(blend_mode));
+    let uniform =
+        mode::ModeUniforms::new(filter_color, crate::shaders::blend_mode_number(blend_mode));
     encode_single_source_filter(
         SingleSourceFilterPass {
             label: "Mode Filter Pass",
@@ -74,7 +74,6 @@ pub(crate) fn apply_mode(
             uniform_bytes: cast_slice(&[uniform]),
             source,
             target,
-            timestamp_writes: None,
         },
         uniform_pool,
         device,

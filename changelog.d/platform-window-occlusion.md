@@ -14,8 +14,8 @@
   or covering a window leaves it `true`. X11 and winit read a minimized window as hidden, and
   every host folded occlusion into `visible`; occlusion is now `occluded`. `WindowState::is_seen`
   reads all three (shown, not minimized, not occluded), so frames and the lifecycle stop as before.
-- **`flui-native`**: on Wayland, Android, iOS and the Web, where an application cannot hide its
-  window, `visible` stays `true` while the window is open, and a suspended toplevel, a stopped
-  Activity, a background scene or a hidden document is `occluded`.
+- **`flui-native`**: on Android, iOS and the Web, where an application cannot hide its
+  window, `visible` stays `true` while the window is open, and a stopped Activity, a background
+  scene or a hidden document is `occluded`, as a suspended Wayland toplevel is.
 - **`flui-native`**: `HeadlessHostWindow::simulate_visibility` is now `simulate_occlusion`, and
   `HeadlessWindowSystem` gains `occluded`; hiding a headless window is `WindowCommand::Hide`.

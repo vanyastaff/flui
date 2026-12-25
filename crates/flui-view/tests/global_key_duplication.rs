@@ -44,6 +44,8 @@ use flui_view::{
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::first_build::{Row, Trees};
+
 // ============================================================================
 // Fixtures — mirrors `global_key.rs`'s, kept local so the two files can
 // evolve independently.
@@ -207,9 +209,10 @@ fn tree_with_parents(
         ))),
         &mut owner.borrow_mut().element_owner_mut(),
     );
+    build(tree, owner, root);
     (0..parent_count)
         .map(|slot| {
-            tree.borrow_mut().insert(
+            let parent = tree.borrow_mut().insert(
                 &SlotHost {
                     children: Vec::new(),
                 }
@@ -217,9 +220,19 @@ fn tree_with_parents(
                 root,
                 slot,
                 &mut owner.borrow_mut().element_owner_mut(),
-            )
+            );
+            build(tree, owner, parent);
+            parent
         })
         .collect()
+}
+
+/// Builds the element `id`, just mounted.
+fn build(tree: &Rc<RefCell<ElementTree>>, owner: &Rc<RefCell<BuildOwner>>, id: ElementId) {
+    let depth = tree.borrow().get(id).expect("the element is live").depth();
+    let mut owner = owner.borrow_mut();
+    owner.schedule_build_for(id, depth, flui_view::RebuildReason::InitialMount);
+    owner.build_scope(&mut tree.borrow_mut());
 }
 
 /// Attaches a child carrying `key` under `parent`.
@@ -472,3 +485,262 @@ pub(crate) fn two_parents_declaring_one_key_in_one_frame_are_reported() {
 // ============================================================================
 // Case 11 — the key appears twice under the SAME parent
 // ============================================================================
+
+/// A leaf of another type than [`Keyed`] that carries a key of the same kind.
+#[derive(Clone)]
+struct KeyedLeaf {
+    key: GlobalKey<KeyedState>,
+}
+
+impl StatelessView for KeyedLeaf {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf.boxed()
+    }
+}
+
+impl View for KeyedLeaf {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&self.key)
+    }
+}
+
+/// A parent that keeps its keyed child in place declares the key in that frame as much as a parent
+/// that mounts another child under it.
+#[test]
+fn a_key_kept_in_place_and_mounted_elsewhere_is_reported() {
+    let key = GlobalKey::new();
+    let keyed = || {
+        Keyed {
+            key: key.clone(),
+            tag: 1,
+        }
+        .boxed()
+    };
+    let row = |children: Vec<BoxedView>| Row { children }.boxed();
+    let mut trees = Trees::new();
+    trees.declare(vec![row(vec![keyed()]), row(vec![])]);
+    trees.build();
+    trees.owner.finalize_tree(&mut trees.tree);
+    assert_eq!(trees.owner.take_global_key_diagnostics(), []);
+
+    let other = KeyedLeaf { key: key.clone() }.boxed();
+    trees.declare(vec![row(vec![keyed()]), row(vec![other])]);
+    trees.build();
+    trees.owner.finalize_tree(&mut trees.tree);
+
+    let reports = trees.owner.take_global_key_diagnostics();
+    assert_eq!(reports.len(), 1, "one key, two parents: {reports:?}");
+    assert_ne!(reports[0].first_parent, reports[0].second_parent);
+}
+
+/// The report names the parents in the order of their newest builds: one that builds again in the
+/// frame declares its key anew, after the others.
+#[test]
+fn a_parent_that_builds_again_declares_its_key_after_the_others() {
+    for builds_again in [false, true] {
+        let key = GlobalKey::new();
+        let held = Keyed {
+            key: key.clone(),
+            tag: 1,
+        };
+        let other = KeyedLeaf { key };
+        let row = |child: BoxedView| {
+            Row {
+                children: vec![child],
+            }
+            .boxed()
+        };
+        let mut trees = Trees::new();
+        trees.declare(vec![row(held.boxed()), row(other.boxed())]);
+        trees.build();
+        let [first, second] = trees.children(trees.root)[..] else {
+            panic!("the root has two rows");
+        };
+        if builds_again {
+            let node = trees.tree.get_mut(first).expect("the row stands");
+            node.element_mut().mark_needs_build();
+            trees
+                .owner
+                .schedule_build_for(first, 1, flui_view::RebuildReason::ParentUpdate);
+            trees.build();
+        }
+        trees.owner.finalize_tree(&mut trees.tree);
+
+        let reports = trees.owner.take_global_key_diagnostics();
+        let named: Vec<_> = reports
+            .iter()
+            .map(|report| (report.first_parent, report.second_parent))
+            .collect();
+        let expected = if builds_again {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        assert_eq!(named, [expected], "builds again: {builds_again}");
+    }
+}
+
+/// Two lazy lists that hold one key take the element from each other in every pass of the frame's
+/// layout. That is one mistake of the application's, reported once a frame, however many passes
+/// there were, and in a frame that begins with one of them holding the element as in the first.
+#[test]
+fn two_lazy_lists_that_hold_one_key_are_reported_once_a_frame() {
+    use crate::interrupted_lazy_service::list_of;
+    use crate::lazy_update_containment::{LazyList, LazyViewport};
+
+    let key = GlobalKey::new();
+    let list = |tag| {
+        let key = key.clone();
+        list_of(1, move |_| {
+            Keyed {
+                key: key.clone(),
+                tag,
+            }
+            .boxed()
+        })
+    };
+    let page = LazyViewport {
+        slivers: vec![list(1), list(2)],
+    };
+    let mut lists = LazyList::over(&page);
+    for frame in 0..3 {
+        // The end of a frame: the requests its last layout left, then the verdict.
+        lists
+            .owner
+            .service_child_requests(&mut lists.tree, &lists.pipeline);
+        lists.owner.finalize_tree(&mut lists.tree);
+        let reports = lists.owner.take_global_key_diagnostics();
+        let [report] = &reports[..] else {
+            panic!("one key, two lists, frame {frame}: {reports:?}");
+        };
+        assert_ne!(report.first_parent, report.second_parent);
+        lists.run_frame();
+    }
+}
+
+/// A row robbed of two children, one of which left the tree in the same frame, is reported for the
+/// other.
+#[test]
+fn a_child_taken_that_left_the_tree_hides_no_other_that_was_taken() {
+    let keys = [GlobalKey::new(), GlobalKey::new()];
+    let held = |at: usize| {
+        Keyed {
+            key: keys[at].clone(),
+            tag: 1,
+        }
+        .boxed()
+    };
+    let row = |children: Vec<BoxedView>| Row { children };
+    let mut trees = Trees::new();
+    trees.declare(vec![
+        row(vec![held(0), held(1)]).boxed(),
+        row(vec![row(vec![]).boxed()]).boxed(),
+        row(vec![]).boxed(),
+    ]);
+    trees.build();
+    trees.owner.finalize_tree(&mut trees.tree);
+    let [robbed, outer, taker] = trees.children(trees.root)[..] else {
+        panic!("the root has three rows");
+    };
+    let inner = trees.children(outer)[0];
+
+    let hand = |trees: &mut Trees, id, children| {
+        let mut owner = trees.owner.element_owner_mut();
+        trees.tree.update(id, &row(children), &mut owner);
+        trees
+            .owner
+            .schedule_build_for(id, 1, flui_view::RebuildReason::ParentUpdate);
+        trees.build();
+    };
+    hand(&mut trees, inner, vec![held(0)]);
+    hand(&mut trees, taker, vec![held(1)]);
+    hand(&mut trees, outer, vec![]);
+    trees.owner.finalize_tree(&mut trees.tree);
+
+    let reports = trees.owner.take_global_key_diagnostics();
+    let named: Vec<_> = reports
+        .iter()
+        .map(|report| (report.first_parent, report.second_parent))
+        .collect();
+    assert_eq!(named, [(robbed, taker)]);
+}
+
+/// An item under a key moves from one lazy list to another in one frame, whichever of the two is
+/// served first, and no duplicate is reported.
+#[test]
+fn a_key_moves_between_lazy_lists_without_a_report() {
+    use crate::interrupted_lazy_service::list_of;
+    use crate::lazy_update_containment::{LazyList, LazyViewport};
+
+    let keys = [GlobalKey::new(), GlobalKey::new()];
+    let list = |held: &[usize]| {
+        let held: Vec<_> = held.iter().map(|&at| keys[at].clone()).collect();
+        list_of(held.len(), move |index| {
+            Keyed {
+                key: held[index].clone(),
+                tag: 1,
+            }
+            .boxed()
+        })
+    };
+    let page = |first: &[usize], second: &[usize]| LazyViewport {
+        slivers: vec![list(first), list(second)],
+    };
+    for (before, after) in [
+        (page(&[0], &[]), page(&[], &[0])),
+        (page(&[], &[0]), page(&[0], &[])),
+        (page(&[0, 1], &[]), page(&[0], &[1])),
+        (page(&[], &[0, 1]), page(&[1], &[0])),
+    ] {
+        let mut lists = LazyList::over(&before);
+        lists.owner.finalize_tree(&mut lists.tree);
+        assert_eq!(lists.owner.take_global_key_diagnostics(), []);
+
+        lists.show(&after);
+        lists.owner.finalize_tree(&mut lists.tree);
+        assert_eq!(lists.owner.take_global_key_diagnostics(), []);
+    }
+}
+
+/// A list robbed of the element that goes by a key, which builds a view of another type by the same
+/// key in that frame, has made one mistake with the list that robbed it.
+#[test]
+fn a_robbed_list_that_uses_its_key_again_is_reported_once() {
+    use crate::interrupted_lazy_service::list_of;
+    use crate::lazy_update_containment::{LazyList, LazyViewport};
+
+    let key = GlobalKey::new();
+    let holder = {
+        let key = key.clone();
+        list_of(1, move |_| {
+            Keyed {
+                key: key.clone(),
+                tag: 1,
+            }
+            .boxed()
+        })
+    };
+    let leaf = list_of(1, move |_| KeyedLeaf { key: key.clone() }.boxed());
+    let empty = || list_of(0, |_| unreachable!("the list has no items"));
+    for robbed_is_first in [true, false] {
+        let page = |robbed, other| LazyViewport {
+            slivers: if robbed_is_first {
+                vec![robbed, other]
+            } else {
+                vec![other, robbed]
+            },
+        };
+        let mut lists = LazyList::over(&page(holder.clone(), empty()));
+        lists.owner.finalize_tree(&mut lists.tree);
+        assert_eq!(lists.owner.take_global_key_diagnostics(), []);
+
+        lists.show(&page(leaf.clone(), holder.clone()));
+        lists.owner.finalize_tree(&mut lists.tree);
+        let reports = lists.owner.take_global_key_diagnostics();
+        assert_eq!(reports.len(), 1, "{robbed_is_first}: {reports:?}");
+    }
+}

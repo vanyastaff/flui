@@ -21,7 +21,7 @@ use flui::interaction::{Modifiers, NamedKey};
 use flui::prelude::*;
 use flui::testing::scenario::WindowSpec;
 use flui::testing::{
-    InspectNode, InspectValue, Locator, MemoryStorage, Node, Role, TestWindow, Tester, TextMatch,
+    InspectNode, InspectValue, Locator, MemoryStorage, Role, TestWindow, Tester, TextMatch,
     find,
 };
 
@@ -225,24 +225,16 @@ impl AppRun {
     /// drawn but is no element of its own, such as a field's error.
     pub fn lays_out(&mut self, text: &str) -> bool {
         let reading = self.tester.inspect_render_tree();
-        let mut found = false;
-        walk(&reading.roots, &mut |node| {
-            found |= node.kind == "RenderParagraph"
-                && matches!(field(node, "text"), Some(InspectValue::Str(laid)) if laid == text);
-        });
-        found
+        reading.nodes.iter().any(|node| {
+            node.kind == "RenderParagraph"
+                && matches!(field(&node, "text"), Some(InspectValue::Str(laid)) if laid == text)
+        })
     }
 
     /// How many widgets of the view type named `kind` are mounted.
     pub fn count_views(&mut self, kind: &str) -> usize {
         let reading = self.tester.inspect_widget_tree();
-        let mut count = 0;
-        walk(&reading.roots, &mut |node| {
-            if node.kind == kind {
-                count += 1;
-            }
-        });
-        count
+        reading.nodes.iter().filter(|node| node.kind == kind).count()
     }
 
     /// Tap the on-screen `text`, then settle.
@@ -425,12 +417,11 @@ impl AppRun {
     /// every step the two name the same element.
     pub fn focused(&mut self) -> Option<String> {
         let tree = self.tester.snapshot();
-        let mut focused = None;
-        walk_semantics(&tree.roots, &mut |node| {
-            if node.focused && node.role != Role::Window {
-                focused = Some(node.clone());
-            }
-        });
+        let focused = tree
+            .nodes
+            .iter()
+            .filter(|node| node.focused && node.role != Role::Window)
+            .last();
         let primary = self.control.focus().primary_focus();
         match (&focused, &primary) {
             (None, None) => {}
@@ -462,7 +453,7 @@ impl AppRun {
                 if primary.is_some() { "set" } else { "none" }
             ),
         }
-        focused.and_then(|node| node.name)
+        focused.and_then(|node| node.node().name.clone())
     }
 
     /// Whether the focused element shows the focus indicator.
@@ -477,12 +468,8 @@ impl AppRun {
     /// list is the only scrolling view, and it must be showing.
     pub fn list_offset(&mut self) -> f64 {
         let reading = self.tester.inspect_render_tree();
-        let mut offsets = Vec::new();
-        walk(&reading.roots, &mut |node| {
-            if node.kind == "RenderViewport" {
-                offsets.push(field(node, "scroll_offset"));
-            }
-        });
+        let viewports = reading.nodes.iter().filter(|node| node.kind == "RenderViewport");
+        let offsets: Vec<_> = viewports.map(|node| field(&node, "scroll_offset")).collect();
         assert_eq!(offsets.len(), 1, "one notes list is mounted");
         match offsets[0] {
             Some(InspectValue::Float(offset)) => offset,
@@ -510,12 +497,8 @@ impl AppRun {
     /// The Title field's render-object field `name`.
     fn editable(&mut self, name: &str) -> Option<InspectValue> {
         let reading = self.tester.inspect_render_tree();
-        let mut editables = Vec::new();
-        walk(&reading.roots, &mut |node| {
-            if node.kind == "RenderEditable" {
-                editables.push(field(node, name));
-            }
-        });
+        let fields = reading.nodes.iter().filter(|node| node.kind == "RenderEditable");
+        let mut editables: Vec<_> = fields.map(|node| field(&node, name)).collect();
         assert_eq!(editables.len(), 1, "one Title field on screen");
         editables.remove(0)
     }
@@ -533,16 +516,3 @@ fn field(node: &InspectNode, name: &str) -> Option<InspectValue> {
         .map(|field| field.value.clone())
 }
 
-fn walk(nodes: &[InspectNode], visit: &mut impl FnMut(&InspectNode)) {
-    for node in nodes {
-        visit(node);
-        walk(&node.children, visit);
-    }
-}
-
-fn walk_semantics(nodes: &[Node], visit: &mut impl FnMut(&Node)) {
-    for node in nodes {
-        visit(node);
-        walk_semantics(&node.children, visit);
-    }
-}

@@ -21,8 +21,8 @@ use std::{fmt, num::NonZeroU64, sync::Arc};
 
 use crate::external_surface::{ExternalSurface, SurfaceAccess};
 use flui_foundation::IdMint;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::paint::{Image, TextureId};
-use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// A presentation's external textures. Cloning shares the registry.
@@ -32,7 +32,7 @@ pub struct TextureRegistry {
 }
 
 struct Shared {
-    state: Mutex<State>,
+    state: CrossThreadMutex<State>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -259,7 +259,7 @@ impl TextureRegistry {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self {
             shared: Arc::new(Shared {
-                state: Mutex::new(State::default()),
+                state: CrossThreadMutex::new(State::default()),
                 wake,
             }),
         }

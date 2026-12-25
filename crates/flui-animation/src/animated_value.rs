@@ -23,8 +23,9 @@ use crate::animation::{Retirement, StatusObserver, Terminal};
 use flui_foundation::geometry::DevicePixelRatio;
 
 use crate::motion_value::{AnimationVector, MotionValue, RestDistance};
-use crate::retarget::{CurveLength, ReplannedRests, Reversal, Segment, eased_progress};
+use crate::retarget::{ReplannedRests, Reversal, Segment};
 use crate::simulation::Simulation;
+use crate::turn::{Turn, Underway};
 use crate::{
     Animation, AnimationController, AnimationError, AnimationRunFuture, AnimationStatus,
     DrivenController, MotionSpec, SharedCurve, Vsync, VsyncRegistrationError, curves,
@@ -195,9 +196,13 @@ impl<V: AnimationVector> ValueMotion for ComponentRun<V> {
 }
 
 #[derive(Clone, Copy)]
-enum Change {
+enum Change<V> {
+    /// From what is published, by the rule of [`Underway::turn`].
     Animate,
+    /// At once.
     Snap,
+    /// From where another run left off.
+    Continue(Turn<V>),
 }
 
 struct Prepared<T: MotionValue> {
@@ -500,7 +505,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         &mut self,
         mut target: Terminal<Rc<T>>,
         mut motion: Terminal<MotionSpec>,
-        change: Change,
+        change: Change<T::Vector>,
     ) -> Result<AnimationRunFuture, AnimationError> {
         let mut recovery = Retirement::new();
         let mut result = Err(AnimationError::ReentrantMotion);
@@ -517,11 +522,11 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         &mut self,
         target: &mut Terminal<Rc<T>>,
         motion: &mut Terminal<MotionSpec>,
-        change: Change,
+        change: Change<T::Vector>,
         recovery: &mut RecoveryScope<'_>,
     ) -> Result<AnimationRunFuture, AnimationError> {
         for _ in 0..2 {
-            let prepared = self.prepare(target, motion, change)?;
+            let prepared = self.prepare(target, motion, change, None)?;
             match self.install(prepared, target, motion, recovery) {
                 Err(AnimationError::ReentrantMotion) => {}
                 Ok(admission) => return Ok(admission.publish(recovery)),
@@ -531,94 +536,80 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         Err(AnimationError::ReentrantMotion)
     }
 
+    /// The run published last, at the time of its sample.
+    pub(crate) fn underway(&self) -> Underway<'_, T::Vector> {
+        let sample = self.published.get();
+        Underway {
+            value: sample.value,
+            velocity: sample.velocity,
+            target: self.target_vector,
+            motion: self.motion.get(),
+            reversal: self.reversal,
+            deadline: self.deadline,
+            elapsed: sample.elapsed,
+            settled: self.is_settled(),
+        }
+    }
+
+    /// See [`take_turn`](crate::__runtime::take_turn).
+    #[track_caller]
+    pub(crate) fn take_turn(
+        &mut self,
+        turn: Turn<T::Vector>,
+        target: T,
+        motion: MotionSpec,
+    ) -> Result<AnimationRunFuture, AnimationError> {
+        let admitted = self.replace_motion(
+            Terminal::new(Rc::new(target)),
+            Terminal::new(motion),
+            Change::Continue(turn),
+        );
+        self.driven
+            .get()
+            .controller()
+            .reported("AnimatedValue::take_turn", admitted)
+    }
+
+    /// Plans the run to `target`. `origin` is the exact value of a [`Change::Continue`],
+    /// where its vector does not make it again.
     fn prepare(
         &self,
         target: &Terminal<Rc<T>>,
         motion: &Terminal<MotionSpec>,
-        change: Change,
-    ) -> Result<Prepared<T>, AnimationError> {
-        self.prepare_from(target, motion, change, None)
-    }
-
-    fn prepare_from(
-        &self,
-        target: &Terminal<Rc<T>>,
-        motion: &Terminal<MotionSpec>,
-        change: Change,
+        change: Change<T::Vector>,
         origin: Option<&Rc<T>>,
     ) -> Result<Prepared<T>, AnimationError> {
         let controller = self.driven.controller().clone();
         let seam = controller.value_seam()?;
         let goal = target.to_vector();
         validate(&goal, crate::AnimationInput::Target)?;
-        let origin_vector = origin.map(|origin| origin.to_vector());
-        if let Some(origin) = &origin_vector {
-            validate(origin, crate::AnimationInput::From)?;
-        }
-        let target_changed = origin.is_some() || goal.as_ref() != self.target_vector.as_ref();
-        if !matches!(change, Change::Snap)
-            && !target_changed
-            && (motion.get() == self.motion.get() || self.is_settled())
-        {
-            return Ok(Prepared {
-                seam,
-                goal,
-                run: None,
-            });
-        }
-        let sample = origin_vector.map_or_else(
-            || self.published.get(),
-            |value| Sample {
-                value,
-                velocity: T::Vector::ZERO,
-                elapsed: Duration::ZERO,
-                done: false,
-                representation: Representation::Origin,
-            },
-        );
-        let velocity = if self.is_settled() || origin.is_some() {
-            T::Vector::ZERO
-        } else {
-            sample.velocity
-        };
-        let mut reversal = Reversal::from_start(sample.value);
-        let mut segment_motion = Terminal::new(motion.get().clone());
-        // A curve-only change runs what is left of the interrupted segment's
-        // deadline, however little: flooring it would end a moving segment
-        // with a jump.
-        let mut remaining = None;
-        if matches!(change, Change::Snap) {
-            segment_motion = Terminal::new(MotionSpec::Curve {
-                duration: Duration::ZERO,
-                curve: SharedCurve::new(curves::LINEAR),
-            });
-        } else if !target_changed {
-            if let (
-                MotionSpec::Curve { duration: new, .. },
-                MotionSpec::Curve { duration: old, .. },
-            ) = (segment_motion.get(), self.motion.get())
-                && new == old
-                && !self.is_settled()
-                && let Some(deadline) = self.deadline
-            {
-                remaining = Some(deadline.saturating_sub(sample.elapsed));
+        let sample = self.published.get();
+        let (turn, segment_motion) = match change {
+            Change::Animate => {
+                let Some(turn) = self.underway().turn(goal, motion) else {
+                    return Ok(Prepared {
+                        seam,
+                        goal,
+                        run: None,
+                    });
+                };
+                (turn, motion.get().clone())
             }
-        } else if let MotionSpec::Curve { curve, .. } = self.motion.get()
-            && origin.is_none()
-            && !self.is_settled()
-        {
-            let duration = self.deadline.unwrap_or(Duration::ZERO).as_secs_f64();
-            reversal = self
-                .reversal
-                .interrupt(sample.value, goal, segment_motion.get(), || {
-                    eased_progress(curve, sample.elapsed.as_secs_f64(), duration)
-                        .map(|eased| (self.target_vector, eased))
-                });
-        }
-        let length = remaining.map_or(
-            CurveLength::Scaled(reversal.shortening()),
-            CurveLength::Remaining,
-        );
+            Change::Snap => (
+                Turn::resting(sample.value),
+                MotionSpec::Curve {
+                    duration: Duration::ZERO,
+                    curve: SharedCurve::new(curves::LINEAR),
+                },
+            ),
+            Change::Continue(turn) => {
+                validate(&turn.value, crate::AnimationInput::From)?;
+                validate(&turn.velocity, crate::AnimationInput::From)?;
+                (turn, motion.get().clone())
+            }
+        };
+        let segment_motion = Terminal::new(segment_motion);
+        let length = turn.curve_length();
         // The converter runs once per spring admission, outside state borrows;
         // its distances resolve at the ratio of the registry the run ticks on.
         let spring_distances =
@@ -644,11 +635,11 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
                     replanned: RefCell::new(Vec::with_capacity(T::Vector::COMPONENTS)),
                 })
             });
-        let mut components = sample
+        let mut components = turn
             .value
             .as_ref()
             .iter()
-            .zip(velocity.as_ref())
+            .zip(turn.velocity.as_ref())
             .zip(goal.as_ref())
             .enumerate()
             .map(|(component, ((&position, &velocity), &target))| {
@@ -694,11 +685,19 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         let exact_origin = Terminal::new(if immediate {
             Rc::clone(target)
         } else {
-            origin.map_or_else(|| exact_value(sample, &self.exact_values), Rc::clone)
+            match (origin, change) {
+                (Some(origin), _) => Rc::clone(origin),
+                (None, Change::Continue(turn)) => Rc::new(T::from_vector(turn.value)),
+                (None, _) => exact_value(sample, &self.exact_values),
+            }
         });
         let prepared = Sample {
-            value: if immediate { goal } else { sample.value },
-            velocity: if immediate { T::Vector::ZERO } else { velocity },
+            value: if immediate { goal } else { turn.value },
+            velocity: if immediate {
+                T::Vector::ZERO
+            } else {
+                turn.velocity
+            },
             elapsed: Duration::ZERO,
             done: immediate,
             representation: if immediate {
@@ -724,7 +723,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
                 origin: exact_origin,
                 sample: prepared,
                 deadline,
-                reversal,
+                reversal: turn.reversal,
             }),
         })
     }

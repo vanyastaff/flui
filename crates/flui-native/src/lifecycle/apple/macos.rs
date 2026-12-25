@@ -233,22 +233,31 @@ mod notices {
                     Observation::new(
                         workspace.clone(),
                         NSWorkspaceWillSleepNotification,
+                        AfterPanic::Answer(|()| ()),
                         forward(SystemNotice::Sleep),
                     ),
                     Observation::new(
                         workspace.clone(),
                         NSWorkspaceDidWakeNotification,
+                        AfterPanic::Answer(|()| ()),
                         forward(SystemNotice::Wake),
                     ),
-                    Observation::new(workspace, NSWorkspaceWillPowerOffNotification, session_end),
+                    Observation::new(
+                        workspace,
+                        NSWorkspaceWillPowerOffNotification,
+                        AfterPanic::Answer(|()| ()),
+                        session_end,
+                    ),
                     Observation::new(
                         distributed.clone(),
                         &NSString::from_str(SCREEN_LOCKED),
+                        AfterPanic::Answer(|()| ()),
                         forward(SystemNotice::SessionLocked),
                     ),
                     Observation::new(
                         distributed,
                         &NSString::from_str(SCREEN_UNLOCKED),
+                        AfterPanic::Answer(|()| ()),
                         forward(SystemNotice::SessionUnlocked),
                     ),
                 ]

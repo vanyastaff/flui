@@ -36,12 +36,13 @@ const DRIVE: Skill = Skill {
 const CLAUDE_MD: &str = "@AGENTS.md\n";
 
 /// `.mcp.json`: the `flui` MCP server, which connects to the application `flui run --agent`
-/// started in this project.
+/// started in this project. `control` adds the reload, the process and the animation clock to the
+/// core tools.
 const MCP_JSON: &str = r#"{
   "mcpServers": {
     "flui": {
       "command": "flui",
-      "args": ["mcp"]
+      "args": ["mcp", "--caps", "control"]
     }
   }
 }
@@ -195,7 +196,7 @@ mod tests {
                         serde_json::from_str(&written).expect("valid JSON");
                     assert_eq!(
                         config["mcpServers"]["flui"]["args"],
-                        serde_json::json!(["mcp"])
+                        serde_json::json!(["mcp", "--caps", "control"])
                     );
                 }
                 Err(_) => assert!(is_library, "an application registers its MCP server"),
@@ -238,7 +239,7 @@ mod tests {
         assert_eq!(config["mcpServers"]["flui"]["command"], "flui");
         assert_eq!(
             config["mcpServers"]["flui"]["args"],
-            serde_json::json!(["mcp"])
+            serde_json::json!(["mcp", "--caps", "control"])
         );
     }
 }

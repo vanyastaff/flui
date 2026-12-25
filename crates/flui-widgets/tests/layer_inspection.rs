@@ -109,12 +109,12 @@ pub(crate) fn a_superellipse_clip_composites_and_updates_its_radius() {
 /// the same across a rebuild; an ungrouped filter, or a grouped one with no
 /// group above it, samples the live backdrop.
 pub(crate) fn backdrop_filters_in_one_group_share_a_stable_identity() {
-    use flui_painting::paint::ImageFilter;
+    use flui_painting::paint::{FilterLength, ImageFilter};
     use flui_view::ViewExt;
     use flui_widgets::{BackdropFilter, BackdropGroup, Column, SizedBox};
 
     let pane = |grouped: bool| {
-        let filter = BackdropFilter::new(ImageFilter::blur(4.0));
+        let filter = BackdropFilter::new(ImageFilter::blur(FilterLength::new(4.0)));
         let filter = if grouped { filter.grouped() } else { filter };
         filter.child(SizedBox::new(60.0, 10.0))
     };
@@ -124,7 +124,7 @@ pub(crate) fn backdrop_filters_in_one_group_share_a_stable_identity() {
                 pane(true).boxed(),
                 pane(true).boxed(),
                 pane(false).boxed(),
-                BackdropFilter::new(ImageFilter::blur(blur))
+                BackdropFilter::new(ImageFilter::blur(FilterLength::new(blur)))
                     .grouped()
                     .child(SizedBox::new(60.0, 10.0))
                     .boxed(),
@@ -238,6 +238,20 @@ pub(crate) fn a_magnifier_shows_its_focal_point_at_its_centre_enlarged() {
         [Rect::from_xywh(50.0, 20.0, 40.0, 40.0)],
         "a circle is centred and as wide as the shorter side"
     );
+
+    // A parent that gives it another size moves its centre, and the enlargement with it.
+    let mut narrow = lay_out(
+        RawMagnifier::new(
+            Size::new(80.0, 40.0),
+            MagnifierScale::try_new(2.0).expect("a valid scale"),
+        )
+        .focal_offset(Offset::new(0.0, -30.0)),
+        tight(60.0, 40.0),
+    );
+    narrow.pump();
+    let ([xx, _, _, yy, x0, y0], bounds, _) = magnifier_layers(&narrow);
+    assert_eq!(bounds, Rect::from_xywh(0.0, 0.0, 60.0, 40.0));
+    assert_eq!((xx * 30.0 + x0, yy * 20.0 + y0), (30.0, -10.0));
 }
 
 /// A magnifier's scale is finite and above zero.
@@ -254,4 +268,232 @@ pub(crate) fn a_magnifier_scale_is_finite_and_above_zero() {
         MagnifierScale::try_new(1.25).map(MagnifierScale::get),
         Ok(1.25)
     );
+}
+
+/// A magnifier's shadow falls around it and never on the glass, whatever its
+/// shape and whatever size its parent gives it: every outer shadow is drawn
+/// with the outline of the laid-out glass cut out, then the border and an inset
+/// shadow over the enlarged backdrop.
+///
+/// Red-check: paint the shadows with the border's decoration and no clip cuts
+/// the outline out; clip the glass at the requested size and it and the cut
+/// differ in the rows laid out at 60 by 40.
+pub(crate) fn a_magnifier_casts_its_shadow_around_its_glass() {
+    use flui_foundation::geometry::{Offset, RRect, Rect, Size};
+    use flui_objects::{RenderClipOval, RenderClipRRect};
+    use flui_painting::paint::ClipOp;
+    use flui_painting::styling::{BorderSide, BorderStyle, BoxShadow};
+    use flui_painting::{BoxShadowSide, DrawOp};
+    use flui_rendering::constraints::BoxConstraints;
+    use flui_rendering::layout::Mounted;
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::Tester;
+    use flui_widgets::{MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier};
+
+    let free = BoxConstraints::loose(Size::new(200.0, 200.0));
+    let narrow = BoxConstraints::tight(Size::new(60.0, 40.0));
+    let tall = BoxConstraints::tight(Size::new(60.0, 100.0));
+    let sized = |width: f64, height: f64| Rect::from_xywh(0.0, 0.0, width, height);
+    let circle = |x: f64, y: f64, side: f64| {
+        RRect::from_rect_circular(Rect::from_xywh(x, y, side, side), side / 2.0)
+    };
+    let rounded = MagnifierShape::RoundedRect { radius: 6.0 };
+    for (constraints, shape, outline) in [
+        (free, MagnifierShape::Circle, circle(20.0, 0.0, 40.0)),
+        (narrow, MagnifierShape::Circle, circle(10.0, 0.0, 40.0)),
+        (tall, MagnifierShape::Circle, circle(0.0, 20.0, 60.0)),
+        (
+            free,
+            rounded,
+            RRect::from_rect_circular(sized(80.0, 40.0), 6.0),
+        ),
+        (
+            narrow,
+            rounded,
+            RRect::from_rect_circular(sized(60.0, 40.0), 6.0),
+        ),
+        (
+            free,
+            MagnifierShape::Capsule,
+            RRect::from_rect_circular(sized(80.0, 40.0), 20.0),
+        ),
+        (
+            tall,
+            MagnifierShape::Capsule,
+            RRect::from_rect_circular(sized(60.0, 100.0), 30.0),
+        ),
+    ] {
+        let magnifier = RawMagnifier::new(
+            Size::new(80.0, 40.0),
+            MagnifierScale::try_new(2.0).expect("a valid scale"),
+        )
+        .shape(shape)
+        .decoration(
+            MagnifierDecoration::new()
+                .border(BorderSide::new(Color::RED, 1.0, BorderStyle::Solid))
+                .shadow(BoxShadow::new(
+                    Color::BLACK,
+                    Offset::new(0.0, 2.0),
+                    6.0,
+                    0.0,
+                ))
+                .shadow(BoxShadow::inner(Color::BLUE, Offset::ZERO, 4.0, 0.0)),
+        );
+        let mut t = Tester::mount(Constrain::new(constraints).child(magnifier));
+        t.pump();
+        let glass = if shape == MagnifierShape::Circle {
+            let ovals = t
+                .frame()
+                .read_all::<Mounted<RenderClipOval>, _>(|clip| clip.configuration().shape().0);
+            assert_eq!(ovals.len(), 1, "one glass");
+            ovals[0].1
+        } else {
+            let glass = t
+                .frame()
+                .only::<Mounted<RenderClipRRect>>()
+                .expect("one glass");
+            glass.size.map(|size| sized(size.width, size.height))
+        };
+        let what = format!("{shape:?} under {constraints:?}");
+        assert_eq!(glass, Some(outline.rect), "{what}: the glass");
+        let list = t.frame().draw_list();
+        let mut cut = None;
+        let mut drawn = Vec::new();
+        for command in &list {
+            match &command.op {
+                DrawOp::ClipRRect {
+                    rrect,
+                    clip_op: ClipOp::Difference,
+                    ..
+                } => cut = Some(*command.payload(*rrect)),
+                DrawOp::ClipPath {
+                    path,
+                    clip_op: ClipOp::Difference,
+                    ..
+                } => {
+                    cut = command
+                        .payload(*path)
+                        .oval_hint()
+                        .map(|bounds| circle(bounds.left(), bounds.top(), bounds.width()));
+                }
+                DrawOp::Restore => cut = None,
+                DrawOp::BoxShadow { side, color, .. } => {
+                    let outer = *side == BoxShadowSide::Outer;
+                    drawn.push((outer, *color, cut));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            drawn,
+            [
+                (true, Color::BLACK, Some(outline)),
+                (false, Color::BLUE, None)
+            ],
+            "{what}"
+        );
+        t.finish();
+    }
+}
+
+/// The ring a sharp shadow leaves around a round magnifier has one centre: the
+/// shadow is the circle and the glass is cut out of it as the circle's own
+/// path, which a renderer both draws and clips where they stand (ADR-0425 §4).
+///
+/// Red-check: cut the glass out with `clip_rrect_with`, which a renderer fits
+/// to the device grid, and no path cuts the shadow.
+pub(crate) fn a_round_magnifier_and_its_sharp_shadow_share_a_centre() {
+    use flui_foundation::geometry::{Offset, Point, Rect, Size};
+    use flui_painting::DrawOp;
+    use flui_painting::paint::ClipOp;
+    use flui_painting::styling::BoxShadow;
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::Tester;
+    use flui_widgets::{MagnifierDecoration, MagnifierScale, RawMagnifier};
+
+    let ring = BoxShadow::new(Color::BLACK, Offset::ZERO, 0.0, 2.0);
+    let magnifier = RawMagnifier::new(
+        Size::new(41.0, 40.0),
+        MagnifierScale::try_new(2.0).expect("a valid scale"),
+    )
+    .decoration(MagnifierDecoration::new().shadow(ring));
+    let mut t = Tester::mount(Constrain::loose(Size::new(200.0, 200.0)).child(magnifier));
+    t.pump();
+    let list = t.frame().draw_list();
+    let cuts: Vec<_> = list
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::ClipPath {
+                path,
+                clip_op: ClipOp::Difference,
+                ..
+            } => Some(command.payload(*path).oval_hint()),
+            DrawOp::ClipRRect {
+                clip_op: ClipOp::Difference,
+                ..
+            } => Some(None),
+            _ => None,
+        })
+        .collect();
+    let shadows: Vec<_> = list
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Circle { center, radius, .. } => Some((*center, *radius)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cuts, [Some(Rect::from_xywh(0.5, 0.0, 40.0, 40.0))]);
+    assert_eq!(shadows, [(Point::new(20.5, 20.0), 22.0)]);
+    t.finish();
+}
+
+/// A mounted magnifier rebuilt with other shadows draws them: the same size
+/// and shape with another colour, then another offset, then no shadow.
+///
+/// Red-check: answer `false` from the shadow painter's `should_repaint`, and
+/// the first shadow stays in the draw list.
+pub(crate) fn a_rebuilt_magnifier_casts_its_new_shadow() {
+    use flui_foundation::geometry::{Offset, Size};
+    use flui_painting::DrawOp;
+    use flui_painting::styling::BoxShadow;
+    use flui_testing::scenario::Tester;
+    use flui_widgets::{Center, MagnifierDecoration, MagnifierScale, RawMagnifier};
+
+    let casting = |shadow: Option<BoxShadow>| {
+        let decoration = MagnifierDecoration::new();
+        Center::new().child(
+            RawMagnifier::new(
+                Size::new(80.0, 40.0),
+                MagnifierScale::try_new(2.0).expect("a valid scale"),
+            )
+            .decoration(match shadow {
+                Some(shadow) => decoration.shadow(shadow),
+                None => decoration,
+            }),
+        )
+    };
+    let shadow = |color, down| BoxShadow::new(color, Offset::new(0.0, down), 6.0, 0.0);
+    let first = shadow(Color::BLACK, 2.0);
+    let mut t = Tester::mount(casting(Some(first)));
+    for next in [
+        Some(first),
+        Some(shadow(Color::BLUE, 2.0)),
+        Some(shadow(Color::BLUE, 5.0)),
+        None,
+    ] {
+        t.replace_root(casting(next));
+        t.pump();
+        let drawn: Vec<_> = t
+            .frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match command.op {
+                DrawOp::BoxShadow { offset, color, .. } => Some((offset, color)),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = next.iter().map(|cast| (cast.offset, cast.color)).collect();
+        assert_eq!(drawn, expected);
+    }
+    t.finish();
 }

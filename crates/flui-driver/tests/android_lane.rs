@@ -23,7 +23,7 @@ use flui_driver::lane::{self, Delivered, Lane as _, PositionFidelity};
 use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::input::{PointerButton, PointerDevice};
 use flui_driver::protocol::session::{Isolation, Placement};
-use flui_driver::protocol::tree::WindowId;
+use flui_driver::protocol::tree::{Preorder, Tree, WindowId};
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::{Responder, ScriptedAdb};
 use flui_driver::{Awaited, Endpoint, Error};
@@ -162,12 +162,14 @@ pub(crate) fn tap(device: PointerDevice, at: DevicePoint) -> Vec<OsEvent> {
             pointer: pointer.clone(),
             device,
             button: PointerButton::Primary,
+            at,
         },
         OsEvent::Pause(Duration::from_millis(1)),
         OsEvent::PointerUp {
             pointer,
             device,
             button: PointerButton::Primary,
+            at,
         },
     ]
 }
@@ -1250,6 +1252,13 @@ fn a_key_is_sent_at_its_release_alone_or_as_a_chord() {
         Command::Chord(vec![keys::CONTROL, a]).line().as_deref(),
         Some("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A")
     );
+    for key in ["Enter", "Shift"] {
+        let refused = plan(&[down(key), down(key)]);
+        assert!(
+            matches!(&refused, Err(Refusal::UnsentInput { what }) if what.contains("a second press")),
+            "{key}: {refused:?}"
+        );
+    }
     // A modifier tapped alone is sent alone; one held through a chord is not sent again.
     assert_eq!(
         plan(&[down("Shift"), up("Shift")]),
@@ -1373,7 +1382,7 @@ fn a_second_contact_a_press_with_a_key_held_and_other_buttons_are_refused() {
     }
     let second = tap(PointerDevice::Mouse, at);
     held.plan(&second[0], &abilities)
-        .expect("a move places the mouse");
+        .expect("a move sends nothing");
     assert!(matches!(
         held.plan(&second[1], &abilities),
         Err(Refusal::UnsentInput { .. })
@@ -1395,6 +1404,7 @@ fn a_second_contact_a_press_with_a_key_held_and_other_buttons_are_refused() {
                 pointer: "scenario.mouse".to_owned(),
                 device: PointerDevice::Mouse,
                 button: PointerButton::Secondary,
+                at: DevicePoint::new(500, 1000),
             },
             &abilities
         ),
@@ -2777,7 +2787,7 @@ fn a_service_on_a_device_refuses_the_tree_and_nothing_else() {
     .expect("the press goes out");
     lane.capture_window(&placement())
         .expect("the window is captured");
-    let empty = flui_driver::protocol::tree::Tree::new(Vec::new(), false);
+    let empty = Tree::new(Preorder::new(), false);
     let refused = lane
         .read_tree(&placement(), &empty)
         .expect_err("no tree while the service runs");

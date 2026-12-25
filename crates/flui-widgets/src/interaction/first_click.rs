@@ -1,9 +1,10 @@
 //! [`FirstClick`] — lets the click that brings an inactive window forward act on its child.
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderInputRegion;
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Lets the click that brings an inactive window forward also act on its child: a toolbar
 /// button, a drag source, a control the user reaches for in a window behind.
@@ -32,9 +33,11 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 pub struct FirstClick {
     accepting: bool,
     child: Child,
+    site: CreationSite,
 }
 
 impl Default for FirstClick {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -43,10 +46,12 @@ impl Default for FirstClick {
 impl FirstClick {
     /// Accepts the first click over the child.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             accepting: true,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -66,28 +71,19 @@ impl FirstClick {
     }
 }
 
-impl RenderView for FirstClick {
+impl ConfiguredView for FirstClick {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderInputRegion;
+    type Render = RenderInputRegion;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut region = RenderInputRegion::new(InputRegionKind::FirstClick);
-        let _ = region.set_enabled(self.accepting);
-        region
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_enabled(self.accepting)
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderInputRegion>,
+    ) -> RenderInputRegion {
+        RenderInputRegion::new(InputRegionKind::FirstClick).with_enabled(self.accepting)
     }
 
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(FirstClick);
+impl_render_view!(FirstClick, site = site);

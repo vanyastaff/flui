@@ -38,13 +38,13 @@ impl EditObserver {
         // So is the controller it edits: a listener's rebuild may hand the
         // field another controller, whose text is not this edit's result.
         let controller = self.controller.borrow().clone();
-        let before = controller.committed_text();
+        let before = controller.committed();
         // The listeners' retirement can fail after the text changed: the
         // owner still hears of the change, and the first failure is resumed
         // after it.
         let mut calls = OwnerCalls::new();
         let result = calls.run(edit);
-        let after = controller.committed_text();
+        let after = controller.committed();
         if after == before {
             calls.retire(on_changed);
         } else {

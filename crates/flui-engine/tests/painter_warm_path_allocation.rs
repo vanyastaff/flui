@@ -110,7 +110,7 @@ fn warm_path_recording_has_no_per_draw_vertex_allocation() {
 }
 
 #[test]
-fn rejected_path_cache_insert_slices_allocates_zero_heap() {
+fn rejected_path_cache_insert_allocates_zero_heap() {
     use flui_engine::testing::PathCache;
     use flui_foundation::geometry::Point;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
@@ -126,10 +126,10 @@ fn rejected_path_cache_insert_slices_allocates_zero_heap() {
     let sample_positions = [[0.0_f32, 0.0], [10.0, 0.0], [5.0, 10.0]];
     let sample_indices = [0_u32, 1, 2];
     let before_zero = HeapCounts::now();
-    zero_cache.insert_slices(&key, &sample_positions, &sample_indices);
+    zero_cache.insert(&key, &sample_positions, &sample_indices);
     let zero_delta = HeapCounts::now().since(before_zero);
     assert_eq!(
         zero_delta.allocations, 0,
-        "rejected zero-capacity PathCache::insert_slices must allocate 0 heap blocks, got {zero_delta:?}"
+        "rejected zero-capacity PathCache::insert must allocate 0 heap blocks, got {zero_delta:?}"
     );
 }

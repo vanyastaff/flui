@@ -50,6 +50,10 @@ pub(crate) struct SurfaceLease<S> {
     /// Who paces the target's surfaces: the target's word, read when the
     /// lease was made, and the same for every surface it holds.
     pacing: FramePacing,
+    /// Whether the host waits for the room of the surface's swap chains: its
+    /// display connection's word, which the instance the surfaces are made on
+    /// follows.
+    host_waits: bool,
 }
 
 impl<S> SurfaceLease<S> {
@@ -65,11 +69,23 @@ impl<S> SurfaceLease<S> {
         self.surface = None;
     }
 
+    /// Hold `surface`, made for the same target, and answer the one held before:
+    /// a window composed of layers gets one for each swap chain (ADR-0500).
+    pub(crate) fn replace(&mut self, surface: S) -> Option<S> {
+        self.surface.replace(surface)
+    }
+
     /// Who paces the surfaces the retained target makes, which picks their
     /// present mode: fixed when the lease was made, so a reconfiguration
     /// after the window retired its target presents as before.
     pub(crate) const fn pacing(&self) -> FramePacing {
         self.pacing
+    }
+
+    /// Whether the host waits for the room of the surface's swap chains before it
+    /// starts a frame ([`DisplayConnection::waits_for_room`](flui_platform::DisplayConnection::waits_for_room)).
+    pub(crate) const fn host_waits(&self) -> bool {
+        self.host_waits
     }
 
     /// The current surface, or `None` while [`SurfaceLease::release`] holds.
@@ -93,16 +109,20 @@ impl<S> SurfaceLease<S> {
     /// window) is required to have already called [`probe_target`] before
     /// it made `surface` — re-probing here would only duplicate that check.
     /// `pacing` is the target's
-    /// [`SurfaceTarget::frame_pacing`](flui_platform::SurfaceTarget::frame_pacing).
+    /// [`SurfaceTarget::frame_pacing`](flui_platform::SurfaceTarget::frame_pacing),
+    /// `host_waits` the display connection's
+    /// [`waits_for_room`](flui_platform::DisplayConnection::waits_for_room).
     pub(crate) fn from_parts(
         target: Arc<dyn WindowTarget>,
         surface: S,
         pacing: FramePacing,
+        host_waits: bool,
     ) -> Self {
         Self {
             surface: Some(surface),
             target,
             pacing,
+            host_waits,
         }
     }
 }
@@ -161,7 +181,7 @@ impl<S> Drop for SurfaceLease<S> {
 #[cfg(test)]
 mod tests {
 
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
 
     use raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
@@ -172,7 +192,7 @@ mod tests {
 
     /// Where the recording fixtures below write the order in which they are
     /// dropped.
-    type DropLog = Arc<Mutex<Vec<&'static str>>>;
+    type DropLog = Arc<CrossThreadMutex<Vec<&'static str>>>;
 
     /// A surface that appends `"surface"` to the shared log when dropped.
     struct RecordingSurface(DropLog);
@@ -212,7 +232,7 @@ mod tests {
     /// lease is returned rather than dropped here so each test can arrange the
     /// release it is about before the final drop.
     fn recording_lease() -> (SurfaceLease<RecordingSurface>, DropLog) {
-        let log: DropLog = Arc::new(Mutex::new(Vec::new()));
+        let log: DropLog = Arc::new(CrossThreadMutex::new(Vec::new()));
         let target: Arc<dyn WindowTarget> = Arc::new(RecordingTarget {
             inner: FakeTarget::new(1),
             log: Arc::clone(&log),
@@ -222,6 +242,7 @@ mod tests {
                 target,
                 RecordingSurface(Arc::clone(&log)),
                 FramePacing::Display,
+                false,
             ),
             log,
         )

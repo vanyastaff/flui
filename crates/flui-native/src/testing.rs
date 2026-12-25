@@ -7,7 +7,8 @@
 //! and the capability doubles ([`FakeTextInput`], [`FakeAccessibility`]). They are
 //! named here and nowhere else: the crate root names no double.
 //!
-//! With the `testing` feature too, the submodules: the application handlers a
+//! With the `testing` feature too, a text sizing capture a test withdraws ([`unscaled_capture`]) and
+//! the submodules: the application handlers a
 //! test runs a platform with, what a test of a host's windows needs from the
 //! host itself, such as turns of its event loop for a window fixture's `settle`,
 //! the scenarios every host runs over its own clipboard, and the properties of
@@ -35,6 +36,8 @@ pub use crate::owner::headless::{
 pub use crate::preferences::headless::HeadlessPreferences;
 #[cfg(feature = "scripted")]
 pub use crate::text::headless::FakeTextInput;
+#[cfg(feature = "testing")]
+pub use crate::text::sizing::unscaled_capture;
 #[cfg(feature = "scripted")]
 pub use crate::window::headless::{
     HeadlessHostWindow, HeadlessOpenWindows, HeadlessWindowPolicy, HeadlessWindowSystem,
@@ -68,9 +71,12 @@ pub mod foreign_bytes;
 /// The `docs/gaps.md` entry a scenario fails as, and the known-failure assertion.
 #[cfg(any(test, feature = "testing"))]
 pub mod gap;
-/// The request-per-thread HTTP client's scripted stack.
+/// The blocking HTTP client's scripted stack.
 #[cfg(test)]
 pub(crate) mod http;
+/// A loopback server for the HTTP clients over a real stack.
+#[cfg(all(test, any(ureq_host, target_os = "windows", target_os = "macos")))]
+pub(crate) mod http_server;
 #[cfg(any(test, feature = "testing"))]
 pub mod keyboard_layout;
 /// How a unit test counts the log lines a host writes.
@@ -79,11 +85,7 @@ pub(crate) mod log;
 /// `docs/platform-parity.md`, rendered from `platform-parity.toml`.
 #[cfg(test)]
 pub(crate) mod parity;
-#[cfg(all(
-    target_os = "linux",
-    feature = "wayland",
-    any(test, feature = "testing")
-))]
+#[cfg(all(wayland_host, any(test, feature = "testing")))]
 pub mod wayland;
 // What a desktop portal provider asks a Linux window, whichever host made it.
 #[cfg(all(target_os = "linux", any(test, feature = "testing")))]
@@ -92,7 +94,7 @@ pub mod portal;
 // doc: an outer doc here would resolve that one's links in this scope.
 #[cfg(all(target_os = "linux", feature = "testing"))]
 pub mod wayland_compositor;
-#[cfg(all(target_os = "linux", feature = "x11", any(test, feature = "testing")))]
+#[cfg(all(x11_host, any(test, feature = "testing")))]
 pub mod x11;
 #[cfg(all(target_os = "linux", any(test, feature = "testing")))]
 pub mod xvfb;

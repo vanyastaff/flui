@@ -30,22 +30,14 @@
 //! or for a module's tests.
 
 // The id registry and last snapshot every native display source keeps.
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    all(target_os = "linux", any(feature = "wayland", feature = "x11")),
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 pub(crate) mod source;
 // The one rule for a scale an operating system reports.
 pub(crate) mod scale;
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) mod apple;
 pub(crate) mod headless;
 #[cfg(any(target_os = "linux", test))]

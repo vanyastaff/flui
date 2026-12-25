@@ -85,6 +85,8 @@ impl MoveBatch {
     ) -> Result<Option<EventTime>, DecodeFault> {
         let mut floor = floor;
         self.coalesced_samples.clear();
+        // The move takes the samples: their buffer is its own, made once.
+        self.coalesced_samples.reserve_exact(self.coalesced.len());
         for reading in &self.coalesced {
             let time = clock.stamp(reading.time, choice).ok_or(DecodeFault::Time)?;
             let time = floor.map_or(time, |floor| time.max(floor));
@@ -94,6 +96,7 @@ impl MoveBatch {
             floor = Some(time);
         }
         self.predicted_samples.clear();
+        self.predicted_samples.reserve_exact(self.predicted.len());
         for reading in &self.predicted {
             let Some(time) = clock.stamp(reading.time, choice) else {
                 continue;

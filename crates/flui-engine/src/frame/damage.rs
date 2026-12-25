@@ -9,6 +9,11 @@
 //! the raster executor's slot when the frame renders. A frame that is hidden or
 //! stale never reaches the tracker: its slot owes the next frame a full repaint instead.
 //!
+//! The tracker is the one owner of the raster side's debt (ADR-0460 §3): the
+//! plan reads it, a frame takes it out by move as an
+//! [`OwedDamage`], and a frame that is not
+//! shown gives it back in full.
+//!
 //! The accumulator keeps a [`Region`]: the rects of every publication owed,
 //! up to [`Region::MAX`](flui_layer::Region::MAX) of them, a further one merging the cheapest pair as
 //! the region itself does. [`crate::frame::damage::plan_frame`] turns it into where a frame renders;
@@ -23,26 +28,96 @@
 //! last frame and blits the result to the swapchain.
 
 use flui_foundation::geometry::Rect;
-use flui_layer::{DamageRect, Region};
+use flui_layer::{DamageRect, FullReason, Region, ResyncReason};
 
-/// Accumulates the area that changed since the last frame.
+/// The full repaint a frame that was not shown gives back: the reason it
+/// was drawing in full for, or a reset of what the raster side held.
+const UNCOMMITTED: FullReason = FullReason::Resync(ResyncReason::RasterReset);
+
+pub(crate) use crate::painter::overlay_marks::OverlayCover;
+
+/// What a presentation's next frames must draw (ADR-0460 §3): the one owner
+/// of the raster side's debt.
 ///
-/// A fresh tracker needs a full repaint (nothing has been rendered yet);
-/// [`DamageTracker::reset`] starts the next frame clean.
+/// A fresh tracker owes a full repaint (nothing has been rendered yet).
+/// Reading the plan does not change it; a frame takes the debt out by move
+/// ([`DamageTracker::take_owed`]), and only a frame that is shown pays it.
 #[derive(Debug, Clone)]
 pub(crate) struct DamageTracker {
     region: Option<Region>,
-    full_repaint: bool,
+    /// Why the whole frame repaints, when it does: wins over any rect.
+    full: Option<FullReason>,
+    /// Whether damage was switched off (`Full(DamageOff)`) since the last
+    /// frame shown: the next frame records every chunk.
+    damage_off: bool,
+    /// Overlay pixels drawn onto the presented image by the last shown frame,
+    /// which the retained target does not hold (ADR-0459 §4).
+    overlay_on_screen: OverlayCover,
+    /// Whether the slot's [`flui_foundation::DebugOverlays`] flags changed
+    /// since the last shown frame.
+    overlays_changed: bool,
 }
 
 impl DamageTracker {
-    /// A tracker that needs a full repaint.
+    /// A tracker that owes a first frame in full.
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
             region: None,
-            full_repaint: true,
+            full: Some(FullReason::FirstFrame),
+            damage_off: false,
+            overlay_on_screen: OverlayCover::None,
+            overlays_changed: false,
         }
+    }
+
+    /// Takes what the next frame draws out of the tracker, which owes
+    /// nothing until a mark made while the frame runs. The frame carries the
+    /// value to its end: [`OwedDamage::paid`] when it is shown; any other end
+    /// (a fault, a refusal, an unwind) drops it, and its `Drop` gives it
+    /// back as a full repaint, with the damage switched off if it was.
+    pub(crate) fn take_owed(&mut self) -> OwedDamage<'_> {
+        let had_scene_damage = self.has_scene_damage();
+        // The region was read by the frame's plan; given back, the debt is
+        // full and needs it no more.
+        self.region = None;
+        let owed = Owed {
+            full: self.full.take(),
+            damage_off: std::mem::take(&mut self.damage_off),
+            had_scene_damage,
+            old_overlay: std::mem::take(&mut self.overlay_on_screen),
+            overlays_changed: std::mem::take(&mut self.overlays_changed),
+            drawn_overlay: OverlayCover::None,
+        };
+        OwedDamage {
+            tracker: self,
+            owed: Some(owed),
+        }
+    }
+
+    /// Notes that the slot's debug overlay flags changed, so an idle scene
+    /// still owes one frame to draw or clear them (ADR-0459 §4).
+    pub(crate) fn note_overlays_changed(&mut self) {
+        self.overlays_changed = true;
+    }
+
+    /// Clears owed overlay screen rects when the surface itself is replaced or
+    /// reconfigured (which already owes a full scene repaint).
+    pub(crate) fn clear_overlay_cover(&mut self) {
+        self.overlay_on_screen = OverlayCover::None;
+    }
+
+    /// Whether the slot's debug overlay flags changed since the last shown
+    /// frame.
+    #[must_use]
+    pub(crate) const fn overlays_changed(&self) -> bool {
+        self.overlays_changed
+    }
+
+    /// Damage was switched off: every frame up to the next one shown records
+    /// every chunk, whatever it draws.
+    pub(crate) fn switch_off(&mut self) {
+        self.damage_off = true;
     }
 
     /// Adds every rect of `region` to the damaged area.
@@ -60,6 +135,24 @@ impl DamageTracker {
         }
     }
 
+    /// Adds the whole-pixel `rect` (clamped to `surface`) to the damaged area;
+    /// an empty rect, or one off the surface, is a no-op.
+    pub(crate) fn mark_pixel_rect(&mut self, rect: Rect<i32>, surface: (u32, u32)) {
+        if rect.right() <= rect.left() || rect.bottom() <= rect.top() {
+            return;
+        }
+        let rect_f64 = Rect::from_min_max(
+            flui_foundation::geometry::Point::new(f64::from(rect.left()), f64::from(rect.top())),
+            flui_foundation::geometry::Point::new(
+                f64::from(rect.right()),
+                f64::from(rect.bottom()),
+            ),
+        );
+        if let Ok(Some(damage_rect)) = DamageRect::try_enclosing(rect_f64, surface) {
+            self.mark_rect(damage_rect);
+        }
+    }
+
     /// Adds the whole pixels `rect` touches on a `surface` of
     /// `(width, height)`. An empty rect, or one off the surface, is a no-op;
     /// a rect that is not finite owes a full repaint.
@@ -68,43 +161,131 @@ impl DamageTracker {
         match DamageRect::try_enclosing(rect, surface) {
             Ok(Some(rect)) => self.mark_rect(rect),
             Ok(None) => {}
-            Err(flui_layer::NonFiniteError) => self.mark_full_repaint(),
+            Err(flui_layer::NonFiniteError) => self.mark_full(FullReason::NonFinite),
         }
     }
 
-    /// Marks the whole frame dirty; wins over any rect.
-    pub(crate) fn mark_full_repaint(&mut self) {
-        self.full_repaint = true;
+    /// Owes the whole frame for `reason`, unless a full repaint is owed
+    /// already, whose reason stands; wins over any rect.
+    pub(crate) fn mark_full(&mut self, reason: FullReason) {
+        let _owed = self.full.get_or_insert(reason);
     }
 
-    /// Whether the whole frame must repaint. Production reads this through
-    /// [`plan_frame`], which folds it into the plan.
+    /// Why the whole frame must repaint, when it must. Production reads this
+    /// through [`plan_frame`], which folds it into the plan.
     #[must_use]
     #[cfg(test)]
-    pub(crate) fn needs_full_repaint(&self) -> bool {
-        self.full_repaint
+    pub(crate) fn full_reason(&self) -> Option<FullReason> {
+        self.full
     }
 
     /// The region a partial repaint redraws: `None` when the whole frame
     /// repaints (or nothing is dirty), else every marked rect.
     #[must_use]
     pub(crate) fn region(&self) -> Option<Region> {
-        if self.full_repaint {
+        if self.full.is_some() {
             return None;
         }
         self.region
     }
 
-    /// Whether anything needs painting.
-    #[must_use]
-    pub(crate) fn has_damage(&self) -> bool {
-        self.full_repaint || self.region.is_some()
+    /// Whether the whole frame must repaint.
+    pub(crate) const fn owes_full(&self) -> bool {
+        self.full.is_some()
     }
 
-    /// Starts a new frame with nothing dirty.
-    pub(crate) fn reset(&mut self) {
-        self.region = None;
-        self.full_repaint = false;
+    /// Whether the scene itself owes pixels.
+    #[must_use]
+    pub(crate) fn has_scene_damage(&self) -> bool {
+        self.full.is_some() || self.region.is_some()
+    }
+}
+
+/// The debt a frame took out of its [`DamageTracker`].
+#[derive(Debug, Clone, Copy)]
+struct Owed {
+    full: Option<FullReason>,
+    damage_off: bool,
+    had_scene_damage: bool,
+    old_overlay: OverlayCover,
+    overlays_changed: bool,
+    drawn_overlay: OverlayCover,
+}
+
+/// What one frame draws, taken out of its presentation's tracker by
+/// [`DamageTracker::take_owed`] and carried to the frame's end.
+///
+/// A frame that is shown pays it ([`Self::paid`]). Dropped unpaid (a fault, a
+/// refusal, an unwind), it gives the debt back to the tracker as a full
+/// repaint for the frame's own full reason, or a reset of what the raster
+/// side held, and with the damage still switched off if it was: the next
+/// frame neither trusts a partial plan against pixels this one never
+/// showed, nor replays recordings the switch-off asked it not to.
+#[must_use = "a debt dropped unpaid is owed again in full"]
+pub(crate) struct OwedDamage<'a> {
+    tracker: &'a mut DamageTracker,
+    /// `None` once paid.
+    owed: Option<Owed>,
+}
+
+impl OwedDamage<'_> {
+    /// Whether the frame may replay kept recordings: not when damage was
+    /// switched off since the last frame shown.
+    pub(crate) fn cache_policy(&self) -> crate::record::cache::CachePolicy {
+        if self.owed.is_some_and(|owed| owed.damage_off) {
+            crate::record::cache::CachePolicy::Bypass
+        } else {
+            crate::record::cache::CachePolicy::Enabled
+        }
+    }
+
+    /// Whether this frame entered with scene damage of its own, rather than an
+    /// overlay-only toggle on an idle window.
+    pub(crate) fn had_scene_damage(&self) -> bool {
+        self.owed.is_some_and(|owed| owed.had_scene_damage)
+    }
+
+    /// The overlay rectangles the last shown frame left on the surface.
+    pub(crate) fn old_overlay(&self) -> OverlayCover {
+        self.owed
+            .map_or(OverlayCover::None, |owed| owed.old_overlay)
+    }
+
+    /// Records the overlay rectangles this frame drew onto the presented
+    /// target, which become the next frame's owed overlay cover once shown.
+    pub(crate) fn set_drawn_overlay(&mut self, drawn: OverlayCover) {
+        if let Some(owed) = self.owed.as_mut() {
+            owed.drawn_overlay = drawn;
+        }
+    }
+
+    /// Owes the next frame a full repaint, whatever becomes of this one.
+    pub(crate) fn owe_next(&mut self, reason: FullReason) {
+        self.tracker.mark_full(reason);
+    }
+
+    /// The frame was shown: the debt is paid. A mark made while the frame
+    /// ran stays in the tracker, owed to the next frame, and any overlay
+    /// rectangles this frame drew stay owed until a later shown frame covers
+    /// them.
+    pub(crate) fn paid(mut self) {
+        if let Some(owed) = self.owed.take() {
+            self.tracker.overlay_on_screen.merge(owed.drawn_overlay);
+        }
+    }
+}
+
+impl Drop for OwedDamage<'_> {
+    fn drop(&mut self) {
+        if let Some(owed) = self.owed.take() {
+            if owed.had_scene_damage {
+                self.tracker.mark_full(owed.full.unwrap_or(UNCOMMITTED));
+            } else if owed.overlays_changed {
+                self.tracker.overlays_changed = true;
+            }
+            self.tracker.damage_off |= owed.damage_off;
+            self.tracker.overlay_on_screen.merge(owed.old_overlay);
+        }
     }
 }
 
@@ -133,6 +314,10 @@ pub(crate) enum FramePlan {
     /// its bounding box where that was predicted cheaper
     /// (`FrameProtocol::include_backdrop_dependencies`, ADR-0304 §9).
     RetainedPartial(Region),
+    /// The scene itself is unchanged and the retained target is valid, while
+    /// the slot's debug overlays changed (ADR-0459 §4): blit the clean
+    /// retained target to the surface and draw or clear the overlays over it.
+    RetainedOverlay,
 }
 
 /// The plan for the next frame, from the damage owed, whether the retained
@@ -147,8 +332,17 @@ pub(crate) fn plan_frame(
     retained_valid: bool,
     intermediate_required: bool,
 ) -> FramePlan {
-    if !tracker.has_damage() {
-        return FramePlan::Skip;
+    if !tracker.has_scene_damage() {
+        if !tracker.overlays_changed() {
+            return FramePlan::Skip;
+        }
+        return if retained_valid {
+            FramePlan::RetainedOverlay
+        } else if intermediate_required {
+            FramePlan::RetainedFull
+        } else {
+            FramePlan::Direct
+        };
     }
     match tracker.region() {
         Some(region) if retained_valid => FramePlan::RetainedPartial(region),
@@ -159,35 +353,28 @@ pub(crate) fn plan_frame(
 }
 
 /// Opens one pass of a partial frame on `painter`: scissors every later draw
-/// to `rect`, and repaints it the frame's
-/// [`BACKGROUND`](crate::frame::protocol::BACKGROUND), the colour the full
-/// clear pass uses. Returns the pixels the pass redraws, which a walk of it
-/// must not skip.
+/// to `rect`, and writes `clear`, the colour the frame's full clear writes,
+/// over it. Returns the pixels the pass redraws, which a walk of it must not
+/// skip.
 ///
 /// The clear has to be a draw inside the scissor rather than the full-frame
 /// clear pass, which would wipe the retained pixels outside the damage; and
 /// it has to come first, because the content inside the damage blends over
-/// the background, not over what the previous frame left there. An opaque
-/// fill under `SrcOver` overwrites exactly as `Src` would, without taking the
-/// coverage-destructive blend path; the rect reaches one pixel past the
-/// scissor on every side, so every scissored pixel is fully covered.
+/// the background, not over what the previous frame left there. It is a draw
+/// in a pipeline of its own with blending off
+/// ([`background_clear`](crate::replay::background_clear)),
+/// not a fill: a fill blends, so a transparent background would leave the
+/// retained pixels under it, and `BlendMode::Src` takes the coverage blend
+/// that needs dual-source blending (ADR-0469 §2).
 #[must_use = "a walk of the frame culls by the pixels it redraws"]
 pub(crate) fn begin_partial(
     painter: &mut crate::painter::FramePainter,
     rect: DamageRect,
+    clear: crate::device::clear::ClearColor,
 ) -> Rect<f64> {
     let redrawn = rect.to_rect();
     painter.clip_rect_enclosing(redrawn);
-    let covering = Rect::from_ltrb(
-        redrawn.left() - 1.0,
-        redrawn.top() - 1.0,
-        redrawn.right() + 1.0,
-        redrawn.bottom() + 1.0,
-    );
-    painter.draw_rect(
-        covering,
-        &flui_painting::paint::Paint::fill(crate::frame::protocol::BACKGROUND),
-    );
+    painter.begin_partial_rect(rect, clear);
     redrawn
 }
 
@@ -212,9 +399,15 @@ mod tests {
         region
     }
 
-    fn tracker_of(rects: &[DamageRect]) -> DamageTracker {
+    /// A tracker whose first frame committed: it owes nothing.
+    fn clean() -> DamageTracker {
         let mut tracker = DamageTracker::new();
-        tracker.reset();
+        tracker.take_owed().paid();
+        tracker
+    }
+
+    fn tracker_of(rects: &[DamageRect]) -> DamageTracker {
+        let mut tracker = clean();
         tracker.mark_region(&region(rects));
         tracker
     }
@@ -224,11 +417,7 @@ mod tests {
     /// those rects and not as their bounding box.
     #[test]
     fn plan_frame_table() {
-        let clean = {
-            let mut tracker = DamageTracker::new();
-            tracker.reset();
-            tracker
-        };
+        let clean = clean();
         let full = DamageTracker::new();
         let dirty = {
             let mut tracker = clean.clone();
@@ -305,8 +494,8 @@ mod tests {
             assert_eq!(
                 plan_frame(tracker, valid, intermediate),
                 expected,
-                "{case}: full={} region={:?} valid={valid} intermediate={intermediate}",
-                tracker.needs_full_repaint(),
+                "{case}: full={:?} region={:?} valid={valid} intermediate={intermediate}",
+                tracker.full_reason(),
                 tracker.region(),
             );
         }
@@ -316,8 +505,7 @@ mod tests {
     /// region does, and a rect that is not finite owes a full repaint.
     #[test]
     fn the_tracker_keeps_the_rects_apart() {
-        let mut tracker = DamageTracker::new();
-        tracker.reset();
+        let mut tracker = clean();
         tracker.mark_dirty(Rect::from_ltrb(10.0, 10.0, 30.0, 30.0), SURFACE);
         tracker.mark_region(&region(&[rect(170.0, 170.0, 190.0, 190.0)]));
         tracker.mark_dirty(Rect::from_ltrb(20.5, 20.5, 40.0, 40.0), SURFACE);
@@ -333,7 +521,82 @@ mod tests {
         tracker.mark_dirty(Rect::from_ltrb(300.0, 300.0, 310.0, 310.0), SURFACE);
         assert_eq!(tracker.region(), Some(held), "a rect off the surface");
         tracker.mark_dirty(Rect::from_ltrb(0.0, 0.0, f64::INFINITY, 10.0), SURFACE);
-        assert!(tracker.needs_full_repaint(), "a rect that is not finite");
+        assert_eq!(
+            tracker.full_reason(),
+            Some(FullReason::NonFinite),
+            "a rect that is not finite"
+        );
         assert_eq!(tracker.region(), None);
+    }
+
+    /// Reading the plan changes nothing; a frame that commits pays its debt,
+    /// and a full repaint marked while it ran is owed to the next frame.
+    #[test]
+    fn a_mark_made_while_a_frame_runs_is_owed_to_the_next_frame() {
+        let mut tracker = tracker_of(&[rect(10.0, 10.0, 20.0, 20.0)]);
+        let first = plan_frame(&tracker, true, false);
+        assert_eq!(plan_frame(&tracker, true, false), first, "a plan is a read");
+        let owed = tracker.take_owed();
+        owed.tracker.mark_full(FullReason::SurfaceChanged);
+        owed.paid();
+        assert_eq!(tracker.full_reason(), Some(FullReason::SurfaceChanged));
+        assert_eq!(plan_frame(&tracker, true, false), FramePlan::Direct);
+        tracker.take_owed().paid();
+        assert_eq!(plan_frame(&tracker, true, false), FramePlan::Skip);
+    }
+
+    /// A frame that ends without committing (a fault, a refusal, an unwind)
+    /// gives its debt back as a full repaint for its own reason, or a reset.
+    #[test]
+    fn an_uncommitted_frame_gives_its_debt_back_in_full() {
+        let mut tracker = tracker_of(&[rect(10.0, 10.0, 20.0, 20.0)]);
+        drop(tracker.take_owed());
+        assert_eq!(tracker.full_reason(), Some(UNCOMMITTED));
+
+        let mut tracker = clean();
+        tracker.mark_full(FullReason::BackgroundChanged);
+        drop(tracker.take_owed());
+        assert_eq!(tracker.full_reason(), Some(FullReason::BackgroundChanged));
+
+        let mut tracker = clean();
+        tracker.mark_rect(rect(10.0, 10.0, 20.0, 20.0));
+        let mut unwound = flui_foundation::panic::FirstPanic::new();
+        let returned = unwound.contain(|| {
+            let _owed = tracker.take_owed();
+            panic!("the frame unwinds");
+        });
+        assert!(returned.is_none(), "the frame unwound");
+        flui_foundation::panic::discard_payload(
+            unwound
+                .into_payload()
+                .expect("the contained frame holds its panic"),
+        );
+        assert_eq!(tracker.full_reason(), Some(UNCOMMITTED));
+    }
+
+    /// A frame that switched damage off and did not commit gives the switch
+    /// back with its debt, so the next frame still records every chunk.
+    #[test]
+    fn a_faulted_damage_off_frame_gives_damage_off_back() {
+        use crate::record::cache::CachePolicy;
+
+        let mut tracker = clean();
+        tracker.switch_off();
+        tracker.mark_full(FullReason::DamageOff);
+        let owed = tracker.take_owed();
+        assert_eq!(owed.cache_policy(), CachePolicy::Bypass);
+        drop(owed);
+        assert_eq!(
+            tracker.take_owed().cache_policy(),
+            CachePolicy::Bypass,
+            "the switch-off is owed again"
+        );
+        assert_eq!(
+            tracker.take_owed().cache_policy(),
+            CachePolicy::Bypass,
+            "and once more, since the frame before did not commit"
+        );
+        tracker.take_owed().paid();
+        assert_eq!(tracker.take_owed().cache_policy(), CachePolicy::Enabled);
     }
 }

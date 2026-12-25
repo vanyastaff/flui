@@ -5,6 +5,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_view::ViewSeq;
 use flui_view::element::{SemanticSetMapping, StaticChildren};
 use flui_view::prelude::StatelessView;
@@ -31,6 +32,8 @@ pub struct SliverFixedExtentList {
     semantics: Option<SemanticSetMapping>,
     /// The list's accessible name.
     semantics_label: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 /// Where the children come from.
@@ -52,6 +55,7 @@ impl SliverFixedExtentList {
     /// # Panics
     ///
     /// Panics if `item_extent` is not finite or not greater than zero.
+    #[track_caller]
     pub fn new(item_extent: f64, children: impl ViewSeq) -> Self {
         assert!(
             item_extent.is_finite() && item_extent > 0.0,
@@ -62,6 +66,7 @@ impl SliverFixedExtentList {
             source: Source::Static(StaticChildren::new(children.into_boxed_vec())),
             semantics: None,
             semantics_label: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -73,6 +78,7 @@ impl SliverFixedExtentList {
     ///
     /// Panics if `item_extent` is not finite or not greater than zero.
     #[must_use]
+    #[track_caller]
     pub fn over(item_extent: f64, children: Rc<StaticChildren>) -> Self {
         assert!(
             item_extent.is_finite() && item_extent > 0.0,
@@ -83,6 +89,7 @@ impl SliverFixedExtentList {
             source: Source::Static(children),
             semantics: None,
             semantics_label: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -93,6 +100,7 @@ impl SliverFixedExtentList {
     /// # Panics
     ///
     /// Panics if `item_extent` is not finite or not greater than zero.
+    #[track_caller]
     pub fn builder<F>(item_extent: f64, item_count: usize, builder: F) -> Self
     where
         F: Fn(usize) -> Option<flui_view::BoxedView> + 'static,
@@ -109,6 +117,7 @@ impl SliverFixedExtentList {
             },
             semantics: None,
             semantics_label: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -155,7 +164,7 @@ impl fmt::Debug for SliverFixedExtentList {
         };
         s.field("semantics", &self.semantics);
         s.field("semantics_label", &self.semantics_label);
-        s.finish()
+        s.finish_non_exhaustive()
     }
 }
 

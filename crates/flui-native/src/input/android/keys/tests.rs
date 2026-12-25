@@ -7,9 +7,30 @@
 
 use crate::input::android::keys::{
     DeadChars, DeadKeyComposer, KEYCODE_MENU, MappedChar, character_meta_state, key_composition,
-    unnamed_key,
+    physical_key, unnamed_key,
 };
-use flui_platform::input::keyboard::{ImeComposition, Key, NamedKey};
+use flui_platform::input::keyboard::{Code, ImeComposition, Key, NamedKey};
+
+/// A key's position is what the kernel's scan code says: a French keyboard's
+/// layout makes the key at Q `KEYCODE_A`, which is what it types, not where it
+/// is. A press without a scan code, or with one that names no key (a
+/// gamepad's), or that Android reads otherwise than a PC, is placed by its key
+/// code.
+#[test]
+fn a_remapped_key_is_named_by_its_scan_code() {
+    let by_key_code = || Code::KeyA;
+    for (case, scan_code, expected) in [
+        ("the key at Q on a French keyboard", 16, Code::KeyQ),
+        ("Num Lock", 69, Code::NumLock),
+        ("no scan code: an input method's key", 0, Code::KeyA),
+        ("a gamepad's button", 0x130, Code::KeyA),
+        ("a negative one", -1, Code::KeyA),
+        ("a remote's Stop", 128, Code::KeyA),
+        ("a headset's button", 226, Code::KeyA),
+    ] {
+        assert_eq!(physical_key(scan_code, by_key_code), expected, "{case}");
+    }
+}
 
 /// The Menu key opens the focused item's context menu on Android, so it
 /// must arrive named; character keys stay to the key map.

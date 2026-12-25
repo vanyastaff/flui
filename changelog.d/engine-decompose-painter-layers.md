@@ -5,4 +5,4 @@
 ### Fixed
 
 - `SrcOver` opacity-layer elision no longer expands `RectInstance::band` outer bounds outward by a second `stroke_width / 2`, allowing tight-bounded stroked-rectangle opacity layers to elide offscreen passes (`flui-engine`).
-- `FramePainter::end_shader_mask` unwraps `Shader::InColorSpace` gradients matching `supported_mask_shader` and `begin_shader_mask`, preventing perceptual-space gradient shader masks (such as `GradientColorSpace::Oklab`) from failing with `Error::UnsupportedMaskShader` (`flui-engine`).
+- A shader mask whose gradient blends in another colour space than sRGB, such as `GradientColorSpace::Oklab`, no longer fails with `Error::UnsupportedMaskShader` (`flui-engine`).

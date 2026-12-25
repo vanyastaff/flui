@@ -1,6 +1,7 @@
 //! [`VsyncScope`]: the shared frame registry handed to a subtree.
 
 use flui_animation::Vsync;
+use flui_foundation::CreationSite;
 
 use crate::impl_inherited_view;
 use crate::prelude::*;
@@ -32,6 +33,7 @@ pub struct VsyncScope {
     vsync: Option<Vsync>,
     /// The wrapped subtree the registry is provided to.
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl VsyncScope {
@@ -56,10 +58,12 @@ impl VsyncScope {
 
     /// Wrap `child` in a scope that provides `vsync` to its descendants.
     #[must_use]
+    #[track_caller]
     pub fn new(vsync: Vsync, child: impl IntoView) -> Self {
         Self {
             vsync: Some(vsync),
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -72,10 +76,12 @@ impl VsyncScope {
 
     /// Provide a subtree with no frame registry. Finite animations settle.
     #[must_use]
+    #[track_caller]
     pub fn detached(child: impl IntoView) -> Self {
         Self {
             vsync: None,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 }
@@ -104,4 +110,4 @@ impl InheritedView for VsyncScope {
     }
 }
 
-impl_inherited_view!(VsyncScope);
+impl_inherited_view!(VsyncScope, site = site);

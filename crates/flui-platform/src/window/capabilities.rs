@@ -323,6 +323,10 @@ command_capabilities! {
     KeepOnBottom => keeps_on_bottom,
     SetResizeIncrements => sets_resize_increments,
     SetAspectRatio => sets_aspect_ratio,
+    SetIcon => sets_icon,
+    RequestAttention => requests_attention,
+    ExcludeFromCapture => excludes_from_capture,
+    KeepScreenOn => keeps_screen_on,
 }
 
 impl WindowCapabilities {
@@ -350,6 +354,10 @@ impl WindowCapabilities {
         keeps_on_bottom: WindowCapability::NOT_ON_THIS_PLATFORM,
         sets_resize_increments: WindowCapability::NOT_ON_THIS_PLATFORM,
         sets_aspect_ratio: WindowCapability::NOT_ON_THIS_PLATFORM,
+        sets_icon: WindowCapability::NOT_ON_THIS_PLATFORM,
+        requests_attention: WindowCapability::NOT_ON_THIS_PLATFORM,
+        excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
+        keeps_screen_on: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -388,6 +396,10 @@ impl WindowCapabilities {
         keeps_on_bottom: WindowCapability::Native,
         sets_resize_increments: WindowCapability::Native,
         sets_aspect_ratio: WindowCapability::Native,
+        sets_icon: WindowCapability::Native,
+        requests_attention: WindowCapability::Native,
+        excludes_from_capture: WindowCapability::Native,
+        keeps_screen_on: WindowCapability::Native,
         reports_presentation: WindowCapability::Native,
         reports_keyboard_inset: WindowCapability::Native,
         reports_system_gestures: WindowCapability::Native,
@@ -511,8 +523,11 @@ impl WindowCapabilities {
 
     /// How this window honours `command`, or why it does not.
     ///
-    /// [`WindowMode::Normal`], [`WindowLevel::Normal`] and
-    /// [`CursorGrab::None`] are [`Native`](WindowCapability::Native) on every
+    /// [`WindowMode::Normal`], [`WindowLevel::Normal`], [`CursorGrab::None`],
+    /// [`RequestAttention(None)`](WindowCommand::RequestAttention),
+    /// [`ExcludeFromCapture(false)`](WindowCommand::ExcludeFromCapture) and
+    /// [`KeepScreenOn(false)`](WindowCommand::KeepScreenOn) are
+    /// [`Native`](WindowCapability::Native) on every
     /// window but one that withdrew its capabilities: asking a window for what
     /// every window is when nothing else was asked of it is never a no-op that
     /// pretends. Withdrawn ones ([`withdraw`](Self::withdraw)) honour no
@@ -596,7 +611,10 @@ impl WindowCapabilities {
             WindowCommand::SetMode(WindowMode::Fullscreen) => Slot::EnterFullscreen,
             WindowCommand::SetMode(WindowMode::Normal)
             | WindowCommand::SetCursorGrab(CursorGrab::None)
-            | WindowCommand::SetLevel(WindowLevel::Normal) => return None,
+            | WindowCommand::SetLevel(WindowLevel::Normal)
+            | WindowCommand::RequestAttention(None)
+            | WindowCommand::ExcludeFromCapture(false)
+            | WindowCommand::KeepScreenOn(false) => return None,
             WindowCommand::Hide => Slot::Hide,
             WindowCommand::Show => Slot::Show,
             WindowCommand::Activate => Slot::Activate,
@@ -608,6 +626,10 @@ impl WindowCapabilities {
             WindowCommand::SetLevel(WindowLevel::AlwaysOnBottom) => Slot::KeepOnBottom,
             WindowCommand::SetResizeIncrements(_) => Slot::SetResizeIncrements,
             WindowCommand::SetAspectRatio(_) => Slot::SetAspectRatio,
+            WindowCommand::SetIcon(_) => Slot::SetIcon,
+            WindowCommand::RequestAttention(Some(_)) => Slot::RequestAttention,
+            WindowCommand::ExcludeFromCapture(true) => Slot::ExcludeFromCapture,
+            WindowCommand::KeepScreenOn(true) => Slot::KeepScreenOn,
         })
     }
 
@@ -695,6 +717,24 @@ pub struct CapabilityParts {
     /// [`WindowCommand::SetAspectRatio`]: the user's resize keeps a
     /// proportion. `Emulated` as the resize steps are.
     pub sets_aspect_ratio: WindowCapability,
+    /// [`WindowCommand::SetIcon`], and [`WindowOptions::icon`](crate::WindowOptions::icon)
+    /// at open: the window system shows the application's picture for this
+    /// window. Absent where a window has no picture of its own: the one shown is
+    /// the application's, from its bundle or package.
+    pub sets_icon: WindowCapability,
+    /// [`WindowCommand::RequestAttention`]: the window system points the user
+    /// at a window that is not in front.
+    pub requests_attention: WindowCapability,
+    /// [`WindowCommand::ExcludeFromCapture`], and
+    /// [`WindowOptions::excluded_from_capture`](crate::WindowOptions::excluded_from_capture)
+    /// at open: the window system keeps the window out of captures. Absent
+    /// where it would not hold for every capture the system itself offers
+    /// (macOS from 15 on, whose `ScreenCaptureKit` reads such a window).
+    pub excludes_from_capture: WindowCapability,
+    /// [`WindowCommand::KeepScreenOn`]: the display stays lit without input.
+    /// `Emulated` where the window asks a service of the desktop that may not
+    /// be running, which the window learns only as it asks.
+    pub keeps_screen_on: WindowCapability,
     /// [`FrameRequest::presented`](crate::FrameRequest::presented): the window
     /// reports when the frames presented into its surface reached the screen,
     /// on the event timeline.

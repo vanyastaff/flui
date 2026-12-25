@@ -860,10 +860,18 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
                     let mut sizes = Vec::new();
                     for run in paragraph.runs() {
                         let key = registry.prepare_run(&run).expect("actual submitted font");
-                        sizes.extend(
-                            run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0)
-                                .map(|glyph| f64::from(glyph.key.size())),
-                        );
+                        sizes.extend(run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0).map(
+                            |glyph| {
+                                // The painted key holds the run's size,
+                                // rounded to the key's step.
+                                assert_eq!(
+                                    glyph.key.size(),
+                                    flui_painting::glyphs::GlyphKey::rounded_size(run.font_size()),
+                                    "the painted glyph is keyed at its run's size"
+                                );
+                                f64::from(run.font_size())
+                            },
+                        ));
                     }
                     painted.push((paragraph.text().to_owned(), sizes));
                 }
@@ -1176,9 +1184,22 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
     }
     assert_eq!(
         effects.requests.get(),
-        usize::from(case != TextServiceCase::Unavailable)
+        match case {
+            TextServiceCase::Unavailable => 0,
+            // The replacement asks for its own sizes in the same delivery.
+            TextServiceCase::Replace => 2,
+            _ => 1,
+        }
     );
-    assert_eq!(effects.scenes.get(), 0);
+    // An answer given while the host is asked shows the frame that waited for it in the same delivery.
+    assert_eq!(
+        effects.scenes.get(),
+        usize::from(matches!(
+            case,
+            TextServiceCase::Ready | TextServiceCase::Replace
+        )),
+        "one scene, of the replacement where the input came before the answer"
+    );
     if case == TextServiceCase::Unavailable {
         use flui_platform::text::store::{
             LockGrant, LockOutcome, LockTiming, TextStoreError,
@@ -1258,18 +1279,10 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
             .expect("resume admitted text");
         if case == TextServiceCase::Replace {
             assert_eq!(
-                effects.scenes.get(),
-                0,
-                "old receipt cannot submit obsolete authored geometry"
-            );
-            assert_eq!(
                 effects.requests.get(),
                 2,
                 "replacement has its own authored frontier"
             );
-            dispatcher
-                .deliver(crate::VSYNC, &effects)
-                .expect("complete replacement text");
         }
         assert_eq!(effects.scenes.get(), 1);
         let painted = effects.painted.borrow();

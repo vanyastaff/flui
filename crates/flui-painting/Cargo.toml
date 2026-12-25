@@ -17,11 +17,10 @@ exclude = ["/ARCHITECTURE.md", "/benches/", "/fuzz/"]
 # Single-binary integration-test consolidation: every root test file is a
 # module of `tests/main.rs` (one link of the full dep stack instead of 12
 # separate binaries). See the `[[test]] name = "painting_it"` target below.
-# No root test writes process-global state, so there are no isolated targets.
+# A test that writes process-global state is a target of its own (`decoration_warnings`).
 autotests = false
 
 [dependencies]
-parking_lot.workspace = true
 flui-foundation = { workspace = true }
 
 # `Path` geometry: arcs and ovals as curves, exact winding, tight bounds (ADR-0098 §7).
@@ -37,6 +36,15 @@ serde = { workspace = true, optional = true, features = ["rc"] }
 image = { workspace = true, optional = true }
 # A decode reduced to a smaller size (`Image::decode_at`, feature `decode`).
 fast_image_resize = { workspace = true, optional = true }
+# An image's ICC profile converted into the working encoding at decode
+# (`Image::decode_at`, feature `decode`, ADR-0470 §3).
+moxcms = { workspace = true, optional = true }
+# A PNG's `cICP` and `iCCP`, and a JPEG's gain map (`Image::decode_at`, feature
+# `decode`, ADR-0477 §1); `bytemuck` fills a 16-bit PNG's samples in one block.
+png = { workspace = true, optional = true }
+zune-jpeg = { workspace = true, optional = true }
+fdeflate = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
 # BC7, ETC2 and ASTC 4x4 blocks decoded to RGBA8 on the CPU (feature
 # `ktx2-software-decode`).
 texture2ddecoder = { workspace = true, optional = true }
@@ -60,6 +68,10 @@ icu_segmenter = { workspace = true }
 skrifa = { workspace = true }
 zeno = { workspace = true }
 yazi = { workspace = true }
+# A font's `SVG ` glyph documents: the XML with a node limit, and the paint,
+# transforms and path data of the subset `glyphs::svg` reads (ADR-0476).
+roxmltree = { workspace = true }
+svgtypes = { workspace = true }
 parley = { workspace = true }
 lru = { workspace = true }
 # Hash tables keyed by ids the process mints (fonts, glyphs, textures).
@@ -80,6 +92,8 @@ proptest = { workspace = true }
 trybuild = { workspace = true }
 criterion = { workspace = true }
 serde_json = { workspace = true }
+# `tests/values.rs`: an image through a format whose maps carry their length.
+ciborium = { workspace = true }
 # `tests/font_assets.rs`: SHA-256 of the bundled fonts and notices.
 sha2 = { workspace = true }
 # `tests/font_assets.rs`: reads `assets/fonts/inventory.toml`.
@@ -107,8 +121,9 @@ default = ["bundled-fonts"]
 serde = ["dep:serde", "flui-foundation/serde", "cursor-icon/serde"]
 
 # bundled-fonts: embed Roboto Regular. Every `FontCollection` holds it and
-# binds its generic families to it, and a host feed neither adds a host face
-# of a bundled family nor rebinds a generic, so text naming no family measures
+# binds its generic families to it, and a host feed adds a host face of a
+# bundled family only at a heavier weight it lacks (ADR-0451) and rebinds no
+# generic, so text naming no family below SemiBold measures
 # alike on every host. Off, a collection holds no text face until one is
 # registered on it (or a host feed brings one), so text measures and paints
 # with no face until then.
@@ -122,10 +137,21 @@ material-icons = []
 cupertino-icons = []
 
 # decode: `Image::decode` and `Image::decode_at`, encoded PNG, JPEG and GIF bytes
-# as RGBA8 pixels, at the source's size or reduced to a smaller one, with
-# the decoded size bounded by `MAX_DECODED_IMAGE_BYTES` before any pixel is
-# decoded. The one image decoder: flui-assets and flui-widgets decode through it.
-decode = ["dep:image", "dep:fast_image_resize"]
+# as pixels, at the source's size or reduced to a smaller one, with the decoded
+# size bounded by `MAX_DECODED_IMAGE_BYTES` before any pixel is decoded, and an
+# ICC profile converted into the working encoding (RGBA8, or `Rgba16Float` for
+# an image wider than sRGB), a PQ or HLG PNG decoded scene-referred and a JPEG's
+# gain map kept beside its base (ADR-0477). The one image decoder: flui-assets
+# and flui-widgets decode through it.
+decode = [
+    "dep:image",
+    "dep:fast_image_resize",
+    "dep:moxcms",
+    "dep:png",
+    "dep:zune-jpeg",
+    "dep:fdeflate",
+    "dep:bytemuck",
+]
 
 # ktx2-software-decode: `Ktx2Image::decode_level_rgba8` decodes BC7, ETC2 and
 # ASTC 4x4 too, so every `Ktx2Format` shows on an adapter without the
@@ -148,6 +174,12 @@ testing = ["dep:icu_properties"]
 [[test]]
 name = "painting_it"
 path = "tests/main.rs"
+
+# The warnings a decoration gives once in a process, heard by a test that has the process to
+# itself under `cargo test` too.
+[[test]]
+name = "decoration_warnings"
+path = "tests/decoration_warnings.rs"
 
 # The fuzz target of `Image::decode` (fuzz.yml's `image_decode`): an
 # example, so it shares this manifest's lock and dev-dependencies and builds on
@@ -173,6 +205,14 @@ harness = false
 [[bench]]
 name = "text_startup"
 harness = false
+
+# What one SVG glyph of 1 000 paths costs to convert in the release profile,
+# the figure ADR-0476 sets its bar on. Run with
+# `cargo bench -p flui-painting --features testing --bench svg_glyph_convert`.
+[[bench]]
+name = "svg_glyph_convert"
+harness = false
+required-features = ["testing"]
 
 [package.metadata.flui]
 tier = "S"

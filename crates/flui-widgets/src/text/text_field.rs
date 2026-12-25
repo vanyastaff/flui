@@ -44,30 +44,23 @@ use flui_view::prelude::*;
 use crate::interaction::Listener;
 use crate::layout::Padding;
 use crate::paint::DecoratedBox;
-use crate::support::ref_callback;
+use crate::text::FieldLines;
 use crate::text::controller::TextEditingController;
 use crate::text::editable_text::{EditableText, SubmitCallback, TextChanged};
+use flui_view::handler::ref_callback;
 
 // ============================================================================
 // RawTextField
 // ============================================================================
 
-/// A plain decorated, press-to-focus single-line text input field — wraps
+/// A plain decorated, press-to-focus text input field: wraps
 /// [`EditableText`] with a fixed [`DecoratedBox`] border and a
 /// [`Listener`] that requests focus when a pointer presses it. See the module docs: this
 /// is a theme-free stand-in, not the Material `TextField` — prefer
 /// `flui_material::TextField` whenever a `Theme` ancestor is available.
 ///
-/// # DEFERRED (v1)
-///
-/// Everything deferred in [`EditableText`] applies here too:
-/// - IME / composing region
-/// - Text selection by drag + selection rendering
-/// - Multi-line support
-/// - Input formatters
-/// - Scroll when text overflows the visible width
-/// - Label / hint text / error text / `InputDecoration` in general
-/// - Focus decoration changes (highlighted border on focus)
+/// It has no label, hint, helper or error line, and its border does not change
+/// with the focus; what [`EditableText`] does not support, it does not either.
 #[derive(Clone)]
 pub struct RawTextField {
     /// Controller that owns the text buffer and caret position.
@@ -83,6 +76,8 @@ pub struct RawTextField {
     content_padding: EdgeInsets,
     /// Forwarded to [`EditableText::obscure_text`] — a password field.
     obscure_text: bool,
+    /// Forwarded to [`EditableText::lines`].
+    lines: FieldLines,
     /// Forwarded to [`EditableText::text_input`].
     text_input: TextInputOptions,
     /// Forwarded to [`EditableText::enabled`].
@@ -113,6 +108,7 @@ impl std::fmt::Debug for RawTextField {
             .field("caret_color", &self.caret_color)
             .field("content_padding", &self.content_padding)
             .field("obscure_text", &self.obscure_text)
+            .field("lines", &self.lines)
             .field("text_input", &self.text_input)
             .field("enabled", &self.enabled)
             .field("autofocus", &self.autofocus)
@@ -136,6 +132,7 @@ impl RawTextField {
             caret_color: Color::BLACK,
             content_padding: EdgeInsets::symmetric(8.0, 12.0),
             obscure_text: false,
+            lines: FieldLines::ONE,
             text_input: TextInputOptions::TEXT,
             enabled: true,
             autofocus: false,
@@ -198,6 +195,15 @@ impl RawTextField {
         self
     }
 
+    /// How many lines the field shows (default [`FieldLines::ONE`]). Forwards
+    /// to [`EditableText::lines`], whose doc says what Enter and the arrow keys
+    /// do in a field of many lines.
+    #[must_use]
+    pub fn lines(mut self, lines: FieldLines) -> Self {
+        self.lines = lines;
+        self
+    }
+
     /// What the field asks of the input method and the on-screen keyboard
     /// (default [`TextInputOptions::TEXT`]). Forwards
     /// to [`EditableText::text_input`].
@@ -226,6 +232,7 @@ impl RawTextField {
     /// Call `callback` with the dispatch's `&mut EventContext<'_>` and the new
     /// text after each user edit. Forwards to [`EditableText::on_changed`].
     #[must_use]
+    #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
@@ -248,6 +255,7 @@ impl RawTextField {
     /// `flui_material::TextField::on_submitted`, which forwards the same
     /// way. The callback receives the dispatch's `&mut EventContext<'_>` first.
     #[must_use]
+    #[track_caller]
     pub fn on_submitted<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
@@ -302,6 +310,7 @@ impl ViewState<RawTextField> for RawTextFieldState {
         let mut editable = EditableText::new(view.controller.clone(), Rc::clone(&self.focus_node))
             .caret_color(view.caret_color)
             .obscure_text(view.obscure_text)
+            .lines(view.lines)
             .text_input(view.text_input)
             .enabled(view.enabled)
             .autofocus(view.autofocus)

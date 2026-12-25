@@ -7,7 +7,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_animation::MotionOverride;
+use crate::motion_tracks::Untold;
+use flui_animation::{MotionOverride, curves};
 use flui_foundation::geometry::{Matrix4, Point, Size};
 use flui_foundation::panic::catch;
 use flui_objects::CrossAxisAlignment;
@@ -17,8 +18,9 @@ use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, ViewExt};
 use flui_widgets::{
-    Align, AnimatedOpacity, Column, CustomScrollView, GeometryObserver, ObservedGeometry, Offstage,
-    Padding, Row, ScrollController, ScrollView, SizedBox, SliverToBoxAdapter, Transform,
+    Align, AnimatedOpacity, Column, CustomScrollView, GeometryObserver, MotionBuilder,
+    ObservedGeometry, Offstage, Padding, Row, ScrollController, ScrollView, SizedBox,
+    SliverToBoxAdapter, Transform,
 };
 
 /// What one observer reported, in order.
@@ -187,15 +189,18 @@ fn a_geometry_observer_reports_nothing_when_nothing_changed() {
 }
 
 /// An animation beside the observer runs frames that each produce and apply a
-/// scene, which every live watch is compared against, and none of them
-/// moves the child, so the observer's callback runs in none of them.
+/// scene, and none of them moves the child, so the observer's callback runs in
+/// none of them.
 #[test]
 fn an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame() {
     let reports = Reports::default();
     let view = |opacity: f64| {
         Align::new(Alignment::TOP_LEFT).child(Row::new((
             GeometryObserver::new(recording(&reports), SizedBox::new(20.0, 20.0)),
-            AnimatedOpacity::new(opacity).child(SizedBox::new(40.0, 40.0)),
+            // A fade stated as a track would make no frame at all.
+            AnimatedOpacity::new(opacity)
+                .curve(Untold(curves::EASE_IN_OUT))
+                .child(SizedBox::new(40.0, 40.0)),
         )))
     };
     let mut t = Tester::mount(view(1.0));

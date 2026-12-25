@@ -13,12 +13,14 @@
 //! # fn counter() -> flui_widgets::Text { flui_widgets::Text::new("Count: 0") }
 //! # #[cfg(feature = "headless")]
 //! # fn main() -> flui_driver::Result<()> {
-//! use flui_driver::{Driver, Launch, Locator, Role, expect};
+//! use flui_driver::{Driver, Launch};
+//! use flui_testing::scenario::{Tester, find, matcher::value};
 //!
-//! let mut driver = Driver::launch(Launch::headless(counter))?;
-//! let mut window = driver.main_window()?;
-//! window.locate(Locator::role(Role::Button).name("Increment")).tap()?;
-//! expect(window.locate(Locator::identifier("count"))).to_have_value("1")?;
+//! let driver = Driver::launch(Launch::headless(counter))?;
+//! let mut t = Tester::attach_any(driver);
+//! t.tap(&find::button("Increment"));
+//! t.expect(&find::id("count"), value("1"));
+//! t.finish();
 //! # Ok(())
 //! # }
 //! # #[cfg(not(feature = "headless"))]
@@ -33,38 +35,53 @@
 //!   the path taken. The default is synthetic everywhere; OS input is asked for, announced,
 //!   guarded against the user's own input, isolated where it can be, and one session at a time on
 //!   a host ([`os_input`]).
+//! - **[`Explore`]** takes steps nobody wrote until something goes wrong, and answers the shortest
+//!   list of them found that makes it go wrong again.
 //! - **Failures** are typed ([`Error`]), one variant per wire code, and a check that could not be
 //!   made is `cannot_verify` in the [`Report`](protocol::report::Report), never a pass.
 
+pub mod browser;
 mod client;
 mod compose;
 mod connection;
 pub mod coordinates;
 mod driver;
 mod error;
-mod expect;
+pub mod explore;
+mod interrupt;
 pub mod lane;
 mod launch;
+#[cfg(all(feature = "mcp", any(unix, windows)))]
+pub mod mcp;
 pub mod os_input;
+pub mod page_launch;
 pub mod pixels;
 pub mod projection;
+pub mod rows;
 pub mod scenario;
+#[cfg(any(unix, windows))]
+pub mod session;
 pub mod steps;
 #[cfg(all(feature = "testing", any(unix, windows)))]
 pub mod testing;
 pub mod trace;
 mod window;
 
+pub use client::call_by_name;
+pub use connection::call_repeats;
 #[cfg(any(unix, windows))]
-pub use connection::socket::Endpoint;
+pub use connection::socket::{Endpoint, local_name};
 pub use driver::Driver;
 pub use error::{Awaited, Error, Result};
-pub use expect::{Expect, SoftExpect, expect, expect_soft};
-pub use flui_protocol::input::{InputPath, InputPolicy};
+pub use explore::Explore;
+pub use flui_protocol::arguments::{ArgumentValue, ArgumentValues, CommandCall};
+pub use flui_protocol::input::{Direction, InputPath, InputPolicy, TypeMode};
 pub use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 pub use flui_protocol::session::Isolation;
-pub use flui_protocol::wire::Role;
+pub use flui_protocol::wire::{ActionName, Role};
+pub use interrupt::Interrupt;
 pub use lane::Lane;
+pub use launch::tree as process_tree;
 pub use launch::{Artifact, Launch};
 pub use scenario::{Scenario, WindowSpec};
 pub use window::{Element, ElementLocator, Window};

@@ -9,14 +9,9 @@ use flui_objects::{ClipSourceToken, RenderPhysicalShape};
 use flui_painting::paint::{Clip, Path};
 use flui_painting::styling::Color;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, IntoView, RenderObjectContext, RenderView, impl_render_view};
 
-/// The user-supplied clip-shape function: maps the laid-out box size to the
-/// [`Path`] to clip against. The closure stays owner-local (UI-UI runtime affine, never sent across
-/// threads); render storage receives only a data-plane target token — the
-/// same convention [`ClipPath`](crate::ClipPath) uses for its own
-/// `Fn(Size) -> Path` clipper.
-type PathClipper = Rc<dyn Fn(Size) -> Path>;
+use crate::clip::{PathClipper, install_path_clipper, release_path_clipper};
 
 /// A physical layer that clips its child to an arbitrary [`Path`] computed
 /// from the child's laid-out size, casts a drop shadow at `elevation`, and
@@ -98,37 +93,6 @@ impl PhysicalShape {
         self.child = Child::some(child.into_view());
         self
     }
-
-    fn sync_path_clip_target(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut RenderPhysicalShape,
-        replace_existing: bool,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let clipper = Rc::clone(&self.clipper);
-        match render_object.path_clip_target() {
-            Some(target) if replace_existing => {
-                if let Err(error) =
-                    ctx.replace_path_clipper(target.clone(), move |size| clipper(size))
-                {
-                    tracing::warn!(?error, "PhysicalShape clipper replacement failed");
-                }
-                render_object.set_path_clip_target(Some(target))
-            }
-            Some(_) => flui_rendering::RenderUpdateImpact::NONE,
-            None => match ctx.register_path_clipper(move |size| clipper(size)) {
-                Ok(target) => render_object.set_path_clip_target(Some(target)),
-                Err(error) => {
-                    tracing::debug!(
-                        ?error,
-                        "PhysicalShape mounted without an active interaction lane; \
-                         custom path clipper will not be resolved"
-                    );
-                    flui_rendering::RenderUpdateImpact::NONE
-                }
-            },
-        }
-    }
 }
 
 impl std::fmt::Debug for PhysicalShape {
@@ -146,47 +110,43 @@ impl RenderView for PhysicalShape {
     type Protocol = BoxProtocol;
     type RenderObject = RenderPhysicalShape;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderPhysicalShape::new(self.color)
-            .with_path_clip_source_token(self.clip_source_token.clone())
+    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+        RenderPhysicalShape::new(self.color)
+            .with_path_clip(install_path_clipper(
+                ctx,
+                None,
+                &self.clipper,
+                &self.clip_source_token,
+            ))
             .with_clip_behavior(self.clip_behavior)
             .with_elevation(self.elevation)
-            .with_shadow_color(self.shadow_color);
-        // Creation is not a mounted update; the initial target is already
-        // reflected in the new render object's first frame.
-        let _initial_target_impact = self.sync_path_clip_target(ctx, &mut render_object, false);
-        render_object
+            .with_shadow_color(self.shadow_color)
     }
 
     fn update_render_object(
         &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
+        ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_elevation(self.elevation);
-        impact |= render_object.set_color(self.color);
-        impact |= render_object.set_shadow_color(self.shadow_color);
-        let source_impact = render_object.set_path_clip_source_token(&self.clip_source_token);
-        impact |= source_impact;
-        impact |= self.sync_path_clip_target(ctx, render_object, !source_impact.is_none());
-        impact
+        let path = install_path_clipper(
+            ctx,
+            Some(render_object.path_clip()),
+            &self.clipper,
+            &self.clip_source_token,
+        );
+        render_object.set_path_clip(path)
+            | render_object.set_clip_behavior(self.clip_behavior)
+            | render_object.set_elevation(self.elevation)
+            | render_object.set_color(self.color)
+            | render_object.set_shadow_color(self.shadow_color)
     }
 
     fn did_unmount_render_object(
         &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
+        ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) {
-        if let Some(target) = render_object.path_clip_target() {
-            if let Err(error) = ctx.unregister_path_clipper(target) {
-                tracing::debug!(?error, "PhysicalShape clipper unregistration failed");
-            }
-            // Unmount has no owner-side update application; unregistering
-            // removes the target before the render node is disposed.
-            let _unmount_target_impact = render_object.set_path_clip_target(None);
-        }
+        release_path_clipper(ctx, render_object.path_clip());
     }
 
     flui_view::single_child_view_children!();

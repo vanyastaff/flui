@@ -32,6 +32,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::core::Interface;
 
 use crate::error::Result;
+use crate::lane::aim::WindowFrame;
 use crate::lane::windows::win32::{Apartment, Hwnd, client_area, lane_error};
 use crate::pixels::Image;
 
@@ -157,7 +158,15 @@ fn read_client(
     context: &ID3D11DeviceContext,
     texture: &ID3D11Texture2D,
 ) -> Result<Image> {
-    let (client, width, height, _) = client_area(window)?;
+    let (
+        WindowFrame {
+            corner: client,
+            width,
+            height,
+            ..
+        },
+        _,
+    ) = client_area(window)?;
     let mut frame = RECT::default();
     // SAFETY: a window handle and a local `RECT` with its size.
     unsafe {

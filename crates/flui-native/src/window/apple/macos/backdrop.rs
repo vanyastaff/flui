@@ -264,7 +264,11 @@ impl AppKitWindow<'_> {
         if window.closed.load(Ordering::Acquire) {
             return Err(MacOSBackdropError::CLOSED);
         }
-        install(window, backdrop)
+        let installed = install(window, backdrop);
+        // The extension bypasses `SetMaterial`: the snapshot it publishes
+        // reads the content view it left, so the frames clear to match.
+        window.publish_state();
+        installed
     }
 
     /// Take the backdrop away: FLUI's view is the window's content view again.
@@ -280,6 +284,7 @@ impl AppKitWindow<'_> {
         }
         let content = content_of(window)?;
         take_away(window, content);
+        window.publish_state();
         Ok(())
     }
 }
@@ -292,6 +297,19 @@ fn class_named(name: &std::ffi::CStr) -> Option<&'static AnyClass> {
 /// Whether `view` and `other` are one object.
 fn is_same(view: &NSView, other: &NSView) -> bool {
     std::ptr::eq(view, other)
+}
+
+/// Whether AppKit draws a backdrop behind the window's content: a material
+/// or glass view holds FLUI's view, whatever put it there (`SetMaterial`,
+/// [`AppKitWindow::set_backdrop`]). A snapshot reads it here rather than
+/// remembering what was written, so no path leaves the fact behind
+/// (ADR-0469 §1); a content view something else put there draws none FLUI
+/// knows of.
+pub(super) fn draws_backdrop(window: &MacOSWindow) -> bool {
+    matches!(
+        content_of(window),
+        Ok(Content::Material(_) | Content::Glass(_))
+    )
 }
 
 /// What the window's content view is, or why it is none of FLUI's.

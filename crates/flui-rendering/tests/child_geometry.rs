@@ -212,7 +212,7 @@ fn a_sliver_child_has_a_geometry_once_this_pass_lays_it_out() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let root = owner.insert(Box::new(SliverViewportAdapter) as BoxedRenderObject);
     let host = owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             root,
             Box::new(SliverHost {
                 seen: Rc::clone(&seen),
@@ -221,7 +221,7 @@ fn a_sliver_child_has_a_geometry_once_this_pass_lays_it_out() {
         .expect("sliver host");
     for _ in 0..2 {
         owner
-            .insert_sliver_child_render_object(host, Box::new(SliverLeaf) as BoxedSliver)
+            .insert_child_render_object(host, Box::new(SliverLeaf) as BoxedSliver)
             .expect("sliver leaf");
     }
     let mut owner = crate::common::laid_out_tight_300x100(owner, root);

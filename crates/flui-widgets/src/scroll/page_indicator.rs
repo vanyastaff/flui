@@ -5,10 +5,10 @@ use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
-use flui_animation::{Animation, MotionPolicy, SharedCurve, curves};
-use flui_foundation::Listenable;
+use flui_animation::{Animation, MotionPolicy};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Point, Rect, Size};
+use flui_foundation::{CreationSite, Listenable};
 use flui_painting::{paint::Paint, styling::Color};
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_semantics::SemanticsRole;
@@ -18,13 +18,14 @@ use flui_view::{EventContext, RebuildHandle, RebuildReason};
 use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
 };
-use crate::scroll::PageController;
-use crate::{CustomPaint, Directionality, GestureDetector, RepaintBoundary, Semantics, SizedBox};
+use crate::scroll::page_view::turn_target;
+use crate::scroll::{PageController, PageIntent};
+use crate::{
+    ActionOutcome, CustomPaint, Directionality, GestureDetector, RepaintBoundary, Semantics,
+    SizedBox,
+};
 use flui_view::environment::MediaQuery;
 
-/// How long a tap or an assistive-technology step takes to turn the page, the
-/// same as a [`PageView`](super::PageView)'s own page keys.
-const TURN: std::time::Duration = std::time::Duration::from_millis(300);
 /// How small a dot at the edge of the window gets while pages lie beyond it.
 const EDGE_SCALE: f64 = 0.5;
 
@@ -223,6 +224,8 @@ pub struct PageIndicator {
     source: Source,
     count: usize,
     style: PageIndicatorStyle,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl PageIndicator {
@@ -231,27 +234,32 @@ impl PageIndicator {
     /// Before the controller's [`PageView`](super::PageView) is first laid out,
     /// the dots show its [`initial_page`](PageController::initial_page).
     #[must_use]
+    #[track_caller]
     pub fn controlled(controller: &PageController, count: usize) -> Self {
         Self {
             source: Source::Controlled(controller.clone()),
             count,
             style: PageIndicatorStyle::default(),
+            site: CreationSite::here(),
         }
     }
 
     /// Dots that show `position`, a fractional page, and nothing more.
     #[must_use]
+    #[track_caller]
     pub fn observed(position: impl Animation<f64> + 'static, count: usize) -> Self {
         Self::observed_shared(Rc::new(position), count)
     }
 
     /// [`observed`](Self::observed) for a position that is already shared.
     #[must_use]
+    #[track_caller]
     pub fn observed_shared(position: Rc<dyn Animation<f64>>, count: usize) -> Self {
         Self {
             source: Source::Observed(position),
             count,
             style: PageIndicatorStyle::default(),
+            site: CreationSite::here(),
         }
     }
 
@@ -276,6 +284,30 @@ struct Live {
 impl Live {
     fn position(&self) -> f64 {
         self.source.borrow().position(&self.last, self.count.get())
+    }
+
+    /// Turns `controller` one page, if one lies that way. The page is looked for as the action
+    /// runs, from the one the pager is on its way to: a step during a turn goes on from it.
+    fn turn(
+        &self,
+        controller: &PageController,
+        intent: PageIntent,
+        reduced: bool,
+    ) -> ActionOutcome {
+        let count = self.count.get();
+        let target = if controller.page().is_some() {
+            turn_target(controller, count, intent)
+        } else {
+            // No pager is laid out: the turn chooses the page it opens on.
+            let page = nearest(self.position());
+            match intent {
+                PageIntent::Next => Some(page + 1).filter(|page| *page < count),
+                PageIntent::Previous => page.checked_sub(1),
+            }
+        };
+        target.map_or(ActionOutcome::NotPerformed, |page| {
+            controller.turn_to(page, reduced)
+        })
     }
 }
 
@@ -387,35 +419,32 @@ impl ViewState<PageIndicator> for PageIndicatorState {
             return semantics.child(RepaintBoundary::new().child(paint)).boxed();
         };
         let mut semantics = semantics.role(SemanticsRole::Slider);
-        if page + 1 < count {
+        let turn = {
+            let live = Rc::clone(&self.live);
             let controller = controller.clone();
-            semantics = semantics.on_increment(move |_ctx: &mut EventContext<'_>| {
-                turn(&controller, page + 1, reduced);
-            });
+            move |intent| live.turn(&controller, intent, reduced)
+        };
+        if page + 1 < count {
+            let turn = turn.clone();
+            semantics =
+                semantics.on_increment(move |_ctx: &mut EventContext<'_>| turn(PageIntent::Next));
         }
         if page > 0 {
-            let controller = controller.clone();
-            semantics = semantics.on_decrement(move |_ctx: &mut EventContext<'_>| {
-                turn(&controller, page - 1, reduced);
-            });
+            let turn = turn.clone();
+            semantics = semantics
+                .on_decrement(move |_ctx: &mut EventContext<'_>| turn(PageIntent::Previous));
         }
-        let tapped = Rc::clone(&self.live);
-        let controller = controller.clone();
         let width = size.width;
         let detector =
             GestureDetector::new().on_tap_up(move |_ctx: &mut EventContext<'_>, details| {
-                let page = nearest(tapped.position());
-                let count = tapped.count.get();
                 let towards_end = details.local_position.dx > width / 2.0;
                 let forward = towards_end == (direction == TextDirection::Ltr);
-                let target = if forward {
-                    (page + 1 < count).then_some(page + 1)
+                // Past either end the tap turns nothing.
+                let _ = turn(if forward {
+                    PageIntent::Next
                 } else {
-                    page.checked_sub(1)
-                };
-                if let Some(target) = target {
-                    turn(&controller, target, reduced);
-                }
+                    PageIntent::Previous
+                });
             });
         semantics
             .child(detector.child(RepaintBoundary::new().child(paint)))
@@ -425,15 +454,6 @@ impl ViewState<PageIndicator> for PageIndicatorState {
     fn dispose(&mut self) {
         self.unsubscribe();
     }
-}
-
-/// Turns to `page`, at once under reduced motion.
-fn turn(controller: &PageController, page: usize, reduced: bool) {
-    if reduced {
-        controller.jump_to_page(page);
-        return;
-    }
-    controller.animate_to_page(page, TURN, SharedCurve::new(curves::EASE_IN_OUT));
 }
 
 /// Paints the dots at the position the source gives at paint time.

@@ -1,6 +1,6 @@
 //! Scroll-path tests:
 //!
-//! 1. `SingleChildScrollView` viewport geometry (cross-protocol Box→Sliver path).
+//! 1. `SingleChildScrollView` viewport geometry.
 //! 2. `ScrollController` thumb geometry helpers.
 //! 3. `Scrollable` interactive drag integration (gesture → offset change).
 //! 4. `ClampingScrollPhysics` hard-boundary enforcement.
@@ -40,26 +40,28 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Size, Vec2};
 
 use crate::common::{LaidOut, lay_out, tight};
 use crate::nested_scroll::{Device, at, line, seq, show};
-use flui_animation::{SharedCurve, Vsync, curves};
+use flui_animation::{Interval, SharedCurve, Vsync, curves};
 use flui_objects::{
     RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup, RenderSliverToBoxAdapter,
 };
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPrecision};
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::view::ScrollDirection;
+use flui_rendering::view::{ScrollDirection, ViewportOffset};
 use flui_semantics::SemanticsRole;
+use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::environment::VsyncScope;
 use flui_view::{IntoView, SignalWriteExt, ViewExt};
 use flui_widgets::{
-    BouncingScrollPhysics, ClampingScrollPhysics, ScrollController, ScrollView,
-    SharedScrollPhysics, SingleChildScrollView, SizedBox,
+    BouncingScrollPhysics, ClampingScrollPhysics, Directionality, NestedScroll, ScrollController,
+    ScrollView, SharedScrollPhysics, SingleChildScrollView, SizedBox, Text, Transform,
 };
 
 /// The point `(x, y)` of the window.
@@ -534,6 +536,96 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
 // ============================================================================
 // Scrollable — drag gesture integration
 // ============================================================================
+
+/// A scroll view rebuilt along another axis, reversed or under another text direction measures its
+/// content from the new edge in the render object it had, and one rebuilt as it was lays nothing
+/// out.
+pub(crate) fn a_rebuilt_scroll_view_measures_from_its_new_edge() {
+    let view = |axis: Axis, reverse: bool, text: TextDirection| {
+        Constrain::tight(Size::new(200.0, 200.0)).child(Directionality::new(
+            text,
+            SingleChildScrollView::new()
+                .scroll_direction(axis)
+                .reverse(reverse)
+                .child(SizedBox::new(50.0, 30.0).child(Text::new("card"))),
+        ))
+    };
+    let viewport = |t: &mut Tester| {
+        t.frame()
+            .only::<flui_objects::RenderSingleChildViewport>()
+            .expect("one scroll view")
+            .render
+    };
+    let mut t = Tester::mount(view(Axis::Vertical, false, TextDirection::Ltr));
+    let mounted = viewport(&mut t);
+    for (axis, reverse, text, edge) in [
+        (Axis::Vertical, true, TextDirection::Ltr, (0.0, 170.0)),
+        (Axis::Vertical, false, TextDirection::Rtl, (0.0, 0.0)),
+        (Axis::Horizontal, false, TextDirection::Rtl, (150.0, 0.0)),
+        (Axis::Horizontal, false, TextDirection::Ltr, (0.0, 0.0)),
+        (Axis::Horizontal, true, TextDirection::Ltr, (150.0, 0.0)),
+    ] {
+        t.replace_root(view(axis, reverse, text));
+        let card = t.rect(&find::text("card"));
+        assert_eq!(
+            (card.x, card.y),
+            edge,
+            "{axis:?}, reversed: {reverse}, {text:?}"
+        );
+        assert_eq!(viewport(&mut t), mounted, "the viewport is not remounted");
+        t.replace_root(view(axis, reverse, text));
+        assert_eq!(
+            t.frame().report().pipeline.nodes_laid_out,
+            0,
+            "{axis:?}, reversed: {reverse}, {text:?}: an equal rebuild lays nothing out"
+        );
+    }
+    t.finish();
+}
+
+/// A scroll view whose controller is seeded with a value that is not finite shows its content:
+/// from the start for a NaN, which names no place, and from the end nearest to an infinite one.
+pub(crate) fn a_scroll_view_shows_its_content_from_a_seed_that_is_not_finite() {
+    use flui_view::BoxedView;
+    use flui_widgets::{Column, ListView};
+
+    // Ten rows of 40 in a window of 100: 300 left to scroll.
+    fn row(index: usize) -> BoxedView {
+        SizedBox::new(100.0, 40.0)
+            .child(Text::new(format!("row {index}")))
+            .boxed()
+    }
+    type Build = fn(ScrollController) -> BoxedView;
+    let of_one_box: Build = |controller| {
+        SingleChildScrollView::new()
+            .controller(controller)
+            .child(Column::new((0..10).map(row).collect::<Vec<_>>()))
+            .boxed()
+    };
+    let of_a_list: Build = |controller| {
+        ListView::new(40.0, (0..10).map(row).collect::<Vec<_>>())
+            .controller(controller)
+            .boxed()
+    };
+    for (what, build, seed, row, pixels) in [
+        ("a scroll view", of_one_box, f64::NAN, "row 0", 0.0),
+        ("a list", of_a_list, f64::NAN, "row 0", 0.0),
+        ("a scroll view", of_one_box, f64::INFINITY, "row 9", 300.0),
+        ("a scroll view", of_one_box, f64::NEG_INFINITY, "row 0", 0.0),
+    ] {
+        let controller = ScrollController::with_initial_scroll_offset(seed);
+        let mut t = Tester::mount(
+            Constrain::tight(Size::new(100.0, 100.0)).child(build(controller.clone())),
+        );
+        assert_eq!(controller.pixels(), pixels, "{what} seeded with {seed}");
+        let shown = t.rect(&find::text(row));
+        assert!(
+            (0.0..100.0).contains(&shown.y),
+            "{what} seeded with {seed}: {row} is in the window, at {shown:?}"
+        );
+        t.finish();
+    }
+}
 
 /// Every standard scroll view scrolls itself: a drag and a wheel tick move
 /// the controller it is given with no `Scrollable` around it, and `reverse`
@@ -3412,6 +3504,272 @@ pub(crate) fn a_snap_rests_on_its_target_when_the_end_clamps_the_offset() {
     t.finish();
 }
 
+/// A settle whose target the content no longer reaches turns to the end of the content, and goes on to its
+/// target when the content reaches it again: a list settles up toward its anchor at 500 as its end moves in
+/// to 450 and back out.
+pub(crate) fn a_snap_cut_short_by_the_end_goes_on_when_the_end_moves_out() {
+    let controller = ScrollController::new();
+    let height = Rc::new(Cell::new(1300.0));
+    let resized = Rc::new(flui_foundation::ChangeNotifier::new());
+    let mut t = show(
+        300.0,
+        300.0,
+        resizable_snapping_list(&controller, Some(three_anchors()), &height, &resized),
+    );
+    controller.jump_to(360.0).expect("no build is running");
+    t.pump();
+    t.perform(&seq::slow(
+        Device::Touch,
+        at(150.0, 100.0),
+        at(150.0, 160.0),
+    ));
+    t.pump_for(FRAME * 2);
+    for end in [450.0, 1000.0] {
+        height.set(end + 300.0);
+        resized.notify_listeners();
+        t.pump_for(FRAME * 2);
+        let settling = controller.pixels();
+        assert!(
+            settling > 300.0 && settling < 450.0,
+            "premise: on its way with the end at {end}, at {settling}"
+        );
+    }
+    t.pump_for(FRAME * 120);
+    assert!(
+        (controller.pixels() - 500.0).abs() <= 0.5,
+        "the settle rests on its anchor, at {}",
+        controller.pixels()
+    );
+    t.finish();
+}
+
+/// A list whose content shrinks under an animation goes on from its new end to where the animation goes,
+/// for the time that is left: it never shows the room past its content, never turns back, and it comes to rest
+/// there, less what an ancestor took of it.
+pub(crate) fn a_list_that_shrinks_under_an_animation_goes_on_from_its_end() {
+    struct Case {
+        name: &'static str,
+        from: f64,
+        to: f64,
+        /// What an ancestor takes of the first steps, and of the steps in the shorter list.
+        taken: [f64; 2],
+        /// The end the content moves out to a frame later.
+        regrown: Option<f64>,
+        /// What layout moves the offset by once the list moves again, as rows above it measured otherwise.
+        corrected: f64,
+        scale: f64,
+        rests: f64,
+    }
+    let plain = Case {
+        name: "back to the start",
+        from: 2000.0,
+        to: 100.0,
+        taken: [0.0; 2],
+        regrown: None,
+        corrected: 0.0,
+        scale: 1.0,
+        rests: 100.0,
+    };
+    let cases = [
+        Case {
+            name: "the end moves out again",
+            regrown: Some(600.0),
+            ..plain
+        },
+        Case {
+            name: "an ancestor took of it before",
+            taken: [60.0, 0.0],
+            rests: 160.0,
+            ..plain
+        },
+        Case {
+            name: "an ancestor takes of it meanwhile",
+            taken: [0.0, 60.0],
+            rests: 160.0,
+            ..plain
+        },
+        Case {
+            name: "in a scaled subtree",
+            scale: 1.1,
+            ..plain
+        },
+        Case {
+            name: "layout corrects the offset once it moves again",
+            corrected: 30.0,
+            rests: 130.0,
+            ..plain
+        },
+        Case {
+            name: "to an offset past the new end",
+            to: 800.0,
+            rests: 500.0,
+            ..plain
+        },
+        Case {
+            name: "to an offset past the new end, which moves out again",
+            to: 800.0,
+            regrown: Some(900.0),
+            rests: 800.0,
+            ..plain
+        },
+        Case {
+            name: "away from the start, where an ancestor took of it before",
+            from: 0.0,
+            to: 2000.0,
+            taken: [60.0, 0.0],
+            rests: 500.0,
+            ..plain
+        },
+        Case {
+            name: "away from the start",
+            from: 0.0,
+            to: 2000.0,
+            rests: 500.0,
+            ..plain
+        },
+        plain,
+    ];
+    for case in cases {
+        let name = case.name;
+        let controller = ScrollController::new();
+        let height = Rc::new(Cell::new(2300.0));
+        let resized = Rc::new(flui_foundation::ChangeNotifier::new());
+        let ancestor = crate::nested_scroll::Probe::new();
+        let takes = Rc::new(Cell::new(0.0_f64));
+        ancestor.set_pre({
+            let takes = Rc::clone(&takes);
+            move |step| {
+                let taken = takes.get().min(step.available.y.abs());
+                takes.set(takes.get() - taken);
+                Vec2::new(0.0, taken.copysign(step.available.y))
+            }
+        });
+        let list = resizable_list(&controller, &height, &resized, |list| list);
+        let mut t = show(
+            300.0,
+            300.0,
+            NestedScroll::new(
+                ancestor.connection(),
+                Transform::scale(case.scale, case.scale).child(list),
+            ),
+        );
+        controller.jump_to(case.from).expect("no build is running");
+        t.pump();
+        takes.set(case.taken[0]);
+        controller
+            .animate_to(case.to, FRAME * 20, SharedCurve::new(curves::LINEAR))
+            .expect("no build is running");
+        while (controller.pixels() - case.from).abs() < 150.0 || controller.pixels() < 600.0 {
+            t.pump_for(FRAME);
+        }
+        height.set(800.0);
+        resized.notify_listeners();
+        t.pump_for(FRAME);
+        t.pump_for(FRAME);
+        assert_eq!(
+            controller.pixels() < 500.0,
+            case.rests < 500.0,
+            "{name}: it goes on at once, at {}",
+            controller.pixels()
+        );
+        takes.set(case.taken[1]);
+        t.pump_for(FRAME);
+        if let Some(end) = case.regrown {
+            height.set(end + 300.0);
+            resized.notify_listeners();
+        }
+        let mut correction = case.corrected;
+        let mut before = controller.pixels();
+        for _ in 0..30 {
+            t.pump_for(FRAME);
+            assert!(
+                (0.0..=case.regrown.unwrap_or(500.0)).contains(&controller.pixels()),
+                "{name}: at {}",
+                controller.pixels()
+            );
+            assert!(
+                (controller.pixels() - before) * (case.rests - before) >= 0.0,
+                "{name}: turns back from {before} to {}",
+                controller.pixels()
+            );
+            if correction != 0.0 && controller.pixels() < 500.0 {
+                ViewportOffset::correct_by(
+                    &mut controller.position(),
+                    std::mem::take(&mut correction),
+                );
+            }
+            before = controller.pixels();
+        }
+        assert!(
+            (controller.pixels() - case.rests).abs() < 1e-6,
+            "{name}: rests at {}, not {}",
+            controller.pixels(),
+            case.rests
+        );
+        t.finish();
+    }
+}
+
+/// An animation to the start gets there also when layout corrects the offset under it, as it does where rows
+/// above measure otherwise than they were estimated, and one a correction would carry past the end rests on
+/// the end: both as the animation ends, not before.
+pub(crate) fn an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset() {
+    // The curve, one of which stands at its end after a fifth of the time; the frame before which layout corrects
+    // the offset, and the first after that in which the list is at the end.
+    for (from, to, correction, curve, corrected, arrives) in [
+        (1500.0, 0.0, -300.0, SharedCurve::new(curves::LINEAR), 6, 21),
+        (1500.0, 0.0, 200.0, SharedCurve::new(curves::LINEAR), 6, 21),
+        (
+            500.0,
+            2000.0,
+            300.0,
+            SharedCurve::new(curves::LINEAR),
+            6,
+            21,
+        ),
+        (
+            1500.0,
+            0.0,
+            200.0,
+            SharedCurve::new(Interval::new(0.0, 0.2, curves::EASE_IN)),
+            12,
+            12,
+        ),
+    ] {
+        let controller = ScrollController::new();
+        let mut t = show(
+            300.0,
+            300.0,
+            SingleChildScrollView::new()
+                .controller(controller.clone())
+                .child(SizedBox::new(300.0, 2300.0)),
+        );
+        controller.jump_to(from).expect("no build is running");
+        t.pump();
+        controller
+            .animate_to(to, FRAME * 20, curve)
+            .expect("no build is running");
+        t.pump_for(FRAME * 5);
+        for frame in 6..36 {
+            if frame == corrected {
+                ViewportOffset::correct_by(&mut controller.position(), correction);
+            }
+            t.pump_for(FRAME);
+            assert!(
+                frame < corrected || (controller.pixels() == to) == (frame >= arrives),
+                "to {to}: frame {frame}"
+            );
+            assert!(
+                (0.0..=2000.0).contains(&controller.pixels()),
+                "to {to}: at {}",
+                controller.pixels()
+            );
+        }
+        assert_eq!(controller.pixels(), to);
+        t.finish();
+    }
+}
+
 /// A run rebuilt for new extents keeps the mode its release started in: a
 /// snap whose policy a rebuild removed still settles on its anchor, and a
 /// fling under a policy a rebuild installed still coasts where the physics
@@ -4275,11 +4633,8 @@ fn assert_reveal_label_fixture_is_visible(axis: flui_foundation::geometry::Axis)
 
 fn assert_reveal_target_visible(laid: &LaidOut) {
     let tree = laid.a11y_tree().expect("republished semantics");
-    let rect = tree
-        .find_by_label("reveal target")
-        .expect("same target")
-        .bounds()
-        .expect("actual target geometry");
+    let target = tree.find_by_label("reveal target").expect("same target");
+    let rect = tree.window_bounds(&target).expect("actual target geometry");
     assert!(
         rect.x0 >= -1e-9 && rect.y0 >= -1e-9 && rect.x1 <= 200.0 + 1e-9 && rect.y1 <= 200.0 + 1e-9,
         "requested node is visibly inside the receiving viewport: {rect:?}"
@@ -4301,11 +4656,10 @@ pub(crate) fn show_on_screen_reveals_offscreen_targets_on_both_axes_and_reverse(
             laid.enable_semantics();
             laid.tick();
             let before = laid.a11y_tree().expect("tree");
-            let rect = before
+            let target = before
                 .find_by_label("reveal target")
-                .expect("offscreen node")
-                .bounds()
-                .expect("node bounds");
+                .expect("offscreen node");
+            let rect = before.window_bounds(&target).expect("node bounds");
             assert!(
                 rect.x0 < 0.0 || rect.y0 < 0.0 || rect.x1 > 200.0 || rect.y1 > 200.0,
                 "premise: target is offscreen {axis:?}/{reversed}: {rect:?}"
@@ -4535,7 +4889,7 @@ pub(crate) fn show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers
         // pending request without making that request cross-thread ownership.
         let invocation = PENDING_REVEAL.with(|slot| slot.borrow_mut().take());
         if let Some(invocation) = invocation {
-            invocation.invoke();
+            let _ = invocation.invoke();
         }
     }));
     request_reveal_target(&laid);
@@ -4611,7 +4965,9 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
         let target = tree.find_by_label(label).expect("visible labelled sibling");
         assert!(!target.raw().is_hidden());
         assert!(target.supports_action(flui_testing::a11y::Action::ScrollIntoView));
-        let bounds = target.bounds().expect("actual visible geometry");
+        let bounds = tree
+            .window_bounds(&target)
+            .expect("actual visible geometry");
         assert!(bounds.y0 >= 0.0 && bounds.y1 <= 200.0);
     }
     for first_is_nearer in [true, false] {
@@ -4650,7 +5006,7 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
             seen.fetch_add(1, Ordering::SeqCst);
             let invocation = PENDING_SIBLING.with(|slot| slot.borrow_mut().take());
             if let Some(invocation) = invocation {
-                invocation.invoke();
+                let _ = invocation.invoke();
             }
         }));
         laid.invoke_semantics_action(flui_testing::a11y::ActionRequest {
@@ -4675,10 +5031,11 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
             "last sibling wins without reapplying cached geometry: {first_label} then {last_label}"
         );
         let current = laid.a11y_tree().expect("republished geometry");
-        let bounds = current
+        let target = current
             .find_by_label(last_label)
-            .expect("last target remains present")
-            .bounds()
+            .expect("last target remains present");
+        let bounds = current
+            .window_bounds(&target)
             .expect("actual last target geometry");
         assert!(
             bounds.y0 >= -1e-9 && bounds.y1 <= 200.0 + 1e-9,
@@ -5453,12 +5810,12 @@ pub(crate) fn sliver_fill_viewport_fraction_reaches_the_render_object() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A scrolled column paints the rows its viewport shows, not the column (ADR-0411): a scroll
+/// A scrolled column paints the rows its viewport shows, not the column (ADR-0490): a scroll
 /// frame walks the rows in view of the 200, and the scene with the hidden rows left out is
 /// the one a recomputation of the window gives, before the scroll, after it and back. A row
 /// that holds a viewport of its own, with a sliver scrolled out of it, is left out the same
 /// once it is farther from the view than a viewport's cache extent: the viewport is a repaint
-/// boundary (ADR-0441), and a boundary nearer than that keeps its layer (ADR-0442).
+/// boundary (ADR-0441), and a boundary nearer than that keeps its layer (ADR-0490 §6).
 pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation() {
     use flui_testing::fixture::Constrain;
     use flui_testing::scenario::Tester;

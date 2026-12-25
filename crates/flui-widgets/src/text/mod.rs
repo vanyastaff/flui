@@ -1,14 +1,16 @@
-//! Text widgets — single-line display and editing over `flui-objects`'
-//! `RenderParagraph`.
+//! Text widgets: display and editing over `flui-objects`' `RenderParagraph`
+//! and `RenderEditable`.
 
 mod animated_default_text_style;
 mod default_text_style;
-mod linked_paragraph;
+mod edit_history;
+mod linked_text;
 mod primary_selection;
 mod rich_text;
 mod selection_area;
 mod selection_menu;
 mod selection_style;
+mod shared_text;
 mod text;
 
 mod controller;
@@ -22,6 +24,8 @@ pub use default_text_style::DefaultTextStyle;
 pub use editable_text::{
     CaretHandle, EditableText, EditableTextState, LongPressSelection, SubmitCallback,
 };
+pub use flui_objects::FieldLines;
+pub use linked_text::LinkedText;
 pub use rich_text::RichText;
 pub use selection_area::{
     DotHandles, HandleInfo, HandleSide, SelectError, SelectedText, SelectionArea, SelectionChange,

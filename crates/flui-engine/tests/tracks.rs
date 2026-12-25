@@ -15,9 +15,9 @@ use flui_engine::{
     Error, RasterExecutor, RasterSender,
     executor::{
         FrameOutcome, FrameStatus, PresentOutcome, RasterCommand, SendOutcome, SlotChange,
-        SlotConfig, SlotFailure, SlotId, SlotPhase, SlotTarget, SlotVisibility,
+        SlotConfig, SlotFailure, SlotId, SlotPhase, SlotTarget, SlotVisibility, Ticks,
     },
-    testing::{ScriptedAnswer, ScriptedSlots},
+    testing::{ScriptedAnswer, ScriptedSlots, SlotCall},
 };
 use flui_foundation::{
     FrameEpoch, FrameStamp, ManualClock, PresentationAddress, PresentationId, SurfaceGeneration,
@@ -25,8 +25,8 @@ use flui_foundation::{
     geometry::{DeviceSize, Matrix4},
 };
 use flui_layer::{
-    DamageRegion, FullReason, Layer, LayerTree, MotionTrack, Scene, SceneSnapshot, Spring,
-    SpringTrack, TrackCadence, TrackSettled, TrackTime, TransformLayer, TransformTrack,
+    DamageRegion, Layer, LayerTree, MotionTrack, Scene, SceneSnapshot, Spring, SpringTrack,
+    TrackCadence, TrackSettled, TrackTime, TransformLayer, TransformTrack,
 };
 
 /// One refresh of a 120 Hz display.
@@ -140,15 +140,26 @@ impl Rig {
         TrackTime::now(&self.clock)
     }
 
-    /// Send the slot's next frame of `scene` and turn the executor; answers the frame's verdict.
+    /// Send the slot's next frame of `scene` and turn the executor, which draws every tick due;
+    /// answers the frame's verdict.
     fn send(&mut self, scene: Scene, cadence: Option<TrackCadence>) -> FrameStatus {
+        self.send_in(Ticks::Due, scene, cadence)
+    }
+
+    /// [`send`](Self::send) with a turn that draws `ticks`.
+    fn send_in(
+        &mut self,
+        ticks: Ticks,
+        scene: Scene,
+        cadence: Option<TrackCadence>,
+    ) -> FrameStatus {
         self.epoch = self.epoch.next();
         let stamp = FrameStamp::new(self.address, self.epoch, self.generation);
         let _receipt = self
             .sender
             .send(frame(self.slot, stamp, scene, cadence))
             .expect("the frame is accepted");
-        let _ = self.executor.step();
+        let _ = self.executor.step_with(ticks);
         let mut settled: Vec<FrameOutcome> = Vec::new();
         assert_eq!(self.sender.drain_outcomes(self.slot, &mut settled), 1);
         settled[0].status
@@ -167,6 +178,12 @@ impl Rig {
         (track, cadence)
     }
 
+    /// The ticks the slot's record counts: those shown, and those passed over.
+    fn counted(&self) -> (u64, u64) {
+        let status = (self.sender.slot_status(self.slot)).expect("the slot is attached");
+        (status.ticks.shown, status.ticks.passed_over)
+    }
+
     /// The time each render so far sampled the slot's tracks at.
     fn sampled(&self) -> Vec<TrackTime> {
         self.backend
@@ -178,12 +195,13 @@ impl Rig {
 }
 
 /// The owner sends one frame of a spring and nothing after it. Each turn of the executor draws
-/// the scene at the cadence's newest tick, once per tick and in full, and reports the next
+/// the scene at the cadence's newest tick, once per tick, and reports the next
 /// tick; the tick at or past the settle time is the last, and the slot's record says the screen
 /// shows the scene at rest.
 ///
 /// Red-check: without the `tick` call in `RasterExecutor::step` the renders stop at the frame's
-/// own; without the settle branch the ticks never end.
+/// own; without the settle branch the ticks never end; without the count in `settle_tick` the
+/// slot's record says that none was shown.
 #[test]
 fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
     let mut rig = rig();
@@ -195,25 +213,37 @@ fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
 
     // No time passed: the tick shown is the newest.
     let idle = rig.executor.step();
-    assert_eq!((idle.ticks, idle.next_tick), (0, Some(tick(1))));
+    assert_eq!(
+        (idle.ticks, rig.executor.next_track_tick()),
+        (0, Some(tick(1)))
+    );
     assert_eq!(rig.backend.renders().len(), 1);
 
-    // One refresh later the scene is drawn again, in full, with nothing sent.
+    // One refresh later the scene is drawn again with nothing sent.
     rig.clock.advance(INTERVAL + Duration::from_micros(100));
     let first = rig.executor.step();
     assert_eq!((first.ticks, first.settled), (1, 0));
-    assert_eq!(first.next_tick, Some(tick(2)));
+    assert_eq!(rig.executor.next_track_tick(), Some(tick(2)));
     assert_eq!(rig.sampled(), [start, tick(1)]);
     assert_eq!(
         rig.backend.renders()[1],
-        (rig.slot, DamageRegion::Full(FullReason::TrackSampled))
+        (rig.slot, DamageRegion::Unchanged),
+        "what the track moved is the backend's to add"
     );
 
     // A turn that comes three refreshes late draws the newest tick once, not each one missed.
     rig.clock.advance(INTERVAL * 3);
     let late = rig.executor.step();
-    assert_eq!((late.ticks, late.next_tick), (1, Some(tick(5))));
+    assert_eq!(
+        (late.ticks, rig.executor.next_track_tick()),
+        (1, Some(tick(5)))
+    );
     assert_eq!(rig.sampled(), [start, tick(1), tick(4)]);
+    assert_eq!(
+        rig.counted(),
+        (2, 2),
+        "two came between, and none was the frame"
+    );
     assert_eq!(
         rig.wakes.load(Ordering::SeqCst),
         wakes,
@@ -226,10 +256,10 @@ fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
     rig.clock
         .advance(settles.saturating_duration_since(rig.now()) + INTERVAL);
     let last = rig.executor.step();
-    assert_eq!((last.ticks, last.next_tick), (1, None));
+    assert_eq!((last.ticks, rig.executor.next_track_tick()), (1, None));
     let shown = *rig.sampled().last().expect("a render");
     assert!(shown >= settles, "the last tick is at rest");
-    assert_eq!(shown, cadence.tick_at_or_before(rig.now()));
+    assert_eq!(shown, cadence.tick_drawn_at(rig.now()));
     assert_eq!(
         rig.sender.take_track_settled(rig.slot),
         Some(TrackSettled {
@@ -246,15 +276,182 @@ fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
 
     rig.clock.advance(INTERVAL * 4);
     let after = rig.executor.step();
-    assert_eq!((after.ticks, after.next_tick), (0, None));
+    assert_eq!((after.ticks, rig.executor.next_track_tick()), (0, None));
     assert_eq!(rig.backend.renders().len(), 4);
 }
 
-/// A frame is drawn at rest and asks for no tick unless it carries both a track and a cadence,
-/// and a frame that replaces a moving scene is drawn in full whatever damage it carries.
+/// A frame shows its tracks at its own time, as it shows its animations, whenever it is drawn
+/// before the refresh it is seen at. The ticks go on from that refresh, each one interval later
+/// than the last, and a frame that comes after its refresh shows what a tick would by then.
 ///
-/// Red-check: with `sampled` dropped from `render` the replacing frame is drawn with its own
-/// `Unchanged` damage, over a target the ticks moved.
+/// Red-check: read the clock alone in `Sampling::of`, and a frame drawn an interval after its
+/// time shows the next one's; draw a tick at its own time, and it comes before the frame is seen;
+/// sample the last frame without what the slot showed, and its tracks step back.
+#[test]
+fn a_frame_shows_its_tracks_at_its_own_time_until_it_is_seen() {
+    let mut rig = rig();
+    let start = rig.now();
+    let track = track(start);
+    let tick = |n: u32| start.saturating_add(INTERVAL * n);
+    // Seen two refreshes after its time.
+    let of = |n: u32| {
+        let cadence = TrackCadence::try_new(tick(n), INTERVAL).expect("a cadence");
+        Some(cadence.seen_at(tick(n + 2)))
+    };
+    let slack = Duration::from_micros(100);
+
+    // Each frame but the last is drawn on its own side of the refresh between.
+    for (n, drawn_after) in [(0, INTERVAL + slack), (1, INTERVAL / 2), (2, slack)] {
+        let now = tick(n).saturating_add(drawn_after);
+        rig.clock.advance(now.saturating_duration_since(rig.now()));
+        let sent = rig.send(tracked_scene(track), of(n));
+        assert_eq!(sent, FrameStatus::Presented);
+    }
+    assert_eq!(rig.sampled(), [tick(0), tick(1), tick(2)]);
+
+    rig.clock.advance(INTERVAL);
+    let early = rig.executor.step();
+    assert_eq!(
+        (early.ticks, rig.executor.next_track_tick()),
+        (0, Some(tick(4)))
+    );
+    rig.clock.advance(INTERVAL);
+    let seen = rig.executor.step();
+    assert_eq!(
+        (seen.ticks, rig.executor.next_track_tick()),
+        (1, Some(tick(5)))
+    );
+
+    // A refresh late, and what the ticks showed meanwhile is not taken back.
+    rig.clock.advance(INTERVAL);
+    let late = rig.send(tracked_scene(track), of(2));
+    assert_eq!(late, FrameStatus::Presented);
+    let farther = TrackCadence::try_new(tick(3), INTERVAL).expect("a cadence");
+    let old = rig.send(tracked_scene(track), Some(farther.seen_at(tick(6))));
+    assert_eq!(old, FrameStatus::Presented);
+    assert_eq!(rig.sampled()[3..], [tick(3), tick(4), tick(4)]);
+}
+
+/// An owner that turns the executor itself draws a moving scene in a frame of the window's that
+/// has none of its own, at that frame's time, and never beside a frame that has one.
+///
+/// Red-check: draw the ticks due in every turn, and the turn before a frame draws the scene the
+/// frame draws again; sample a frame by the clock, and one that is late shows another time than
+/// its animations.
+#[test]
+fn an_owner_draws_the_tracks_in_its_windows_frames() {
+    let mut rig = rig();
+    let start = rig.now();
+    let (track, _) = rig.send_spring();
+    assert!(rig.executor.tracks_move(rig.slot));
+    // The display's refreshes are not on the grid of the first frame.
+    let frame_at = |n: u32| start.saturating_add(INTERVAL * n + Duration::from_micros(300) * n);
+    let slot = rig.slot;
+
+    rig.clock.advance(INTERVAL * 8);
+    assert_eq!(rig.executor.step_with(Ticks::None).ticks, 0);
+    assert_eq!(
+        rig.sampled(),
+        [start],
+        "a turn that is no frame draws nothing"
+    );
+    let draw = |rig: &mut Rig, slot, at| {
+        let turned = rig.executor.step_with(Ticks::InFrame { slot, at });
+        turned.ticks
+    };
+    let other = rig.sender.mint_slot().expect("a slot id is left");
+    assert_eq!(draw(&mut rig, other, frame_at(1)), 0, "another window's");
+    assert_eq!(draw(&mut rig, slot, frame_at(1)), 1);
+    assert_eq!(draw(&mut rig, slot, frame_at(1)), 0, "drawn already");
+    assert_eq!(draw(&mut rig, slot, start), 0, "a frame before it");
+    assert_eq!(draw(&mut rig, slot, frame_at(2)), 1);
+    assert_eq!(rig.sampled(), [start, frame_at(1), frame_at(2)]);
+    assert_eq!(rig.counted(), (2, 0), "each at its window's refresh");
+
+    // A frame with a scene shows the tracks itself, at its own time however late it is.
+    let cadence = TrackCadence::try_new(frame_at(3), INTERVAL).expect("a cadence");
+    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    assert_eq!(sent, FrameStatus::Presented);
+    assert_eq!(draw(&mut rig, slot, frame_at(3)), 0);
+    assert_eq!(rig.sampled()[3..], [frame_at(3)]);
+    assert_eq!(rig.counted(), (2, 0), "a frame is no tick");
+
+    // The owner was late with this one: the scene stood still for four of its refreshes.
+    let cadence = TrackCadence::try_new(frame_at(8), INTERVAL).expect("a cadence");
+    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    assert_eq!(sent, FrameStatus::Presented);
+    assert_eq!(rig.counted(), (2, 4), "missed before a frame with a scene");
+    // Another rate from here on, and back: each frame comes as late as the slower one has it.
+    for (n, interval) in [(10, INTERVAL * 2), (12, INTERVAL)] {
+        let cadence = TrackCadence::try_new(frame_at(n), interval).expect("a cadence");
+        let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+        assert_eq!(sent, FrameStatus::Presented);
+        assert_eq!(rig.counted(), (2, 4), "{interval:?}");
+    }
+    let rest = Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY));
+    let sent = rig.send_in(Ticks::None, Scene::new(LayerTree::new(rest)), None);
+    assert_eq!(sent, FrameStatus::Presented);
+    assert_eq!(rig.counted(), (2, 4), "a scene with no track has no time");
+    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    assert_eq!(sent, FrameStatus::Presented);
+
+    let settles = track.settles_at();
+    assert_eq!(draw(&mut rig, slot, settles), 1);
+    assert!(!rig.executor.tracks_move(slot), "the scene is at rest");
+    let settled = rig.sender.take_track_settled(slot).expect("a report");
+    assert_eq!(settled.at, settles);
+}
+
+/// A tick whose tracks move nothing the window shows is drawn and not presented, so an owner
+/// that turns the executor itself knows no display paces its next frame. The ticks and the frames
+/// it stood through are not late ones once the layer comes into view.
+///
+/// Red-check: count such a tick among `ticks_presented`; leave `tracks_seen` where the last
+/// present had it, at a tick or at a frame, and the count of those passed over is not zero.
+#[test]
+fn a_tick_that_changes_nothing_on_the_screen_is_no_present_and_no_late_one() {
+    let mut rig = rig();
+    let start = rig.now();
+    let (track, _) = rig.send_spring();
+    let slot = rig.slot;
+    let frame_at = |n: u32| start.saturating_add(INTERVAL * n);
+    let draw = |rig: &mut Rig, n| {
+        let at = frame_at(n);
+        let turned = rig.executor.step_with(Ticks::InFrame { slot, at });
+        (turned.ticks, turned.ticks_presented)
+    };
+    let unchanged = || ScriptedAnswer::Answer(PresentOutcome::NoDamage);
+
+    for n in 1..=4 {
+        rig.backend.script_render(unchanged());
+        assert_eq!(draw(&mut rig, n), (1, 0));
+    }
+    rig.backend.script_render(unchanged());
+    let cadence = TrackCadence::try_new(frame_at(5), INTERVAL).expect("a cadence");
+    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    assert_eq!(sent, FrameStatus::NoPresent);
+    assert_eq!(draw(&mut rig, 6), (1, 1));
+    assert_eq!(rig.counted(), (1, 0), "every refresh had its tick");
+    assert_eq!(draw(&mut rig, 9), (1, 1));
+    assert_eq!(rig.counted(), (2, 2), "two were missed in view");
+
+    // The layer leaves its scene out of sight, and another moves much later.
+    let rest = Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY));
+    rig.backend.script_render(unchanged());
+    let sent = rig.send_in(Ticks::None, Scene::new(LayerTree::new(rest)), None);
+    assert_eq!(sent, FrameStatus::NoPresent);
+    let cadence = TrackCadence::try_new(frame_at(20), INTERVAL).expect("a cadence");
+    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    assert_eq!(sent, FrameStatus::Presented);
+    assert_eq!(rig.counted(), (2, 2), "nothing moved in between");
+}
+
+/// A frame is drawn at rest and asks for no tick unless it carries both a track and a cadence,
+/// and a frame that replaces a moving scene is drawn with the damage its owner sent: a layer that
+/// left is in it wherever its track had it.
+///
+/// Red-check: sample every frame by the clock in `Sampling::of`, and one with no track or no
+/// cadence is drawn at a time of its own.
 #[test]
 fn a_frame_is_sampled_only_with_a_track_and_a_cadence() {
     let mut rig = rig();
@@ -272,7 +469,7 @@ fn a_frame_is_sampled_only_with_a_track_and_a_cadence() {
     assert_eq!(rig.sampled(), [TrackTime::REST, TrackTime::REST]);
     rig.clock.advance(INTERVAL * 2);
     let idle = rig.executor.step();
-    assert_eq!((idle.ticks, idle.next_tick), (0, None));
+    assert_eq!((idle.ticks, rig.executor.next_track_tick()), (0, None));
 
     // A moving scene, then a frame with no track at all: the ticks end with it.
     let _spring = rig.send_spring();
@@ -282,12 +479,12 @@ fn a_frame_is_sampled_only_with_a_track_and_a_cadence() {
     let renders = rig.backend.renders();
     assert_eq!(
         renders.last(),
-        Some(&(rig.slot, DamageRegion::Full(FullReason::TrackSampled))),
-        "the frame repaints what the ticks moved"
+        Some(&(rig.slot, DamageRegion::Unchanged)),
+        "the frame owes what its owner says, and no more"
     );
     rig.clock.advance(INTERVAL * 2);
     let ended = rig.executor.step();
-    assert_eq!((ended.ticks, ended.next_tick), (0, None));
+    assert_eq!((ended.ticks, rig.executor.next_track_tick()), (0, None));
     assert_eq!(rig.backend.renders().len(), renders.len());
     assert_eq!(
         rig.sender.take_track_settled(rig.slot),
@@ -305,16 +502,21 @@ enum Ending {
     Refused,
     SurfaceLost,
     Panicked,
+    GpuFault,
 }
 
-/// A tick that cannot draw ends the slot's ticks: a hidden or resized slot draws nothing more
-/// until the owner's next frame, a tick the backend answers "not shown" ends them with nothing
-/// held, and a render that fails or panics leaves its failure in the slot's record and wakes the
-/// owner; a refusal that lost the surface mints the slot's next generation, and only a panic lets
-/// the painter go. The owner's next frame is drawn in full at its own tick.
+/// A tick that cannot draw ends the slot's ticks: the slot was hidden or resized, or the tick
+/// was not shown, was refused or panicked. Each wakes the owner with the word that the tracks
+/// were cut on their way, and with its failure if it has one; the word stands until it is taken
+/// or a frame is shown. A refusal that lost the surface mints the slot's next generation, and
+/// only a panic or a GPU fault lets the painter go. The owner's next frame is drawn in full at
+/// its own tick.
 ///
 /// Red-check: with the generation check out of `tick` the resized slot keeps drawing the scene
-/// sized for the surface it no longer has.
+/// sized for the surface it no longer has; without the painter reset of a fault the GPU fault
+/// row keeps the painter epoch; end the ticks without a word, and an owner at rest never moves
+/// the tracks on; count from the scene the ticks draw, and those that nobody saw meanwhile are
+/// not told; count from what a hidden window showed, and those that nobody looked at are.
 #[test]
 fn a_tick_that_cannot_draw_ends_the_ticks() {
     for ending in [
@@ -324,6 +526,7 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
         Ending::Refused,
         Ending::SurfaceLost,
         Ending::Panicked,
+        Ending::GpuFault,
     ] {
         let mut rig = rig();
         let _spring = rig.send_spring();
@@ -365,15 +568,24 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
                 .backend
                 .script_render(ScriptedAnswer::Fail(Error::GpuBackpressure)),
             Ending::Panicked => rig.backend.script_render(ScriptedAnswer::Panic),
+            Ending::GpuFault => rig.backend.script_render(ScriptedAnswer::Fail(Error::Gpu {
+                fault: flui_foundation::GpuFault::OutOfMemory,
+                message: "the device refused the tick".to_owned(),
+            })),
         }
         rig.clock.advance(INTERVAL);
         let ended = rig.executor.step();
-        assert_eq!((ended.ticks, ended.next_tick), (0, None), "{ending:?}");
+        assert_eq!(
+            (ended.ticks, rig.executor.next_track_tick()),
+            (0, None),
+            "{ending:?}"
+        );
+        assert_eq!(rig.counted(), (1, 0), "{ending:?}: nobody saw this one");
         assert!(
             !rig.backend
                 .calls()
                 .iter()
-                .any(|call| matches!(call, flui_engine::testing::SlotCall::NotPresented(_))),
+                .any(|call| matches!(call, SlotCall::NotPresented(..))),
             "{ending:?}: a tick tells the window nothing, since the owner's frame may be on its way"
         );
         let failure = rig.sender.take_failure(rig.slot);
@@ -386,7 +598,7 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
                     drawn + 1,
                     "the backend was asked"
                 );
-                assert_eq!(woken, 0, "nothing is held for the owner");
+                assert_eq!(woken, 1, "the owner is woken to draw the tracks on");
             }
             Ending::SurfaceLost => {
                 assert!(
@@ -408,6 +620,7 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
             Ending::Hidden | Ending::Resized => {
                 assert!(failure.is_none(), "{ending:?}: {failure:?}");
                 assert_eq!(rig.backend.renders().len(), drawn, "{ending:?}");
+                assert_eq!(woken, 1, "{ending:?}: the owner is woken");
             }
             Ending::Refused => {
                 assert!(
@@ -423,17 +636,42 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
                 flui_foundation::panic::discard_payload(payload);
                 assert_eq!(woken, 1, "the owner is woken for the failure");
             }
+            Ending::GpuFault => {
+                assert!(
+                    matches!(
+                        failure,
+                        Some(SlotFailure::Refused(Error::Gpu {
+                            fault: flui_foundation::GpuFault::OutOfMemory,
+                            ..
+                        }))
+                    ),
+                    "{failure:?}"
+                );
+                assert_eq!(woken, 1, "the owner is woken for the failure");
+            }
         }
         assert_eq!(rig.sender.take_track_settled(rig.slot), None, "{ending:?}");
+        assert!(rig.sender.take_tracks_cut(rig.slot), "{ending:?}");
+        assert!(!rig.sender.take_tracks_cut(rig.slot), "taken once");
         assert_eq!(
             rig.sender.device().painter_epoch != painter,
-            matches!(ending, Ending::Panicked),
-            "{ending:?}: a tick that panicked, and no other, let the painter go"
+            matches!(ending, Ending::Panicked | Ending::GpuFault),
+            "{ending:?}: a tick that panicked or that the device refused, and no other, let the \
+             painter go"
         );
         rig.clock.advance(INTERVAL * 3);
         assert_eq!(rig.executor.step().ticks, 0, "{ending:?}: the ticks ended");
 
         if matches!(ending, Ending::Hidden) {
+            let _receipt = rig
+                .sender
+                .send(RasterCommand::Configure {
+                    slot: rig.slot,
+                    change: SlotChange::Visibility(SlotVisibility::Shown),
+                })
+                .expect("accepted");
+            let _spring = rig.send_spring();
+            assert_eq!(rig.counted(), (1, 0), "nobody looked");
             continue;
         }
         // The owner's next frame takes the tracks up again, in full.
@@ -446,13 +684,120 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
             "{ending:?}: {:?}",
             renders[before].1
         );
+        assert_eq!(rig.counted(), (1, 3), "{ending:?}: the tracks stood still");
         rig.clock.advance(INTERVAL);
         assert_eq!(
             rig.executor.step().ticks,
             1,
             "{ending:?}: the ticks run again"
         );
+        rig.backend
+            .script_render(ScriptedAnswer::Answer(PresentOutcome::NotShown));
+        rig.clock.advance(INTERVAL);
+        assert_eq!(rig.executor.step().ticks, 0);
+        let _spring = rig.send_spring();
+        assert!(
+            !rig.sender.take_tracks_cut(rig.slot),
+            "{ending:?}: a frame was shown since"
+        );
     }
+}
+
+/// A frame that shows its tracks at rest says so whatever was shown before it: ticks that a
+/// hidden slot cut on their way, or nothing, where the frame that began the motion was not
+/// shown. Until it is told, the owner keeps the track in its scene. It is told once, since a
+/// render object may keep a settled track.
+///
+/// Red-check: report the rest only after a frame or a tick that showed the scene moving, and
+/// neither row is told; report it in each frame, and it is told twice.
+#[test]
+fn a_frame_that_shows_its_tracks_at_rest_says_so() {
+    for hidden in [true, false] {
+        let mut rig = rig();
+        let start = rig.now();
+        let spring = track(start);
+        let show = |rig: &Rig, visibility| {
+            let _receipt = rig
+                .sender
+                .send(RasterCommand::Configure {
+                    slot: rig.slot,
+                    change: SlotChange::Visibility(visibility),
+                })
+                .expect("accepted");
+        };
+        if hidden {
+            let _spring = rig.send_spring();
+            show(&rig, SlotVisibility::Hidden);
+            assert_eq!(rig.executor.step().ticks, 0);
+            show(&rig, SlotVisibility::Shown);
+        } else {
+            rig.backend
+                .script_render(ScriptedAnswer::Answer(PresentOutcome::NotShown));
+            let cadence = TrackCadence::try_new(start, INTERVAL);
+            let sent = rig.send(tracked_scene(spring), cadence);
+            assert_eq!(sent, FrameStatus::NotShown);
+        }
+
+        rig.clock.advance(Duration::from_secs(5));
+        let at = rig.now();
+        assert!(at > spring.settles_at(), "the spring rests by now");
+        let sent = rig.send(tracked_scene(spring), TrackCadence::try_new(at, INTERVAL));
+        assert_eq!(sent, FrameStatus::Presented, "hidden before: {hidden}");
+        let settled = rig.sender.take_track_settled(rig.slot);
+        assert_eq!(
+            settled.map(|settled| settled.at),
+            Some(at),
+            "hidden before: {hidden}"
+        );
+        let _ = rig.send(tracked_scene(spring), TrackCadence::try_new(at, INTERVAL));
+        assert_eq!(rig.sender.take_track_settled(rig.slot), None, "told once");
+    }
+}
+
+/// A tick the device refused counts in its slot's run of faults like a frame: after two refused
+/// lent scenes and a frame that presented nothing, a refused tick is the third and loses the
+/// device, and a panic of that loss is the slot's held failure, in place of the tick's refusal.
+///
+/// Red-check: drop the panic of the call after a tick's draw and the slot holds the refusal.
+#[test]
+fn a_panic_losing_the_device_after_a_refused_tick_is_held() {
+    let refused = || {
+        ScriptedAnswer::Fail(Error::Gpu {
+            fault: flui_foundation::GpuFault::OutOfMemory,
+            message: "the device refused the draw".to_owned(),
+        })
+    };
+    let mut rig = rig();
+    for _ in 0..2 {
+        rig.backend.script_render(refused());
+        let lent = rig.executor.render_immediate(
+            rig.slot,
+            &tracked_scene(track(rig.now())),
+            flui_engine::executor::FontReset::Keep,
+        );
+        assert!(matches!(lent, Err(Error::Gpu { .. })), "{lent:?}");
+    }
+    let start = rig.now();
+    rig.backend
+        .script_render(ScriptedAnswer::Answer(PresentOutcome::NoDamage));
+    let cadence = TrackCadence::try_new(start, INTERVAL).expect("a cadence");
+    assert_eq!(
+        rig.send(tracked_scene(track(start)), Some(cadence)),
+        FrameStatus::NoPresent
+    );
+    rig.backend.script_render(refused());
+    rig.backend.panic_in_next_lose_device();
+    rig.clock.advance(INTERVAL);
+    let _ = rig.executor.step();
+    let failure = rig.sender.take_failure(rig.slot);
+    let Some(SlotFailure::Panicked(payload)) = failure else {
+        panic!("the loss's panic is held: {failure:?}");
+    };
+    assert_eq!(
+        flui_foundation::panic::payload_text(payload.as_ref()),
+        Some("scripted lose_device panic")
+    );
+    flui_foundation::panic::discard_payload(payload);
 }
 
 /// The owner sends one frame of a spring to a raster thread and then does nothing for 80 ms, as
@@ -494,7 +839,7 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
             .sampled()
             .into_iter()
             .map(|(_, at)| at)
-            .filter(|at| *at <= cadence.tick_at_or_before(start.saturating_add(BLOCKED)))
+            .filter(|at| *at <= cadence.tick_drawn_at(start.saturating_add(BLOCKED)))
             .collect::<Vec<TrackTime>>();
         drop(sender);
         drop(handle);
@@ -502,11 +847,11 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
         // Every draw is on the cadence, later than the one before, and somewhere new.
         let places = sampled
             .iter()
-            .map(|at| track.offset_at(*at).dx)
+            .map(|at| track.matrix_at(*at).transform_point(0.0, 0.0).0)
             .collect::<Vec<f64>>();
         for (pair, moved) in sampled.windows(2).zip(places.windows(2)) {
             assert!(pair[0] < pair[1], "{sampled:?}");
-            assert_eq!(cadence.tick_at_or_before(pair[1]), pair[1], "{sampled:?}");
+            assert_eq!(cadence.tick_drawn_at(pair[1]), pair[1], "{sampled:?}");
             assert!(moved[0] < moved[1], "{places:?}");
         }
         assert!(
@@ -522,6 +867,194 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
         gaps.push(sampled.len());
     }
     panic!("no attempt of {ATTEMPTS} drew 9 or 10 frames one refresh apart: {gaps:?}");
+}
+
+/// A raster thread asks before each tick whether it has room, and draws none without.
+/// It asks again for the one refused a quarter of a refresh later, and draws it then
+/// where the window's frame had nothing to draw; the next one is due as ever. The one
+/// the spring settles at is drawn without asking, since the owner is told of it. An
+/// executor on the owner's thread, which draws a tick in a frame of the window's, asks
+/// nothing.
+///
+/// Red-check: draw a tick whatever the answer, and the refused one is drawn; take a
+/// refused tick for passed, and its refresh shows nothing new; keep it as due, and the
+/// thread asks for it again at each turn.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
+    use std::sync::atomic::AtomicBool;
+
+    let eventually = |what: &str, ready: &dyn Fn() -> bool| {
+        let started = std::time::Instant::now();
+        while !ready() {
+            assert!(started.elapsed() < Duration::from_secs(10), "never {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let clock = ManualClock::new();
+    let backend = ScriptedSlots::new();
+    let room = Arc::new(AtomicBool::new(false));
+    let refused = Arc::new(AtomicUsize::new(0));
+    backend.answer_tick_room_with({
+        let (room, refused) = (Arc::clone(&room), Arc::clone(&refused));
+        move || {
+            let has = room.load(Ordering::SeqCst);
+            refused.fetch_add(usize::from(!has), Ordering::SeqCst);
+            has
+        }
+    });
+    let (handle, sender) =
+        RasterExecutor::spawn(backend.clone(), Arc::new(clock.clone()), || {}, None)
+            .expect("the raster thread starts");
+    let (slot, address, generation) = attach(&sender);
+    let start = TrackTime::now(&clock);
+    let track = track(start);
+    let cadence = TrackCadence::try_new(start, INTERVAL).expect("a cadence");
+    let stamp = FrameStamp::new(address, FrameEpoch::ZERO.next(), generation);
+    let _receipt = sender
+        .send(frame(slot, stamp, tracked_scene(track), Some(cadence)))
+        .expect("the frame is accepted");
+    eventually("drew the frame", &|| backend.renders().len() == 1);
+
+    clock.advance(INTERVAL);
+    eventually("asked for room", &|| refused.load(Ordering::SeqCst) == 1);
+    // Several turns of the thread, which reads a clock that stands still again.
+    std::thread::sleep(INTERVAL * 5);
+    assert_eq!(backend.tick_asks(), [INTERVAL], "once at one time");
+    assert_eq!(backend.renders().len(), 1, "the tick had no room");
+
+    clock.advance(INTERVAL / 4);
+    eventually("asked again", &|| refused.load(Ordering::SeqCst) == 2);
+    room.store(true, Ordering::SeqCst);
+    let quarter = INTERVAL / 4;
+    for (later, tick, asks) in [
+        (quarter, 1, 3),
+        (INTERVAL.saturating_sub(quarter * 2), 2, 4),
+    ] {
+        let drawn = backend.renders().len();
+        clock.advance(later);
+        eventually("drew the tick", &|| backend.renders().len() == drawn + 1);
+        let (_, at) = *backend.sampled().last().expect("a render");
+        assert_eq!(at, start.saturating_add(INTERVAL * tick));
+        assert_eq!(backend.tick_asks().len(), asks);
+    }
+
+    room.store(false, Ordering::SeqCst);
+    let settles = (track.settles_at()).saturating_duration_since(TrackTime::now(&clock));
+    clock.advance(settles + INTERVAL);
+    eventually("drew the scene at rest", &|| backend.renders().len() == 4);
+    assert_eq!(backend.tick_asks().len(), 4, "the last tick asks nobody");
+    eventually("told the owner", &|| {
+        sender.take_track_settled(slot).is_some()
+    });
+    drop(sender);
+    drop(handle);
+
+    let mut inline = rig();
+    inline.backend.answer_tick_room_with(|| false);
+    let _spring = inline.send_spring();
+    inline.clock.advance(INTERVAL);
+    assert_eq!(inline.executor.step().ticks, 1);
+    assert_eq!(inline.backend.tick_asks(), [Duration::ZERO; 0]);
+}
+
+/// A tick that had room and presents nothing says so, since nothing else gives the
+/// window its room back; one that presents says it by the present. A window whose
+/// answer panics gets no tick, its owner the panic, and the slot's next frame, which
+/// moves nothing, is drawn in full over what the ticks left. A panic of the notice is
+/// the owner's too, which is woken for it.
+///
+/// Red-check: tell the window of no tick's end, and the hidden one keeps its room;
+/// end the ticks at the panic alone, and the next frame draws no damage; keep the
+/// panic of the notice without a word, and the owner sleeps over it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_tick_with_room_ends_by_its_present_or_a_notice() {
+    let eventually = |what: &str, ready: &dyn Fn() -> bool| {
+        let started = std::time::Instant::now();
+        while !ready() {
+            assert!(started.elapsed() < Duration::from_secs(10), "never {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let clock = ManualClock::new();
+    let backend = ScriptedSlots::new();
+    // How many renders the owner was last woken after.
+    let woken_after = Arc::new(AtomicUsize::new(0));
+    let wake = {
+        let (woken_after, backend) = (Arc::clone(&woken_after), backend.clone());
+        move || woken_after.store(backend.renders().len(), Ordering::SeqCst)
+    };
+    let (handle, sender) =
+        RasterExecutor::spawn(backend.clone(), Arc::new(clock.clone()), wake, None)
+            .expect("the raster thread starts");
+    let (slot, address, generation) = attach(&sender);
+    let mut epoch = FrameEpoch::ZERO;
+    let mut send = |(scene, cadence): (Scene, Option<TrackCadence>)| {
+        epoch = epoch.next();
+        let stamp = FrameStamp::new(address, epoch, generation);
+        // The thread holds a frame back while two settlements wait undrained.
+        let _drained = sender.drain_outcomes(slot, &mut Vec::new());
+        let _receipt = sender
+            .send(frame(slot, stamp, scene, cadence))
+            .expect("the frame is accepted");
+    };
+    let spring = || {
+        let start = TrackTime::now(&clock);
+        let cadence = TrackCadence::try_new(start, INTERVAL).expect("a cadence");
+        (tracked_scene(track(start)), Some(cadence))
+    };
+    let take_panic = || {
+        let failure = std::cell::RefCell::new(None);
+        eventually("held the panic", &|| {
+            let held = sender.take_failure(slot);
+            let holds = held.is_some();
+            *failure.borrow_mut() = held;
+            holds
+        });
+        let Some(SlotFailure::Panicked(payload)) = failure.into_inner() else {
+            panic!("the panic is held for the owner");
+        };
+        flui_foundation::panic::discard_payload(payload);
+    };
+    let ended = || {
+        let told = |call: &SlotCall| matches!(call, SlotCall::TickNotPresented(_));
+        backend.calls().iter().filter(|call| told(call)).count()
+    };
+    send(spring());
+    eventually("drew the frame", &|| backend.renders().len() == 1);
+    clock.advance(INTERVAL);
+    eventually("drew a tick", &|| backend.renders().len() == 2);
+    backend.script_render(ScriptedAnswer::Answer(PresentOutcome::NotShown));
+    clock.advance(INTERVAL);
+    eventually("told the end of a hidden tick", &|| ended() == 1);
+    assert_eq!(backend.renders().len(), 3);
+
+    send(spring());
+    eventually("drew the next frame", &|| backend.renders().len() == 4);
+    backend.answer_tick_room_with(|| panic!("the window's answer"));
+    clock.advance(INTERVAL);
+    take_panic();
+    assert_eq!((backend.renders().len(), ended()), (4, 1), "no tick");
+
+    let at_rest = Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY));
+    send((Scene::new(LayerTree::new(at_rest)), None));
+    eventually("drew the frame at rest", &|| backend.renders().len() == 5);
+    let (_, damage) = backend.renders()[4];
+    assert!(matches!(damage, DamageRegion::Full(_)), "{damage:?}");
+
+    backend.answer_tick_room_with(|| true);
+    send(spring());
+    eventually("drew the last frame", &|| backend.renders().len() == 6);
+    backend.panic_in_next_tick_end();
+    backend.script_render(ScriptedAnswer::Answer(PresentOutcome::NoDamage));
+    clock.advance(INTERVAL);
+    eventually("woke the owner for the panic of the notice", &|| {
+        woken_after.load(Ordering::SeqCst) == 7
+    });
+    take_panic();
+    drop(sender);
+    drop(handle);
 }
 
 /// A tick the executor draws with no frame from the owner holds the idle

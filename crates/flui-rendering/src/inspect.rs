@@ -207,7 +207,6 @@ impl InspectTree for RenderInspect<'_> {
         for (name, set) in [
             ("needs_layout", node.needs_layout()),
             ("needs_paint", node.needs_paint()),
-            ("needs_semantics", node.needs_semantics()),
         ] {
             out.field(name, &set).level(Level::Detail).default(&false);
         }

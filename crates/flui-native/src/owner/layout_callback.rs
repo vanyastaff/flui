@@ -35,7 +35,11 @@ impl LayoutCallback {
 
     /// Drop the callback, contained: the loop let go of what the application
     /// gave it.
-    #[cfg(any(wayland_host, all(test, not(target_arch = "wasm32"))))]
+    #[cfg(any(
+        wayland_host,
+        target_os = "macos",
+        all(test, not(target_arch = "wasm32"))
+    ))]
     pub(crate) fn release(&self) {
         let callback = self.0.borrow_mut().take();
         super::call_point::retire(callback);

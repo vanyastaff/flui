@@ -125,7 +125,9 @@ impl Bidi {
         let mut message = Map::new();
         message.insert("method".into(), Value::from(method));
         message.insert("params".into(), params);
-        let mut answer = self.socket.request(message, deadline)?;
+        let mut answer = self
+            .socket
+            .request(message, deadline, &mut |event| heeds(&self.context, event))?;
         if answer.get("type").and_then(Value::as_str) == Some("success") {
             return Ok(answer.get_mut("result").map_or_default(Value::take));
         }
@@ -167,6 +169,18 @@ fn arguments(args: &[&str]) -> Vec<Value> {
     args.iter()
         .map(|arg| json!({ "type": "string", "value": arg }))
         .collect()
+}
+
+/// Whether the link has a use for `event`: a report on its channel, or its tab, `context`, showing
+/// another document or going away.
+fn heeds(context: &str, event: &Value) -> bool {
+    let params = event.get("params").unwrap_or(&Value::Null);
+    let ours = params.get("context").and_then(Value::as_str) == Some(context);
+    match event.get("method").and_then(Value::as_str) {
+        Some("script.message") => params.get("channel").and_then(Value::as_str) == Some(CHANNEL),
+        Some("browsingContext.navigationCommitted" | "browsingContext.contextDestroyed") => ours,
+        _ => false,
+    }
 }
 
 impl BrowserLink for Bidi {
@@ -241,23 +255,23 @@ impl BrowserLink for Bidi {
         release_late(&mut late, deadline, |remote, by| self.release(remote, by));
         self.socket.keep_unreleased(late);
         loop {
-            let Some(event) = self.socket.next_event(deadline)? else {
+            let Some(event) = self
+                .socket
+                .next_event(deadline, &mut |event| heeds(&self.context, event))?
+            else {
                 return Ok(None);
             };
-            let params = event.get("params").unwrap_or(&Value::Null);
-            let ours = params.get("context").and_then(Value::as_str) == Some(&self.context);
             match event.get("method").and_then(Value::as_str) {
-                Some("script.message")
-                    if params.get("channel").and_then(Value::as_str) == Some(CHANNEL) =>
-                {
-                    if let Some(text) = params.pointer("/data/value").and_then(Value::as_str) {
+                Some("script.message") => {
+                    if let Some(text) = event.pointer("/params/data/value").and_then(Value::as_str)
+                    {
                         return Ok(Some(LinkEvent::Report(text.to_owned())));
                     }
                 }
-                Some("browsingContext.navigationCommitted") if ours => {
+                Some("browsingContext.navigationCommitted") => {
                     return Ok(Some(LinkEvent::Navigated));
                 }
-                Some("browsingContext.contextDestroyed") if ours => {
+                Some("browsingContext.contextDestroyed") => {
                     return Err(LinkError::Gone("its tab was closed".into()));
                 }
                 _ => {}

@@ -11,10 +11,10 @@ use flui_foundation::inspect::{
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk,
     ClipPathLayer, ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect,
-    FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer, OpacityLayer,
-    PictureLayer, SceneOp, SceneOwner, SurfaceKey,
+    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer,
+    OpacityLayer, PictureLayer, SceneOp, SceneOwner, SurfaceKey,
 };
-use flui_painting::paint::{BlendMode, Clip, ColorFilter, ImageFilter, Path};
+use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
@@ -122,8 +122,8 @@ fn layers_that_differ_only_in_their_effect_diff_apart() {
     let pairs: [(&str, Layer, Layer); 7] = [
         (
             "Opacity",
-            OpacityLayer::with_blend(0.5, Offset::ZERO, BlendMode::SrcOver).into(),
-            OpacityLayer::with_blend(0.5, Offset::ZERO, BlendMode::Src).into(),
+            OpacityLayer::group(GroupComposite::new(0.5, BlendMode::SrcOver), Offset::ZERO).into(),
+            OpacityLayer::group(GroupComposite::new(0.5, BlendMode::Src), Offset::ZERO).into(),
         ),
         ("Picture", filled(Color::RED), filled(Color::BLUE)),
         (
@@ -143,8 +143,8 @@ fn layers_that_differ_only_in_their_effect_diff_apart() {
         ),
         (
             "ImageFilter",
-            ImageFilterLayer::new(ImageFilter::blur(2.0)).into(),
-            ImageFilterLayer::new(ImageFilter::blur(8.0)).into(),
+            ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(2.0))).into(),
+            ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(8.0))).into(),
         ),
         (
             "Follower",
@@ -210,8 +210,12 @@ fn backdrop_filters_that_stop_sharing_a_group_diff_apart() {
     let pane = |key| {
         let bounds = Rect::from_xywh(0.0, 0.0, 40.0, 20.0);
         Layer::from(
-            BackdropFilterLayer::new(ImageFilter::blur(4.0), BlendMode::SrcOver, bounds)
-                .with_group(Some(key)),
+            BackdropFilterLayer::new(
+                ImageFilter::blur(FilterLength::new(4.0)),
+                BlendMode::SrcOver,
+                bounds,
+            )
+            .with_group(Some(key)),
         )
     };
     let panes = |first: BackdropGroupKey, second: BackdropGroupKey| {
@@ -235,8 +239,12 @@ fn shared_groups_and_payloads_read_by_their_order_in_the_scene() {
     let scene = |groups: [&BackdropGroupKey; 3], payload: &Arc<&'static str>| {
         let panes = groups.into_iter().map(|group| {
             Layer::from(
-                BackdropFilterLayer::new(ImageFilter::blur(4.0), BlendMode::SrcOver, bounds)
-                    .with_group(Some(group.clone())),
+                BackdropFilterLayer::new(
+                    ImageFilter::blur(FilterLength::new(4.0)),
+                    BlendMode::SrcOver,
+                    bounds,
+                )
+                .with_group(Some(group.clone())),
             )
         });
         let regions =
@@ -409,4 +417,16 @@ fn the_walkers_read_every_opacity_in_pre_order_and_count_every_picture() {
 
     assert_eq!(opacity_alphas(&tree), vec![0.5, 0.25, 0.75]);
     assert_eq!(picture_count(&tree), 3);
+}
+
+/// A group in a target of its own and one that may be drawn in place read apart.
+///
+/// Fails when an opacity layer reports its alpha and mode alone.
+#[test]
+fn an_opacity_layers_inspection_prints_its_isolation() {
+    let multiply = GroupComposite::new(0.5, BlendMode::Multiply);
+    for (composite, isolated) in [(multiply, false), (multiply.isolated(), true)] {
+        let root = one(OpacityLayer::group(composite, Offset::ZERO).into());
+        assert_eq!(root.get::<bool>("isolated"), Ok(isolated));
+    }
 }

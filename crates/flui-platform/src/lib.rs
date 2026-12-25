@@ -138,6 +138,7 @@ pub mod http;
 pub mod input;
 pub mod launch;
 mod launch_key;
+pub mod menu;
 mod notice;
 mod opened;
 mod owner_wait;
@@ -161,10 +162,10 @@ pub use backoff::Backoff;
 pub use cursor_icon::CursorIcon;
 pub use display::{
     ColorGamut, DesktopOrigin, DisplayBounds, DisplayColor, DisplayDescription, DisplayId,
-    DisplayIdsExhausted, DisplayKey, DisplayParts, DisplayRegistry, DisplayRevision,
+    DisplayIdsExhausted, DisplayKey, DisplayParts, DisplayPixels, DisplayRegistry, DisplayRevision,
     DisplayRevisionExhausted, DisplaySnapshot, DynamicRange, FrameRateHint, Headroom,
-    InvalidDisplayBounds, InvalidHeadroom, InvalidRefreshPeriod, RefreshPeriod, SurfaceColorSpace,
-    WindowDisplay,
+    InvalidDisplayBounds, InvalidHeadroom, InvalidRefreshPeriod, RefreshPeriod, SubpixelOrder,
+    SurfaceColorSpace, WindowDisplay,
 };
 pub use environment::{Environment, OsRelease};
 pub use haptics::feedback::HapticFeedback;
@@ -178,7 +179,8 @@ pub use notice::{
     SessionEndPhase, SessionEndRequest, SessionEndSupport, SystemNotice,
 };
 pub use opened::{
-    Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OpenTarget, Opened, OpenedFile, OpenedOverflow,
+    Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OPEN_LINK_ACTION, OpenTarget, Opened, OpenedFile,
+    OpenedOverflow,
 };
 pub use owner_wait::OwnerWait;
 pub use preferences::locale::{InvalidLocale, Locale};
@@ -190,11 +192,12 @@ pub use preferences::{
     Distance, DurationScale, FlingSpeeds, GestureGeometry, GestureParts, GesturePreferences,
     InvalidPreference, MotionPreference, NativeMouseGeometry, NativeTouchGeometry, PreferenceParts,
     ScrollBarParts, ScrollBarPreferences, ScrollBarVisibility, ScrollTrackClick, SrgbColor,
-    SystemPreferences, TextWeightPreference, WheelParts, WheelPreferences, WheelStep,
+    SystemPreferences, TextSmoothing, TextWeightPreference, WheelParts, WheelPreferences,
+    WheelStep,
 };
 pub use storage::{
     AppDataDir, CopiedAside, InvalidAppDataDir, Storage, StorageError, StorageFuture, StorageName,
-    Stored, StoredVersion, WriteMode,
+    Stored, StoredVersion, StoredVersionBuilder, WriteMode,
 };
 pub use system_chrome::{PlatformSystemChrome, SystemUiOverlayStyle};
 pub use system_failure::{BrowserException, SystemFailure};
@@ -208,6 +211,7 @@ pub use transfer::clipboard::{
     Concealment, ExpiryClearing,
 };
 pub use unsupported::{Availability, CapabilityAbsence, Unsupported, UnsupportedReason};
+pub use window::attention::Attention;
 pub use window::brightness::Brightness;
 pub use window::capabilities::{
     CapabilityParts, OccludedSurface, PublicationMint, WindowCapabilities, WindowCapability,
@@ -218,12 +222,15 @@ pub use window::frame::{
 };
 pub use window::frame_request::{FramePresented, FrameRequest};
 pub use window::geometry::{
-    InvalidGeometry, MAX_SURFACE_EXTENT, WindowExtent, WindowGeometry, WindowPosition,
+    InvalidGeometry, MAX_SURFACE_EXTENT, NormalGeometry, WindowExtent, WindowGeometry,
+    WindowPosition,
 };
 pub use window::handler::{CloseDecision, FrameOutcome, SurfaceChange, WindowHandler};
+pub use window::icon::{IconImage, IconImageError, WindowIcon, WindowIconError};
 pub use window::insets::{
     InsetCurve, InsetMotion, InvalidInsets, KeyboardPlacement, SoftKeyboard, WindowInsets,
 };
+pub use window::layers::{LayerSurface, SurfaceLayers};
 pub use window::options::{
     InputLatency, InvalidWindowOption, OpeningGeometry, WindowExecutionState, WindowId,
     WindowIdMint, WindowMaterial, WindowOption, WindowOptions, WindowReveal,
@@ -239,5 +246,6 @@ pub use window::state::{
 };
 pub use window::surface_target::{
     DisplayConnection, DxgiFrameStatistics, DxgiShown, DxgiStatistics, FramePacing,
-    RedrawRequester, SurfaceTarget, SwapChainStatistics,
+    RedrawRequester, SettledFrames, SurfaceTarget, SwapChainStatistics,
 };
+pub use window::swap_chain::{NewSwapChain, RoomSignal};

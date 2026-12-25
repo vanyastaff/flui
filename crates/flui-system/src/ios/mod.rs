@@ -27,10 +27,9 @@
 //! in its default application, of starting at login, of a shortcut heard
 //! while another application is in front or of a jump list: those answer
 //! `NotOnThisPlatform`. Its form of the launcher entry is the count on the
-//! application's icon, which needs the user's permission for notifications
-//! and is not built: `NotYetOnThisHost`. The rules of each provider (what a
-//! request becomes, what an answer means) are tested beside it on every
-//! host; the UIKit calls compile on iOS only.
+//! application's icon, which the user allows with the notifications. The
+//! rules of each provider (what a request becomes, what an answer means) are
+//! tested beside it on every host; the UIKit calls compile on iOS only.
 
 // Each provider's UIKit part is an `ios`-only module of its file, which
 // expects the workspace's `unsafe_code` lint where it calls the system.
@@ -43,6 +42,7 @@ mod launcher;
 mod message_box;
 mod presenter;
 mod share;
+mod taskbar;
 
 #[cfg(target_os = "ios")]
 pub(crate) use uikit::providers;
@@ -50,7 +50,7 @@ pub(crate) use uikit::providers;
 /// The iOS providers.
 #[cfg(target_os = "ios")]
 mod uikit {
-    use flui_platform::capability::ProviderContext;
+    use flui_platform::capability::{ProviderContext, RunAppLinks};
     use flui_platform::launch::{Launcher, LauncherCapability};
     use flui_platform::{Unsupported, UnsupportedReason};
     use objc2_ui_kit::UIDevice;
@@ -58,6 +58,7 @@ mod uikit {
     use crate::apple::bookmark::AppleGrants;
     use crate::apple::main_thread;
     use crate::apple::os::AppleOs;
+    use crate::apple::secrets::Keychain;
     use crate::apple::user_dirs::AppleUserDirs;
     use crate::apple::version::{OnIOS, RunningVersion};
     use crate::dialog::{FileDialogCapability, FileDialogs, MessageBoxCapability, MessageBoxes};
@@ -65,12 +66,15 @@ mod uikit {
     use crate::off_owner::OffOwner;
     use crate::os::{Os, OsCapability};
     use crate::providers::{Providers, Provision};
+    use crate::secrets::Secrets;
+    use crate::secrets::lane::{LaneSecrets, blocking};
     use crate::share::{Share, ShareCapability};
+    use crate::taskbar::{TaskbarCapability, TaskbarEntry};
     use crate::user_dirs::UserDirs;
 
     /// The iOS providers of the services iOS has, and the refusals of the
     /// others.
-    pub(crate) fn providers() -> Providers {
+    pub(crate) fn providers(links: &RunAppLinks) -> Providers {
         Providers {
             launcher: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let mtm = main_thread::<LauncherCapability>()?;
@@ -101,6 +105,20 @@ mod uikit {
             user_dirs: Provision::provided(|ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(UserDirs::new(AppleUserDirs::new(OffOwner::of(ctx)), ctx))
             }),
+            notifications: crate::apple::notifications::provision(links),
+            status_icons: Provision::Refused(flui_platform::UnsupportedReason::NotOnThisPlatform),
+            secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
+                // The system tells one application's items from another's.
+                Ok::<_, Unsupported>(Secrets::new(
+                    LaneSecrets::new(
+                        ctx,
+                        blocking(OffOwner::clone(&OffOwner::of(ctx)), || {
+                            Keychain::new("dev.flui.secret")
+                        }),
+                    ),
+                    ctx,
+                ))
+            }),
             grants: Provision::provided(|ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Grants::new(
                     AppleGrants::new(
@@ -124,10 +142,16 @@ mod uikit {
             autostart: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
             global_shortcuts: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
             jump_list: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-            // Its form of the launcher entry, the count on the application's
-            // icon, needs the user's permission for notifications, which no
-            // provider asks for yet.
-            taskbar: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
+            taskbar: Provision::provided(|ctx: &ProviderContext<'_>| {
+                let mtm = main_thread::<TaskbarCapability>()?;
+                Ok::<_, Unsupported>(TaskbarEntry::new(
+                    super::taskbar::IconBadge {
+                        mtm,
+                        shown: ctx.runtime_local::<super::taskbar::ShownCount>(),
+                    },
+                    ctx,
+                ))
+            }),
         }
     }
 }

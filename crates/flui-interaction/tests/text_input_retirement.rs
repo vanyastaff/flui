@@ -15,7 +15,19 @@ use flui_platform::PlatformTextInput;
 use flui_platform::text::store::{
     CommitGate, LockGrant, LockOutcome, LockTiming, TextStore, TextStoreError, TextStoreObserver,
     TextStoreStatus,
+    utf16::{Utf16Offset, Utf16Range},
 };
+
+/// The whole text of `store`, read at once.
+fn whole_text(store: &dyn TextStore) -> String {
+    store
+        .read_now(|session| {
+            let all = Utf16Range::try_new(Utf16Offset::ZERO, session.document_len())
+                .expect("a document starts at 0");
+            session.text(all).expect("the whole document reads")
+        })
+        .expect("a free store reads at once")
+}
 
 #[derive(Default)]
 struct Platform {
@@ -183,6 +195,10 @@ impl<P> TextStore for DroppingStore<P> {
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
     }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
     }
@@ -252,7 +268,7 @@ fn client_retires_its_store_before_its_callback() {
     assert_eq!(*log.borrow(), ["store", "callback"], "close");
 }
 
-fn failed_anchor_preserves_other_retired_store_grants() {
+fn failed_anchor_delivers_other_retired_store_grants() {
     let (owner, _) = owner();
     let handle = owner.handle();
     let first = InMemoryTextStore::new("");
@@ -286,9 +302,7 @@ fn failed_anchor_preserves_other_retired_store_grants() {
         flui_foundation::panic::payload_text(&*failure),
         Some("first grant")
     );
-    assert!(!ran.get());
-    owner.run_deferred_grants();
-    assert!(ran.get(), "the next anchor delivers the accepted tail");
+    assert!(ran.get(), "the failed anchor delivers the accepted tail");
 }
 
 fn reopened_frame_preserves_older_grants_before_new_retirements() {
@@ -382,6 +396,10 @@ impl TextStore for CountingStore {
     fn run_deferred_grants(&self) -> usize {
         self.runs.set(self.runs.get() + 1);
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
     }
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
@@ -532,6 +550,10 @@ impl TextStore for ClosingStore {
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
     }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
         if let Some(owner) = self.owner.upgrade() {
@@ -599,6 +621,10 @@ impl TextStore for CloseOnDropStore {
     }
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
     }
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
@@ -765,6 +791,10 @@ impl TextStore for ReentrantCommitStore {
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
     }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
     }
@@ -796,6 +826,10 @@ impl TextStore for FailingGateStore {
 
     fn run_deferred_grants(&self) -> usize {
         self.0.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.0.pending_grants()
     }
 
     fn set_commit_gate(&self, _: CommitGate) {
@@ -850,27 +884,8 @@ fn failed_nested_gate_reservation_preserves_the_valid_outer_attachment() {
         );
         assert!(owner.is_attached(token));
         owner.dispatch(&flui_platform::ImeEvent::Commit("healthy".into()));
-        let text = Rc::new(RefCell::new(String::new()));
-        let read = Rc::clone(&text);
-        let outcome = incoming
-            .request_lock(
-                LockGrant::read(move |session| {
-                    *read.borrow_mut() = session
-                        .text(
-                            flui_platform::text::store::utf16::Utf16Range::try_new(
-                                flui_platform::text::store::utf16::Utf16Offset::ZERO,
-                                session.document_len(),
-                            )
-                            .expect("document range"),
-                        )
-                        .expect("document text");
-                }),
-                LockTiming::Sync,
-            )
-            .expect("read admitted store");
-        assert!(matches!(outcome, LockOutcome::Granted));
         assert!(
-            text.borrow().contains("healthy"),
+            whole_text(&*incoming).contains("healthy"),
             "later IME reaches valid outer store"
         );
     }
@@ -901,26 +916,8 @@ fn commit_reentry_preserves_the_newer_attachment() {
     assert_eq!(handle.attach(client()), Err(TextInputError::Superseded));
     assert!(owner.is_attached(nested.get().expect("nested token")));
     owner.dispatch(&flui_platform::ImeEvent::Commit("!".into()));
-    let text = Rc::new(RefCell::new(String::new()));
-    let read = text.clone();
-    let _ = nested_store
-        .request_lock(
-            LockGrant::read(move |session| {
-                *read.borrow_mut() = session
-                    .text(
-                        flui_platform::text::store::utf16::Utf16Range::try_new(
-                            flui_platform::text::store::utf16::Utf16Offset::ZERO,
-                            session.document_len(),
-                        )
-                        .expect("ordered range"),
-                    )
-                    .expect("document text");
-            }),
-            LockTiming::Sync,
-        )
-        .expect("read");
     assert!(
-        text.borrow().contains('!'),
+        whole_text(&*nested_store).contains('!'),
         "subsequent IME events reach the newer client"
     );
 }
@@ -957,7 +954,7 @@ fn text_input_retirement_allows_reentry_and_preserves_recovery() {
         ("field order", client_retires_its_store_before_its_callback),
         (
             "failed anchor",
-            failed_anchor_preserves_other_retired_store_grants,
+            failed_anchor_delivers_other_retired_store_grants,
         ),
         (
             "reopened frame",
@@ -1101,6 +1098,10 @@ impl TextStore for ProbedClosingStore {
     }
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
     }
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);

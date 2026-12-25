@@ -16,7 +16,7 @@
 //! engine's `HeadlessRenderer` to [`Goldens::new`], and a crate below the facade names
 //! `flui-engine` with its `testing` feature as a dev-dependency and does the same. The run's
 //! policy (`FLUI_BLESS`, `FLUI_REQUIRE_GOLDENS`, `FLUI_READBACK_DUMP_DIR`, `LP_NUM_THREADS`) is
-//! [`GoldenRun`](flui_painting::pixels::GoldenRun)'s, the same for every holder.
+//! [`GoldenRun`]'s, the same for every holder.
 //!
 //! [`Settled::screenshot`] draws the same frame without holding it: the picture a document or
 //! a page shows, never a check.

@@ -32,7 +32,7 @@ use crate::lane::macos::pointer::Point;
 use crate::lane::macos::press;
 use crate::lane::macos::roles;
 use crate::lane::macos::screen::{self, PointRect};
-use crate::lane::walk::{self, Properties};
+use crate::lane::walk::{self, Properties, ProviderError};
 
 /// Whether this process is a trusted accessibility client, asked without a prompt.
 pub(super) fn trusted() -> bool {
@@ -117,15 +117,16 @@ fn device_rect(position: Point, width: f64, height: f64, scale: f64) -> Option<R
     })
 }
 
-/// The app `pid`'s element, its replies awaited [`MESSAGING_TIMEOUT_SECONDS`].
-fn application(pid: i32) -> CFRetained<AXUIElement> {
-    ax::application(pid, MESSAGING_TIMEOUT_SECONDS)
-}
+/// How long an app is waited for on its way to the front, in seconds: less than any other call waits, since the
+/// question is put many times over and one that does not answer takes no input either.
+const FRONT_TIMEOUT_SECONDS: f32 = 1.0;
 
-/// The app `pid`'s window whose frame is `frame`, among its windows.
-fn window(pid: i32, frame: PointRect) -> Result<CFRetained<AXUIElement>> {
-    let app = application(pid);
+/// The app `pid`'s window whose frame is `frame`, among its windows, each reply awaited `seconds`.
+fn window(pid: i32, frame: PointRect, seconds: f32) -> Result<CFRetained<AXUIElement>> {
+    let app = ax::application(pid, seconds);
     for candidate in ax::elements(&app, "AXWindows").map_err(read_error)? {
+        // A window's calls run under its own timeout, not the app's.
+        let _ = ax::set_messaging_timeout(&candidate, seconds);
         if let Some((x, y, width, height)) = ax::frame(&candidate).map_err(read_error)?
             && same_frame(PointRect::new(x, y, width, height), frame)
         {
@@ -159,14 +160,12 @@ fn same_frame(a: PointRect, b: PointRect) -> bool {
 /// [`Error::Timeout`] when the app did not answer in time; [`Error::NotFound`] when it shows no
 /// such window; [`Error::Platform`] when the API failed otherwise.
 pub(super) fn read(pid: i32, frame: PointRect, scale: f64) -> Result<Tree> {
-    let root = Visit::root(window(pid, frame)?);
+    let root = Visit::root(window(pid, frame, MESSAGING_TIMEOUT_SECONDS)?);
     let mut walker = Walker::new(|element: &AXUIElement, id, reads: &mut Properties| {
         describe(element, id, scale, reads)
     });
     let mut tree = walk::read(&mut walker, &root, timeout())?;
-    if let Some(window) = tree.roots.pop() {
-        tree.roots.push(frame::project(window));
-    }
+    tree.nodes = frame::project(&tree.nodes);
     Ok(tree)
 }
 
@@ -181,7 +180,7 @@ pub(super) fn read(pid: i32, frame: PointRect, scale: f64) -> Result<Tree> {
 /// was sent, whatever the trust) when the app did not answer in time or the element went away,
 /// and the Accessibility permission refused when it was taken back before the press was sent.
 pub(super) fn press(pid: i32, frame: PointRect, scale: f64, identifier: &str) -> Result<()> {
-    let root = Visit::root(window(pid, frame)?);
+    let root = Visit::root(window(pid, frame, MESSAGING_TIMEOUT_SECONDS)?);
     let mut walker = Walker::new(|element: &AXUIElement, id, reads: &mut Properties| {
         describe(element, id, scale, reads)
     });
@@ -195,26 +194,85 @@ pub(super) fn press(pid: i32, frame: PointRect, scale: f64, identifier: &str) ->
     )
 }
 
-/// The process the system sends keys to now: the focused application's.
-pub(super) fn focused_pid() -> Option<i32> {
+/// What the system-wide element answers in place of a value, for people.
+fn unanswered(error: ProviderError) -> String {
+    match error {
+        ProviderError::Timeout => "the accessibility API did not answer in time".to_owned(),
+        ProviderError::Gone => {
+            "the accessibility API answered that what it asked is gone".to_owned()
+        }
+        ProviderError::Failed(why) => why,
+    }
+}
+
+/// The process the system sends keys to now: the focused application's; none where it names none. The error is
+/// what the system answered, for people.
+pub(super) fn focused_pid() -> Result<Option<i32>, String> {
     // SAFETY: no arguments.
     let system = unsafe { AXUIElement::new_system_wide() };
-    let focused = ax::attribute(&system, "AXFocusedApplication").ok()??;
-    let focused = focused.downcast_ref::<AXUIElement>()?;
+    let focused = ax::attribute(&system, "AXFocusedApplication").map_err(unanswered)?;
+    let Some(focused) = focused
+        .as_deref()
+        .and_then(|focused| focused.downcast_ref::<AXUIElement>())
+    else {
+        return Ok(None);
+    };
+    Ok(pid_of(focused))
+}
+
+/// The process `element` belongs to.
+fn pid_of(element: &AXUIElement) -> Option<i32> {
     let mut pid: libc::pid_t = 0;
     // SAFETY: a live element and a local the call writes.
-    let error = unsafe { focused.pid(NonNull::from(&mut pid)) };
+    let error = unsafe { element.pid(NonNull::from(&mut pid)) };
     (error == AXError::Success).then_some(pid)
+}
+
+/// The process whose element the system finds at `point`, past the windows that let the mouse
+/// through; none where it finds none or did not answer.
+///
+/// AppKit's `windowNumberAtPoint:belowWindowWithWindowNumber:` names the window itself, but it is
+/// the main thread's, which a lane does not run on.
+pub(super) fn hit_pid(point: Point) -> Option<i32> {
+    // SAFETY: no arguments.
+    let system = unsafe { AXUIElement::new_system_wide() };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the API takes single precision, exact to under a hundredth of a point on any desktop"
+    )]
+    let (x, y) = (point.x as f32, point.y as f32);
+    let mut element: *const AXUIElement = std::ptr::null();
+    // SAFETY: a live element and a local the call writes a +1 element into.
+    let error = unsafe { system.copy_element_at_position(x, y, NonNull::from(&mut element)) };
+    if error != AXError::Success {
+        return None;
+    }
+    let element = NonNull::new(element.cast_mut())?;
+    // SAFETY: a `Copy` call's element, owned by the caller with its +1 count.
+    let element = unsafe { CFRetained::from_raw(element) };
+    pid_of(&element)
+}
+
+/// Whether the app `pid` says it is the active one, which the window server and the Dock take it for. One that does
+/// not answer within [`FRONT_TIMEOUT_SECONDS`] does not.
+pub(super) fn is_active(pid: i32) -> bool {
+    let app = ax::application(pid, FRONT_TIMEOUT_SECONDS);
+    let active = ax::attribute(&app, "AXFrontmost");
+    active.is_ok_and(|active| active.as_deref().and_then(ax::boolean) == Some(true))
 }
 
 /// Bring the app `pid` to the front and raise its window framed by `frame`; best effort, since the
 /// next safety check reads whether it worked.
 pub(super) fn bring_to_front(pid: i32, frame: PointRect) {
-    let app = application(pid);
+    let app = ax::application(pid, FRONT_TIMEOUT_SECONDS);
     let frontmost: &CFType = CFBoolean::new(true);
     // SAFETY: a live element, an attribute name and a boolean value.
-    let _ = unsafe { app.set_attribute_value(&ax::name("AXFrontmost"), frontmost) };
-    if let Ok(window) = window(pid, frame) {
+    let error = unsafe { app.set_attribute_value(&ax::name("AXFrontmost"), frontmost) };
+    // One that did not take it in time answers nothing about its windows either.
+    if error == AXError::CannotComplete {
+        return;
+    }
+    if let Ok(window) = window(pid, frame, FRONT_TIMEOUT_SECONDS) {
         let _ = ax::perform(&window, "AXRaise");
     }
 }

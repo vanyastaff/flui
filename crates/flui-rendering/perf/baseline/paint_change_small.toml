@@ -5,8 +5,9 @@
 [paint_change_small]
 allocated_bytes = 0
 allocations = 0
+canvases_measured = 0
 frames_produced = 8
-instructions = 225659
+instructions = 247727
 layers_produced = 8
 layers_reused = 0
 layout_mark_steps = 0
@@ -14,6 +15,7 @@ layout_passes = 0
 layout_roots = 0
 nodes_acquired = 0
 nodes_laid_out = 0
+nodes_measured = 0
 nodes_painted = 16
 reallocations = 0
 scene_ops = 8

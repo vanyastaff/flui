@@ -21,7 +21,7 @@ use accesskit::{Node, TreeUpdate};
 use flui_foundation::PresentationId;
 use flui_rendering::PipelineCell;
 use flui_runtime::ui_runtime::UiRuntime;
-use flui_semantics::{ActionDecodeError, SemanticsActionError};
+use flui_semantics::{ActionDecodeError, ActionOutcome, SemanticsActionError};
 
 // AccessKit's vocabulary is this module's vocabulary, so a consumer writes
 // `use flui_testing::a11y::Role` and never has to add accesskit itself at a
@@ -246,6 +246,10 @@ impl A11yTree {
     /// Where an AccessKit adapter places `node`: its bounds under its own
     /// transform and every ancestor's, in physical pixels relative to the
     /// window's client area. `None` for a node without bounds.
+    ///
+    /// A screen reader draws its focus ring there and decides by it what a touch
+    /// lands on. The bounds of the node alone are in a space of its own, which a
+    /// scroll or a move of what holds it leaves as it was.
     #[must_use]
     pub fn window_bounds(&self, node: &A11yNode<'_>) -> Option<A11yRect> {
         let mut rect = node.raw().bounds()?;
@@ -367,17 +371,6 @@ impl<'a> A11yNode<'a> {
     #[must_use]
     pub fn supports_action(&self, action: Action) -> bool {
         self.node.supports_action(action)
-    }
-
-    /// The node's bounds, in the coordinate space the platform adapter reads.
-    ///
-    /// `None` when the assembler published no rect for this node. A screen
-    /// reader uses this to place its focus ring and to decide what a touch
-    /// lands on, so a rect that outgrows what is actually on screen is a
-    /// user-visible defect, not a cosmetic one.
-    #[must_use]
-    pub fn bounds(&self) -> Option<A11yRect> {
-        self.node.bounds()
     }
 
     /// The node's zero-based position within its set, if it has one.
@@ -656,16 +649,16 @@ pub enum InvokeActionError {
 /// does not fit. [`InvokeActionError::Resolution`] when the presentation is
 /// closing or has no semantics owner, when the node id is unknown, or when the
 /// node does not effectively support the action, the last of which is how
-/// `block_user_actions` becomes observable.
+/// `block_user_actions` becomes observable. An action that was reached and not done is no error: it
+/// answers [`ActionOutcome::NotPerformed`].
 pub(crate) fn invoke_semantics_action(
     ui_runtime: &UiRuntime,
     presentation: PresentationId,
     cell: &PipelineCell,
     request: accesskit::ActionRequest,
-) -> Result<(), InvokeActionError> {
+) -> Result<ActionOutcome, InvokeActionError> {
     let translated = cell.with(|owner| owner.decode_semantics_action(&request))?;
-    ui_runtime.dispatch_semantics_action_for_test(presentation, translated)?;
-    Ok(())
+    Ok(ui_runtime.dispatch_semantics_action_for_test(presentation, translated)?)
 }
 
 /// Whether `node` is one of a presentation's announcer nodes.

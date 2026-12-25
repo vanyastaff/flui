@@ -4,170 +4,384 @@
 
 use std::sync::Arc;
 
-use parley::FontData;
-use parley::layout::PositionedLayoutItem;
+use parley::{Alignment, FontData, Glyph, Layout};
 use smallvec::SmallVec;
 
-use super::{ParagraphLayout, SpanSourceMap};
-use crate::display_list::{FontBlob, FontFace, RunData, ShapedGlyph, ShapedParagraph};
+use super::cutting::PAST_THE_BOX;
+use super::kept_line::{KeptLine, KeptRun};
+use super::{ParagraphLayout, SpanEnds, Unpainted};
+use crate::display_list::{FontBlob, FontFace, OwnFill, RunData, ShapedGlyph, ShapedParagraph};
 use crate::display_list::{
-    INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_LINES, INLINE_RUNS, INLINE_SPANS,
-    SpanDescription,
+    INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS, SpanDescription,
 };
 use crate::glyphs::{FaceKey, Synthesis};
-use crate::styling::Color;
+use crate::parley_text::glyph_fills::GlyphFills;
+use crate::parley_text::line_ends::ROUNDED;
+use crate::parley_text::shape_cache::Shaping;
 use flui_foundation::geometry::{Rect, Size};
 
 impl ParagraphLayout {
-    /// The paragraph with its paint runs coloured `runs`; with `casts`, only
-    /// the glyphs whose cluster starts in a paragraph span it names.
+    /// The box of the kept lines as a painting of them states it: as high as the
+    /// metrics say, and as wide as [`painted_width`](Self::painted_width).
+    pub(crate) fn painted_size(&self) -> Size<f64> {
+        Size::new(
+            f64::from(self.painted_width()),
+            f64::from(self.lines.height),
+        )
+    }
+
+    /// A box every glyph of the kept lines inks within, relative to the
+    /// paragraph's origin: what [`ShapedParagraph::ink_bounds`] says of its
+    /// painting, read off the lines without collecting it, and a box that holds
+    /// that one for lines no layout holds yet or an ellipsis cuts. `None` when a face gives
+    /// no bounds to take it from.
+    pub(crate) fn ink(&self) -> Option<Rect<f64>> {
+        let ink_of_kept = || {
+            let lines = self.kept_lines(self.shaping.layout());
+            ink_of(lines, |run| Pens::of(run.positioned_glyphs()))
+        };
+        let ink = if self.shaping_places_lines() {
+            *self.shaping.ink.get_or_init(ink_of_kept)
+        } else if self.knows_ink() {
+            ink_of_kept()
+        } else {
+            self.ink_around_the_lines()
+        };
+        ink.map(InkBox::rect)
+    }
+
+    /// Whether [`Self::ink`] is what the painting says of itself, and not a wider box: a layout
+    /// holds the kept lines, and none is cut.
+    pub(crate) fn knows_ink(&self) -> bool {
+        self.counted.is_none() && self.cutting.is_none()
+    }
+
+    /// The kept lines as `layout`, one that holds them, has them, or the one line of a label where
+    /// its box puts it.
+    fn kept_lines<'l>(
+        &'l self,
+        layout: Option<&'l Layout<Unpainted>>,
+    ) -> impl Iterator<Item = KeptLine<'l>> {
+        let set = layout.into_iter().flat_map(Layout::lines).take(self.kept());
+        let label = self.shaping.label().map(|label| KeptLine::Label {
+            label,
+            start: self.line_start(label.line.advance),
+        });
+        set.map(KeptLine::Set).chain(label)
+    }
+
+    /// Whether the kept lines stand where the shaping says, and not where a box moves a label or a
+    /// width counted or cut them: what is found of them once is so for each layout that shares it.
+    fn shaping_places_lines(&self) -> bool {
+        self.knows_ink() && !(self.is_label() && self.alignment.is_some())
+    }
+
+    /// How far past an end of what is seen of a kept line its white space hangs at most.
+    fn hang(&self) -> f32 {
+        if let Some(counted) = &self.counted {
+            return counted.hang;
+        }
+        let cuts = self
+            .cutting
+            .as_ref()
+            .map_or(&[][..], |cutting| &cutting.lines);
+        // White space at the end of a label is none.
+        let lines = self.shaping.layout().into_iter().flat_map(Layout::lines);
+        let set = lines.take(self.kept() - cuts.len());
+        set.map(|line| line.metrics().hanging_advance)
+            .chain(cuts.iter().map(|cut| cut.hang))
+            .fold(0.0, f32::max)
+    }
+
+    /// How far left and how far right the kept lines stand, with `hang` of the white space
+    /// each ends with.
+    fn sides(&self, hang: f32) -> (f32, f32) {
+        let (width, reach) = (self.alignment_width, self.lines.reach);
+        // The lines wider than the box start at its edge the text reads from.
+        let over = (width - reach).min(0.0);
+        match self.alignment {
+            None => (0.0, reach + hang),
+            Some(Alignment::Right) => (width - reach - hang, width.max(reach) + hang),
+            Some(Alignment::Center) if over == 0.0 => {
+                let beside = (width - reach) / 2.0 - hang;
+                (beside, width - beside)
+            }
+            Some(Alignment::Justify) => (over - hang, width.max(reach) + hang),
+            Some(_) => (over - hang, reach + hang),
+        }
+    }
+
+    /// Whether the kept lines stand in a box of `size` at the top left of the paragraph's own,
+    /// the white space they end with among them where it is `painted`.
+    pub(crate) fn stands_in(&self, size: Size<f64>, painted: bool) -> bool {
+        let (left, right) = self.sides(if painted { self.hang() } else { 0.0 });
+        f64::from(left) >= -PAST_THE_BOX
+            && f64::from(right) <= size.width + PAST_THE_BOX
+            && self.metrics().height <= size.height + PAST_THE_BOX
+    }
+
+    /// The box around everywhere the kept lines can put a pen, grown by what any
+    /// glyph of the text, or of its ellipsis, inks around its own.
+    fn ink_around_the_lines(&self) -> Option<InkBox> {
+        let around = self.shaping.glyph_overhang()?;
+        let hiding = self.cutting.as_ref().filter(|cutting| cutting.hides());
+        if around == InkBox::NOTHING && hiding.is_none() {
+            return Some(around);
+        }
+        let mut around = around.rect();
+        if let Some(cutting) = hiding {
+            around = around.union(&cutting.ellipsis.glyph_overhang()?.rect());
+        }
+        let hang = self.hang();
+        let (left, right) = self.sides(hang);
+        // Letters set closer than they are wide lead a pen out of its line and back.
+        let back = self.cutting.as_ref().map_or(0.0, |cutting| cutting.back);
+        // A pen stands where the clusters before it were added to the start of its
+        // line, which rounds otherwise than the line's own sum.
+        let aside = back + (self.alignment_width.max(self.lines.reach) + hang) * ROUNDED;
+        let (first, last) = self.lines.baselines();
+        Some(InkBox::around(Rect::from_ltrb(
+            f64::from(left - aside) + around.min.x,
+            f64::from(first) + around.min.y,
+            f64::from(right + aside) + around.max.x,
+            f64::from(last) + around.max.y,
+        )))
+    }
+
+    /// The paragraph with its spans' glyphs painted as `fills` says; with `casts`, only
+    /// the glyphs whose cluster starts in a paragraph span it names, and the ellipsis where it
+    /// names the span after the last. The ellipsis takes the paragraph's fill.
     pub(super) fn shaped_with(
         &self,
-        root: Option<Color>,
-        runs: &[Option<Color>],
+        fills: &GlyphFills,
         casts: Option<&dyn Fn(usize) -> bool>,
     ) -> ShapedParagraph {
-        let run_color = |run: usize| {
-            runs.get(run)
-                .copied()
-                .flatten()
-                .filter(|color| Some(*color) != root)
+        let ends =
+            (casts.is_some() || !fills.is_uniform()).then(|| SpanEnds::of(&self.shaping.spans));
+        // Where a glyph is drawn whose cluster starts at a byte, and what in.
+        let place = |byte: usize, across: f32| {
+            let Some(ends) = &ends else {
+                return Some(Placed { across, fill: None });
+            };
+            let span = ends.at(byte);
+            casts
+                .is_none_or(|casts| span.is_some_and(casts))
+                .then(|| Placed {
+                    across,
+                    fill: span.and_then(|span| fills.own(span)),
+                })
         };
-        let sources = casts.map(|_| SpanSourceMap::of(&self.shaping.spans));
-        // Sized from the kept lines up front, so a paragraph that casts every
-        // glyph fills each list once and boxes it without reallocating. A
-        // paragraph names a face or two: they are found by a scan.
-        let (run_count, glyph_count) = self
-            .shaping
-            .layout
-            .lines()
-            .take(self.kept())
-            .flat_map(|line| line.items())
-            .fold((0_usize, 0_usize), |(runs, glyphs), item| match item {
-                PositionedLayoutItem::GlyphRun(glyph_run) => {
-                    (runs + 1, glyphs + glyph_run.glyphs().count())
-                }
-                PositionedLayoutItem::InlineBox(_) => (runs, glyphs),
-            });
-        let mut faces: SmallVec<[FontFace; INLINE_FACES]> = SmallVec::new();
-        // Each face's tables, read once per paragraph: `face_traits[i]` is `faces[i]`'s.
-        let mut face_traits: SmallVec<[FaceTraits; INLINE_FACES]> = SmallVec::new();
-        let mut runs: SmallVec<[RunData; INLINE_RUNS]> = SmallVec::with_capacity(run_count);
-        let mut glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]> =
-            SmallVec::with_capacity(glyph_count);
-        let mut coords: SmallVec<[i16; INLINE_COORDS]> = SmallVec::new();
-        let mut baselines: SmallVec<[f32; INLINE_LINES]> = SmallVec::with_capacity(self.kept());
-        let mut ink = InkBounds::default();
-        // For `casts`: the line item the glyph runs come from, the byte its
-        // clusters start at for each of its glyphs in glyph order, and how
-        // many of those the item's earlier glyph runs took.
-        let mut item: Option<(usize, std::ops::Range<usize>)> = None;
-        let mut starts: Vec<usize> = Vec::new();
-        let mut taken = 0_usize;
-        for (line_index, line) in self.shaping.layout.lines().take(self.kept()).enumerate() {
-            let line_metrics = line.metrics();
-            baselines.push(line_metrics.baseline);
-            for line_item in line.items() {
-                let PositionedLayoutItem::GlyphRun(glyph_run) = line_item else {
-                    continue;
-                };
-                let run = glyph_run.run();
-                let first = if casts.is_some() {
-                    let key = (line_index, run.text_range());
-                    if item.as_ref() != Some(&key) {
-                        starts.clear();
-                        starts.extend(run.visual_clusters().flat_map(|cluster| {
-                            let start = cluster.text_range().start;
-                            cluster.glyphs().map(move |_| start)
-                        }));
-                        taken = 0;
-                        item = Some(key);
-                    }
-                    let first = taken;
-                    taken += glyph_run.glyphs().count();
-                    first
+        let mut painting = Painting::default();
+        let hiding = self.cutting.as_deref().filter(|cutting| cutting.hides());
+        if hiding.is_none() {
+            // A paragraph that casts every glyph fills each list once and boxes it without
+            // reallocating.
+            painting.reserve(self.kept_lines(self.parley_lines()), fills.changes());
+        }
+        // What becomes of each glyph of a line, in the order its runs come in.
+        let mut placed: SmallVec<[Option<Placed>; LABEL_GLYPHS]> = SmallVec::new();
+        for shown in self.shown_lines() {
+            let (start, baseline) = shown.line.origin();
+            let down = shown.baseline - baseline;
+            let across = shown.start - start;
+            let each = ends.is_some() || shown.hidden.is_some();
+            placed.clear();
+            let ellipsis_at = if each {
+                shown.place_glyphs(across, place, &mut placed)
+            } else {
+                None
+            };
+            if let Some(cutting) = hiding.filter(|_| ellipsis_at.is_some()) {
+                painting.reserve_cut(placed.iter().flatten().count(), &cutting.ellipsis);
+            }
+            let mut taken = 0;
+            for glyph_run in shown.line.glyph_runs() {
+                if each {
+                    taken += painting.add_some(&glyph_run, down, &placed[taken..]);
                 } else {
-                    0
-                };
-                let font = run.font();
-                let key = FaceKey {
-                    blob_id: font.data.id(),
-                    index: font.index,
-                };
-                let position = faces
-                    .iter()
-                    .position(|face| face.key() == key)
-                    .unwrap_or_else(|| {
-                        faces.push(face_of(font));
-                        face_traits.push(FaceTraits::of(font));
-                        faces.len() - 1
-                    });
-                let face = u32::try_from(position).unwrap_or(u32::MAX);
-                let traits = face_traits[position];
-                let em_bounds = traits.em_bounds;
-                let synthesis =
-                    synthesis_of(&run.synthesis(), run.font_attrs().weight.value(), &traits);
-                let font_size = run.font_size();
-                let coords_start = coords.len();
-                coords.extend(run.normalized_coords().iter().map(|coord| coord.to_bits()));
-                let glyph_start = glyphs.len();
-                let baseline = glyph_run.baseline();
-                for (index, glyph) in glyph_run.positioned_glyphs().enumerate() {
-                    if let (Some(casts), Some(sources)) = (casts, sources.as_ref()) {
-                        let cast = starts
-                            .get(first + index)
-                            .and_then(|&start| sources.at(start))
-                            .is_some_and(casts);
-                        if !cast {
-                            continue;
-                        }
-                    }
-                    let Ok(id) = u16::try_from(glyph.id) else {
-                        warn_glyph_id(glyph.id);
-                        continue;
-                    };
-                    let x = glyph.x;
-                    let dy = glyph.y - baseline;
-                    ink.add(em_bounds, x, glyph.y, font_size, synthesis);
-                    glyphs.push(ShapedGlyph { id, x, dy });
+                    painting.add(&glyph_run, down, across);
                 }
-                if casts.is_some() && glyphs.len() == glyph_start {
-                    // Nothing of this run casts the shadow.
-                    coords.truncate(coords_start);
-                    continue;
+            }
+            if let (Some(cutting), Some(at)) = (hiding, ellipsis_at)
+                && casts.is_none_or(|casts| casts(self.ellipsis_span()))
+                && let Some(line) = cutting.ellipsis.lines().next()
+            {
+                let (start, baseline) = line.origin();
+                let (down, across) = (shown.baseline - baseline, at - start);
+                for glyph_run in line.glyph_runs() {
+                    painting.add(&glyph_run, down, across);
                 }
-                runs.push(RunData {
-                    face,
-                    font_size,
-                    coords: range32(coords_start, coords.len()),
-                    synthesis,
-                    color: run_color(glyph_run.style().brush.0),
-                    baseline,
-                    glyphs: range32(glyph_start, glyphs.len()),
-                });
             }
         }
         let spans = self
             .shaping
             .spans
             .iter()
-            .map(|span| span.description(span.paint_run.and_then(run_color)))
+            .enumerate()
+            .map(|(index, span)| span.description(fills.own(index)))
             .collect::<SmallVec<[SpanDescription; INLINE_SPANS]>>();
+        let ink = painting.ink.finish();
+        if casts.is_none() && self.shaping_places_lines() {
+            // Every glyph kept: the box `ink` would walk them again for.
+            let known = self.shaping.ink.get_or_init(|| ink);
+            debug_assert_eq!(*known, ink, "BUG: a painting inks where its layout says");
+        }
         ShapedParagraph {
             text: Arc::clone(&self.shaping.text),
-            // The box `metrics` reports, without the walk its widest line takes.
-            size: Size::new(
-                f64::from(self.alignment_width),
-                f64::from(self.kept_height()),
-            ),
-            baselines,
-            ink: ink.finish(),
-            faces,
-            runs,
-            glyphs,
-            coords,
+            size: self.painted_size(),
+            lines: self.kept(),
+            ink: ink.map(InkBox::rect),
+            faces: painting.faces,
+            runs: painting.runs,
+            glyphs: painting.glyphs,
+            coords: painting.coords,
+            fills: fills.placed(self),
             spans,
         }
+    }
+}
+
+/// Where a glyph is drawn, and what in.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Placed {
+    /// How far it is moved from where its line has it.
+    pub(super) across: f32,
+    /// Its span's fill; `None` for the paragraph's.
+    pub(super) fill: Option<OwnFill>,
+}
+
+/// How many glyphs of a line are worked out off the heap: a label's.
+const LABEL_GLYPHS: usize = 64;
+
+impl Shaping {
+    /// How far around its pen any glyph of the shaping inks, found the first time it is asked;
+    /// `None` when a face gives no bounds.
+    pub(super) fn glyph_overhang(&self) -> Option<InkBox> {
+        *self
+            .overhang
+            .get_or_init(|| ink_of(self.lines(), |run| Pens::of(run.glyphs_at_their_pens())))
+    }
+}
+
+/// The glyph runs of a paragraph as they are collected for its painting.
+#[derive(Default)]
+struct Painting {
+    faces: SmallVec<[FontFace; INLINE_FACES]>,
+    known_faces: Faces,
+    runs: SmallVec<[RunData; INLINE_RUNS]>,
+    glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]>,
+    coords: SmallVec<[i16; INLINE_COORDS]>,
+    ink: InkBounds,
+}
+
+impl Painting {
+    /// Makes room for every glyph of `lines`, whose spans change fill `changes` times.
+    fn reserve<'l>(&mut self, lines: impl Iterator<Item = KeptLine<'l>>, changes: usize) {
+        let (runs, glyphs) = lines
+            .flat_map(|line| line.glyph_runs())
+            .fold((0_usize, 0_usize), |(runs, glyphs), glyph_run| {
+                (runs + 1, glyphs + glyph_run.glyph_count())
+            });
+        self.runs.reserve_exact(runs + changes);
+        self.glyphs.reserve_exact(glyphs);
+    }
+
+    /// Makes room for the `kept` glyphs of a cut line and those of the `ellipsis` in it.
+    fn reserve_cut(&mut self, kept: usize, ellipsis: &Shaping) {
+        let runs = ellipsis.lines().flat_map(|line| line.glyph_runs());
+        let of_ellipsis = runs.map(|run| run.glyph_count()).sum::<usize>();
+        self.glyphs.reserve(kept + of_ellipsis);
+    }
+
+    /// Adds `glyph_run` in the paragraph's fill, moved `across` and `down`.
+    fn add(&mut self, glyph_run: &KeptRun<'_>, down: f32, across: f32) {
+        let glyphs = glyph_run.positioned_glyphs().map(|glyph| (glyph, across));
+        self.collect(glyph_run, down, None, glyphs);
+    }
+
+    /// [`add`](Self::add) of the glyphs `placed` says are drawn, each where and with the fill it
+    /// says: a run for each stretch of one. Answers how many of `placed` are the run's.
+    fn add_some(&mut self, glyph_run: &KeptRun<'_>, down: f32, placed: &[Option<Placed>]) -> usize {
+        let count = glyph_run.glyph_count();
+        let mut glyphs = glyph_run
+            .positioned_glyphs()
+            .zip(placed)
+            .filter_map(|(glyph, placed)| Some((glyph, (*placed)?)))
+            .peekable();
+        while let Some(&(_, Placed { fill, .. })) = glyphs.peek() {
+            let stretch = std::iter::from_fn(|| {
+                let (glyph, placed) = glyphs.next_if(|(_, placed)| placed.fill == fill)?;
+                Some((glyph, placed.across))
+            });
+            self.collect(glyph_run, down, fill, stretch);
+        }
+        count
+    }
+
+    fn collect(
+        &mut self,
+        glyph_run: &KeptRun<'_>,
+        down: f32,
+        fill: Option<OwnFill>,
+        glyphs: impl Iterator<Item = (Glyph, f32)>,
+    ) {
+        let font = glyph_run.font();
+        let (position, traits) = self.known_faces.traits(font);
+        if position == self.faces.len() {
+            self.faces.push(face_of(font));
+        }
+        let synthesis = synthesis_of(&glyph_run.synthesis(), glyph_run.weight(), &traits);
+        let font_size = glyph_run.font_size();
+        let coords_start = self.coords.len();
+        self.coords.extend(glyph_run.coords());
+        let glyph_start = self.glyphs.len();
+        let mut pens = Pens::NONE;
+        for (glyph, across) in glyphs {
+            let Ok(id) = u16::try_from(glyph.id) else {
+                warn_glyph_id(glyph.id);
+                continue;
+            };
+            let x = glyph.x + across;
+            let dy = glyph.y - glyph_run.baseline();
+            pens.add(x, glyph.y + down);
+            self.glyphs.push(ShapedGlyph { id, x, dy });
+        }
+        self.ink.add(traits.em_bounds, pens, font_size, synthesis);
+        self.runs.push(RunData {
+            face: u32::try_from(position).unwrap_or(u32::MAX),
+            font_size,
+            coords: range32(coords_start, self.coords.len()),
+            synthesis,
+            fill,
+            baseline: glyph_run.baseline() + down,
+            glyphs: range32(glyph_start, self.glyphs.len()),
+        });
+    }
+}
+
+/// The faces a paragraph's runs name, each with what a run's paint reads of its
+/// tables, read once per paragraph. A paragraph names a face or two: they are
+/// found by a scan.
+#[derive(Default)]
+struct Faces(SmallVec<[(FaceKey, FaceTraits); INLINE_FACES]>);
+
+impl Faces {
+    /// Where `font` stands among the faces met so far, after them when it is a new
+    /// one, and its traits.
+    fn traits(&mut self, font: &FontData) -> (usize, FaceTraits) {
+        let key = FaceKey {
+            blob_id: font.data.id(),
+            index: font.index,
+        };
+        let position = self
+            .0
+            .iter()
+            .position(|(known, _)| *known == key)
+            .unwrap_or_else(|| {
+                self.0.push((key, FaceTraits::of(font)));
+                self.0.len() - 1
+            });
+        (position, self.0[position].1)
     }
 }
 
@@ -191,7 +405,7 @@ fn face_of(font: &FontData) -> FontFace {
 /// A face with a `wght` axis reaches the weight through its variation
 /// coordinates, and a face whose weight class is not a CSS weight
 /// (`1..=1000`) has no weight to compare: neither is emboldened.
-fn synthesis_of(
+pub(super) fn synthesis_of(
     synthesis: &parley::fontique::Synthesis,
     requested_weight: f32,
     face: &FaceTraits,
@@ -215,15 +429,16 @@ fn synthesis_of(
     }
 }
 
-/// A glyph id past `u16` has no raster key; the glyph is skipped. OpenType
-/// glyph ids are 16-bit, so no face Parley shapes with produces one.
+/// A glyph id past `u16` has no raster key; the glyph is skipped. A sound face holds
+/// at most 65,535 glyphs, and a damaged `cmap` can name a larger id. The event runs
+/// the subscriber, code of the application's, which may paint the same text.
 fn warn_glyph_id(id: u32) {
     tracing::warn!(id, "a glyph id past u16 is not painted");
 }
 
 /// What a run's paint reads of its face's tables.
 #[derive(Clone, Copy)]
-struct FaceTraits {
+pub(super) struct FaceTraits {
     /// The `head` bounds in em units: `[x_min, y_min, x_max, y_max]`, y up.
     /// `None` when the face has no `head` table or no units per em.
     em_bounds: Option<[f32; 4]>,
@@ -236,7 +451,7 @@ struct FaceTraits {
 }
 
 impl FaceTraits {
-    fn of(font: &FontData) -> Self {
+    pub(super) fn of(font: &FontData) -> Self {
         use skrifa::MetadataProvider;
         use skrifa::raw::TableProvider;
 
@@ -285,6 +500,64 @@ const GLYPH_INK_MARGIN: f32 = 2.0;
 /// (`dot > -0.9396` in `rasterizer.rs`), rounded up.
 const EMBOLDEN_REACH: f64 = 3.4;
 
+/// Where the pens of a glyph run's glyphs lie: the leftmost and the rightmost,
+/// the highest and the lowest, relative to the paragraph's origin.
+#[derive(Clone, Copy)]
+struct Pens {
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+impl Pens {
+    /// The pens of a run without a glyph.
+    const NONE: Self = Self {
+        min_x: f32::INFINITY,
+        max_x: f32::NEG_INFINITY,
+        min_y: f32::INFINITY,
+        max_y: f32::NEG_INFINITY,
+    };
+
+    /// The pens of `glyphs`, where each stands. A glyph past `u16` is not painted.
+    fn of(glyphs: impl Iterator<Item = Glyph>) -> Self {
+        let mut pens = Self::NONE;
+        for glyph in glyphs.filter(|glyph| u16::try_from(glyph.id).is_ok()) {
+            pens.add(glyph.x, glyph.y);
+        }
+        pens
+    }
+
+    /// Adds a glyph whose pen is at `x` on a baseline at `y`.
+    fn add(&mut self, x: f32, y: f32) {
+        self.min_x = self.min_x.min(x);
+        self.max_x = self.max_x.max(x);
+        self.min_y = self.min_y.min(y);
+        self.max_y = self.max_y.max(y);
+    }
+}
+
+/// The box the glyphs of `lines` ink within, the pens of each run where `pens` puts
+/// them; `None` when a face gives no bounds to take it from.
+fn ink_of<'l>(
+    lines: impl Iterator<Item = KeptLine<'l>>,
+    pens: impl Fn(&KeptRun<'l>) -> Pens,
+) -> Option<InkBox> {
+    let mut faces = Faces::default();
+    let mut ink = InkBounds::default();
+    for glyph_run in lines.flat_map(|line| line.glyph_runs()) {
+        let traits = faces.traits(glyph_run.font()).1;
+        let synthesis = synthesis_of(&glyph_run.synthesis(), glyph_run.weight(), &traits);
+        ink.add(
+            traits.em_bounds,
+            pens(&glyph_run),
+            glyph_run.font_size(),
+            synthesis,
+        );
+    }
+    ink.finish()
+}
+
 /// The union of every glyph's ink box, relative to the paragraph's origin.
 #[derive(Default)]
 struct InkBounds {
@@ -294,8 +567,9 @@ struct InkBounds {
 }
 
 impl InkBounds {
-    /// Adds a glyph of a face with `em` bounds, its pen at `x` on a baseline
-    /// at `y`, at `size` px.
+    /// Adds the glyphs of a run at `size` px, of a face with `em` bounds, their
+    /// pens within `pens`. The glyphs of a run reach alike around their pens, so
+    /// the union of their boxes is the box around the outermost pens.
     ///
     /// A glyph's outline lies within its face's `head` bounds (the union of
     /// every glyph in the face), scaled to its size and placed at its pen
@@ -306,7 +580,10 @@ impl InkBounds {
     /// and every glyph grows by [`GLYPH_INK_MARGIN`] plus a twentieth of an
     /// em for a variable face's instance reaching past its default one's
     /// bounds.
-    fn add(&mut self, em: Option<[f32; 4]>, x: f32, y: f32, size: f32, synthesis: Synthesis) {
+    fn add(&mut self, em: Option<[f32; 4]>, pens: Pens, size: f32, synthesis: Synthesis) {
+        if pens.min_x > pens.max_x {
+            return;
+        }
         let Some([x_min, y_min, x_max, y_max]) = em else {
             self.unbounded = true;
             return;
@@ -324,23 +601,62 @@ impl InkBounds {
         let slant = f64::from(skew_slant(synthesis.skew_degrees))
             * (y_max.abs().max(y_min.abs()) * logical_size + bold);
         let margin = f64::from(GLYPH_INK_MARGIN) + 0.05 * logical_size + bold;
-        let x = f64::from(x);
-        let y = f64::from(y);
         let rect = Rect::from_ltrb(
-            x + x_min * logical_size - slant - margin,
-            y - y_max * logical_size - margin,
-            x + x_max * logical_size + slant + margin,
-            y - y_min * logical_size + margin,
+            f64::from(pens.min_x) + x_min * logical_size - slant - margin,
+            f64::from(pens.min_y) - y_max * logical_size - margin,
+            f64::from(pens.max_x) + x_max * logical_size + slant + margin,
+            f64::from(pens.max_y) - y_min * logical_size + margin,
         );
         self.rect = Some(self.rect.map_or(rect, |ink| ink.union(&rect)));
     }
 
     /// The box, `None` when a face gave no bounds; a paragraph with no glyph
     /// inks nothing.
-    fn finish(self) -> Option<Rect<f64>> {
+    fn finish(self) -> Option<InkBox> {
         if self.unbounded {
             return None;
         }
-        Some(self.rect.unwrap_or(Rect::from_ltrb(0.0, 0.0, 0.0, 0.0)))
+        Some(self.rect.map_or(InkBox::NOTHING, InkBox::around))
+    }
+}
+
+/// The box a paragraph inks within, held in the 16 bytes every laid-out
+/// paragraph has room for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::parley_text) struct InkBox([f32; 4]);
+
+impl InkBox {
+    /// The box of a paragraph without a glyph.
+    const NOTHING: Self = Self([0.0; 4]);
+
+    /// The narrowest box of `f32`s that holds `rect`. A side past their range stands at its
+    /// end: a glyph is placed in `f32`, so nothing is drawn past it.
+    fn around(rect: Rect<f64>) -> Self {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "stepped to the `f32` below when the nearest one is above"
+        )]
+        let below = |value: f64| {
+            let near = value as f32;
+            if f64::from(near) > value {
+                near.next_down()
+            } else {
+                near
+            }
+        };
+        Self(
+            [
+                below(rect.min.x),
+                below(rect.min.y),
+                -below(-rect.max.x),
+                -below(-rect.max.y),
+            ]
+            .map(|side: f32| side.clamp(f32::MIN, f32::MAX)),
+        )
+    }
+
+    pub(super) fn rect(self) -> Rect<f64> {
+        let [min_x, min_y, max_x, max_y] = self.0.map(f64::from);
+        Rect::from_ltrb(min_x, min_y, max_x, max_y)
     }
 }

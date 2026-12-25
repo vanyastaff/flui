@@ -8,7 +8,7 @@
 //! - composes other widgets (a [`StatelessView`]), or
 //! - configures parent-layout data on its single child (a [`ParentDataView`]).
 //!
-//! The render *machine* (layout/paint/compositing) lives in [`flui_rendering`] and
+//! The render *machine* (layout/paint) lives in [`flui_rendering`] and
 //! [`flui_objects`]; this crate is the declarative surface over it.
 //!
 //! ## Architecture
@@ -62,7 +62,7 @@
     reason = "a one-type family module named after its type (`flex/flex.rs`, `text/text.rs`) is the catalog's house style"
 )]
 
-// `#[derive(Routable)]` names this crate by its absolute path, which also
+// `#[derive(Routable)]` and `#[derive(Intent)]` name this crate by its absolute path, which also
 // resolves inside the crate and its doctests through this alias.
 #[allow(
     unused_extern_crates,
@@ -147,7 +147,10 @@ mod wrap;
 
 // Application composition and the `InheritedTheme` trait a theme widget
 // (e.g. `flui_material::Theme`) implements.
-pub use app::{AppBuilder, InheritedTheme, SafeArea, WidgetsApp, WidgetsAppState, app_root};
+pub use app::{
+    AppBuilder, InheritedTheme, KeepScreenOn, KeepScreenOnState, SafeArea, WidgetsApp,
+    WidgetsAppState, app_root,
+};
 pub use magnifier::{
     InvalidMagnifierScale, MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier,
 };
@@ -157,13 +160,14 @@ pub use scene3d_view::Scene3dView;
 pub use localization::{
     BoxedLocalizationsDelegate, BoxedWidgetsLocalizations, DefaultWidgetsLocalizations,
     DefaultWidgetsLocalizationsDelegate, Directionality, GlobalWidgetsLocalizations,
-    GlobalWidgetsLocalizationsDelegate, Localizations, LocalizationsDelegate, RTL_LANGUAGES,
-    WidgetsLocalizations, basic_locale_list_resolution,
+    GlobalWidgetsLocalizationsDelegate, Localizations, LocalizationsDelegate, WidgetsLocalizations,
+    basic_locale_list_resolution,
 };
 
 pub use animated::{
-    Animated, AnimatedAlign, AnimatedAlignState, AnimatedContainer, AnimatedContainerState,
-    AnimatedLerp, AnimatedLerpState, AnimatedOpacity, AnimatedOpacityState, AnimatedPadding,
+    Animated, AnimatedAlign, AnimatedAlignState, AnimatedBackdropBlur, AnimatedBackdropBlurState,
+    AnimatedBlur, AnimatedBlurState, AnimatedContainer, AnimatedContainerState, AnimatedLerp,
+    AnimatedLerpState, AnimatedOpacity, AnimatedOpacityState, AnimatedPadding,
     AnimatedPaddingState, AnimatedPositioned, AnimatedPositionedState, AnimatedRotation,
     AnimatedRotationState, AnimatedScale, AnimatedScaleState, AnimatedSize, AnimatedSizeState,
     AnimatedSlide, AnimatedSlideState, AnimatedState, MotionBuilder, RotationPath, TickerMode,
@@ -201,22 +205,23 @@ pub use image::{FileImage, MemoryImage};
 pub use interaction::{
     AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, ActivateLinkIntent,
     ActivationPressIntent, Alternative, AlternativeKind, AnimatedCrossFade, AnimatedCrossFadeState,
-    BackIntent, ButtonActivateIntent, CallbackAction, CallbackShortcuts, CommandAppearance,
-    CommandHandle, CompanionGap, CompanionLink, CompanionRegistration, CompanionSpec,
-    ContactAdmission, ContentShape, ControlPlacement, ControlSpec, CopySelectionTextIntent,
-    CrossFadeState, DefaultFocusRingStyle, DefaultFocusTraversal, DefaultFocusTraversalState,
-    DirectionalFocusAction, DirectionalFocusIntent, DismissIntent, DragAnchor, DragCommands,
-    Draggable, DraggableState, DropCommands, DropHover, DropTarget, DropTargetState, ExcludeFocus,
-    FirstClick, Focus, FocusChangeHandler, FocusRing, FocusScope, FocusScopeState, FocusState,
-    FocusTraversalGroup, FocusTraversalGroupState, GestureAlternatives, GestureAlternativesError,
-    GestureAlternativesState, GestureCommand, GestureDetector, GestureDetectorState,
-    GestureRecognizerFactory, HitSlop, Intent, Listener, MenuCause, MenuItem, MenuPresenter,
-    MenuRequest, MenuSpec, Metadata, MouseRegion, NextFocusAction, NextFocusIntent, Offstage,
-    PanClaimRegion, PasteTextIntent, PreviousFocusAction, PreviousFocusIntent, RawButton,
-    RawGestureDetector, RawGestureDetectorState, RecognizerContext, SelectAllTextIntent,
-    ShortcutCallback, Shortcuts, ShortcutsState, ShowContextMenuIntent, SingleActivator,
-    SystemGestureExclusion, TapRegion, TapRegionScope, TapRegionState, TransformationController,
-    Visibility, VisibilityGate, WindowCaptionButton, WindowChromeState, WindowMovePassThrough,
+    BackIntent, BoundPress, ButtonActivateIntent, CallbackAction, CallbackShortcuts,
+    CommandAppearance, CommandHandle, CompanionGap, CompanionLink, CompanionRegistration,
+    CompanionSpec, ContactAdmission, ContentShape, ControlPlacement, ControlSpec,
+    CopySelectionTextIntent, CrossFadeState, DefaultFocusRingStyle, DefaultFocusTraversal,
+    DefaultFocusTraversalState, DirectionalFocusAction, DirectionalFocusIntent, DismissIntent,
+    DragAnchor, DragCommands, Draggable, DraggableState, DropCommands, DropHover, DropTarget,
+    DropTargetState, ExcludeFocus, FirstClick, Focus, FocusChangeHandler, FocusRing, FocusScope,
+    FocusScopeState, FocusState, FocusTraversalGroup, FocusTraversalGroupState,
+    GestureAlternatives, GestureAlternativesError, GestureAlternativesState, GestureCommand,
+    GestureDetector, GestureDetectorState, GestureRecognizerFactory, HitSlop, Intent, Listener,
+    MenuCause, MenuItem, MenuPresenter, MenuRequest, MenuSpec, Metadata, MouseRegion,
+    NextFocusAction, NextFocusIntent, Offstage, PanClaimRegion, PasteTextIntent, Press,
+    PreviousFocusAction, PreviousFocusIntent, RawButton, RawGestureDetector,
+    RawGestureDetectorState, RecognizerContext, SelectAllTextIntent, ShortcutCallback, Shortcuts,
+    ShortcutsState, ShowContextMenuIntent, SingleActivator, SystemGestureExclusion, TapRegion,
+    TapRegionScope, TapRegionState, TextHistoryIntent, TransformationController, Visibility,
+    VisibilityGate, WindowCaptionButton, WindowChromeState, WindowMovePassThrough,
     WindowResizeArea, WindowTitleBar,
 };
 pub use interaction::{DragSlot, ForcePressSlot, TransformSlot};
@@ -267,8 +272,9 @@ pub use overlay::{
     PlacementMemory, PlacementSide,
 };
 pub use paint::{
-    AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, ColoredBox, CustomPaint,
-    DecoratedBox, IgnorePointer, Opacity, RepaintBoundary,
+    AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, BlendGroup, ColorFiltered,
+    ColoredBox, CustomPaint, DecoratedBox, IgnorePointer, ImageFiltered, Mask, Opacity,
+    RepaintBoundary,
 };
 pub use physical_model::{PhysicalModel, PhysicalShape};
 pub use reorderable::{
@@ -280,6 +286,14 @@ pub use router::{Nested, Routable, Router, RouterError, RouterHandle, RouterStat
 // `Routable` methods name: no semver guarantee.
 #[doc(hidden)]
 pub use router::__derive;
+/// The arguments of an operation (ADR-0526): what an open field of an [`Intent`] takes, the
+/// [`ArgumentValues`](arguments::ArgumentValues) a call gives and the types `#[derive(Intent)]` writes its
+/// methods with. A namespace of its own, for whoever writes an intent or an argument by hand.
+pub mod arguments {
+    /// `#[derive(Argument)]`: an enum of variants without fields, of which a call names one.
+    pub use flui_macros::Argument;
+    pub use flui_semantics::arguments::*;
+}
 pub use scroll::ScrollPositionScope;
 pub use scroll::{AnchorIntent, PageIntent};
 pub use scroll::{
@@ -339,12 +353,12 @@ pub use swipe::{
 };
 pub use text::{
     AnimatedDefaultTextStyle, CaretHandle, DefaultSelectionControls, DefaultSelectionStyle,
-    DefaultTextStyle, DotHandles, EditableText, EditableTextState, HandleInfo, HandleSide,
-    LongPressSelection, MagnifierInfo, PlainMagnifier, PopupOrigin, RawTextField,
-    RawTextFieldState, RichText, SelectError, SelectedText, SelectionArea, SelectionChange,
-    SelectionChangeCause, SelectionContainer, SelectionController, SelectionHandles,
-    SelectionInput, SelectionMagnifier, SelectionMenu, SelectionMenuPolicy, SelectionPopup,
-    SelectionStyle, SubmitCallback, Text, TextEditingController, ToolbarItems,
+    DefaultTextStyle, DotHandles, EditableText, EditableTextState, FieldLines, HandleInfo,
+    HandleSide, LinkedText, LongPressSelection, MagnifierInfo, PlainMagnifier, PopupOrigin,
+    RawTextField, RawTextFieldState, RichText, SelectError, SelectedText, SelectionArea,
+    SelectionChange, SelectionChangeCause, SelectionContainer, SelectionController,
+    SelectionHandles, SelectionInput, SelectionMagnifier, SelectionMenu, SelectionMenuPolicy,
+    SelectionPopup, SelectionStyle, SubmitCallback, Text, TextEditingController, ToolbarItems,
     ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState,
     ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide,
 };
@@ -380,10 +394,10 @@ pub mod prelude {
     // The widget catalog.
     pub use crate::{
         AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, Align, AspectRatio,
-        AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, BlockSemantics,
+        AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, BlendGroup, BlockSemantics,
         ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center, ClipOval, ClipPath,
-        ClipRRect, ClipRSuperellipse, ClipRect, ColoredBox, Column, ConstrainedBox, Container,
-        ContentShape, CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint,
+        ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered, ColoredBox, Column, ConstrainedBox,
+        Container, ContentShape, CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint,
         CustomScrollView, CustomSingleChildLayout, DecoratedBox, DecoratedSliver,
         DefaultFocusTraversal, DefaultFocusTraversalState, DefaultSelectionControls,
         DefaultSelectionStyle, DefaultTextStyle, DefaultWidgetsLocalizations, Directionality,
@@ -393,27 +407,28 @@ pub mod prelude {
         Form, FormField, FormFieldHandle, FormHandle, FractionalTranslation, FractionallySizedBox,
         FutureBuilder, GeometryObserver, GestureDetector, Grid, GridCell, GridView, HandleInfo,
         HandleSide, Hero, HeroController, HeroMode, HitSlop, Icon, IconData, IconTheme,
-        IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageProvider, IndexedSemantics,
-        IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth, LayoutBuilder,
-        LayoutId, LimitedBox, ListBody, ListView, Listener, Localizations, LocalizationsDelegate,
-        MergeSemantics, MouseRegion, Nested, NextFocusAction, NextFocusIntent, Offstage, Opacity,
-        OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding,
-        PageController, PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent,
-        PhysicalModel, PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize,
-        PreferredSizeView, PreviousFocusAction, PreviousFocusIntent, RawButton, RawTextField,
-        RawTextFieldState, RawTextFormField, RepaintBoundary, RichText, RotatedBox, Routable,
-        Router, RouterHandle, Row, SafeArea, Scene3dView, ScrollController, ScrollListener,
-        ScrollView, Scrollable, Scrollbar, SelectAllTextIntent, SelectionArea, SelectionContainer,
-        SelectionController, SelectionHandles, SelectionStyle, Semantics, Shortcuts,
-        ShrinkWrappingViewport, SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox,
-        Slider, SliderState, SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect,
-        SliverFadeTransition, SliverFillRemaining, SliverFillRemainingAndOverscroll,
-        SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList, SliverGrid,
-        SliverIgnorePointer, SliverList, SliverOffstage, SliverOpacity, SliverPadding,
-        SliverToBoxAdapter, SliverVisibility, Spacer, Stack, StreamBuilder, SubmitCallback, Table,
-        TableCell, TableRow, Text, TextEditingController, TickerMode, Transform, Transform3d,
-        UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility, VisibilityGate,
-        VisibilityObserver, WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
+        IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageFiltered, ImageProvider,
+        IndexedSemantics, IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth,
+        KeepScreenOn, LayoutBuilder, LayoutId, LimitedBox, LinkedText, ListBody, ListView,
+        Listener, Localizations, LocalizationsDelegate, Mask, MergeSemantics, MouseRegion, Nested,
+        NextFocusAction, NextFocusIntent, Offstage, Opacity, OverflowBar, OverflowBox, Overlay,
+        OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
+        PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel, PhysicalShape,
+        PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView, PreviousFocusAction,
+        PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState, RawTextFormField,
+        RepaintBoundary, RichText, RotatedBox, Routable, Router, RouterHandle, Row, SafeArea,
+        Scene3dView, ScrollController, ScrollListener, ScrollView, Scrollable, Scrollbar,
+        SelectAllTextIntent, SelectionArea, SelectionContainer, SelectionController,
+        SelectionHandles, SelectionStyle, Semantics, Shortcuts, ShrinkWrappingViewport,
+        SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox, Slider, SliderState,
+        SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect, SliverFadeTransition,
+        SliverFillRemaining, SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable,
+        SliverFillViewport, SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList,
+        SliverOffstage, SliverOpacity, SliverPadding, SliverToBoxAdapter, SliverVisibility, Spacer,
+        Stack, StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text,
+        TextEditingController, TickerMode, Transform, Transform3d, UnconstrainedBox,
+        ValueListenableBuilder, Viewport, Visibility, VisibilityGate, VisibilityObserver,
+        WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
         WidgetStatesController, WidgetsApp, WidgetsLocalizations, Wrap,
     };
 
@@ -447,7 +462,7 @@ pub mod prelude {
         MainAxisSize, OverflowBarAlignment, OverflowBoxFit, StackFit, TrackSize, VerticalDirection,
         WrapAlignment, WrapCrossAlignment,
     };
-    pub use flui_painting::paint::{Clip, ImageRepeat};
+    pub use flui_painting::paint::{Clip, FilterQuality, ImageRepeat};
     pub use flui_painting::styling::{Color, TableBorder};
     pub use flui_painting::typography::TextBaseline;
     pub use flui_painting::{Alignment, BoxFit, ImagePlacement};

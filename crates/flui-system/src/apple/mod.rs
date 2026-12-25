@@ -10,6 +10,8 @@
 //!   is up;
 //! - [`content_types`]: what a dialog's filters ask the system to allow,
 //!   and the contract's rule a pick is held to;
+//! - [`notifications`]: what a press on a notification opens, and the centre;
+//! - [`secrets`]: the application's items in the Keychain;
 //! - [`share`]: what a share is handed, its files checked first;
 //! - [`user_dirs`]: the user's folders as Foundation names them;
 //! - [`os`]: what the system is;
@@ -31,9 +33,25 @@ pub(crate) mod content_types;
 )]
 mod floor;
 pub(crate) mod modal;
+#[cfg_attr(
+    not(any(test, target_os = "macos", target_os = "ios")),
+    expect(
+        dead_code,
+        reason = "the rules are tested here, the notification centre is Apple's"
+    )
+)]
+pub(crate) mod notifications;
 pub(crate) mod os;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) mod queue;
+#[cfg_attr(
+    not(any(test, target_os = "macos", target_os = "ios")),
+    expect(
+        dead_code,
+        reason = "the rules are tested here, the keychain is Apple's"
+    )
+)]
+pub(crate) mod secrets;
 pub(crate) mod share;
 pub(crate) mod user_dirs;
 #[cfg_attr(

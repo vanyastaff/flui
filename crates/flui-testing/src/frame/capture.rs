@@ -228,9 +228,7 @@ impl<S> Headless<S> {
         if let Some(runtime) = host.try_ui_runtime() {
             hold(
                 Seam::Build,
-                runtime
-                    .widgets()
-                    .with_element_tree(flui_view::testing::seam::build),
+                flui_view::testing::seam::build(runtime.widgets()),
             );
         }
         let pipeline = host

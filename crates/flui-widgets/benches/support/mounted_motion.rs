@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{Linear, SharedCurve, Vsync, curves};
+use flui_animation::{Curve, Linear, SharedCurve, Vsync, curves};
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::Layer;
 use flui_painting::{DrawOp, styling::Color};
@@ -47,6 +47,17 @@ impl Workload {
         } else {
             Color::BLUE
         }
+    }
+}
+
+/// [`Linear`] that no motion track states: the fade stays an animation, a frame of the tree at each
+/// refresh, as this bench measures it.
+#[derive(Debug)]
+struct Untold;
+
+impl Curve for Untold {
+    fn transform(&self, t: f64) -> f64 {
+        Linear.transform(t)
     }
 }
 
@@ -106,7 +117,7 @@ impl ViewState<Population> for PopulationState {
                     AnimatedOpacity::new(if target { 0.85 } else { 0.25 })
                         .child(cell)
                         .duration(RUN)
-                        .curve(Linear)
+                        .curve(Untold)
                         .boxed()
                 } else {
                     cell

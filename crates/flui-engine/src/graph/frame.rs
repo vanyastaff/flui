@@ -1,15 +1,24 @@
-//! The frame's one `RenderGraph` (ADR-0429).
+//! The frame's 2D offscreen [`RenderGraph`] (ADR-0429).
 //!
 //! Before replay encodes anything, [`FrameGraph::lower`] walks the recorded
-//! draw order, nested layers, filter inputs and live 3D surfaces included, and
-//! declares the offscreen stages of every `DrawItem::Filter`,
+//! draw order, nested layers, filter inputs and live 3D surfaces' 2D items
+//! included, and declares the offscreen stages of every `DrawItem::Backdrop`
+//! (its group snapshot, sampled copy and effect chain), `DrawItem::Filter`,
 //! `DrawItem::PathShadow`, `DrawItem::OpacityLayer` (its content and its
 //! layer filter chain) and `DrawItem::AdvancedShape` (its foreground) on one
-//! graph: each stage's transients, the passes
-//! that write and read them, and the composite that writes the attachment the
-//! item draws into. One compile then gives every transient its interval in the
-//! frame's pass order and packs them onto pool slots, so the textures of one
-//! item reuse those of an earlier item, and one materialize acquires the slots.
+//! graph: each stage's transients, the passes that write and read them, and
+//! the composite that writes the attachment the item draws into. One compile
+//! then gives every transient its interval in the frame's pass order and packs
+//! them onto [`TexturePool`] slots, so the textures of one item reuse those of
+//! an earlier item, and one materialize acquires the slots.
+//!
+//! Outside this graph: four-sample multisample attachments live in
+//! [`SampleAttachments`](crate::resources::sample_attachments::SampleAttachments)
+//! (ADR-0454 §3); clip masks ([`clip_mask`](crate::replay::clip_mask)),
+//! isolated coverage scratch and an advanced blend's backdrop copy take
+//! [`TexturePool`] textures directly; and 3D targets (`Scene3d` and
+//! `CardScene3d`, plus their resolved and live-surface textures) schedule
+//! through `Scene3dResources`'s own [`RenderGraph`] and attachments.
 //!
 //! The lowering writes a [`StageId`] into each op it lowered; replay finds the
 //! op's textures and attachment operations through it and encodes the passes
@@ -18,28 +27,32 @@
 
 use std::ops::Range;
 
+use smallvec::{SmallVec, smallvec};
+
 use super::{
     PassId, PassKind, RenderGraph, TextureHandle, TransientBindings, TransientTextureDesc,
     compile::CompileError,
 };
 use crate::{
-    painter::{BackdropGeometry, BackdropPlan},
     pixel_space::AttachmentOrigin,
-    record::command_ir::{
-        AdvancedShapeOp, BackdropOp, DrawItem, FilterOp, ImageFilterPass, LayerFilter,
-        LayerFilterChain, PathShadowOp, PendingOpacityLayer,
+    record::{
+        backdrop_plan as backdrop,
+        blur_plan::{BlurPlan, MAX_PASSES},
+        command_ir::{
+            AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, FilterOp, ImageFilterPass,
+            LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer,
+        },
+        morph_plan::MorphPlan,
+        spatial::IsolatedSurface,
+        stage_geometry::{ShadowTile, fused_pass_count, tight_attachment_bounds},
     },
-    replay::{GpuReplay, path_shadow::ShadowTile},
     resources::texture_pool::TexturePool,
-    scene3d::{IsolatedSurface, SpatialPayload},
 };
 
 /// The format of a path shadow's coverage mask and first blur pass.
 pub(crate) const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
-/// The stages an op was lowered to, in the frame graph that lowered it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StageId(u32);
+pub(crate) use crate::record::command_ir::StageId;
 
 /// One pass of a stage and the texture it writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +149,7 @@ enum StagePlan {
     },
 }
 
-/// The copy of a backdrop read and the targets its blur or resample writes.
+/// The copy of a backdrop read and the targets the steps of its chain write.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BackdropSteps {
     /// The copy of the rect the read samples, from the attachment or the
@@ -182,7 +195,7 @@ impl FrameGraph {
         max_extent: u32,
         pool: &mut TexturePool,
     ) -> Result<(), CompileError> {
-        let mut builder = self.begin(format, max_extent, pool);
+        let mut builder = self.begin(format, max_extent);
         let attachment = builder.frame.graph.import_texture("Frame Attachment", true);
         builder.items(
             items,
@@ -202,13 +215,13 @@ impl FrameGraph {
         &mut self,
         format: wgpu::TextureFormat,
         max_extent: u32,
-        pool: &mut TexturePool,
     ) -> FrameGraphBuilder<'_> {
-        self.bindings.release(pool);
+        self.bindings.release();
         self.graph.reset();
         self.plans.clear();
         self.steps.clear();
         self.chain.clear();
+        self.pass_slots.clear();
         self.snapshots.clear();
         self.snapshot_scope = 0;
         self.format = Some(format);
@@ -229,9 +242,9 @@ impl FrameGraph {
         Ok(())
     }
 
-    /// Returns every bound texture to `pool`.
-    pub(crate) fn release(&mut self, pool: &mut TexturePool) {
-        self.bindings.release(pool);
+    /// Gives back every bound texture.
+    pub(crate) fn release(&mut self) {
+        self.bindings.release();
     }
 
     /// Holds `texture` as a bound texture of the frame, as a replay that
@@ -242,9 +255,15 @@ impl FrameGraph {
     }
 
     /// The compiled graph, for tests that read its schedule and aliasing.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) fn graph(&self) -> &RenderGraph {
         &self.graph
+    }
+
+    /// How many physical pooled textures the graph currently holds bound.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn bound_count(&self) -> usize {
+        self.bindings.physical_count()
     }
 
     fn plan(&self, stage: Option<StageId>) -> &StagePlan {
@@ -439,15 +458,11 @@ impl FrameGraphBuilder<'_> {
                 DrawItem::OpacityLayer(layer) => self.layer(layer, context),
                 DrawItem::AdvancedShape(op) => self.advanced_shape(op, context),
                 DrawItem::Spatial(op) => {
-                    let surfaces = match &mut op.payload {
-                        SpatialPayload::Scene3d { live_surfaces, .. } => live_surfaces,
-                        SpatialPayload::CardScene3d { card_surfaces, .. } => card_surfaces,
-                    };
-                    for surface in surfaces.iter_mut().flatten() {
+                    for surface in op.payload.surfaces_mut() {
                         self.surface(surface);
                     }
                 }
-                DrawItem::Segment(_) | DrawItem::SsaaPath(_) | DrawItem::ShaderFill(_) => {}
+                DrawItem::Segment(_) => {}
             }
         }
         self.frame.snapshots.truncate(self.frame.snapshot_scope);
@@ -455,14 +470,14 @@ impl FrameGraphBuilder<'_> {
     }
 
     /// A backdrop read copies the rect it samples from its attachment, or
-    /// from its group's snapshot of it, into a transient, runs its blur or
-    /// resample into the targets its plan sizes and composites the last into
+    /// from its group's snapshot of it, into one transient, runs each step of
+    /// its chain into the targets its plan sizes and composites the last into
     /// the attachment. The first read of a group in an attachment captures
     /// the snapshot by a copy pass the later reads depend on. A read that
     /// replay refuses or skips before its capture point declares nothing.
     fn backdrop(&mut self, op: &mut BackdropOp, context: LowerContext) {
         op.stage = None;
-        let Ok(BackdropPlan::Planned(geometry)) = BackdropGeometry::plan(
+        let Ok(backdrop::Plan::Planned(geometry)) = backdrop::Geometry::plan(
             op,
             context.origin,
             context.size,
@@ -495,7 +510,7 @@ impl FrameGraphBuilder<'_> {
         });
         let steps = geometry.draw.map(|draw| {
             let source = snapshot.map_or(context.attachment, |(step, _)| step.texture);
-            let texture = self.transient("Backdrop Copy", draw.texture_size, format);
+            let texture = self.transient("Backdrop Copy", draw.copy.dim, format);
             let pass = self
                 .frame
                 .graph
@@ -504,7 +519,13 @@ impl FrameGraphBuilder<'_> {
                 });
             let first = self.frame.steps.len() as u32;
             let mut current = texture;
-            for size in draw.target_sizes(op.effect) {
+            let max_extent = self.frame.max_extent;
+            for size in op
+                .chain
+                .iter()
+                .zip(&draw.steps)
+                .flat_map(|(pass, step)| pass_target_sizes(pass, step, max_extent))
+            {
                 current = self.filter_step("Backdrop Effect", current, size).texture;
             }
             self.frame
@@ -542,7 +563,7 @@ impl FrameGraphBuilder<'_> {
     /// stage.
     fn layer(&mut self, layer: &mut PendingOpacityLayer, context: LowerContext) {
         let Some((origin, size)) =
-            GpuReplay::tight_attachment_bounds(layer.bounds, context.origin, context.size)
+            tight_attachment_bounds(layer.bounds, context.origin, context.size)
         else {
             layer.stage = None;
             return;
@@ -560,8 +581,10 @@ impl FrameGraphBuilder<'_> {
         layer.stage = Some(self.layer_chain(content, &layer.filters, size, context.attachment));
     }
 
-    /// Declares one filter step per entry of `filters` over `content` and the
-    /// composite of the last texture into `attachment`.
+    /// Declares one filter step for a single entry of `filters`, or one fused
+    /// step per chunk of [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`]
+    /// entries for multi-stage chains, over `content` and the composite of the
+    /// last texture into `attachment`.
     pub(crate) fn layer_chain(
         &mut self,
         content: Step,
@@ -571,13 +594,18 @@ impl FrameGraphBuilder<'_> {
     ) -> StageId {
         let first = self.frame.steps.len() as u32;
         let mut current = content.texture;
-        for filter in filters {
-            let label = match filter {
+        if filters.len() == 1 {
+            let label = match filters[0] {
                 LayerFilter::ColorMatrix(_) => "Layer Color Matrix",
                 LayerFilter::Mode { .. } => "Layer Mode Filter",
                 LayerFilter::Gamma(_) => "Layer Gamma",
             };
             current = self.filter_step(label, current, size).texture;
+        } else if filters.len() > 1 {
+            let passes = fused_pass_count(filters.len());
+            for _ in 0..passes {
+                current = self.filter_step("Layer Color Chain", current, size).texture;
+            }
         }
         self.frame
             .graph
@@ -595,7 +623,7 @@ impl FrameGraphBuilder<'_> {
     /// of `context`.
     fn advanced_shape(&mut self, op: &mut AdvancedShapeOp, context: LowerContext) {
         let Some((_, size)) =
-            GpuReplay::tight_attachment_bounds(op.device_bounds, context.origin, context.size)
+            tight_attachment_bounds(op.device_bounds, context.origin, context.size)
         else {
             op.stage = None;
             return;
@@ -635,6 +663,10 @@ impl FrameGraphBuilder<'_> {
         if !fits(op.fb_dim) || !op.pass_frames.iter().all(|frame| fits(frame.dim)) {
             return;
         }
+        // One whose support leaves the finite range is refused there too.
+        let Ok(steps) = op.steps() else {
+            return;
+        };
         let input = self.filter_input(op.fb_dim);
         self.items(
             &mut op.items,
@@ -645,13 +677,7 @@ impl FrameGraphBuilder<'_> {
                 backing: Some(op.fb_dim),
             },
         );
-        op.stage = Some(self.filter_chain(
-            input,
-            &op.passes,
-            &op.pass_frames,
-            op.fb_dim,
-            context.attachment,
-        ));
+        op.stage = Some(self.filter_chain(input, &op.passes, &steps, context.attachment));
     }
 
     /// Declares a filter's input transient and the pass its content draws in.
@@ -659,51 +685,31 @@ impl FrameGraphBuilder<'_> {
         self.content_step("Filter Input", fb_dim)
     }
 
-    /// Declares the steps of `passes` over `input` and the composite of the
-    /// last into `attachment`.
+    /// Declares the passes of a chain over `input`, each with what it reads
+    /// and writes, and the composite of the last into `attachment`.
     pub(crate) fn filter_chain(
         &mut self,
         input: Step,
         passes: &[ImageFilterPass],
-        pass_frames: &[crate::record::command_ir::FilterFrame],
-        fb_dim: (u32, u32),
+        steps: &[ChainStep],
         attachment: TextureHandle,
     ) -> StageId {
         let chain_start = self.frame.chain.len() as u32;
         let mut current = input.texture;
-        let mut dim = fb_dim;
-        for (index, pass) in passes.iter().enumerate() {
+        for (pass, step) in passes.iter().zip(steps) {
             let first = self.frame.steps.len() as u32;
-            let next_dim = pass_frames.get(index).map_or(dim, |frame| frame.dim);
-            match pass {
-                ImageFilterPass::Identity => {}
-                ImageFilterPass::Blur {
-                    sigma_x,
-                    sigma_y,
-                    tile_mode,
-                } => {
-                    for size in
-                        crate::filters::blur::blur_target_sizes(*sigma_x, *sigma_y, *tile_mode, dim)
-                    {
-                        current = self.filter_step("Blur", current, size).texture;
-                    }
-                }
-                ImageFilterPass::Morph { .. } => {
-                    current = self.filter_step("Morphology H", current, dim).texture;
-                    current = self.filter_step("Morphology V", current, dim).texture;
-                }
-                ImageFilterPass::Lut(_) => {
-                    current = self.filter_step("Color LUT", current, dim).texture;
-                }
-                ImageFilterPass::ColorMatrix(_) => {
-                    current = self.filter_step("Color Matrix", current, dim).texture;
-                }
-                ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => {
-                    current = self.filter_step("Resample", current, next_dim).texture;
-                }
+            let label = match pass {
+                ImageFilterPass::Blur { .. } => "Blur",
+                ImageFilterPass::Morph { .. } => "Morphology",
+                ImageFilterPass::Lut(_) => "Color LUT",
+                ImageFilterPass::ColorMatrix(_) => "Color Matrix",
+                ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => "Resample",
+                ImageFilterPass::Program(_) => "Fragment Program",
+            };
+            for size in pass_target_sizes(pass, step, self.frame.max_extent) {
+                current = self.filter_step(label, current, size).texture;
             }
             self.frame.chain.push(first..self.frame.steps.len() as u32);
-            dim = next_dim;
         }
         self.frame
             .graph
@@ -756,11 +762,24 @@ impl FrameGraphBuilder<'_> {
                 pass: across_pass,
                 texture: across,
             });
-            let down = self.filter_step("Path Shadow Blur Down Pass", across, tile.extent);
+            let format = self.format();
+            let down = self.transient("Path Shadow Blur Down Pass", tile.extent, format);
+            let down_pass =
+                self.frame
+                    .graph
+                    .add_pass("Path Shadow Blur Down Pass", PassKind::Filter, |pass| {
+                        pass.read(across)
+                            .read(mask)
+                            .write_color(down, Some(wgpu::Color::TRANSPARENT));
+                    });
+            self.frame.steps.push(Step {
+                pass: down_pass,
+                texture: down,
+            });
             self.frame
                 .graph
                 .add_pass("Path Shadow Composite", PassKind::Composite, |pass| {
-                    pass.read(down.texture).write_color(attachment, None);
+                    pass.read(down).write_color(attachment, None);
                 });
         }
         self.push_plan(StagePlan::PathShadow {
@@ -783,6 +802,110 @@ impl FrameGraphBuilder<'_> {
     }
 }
 
+/// The size of each texture `pass` writes over `step`, in order: a blur's
+/// passes and a morphology's, a colour step's one, a resample's one over
+/// the frame it writes, none for an identity. The lowering declares these
+/// and replay binds them in the same order; the match has no `_` arm, so a
+/// new pass kind declares its targets here.
+pub(crate) fn pass_target_sizes(
+    pass: &ImageFilterPass,
+    step: &ChainStep,
+    max_extent: u32,
+) -> SmallVec<[(u32, u32); MAX_PASSES]> {
+    match pass {
+        ImageFilterPass::Blur {
+            sigma_x,
+            sigma_y,
+            tile_mode,
+        } => BlurPlan::new([*sigma_x, *sigma_y], *tile_mode, step, max_extent)
+            .passes()
+            .iter()
+            .map(|pass| pass.target.size())
+            .collect(),
+        ImageFilterPass::Morph { radius, .. } => MorphPlan::new(*radius)
+            .passes()
+            .iter()
+            .map(|_| step.input.dim)
+            .collect(),
+        ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Program(_) => {
+            smallvec![step.input.dim]
+        }
+        ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => {
+            smallvec![step.output.dim]
+        }
+    }
+}
+
+/// What a filter chain's steps ask of a frame: the one model a layer
+/// filter's admission and a backdrop's charge. Their targets are loans of the
+/// layer pool, which the memory ledger counts, so the model holds no bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChainCost {
+    /// Texture fetches.
+    pub(crate) work: usize,
+    /// Render passes.
+    pub(crate) subpasses: usize,
+}
+
+/// The cost of `steps`, each a pass with what it reads and writes, on a
+/// device whose textures are at most `max_extent` texels a side. The match
+/// has no `_` arm: a new pass kind fails to compile until it has a cost.
+pub(crate) fn chain_cost<'a>(
+    steps: impl IntoIterator<Item = (&'a ImageFilterPass, &'a ChainStep)>,
+    max_extent: u32,
+) -> crate::error::Result<ChainCost> {
+    let overflow = || crate::error::Error::PreparedResourceOverflow;
+    let area = |(width, height): (u32, u32)| {
+        (width as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(overflow)
+    };
+    let mut total = ChainCost::default();
+    for (pass, step) in steps {
+        let read = area(step.input.dim)?;
+        let written = area(step.output.dim)?;
+        // Refuses a length no shader arithmetic holds.
+        pass.support_radius()?;
+        let (work, subpasses) = match pass {
+            ImageFilterPass::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => {
+                let plan = BlurPlan::new([*sigma_x, *sigma_y], *tile_mode, step, max_extent);
+                (plan.fetches().ok_or_else(overflow)?, plan.passes().len())
+            }
+            ImageFilterPass::Morph { radius, .. } => {
+                let plan = MorphPlan::new(*radius);
+                (
+                    read.checked_mul(plan.samples()).ok_or_else(overflow)?,
+                    plan.passes().len(),
+                )
+            }
+            ImageFilterPass::ColorMatrix(_)
+            | ImageFilterPass::Lut(_)
+            | ImageFilterPass::Program(_) => (read, 1),
+            ImageFilterPass::Resample { filter, .. } => {
+                (written.checked_mul(filter.taps()).ok_or_else(overflow)?, 1)
+            }
+            ImageFilterPass::Projective(projective) => (
+                written
+                    .checked_mul(projective.filter.taps())
+                    .ok_or_else(overflow)?,
+                1,
+            ),
+        };
+        total = ChainCost {
+            work: total.work.checked_add(work).ok_or_else(overflow)?,
+            subpasses: total
+                .subpasses
+                .checked_add(subpasses)
+                .ok_or_else(overflow)?,
+        };
+    }
+    Ok(total)
+}
+
 /// Bytes of the transient textures a compiled graph declares, each in its own
 /// allocation, and of the physical slots its aliasing binds them to:
 /// `(declared, aliased)`.
@@ -796,7 +919,7 @@ pub(crate) fn transient_bytes(graph: &RenderGraph) -> (u64, u64) {
         u64::from(desc.width) * u64::from(desc.height) * texel * u64::from(desc.sample_count)
     };
     let mut declared = 0;
-    let mut slots: smallvec::SmallVec<[(usize, u64); 16]> = smallvec::SmallVec::new();
+    let mut slots: SmallVec<[(usize, u64); 16]> = SmallVec::new();
     for interval in &schedule.transients {
         let TextureBacking::Transient(desc) = textures[interval.texture.0 as usize].kind else {
             continue;
@@ -810,4 +933,62 @@ pub(crate) fn transient_bytes(graph: &RenderGraph) -> (u64, u64) {
         }
     }
     (declared, slots.iter().map(|(_, bytes)| bytes).sum())
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    /// A failed `finish` after a scheduled frame must leave no stale
+    /// `pass_slots` behind from the earlier frame.
+    ///
+    /// Red-check: remove `self.pass_slots.clear()` from `FrameGraph::begin`,
+    /// and `frame.is_scheduled(scheduled_step)` reads frame 1's slot `0` and
+    /// returns `true`.
+    #[test]
+    fn failed_finish_clears_previous_frames_scheduled_pass_slots() {
+        let device = crate::tests::support::noop_device();
+        let mut pool = TexturePool::with_capacity(device, 8);
+        let mut frame = FrameGraph::default();
+
+        let scheduled_step = {
+            let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
+            let target = builder.import_attachment("target");
+            let input = builder.filter_input((64, 64));
+            let _ = builder.filter_chain(input, &[], &[], target);
+            input
+        };
+        frame.finish(&mut pool).expect("frame 1 compiles");
+        assert!(frame.is_scheduled(scheduled_step));
+
+        let unwritten = {
+            let builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
+            let target = builder.frame.graph.import_texture("target", true);
+            let stale = builder.frame.graph.create_transient(
+                "unwritten",
+                TransientTextureDesc {
+                    width: 64,
+                    height: 64,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    sample_count: 1,
+                },
+            );
+            let pass = builder
+                .frame
+                .graph
+                .add_pass("bad_pass", PassKind::Composite, |p| {
+                    p.read(stale).write_color(target, None);
+                });
+            assert_eq!(pass, scheduled_step.pass);
+            stale
+        };
+        assert_eq!(
+            frame.finish(&mut pool),
+            Err(CompileError::UnwrittenTransient(unwritten))
+        );
+        assert!(
+            !frame.is_scheduled(scheduled_step),
+            "unscheduled PassId(0) of a failed frame must not inherit frame 1's slot"
+        );
+    }
 }

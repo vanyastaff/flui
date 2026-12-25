@@ -195,6 +195,10 @@ impl RenderBox for RenderTheater {
     type Arity = Variable;
     type ParentData = StackParentData;
 
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     /// The first `skip_count` entries are offstage and publish no semantics.
     ///
     /// This is the whole point of the hook: an entry beneath the topmost

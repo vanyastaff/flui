@@ -8,10 +8,10 @@ use std::any::TypeId;
 
 use flui_foundation::ElementId;
 
-use crate::context::DependentRecord;
+use crate::InheritedView;
+use crate::context::{DependentRecord, read_inherited};
 use crate::reactive::{Reactive, WriterSource};
-use crate::tree::{ElementNode, ElementTree};
-use crate::{ElementBase, InheritedView};
+use crate::tree::ElementTree;
 
 /// Owner-runtime capabilities available while a [`RenderView`] creates or
 /// updates its render object.
@@ -22,15 +22,15 @@ use crate::{ElementBase, InheritedView};
 /// `Send + Sync`, and the [`WriterSource`] those callbacks open their
 /// [`EventContext`](crate::EventContext) from (ADR-0086 §3).
 ///
-/// `build` cannot reach it: the element creates and updates the render object
-/// outside the build pass, so a render view has no path to a writer inside
-/// its own `build` either.
+/// A `build` cannot reach it: only `create_render_object` and
+/// `update_render_object` receive it, so no view has a path to a writer inside
+/// its own `build`.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderObjectContext<'a> {
     interaction_dispatch: Option<&'a flui_interaction::pointer::InteractionDispatchHandle>,
     graph: Option<&'a Reactive>,
     /// The borrowed tree, present only when the context was minted during a
-    /// `build_scope` rebuild (not at mount or a view swap), so
+    /// build (not for a view swap pushed outside one), so
     /// [`depend_on`](Self::depend_on) can resolve inherited data.
     tree: Option<&'a ElementTree>,
     /// This element, for the inherited lookup's ancestry and the recorded
@@ -123,42 +123,43 @@ impl<'a> RenderObjectContext<'a> {
     /// dependency so this render element re-runs `update_render_object` when
     /// that provider notifies a change.
     ///
-    /// The read resolves in `update_render_object` while the element rebuilds
-    /// in a build pass, which is where every configuration push runs: after a
-    /// view swap, after a dependency notification and on the element's first
-    /// build. It returns `None` when no `I` ancestor is in scope, and in
-    /// `create_render_object` (the tree is borrowed mutably while an element
-    /// mounts), where the first build, which runs before the first layout,
-    /// pushes the resolved configuration. The dependencies a push records
-    /// replace the previous push's, so a provider this element stopped reading
-    /// stops rebuilding it.
+    /// The read resolves while the element builds in a build pass: in the
+    /// `create_render_object` of its first build and in the
+    /// `update_render_object` of every later one, whether a view swap or a
+    /// dependency notification caused it. It returns `None` when no `I`
+    /// ancestor is in scope. The dependencies a build records replace those of
+    /// the build before, so a provider this element stopped reading stops
+    /// rebuilding it.
     pub fn depend_on<I: InheritedView, R>(&self, f: impl FnOnce(&I) -> R) -> Option<R> {
-        let tree = self.tree?;
-        let element_id = self.element_id?;
-        let provider_id = tree.enclosing_provider(element_id, TypeId::of::<I>());
-        // Buffer the dependent before invoking the callback, mirroring
-        // `BuildContext::depend_on_inherited`: the tree is read-only here, so the
-        // write is deferred to the `build_scope` drain. A missed provider records
-        // the miss, so a later mount reschedules this element.
-        if let Some(sink) = self.dep_sink {
-            sink.borrow_mut().push(DependentRecord {
-                provider: provider_id,
-                dependent: element_id,
-                depth: self.depth,
-                mask: crate::view::FieldSet::ALL,
-                lifecycle: false,
-            });
-        }
-        let provider_id = provider_id?;
-        let accessor = tree
-            .get(provider_id)
-            .and_then(ElementNode::element_opt)
-            .and_then(ElementBase::as_inherited)?;
-        let data = accessor
-            .provided(TypeId::of::<I>())?
-            .value
-            .downcast_ref::<I>()?;
-        Some(f(data))
+        self.depend_on_set(crate::view::FieldSet::ALL, f)
+    }
+
+    /// [`depend_on`](Self::depend_on) at field granularity, as
+    /// [`BuildContextExt::depend_on_field`](crate::BuildContextExt::depend_on_field)
+    /// is: the element rebuilds only when a field in `mask` changes. An empty
+    /// mask depends on the whole provider.
+    pub fn depend_on_field<I: InheritedView, R>(
+        &self,
+        mask: crate::view::FieldMask<I::Data>,
+        f: impl FnOnce(&I) -> R,
+    ) -> Option<R> {
+        self.depend_on_set(mask.followed(), f)
+    }
+
+    fn depend_on_set<I: InheritedView, R>(
+        &self,
+        mask: crate::view::FieldSet,
+        f: impl FnOnce(&I) -> R,
+    ) -> Option<R> {
+        let value = read_inherited(
+            self.tree?,
+            self.element_id?,
+            self.depth,
+            self.dep_sink?,
+            TypeId::of::<I>(),
+            mask,
+        )?;
+        value.downcast_ref::<I>().map(f)
     }
 
     /// The writer source of the owner the render object is mounted under, for
@@ -722,6 +723,10 @@ impl<'a> RenderObjectContext<'a> {
 // Helper Functions
 // ============================================================================
 
+/// The update of a render object of type `R`, as an element runs it.
+pub(crate) type RenderUpdate<'a, R> =
+    dyn FnMut(&RenderObjectContext<'_>, &mut R) -> flui_rendering::RenderUpdateImpact + 'a;
+
 /// A View that creates a RenderObject for layout and painting.
 ///
 /// RenderViews are the bridge between the declarative View tree and
@@ -771,19 +776,37 @@ pub trait RenderView: Clone + 'static + Sized {
     /// Must implement RenderObject<Self::Protocol> for RenderTree storage.
     type RenderObject: flui_rendering::traits::RenderObject<Self::Protocol> + 'static;
 
-    /// Create a new RenderObject.
+    /// Create the render object, configured in full.
     ///
-    /// Called once when the Element is first mounted.
+    /// The first build of the element calls it, and calls no
+    /// [`update_render_object`](Self::update_render_object) after it: what
+    /// that hook would set, inherited values read through `ctx` included, is
+    /// set here too, or the first frame shows an object that lacks it. An
+    /// object the `ParentDataView` above could not place is released
+    /// ([`did_unmount_render_object`](Self::did_unmount_render_object)), and
+    /// the next build creates another.
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject;
 
-    /// Update an existing RenderObject with new configuration.
+    /// Update the render object to this view's configuration, and return the
+    /// work the change needs.
     ///
-    /// Called when this View updates an existing Element.
+    /// Every build after the first calls it: the view was replaced, or an
+    /// inherited value the last build read changed.
     fn update_render_object(
         &self,
         ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact;
+
+    /// Lends this view's update to `apply`, which runs it once on the render object. The
+    /// element updates through this method.
+    ///
+    /// What the update replaces may be held here, on the stack, and dropped once `apply` has
+    /// returned: the render object is back in its tree by then and the impact applied.
+    #[doc(hidden)]
+    fn lend_update(&self, apply: &mut dyn FnMut(&mut RenderUpdate<'_, Self::RenderObject>)) {
+        apply(&mut |ctx, render_object| self.update_render_object(ctx, render_object));
+    }
 
     /// Release owner-runtime resources associated with a render object before it
     /// is removed from the render tree.
@@ -823,28 +846,18 @@ pub trait RenderView: Clone + 'static + Sized {
 /// This macro creates the View implementation for a RenderView type.
 ///
 /// ```rust,ignore
-/// impl RenderView for MyColoredBox {
-///     type RenderObject = RenderDecoratedBox;
+/// impl RenderView for MyPadding {
+///     type RenderObject = RenderPadding;
 ///     // ...
 /// }
-/// impl_render_view!(MyColoredBox);
+/// impl_render_view!(MyPadding);
 ///
 /// // A view with a `CreationSite` field reports it through `View::creation_site`:
-/// impl_render_view!(MyColoredBox, site = site);
+/// impl_render_view!(MyPadding, site = site);
 /// ```
 #[macro_export]
 macro_rules! impl_render_view {
-    ($ty:ty) => {
-        impl $crate::View for $ty {
-            $crate::__adopt_element!($crate::element::RenderElement<Self>);
-
-            fn create_element(self: std::rc::Rc<Self>) -> $crate::element::ElementKind {
-                $crate::element::ElementKind::render_variable(self)
-            }
-        }
-        $crate::__adopter_entry!($ty, $crate::element::RenderElement<$ty>);
-    };
-    ($ty:ty, site = $field:ident) => {
+    ($ty:ty $(, site = $field:ident)?) => {
         impl $crate::View for $ty {
             $crate::__adopt_element!($crate::element::RenderElement<Self>);
 
@@ -852,9 +865,15 @@ macro_rules! impl_render_view {
                 $crate::element::ElementKind::render_variable(self)
             }
 
-            fn creation_site(&self) -> $crate::__private::CreationSite {
-                self.$field
+            fn declared_at(&self) -> $crate::__private::CreationSite {
+                $crate::__private::CreationSite::here()
             }
+
+            $(
+                fn creation_site(&self) -> $crate::__private::CreationSite {
+                    self.$field
+                }
+            )?
         }
         $crate::__adopter_entry!($ty, $crate::element::RenderElement<$ty>);
     };

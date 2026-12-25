@@ -36,8 +36,11 @@ pub(crate) struct PrivateBus {
 }
 
 impl PrivateBus {
+    /// A bus that starts nothing on demand: a portal installed on the machine
+    /// the tests run on is never asked in place of the stand-in.
     pub(crate) fn start() -> Self {
-        Self::spawn(Command::new("dbus-daemon").arg("--session"))
+        let empty = tempfile::tempdir().expect("a test folder");
+        Self::with_services(empty.path())
     }
 
     /// A bus that starts the services `directory` describes on demand, as a
@@ -96,6 +99,15 @@ pub(crate) enum Call {
     /// `Registry.Register`: the application named itself.
     Register {
         app_id: String,
+    },
+    /// `Notification.AddNotification`, with what it shows.
+    Notify {
+        id: String,
+        shown: Vec<(String, String)>,
+    },
+    /// `Notification.RemoveNotification`.
+    Withdraw {
+        id: String,
     },
     /// `Background.RequestBackground`.
     Background {
@@ -363,11 +375,15 @@ impl Trash {
         self.0.version("Trash", 1)
     }
 
-    fn trash_file(&self, fd: OwnedFd) -> u32 {
+    async fn trash_file(&self, fd: OwnedFd) -> u32 {
         self.0.record(Call::Trash {
             path: fd_path(&fd),
             writable: fd_writable(&fd),
         });
+        if self.0.holding.load(Ordering::SeqCst) {
+            // The method answers by itself, with no `Request` to hold.
+            return std::future::pending().await;
+        }
         *self.0.trashed.lock()
     }
 }
@@ -437,6 +453,29 @@ impl Registry {
         // The stand-in reads no option.
         drop(options);
         self.0.record(Call::Register { app_id });
+    }
+}
+
+struct Notification(Arc<Script>);
+
+#[zbus::interface(name = "org.freedesktop.portal.Notification")]
+impl Notification {
+    #[zbus(property, name = "version")]
+    fn version(&self) -> u32 {
+        self.0.version("Notification", 2)
+    }
+
+    fn add_notification(&self, id: String, notification: Results) {
+        let mut shown: Vec<_> = notification
+            .iter()
+            .map(|(key, value)| (key.clone(), format!("{:?}", **value)))
+            .collect();
+        shown.sort();
+        self.0.record(Call::Notify { id, shown });
+    }
+
+    fn remove_notification(&self, id: String) {
+        self.0.record(Call::Withdraw { id });
     }
 }
 
@@ -601,6 +640,7 @@ impl StandIn {
                 .serve_at(path, FileChooser(Arc::clone(script)))
                 .serve_at(path, Registry(Arc::clone(script)))
                 .serve_at(path, Background(Arc::clone(script)))
+                .serve_at(path, Notification(Arc::clone(script)))
                 .serve_at(path, GlobalShortcuts(Arc::clone(script)))
                 .build(),
         )
@@ -672,6 +712,11 @@ impl StandIn {
     /// Hold every later request unanswered.
     pub(crate) fn hold(&self) {
         self.script.holding.store(true, Ordering::SeqCst);
+    }
+
+    /// Answer every later request again; those held stay so.
+    pub(crate) fn stop_holding(&self) {
+        self.script.holding.store(false, Ordering::SeqCst);
     }
 
     /// The requests held so far: the caller's unique name and the path.

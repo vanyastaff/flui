@@ -26,28 +26,23 @@ const SIZES: [f64; 2] = [16.0, 32.0];
 /// Cupertino's text chain: a family no host carries, then the system-font
 /// names each platform aliases, then the generic that ends it.
 fn system_ui_chain(weight: FontWeight) -> TextStyle {
-    TextStyle {
-        font_family: Some("CupertinoSystemText".into()),
-        font_family_fallback: [
+    TextStyle::new()
+        .with_font_family("CupertinoSystemText")
+        .with_font_family_fallback([
             "-apple-system",
             "system-ui",
             "Segoe UI",
             "Helvetica Neue",
             "Arial",
             "sans-serif",
-        ]
-        .into(),
-        font_weight: Some(weight),
-        ..TextStyle::default()
-    }
+        ])
+        .with_font_weight(weight)
 }
 
 fn weighted(family: Option<&str>, weight: FontWeight) -> TextStyle {
-    TextStyle {
-        font_family: family.map(Into::into),
-        font_weight: Some(weight),
-        ..TextStyle::default()
-    }
+    TextStyle::new()
+        .with_font_family_or_inherit(family.map(Into::into))
+        .with_font_weight(weight)
 }
 
 /// A host family other than the sans-serif generic's, spelled in lower case
@@ -135,10 +130,7 @@ fn measure_and_paint(
     text: &str,
     size: f64,
 ) -> ((f64, f64), (f64, f64), usize) {
-    let style = TextStyle {
-        font_size: Some(size),
-        ..style.clone()
-    };
+    let style = style.clone().with_font_size(size);
     let mut painter = TextPainter::new()
         .with_text(TextSpan::styled(text, style))
         .with_text_direction(TextDirection::Ltr);

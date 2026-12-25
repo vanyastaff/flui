@@ -6,97 +6,12 @@ use std::sync::Arc;
 use flui_foundation::panic::contain_os_entry;
 
 use crate::{
-    device::{backend::Attempt, domain::DeviceDomain, probe::GpuDevice},
+    device::{domain::DeviceDomain, recipe::GpuDevice},
     error::{Error, Result},
     executor::{DeviceRequestId, DeviceWaker, SlotId},
     frame::painter_reports::PainterReports,
     gpu_context::{GpuContext, offscreen_texture, slot_device, slots::ContextSlot},
 };
-
-/// How a context's device was requested, so a rebuild asks for the same kind
-/// on the same instance (ADR-0305 §8).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum DeviceRecipe {
-    /// The backend ADR-0244's probe chose, with the device
-    /// `adapter::device_on` negotiates from the adapter's capabilities.
-    Probed(Attempt),
-    /// wgpu's default device plus whichever of these features the adapter
-    /// offers: offscreen contexts.
-    Offscreen(wgpu::Features),
-}
-
-impl DeviceRecipe {
-    /// An adapter on `instance` that presents to `surface` when one is named,
-    /// and its device.
-    pub(super) async fn request(
-        self,
-        instance: &wgpu::Instance,
-        surface: Option<&wgpu::Surface<'static>>,
-    ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
-        let adapter = self.adapter(instance, surface).await?;
-        let (device, queue) = self.device(&adapter).await?;
-        Ok((adapter, device, queue))
-    }
-
-    /// An adapter on `instance` that presents to `surface` when one is named:
-    /// what the rebuild asks on the executor's thread, since the surface is a
-    /// slot's (ADR-0305 §8).
-    pub(super) async fn adapter(
-        self,
-        instance: &wgpu::Instance,
-        surface: Option<&wgpu::Surface<'static>>,
-    ) -> Result<wgpu::Adapter> {
-        match self {
-            Self::Probed(attempt) => {
-                crate::device::adapter::adapter_for(instance, attempt, surface).await
-            }
-            Self::Offscreen(_) => instance
-                .request_adapter(&crate::device::adapter::trusted_adapter_options(
-                    wgpu::PowerPreference::HighPerformance,
-                    surface,
-                ))
-                .await
-                .map_err(Error::adapter_request),
-        }
-    }
-
-    /// This recipe's device on `adapter`: what the rebuild asks on a worker,
-    /// since the driver may take hundreds of milliseconds to answer it.
-    pub(super) async fn device(
-        self,
-        adapter: &wgpu::Adapter,
-    ) -> Result<(wgpu::Device, wgpu::Queue)> {
-        match self {
-            Self::Probed(_) => crate::device::adapter::device_on(adapter)
-                .await
-                .map(|(_, device, queue)| (device, queue)),
-            Self::Offscreen(wanted_features) => offscreen_device(adapter, wanted_features).await,
-        }
-    }
-}
-
-/// An offscreen context's device on `adapter`.
-///
-/// Uses `wgpu::DeviceDescriptor::default()` limits rather than
-/// `adapter::device_on`'s surface-probed limits, enabling `PIPELINE_CACHE`
-/// (ADR-0420) and `TIMESTAMP_QUERY` (ADR-0388) whenever `adapter` supports
-/// them alongside `wanted_features`.
-pub(super) async fn offscreen_device(
-    adapter: &wgpu::Adapter,
-    wanted_features: wgpu::Features,
-) -> Result<(wgpu::Device, wgpu::Queue)> {
-    adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("FLUI GPU Context Device"),
-            required_features: adapter.features()
-                & (wanted_features
-                    | wgpu::Features::PIPELINE_CACHE
-                    | wgpu::Features::TIMESTAMP_QUERY),
-            ..Default::default()
-        })
-        .await
-        .map_err(Error::device_creation)
-}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<T> {
@@ -109,12 +24,13 @@ fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<
     Err(Error::GpuUnavailable)
 }
 
-/// Route the device's faults through `tracing`, and mark the domain lost when
-/// the driver reports the device gone, so the next window frame answers
-/// [`Error::DeviceLost`] instead of failing blind.
+/// Mark the domain lost when the driver reports the device gone, so the next
+/// window frame answers [`Error::DeviceLost`] instead of failing blind. The
+/// device's other errors go to the record the domain installed when it was
+/// made (`device::frame_errors`, ADR-0460 §1).
 ///
-/// wgpu calls both closures from inside its own calls (a submit, a poll,
-/// `Device::destroy`), so each is an entry from outside the crate: the log (a
+/// wgpu calls the closure from inside its own calls (a submit, a poll,
+/// `Device::destroy`), so it is an entry from outside the crate: the log (a
 /// subscriber is user code), the owner's `loss_wake` and the release of the
 /// domain run contained, and the domain is marked lost before any
 /// of them, so a panic in one still leaves the loss recorded and never unwinds
@@ -125,14 +41,6 @@ pub(super) fn install_device_diagnostics(
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let device = domain.device();
-    device.on_uncaptured_error(Arc::new(|error: wgpu::Error| {
-        contain_os_entry("wgpu uncaptured error", || {
-            tracing::error!(
-                %error,
-                "wgpu uncaptured error (validation / out-of-memory / internal)",
-            );
-        });
-    }));
     let lost = Arc::downgrade(domain);
     device.set_device_lost_callback(move |reason, message| {
         let domain = lost.upgrade();
@@ -140,7 +48,7 @@ pub(super) fn install_device_diagnostics(
             domain.mark_lost();
         }
         contain_os_entry("wgpu device lost", || {
-            tracing::error!(?reason, %message, "wgpu device lost: the GPU context is gone");
+            tracing::error!(reason.public = ?reason, detail.public = %message, "wgpu device lost: the GPU context is gone");
         });
         // A context already retired has no owner waiting on this loss.
         if let (Some(_), Some(wake)) = (&domain, &loss_wake) {
@@ -165,23 +73,15 @@ impl GpuContext {
 
     /// Start asking for a new device on the context's instance under
     /// `ticket` (ADR-0305 §8).
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            clippy::needless_pass_by_ref_mut,
-            reason = "wasm32 has no worker to store on self and shares the backend trait signature \
-                      with native"
-        )
-    )]
     pub(super) fn request(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.requested = None;
-            // Join any warm-up still building on the lost device before a new
-            // device is created on another thread (avoids Vulkan loader races
-            // under `InstanceFlags::DEBUG`).
-            self.warmup = None;
         }
+        // Join any warm-up still building on the lost device before a new
+        // device is created on another thread (avoids Vulkan loader races
+        // under `InstanceFlags::DEBUG`).
+        self.warmup = None;
         #[cfg(test)]
         if self.faults.consume_failing_rebuild() {
             return Err(Error::GpuUnavailable);
@@ -294,16 +194,17 @@ impl GpuContext {
     ) -> Vec<(SlotId, Error)> {
         self.rebuilding = true;
         self.painter = None;
-        self.pipelines = None;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.warmup = None;
-        }
+        self.warmup = None;
         self.blit = None;
         self.painter_reports = PainterReports::default();
-        for (_, record) in self.slots.iter_mut() {
-            record.leave_device();
+        // The ledger counted the old device's objects; the windows forget
+        // their charges with it. The application's budget stays.
+        self.kept_memory = None;
+        for (slot, record) in self.slots.iter_mut() {
+            record.leave_device(slot);
         }
+        self.programs = self.programs.on_a_new_device();
+        self.can_mipmap_wide = crate::resources::mipmap::can_mipmap_wide_images(&adapter);
         self.adapter = adapter;
         self.domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
         install_device_diagnostics(&self.domain, self.loss_wake.clone());
@@ -332,24 +233,35 @@ impl GpuContext {
                 ContextSlot::Offscreen(entry) => {
                     let made = offscreen_texture(domain, max_dim, entry.size, entry.format);
                     entry.texture = made.as_ref().ok().cloned();
+                    entry.last_frame = None;
                     made.map(|_| true)
                 }
                 ContextSlot::Window(window) => {
                     window.rebuild(&gpu).map(|()| window.surface().is_some())
                 }
             };
+            crate::pulse::beat();
             match rebuilt {
                 Ok(holds_target) => refusals.served(id, holds_target),
                 Err(error) => refusals.refuse(id, error),
             }
         }
         self.rebuilding = false;
-        let attached: Vec<SlotId> = self.slots.iter().map(|(id, _)| id).collect();
-        for id in attached {
-            self.warm_slot(id);
-        }
+        self.warm_every_slot();
         let slots = &self.slots;
-        self.refusals.take(|id| slots.get(id).is_some())
+        let refused = self.refusals.take(|id| slots.get(id).is_some());
+        // Logged once the install is committed: a subscriber is code the
+        // context does not own, and one that panics here leaves a context
+        // that renders. A rebuild asks the same backend again, which may
+        // answer with another adapter than the lost device's.
+        if let Some(report) = self.device_report() {
+            tracing::info!(
+                target: "flui.gpu",
+                { event.public = "gpu_device_installed", report.public = %report },
+                "GPU device installed"
+            );
+        }
+        refused
     }
 }
 

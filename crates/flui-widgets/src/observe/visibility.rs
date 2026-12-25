@@ -7,7 +7,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Rect, Size};
 use flui_foundation::panic::commit;
-use flui_foundation::{Listenable, Subscription};
+use flui_foundation::{CreationSite, Listenable, Subscription};
 use flui_layer::LayerLink;
 use flui_rendering::pipeline::{LeaderGeometry, LeaderWatch};
 use flui_scheduler::PostFrameHandle;
@@ -15,7 +15,7 @@ use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, EventContext, EventOutcome, IntoView, ViewState, WriterSource};
 
 use super::leader::ObservedLeader;
-use crate::support::{ValueCallback, value_callback};
+use flui_view::handler::{ValueCallback, value_callback};
 
 /// How much of an observed subtree the clips above it leave in the window,
 /// in the frame a [`VisibilityObserver`] reports.
@@ -324,12 +324,15 @@ pub struct VisibilityObserver {
     thresholds: VisibilityThresholds,
     margin: EdgeInsets,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl VisibilityObserver {
     /// Observes `child`, reporting how much of it shows to `on_change`, which
     /// receives an [`EventContext`] and may write signals.
     #[must_use]
+    #[track_caller]
     pub fn new<F, R>(on_change: F, child: impl IntoView) -> Self
     where
         F: Fn(&mut EventContext<'_>, ObservedVisibility) -> R + 'static,
@@ -340,6 +343,7 @@ impl VisibilityObserver {
             thresholds: VisibilityThresholds::default(),
             margin: EdgeInsets::ZERO,
             child: Child::some(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 

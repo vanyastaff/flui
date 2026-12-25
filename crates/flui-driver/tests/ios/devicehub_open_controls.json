@@ -1,0 +1,1348 @@
+{
+  "host": "DeviceHub",
+  "xcode": "Xcode 27.1 Build version 27A9275",
+  "device": {
+    "udid": "E88EB9B1-F85B-461B-AFB8-96B6DBDA227D",
+    "name": "iPhone Duo",
+    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+    "device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+    "state": "Booted"
+  },
+  "shows": "the controls scenario app (ios-a11y), the device open",
+  "placement": {
+    "window": "w1",
+    "size": {
+      "width": 951.0,
+      "height": 669.0
+    },
+    "scale": 3.0,
+    "visible": true,
+    "focused": true,
+    "platform": "ios",
+    "safe_area": {
+      "top": 0.0,
+      "right": 84.0,
+      "bottom": 34.0,
+      "left": 0.0
+    }
+  },
+  "app": {
+    "protocol": "0.60",
+    "nodes": [
+      {
+        "depth": 0,
+        "id": "e1",
+        "role": "window",
+        "native_role": "Window",
+        "surface_rect": {
+          "x": 0,
+          "y": 0,
+          "width": 2853,
+          "height": 2007
+        },
+        "focusable": true,
+        "window": "w1"
+      },
+      {
+        "depth": 1,
+        "id": "e5",
+        "role": "label",
+        "native_role": "Label",
+        "name": "Gallery",
+        "surface_rect": {
+          "x": 1362,
+          "y": 0,
+          "width": 129,
+          "height": 51
+        }
+      },
+      {
+        "depth": 1,
+        "id": "e6",
+        "role": "button",
+        "native_role": "Button",
+        "name": "Like",
+        "identifier": "like",
+        "surface_rect": {
+          "x": 1388,
+          "y": 50,
+          "width": 77,
+          "height": 51
+        },
+        "focusable": true,
+        "actions": [
+          "invoke",
+          "focus"
+        ]
+      },
+      {
+        "depth": 1,
+        "id": "e8",
+        "role": "label",
+        "native_role": "Label",
+        "name": "Likes: 0",
+        "identifier": "likes",
+        "surface_rect": {
+          "x": 1426,
+          "y": 100,
+          "width": 1,
+          "height": 1
+        }
+      },
+      {
+        "depth": 1,
+        "id": "e9",
+        "role": "switch",
+        "native_role": "Switch",
+        "name": "Subscribe",
+        "identifier": "subscribe",
+        "surface_rect": {
+          "x": 1186,
+          "y": 100,
+          "width": 481,
+          "height": 121
+        },
+        "checked": false,
+        "actions": [
+          "toggle"
+        ]
+      },
+      {
+        "depth": 1,
+        "id": "e12",
+        "role": "text_input",
+        "native_role": "TextInput",
+        "name": "Comment",
+        "value": "",
+        "identifier": "comment",
+        "surface_rect": {
+          "x": 0,
+          "y": 220,
+          "width": 2853,
+          "height": 100
+        },
+        "focusable": true,
+        "actions": [
+          "set_value",
+          "focus"
+        ]
+      },
+      {
+        "depth": 1,
+        "id": "e23",
+        "role": "label",
+        "native_role": "Label",
+        "name": "Pad: 0",
+        "identifier": "pad",
+        "surface_rect": {
+          "x": 1066,
+          "y": 319,
+          "width": 721,
+          "height": 361
+        }
+      }
+    ],
+    "truncated": false
+  },
+  "windows": [
+    {
+      "depth": 0,
+      "role": "AXWindow",
+      "subrole": "AXStandardWindow",
+      "title": "iPhone Duo – iOS 27.1",
+      "identifier": "com.apple.dt.DeviceKit.DeviceManagementWindow-AppWindow-1",
+      "frame": [
+        1346.0,
+        336.0,
+        1100.0,
+        800.0
+      ],
+      "child_count": 8,
+      "children": [
+        {
+          "depth": 1,
+          "role": "AXGroup",
+          "subrole": "AXHostingView",
+          "frame": [
+            1346.0,
+            336.0,
+            1100.0,
+            800.0
+          ],
+          "child_count": 1,
+          "children": [
+            {
+              "depth": 2,
+              "role": "AXSplitGroup",
+              "frame": [
+                1346.0,
+                336.0,
+                1100.0,
+                800.0
+              ],
+              "child_count": 2,
+              "children": [
+                {
+                  "depth": 3,
+                  "role": "AXGroup",
+                  "subrole": "AXHostingView",
+                  "frame": [
+                    1346.0,
+                    336.0,
+                    1100.0,
+                    800.0
+                  ],
+                  "child_count": 1,
+                  "children": [
+                    {
+                      "depth": 4,
+                      "role": "AXSplitGroup",
+                      "identifier": "com.apple.dt.DeviceKit.DeviceManagementWindow-AppWindow-1, SidebarNavigationSplitView",
+                      "frame": [
+                        1346.0,
+                        336.0,
+                        1100.0,
+                        800.0
+                      ],
+                      "child_count": 4,
+                      "children": [
+                        {
+                          "depth": 5,
+                          "role": "AXGroup",
+                          "subrole": "AXHostingView",
+                          "frame": [
+                            1346.0,
+                            336.0,
+                            240.0,
+                            800.0
+                          ],
+                          "child_count": 1,
+                          "children": [
+                            {
+                              "depth": 6,
+                              "role": "AXScrollArea",
+                              "frame": [
+                                1346.0,
+                                434.0,
+                                240.0,
+                                702.0
+                              ],
+                              "child_count": 1,
+                              "children": [
+                                {
+                                  "depth": 7,
+                                  "role": "AXOutline",
+                                  "description": "Sidebar",
+                                  "frame": [
+                                    1346.0,
+                                    434.0,
+                                    240.0,
+                                    702.0
+                                  ],
+                                  "enabled": true,
+                                  "focused": true,
+                                  "child_count": 3,
+                                  "children": [
+                                    {
+                                      "depth": 8,
+                                      "role": "AXRow",
+                                      "subrole": "AXOutlineRow",
+                                      "frame": [
+                                        1346.0,
+                                        434.0,
+                                        240.0,
+                                        32.0
+                                      ],
+                                      "selected": false,
+                                      "child_count": 1,
+                                      "children": [
+                                        {
+                                          "depth": 9,
+                                          "role": "AXCell",
+                                          "frame": [
+                                            1356.0,
+                                            434.0,
+                                            220.0,
+                                            32.0
+                                          ],
+                                          "enabled": true,
+                                          "focused": true,
+                                          "selected": false,
+                                          "child_count": 1,
+                                          "children": [
+                                            {
+                                              "depth": 10,
+                                              "role": "AXButton",
+                                              "description": "Available",
+                                              "value": "Expanded",
+                                              "frame": [
+                                                1362.0,
+                                                443.0,
+                                                208.0,
+                                                15.0
+                                              ],
+                                              "enabled": true,
+                                              "child_count": 0
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "depth": 8,
+                                      "role": "AXRow",
+                                      "subrole": "AXOutlineRow",
+                                      "frame": [
+                                        1346.0,
+                                        466.0,
+                                        240.0,
+                                        46.0
+                                      ],
+                                      "selected": true,
+                                      "child_count": 1,
+                                      "children": [
+                                        {
+                                          "depth": 9,
+                                          "role": "AXCell",
+                                          "frame": [
+                                            1356.0,
+                                            466.0,
+                                            220.0,
+                                            46.0
+                                          ],
+                                          "enabled": true,
+                                          "focused": true,
+                                          "selected": true,
+                                          "child_count": 4,
+                                          "children": [
+                                            {
+                                              "depth": 10,
+                                              "role": "AXImage",
+                                              "description": "v68_Closed",
+                                              "identifier": "TableRow.Device.E88EB9B1-F85B-461B-AFB8-96B6DBDA227D",
+                                              "frame": [
+                                                1371.0,
+                                                478.0,
+                                                14.0,
+                                                22.0
+                                              ],
+                                              "enabled": true,
+                                              "child_count": 0
+                                            },
+                                            {
+                                              "depth": 10,
+                                              "role": "AXStaticText",
+                                              "value": "iPhone Duo",
+                                              "identifier": "TableRow.Device.E88EB9B1-F85B-461B-AFB8-96B6DBDA227D",
+                                              "frame": [
+                                                1402.0,
+                                                473.5,
+                                                71.0,
+                                                16.0
+                                              ],
+                                              "enabled": true,
+                                              "child_count": 0
+                                            },
+                                            {
+                                              "depth": 10,
+                                              "role": "AXStaticText",
+                                              "value": "27.1",
+                                              "identifier": "TableRow.Device.E88EB9B1-F85B-461B-AFB8-96B6DBDA227D",
+                                              "frame": [
+                                                1549.0,
+                                                482.0,
+                                                21.0,
+                                                14.0
+                                              ],
+                                              "enabled": true,
+                                              "child_count": 0
+                                            },
+                                            {
+                                              "depth": 10,
+                                              "role": "AXStaticText",
+                                              "value": "Simulator",
+                                              "identifier": "TableRow.Device.E88EB9B1-F85B-461B-AFB8-96B6DBDA227D",
+                                              "frame": [
+                                                1402.0,
+                                                490.5,
+                                                50.0,
+                                                14.0
+                                              ],
+                                              "enabled": true,
+                                              "child_count": 0
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "depth": 8,
+                                      "role": "AXColumn",
+                                      "identifier": "ListColumn",
+                                      "frame": [
+                                        1356.0,
+                                        434.0,
+                                        220.0,
+                                        702.0
+                                      ],
+                                      "selected": false,
+                                      "child_count": 0
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "depth": 5,
+                          "role": "AXGroup",
+                          "subrole": "AXHostingView",
+                          "frame": [
+                            1356.0,
+                            397.0,
+                            220.0,
+                            28.0
+                          ],
+                          "child_count": 1,
+                          "children": [
+                            {
+                              "depth": 6,
+                              "role": "AXTextField",
+                              "subrole": "AXSearchField",
+                              "frame": [
+                                1356.0,
+                                397.0,
+                                220.0,
+                                28.0
+                              ],
+                              "enabled": true,
+                              "child_count": 1,
+                              "children": [
+                                {
+                                  "depth": 7,
+                                  "role": "AXButton",
+                                  "description": "Search",
+                                  "frame": [
+                                    1359.0,
+                                    397.0,
+                                    25.0,
+                                    28.0
+                                  ],
+                                  "enabled": true,
+                                  "child_count": 0
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "depth": 5,
+                          "role": "AXSplitter",
+                          "value": "240",
+                          "frame": [
+                            1586.0,
+                            388.0,
+                            1.0,
+                            748.0
+                          ],
+                          "enabled": false,
+                          "selected": false,
+                          "child_count": 0
+                        },
+                        {
+                          "depth": 5,
+                          "role": "AXGroup",
+                          "subrole": "AXHostingView",
+                          "frame": [
+                            1346.0,
+                            336.0,
+                            1100.0,
+                            800.0
+                          ],
+                          "child_count": 8,
+                          "children": [
+                            {
+                              "depth": 6,
+                              "role": "AXButton",
+                              "description": "Home",
+                              "identifier": "app.grid.3x3",
+                              "frame": [
+                                1890.0,
+                                1096.0,
+                                32.0,
+                                28.0
+                              ],
+                              "enabled": true,
+                              "child_count": 0
+                            },
+                            {
+                              "depth": 6,
+                              "role": "AXButton",
+                              "description": "Screenshot",
+                              "identifier": "camera.viewfinder",
+                              "frame": [
+                                1924.0,
+                                1096.0,
+                                32.0,
+                                28.0
+                              ],
+                              "enabled": true,
+                              "child_count": 0
+                            },
+                            {
+                              "depth": 6,
+                              "role": "AXButton",
+                              "description": "Record",
+                              "identifier": "record.circle",
+                              "frame": [
+                                1958.0,
+                                1096.0,
+                                32.0,
+                                28.0
+                              ],
+                              "enabled": true,
+                              "child_count": 0
+                            },
+                            {
+                              "depth": 6,
+                              "role": "AXButton",
+                              "description": "Rotate Right",
+                              "help": "Rotate Right",
+                              "frame": [
+                                2006.0,
+                                1096.0,
+                                32.0,
+                                28.0
+                              ],
+                              "enabled": true,
+                              "child_count": 0
+                            },
+                            {
+                              "depth": 6,
+                              "role": "AXButton",
+                              "description": "Closed",
+                              "help": "Closed",
+                              "frame": [
+                                2043.0,
+                                1096.0,
+                                32.0,
+                                28.0
+                              ],
+                              "enabled": true,
+                              "child_count": 0
+                            },
+                            {
+                              "depth": 6,
+                              "role": "AXButton",
+                              "description": "Partially Open",
+                              "help": "Partially Open",
+                              "frame": [
+                                2077.0,
+                                1096.0,
+                                32.0,
+                                28.0
+                              ],
+                              "enabled": true,
+                              "child_count": 0
+                            },
+                            {
+                              "depth": 6,
+                              "role": "AXButton",
+                              "description": "Open",
+                              "help": "Open",
+                              "frame": [
+                                2111.0,
+                                1096.0,
+                                32.0,
+                                28.0
+                              ],
+                              "enabled": true,
+                              "child_count": 0
+                            },
+                            {
+                              "depth": 6,
+                              "role": "AXGroup",
+                              "subrole": "AXHostingView",
+                              "frame": [
+                                1016.0,
+                                842.0,
+                                634.0,
+                                898.0
+                              ],
+                              "child_count": 2,
+                              "children": [
+                                {
+                                  "depth": 7,
+                                  "role": "AXGroup",
+                                  "frame": [
+                                    1020.0,
+                                    846.0,
+                                    626.0,
+                                    890.0
+                                  ],
+                                  "child_count": 1,
+                                  "children": [
+                                    {
+                                      "depth": 8,
+                                      "role": "AXGroup",
+                                      "subrole": "iOSContentGroup",
+                                      "frame": [
+                                        1020.0,
+                                        846.0,
+                                        626.0,
+                                        890.0
+                                      ],
+                                      "enabled": true,
+                                      "child_count": 8,
+                                      "children": [
+                                        {
+                                          "depth": 9,
+                                          "role": "AXStaticText",
+                                          "description": "Gallery",
+                                          "frame": [
+                                            1474.0625,
+                                            1058.0,
+                                            42.87499999999994,
+                                            16.80000114440918
+                                          ],
+                                          "enabled": true,
+                                          "selected": false,
+                                          "child_count": 0
+                                        },
+                                        {
+                                          "depth": 9,
+                                          "role": "AXButton",
+                                          "description": "Like",
+                                          "identifier": "like",
+                                          "frame": [
+                                            1482.83642578125,
+                                            1074.8000011444092,
+                                            25.3271484375,
+                                            16.80000114440918
+                                          ],
+                                          "enabled": true,
+                                          "selected": false,
+                                          "child_count": 0
+                                        },
+                                        {
+                                          "depth": 9,
+                                          "role": "AXStaticText",
+                                          "description": "Likes: 0",
+                                          "identifier": "likes",
+                                          "frame": [
+                                            1495.5,
+                                            1091.6000022888184,
+                                            0.0,
+                                            0.0
+                                          ],
+                                          "enabled": true,
+                                          "selected": false,
+                                          "child_count": 0
+                                        },
+                                        {
+                                          "depth": 9,
+                                          "role": "AXCheckBox",
+                                          "subrole": "AXSwitch",
+                                          "description": "Subscribe",
+                                          "value": "0",
+                                          "identifier": "subscribe",
+                                          "frame": [
+                                            1415.5,
+                                            1091.6000022888184,
+                                            160.0,
+                                            40.0
+                                          ],
+                                          "enabled": true,
+                                          "selected": false,
+                                          "child_count": 0
+                                        },
+                                        {
+                                          "depth": 9,
+                                          "role": "AXTextField",
+                                          "description": "Comment",
+                                          "identifier": "comment",
+                                          "frame": [
+                                            1020.0,
+                                            1131.6000022888184,
+                                            950.9999999999999,
+                                            32.80000114440918
+                                          ],
+                                          "enabled": true,
+                                          "selected": false,
+                                          "child_count": 0
+                                        },
+                                        {
+                                          "depth": 9,
+                                          "role": "AXStaticText",
+                                          "description": "Pad: 0",
+                                          "identifier": "pad",
+                                          "frame": [
+                                            1375.5,
+                                            1164.4000034332275,
+                                            240.0,
+                                            120.00000000000006
+                                          ],
+                                          "enabled": true,
+                                          "selected": false,
+                                          "child_count": 0
+                                        },
+                                        {
+                                          "depth": 9,
+                                          "role": "AXStaticText",
+                                          "identifier": "flui:announcer:polite",
+                                          "frame": [
+                                            1020.0,
+                                            1058.0,
+                                            0.0,
+                                            0.0
+                                          ],
+                                          "enabled": true,
+                                          "selected": false,
+                                          "child_count": 0
+                                        },
+                                        {
+                                          "depth": 9,
+                                          "role": "AXStaticText",
+                                          "identifier": "flui:announcer:assertive",
+                                          "frame": [
+                                            1020.0,
+                                            1058.0,
+                                            0.0,
+                                            0.0
+                                          ],
+                                          "enabled": true,
+                                          "selected": false,
+                                          "child_count": 0
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "depth": 7,
+                                  "role": "AXGroup",
+                                  "subrole": "iOSContentGroup",
+                                  "frame": [
+                                    1020.0,
+                                    846.0,
+                                    626.0,
+                                    890.0
+                                  ],
+                                  "enabled": true,
+                                  "child_count": 8,
+                                  "children": [
+                                    {
+                                      "depth": 8,
+                                      "role": "AXStaticText",
+                                      "description": "Gallery",
+                                      "frame": [
+                                        1474.0625,
+                                        1058.0,
+                                        42.87499999999994,
+                                        16.80000114440918
+                                      ],
+                                      "enabled": true,
+                                      "selected": false,
+                                      "child_count": 0
+                                    },
+                                    {
+                                      "depth": 8,
+                                      "role": "AXButton",
+                                      "description": "Like",
+                                      "identifier": "like",
+                                      "frame": [
+                                        1482.83642578125,
+                                        1074.8000011444092,
+                                        25.3271484375,
+                                        16.80000114440918
+                                      ],
+                                      "enabled": true,
+                                      "selected": false,
+                                      "child_count": 0
+                                    },
+                                    {
+                                      "depth": 8,
+                                      "role": "AXStaticText",
+                                      "description": "Likes: 0",
+                                      "identifier": "likes",
+                                      "frame": [
+                                        1495.5,
+                                        1091.6000022888184,
+                                        0.0,
+                                        0.0
+                                      ],
+                                      "enabled": true,
+                                      "selected": false,
+                                      "child_count": 0
+                                    },
+                                    {
+                                      "depth": 8,
+                                      "role": "AXCheckBox",
+                                      "subrole": "AXSwitch",
+                                      "description": "Subscribe",
+                                      "value": "0",
+                                      "identifier": "subscribe",
+                                      "frame": [
+                                        1415.5,
+                                        1091.6000022888184,
+                                        160.0,
+                                        40.0
+                                      ],
+                                      "enabled": true,
+                                      "selected": false,
+                                      "child_count": 0
+                                    },
+                                    {
+                                      "depth": 8,
+                                      "role": "AXTextField",
+                                      "description": "Comment",
+                                      "identifier": "comment",
+                                      "frame": [
+                                        1020.0,
+                                        1131.6000022888184,
+                                        950.9999999999999,
+                                        32.80000114440918
+                                      ],
+                                      "enabled": true,
+                                      "selected": false,
+                                      "child_count": 0
+                                    },
+                                    {
+                                      "depth": 8,
+                                      "role": "AXStaticText",
+                                      "description": "Pad: 0",
+                                      "identifier": "pad",
+                                      "frame": [
+                                        1375.5,
+                                        1164.4000034332275,
+                                        240.0,
+                                        120.00000000000006
+                                      ],
+                                      "enabled": true,
+                                      "selected": false,
+                                      "child_count": 0
+                                    },
+                                    {
+                                      "depth": 8,
+                                      "role": "AXStaticText",
+                                      "identifier": "flui:announcer:polite",
+                                      "frame": [
+                                        1020.0,
+                                        1058.0,
+                                        0.0,
+                                        0.0
+                                      ],
+                                      "enabled": true,
+                                      "selected": false,
+                                      "child_count": 0
+                                    },
+                                    {
+                                      "depth": 8,
+                                      "role": "AXStaticText",
+                                      "identifier": "flui:announcer:assertive",
+                                      "frame": [
+                                        1020.0,
+                                        1058.0,
+                                        0.0,
+                                        0.0
+                                      ],
+                                      "enabled": true,
+                                      "selected": false,
+                                      "child_count": 0
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "depth": 3,
+                  "role": "AXSplitter",
+                  "value": "1100",
+                  "frame": [
+                    2446.0,
+                    388.0,
+                    1.0,
+                    748.0
+                  ],
+                  "enabled": false,
+                  "selected": false,
+                  "child_count": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "depth": 1,
+          "role": "AXGroup",
+          "subrole": "AXHostingView",
+          "frame": [
+            1346.0,
+            336.0,
+            1100.0,
+            52.0
+          ],
+          "child_count": 0
+        },
+        {
+          "depth": 1,
+          "role": "AXToolbar",
+          "frame": [
+            1346.0,
+            336.0,
+            1100.0,
+            52.0
+          ],
+          "child_count": 9,
+          "children": [
+            {
+              "depth": 2,
+              "role": "AXGroup",
+              "help": "Add Device",
+              "frame": [
+                1456.0,
+                336.0,
+                40.0,
+                52.0
+              ],
+              "child_count": 1,
+              "children": [
+                {
+                  "depth": 3,
+                  "role": "AXMenuButton",
+                  "title": "Add Device",
+                  "description": "Add Device",
+                  "help": "Add Device",
+                  "identifier": "plus",
+                  "frame": [
+                    1464.0,
+                    348.0,
+                    30.0,
+                    28.0
+                  ],
+                  "enabled": true,
+                  "child_count": 0
+                }
+              ]
+            },
+            {
+              "depth": 2,
+              "role": "AXGroup",
+              "help": "Sort and Filter",
+              "frame": [
+                1496.0,
+                336.0,
+                42.0,
+                52.0
+              ],
+              "child_count": 1,
+              "children": [
+                {
+                  "depth": 3,
+                  "role": "AXCheckBox",
+                  "subrole": "AXToggle",
+                  "description": "Filter",
+                  "value": "0",
+                  "help": "Sort and Filter",
+                  "frame": [
+                    1499.0,
+                    348.0,
+                    31.0,
+                    28.0
+                  ],
+                  "enabled": true,
+                  "child_count": 0
+                }
+              ]
+            },
+            {
+              "depth": 2,
+              "role": "AXButton",
+              "description": "Hide Sidebar",
+              "help": "Hide Sidebar",
+              "frame": [
+                1538.0,
+                336.0,
+                44.0,
+                52.0
+              ],
+              "enabled": true,
+              "selected": false,
+              "child_count": 0,
+              "failures": [
+                "AXSubrole: Failed(\"the accessibility API answered -25200\")"
+              ]
+            },
+            {
+              "depth": 2,
+              "role": "AXGroup",
+              "help": "Capture Keyboard",
+              "frame": [
+                1988.0,
+                336.0,
+                45.0,
+                52.0
+              ],
+              "child_count": 1,
+              "children": [
+                {
+                  "depth": 3,
+                  "role": "AXCheckBox",
+                  "subrole": "AXToggle",
+                  "description": "Capture Keyboard",
+                  "value": "0",
+                  "help": "Capture Keyboard",
+                  "frame": [
+                    1996.0,
+                    348.0,
+                    35.0,
+                    28.0
+                  ],
+                  "enabled": true,
+                  "child_count": 0
+                }
+              ]
+            },
+            {
+              "depth": 2,
+              "role": "AXGroup",
+              "help": "Enter resize mode",
+              "frame": [
+                2033.0,
+                336.0,
+                45.0,
+                52.0
+              ],
+              "child_count": 1,
+              "children": [
+                {
+                  "depth": 3,
+                  "role": "AXCheckBox",
+                  "subrole": "AXToggle",
+                  "description": "Resize mode",
+                  "value": "0",
+                  "help": "Enter resize mode",
+                  "frame": [
+                    2036.0,
+                    348.0,
+                    34.0,
+                    28.0
+                  ],
+                  "enabled": false,
+                  "child_count": 0
+                }
+              ]
+            },
+            {
+              "depth": 2,
+              "role": "AXGroup",
+              "frame": [
+                2078.0,
+                336.0,
+                160.0,
+                52.0
+              ],
+              "child_count": 1,
+              "children": [
+                {
+                  "depth": 3,
+                  "role": "AXRadioGroup",
+                  "frame": [
+                    2082.0,
+                    344.0,
+                    152.0,
+                    36.0
+                  ],
+                  "enabled": true,
+                  "child_count": 4,
+                  "children": [
+                    {
+                      "depth": 4,
+                      "role": "AXRadioButton",
+                      "subrole": "AXSegment",
+                      "description": "Zoom Out",
+                      "value": "0",
+                      "help": "Zoom Out",
+                      "identifier": "minus.magnifyingglass",
+                      "frame": [
+                        2082.0,
+                        344.0,
+                        38.0,
+                        36.0
+                      ],
+                      "enabled": true,
+                      "child_count": 0
+                    },
+                    {
+                      "depth": 4,
+                      "role": "AXRadioButton",
+                      "subrole": "AXSegment",
+                      "description": "Up, Right, Down, And Left Triangles In A Magnifying Glass",
+                      "value": "1",
+                      "help": "Zoom to Fit",
+                      "identifier": "arrowtriangles.up.right.down.left.magnifyingglass",
+                      "frame": [
+                        2120.0,
+                        344.0,
+                        38.0,
+                        36.0
+                      ],
+                      "enabled": true,
+                      "child_count": 0
+                    },
+                    {
+                      "depth": 4,
+                      "role": "AXRadioButton",
+                      "subrole": "AXSegment",
+                      "description": "Zoom To Actual Size",
+                      "value": "0",
+                      "help": "Physical Size",
+                      "identifier": "1.magnifyingglass",
+                      "frame": [
+                        2158.0,
+                        344.0,
+                        38.0,
+                        36.0
+                      ],
+                      "enabled": true,
+                      "child_count": 0
+                    },
+                    {
+                      "depth": 4,
+                      "role": "AXRadioButton",
+                      "subrole": "AXSegment",
+                      "description": "Zoom In",
+                      "value": "0",
+                      "help": "Zoom In",
+                      "identifier": "plus.magnifyingglass",
+                      "frame": [
+                        2196.0,
+                        344.0,
+                        38.0,
+                        36.0
+                      ],
+                      "enabled": true,
+                      "child_count": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "depth": 2,
+              "role": "AXButton",
+              "description": "Switch to compact window",
+              "help": "Switch to compact window",
+              "frame": [
+                2238.0,
+                336.0,
+                40.0,
+                52.0
+              ],
+              "enabled": true,
+              "selected": false,
+              "child_count": 0,
+              "failures": [
+                "AXSubrole: Failed(\"the accessibility API answered -25200\")"
+              ]
+            },
+            {
+              "depth": 2,
+              "role": "AXGroup",
+              "help": "More Actions",
+              "frame": [
+                2278.0,
+                336.0,
+                41.0,
+                52.0
+              ],
+              "child_count": 1,
+              "children": [
+                {
+                  "depth": 3,
+                  "role": "AXMenuButton",
+                  "title": "More Actions",
+                  "description": "More Actions",
+                  "help": "More Actions",
+                  "identifier": "ellipsis",
+                  "frame": [
+                    2281.0,
+                    348.0,
+                    30.0,
+                    28.0
+                  ],
+                  "enabled": true,
+                  "child_count": 0
+                }
+              ]
+            },
+            {
+              "depth": 2,
+              "role": "AXGroup",
+              "frame": [
+                2327.0,
+                336.0,
+                115.0,
+                52.0
+              ],
+              "child_count": 1,
+              "children": [
+                {
+                  "depth": 3,
+                  "role": "AXRadioGroup",
+                  "frame": [
+                    2327.0,
+                    344.0,
+                    111.0,
+                    36.0
+                  ],
+                  "enabled": true,
+                  "child_count": 3,
+                  "children": [
+                    {
+                      "depth": 4,
+                      "role": "AXRadioButton",
+                      "subrole": "AXSegment",
+                      "description": "Edit",
+                      "value": "0",
+                      "help": "Settings",
+                      "identifier": "slider.horizontal.3",
+                      "frame": [
+                        2327.0,
+                        344.0,
+                        37.0,
+                        36.0
+                      ],
+                      "enabled": true,
+                      "child_count": 0
+                    },
+                    {
+                      "depth": 4,
+                      "role": "AXRadioButton",
+                      "subrole": "AXSegment",
+                      "description": "Text Document",
+                      "value": "0",
+                      "help": "Reports",
+                      "identifier": "text.document",
+                      "frame": [
+                        2364.0,
+                        344.0,
+                        37.0,
+                        36.0
+                      ],
+                      "enabled": true,
+                      "child_count": 0
+                    },
+                    {
+                      "depth": 4,
+                      "role": "AXRadioButton",
+                      "subrole": "AXSegment",
+                      "description": "Info",
+                      "value": "0",
+                      "help": "Info",
+                      "identifier": "info",
+                      "frame": [
+                        2401.0,
+                        344.0,
+                        37.0,
+                        36.0
+                      ],
+                      "enabled": true,
+                      "child_count": 0
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "depth": 1,
+          "role": "AXButton",
+          "subrole": "AXCloseButton",
+          "frame": [
+            1364.0,
+            354.0,
+            16.0,
+            16.0
+          ],
+          "enabled": true,
+          "child_count": 0
+        },
+        {
+          "depth": 1,
+          "role": "AXButton",
+          "subrole": "AXFullScreenButton",
+          "help": "this button also has an action to zoom the window",
+          "frame": [
+            1410.0,
+            354.0,
+            16.0,
+            16.0
+          ],
+          "enabled": true,
+          "child_count": 1,
+          "children": [
+            {
+              "depth": 2,
+              "role": "AXGroup",
+              "frame": [
+                1411.0,
+                355.0,
+                14.0,
+                14.0
+              ],
+              "child_count": 0
+            }
+          ]
+        },
+        {
+          "depth": 1,
+          "role": "AXButton",
+          "subrole": "AXMinimizeButton",
+          "frame": [
+            1387.0,
+            354.0,
+            16.0,
+            16.0
+          ],
+          "enabled": true,
+          "child_count": 0
+        },
+        {
+          "depth": 1,
+          "role": "AXStaticText",
+          "value": "iPhone Duo",
+          "frame": [
+            1590.0,
+            336.0,
+            398.0,
+            52.0
+          ],
+          "enabled": true,
+          "child_count": 0
+        },
+        {
+          "depth": 1,
+          "role": "AXStaticText",
+          "value": "iOS 27.1",
+          "frame": [
+            1590.0,
+            336.0,
+            398.0,
+            52.0
+          ],
+          "enabled": true,
+          "child_count": 0
+        }
+      ]
+    }
+  ]
+}

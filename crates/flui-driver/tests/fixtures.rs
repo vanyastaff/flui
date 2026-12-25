@@ -49,6 +49,13 @@ pub struct Counter {
     pub probe: Probe,
 }
 
+/// The counter with a probe of its own, as a generated test starts it.
+pub fn counter() -> Counter {
+    Counter {
+        probe: Probe::default(),
+    }
+}
+
 pub struct CounterState {
     count: Signal<u32>,
     faults: Faults,

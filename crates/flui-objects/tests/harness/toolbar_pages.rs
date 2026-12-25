@@ -22,6 +22,8 @@ use flui_rendering::testing::{
 };
 use flui_semantics::SemanticsConfiguration;
 
+use super::annotated;
+
 /// The divider's colour, which no child paints.
 const LINE: Color = Color::rgb(0, 0, 250);
 
@@ -30,7 +32,7 @@ fn child(label: &'static str, width: f64, height: f64) -> TreeNode {
     let mut configuration = SemanticsConfiguration::new();
     configuration.set_label(label);
     let inner: &'static str = Box::leak(format!("{label}_box").into_boxed_str());
-    box_node(RenderSemanticsAnnotations::from_configuration(configuration).with_container(true))
+    annotated(RenderSemanticsAnnotations::from_configuration(configuration).with_container(true))
         .label(label)
         .child(box_node(RenderColoredBox::red(width, height)).label(inner))
 }

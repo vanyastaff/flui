@@ -1,23 +1,17 @@
 //! The X11 lane against a real app in a real window: the scenario app (`examples/scenario_app.rs`)
-//! launched on an X virtual framebuffer of the test's own, with a session bus and the AT-SPI bus
-//! beside it, read through AT-SPI as Orca reads it, captured through `GetImage`, and driven
-//! through XTEST.
-//!
-//! Each test starts its own Xvfb (on a display no other server holds), `dbus-daemon` and
-//! `at-spi-bus-launcher`, and turns AT-SPI on there as a screen reader does; the app and the lane
-//! are pointed at them, and the person's desktop is never touched. A host without Xvfb,
-//! `dbus-daemon` or `at-spi-bus-launcher` skips them, and fails them where `FLUI_REQUIRE_ATSPI`
-//! is set, as CI's `test` job does.
+//! launched on a desktop of the test's own (`linux_desktop`), read through AT-SPI as Orca reads
+//! it, captured through `GetImage`, and driven through XTEST.
 
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use flui_driver::lane::x11::{STOPPED_WATCHING, X11Guard, X11Lane};
-use flui_driver::lane::{ActivityGuard, Lane};
+use flui_driver::coordinates::DevicePoint;
+use flui_driver::lane::x11::held::WHEEL_STEP;
+use flui_driver::lane::x11::{STOPPED_WATCHING, X11Guard};
+use flui_driver::lane::{ActivityGuard, Delivered, Lane};
 use flui_driver::os_input::OsDevice;
 use flui_driver::protocol::input::{
-    ActionSequence, DeviceClass, InputKind, InputSource, PointerAction, PointerButton,
+    ActionSequence, DeviceClass, InputKind, InputSource, KeyAction, PointerAction, PointerButton,
     PointerDevice,
 };
 use flui_driver::protocol::report::Report;
@@ -25,295 +19,13 @@ use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wait::WaitEnd;
 use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
-use flui_driver::{
-    Driver, Error, InputPath, InputPolicy, Isolation, Launch, Locator, Scenario, WindowSpec, expect,
-};
+use flui_driver::{Driver, Error, InputPath, InputPolicy, Locator};
 
-use crate::scenarios;
-
-/// Where distributions put `at-spi-bus-launcher`.
-const LAUNCHERS: &[&str] = &[
-    "/usr/libexec/at-spi-bus-launcher",
-    "/usr/lib/at-spi2-core/at-spi-bus-launcher",
-    "/usr/lib/at-spi-bus-launcher",
-];
-
-/// How long the buses take to come up, and a launched app to show its window with content.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// The programs a desktop started, each leading a process group of its own, killed with what
-/// they started when dropped, also when the desktop fails to start.
-struct Children(Vec<Child>);
-
-impl Drop for Children {
-    fn drop(&mut self) {
-        for child in self.0.iter_mut().rev() {
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &format!("-{}", child.id())])
-                .status();
-            let _ = child.wait();
-        }
-    }
-}
-
-/// An X server, a session bus and the AT-SPI bus of the test's own.
-struct Desktop {
-    display: String,
-    bus: String,
-    _children: Children,
-    runtime: tempfile::TempDir,
-}
-
-fn available(program: &str) -> bool {
-    Command::new(program)
-        .arg("--help")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
-}
-
-fn dbus_send(bus: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new("dbus-send")
-        .env("DBUS_SESSION_BUS_ADDRESS", bus)
-        .args(["--session", "--print-reply"])
-        .args(args)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-impl Desktop {
-    /// The desktop, or `None` where a program is missing, which fails where `FLUI_REQUIRE_ATSPI`
-    /// is set.
-    fn start() -> Option<Self> {
-        let launcher = LAUNCHERS.iter().map(Path::new).find(|path| path.exists());
-        let (Some(launcher), true, true, true) = (
-            launcher,
-            available("Xvfb"),
-            available("dbus-daemon"),
-            available("dbus-send"),
-        ) else {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_ATSPI").is_none(),
-                "FLUI_REQUIRE_ATSPI is set and Xvfb, dbus-daemon, dbus-send or \
-                 at-spi-bus-launcher is missing"
-            );
-            eprintln!("skipped: no Xvfb, dbus-daemon, dbus-send or at-spi-bus-launcher");
-            return None;
-        };
-        use std::os::unix::process::CommandExt as _;
-        let runtime = tempfile::Builder::new()
-            .prefix("flui-driver-x11-")
-            .permissions(
-                <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
-            )
-            .tempdir()
-            .expect("a runtime directory");
-        let mut children = Children(Vec::new());
-        let (server, display) = flui_native::testing::xvfb::start(|command| {
-            command
-                .args(["-screen", "0", "1280x1024x24"])
-                .process_group(0);
-        })
-        .expect("Xvfb starts");
-        children.0.push(server);
-        let bus = format!("unix:path={}", runtime.path().join("bus").display());
-        let mut session = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .arg(format!("--address={bus}"))
-            .env("DISPLAY", &display)
-            .env("XDG_RUNTIME_DIR", runtime.path())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .expect("dbus-daemon starts");
-        let stdout = session.stdout.take().expect("piped");
-        children.0.push(session);
-        // The address is printed once the bus listens.
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut String::new())
-            .expect("dbus-daemon prints its address");
-        children.0.push(
-            Command::new(launcher)
-                .arg("--launch-immediately")
-                .env("DBUS_SESSION_BUS_ADDRESS", &bus)
-                .env("DISPLAY", &display)
-                .env("XDG_RUNTIME_DIR", runtime.path())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .process_group(0)
-                .spawn()
-                .expect("at-spi-bus-launcher starts"),
-        );
-        // Asked only once the launcher holds its name: asking the name before would have the bus
-        // start a second launcher.
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let owned = dbus_send(
-                &bus,
-                &[
-                    "--dest=org.freedesktop.DBus",
-                    "/org/freedesktop/DBus",
-                    "org.freedesktop.DBus.NameHasOwner",
-                    "string:org.a11y.Bus",
-                ],
-            );
-            if owned.is_some_and(|reply| reply.contains("boolean true")) {
-                break;
-            }
-            assert!(Instant::now() < deadline, "the AT-SPI bus did not come up");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        dbus_send(
-            &bus,
-            &[
-                "--dest=org.a11y.Bus",
-                "/org/a11y/bus",
-                "org.freedesktop.DBus.Properties.Set",
-                "string:org.a11y.Status",
-                "string:IsEnabled",
-                "variant:boolean:true",
-            ],
-        )
-        .expect("AT-SPI turns on");
-        Some(Self {
-            display,
-            bus,
-            _children: children,
-            runtime,
-        })
-    }
-
-    /// The scenario app `app`, built from this crate's example in its debug profile, on this
-    /// desktop.
-    fn app(&self, app: &str) -> Launch {
-        Launch::cargo_example("scenario_app")
-            .package("flui-driver")
-            .env("FLUI_DRIVER_SCENARIO_APP", app)
-            .env("DISPLAY", &self.display)
-            .env("WAYLAND_DISPLAY", "")
-            .env("DBUS_SESSION_BUS_ADDRESS", &self.bus)
-            .env("XDG_RUNTIME_DIR", self.runtime.path())
-            .connect_wait(PATIENCE)
-    }
-
-    fn lock(&self) -> PathBuf {
-        self.runtime.path().join("os-input.lock")
-    }
-
-    /// The X11 lane for the app whose process is `pid`, on this desktop.
-    fn lane(&self, pid: u32) -> X11Lane {
-        X11Lane::try_new(pid, Some(self.display.clone()), Isolation::Xvfb)
-            .expect("the lane runs on an X virtual framebuffer")
-            .with_session_bus(self.bus.clone())
-    }
-
-    /// A session of the scenario app `app` with the X11 lane attached, once the app shows its
-    /// window.
-    fn session(&self, app: &str) -> Driver {
-        let mut driver = Driver::launch(self.app(app)).expect("the scenario app starts");
-        let deadline = Instant::now() + PATIENCE;
-        while driver.windows().expect("the app answers").is_empty() {
-            assert!(
-                Instant::now() < deadline,
-                "the app showed no window with content within {PATIENCE:?}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let pid = driver.app_pid().expect("a launched app has a process");
-        driver
-            .with_os_input_lock(self.lock())
-            .with_lane(self.lane(pid))
-            .expect("the lane starts")
-    }
-
-    /// One motion through XTEST from a client other than the lane's: what another program faking
-    /// input sends.
-    fn foreign_motion(&self) {
-        foreign_motion_on(&self.display);
-    }
-}
-
-/// One motion through XTEST on `display` from a client other than the lane's.
-fn foreign_motion_on(display: &str) {
-    pointer_to(display, 7, 7);
-}
-
-/// Moves the pointer of `display` to `(x, y)` on its screen through XTEST, from a client other
-/// than the lane's.
-fn pointer_to(display: &str, x: i16, y: i16) {
-    use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::ConnectionExt as _;
-    use x11rb::protocol::xtest::ConnectionExt as _;
-    let (connection, screen) = x11rb::rust_connection::RustConnection::connect(Some(display))
-        .expect("the X server answers");
-    let root = connection.setup().roots[screen].root;
-    connection
-        .xtest_fake_input(
-            x11rb::protocol::xproto::MOTION_NOTIFY_EVENT,
-            0,
-            x11rb::CURRENT_TIME,
-            root,
-            x,
-            y,
-            0,
-        )
-        .expect("request");
-    connection
-        .get_input_focus()
-        .expect("request")
-        .reply()
-        .expect("a round trip");
-}
-
-/// Waits for the app's window to show its controls.
-fn shown(driver: &mut Driver) {
-    let mut window = driver.main_window().expect("the app shows a window");
-    expect(window.locate(Locator::identifier("like")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the gallery shows its like button");
-}
-
-fn find<'a>(
-    nodes: &'a [flui_driver::protocol::tree::Node],
-    automation_id: &str,
-) -> Option<&'a flui_driver::protocol::tree::Node> {
-    nodes.iter().find_map(|node| {
-        if node.automation_id.as_deref() == Some(automation_id) {
-            Some(node)
-        } else {
-            find(&node.children, automation_id)
-        }
-    })
-}
-
-/// A certification run of `scenario` named `name`, taking `devices`, on `driver`.
-fn certify(driver: &mut Driver, name: &str, devices: &[OsDevice]) {
-    let scale = driver
-        .main_window()
-        .and_then(|mut window| window.placement())
-        .expect("a placement")
-        .scale;
-    driver
-        .declare(
-            Scenario::new(name)
-                .window(WindowSpec::new(
-                    f64::from(scenarios::WINDOW.0),
-                    f64::from(scenarios::WINDOW.1),
-                    scale,
-                ))
-                .takes(devices.iter().copied(), Duration::from_secs(20))
-                .certification(),
-        )
-        .expect("the window is the scenario's");
-    assert_eq!(driver.input_policy(), InputPolicy::require(InputPath::Os));
-}
+use crate::linux_desktop::{Desktop, app_window, foreign_motion_on, give_keyboard, pointer_to};
+use crate::scenarios::{self, certify};
+use crate::trees::find;
+use crate::waits::{holds, is_named, shows, started};
+use flui_testing::scenario::matcher::name;
 
 fn failed(report: &Report) -> Vec<&flui_driver::protocol::report::Check> {
     report
@@ -323,16 +35,32 @@ fn failed(report: &Report) -> Vec<&flui_driver::protocol::report::Check> {
         .collect()
 }
 
+/// The scenarios the headless tests run pass unchanged in the app's own window: through the
+/// agent's synthetic input, and through the X server's, as a person's hand sends it.
+#[test]
+fn one_list_of_scenarios_runs_in_the_window_and_through_the_x_server() {
+    let Some(desktop) = Desktop::start() else {
+        return;
+    };
+    for path in [InputPath::Synthetic, InputPath::Os] {
+        crate::device::run_each(|| {
+            desktop
+                .session("controls")
+                .with_input_policy(InputPolicy::require(path))
+        });
+    }
+}
+
 #[test]
 fn at_spi_reads_and_invokes_the_app_as_a_screen_reader_does() {
     let Some(desktop) = Desktop::start() else {
         return;
     };
     let mut driver = desktop.session("controls");
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let tree = window.os_tree().expect("AT-SPI reads the window");
-    let like = find(&tree.roots, "like").expect("AT-SPI shows like");
+    let like = find(&tree, "like").expect("AT-SPI shows like");
     assert_eq!(like.role, Role::Button, "{like:?}");
     assert_eq!(like.native_role, "button");
     assert_eq!(like.name.as_deref(), Some("Like"));
@@ -346,11 +74,12 @@ fn at_spi_reads_and_invokes_the_app_as_a_screen_reader_does() {
         projection.os
     );
     window.os_invoke("like").expect("AT-SPI clicks like");
-    expect(window.locate(Locator::identifier("likes")))
-        .to_have_name("Likes: 1")
-        .expect("the action reached the app");
+    shows(&mut driver, Locator::identifier("likes"), name("Likes: 1"));
     assert!(matches!(
-        window.os_invoke("nothing-here"),
+        driver
+            .main_window()
+            .expect("a window")
+            .os_invoke("nothing-here"),
         Err(Error::NotFound { .. })
     ));
 }
@@ -361,11 +90,7 @@ fn every_role_reads_back_as_its_at_spi_role() {
         return;
     };
     let mut driver = desktop.session("roles");
-    let mut window = driver.main_window().expect("a window");
-    expect(window.locate(Locator::named("button fixture")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the roles page shows");
+    started(&mut driver, Locator::named("button fixture"));
     let mut report = Report::new();
     driver.run_scenario(&mut report, "roles", scenarios::roles);
     assert_eq!(report.verdict(), Verdict::Pass, "{:#?}", failed(&report));
@@ -422,7 +147,7 @@ fn the_server_captures_the_apps_window_alone() {
         return;
     };
     let mut driver = desktop.session("controls");
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let placement = window.placement().expect("a placement");
     // The app maps its window after the first frame presented, and X keeps nothing a client drew
@@ -449,14 +174,14 @@ fn the_server_captures_the_apps_window_alone() {
 #[test]
 fn the_app_draws_again_what_another_window_uncovers() {
     use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, MapState, WindowClass};
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
     // Drawn by nothing in the scenario app.
     const COVER: [u8; 4] = [255, 0, 255, 255];
     let Some(desktop) = Desktop::start() else {
         return;
     };
     let mut driver = desktop.session("controls");
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     // The pointer off the window and the cover, so no hover gives the app a repaint of its own.
     pointer_to(&desktop.display, 1279, 1023);
@@ -468,26 +193,7 @@ fn the_app_draws_again_what_another_window_uncovers() {
     let (server, screen) = x11rb::rust_connection::RustConnection::connect(Some(&desktop.display))
         .expect("the X server answers");
     let root = &server.setup().roots[screen];
-    // The app's window is the one top-level window shown on this server, which no window manager
-    // reparents.
-    let shown_windows: Vec<_> = server
-        .query_tree(root.root)
-        .expect("request")
-        .reply()
-        .expect("the tree")
-        .children
-        .into_iter()
-        .filter(|&child| {
-            server
-                .get_window_attributes(child)
-                .expect("request")
-                .reply()
-                .is_ok_and(|attributes| attributes.map_state == MapState::VIEWABLE)
-        })
-        .collect();
-    let [app] = shown_windows[..] else {
-        panic!("one window shown on the server: {shown_windows:?}");
-    };
+    let app = app_window(&server, screen);
     let at = server
         .get_geometry(app)
         .expect("request")
@@ -586,6 +292,7 @@ fn the_lanes_check_refuses_what_xtest_cannot_send_or_the_desktop_takes() {
         pointer: "touch".into(),
         device: PointerDevice::Touch,
         button: PointerButton::Primary,
+        at: DevicePoint::new(10, 10),
     }];
     let refused = lane.check(&touch);
     assert!(
@@ -597,7 +304,7 @@ fn the_lanes_check_refuses_what_xtest_cannot_send_or_the_desktop_takes() {
         "{refused:?}"
     );
     let endless_scroll = [OsEvent::Scroll {
-        at: flui_driver::coordinates::DevicePoint::new(10, 10),
+        at: DevicePoint::new(10, 10),
         delta_x: 0,
         delta_y: i32::MAX,
     }];
@@ -643,7 +350,7 @@ fn the_conformance_scenario_runs_through_the_os_lane() {
         return;
     };
     let mut driver = desktop.session("controls");
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     certify(&mut driver, "conformance", &[OsDevice::Mouse]);
     let mut report = Report::new();
     driver.run_scenario(&mut report, "conformance", scenarios::conformance);
@@ -661,7 +368,7 @@ fn the_conformance_scenario_runs_through_the_os_lane() {
 #[test]
 fn the_device_check_scenarios_run_through_the_os_lane() {
     type ScenarioFn = fn(&mut Driver, &mut Report) -> flui_driver::Result<()>;
-    let rows: [(&str, &str, ScenarioFn, &[OsDevice], Verdict); 4] = [
+    let rows: [(&str, &str, ScenarioFn, &[OsDevice], Verdict); 5] = [
         (
             "x11-gallery",
             "controls",
@@ -693,6 +400,13 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
             "notes",
             scenarios::notes,
             &[OsDevice::Keyboard, OsDevice::Mouse],
+            Verdict::Pass,
+        ),
+        (
+            "x11-keyboard",
+            "keys",
+            scenarios::keyboard,
+            &[OsDevice::Keyboard],
             Verdict::Pass,
         ),
     ];
@@ -734,7 +448,7 @@ fn a_foreign_motion_mid_run_ends_it_and_releases_its_button() {
     let mut driver = desktop
         .session("controls")
         .with_input_policy(InputPolicy::require(InputPath::Os));
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let pad = scenarios::point_of(&mut driver, "pad").expect("the pad shows");
     let held = ActionSequence::new(vec![InputSource::Pointer {
         id: "mouse".to_owned(),
@@ -792,8 +506,8 @@ fn a_foreign_motion_mid_run_ends_it_and_releases_its_button() {
 }
 
 /// A launched app ends with its session, and lives as long as the session even when the thread
-/// that launched it ended first: the parent-death signal that ends it with the driver is tied to
-/// a thread the session keeps, not to the caller's.
+/// that launched it ended first: what ends it with the driver is tied to the driver's process, not
+/// to a thread.
 #[test]
 fn a_launched_app_lives_as_long_as_its_session_whatever_thread_launched_it() {
     let Some(desktop) = Desktop::start() else {
@@ -830,4 +544,417 @@ fn zombie(pid: u32) -> bool {
                 .and_then(|(_, rest)| rest.split_whitespace().next().map(|state| state == "Z"))
         })
         .unwrap_or(true)
+}
+
+/// The lane as it stands between a sequence's move to the scenario app's pad and its press there:
+/// the pointer on the pad, the app holding the keyboard.
+struct OnThePad {
+    driver: Driver,
+    lane: flui_driver::lane::x11::X11Lane,
+    at: DevicePoint,
+    // The desktop outlives the app and the lane on it.
+    desktop: Desktop,
+}
+
+impl OnThePad {
+    fn start() -> Option<Self> {
+        let desktop = Desktop::start()?;
+        let mut driver = desktop.session("controls");
+        started(&mut driver, Locator::identifier("like"));
+        let pad = scenarios::point_of(&mut driver, "pad").expect("the pad shows");
+        let placement = driver
+            .main_window()
+            .and_then(|mut window| window.placement())
+            .expect("a placement");
+        let mut lane = desktop.lane(driver.app_pid().expect("a launched app has a process"));
+        // The app answers before the server shows its window, which the lane alone does not wait for.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let geometry = loop {
+            match lane.locate_window(&placement) {
+                Err(Error::NotFound { .. }) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                located => break located.expect("the window is found"),
+            }
+        };
+        let at = flui_driver::coordinates::to_device(&geometry, pad).expect("the pad is inside");
+        lane.guard()
+            .expect("the lane has a guard")
+            .arm()
+            .expect("the guard watches");
+        lane.send(&OsEvent::PointerMove {
+            pointer: "mouse".to_owned(),
+            device: PointerDevice::Mouse,
+            to: at,
+        })
+        .expect("the pointer moves to the pad");
+        give_keyboard(&desktop.display);
+        Some(Self {
+            driver,
+            lane,
+            at,
+            desktop,
+        })
+    }
+
+    fn press(&mut self) -> flui_driver::Result<()> {
+        let (pointer, device, at) = ("mouse".to_owned(), PointerDevice::Mouse, self.at);
+        self.lane.send(&OsEvent::PointerDown {
+            pointer,
+            device,
+            button: PointerButton::Primary,
+            at,
+        })
+    }
+
+    fn release(&mut self) -> flui_driver::Result<()> {
+        let (pointer, device, at) = ("mouse".to_owned(), PointerDevice::Mouse, self.at);
+        self.lane.send(&OsEvent::PointerUp {
+            pointer,
+            device,
+            button: PointerButton::Primary,
+            at,
+        })
+    }
+
+    /// Turn the wheel down over the pad by `clicks`.
+    fn turn(&mut self, clicks: i32) -> flui_driver::Result<()> {
+        self.lane.send(&OsEvent::Scroll {
+            at: self.at,
+            delta_x: 0,
+            delta_y: clicks * WHEEL_STEP,
+        })
+    }
+
+    fn pad_shows(&mut self, name: &str) {
+        holds(&mut self.driver, is_named(Locator::identifier("pad"), name))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
+
+/// A window of another client over the pad, on a connection of its own that hears what presses it.
+struct Cover {
+    server: x11rb::rust_connection::RustConnection,
+    root: u32,
+    window: u32,
+}
+
+impl Cover {
+    /// The window, not shown yet.
+    fn over(display: &str, at: DevicePoint) -> Self {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::{
+            ConnectionExt as _, CreateWindowAux, EventMask, WindowClass,
+        };
+        let (server, screen) = x11rb::rust_connection::RustConnection::connect(Some(display))
+            .expect("the X server answers");
+        let (root, depth) = {
+            let root = &server.setup().roots[screen];
+            (root.root, root.root_depth)
+        };
+        let window = server.generate_id().expect("an id");
+        server
+            .create_window(
+                depth,
+                window,
+                root,
+                i16::try_from(at.x - 20).expect("on the screen"),
+                i16::try_from(at.y - 20).expect("on the screen"),
+                40,
+                40,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new()
+                    .override_redirect(1)
+                    .event_mask(EventMask::BUTTON_PRESS),
+            )
+            .expect("request");
+        let cover = Self {
+            server,
+            root,
+            window,
+        };
+        cover.answered();
+        cover
+    }
+
+    fn show(&self) {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        self.server.map_window(self.window).expect("request");
+        self.answered();
+    }
+
+    /// Shows itself once a button of any device goes down, within ten seconds.
+    fn show_at_a_press(&self) {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
+        self.server
+            .xinput_xi_query_version(2, 2)
+            .expect("request")
+            .reply()
+            .expect("XInput 2");
+        self.server
+            .xinput_xi_select_events(
+                self.root,
+                &[xinput::EventMask {
+                    deviceid: u16::from(xinput::Device::ALL_MASTER),
+                    mask: vec![XIEventMask::RAW_BUTTON_PRESS],
+                }],
+            )
+            .expect("request");
+        self.answered();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            match self.server.poll_for_event().expect("the connection holds") {
+                Some(Event::XinputRawButtonPress(_)) => return self.show(),
+                Some(_) => {}
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }
+
+    /// The presses it took.
+    fn presses(&self) -> usize {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::Event;
+        self.answered();
+        std::iter::from_fn(|| self.server.poll_for_event().expect("the connection holds"))
+            .filter(|event| matches!(event, Event::ButtonPress(_)))
+            .count()
+    }
+
+    fn answered(&self) {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        self.server
+            .get_input_focus()
+            .expect("request")
+            .reply()
+            .expect("a round trip");
+    }
+}
+
+/// A window that came over the point after the pointer moved there takes neither a press nor a turn
+/// of the wheel: the lane reads what is under the pointer again before each button goes down, for
+/// the server presses there whatever window the lane means.
+#[test]
+fn a_window_that_came_over_the_point_takes_no_press_and_no_turn_of_the_wheel() {
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let cover = Cover::over(&pad.desktop.display, pad.at);
+    cover.show();
+    let pressed = pad.press();
+    let turned = pad.turn(1);
+    for refused in [pressed, turned] {
+        assert!(
+            matches!(refused, Err(Error::OutsideTarget { .. })),
+            "{refused:?}"
+        );
+    }
+    pad.lane.release_all().expect("nothing is held");
+    assert_eq!(cover.presses(), 0, "the window over the pad was pressed");
+}
+
+/// A window that opens during a long turn of the wheel ends it: the checks of a press precede each
+/// click. The click that was past its checks as the window opened may still land on it, for no
+/// client can hold the stacking still.
+#[test]
+fn a_window_that_opens_during_a_turn_of_the_wheel_ends_it() {
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let cover = Cover::over(&pad.desktop.display, pad.at);
+    let (turned, pressed) = std::thread::scope(|scope| {
+        let covering = scope.spawn(|| {
+            cover.show_at_a_press();
+            cover
+        });
+        let turned = pad.turn(500);
+        pad.lane.release_all().expect("nothing is held");
+        (turned, covering.join().expect("the cover shows").presses())
+    });
+    assert!(
+        matches!(turned, Err(Error::OutsideTarget { .. })),
+        "{turned:?}"
+    );
+    assert!(
+        pressed <= 1,
+        "{pressed} clicks reached the window over the pad"
+    );
+}
+
+/// A press and its release act at the point the sequence put the pointer at, though a turn of the
+/// wheel elsewhere or a warp by the app moved the server's one pointer in between.
+#[test]
+fn a_press_acts_at_its_point_whatever_moved_the_pointer_since() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let elsewhere = OsEvent::Scroll {
+        at: DevicePoint::new(pad.at.x, pad.at.y - 80),
+        delta_x: 0,
+        delta_y: 40,
+    };
+    pad.lane.send(&elsewhere).expect("the wheel turned");
+    pad.press().expect("the pad is pressed");
+    pad.release().expect("the pad is released");
+    pad.pad_shows("Pad: 1");
+
+    let (server, screen) =
+        x11rb::rust_connection::RustConnection::connect(Some(&pad.desktop.display))
+            .expect("the X server answers");
+    let root = server.setup().roots[screen].root;
+    let pointer = || {
+        let reply = server
+            .query_pointer(root)
+            .expect("request")
+            .reply()
+            .expect("where the pointer is");
+        DevicePoint::new(i32::from(reply.root_x), i32::from(reply.root_y))
+    };
+    pad.press().expect("the pad is pressed again");
+    server
+        .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 3, 3)
+        .expect("request");
+    assert_eq!(pointer(), DevicePoint::new(3, 3), "the pointer was warped");
+    pad.release().expect("the pad is released");
+    assert_eq!(pointer(), pad.at, "the release acts at its point");
+}
+
+/// The app hears the end of a press whatever came over it: a window that covers the point and
+/// takes the keyboard does not hold the release back.
+#[test]
+fn a_release_is_sent_under_a_window_that_took_the_keyboard() {
+    use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus};
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let cover = Cover::over(&pad.desktop.display, pad.at);
+    pad.press().expect("the pad is pressed");
+    cover.show();
+    cover
+        .server
+        .set_input_focus(InputFocus::POINTER_ROOT, cover.window, x11rb::CURRENT_TIME)
+        .expect("request");
+    cover.answered();
+    pad.release().expect("the release is sent");
+    pad.pad_shows("Pad: 1");
+}
+
+/// A person who moves the mouse between the lane's move and its press is not fought for the
+/// pointer: the press is not sent and the run ends as theirs.
+#[test]
+fn a_person_who_moves_the_mouse_before_a_press_ends_the_run() {
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    foreign_motion_on(&pad.desktop.display);
+    let refused = pad.press();
+    assert!(
+        matches!(refused, Err(Error::InterruptedByUser { .. })),
+        "{refused:?}"
+    );
+    pad.pad_shows("Pad: 0");
+}
+
+/// A window that moved after the lane located it is not pressed at a point computed for its old
+/// place, where another control may be by now.
+#[test]
+fn a_window_that_moved_since_it_was_located_is_not_pressed() {
+    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let (server, screen) =
+        x11rb::rust_connection::RustConnection::connect(Some(&pad.desktop.display))
+            .expect("the X server answers");
+    let app = app_window(&server, screen);
+    server
+        .configure_window(app, &ConfigureWindowAux::new().x(9).y(0))
+        .expect("request");
+    server
+        .get_input_focus()
+        .expect("request")
+        .reply()
+        .expect("a round trip");
+    let refused = pad.press();
+    assert!(matches!(refused, Err(Error::Busy { .. })), "{refused:?}");
+    pad.pad_shows("Pad: 0");
+}
+
+/// A second press of a key that is down reaches the app as the repeat of the key held: the server drops such a
+/// press, so the lane waits for the repeat of its own.
+#[test]
+fn a_second_press_of_a_held_key_reaches_the_app_as_a_repeat() {
+    let Some(desktop) = Desktop::start() else {
+        return;
+    };
+    let mut driver = desktop
+        .session("controls")
+        .with_input_policy(InputPolicy::require(InputPath::Os));
+    started(&mut driver, Locator::identifier("like"));
+    let journal = |driver: &mut Driver| {
+        let mut window = driver.main_window().expect("a window");
+        window.journal().expect("the journal").entries
+    };
+    let since = journal(&mut driver).last().map_or(0, |entry| entry.seq);
+    let key = || "j".to_owned();
+    driver
+        .main_window()
+        .expect("a window")
+        .perform(ActionSequence::new(vec![InputSource::Keys {
+            id: "test.held".to_owned(),
+            actions: vec![
+                KeyAction::Down { key: key() },
+                KeyAction::Down { key: key() },
+                KeyAction::Down { key: key() },
+                KeyAction::Up { key: key() },
+            ],
+        }]))
+        .expect("the keys are sent");
+    let count = |kind| {
+        let entries = journal(&mut driver);
+        let mut told = entries.iter().filter(|entry| entry.seq > since);
+        told.by_ref().filter(|entry| entry.kind == kind).count()
+    };
+    let [downs, ups] = [InputKind::KeyDown, InputKind::KeyUp].map(count);
+    assert!(downs >= 3, "a press and its two repeats, not {downs}");
+    assert_eq!(ups, 1);
+}
+
+/// A repeat goes to the window that has the keyboard when it comes, so one that another window took meanwhile is
+/// refused and not said to have reached the app.
+#[test]
+fn a_repeat_awaited_while_another_window_takes_the_keyboard_is_refused() {
+    use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus};
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let cover = Cover::over(&pad.desktop.display, pad.at);
+    let down = OsEvent::KeyDown("j".to_owned());
+    pad.lane.send(&down).expect("the key goes down");
+    // The server's first repeat comes 660 ms after the press.
+    let taker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        cover.show();
+        cover
+            .server
+            .set_input_focus(InputFocus::POINTER_ROOT, cover.window, x11rb::CURRENT_TIME)
+            .expect("request");
+        cover.answered();
+        cover
+    });
+    let mut delivered = Delivered::default();
+    let refused = pad.lane.send_counted(&down, &mut delivered);
+    let _cover = taker.join().expect("the other window took the keyboard");
+    assert!(
+        matches!(refused, Err(Error::NotForeground { .. })),
+        "{refused:?}"
+    );
+    assert!(delivered.effect(1).is_none(), "nothing reached the app");
+    pad.lane.release_all().expect("the key is released");
 }

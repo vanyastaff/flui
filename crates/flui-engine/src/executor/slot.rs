@@ -1,26 +1,10 @@
 //! Slot identity: the generational key a presentation's slot carries, and the
 //! mint the owner issues it from (ADR-0305 §3).
 
-use flui_foundation::{GenId, Marker, generation::GenSlots};
+use flui_foundation::generation::GenSlots;
 
+pub use crate::device::slot::{SlotDomain, SlotId};
 use crate::error::{Error, Result};
-
-/// The slot domain of [`SlotId`].
-#[derive(Debug)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "an uninhabited slot domain marker has no variants"
-)]
-pub enum SlotDomain {}
-
-impl Marker for SlotDomain {}
-
-/// A presentation's slot in the raster executor: a generational key, so an id
-/// kept after its slot detached never names the slot's next occupant.
-///
-/// The owner mints it ([`mint_slot`](super::RasterSender::mint_slot)),
-/// so attaching never waits for the raster side.
-pub type SlotId = GenId<SlotDomain>;
 
 /// Issues slot ids: a generational key per index, an index reused only once
 /// its id is released, and an index whose generation is spent retired.

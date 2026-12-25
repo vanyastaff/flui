@@ -1,0 +1,94 @@
+//! The inspector as a program: `flui inspect` builds and starts it.
+//!
+//! `flui-inspector [--session FILE]` looks into the app of the session FILE, `-` for the one on
+//! standard input, or else into the app `flui run --agent` started in the project around the
+//! working directory. The file is read anew for each connection, so the next run of the app is
+//! looked into as it comes.
+//!
+//! `flui-inspector --trace DIR` plays the trace in the directory DIR.
+
+use std::ffi::OsString;
+use std::io;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use flui::app::{AppConfig, decode_window_icon};
+use flui::prelude::{Application, View};
+use flui_driver::session::Credentials;
+use flui_inspector::{Inspector, Player, Recording, Subject};
+
+const USAGE: &str = "usage: flui-inspector [--session FILE | --trace DIR]";
+
+/// What to look into.
+#[derive(Debug, Clone)]
+enum Shown {
+    /// The app this file names, or the one a client finds by itself.
+    File(Option<PathBuf>),
+    /// The app that standard input named.
+    Told(Credentials),
+    /// The trace in this directory.
+    Trace(PathBuf),
+}
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+fn main() -> ExitCode {
+    let shown = match shown(std::env::args_os().skip(1)) {
+        Ok(shown) => shown,
+        Err(why) => {
+            eprintln!("flui-inspector: {why}");
+            return ExitCode::from(2);
+        }
+    };
+    match show(shown) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("flui-inspector: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Shows `shown` in a window until that is closed.
+fn show(shown: Shown) -> Result<(), Error> {
+    let find: Box<dyn Fn() -> Result<Credentials, Error> + Send + Sync> = match shown {
+        Shown::Trace(dir) => {
+            let recording = Recording::open(&dir)?;
+            let title = format!("{} - FLUI Inspector", recording.name());
+            return run(&title, Player::new(recording));
+        }
+        Shown::File(file) => Box::new(move || Ok(Credentials::find(file.as_deref())?)),
+        Shown::Told(app) => Box::new(move || Ok(app.clone())),
+    };
+    let inspector = Inspector::new(move || {
+        let app = find()?;
+        Ok::<_, Error>(Subject::connect(&app.endpoint, &app.token)?)
+    });
+    run("FLUI Inspector", inspector)
+}
+
+/// Shows `view` in a window called `title` until that is closed.
+fn run(title: &str, view: impl View + Clone + 'static) -> Result<(), Error> {
+    let icon = decode_window_icon(include_bytes!("../../../assets/brand/flui.ico"))?;
+    let config = AppConfig::new().title(title).size(1280, 800).icon(icon);
+    Application::new().config(config).run(view)?;
+    Ok(())
+}
+
+/// What the arguments `args` name.
+fn shown(mut args: impl Iterator<Item = OsString>) -> Result<Shown, Error> {
+    let Some(flag) = args.next() else {
+        return Ok(Shown::File(None));
+    };
+    let (Some(named), None) = (args.next(), args.next()) else {
+        return Err(USAGE.into());
+    };
+    match flag.to_str() {
+        Some("--session") if named == "-" => {
+            Ok(Shown::Told(serde_json::from_reader(io::stdin().lock())?))
+        }
+        Some("--session") => Ok(Shown::File(Some(named.into()))),
+        Some("--trace") => Ok(Shown::Trace(named.into())),
+        _ => Err(USAGE.into()),
+    }
+}

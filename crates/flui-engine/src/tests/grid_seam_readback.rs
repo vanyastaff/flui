@@ -1,13 +1,13 @@
 //! A draw beside a fitted rectangle fill leaves no seam and no overlap at a fractional device
 //! position (ADR-0425 §4): gradient and image fills, image regions, repeated images,
-//! nine-slices, rings, strokes of a rectangle and hairlines each fit their edges where the fill
-//! beside them fits its own.
+//! nine-slices, rings, strokes of a rectangle, hairlines and backdrops each fit their edges
+//! where the fill beside them fits its own.
 
-use flui_foundation::geometry::{Offset, Point, RRect, Rect};
-use flui_layer::SceneBuilder;
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
+use flui_layer::{BackdropFilterLayer, SceneBuilder, TransformLayer};
 use flui_painting::{
     Canvas,
-    paint::{Image, ImageRepeat, Paint, Shader, TileMode},
+    paint::{BlendMode, ColorMatrix, Image, ImageFilter, ImageRepeat, Paint, Shader, TileMode},
     styling::Color,
 };
 
@@ -91,8 +91,7 @@ fn a_gradient_fill_meets_a_fitted_fill() {
         Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(
             Offset::new(0.0, 0.0),
             Offset::new(1.5, 0.0),
-            vec![Color::GREEN, Color::GREEN],
-            None,
+            [Color::GREEN, Color::GREEN],
             TileMode::Clamp,
         ))
     };
@@ -263,5 +262,48 @@ fn a_hairline_is_the_row_that_holds_its_centre_line() {
         &bytes,
         (1..6).map(|y| (4, y)),
         &[RED, RED, GREEN, BLACK, BLACK],
+    );
+}
+
+/// At a scale of 1.5 a red fill that ends at the logical 3 fits the device 4.5 to 5, and a
+/// backdrop that starts there and turns what it covers green starts at 5 with it: columns 0
+/// to 4 are red and 5 to 8 green. A hard clip of the box as it stands keeps column 4, whose
+/// centre lies on its left edge, so a frosted panel would end a pixel off its own tint.
+#[test]
+fn a_backdrop_starts_where_a_fitted_fill_ends() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, f64::from(SIZE.0), f64::from(SIZE.1)),
+        &Paint::fill(Color::BLACK),
+    );
+    canvas.draw_rect(
+        Rect::from_ltrb(0.0, 0.0, 3.0, 5.0),
+        &Paint::fill(Color::RED),
+    );
+    let mut builder = SceneBuilder::new();
+    builder.push_transform(TransformLayer::at_rest(Matrix4::scaling(1.5, 1.5, 1.0)));
+    builder.add_picture(canvas.finish());
+    builder.add(BackdropFilterLayer::new(
+        ImageFilter::Matrix(ColorMatrix::new([
+            0.0, 0.0, 0.0, 0.0, 0.0, // red
+            0.0, 0.0, 0.0, 0.0, 1.0, // green
+            0.0, 0.0, 0.0, 0.0, 0.0, // blue
+            0.0, 0.0, 0.0, 1.0, 0.0, // alpha
+        ])),
+        BlendMode::SrcOver,
+        Rect::from_ltrb(3.0, 0.0, 6.0, 5.0),
+    ));
+    builder.pop();
+    let bytes = renderer
+        .render_scene(&builder.build(), SIZE)
+        .expect("the scene renders");
+    assert_line(
+        "backdrop",
+        &bytes,
+        row(10),
+        &[RED, RED, RED, RED, RED, GREEN, GREEN, GREEN, GREEN, BLACK],
     );
 }

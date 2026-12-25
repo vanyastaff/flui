@@ -246,15 +246,7 @@ mod sealed {
         }
 
         fn is_finite(&self) -> bool {
-            self.rect.is_finite()
-                && [
-                    self.top_left,
-                    self.top_right,
-                    self.bottom_right,
-                    self.bottom_left,
-                ]
-                .iter()
-                .all(|radius| radius.x.is_finite() && radius.y.is_finite())
+            RRect::is_finite(self)
         }
 
         fn contains(&self, at: Point) -> bool {
@@ -270,8 +262,7 @@ mod sealed {
     }
 }
 
-/// The clip shapes a [`RenderSliverClip`] takes: a rectangle and a rounded rectangle, the shape
-/// parameters of `RenderClipRect` and `RenderClipRRect`.
+/// The clip shapes a [`RenderSliverClip`] takes: a rectangle and a rounded rectangle.
 ///
 /// Sealed: only these two shapes implement it.
 pub trait SliverClipGeometry: sealed::SliverClipShape {}

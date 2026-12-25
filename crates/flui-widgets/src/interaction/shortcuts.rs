@@ -25,6 +25,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_interaction::focus::{FocusNode, KeyEventResult};
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{
@@ -35,13 +36,15 @@ use flui_view::prelude::*;
 use flui_view::{EventContext, EventOutcome};
 
 use super::actions::{
-    Actions, ActivateIntent, ActivationPressIntent, BackIntent, CopySelectionTextIntent,
-    DirectionalFocusAction, DirectionalFocusIntent, DismissIntent, EnclosingActions, Intent,
-    NextFocusAction, NextFocusIntent, PasteTextIntent, PreviousFocusAction, PreviousFocusIntent,
-    SelectAllTextIntent, ShowContextMenuIntent, chain_at, platform_at, resolve,
+    Actions, ActivateIntent, ActivationPressIntent, AppleTextKey, AppleTextKeyIntent, BackIntent,
+    CopySelectionTextIntent, DirectionalFocusAction, DirectionalFocusIntent, DismissIntent,
+    EnclosingActions, Intent, NextFocusAction, NextFocusIntent, PasteTextIntent,
+    PreviousFocusAction, PreviousFocusIntent, SelectAllTextIntent, ShowContextMenuIntent,
+    TextHistoryIntent, chain_at, platform_at, resolve,
 };
 use super::focus::Focus;
-use crate::support::{command_modifiers, event_callback};
+use crate::support::command_modifiers;
+use flui_view::handler::event_callback;
 
 /// A callback bound to a [`SingleActivator`] in [`CallbackShortcuts`]: it
 /// receives the key event's [`EventContext`] (ADR-0086).
@@ -342,14 +345,17 @@ fn trigger_matches(trigger: &Key, pressed: &Key) -> bool {
 pub struct CallbackShortcuts {
     bindings: Vec<(SingleActivator, ShortcutCallback)>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl CallbackShortcuts {
     /// A shortcut boundary around `child` with no bindings yet.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             bindings: Vec::new(),
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -357,6 +363,7 @@ impl CallbackShortcuts {
     /// ignored. It runs inside the key event's dispatch and receives its
     /// `ctx`, so it writes signals like any other event callback (ADR-0086).
     #[must_use]
+    #[track_caller]
     pub fn binding<F, R>(mut self, activator: SingleActivator, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -385,6 +392,10 @@ impl std::fmt::Debug for CallbackShortcuts {
 impl View for CallbackShortcuts {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateless(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -443,16 +454,20 @@ pub struct Shortcuts {
     /// Bindings resolved by the focused widget's convention, and the
     /// platform they follow where the focused node records none.
     by_convention: Option<(Rc<ConventionBindings>, TargetPlatform)>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Shortcuts {
     /// A shortcut boundary around `child` with no bindings yet.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             bindings: Vec::new(),
             child: BoxedView::new(child.into_view()),
             focus_node: None,
             by_convention: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -599,9 +614,10 @@ impl ViewState<Shortcuts> for ShortcutsState {
 /// Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS and iOS) copy, cut and paste in
 /// the focused text field ([`CopySelectionTextIntent`], [`PasteTextIntent`]),
 /// and Ctrl+A (Cmd+A on Apple platforms) selects all its text
-/// ([`SelectAllTextIntent`]).
+/// ([`SelectAllTextIntent`]). Ctrl+Z undoes, Ctrl+Shift+Z and Ctrl+Y redo
+/// ([`TextHistoryIntent`]; Cmd+Z and Cmd+Shift+Z on Apple platforms).
 ///
-/// The chords that differ by platform (select all, the clipboard, back and
+/// The chords that differ by platform (select all, the clipboard, undo, back and
 /// the context menu) follow the
 /// [`PlatformConvention`](flui_view::environment::PlatformConvention) the
 /// focused widget is built under, so a subtree that names another platform
@@ -633,14 +649,18 @@ impl ViewState<Shortcuts> for ShortcutsState {
 #[derive(Clone, Debug, StatefulView)]
 pub struct DefaultFocusTraversal {
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl DefaultFocusTraversal {
     /// Wrap `child` in the standard traversal shortcuts and actions.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -881,7 +901,64 @@ fn convention_bindings(platform: TargetPlatform) -> Vec<Binding> {
         };
         bindings.push((activator, intent));
     }
+    for (activator, intent) in history_activators(platform) {
+        bindings.push((activator, Rc::new(intent)));
+    }
+    if matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS) {
+        for (activator, intent) in apple_text_activators() {
+            bindings.push((activator, Rc::new(intent)));
+        }
+    }
     bindings
+}
+
+/// The chords that undo and redo on `platform`: Cmd+Z and Cmd+Shift+Z on macOS and iOS, Control
+/// elsewhere, where Ctrl+Y redoes too.
+fn history_activators(platform: TargetPlatform) -> Vec<(SingleActivator, TextHistoryIntent)> {
+    let chord = |key| command_activator(platform, key);
+    let mut chords = vec![
+        (chord("z"), TextHistoryIntent::Undo),
+        (chord("z").shift(), TextHistoryIntent::Redo),
+    ];
+    if !matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS) {
+        chords.push((chord("y"), TextHistoryIntent::Redo));
+    }
+    chords
+}
+
+/// The Control chords every text field of macOS and iOS answers, those of the Cocoa text
+/// system's standard key bindings; with Shift a motion extends the selection.
+fn apple_text_activators() -> Vec<(SingleActivator, AppleTextKeyIntent)> {
+    use AppleTextKey::{Kill, Named, OpenLine, ParagraphEnd, Step, Transpose, Yank};
+    let chord = |key| SingleActivator::character(key).control();
+    let motions = [
+        ("a", ParagraphEnd { forward: false }),
+        ("e", ParagraphEnd { forward: true }),
+        ("b", Step { forward: false }),
+        ("f", Step { forward: true }),
+        ("p", Named(NamedKey::ArrowUp)),
+        ("n", Named(NamedKey::ArrowDown)),
+        ("v", Named(NamedKey::PageDown)),
+    ];
+    let edits = [
+        ("h", Named(NamedKey::Backspace)),
+        ("d", Named(NamedKey::Delete)),
+        ("k", Kill),
+        ("y", Yank),
+        ("t", Transpose),
+        ("o", OpenLine),
+    ];
+    let plain = motions.into_iter().chain(edits);
+    let extending = motions.into_iter();
+    plain
+        .map(|(letter, key)| (chord(letter), AppleTextKeyIntent { key, extend: false }))
+        .chain(extending.map(|(letter, key)| {
+            (
+                chord(letter).shift(),
+                AppleTextKeyIntent { key, extend: true },
+            )
+        }))
+        .collect()
 }
 
 fn command_activator(platform: TargetPlatform, key: &str) -> SingleActivator {

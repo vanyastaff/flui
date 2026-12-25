@@ -57,6 +57,7 @@ members = [
     "examples/painting_demo",
     "examples/gallery",                      # Every catalog widget on a page of its own (ADR-0409)
     "tools/desktop-mcp",                     # MCP server that drives desktop apps
+    "tools/flui-inspector",                  # The window that looks into a running app: trees, picture, properties
     "tools/test-desktop",                    # nextest's wrapper that starts each Windows test on its own desktop
 ]
 
@@ -201,7 +202,8 @@ crossbeam-channel = "0.5"
 # synchronous: `flui-app`'s driver agent endpoint (ADR-0239). No default
 # features, so no tokio integration.
 interprocess = { version = "2.4", default-features = false }
-# OS random bytes: `flui run --agent`'s launch token (flui-cli). Already in the
+# OS random bytes: `flui run --agent`'s launch token (flui-cli) and the epoch of an
+# app's driver agent (flui-app). Already in the
 # graph through the networking and hashing crates, so no new copy.
 getrandom = "0.4"
 # The SDDL string of the driver agent's user-only pipe security descriptor
@@ -243,6 +245,9 @@ slab = "0.4.12"
 # SERIALIZATION - Core functionality
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
+# CBOR, whose maps carry their length: a test of a `Serialize` whose field
+# count must match what it writes (serde_json ignores the count).
+ciborium = "0.2.2"
 # Heap profiles by allocation site for perf tests (flui-testing's `dhat`).
 dhat = "0.3"
 # Symbols of the addresses a DHAT profile records, resolved in the process that recorded them.
@@ -255,6 +260,8 @@ cargo_metadata = "0.23.1"
 # way cargo matches them (the version cargo_metadata already resolves).
 cargo-platform = "0.3.3"
 sha2 = { version = "0.11", default-features = false }
+# 128-bit SipHash: names what is kept between runs, the same in every build (flui-engine's bytecode).
+siphasher = { version = "1.0.3", default-features = false }
 # The SHA-1 a signing identity names a certificate by (flui-cli's Apple signing); the
 # version tungstenite already resolves.
 sha1 = { version = "0.11", default-features = false }
@@ -274,6 +281,8 @@ objc2-core-haptics = { version = "0.3.2", default-features = false }
 # The framework links on every macOS FLUI supports; the class, macOS 13, is
 # looked up when first used, behind its version gate.
 objc2-service-management = { version = "0.3.2", default-features = false }
+# The Keychain, which keeps flui-system's secrets, of the same generation.
+objc2-security = { version = "0.3.2", default-features = false }
 # flui-system's iOS providers (the document picker, the alert, the share
 # sheet), of the same generation; a popover's anchor is CoreGraphics
 # geometry, which `objc2-core-foundation` holds.
@@ -435,13 +444,23 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 # starting an image load. No time-based eviction.
 lru = "0.19.0"
 # IMAGE PROCESSING - Used by flui-painting (the one decoder) and flui-engine
-
-# IMAGE PROCESSING - Used by flui-assets and flui-engine
-# TODO: Re-enable "webp" feature when image-rs/image-webp#102 is fixed upstream
+# No "webp": docs/gaps.md, "No HDR, wide gamut or colour management".
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 # A decode reduced to the size its layout draws (`flui_painting::Image::decode_at`,
 # ADR-0422 §7): fixed-point SIMD convolution over u8 with premultiplied alpha.
 fast_image_resize = "6.2"
+# An image's ICC profile converted into the working encoding at decode
+# (`flui_painting::Image::decode_at`, ADR-0470 §3): the version `image` already
+# builds. `extended_range` keeps a wide colour's channels outside `0..=1`.
+moxcms = { version = "0.8.1", default-features = false, features = ["extended_range"] }
+# A PNG decoded directly, for the `cICP` chunk `image` does not expose, and a JPEG's
+# gain map read from its MPF entry and its ISO 21496-1 or XMP metadata
+# (`flui_painting::Image::decode_at`, ADR-0477 §1): the versions `image` already
+# builds, with the features it already enables. `fdeflate` inflates a PNG's `iCCP`
+# under the profile's own bound.
+png = "0.18.1"
+zune-jpeg = "0.5.15"
+fdeflate = "0.3.7"
 
 # === Engine/geometry shared math dependencies ===
 # glam: SIMD GPU math used by flui-engine (serde+bytemuck features) and
@@ -452,8 +471,12 @@ glam = { version = "0.34", default-features = false, features = ["std", "f64"] }
 # curves, exact winding and tight bounds. Crate-internal; no kurbo type is public.
 kurbo = "0.13"
 # XML of the Material animated icons' SVG key frames, read by flui-material's
-# `tests/animated_icon_data.rs` when it regenerates their constants.
+# `tests/animated_icon_data.rs` when it regenerates their constants, and of a
+# font's `SVG ` glyph documents (flui-painting, ADR-0476).
 roxmltree = "0.21"
+# Paint, colour, transform and path data of a font's SVG glyphs, read by
+# flui-painting's subset interpreter (ADR-0476).
+svgtypes = "0.16"
 # Private sRGB/Oklab conversions; FLUI owns admission and interpolation policy.
 color = "0.3.3"
 # bytemuck: zero-copy Pod/Zeroable derives used by flui-engine.
@@ -497,20 +520,24 @@ zip = { version = "9.0.4", default-features = false }
 
 # === Engine-specific dependencies (NOT in workspace) ===
 # These are ONLY used in flui-engine:
-# - etagere (glyph atlas packing)
+# - etagere (image atlas packing)
 # - lyon (tessellation)
-# - guillotiere (texture atlas)
 
 
 # NETWORKING - the built-in HTTP client (ADR-0280)
 # The blocking HTTP stack of the native hosts without a system one (Linux and
 # the BSDs, flui-native's `http` feature). The TLS backend is rustls with the
 # provider flui-native names and the platform's verifier, so the system's
-# trust store decides; no gzip, which would hide a body's declared length.
-ureq = { version = "3.5", default-features = false, features = [
+# trust store decides. It decodes nothing: flui-native does, on every host that
+# has no system decoder. Its resolver trait may change with a minor version,
+# not with a patch.
+ureq = { version = "~3.5", default-features = false, features = [
     "rustls-no-provider",
     "platform-verifier",
 ] }
+# The gzip decoder of the hosts whose HTTP stack hands a body as it was sent
+# (ADR-0498): in Rust, so it adds no C to a build.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 # The TLS stack ureq runs, to recognise its handshake errors; the crate that
 # hands it to ureq names the provider.
 rustls = { version = "0.23", default-features = false }
@@ -789,6 +816,8 @@ include = [
     "/llms.txt",
     "/src/**",
     "/examples/**",
+    # It shows a view of the driver's tests, which are not shipped.
+    "!/examples/scenario_page.rs",
     "/tests/**",
     # The baseline files the shipped `perf` target reads.
     "/perf/baseline/**",
@@ -890,9 +919,17 @@ pollster = { workspace = true }
 
 # === Logging ===
 tracing.workspace = true
+# `tests/agent_trail.rs` puts the layer that keeps marks into a subscriber of its own.
+flui-log = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [features]
-testing = ["dep:flui-testing", "flui-rendering/testing", "flui-platform/testing"]
+testing = [
+    "dep:flui-testing",
+    "flui-app/testing",
+    "flui-rendering/testing",
+    "flui-platform/testing",
+]
 # Goldens and screenshots of a held frame (`flui::testing::golden`, ADR-0400 §6):
 # the kit's `golden` feature drawn by flui-engine's headless renderer, which its
 # `testing` feature makes the kit's `Rasterize`.
@@ -1084,27 +1121,28 @@ required-features = ["material", "serde"]
 [[example]]
 name = "navigation"
 path = "examples/navigation.rs"
-required-features = ["material"]
+required-features = ["material", "images"]
 
 # The application the book's tutorial builds (book/src/tutorial/), in one
 # program.
 [[example]]
 name = "notes"
 path = "examples/notes.rs"
-required-features = ["material"]
+required-features = ["material", "images"]
 
 # The escape hatch from a widget: its window's Win32 or AppKit view
 # (ADR-0254 §8).
 [[example]]
 name = "native_window"
 path = "examples/native_window.rs"
-required-features = ["native"]
+required-features = ["native", "images"]
 
 # A second window beside the first, opened through `Windows` and both drawn by the
 # one raster executor; the device runs of its threaded placement use it (ADR-0305 §10).
 [[example]]
 name = "two_windows"
 path = "examples/two_windows.rs"
+required-features = ["images"]
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Build Profiles

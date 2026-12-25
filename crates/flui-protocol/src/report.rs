@@ -209,8 +209,9 @@ impl Report {
     }
 
     /// Run `scenario` as the check `name`, the scenario adding its own checks. What it fails
-    /// with becomes the check's outcome; a scenario that returns having made no check is
-    /// `cannot_verify`, since it covered nothing.
+    /// with becomes the check's outcome. A scenario that returns with none of its checks verified
+    /// is `cannot_verify`, since it covered nothing, and names the capability its checks lacked
+    /// when that is one.
     pub fn run<E: CheckFailure>(
         &mut self,
         name: impl Into<String>,
@@ -218,12 +219,17 @@ impl Report {
     ) {
         let before = self.checks.len();
         let result = scenario(self);
-        let checked_nothing = result.is_ok() && self.checks.len() == before;
-        if checked_nothing {
-            self.not_run(name, "the scenario made no check");
+        let made = self.checks.get(before..).unwrap_or_default();
+        let outcome = if result.is_ok() {
+            covered_nothing(made)
         } else {
-            self.push(Check::from_result(name, &result));
-        }
+            None
+        };
+        let name = name.into();
+        self.push(match outcome {
+            Some(outcome) => Check::new(name, outcome),
+            None => Check::from_result(name, &result),
+        });
     }
 
     /// Name the isolation the run's OS input ran in.
@@ -324,6 +330,31 @@ impl Report {
     pub fn exit_code(&self) -> i32 {
         verdict_exit_code(self.verdict())
     }
+}
+
+/// The outcome of a scenario whose own checks are `made`, when none of them was verified: the
+/// capability they lacked, when each lacked the same one. `None` when at least one ran.
+fn covered_nothing(made: &[Check]) -> Option<Outcome> {
+    let mut lacked = made.iter().map(|check| match &check.outcome {
+        Outcome::CannotVerify { capability, .. } => Some(capability.as_ref()),
+        _ => None,
+    });
+    let Some(first) = lacked.next() else {
+        return Some(Outcome::CannotVerify {
+            reason: "the scenario made no check".to_owned(),
+            capability: None,
+        });
+    };
+    let mut shared = first?;
+    for capability in lacked {
+        if capability? != shared {
+            shared = None;
+        }
+    }
+    Some(Outcome::CannotVerify {
+        reason: "none of the scenario's checks could be verified".to_owned(),
+        capability: shared.cloned(),
+    })
 }
 
 /// The exit code of `verdict`: `0` pass, `1` fail, `2` cannot verify.

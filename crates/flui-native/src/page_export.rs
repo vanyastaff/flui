@@ -4,9 +4,10 @@
 //! [`PageExport::try_new`] defines `globalThis[name]` as
 //! `{ version, connect(onLine) }`. `connect` hands the application a [`PageLine`] over
 //! `onLine` and returns `{ version, send(line), close() }`; a connection the application
-//! refuses makes `connect` throw the reason. Each line the application writes reaches `onLine`
+//! refuses makes `connect` throw the reason. Each message the application writes, a line or the
+//! base64 of a payload that follows one (`flui_protocol::framing`), reaches `onLine`
 //! as a string, in order, and `onLine(null)` tells the script the application ended the
-//! connection. A WebDriver BiDi driver passes a channel as `onLine`, so each line reaches it as
+//! connection. A WebDriver BiDi driver passes a channel as `onLine`, so each message reaches it as
 //! a `script.message` event, and calls `send` with `script.callFunction`.
 //!
 //! Every call from the page arrives on the page's event loop with nothing of this module

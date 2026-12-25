@@ -93,7 +93,7 @@ let mut session = service.accept(now)?;      // Refused::Full | Refused::Stopped
 session.receive(&bytes, now);                // what the connection read
 session.peer_closed();                       // its input ended
 session.poll(now, &waker);                   // run what it holds; waker woken when more
-while let Some(line) = session.transmit() { /* write it */ }
+while let Some(frame) = session.transmit() { /* write it */ }
 session.next_deadline();                     // poll again by then, woken or not
 session.status();                            // Open | Closing (linger) | Closed
 ```
@@ -191,7 +191,11 @@ whatever it holds (deleted, or overwritten where a script declared it with `var`
 what it held within bounds (at most 32 properties, each named by a launch key, each a string of
 at most 4096 units, checked before it is copied). A malformed object fails the platform's start,
 traced, with no value in the message. One key names every spelling, so a runner reads the launch
-the same way on every host. The token keeps other origins and other tabs out; a script of the
+the same way on every host. A launcher, `flui run` and the driver's Chrome lane alike, installs the
+object only in a top-level document of the origin it opened the app at (`flui_driver::page_launch`),
+and `flui run` connects a client only to a document of that origin: a tab goes where its page sends
+it, and another site would keep the token or answer the client in the app's
+place. The token keeps other origins and other tabs out; a script of the
 page's own origin that runs before the module can read it, as a process of the same user can read
 a desktop app's environment. Under `EXIT_ON_DISCONNECT` a page's loop quits, which ends its
 agents; a page cannot close its tab, so the driver closes it. Only a build that compiles the agent
@@ -251,8 +255,19 @@ keeps the last 4096, and `input.journal` answers the entries after `since`, at m
 driver plays is an entry: a press, move, release, cancel, scroll or trackpad gesture, a key down
 or up, committed text, a composition step. A pointer entering or leaving, a device change,
 drag-and-drop and a capability change are not. A pointer the protocol has no class for (one with
-no physical contact, or one the platform did not name) is `other`. `input.inject` answers
-`observed`, the span of the named window's entries its ticks made.
+no physical contact, or one the platform did not name) is `other`. `input.journal` also answers
+`last`, the newest sequence number, `counts`, how many inputs of each kind the platform ever
+delivered to the window, those the bound let go included, and `typed`, how much text it typed there,
+so a client that sends input by another road and asks for no entry still learns what arrived; an
+agent's own input is left out of both, since its injection answers for it. The counts say the same
+of one act on every platform. A text counts its UTF-16 code units, whether keys typed it, an input
+method committed it or the platform wrote it into the field's text store, as macOS does with each
+character and Windows, Linux, Android and the Web with what an input method commits; the keys that
+typed it are not counted beside it. The journal itself holds no entry for a text written into the
+store, since no input of the window carries it. `Condition::Input` and `Condition::Typed` wait for
+such a count, and a wait that names one never ends `idle`, since input comes from outside the
+application. `input.inject` answers `observed`, the span of the named window's entries its ticks
+made.
 
 §11. **A connection records what the runtime applies.** `record.start` names a window and the
 layers to record (`RecordLayer`, `#[non_exhaustive]`: `input`, and `native` where the backend
@@ -303,7 +318,10 @@ with `input` (`native` alone is `invalid_argument`):
   click thresholds, preferences, displays, a window's state) always in both.
 - **Joining.** `NativeLines` keeps each stream's header and its last 64 setup lines in both forms,
   so a recording started later begins each stream with them, after a `gap` counting the setup
-  lines the bound let go.
+  lines the bound let go, the oldest device rows first. Of the rows about one state (click
+  thresholds, preferences, displays, a window's state) it keeps the last of each kind, so none
+  counts against the bound twice however often it is sent; a read that failed replaces only one
+  that failed before it, and the last one observed stays.
 - **Bounds.** Native lines take at most 768 of a recording's 1024 places, so input always has
   room: a native line past that is counted against its stream, and the stream's next line that
   fits, or the recording's end, is preceded by a `gap` line naming them. `record.stop` counts the
@@ -333,7 +351,7 @@ with `input` (`native` alone is `invalid_argument`):
   thread or clock (compiler).
 - `flui-runtime`'s contract tests (`tests/contracts/agent_service.rs`) drive sessions with no
   thread or socket: `a_conversation_answers_in_order_as_the_owner_drains_and_wakes_its_transport`,
-  `an_act_past_its_deadline_answers_timeout_and_still_runs`,
+  `a_withdrawn_request_the_owner_had_not_taken_never_runs` (`agent_withdrawal.rs`, ADR-0421 §4),
   `a_conversation_without_the_right_hello_in_time_closes_without_a_word`,
   `the_service_takes_conversations_up_to_its_limit_and_none_once_stopped`,
   `the_drivers_end_runs_its_obligation_once_and_not_after_a_stop` and
@@ -467,7 +485,8 @@ came next (§6, with the launch read through the platform, §7), and then `flui 
 Android: the endpoint and the token as `am start` extras, and a session file that names the
 loopback port `adb forward` holds instead of the app's own endpoint, which only the device
 reaches. The web transport came after it (§6, with the page's launch object, §7), and then
-`flui run --agent` in a browser: the browser started with its remote protocol on, the launch
+`flui run --agent` in a browser: the browser started with its remote protocol on, over two pipes
+only the launcher holds where the browser takes any (Chromium on Linux and macOS), the launch
 installed by a preload, and the session's endpoint carried to the page. Held input per
 connection came after it (§9): a lease the session owns, released when it is dropped. The input
 journal came next (§10).

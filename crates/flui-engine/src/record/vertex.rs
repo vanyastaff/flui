@@ -59,6 +59,13 @@ impl Vertex {
         }
     }
 
+    /// Whether the position is a finite point: an infinite or `NaN` coordinate is
+    /// rasterized as garbage, so such a vertex never reaches a vertex buffer.
+    #[must_use]
+    pub(crate) fn has_finite_position(&self) -> bool {
+        self.position.iter().all(|c| c.is_finite())
+    }
+
     /// Get the vertex buffer layout descriptor
     #[must_use]
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {

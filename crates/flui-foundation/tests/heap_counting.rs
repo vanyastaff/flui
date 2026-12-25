@@ -4,7 +4,9 @@
 
 use std::hint::black_box;
 
-use flui_foundation::testing::heap::{CountingAllocator, HeapCounts, largest_allocation_during};
+use flui_foundation::testing::heap::{
+    CountingAllocator, HeapCounts, largest_allocation_during, peak_live_bytes_during,
+};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -99,4 +101,50 @@ fn the_largest_block_of_a_window_is_its_own_and_the_enclosing_window_still_sees_
 
     let (none, ()) = largest_allocation_during(|| {});
     assert_eq!(none, 0, "a window that asks for nothing reports zero");
+}
+
+/// Two blocks held together peak at their sum and the same two held one after the other
+/// at the larger; an inner window measures from its own start and the outer one sees it.
+#[test]
+fn the_peak_of_a_window_is_what_it_held_at_once_above_its_start() {
+    let held_before = black_box(Vec::<u8>::with_capacity(10_000));
+    let (together, ()) = peak_live_bytes_during(|| {
+        let first = black_box(Vec::<u8>::with_capacity(3000));
+        let second = black_box(Vec::<u8>::with_capacity(1000));
+        drop((first, second));
+    });
+    assert_eq!(together, 4000);
+    let (apart, ()) = peak_live_bytes_during(|| {
+        drop(black_box(Vec::<u8>::with_capacity(3000)));
+        drop(black_box(Vec::<u8>::with_capacity(1000)));
+    });
+    assert_eq!(
+        apart, 3000,
+        "a block freed before the next is not held with it"
+    );
+
+    let (outer, inner) = peak_live_bytes_during(|| {
+        let kept = black_box(Vec::<u8>::with_capacity(2000));
+        drop(held_before);
+        let (inner, ()) = peak_live_bytes_during(|| drop(black_box(Vec::<u8>::with_capacity(500))));
+        drop(kept);
+        inner
+    });
+    assert_eq!(inner, 500, "the inner window measures from its own start");
+    assert_eq!(
+        outer, 2000,
+        "the outer window's peak stands though the inner one began below it"
+    );
+
+    let (outer, ()) = peak_live_bytes_during(|| {
+        let kept = black_box(Vec::<u8>::with_capacity(1000));
+        let (inner, ()) =
+            peak_live_bytes_during(|| drop(black_box(Vec::<u8>::with_capacity(3000))));
+        assert_eq!(inner, 3000);
+        drop(kept);
+    });
+    assert_eq!(outer, 4000, "the outer window sees the inner window's peak");
+
+    let (none, ()) = peak_live_bytes_during(|| {});
+    assert_eq!(none, 0, "a window that holds nothing reports zero");
 }

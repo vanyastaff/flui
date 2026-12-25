@@ -95,7 +95,11 @@ mod tests {
         );
         // This machine's own answer: a Windows 10 kernel or later.
         let info = WindowsOs.info();
-        assert_eq!(info.version.major, 10, "{info:?}");
+        assert_eq!(
+            info.version.map(|version| version.major),
+            Some(10),
+            "{info:?}"
+        );
         assert!(info.name.starts_with("Windows"));
     }
 }

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
 use flui_objects::RenderContainer;
 use flui_painting::Alignment;
@@ -73,7 +74,7 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 /// # use flui_widgets::prelude::*;
 /// let _ = Container::new().width(120.0).padding(EdgeInsets::all(8.0));
 /// ```
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Container {
     alignment: Option<Alignment>,
     padding: Option<EdgeInsets>,
@@ -88,12 +89,34 @@ pub struct Container {
     transform: Option<Matrix4>,
     transform_motion: Motion,
     child: Child,
+    site: CreationSite,
+}
+
+impl Default for Container {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Container {
     /// An empty container. Configure it with the chainable setters below.
+    #[track_caller]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            alignment: None,
+            padding: None,
+            color: None,
+            decoration: None,
+            width: None,
+            height: None,
+            constraints: None,
+            margin: None,
+            transform: None,
+            transform_motion: Motion::default(),
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Align the child within the container (also makes a childless container
@@ -244,4 +267,4 @@ impl RenderView for Container {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(Container);
+impl_render_view!(Container, site = site);

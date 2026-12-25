@@ -7,6 +7,8 @@
 
 use smallvec::SmallVec;
 
+use crate::context::FragmentScope;
+
 /// The children a parent painted, in the order it painted them.
 pub(in crate::pipeline::owner) type ChildPaintOrder = SmallVec<[PaintedChild; 4]>;
 
@@ -42,11 +44,45 @@ pub(super) struct PaintedChildren {
     plain: usize,
     /// Every child painted, once one left that order.
     listed: Option<ChildPaintOrder>,
+    /// The group opacity the fragment's open scopes amount to, one entry for each: a child
+    /// painted inside one (a flow delegate's `paint_child_with_opacity`) is drawn at it.
+    scopes: SmallVec<[f64; 4]>,
 }
 
 impl PaintedChildren {
+    /// Follows the fragment into `scope`.
+    pub(super) fn open_scope(&mut self, scope: &FragmentScope) {
+        self.scopes.push(match scope {
+            FragmentScope::Opacity(opacity) => self.opacity() * opacity.composite().shown_alpha(),
+            _ => self.opacity(),
+        });
+    }
+
+    /// Follows the fragment into a scope that only transforms.
+    pub(super) fn open_transform(&mut self) {
+        self.scopes.push(self.opacity());
+    }
+
+    /// Follows the fragment out of the scope opened last.
+    pub(super) fn close_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    /// The group opacity of the scopes open now.
+    fn opacity(&self) -> f64 {
+        self.scopes.last().copied().unwrap_or(1.0)
+    }
+
+    /// Records the child in `slot` as painted here, after the ones before it.
+    pub(super) fn paint(&mut self, slot: usize) {
+        self.push(PaintedChild {
+            slot,
+            opacity: self.opacity(),
+        });
+    }
+
     /// Records `child` as painted after the ones before it.
-    pub(super) fn push(&mut self, child: PaintedChild) {
+    fn push(&mut self, child: PaintedChild) {
         match &mut self.listed {
             Some(listed) => listed.push(child),
             None if child.keeps_plain_order(self.plain) => self.plain += 1,

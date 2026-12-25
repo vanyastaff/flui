@@ -1,5 +1,6 @@
 //! Two-circle witnesses use points on independently chosen circles, not a CPU quadratic solver.
 use super::*;
+use crate::tests::support::straight_srgb;
 use flui_painting::{
     Alignment,
     styling::DecorationPaintOptions,
@@ -16,8 +17,7 @@ fn radial(
     Shader::RadialGradient {
         center,
         radius,
-        colors: vec![Color::RED, Color::BLUE],
-        stops: None,
+        ramp: straight_srgb([Color::RED, Color::BLUE]),
         focal,
         focal_radius,
         tile_mode,
@@ -57,7 +57,7 @@ pub(super) fn ordinary_focal(renderer: &HeadlessRenderer) {
     focal(renderer, BlendMode::SrcOver);
 }
 pub(super) fn advanced_focal(renderer: &HeadlessRenderer) {
-    focal(renderer, BlendMode::Multiply);
+    focal(renderer, BlendMode::Darken);
 }
 fn initial_circle(renderer: &HeadlessRenderer, mode: BlendMode) {
     let bytes = draw(
@@ -79,10 +79,10 @@ pub(super) fn ordinary_initial_circle(renderer: &HeadlessRenderer) {
     initial_circle(renderer, BlendMode::SrcOver);
 }
 pub(super) fn advanced_initial_circle(renderer: &HeadlessRenderer) {
-    initial_circle(renderer, BlendMode::Multiply);
+    initial_circle(renderer, BlendMode::Darken);
 }
 pub(super) fn concentric_initial_radius(renderer: &HeadlessRenderer) {
-    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [BlendMode::SrcOver, BlendMode::Darken] {
         let bytes = draw(
             renderer,
             radial(
@@ -99,7 +99,7 @@ pub(super) fn concentric_initial_radius(renderer: &HeadlessRenderer) {
     }
 }
 pub(super) fn linear_circle_equation(renderer: &HeadlessRenderer) {
-    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [BlendMode::SrcOver, BlendMode::Darken] {
         let bytes = draw(
             renderer,
             radial(
@@ -120,7 +120,7 @@ pub(super) fn linear_circle_equation(renderer: &HeadlessRenderer) {
     }
 }
 pub(super) fn repeated_root_and_missing_cone(renderer: &HeadlessRenderer) {
-    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [BlendMode::SrcOver, BlendMode::Darken] {
         let bytes = draw(
             renderer,
             radial(
@@ -148,7 +148,7 @@ pub(super) fn radial_tiling(renderer: &HeadlessRenderer) {
         (TileMode::Mirror, [191, 0, 64, 255]),
         (TileMode::Decal, [255; 4]),
     ] {
-        for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+        for mode in [BlendMode::SrcOver, BlendMode::Darken] {
             let bytes = draw(
                 renderer,
                 radial(Offset::new(16.5, 24.5), 16.0, None, None, tile),
@@ -164,7 +164,7 @@ pub(super) fn radial_tiling(renderer: &HeadlessRenderer) {
     }
 }
 pub(super) fn centered_defaults_and_zero_radius(renderer: &HeadlessRenderer) {
-    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [BlendMode::SrcOver, BlendMode::Darken] {
         let bytes = draw(
             renderer,
             radial(Offset::new(24.5, 24.5), 16.0, None, None, TileMode::Clamp),
@@ -183,12 +183,10 @@ pub(super) fn decoration_preserves_both_circles(renderer: &HeadlessRenderer) {
     let gradient = RadialGradient::new(
         Alignment::new(0.03125, 0.03125),
         0.5,
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
-        Some(Alignment::new(-0.46875, 0.03125)),
-        Some(0.125),
-    );
+        straight_srgb([Color::RED, Color::BLUE]),
+    )
+    .focal(Alignment::new(-0.46875, 0.03125))
+    .focal_radius(0.125);
     let decoration = BoxDecoration::with_gradient(Gradient::Radial(gradient));
     let mut canvas = Canvas::new();
     decoration.paint(
@@ -225,7 +223,7 @@ pub(super) fn radial_refusal_and_next_frame(renderer: &HeadlessRenderer) {
             &Paint::fill(Color::WHITE).with_shader(shader),
         );
         let list = canvas.finish();
-        assert_eq!(list.non_finite().geometry, 1);
+        assert_eq!(list.refused().geometry, 1);
         assert!(list.is_empty(), "the refused draw is absent");
     }
     // Finite but invalid values are the engine's typed refusal.
@@ -238,7 +236,7 @@ pub(super) fn radial_refusal_and_next_frame(renderer: &HeadlessRenderer) {
     let healthy = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::GREEN));
     let mut failed = Vec::new();
     for (index, shader) in inputs.into_iter().enumerate() {
-        for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+        for mode in [BlendMode::SrcOver, BlendMode::Darken] {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut canvas = Canvas::new();
                 canvas.draw_rect(
@@ -247,11 +245,19 @@ pub(super) fn radial_refusal_and_next_frame(renderer: &HeadlessRenderer) {
                         .with_shader(shader.clone())
                         .with_blend_mode(mode),
                 );
-                let tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
-                assert!(matches!(
-                    renderer.render_layer_tree(&tree, (SIDE, SIDE)),
-                    Err(crate::Error::InvalidGeometry(_))
-                ));
+                // The list is refused and left out alone; the next sibling
+                // draws (ADR-0463 §1).
+                let mut tree = LayerTree::new(Layer::from(OffsetLayer::zero()));
+                tree.push_child(tree.root(), Layer::from(PictureLayer::new(canvas.finish())));
+                tree.push_child(
+                    tree.root(),
+                    picture(Rect::from_xywh(48.0, 48.0, 16.0, 16.0), Color::GREEN),
+                );
+                let frame = renderer
+                    .render_layer_tree(&tree, (SIDE, SIDE))
+                    .expect("a refused radial leaves the frame drawn");
+                expect_pixel(&frame, (24, 24), [255; 4]);
+                expect_pixel(&frame, (56, 56), [0, 255, 0, 255]);
                 expect_pixel(&capture(renderer, &healthy), (24, 24), [0, 255, 0, 255]);
             }));
             if outcome.is_err() {
@@ -263,7 +269,7 @@ pub(super) fn radial_refusal_and_next_frame(renderer: &HeadlessRenderer) {
 }
 
 pub(super) fn affine_cropped_radial(renderer: &HeadlessRenderer) {
-    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [BlendMode::SrcOver, BlendMode::Darken] {
         let mut tree = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::WHITE));
         let mask = tree.push_child(
             tree.root(),

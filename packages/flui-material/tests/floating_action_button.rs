@@ -6,7 +6,7 @@
 //! of a test audits the window and refuses an unnamed control.
 
 use flui_material::{FabThemeData, FloatingActionButton, Scaffold, Theme, ThemeData};
-use flui_objects::RenderPhysicalShape;
+use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
@@ -50,7 +50,7 @@ pub fn fab_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
 
     let (color, elevation) = t
         .frame()
-        .read::<RenderPhysicalShape, (Color, f64)>(&find::root(), |material| {
+        .read::<RenderPhysicalModel, (Color, f64)>(&find::root(), |material| {
             (material.color(), material.elevation())
         })
         .expect("Material must mount");
@@ -122,7 +122,7 @@ pub fn a_floating_action_button_is_a_button_node_enabled_or_disabled() {
         let mut t = Tester::mount_in(Theme::new(ThemeData::light(), fab), fab_window());
         let add = find::text("Add");
         let node = t.read(&add);
-        let shown = outline(&t.snapshot().roots);
+        let shown = outline(&t.snapshot().nodes);
         assert_eq!(node.role, Role::Button, "{name}:\n{shown}");
         assert_eq!(node.disabled, !enabled, "{name}:\n{shown}");
         assert_eq!(

@@ -2,7 +2,7 @@
 //! nodes its hit tests walk and the children's rects their searches read, as totals since the
 //! owner was made.
 //!
-//! [`PipelineCounters`](crate::pipeline::PipelineCounters) counts the four phases of a frame in
+//! [`PipelineCounters`](crate::pipeline::PipelineCounters) counts the phases of a frame in
 //! every build. These totals are test support: they exist only under the `testing` feature, so a
 //! build without it carries neither the fields nor the bumps. They live in this module, which
 //! a build without `testing` never parses, so such a build records no name of theirs either:
@@ -14,7 +14,7 @@ use std::cell::Cell;
 
 use crate::pipeline::PipelineOwner;
 
-/// What a pipeline has inserted and hit-tested since it was made, read by
+/// What a pipeline has inserted, hit-tested and read of its scenes since it was made, read by
 /// [`PipelineOwner::probes`]: two readings bracket the work between them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -31,6 +31,12 @@ pub struct PipelineProbes {
     /// count cannot show this: a search that read every rect would still enter only the child
     /// under the position.
     pub hit_test_child_rects_read: u64,
+    /// Readings of a watched leader in an applied scene
+    /// ([`LeaderWatch`](crate::pipeline::LeaderWatch)), one a watch: those of the leaders under
+    /// what the scene changed or whose chain does not tell their place, and every one where the
+    /// ratio or the window is another. The watches are the cell's, so an owner put into a cell in
+    /// place of another counts on from its total.
+    pub leaders_read: u64,
 }
 
 impl PipelineProbes {
@@ -47,6 +53,7 @@ impl PipelineProbes {
             hit_test_child_rects_read: self
                 .hit_test_child_rects_read
                 .saturating_sub(before.hit_test_child_rects_read),
+            leaders_read: self.leaders_read.saturating_sub(before.leaders_read),
         }
     }
 }
@@ -76,12 +83,27 @@ impl ProbeTotals {
         bump(&self.hit_test_child_rects_read);
     }
 
-    fn read(&self) -> PipelineProbes {
+    fn read(&self, leaders: &LeaderWatchTotals) -> PipelineProbes {
         PipelineProbes {
             render_objects_created: self.render_objects_created.get(),
             hit_test_nodes_visited: self.hit_test_nodes_visited.get(),
             hit_test_child_rects_read: self.hit_test_child_rects_read.get(),
+            leaders_read: leaders.leaders_read.get(),
         }
+    }
+}
+
+/// The running total of a pipeline's leader watches, which an owner replaced in its cell
+/// keeps.
+#[derive(Debug, Default)]
+pub(crate) struct LeaderWatchTotals {
+    leaders_read: Cell<u64>,
+}
+
+impl LeaderWatchTotals {
+    /// A watch read its leader.
+    pub(crate) fn leader_read(&self) {
+        bump(&self.leaders_read);
     }
 }
 
@@ -90,9 +112,9 @@ fn bump(total: &Cell<u64>) {
 }
 
 impl PipelineOwner {
-    /// What this owner has inserted and hit-tested since it was made; see [`PipelineProbes`].
+    /// What this owner has inserted, hit-tested and read of its scenes since it was made; see [`PipelineProbes`].
     #[must_use]
     pub fn probes(&self) -> PipelineProbes {
-        self.probes.read()
+        self.probes.read(&self.leader_watches.probes)
     }
 }

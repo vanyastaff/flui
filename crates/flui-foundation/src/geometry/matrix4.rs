@@ -329,6 +329,39 @@ impl Matrix4 {
         )
     }
 
+    /// A rotation around the Z axis by `turns` quarter turns, in the direction of
+    /// [`rotation_z`](Self::rotation_z), with every element exactly 0, 1 or -1. The sine and
+    /// cosine of a multiple of π/2 are not, so a reader that asks whether a matrix keeps
+    /// rectangles upright refuses the rotation `rotation_z` builds.
+    #[inline]
+    #[must_use]
+    pub fn quarter_turns(turns: i32) -> Self {
+        let (sin, cos) = match turns.rem_euclid(4) {
+            0 => (0.0, 1.0),
+            1 => (1.0, 0.0),
+            2 => (0.0, -1.0),
+            _ => (-1.0, 0.0),
+        };
+        Self::new(
+            cos,
+            sin,
+            0.0,
+            0.0,
+            0.0 - sin,
+            cos,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        )
+    }
+
     /// Creates a rotation matrix around the X axis.
     ///
     /// Angle is in radians. Positive values rotate counter-clockwise when
@@ -562,6 +595,88 @@ impl Matrix4 {
     /// The tolerance must be finite and nonnegative; otherwise returns false.
     pub fn is_identity_with_epsilon(&self, epsilon: f64) -> bool {
         self.approx_eq_eps(&Self::IDENTITY, epsilon)
+    }
+
+    /// Whether this finite matrix has a perspective row: its `w` row reads x
+    /// or y, or its constant is not positive, so the map it makes of the
+    /// `z = 0` plane is projective (ADR-0465 §1).
+    ///
+    /// The test is exact, with no tolerance: a residue of `1e-17` left in the
+    /// `w` row by `camera * camera.inverse()` is a perspective row. The z
+    /// column and the z row (`m[2]`, `m[6]`, `m[8]`..`m[11]`, `m[14]`) do not
+    /// reach the plane, and a positive constant other than 1 divides the map
+    /// uniformly, so neither makes it projective. A matrix with a value that is
+    /// not finite answers `false`: no map of the plane can be read from it.
+    #[must_use]
+    pub fn has_perspective_row(&self) -> bool {
+        let m = &self.m;
+        // Column-major: m[3] and m[7] are the w row's x and y entries, m[15]
+        // its constant.
+        m.iter().all(|value| value.is_finite()) && !(m[3] == 0.0 && m[7] == 0.0 && m[15] > 0.0)
+    }
+
+    /// This matrix as it maps the `z = 0` plane to its parent's: the z column
+    /// and the z row, which move points off the plane, are the identity's, and
+    /// a positive constant other than 1 in the `w` row, with no perspective
+    /// beside it, is divided out where the quotients are finite (ADR-0437).
+    ///
+    /// A chain of layers is drawn through the product of its flattened
+    /// matrices, as CSS's flat `transform-style` does. Flattening the product
+    /// gives another map: two turns of 45° about Y, one inside the other, halve
+    /// a width, where their product, a turn of 90°, leaves none of it.
+    ///
+    /// Every point of the plane lands where [`Self::project_plane_point`] puts
+    /// it. A matrix with a value that is not finite is answered as it is.
+    #[must_use]
+    pub fn flattened(&self) -> Self {
+        let mut m = self.m;
+        if m.iter().any(|value| !value.is_finite()) {
+            return *self;
+        }
+        // Column-major: the z row and the z column, but for the entry they share.
+        for entry in [2, 6, 14, 8, 9, 11] {
+            m[entry] = 0.0;
+        }
+        m[10] = 1.0;
+        let w = m[15];
+        if m[3] == 0.0 && m[7] == 0.0 && w > 0.0 && w != 1.0 {
+            let plane = [0, 1, 4, 5, 12, 13];
+            if plane.iter().all(|&entry| (m[entry] / w).is_finite()) {
+                for entry in plane {
+                    m[entry] /= w;
+                }
+                m[15] = 1.0;
+            }
+        }
+        Self { m }
+    }
+
+    /// How far apart along x and along y two points of the plane can lie that this
+    /// matrix maps into one upright square of side 1. Of the matrix from a space to
+    /// the surface, that is how far one device pixel reaches in the space: under a
+    /// turn or a shear the pixel is a parallelogram there, which reaches farther than
+    /// the least scale says.
+    ///
+    /// `None` where no distance bounds it: under a perspective or a `w` other than 1
+    /// ([`Self::flattened`] divides out a common one), and for a matrix that leaves
+    /// the plane no area.
+    #[must_use]
+    pub fn pixel_reach(&self) -> Option<(f64, f64)> {
+        let m = &self.m;
+        // Column-major: the w row's entries for x, y and the constant.
+        if m[3] != 0.0 || m[7] != 0.0 || m[15] != 1.0 {
+            return None;
+        }
+        let [xx, xy, yx, yy] = [m[0], m[1], m[4], m[5]];
+        let area = (xx * yy - xy * yx).abs();
+        if !area.is_finite() {
+            return None;
+        }
+        // The inverse takes the square's sides to its columns, `(yy, -xy)` and
+        // `(-yx, xx)` over the determinant.
+        let along_x = (yx.abs() + yy.abs()) / area;
+        let along_y = (xx.abs() + xy.abs()) / area;
+        (along_x.is_finite() && along_y.is_finite()).then_some((along_x, along_y))
     }
 
     /// This matrix as a pure 2D translation `(dx, dy)`, or `None` if it is

@@ -78,6 +78,11 @@ impl RecordParams {
     }
 }
 
+hold_number! {
+    /// The number of a recording among those its window started.
+    pub struct RecordingNumber;
+}
+
 /// A recording a window's lease holds: the window and its number there, which `recording.stop`
 /// and its `recording.row` events name, and its first line.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,19 +93,33 @@ pub struct Recording {
     /// The window it was started on, whose lease holds it.
     pub window: WindowId,
     /// The recording's number in its window.
-    pub recording: u64,
+    pub recording: RecordingNumber,
+    /// The number its header and its rows have for that window: the one the platform knows it by.
+    /// Absent from an app that speaks protocol 0.71 or an earlier one.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub recorded_as: Option<u64>,
     /// What the recording starts from: its windows, their scales and gesture values, and the
     /// preferences in effect.
     pub header: Header,
 }
 
 impl Recording {
-    /// Recording number `recording` of `window`, starting from `header`.
+    /// Recording number `recording` of `window`, which its rows call `recorded_as`, starting from
+    /// `header`.
     #[must_use]
-    pub fn new(window: WindowId, recording: u64, header: Header) -> Self {
+    pub fn new(
+        window: WindowId,
+        recording: RecordingNumber,
+        recorded_as: u64,
+        header: Header,
+    ) -> Self {
         Self {
             window,
             recording,
+            recorded_as: Some(recorded_as),
             header,
         }
     }
@@ -115,13 +134,13 @@ pub struct RecordStopParams {
     /// The window it was started on, as its start named it.
     pub window: WindowId,
     /// The recording's number in that window.
-    pub recording: u64,
+    pub recording: RecordingNumber,
 }
 
 impl RecordStopParams {
     /// Stop recording number `recording` of `window`.
     #[must_use]
-    pub const fn new(window: WindowId, recording: u64) -> Self {
+    pub const fn new(window: WindowId, recording: RecordingNumber) -> Self {
         Self { window, recording }
     }
 }
@@ -200,7 +219,7 @@ pub enum RecordRow {
 #[non_exhaustive]
 pub struct RecordEvent {
     /// The recording's number in its window.
-    pub recording: u64,
+    pub recording: RecordingNumber,
     /// The window it was started on.
     pub window: WindowId,
     /// The row, as the input recording holds it after its header.
@@ -210,7 +229,7 @@ pub struct RecordEvent {
 impl RecordEvent {
     /// Input `row` of recording number `recording`, started on `window`.
     #[must_use]
-    pub fn new(recording: u64, window: WindowId, row: Row) -> Self {
+    pub fn new(recording: RecordingNumber, window: WindowId, row: Row) -> Self {
         Self {
             recording,
             window,
@@ -227,7 +246,7 @@ impl RecordEvent {
 #[non_exhaustive]
 pub struct RecordNativeEvent {
     /// The recording's number in its window.
-    pub recording: u64,
+    pub recording: RecordingNumber,
     /// The window it was started on.
     pub window: WindowId,
     /// The stream, numbered in the order the backend opened them: each is a native recording
@@ -241,7 +260,7 @@ impl RecordNativeEvent {
     /// `line` of native `stream` of recording number `recording`, started on `window`.
     #[must_use]
     pub fn new(
-        recording: u64,
+        recording: RecordingNumber,
         window: WindowId,
         stream: u32,
         line: native_recording::Line,

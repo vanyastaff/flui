@@ -9,17 +9,16 @@ use std::sync::Arc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
-use flui_painting::typography::{TextAffinity, TextAlign, TextPosition, TextSpan, TextStyle};
+use flui_painting::typography::{
+    TextAffinity, TextAlign, TextOverflow, TextPosition, TextSpan, TextStyle,
+};
 use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
 
 const SIZE: f64 = 32.0;
 const EPS: f64 = 1e-3;
 
 fn style() -> TextStyle {
-    TextStyle {
-        font_size: Some(SIZE),
-        ..TextStyle::default()
-    }
+    TextStyle::new().with_font_size(SIZE)
 }
 
 fn painter(text: &str, direction: TextDirection) -> TextPainter {
@@ -353,6 +352,27 @@ pub(crate) fn crlf_is_one_break_for_carets() {
     assert_eq!(tops.len(), 2, "a box on each line: {tops:?}");
 }
 
+/// A vertical tab and a form feed end no line, though one may end after either: text
+/// that ends with one ends its line there, and so does its last kept line.
+pub(crate) fn a_vertical_tab_and_a_form_feed_are_text_of_their_line() {
+    for text in ["ab\u{b}", "ab\u{c}"] {
+        let painter = ltr(text);
+        let lines = painter.line_metrics();
+        assert_eq!(lines.len(), 1, "{text:?}");
+        assert_eq!(
+            (lines[0].end_index, lines[0].end_including_newline),
+            (3, 3),
+            "{text:?}"
+        );
+        let kept = laid_out(
+            self::painter(&format!("{text}cd ef"), TextDirection::Ltr).with_max_lines(Some(1)),
+            caret(&painter, 3).dx + 1.0,
+        );
+        let kept = &kept.line_metrics()[0];
+        assert_eq!((kept.start_index, kept.end_index), (0, 3), "{text:?} kept");
+    }
+}
+
 /// A selection on the second line of `"ab\ncd"` is one box on that line.
 pub(crate) fn multi_line_selection_boxes_follow_their_line() {
     let painter = ltr("ab\ncd");
@@ -414,36 +434,51 @@ pub(crate) fn a_soft_wrap_caret_follows_its_affinity() {
     assert!(upstream.dy.abs() < EPS && upstream.dx > 1.0, "{upstream:?}");
 }
 
-/// Truncated text keeps its carets and hits in the kept line: an offset in
-/// the dropped text answers the caret at the kept text's end, before the
-/// ellipsis.
-pub(crate) fn truncated_carets_stay_in_kept_lines() {
-    let text = "one two three four five six seven";
-    let painter = laid_out(
-        painter(text, TextDirection::Ltr)
-            .with_max_lines(Some(1))
-            .with_ellipsis(Some("\u{2026}".to_owned())),
-        200.0,
-    );
-    assert!(painter.did_exceed_max_lines());
-    let clamped = caret(&painter, text.len());
-    assert!(clamped.dy.abs() < EPS, "{clamped:?}");
+/// Each line answers its box and its text without its hard break: a soft wrap
+/// ends a line where the next starts, a break at the end opens an empty line,
+/// and the line of a caret at the wrap follows its affinity.
+pub(crate) fn lines_answer_their_bounds_and_the_line_of_a_caret() {
+    let text = "one two\r\n\nend\n";
+    let wide = ltr("one ").width() + SIZE;
+    let painter = laid_out(painter(text, TextDirection::Ltr), wide);
+    let texts: Vec<&str> = (0..)
+        .map_while(|line| painter.line_bounds(line))
+        .map(|bounds| &text[bounds.text])
+        .collect();
+    assert_eq!(texts, ["one ", "two", "", "end", ""]);
+
+    let boxes: Vec<(f64, f64)> = (0..texts.len())
+        .filter_map(|line| painter.line_bounds(line))
+        .map(|bounds| (bounds.top, bounds.bottom))
+        .collect();
     assert!(
-        clamped.dx < painter.width() - 1.0,
-        "before the ellipsis: {clamped:?}"
+        boxes
+            .windows(2)
+            .all(|pair| (pair[0].1 - pair[1].0).abs() < EPS)
+            && boxes[0].0 == 0.0,
+        "the lines stack: {boxes:?}"
     );
-    for offset in (text.len() - 10)..text.len() {
-        let got = caret(&painter, offset);
-        assert!(
-            got.dy.abs() < EPS && got.dx <= clamped.dx + EPS,
-            "{offset}: {got:?}"
-        );
-    }
-    let far = hit(&painter, painter.width() + 50.0, line_middle(&painter, 0));
-    assert!(
-        (caret(&painter, far).dx - clamped.dx).abs() < EPS,
-        "a hit past the line answers the kept end, got {far}"
+    assert!((boxes[4].1 - painter.height()).abs() < EPS);
+
+    let wrap = "one ".len();
+    assert_eq!(painter.line_of(TextPosition::upstream(wrap)), 0);
+    assert_eq!(painter.line_of(TextPosition::downstream(wrap)), 1);
+    assert_eq!(painter.line_of(TextPosition::upstream(text.len())), 4);
+
+    let height = boxes[0].1;
+    assert_eq!(painter.lines_between(0.0, height), 0..1);
+    assert_eq!(painter.lines_between(height * 1.5, height * 2.5), 1..3);
+    assert_eq!(painter.lines_between(height * 9.0, height * 10.0), 5..5);
+    assert_eq!(
+        painter.lines_between(boxes[1].0, boxes[1].1),
+        1..2,
+        "a line whose box only touches the edge is not in view"
     );
+
+    let empty = ltr("");
+    let bounds = empty.line_bounds(0).expect("empty text has one line");
+    assert_eq!((bounds.text, empty.line_bounds(1)), (0..0, None));
+    assert!((bounds.bottom - empty.height()).abs() < EPS);
 }
 
 /// Truncation without an ellipsis keeps carets and word boundaries in the
@@ -530,11 +565,9 @@ pub(crate) fn a_lam_alef_ligature_is_one_glyph_and_two_caret_stops() {
         .expect("the probe face loads");
     // Alef, lam, alef, seen, meem: bytes 0, 2, 4, 6 and 8.
     let text = "\u{0627}\u{0644}\u{0627}\u{0633}\u{0645}";
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Arabic".into()),
-        font_size: Some(SIZE),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Arabic")
+        .with_font_size(SIZE);
     let mut painter = TextPainter::new()
         .with_text(TextSpan::styled(text, style))
         .with_text_direction(TextDirection::Rtl);
@@ -896,7 +929,7 @@ pub(crate) fn ellipsized_lines_align_only_the_kept_text() {
         painter(text, TextDirection::Ltr)
             .with_text_align(align)
             .with_max_lines(Some(2))
-            .with_ellipsis(Some("…".to_string()))
+            .with_overflow(TextOverflow::Ellipsis)
     };
     let mut left = build(TextAlign::Left);
     left.layout(&mut context, 200.0, 200.0)
@@ -907,7 +940,10 @@ pub(crate) fn ellipsized_lines_align_only_the_kept_text() {
         .expect("valid fixture lays out");
     assert!(centered.did_exceed_max_lines());
     assert_eq!(painted(&centered).0.line_count(), 2);
-    assert!(painted(&centered).0.text().ends_with('…'));
+    assert_eq!(
+        centered.hidden_text().collect::<Vec<_>>(),
+        std::slice::from_ref(&(6..text.len()))
+    );
     compare_aligned_lines(&left, &centered, 0.5);
     let end = centered.offset_for_caret(TextPosition::upstream(text.len()));
     assert!(end.dy < centered.height());

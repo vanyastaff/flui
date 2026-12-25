@@ -6,13 +6,16 @@
 //! Direct Manipulation's contact phases). Backends report the native phases as plain
 //! [`ScrollReading`]s; [`ScrollPhases`] turns them into the owned phase.
 
+use flui_foundation::geometry::Point;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::Modifiers;
 use flui_platform::input::pointer::{
-    PointerEvent, ScrollDelta, ScrollEvent, ScrollInversion, ScrollPhase, ScrollPrecision,
+    PointerEvent, PointerPosition, ScrollDelta, ScrollEvent, ScrollInversion, ScrollPhase,
+    ScrollPrecision,
 };
 
-use super::{ContactRegistry, GesturePhase, NativeContact, NativeDevice, NativeSurface};
+use super::{ContactRegistry, GesturePhase, NativeContact, NativeDevice, NativeSurface, RawPoint};
+use crate::input::primary_mouse_info;
 use flui_platform::PlatformInput;
 
 /// A scroll event's native phases, as plain data.
@@ -114,9 +117,8 @@ impl ScrollPhases {
     }
 }
 
-/// One scroll step under an open contact, as plain data: a wheel turn or a
-/// trackpad pan from where that contact's cursor rests, its phase already
-/// resolved by [`ScrollPhases`] for a phased one.
+/// One scroll step of a contact, as plain data: a wheel turn or a trackpad
+/// pan, its phase already resolved by [`ScrollPhases`] for a phased one.
 ///
 /// [`ContactRegistry::scroll`](super::ContactRegistry::scroll) turns it into
 /// the scroll, so a native recording holds the step as one row and replays
@@ -127,8 +129,11 @@ pub struct ContactScroll {
     pub surface: NativeSurface,
     /// The device, when the platform names one.
     pub device: Option<NativeDevice>,
-    /// The contact whose position the step scrolls from.
+    /// The contact that scrolls: the cursor of a mouse or a trackpad.
     pub contact: NativeContact,
+    /// Where the event says the cursor is, in logical pixels of the surface;
+    /// `None` when it says nothing and the contact's last position applies.
+    pub position: Option<RawPoint>,
     /// The owned phase; `None` for an unphased wheel step.
     pub phase: Option<ScrollPhase>,
     /// How far, in the owned sign (positive scrolls down and right).
@@ -144,13 +149,45 @@ pub struct ContactScroll {
 }
 
 impl ContactRegistry {
-    /// The scroll `reading` delivers from its contact's last position, or
-    /// `None` when that contact is not open or has no position.
+    /// The scroll `reading` delivers at its position, or at its contact's last
+    /// one when it carries none or one that is not finite. `None` when there
+    /// is neither.
+    ///
+    /// A cursor can scroll before its first move opens its contact: a step
+    /// that says where it is is then the primary mouse's.
+    ///
+    /// A step inside a gesture is the cursor's, whichever device moved the
+    /// cursor last, unless the reading names one: a mouse moved during a
+    /// touchpad's pan or its momentum starts no other gesture.
     #[must_use]
     pub fn scroll(&self, reading: &ContactScroll) -> Option<PlatformInput> {
+        // A place no recording can hold says nothing, live or replayed.
+        let position = reading
+            .position
+            .filter(|at| at.x.is_finite() && at.y.is_finite());
+        let reading = &ContactScroll {
+            position,
+            ..*reading
+        };
         journal!(self.journal, super::capture::Captured::Scroll(reading));
-        let info = self.pointer(reading.surface, reading.device, reading.contact)?;
-        let (position, _) = self.position(reading.surface, reading.device, reading.contact)?;
+        self.scroll_derived(reading)
+    }
+
+    /// [`scroll`](Self::scroll) for a step that a call the registry already
+    /// reported derives, such as a touchpad viewport's pan: replaying that call
+    /// derives it again, so it is not reported on its own.
+    pub(crate) fn scroll_derived(&self, reading: &ContactScroll) -> Option<PlatformInput> {
+        let (surface, device, contact) = (reading.surface, reading.device, reading.contact);
+        let position = reading
+            .position
+            .and_then(|at| PointerPosition::try_new(Point::new(at.x, at.y)).ok())
+            .or_else(|| Some(self.position(surface, device, contact)?.0))?;
+        let mut info = self
+            .pointer(surface, device, contact)
+            .unwrap_or_else(primary_mouse_info);
+        if reading.phase.is_some() && device.is_none() {
+            info.device = None;
+        }
         let mut scroll = ScrollEvent::new(info, reading.time, position, reading.delta)
             .with_precision(reading.precision)
             .with_inversion(reading.inversion)

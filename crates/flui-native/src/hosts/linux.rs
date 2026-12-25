@@ -29,7 +29,7 @@ use crate::owner::linux::{LinuxNotices, LinuxPreferences};
 use crate::owner::notices::NoticeChannel;
 use crate::owner::signal::OwnerSignal;
 use crate::platform::HostPlatform;
-use crate::preferences::linux::PreferenceSource;
+use crate::preferences::linux::{PreferenceSource, SmoothingWish};
 use crate::storage::UserDataDirs;
 use crate::window::linux::class::AppClass;
 use flui_foundation::AppId;
@@ -50,8 +50,12 @@ fn system_notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
 }
 
 /// The Settings portal on the session bus, for both hosts.
-fn portal(executor: &NativeExecutor, signal: &Arc<OwnerSignal>) -> Arc<dyn LinuxPreferences> {
-    PreferenceSource::new(executor, signal)
+fn portal(
+    executor: &NativeExecutor,
+    signal: &Arc<OwnerSignal>,
+    smoothing: SmoothingWish,
+) -> Arc<dyn LinuxPreferences> {
+    PreferenceSource::new(executor, signal, smoothing)
 }
 
 /// logind on the system bus and the kernel's memory pressure, for both hosts.
@@ -147,7 +151,7 @@ mod wayland {
             executor: &NativeExecutor,
             signal: &Arc<OwnerSignal>,
         ) -> Arc<dyn LinuxPreferences> {
-            super::portal(executor, signal)
+            super::portal(executor, signal, super::SmoothingWish::Portal)
         }
 
         fn host_notices(
@@ -252,8 +256,8 @@ mod x11 {
     use crate::drag::linux::x11::X11Drag;
     use crate::input::linux::x11::X11Input;
     use crate::owner::linux::x11::{
-        Doorbell, HostDisplays, LoopClipboard, LoopDrag, LoopInput, LoopText, PeerWindows,
-        X11Connection, X11Host, X11Loop,
+        Doorbell, DriverConnection, HostDisplays, LoopClipboard, LoopDrag, LoopInput, LoopText,
+        PeerWindows, X11Connection, X11Host, X11Loop,
     };
     use crate::text::linux::x11::{X11Ime, X11Text};
     use crate::window::linux::x11::{WindowAtoms, X11Window, X11Windows};
@@ -301,7 +305,7 @@ mod x11 {
             executor: &NativeExecutor,
             signal: &Arc<OwnerSignal>,
         ) -> Arc<dyn LinuxPreferences> {
-            super::portal(executor, signal)
+            super::portal(executor, signal, super::SmoothingWish::Resources)
         }
 
         fn host_notices(
@@ -399,14 +403,16 @@ mod x11 {
             app_id: Option<&AppId>,
         ) -> Result<Self, PlatformError> {
             let connection = X11Connection::connect()?;
+            let driver = DriverConnection::connect(Arc::clone(&connection))?;
             let atoms = WindowAtoms::intern(&connection)?;
             // One table of peers' windows for the windows, the drag and the
             // loop, so the events selected on a peer's window are what every
             // feature asked of it.
             let peers = PeerWindows::new(connection);
             let class = AppClass::current(app_id);
+            let session = executor.clone();
             Self::try_from_parts(
-                |positions| X11Windows::new(positions, peers, atoms, class),
+                |positions| X11Windows::new(positions, peers, driver, atoms, class, session),
                 |windows| X11Loop::try_new::<X11>(Rc::clone(windows) as _, executor, instance),
             )
         }

@@ -10,28 +10,23 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use flui_protocol::native_recording::{MAX_LINE_BYTES, MAX_RECORDING_BYTES, MAX_ROWS};
-use flui_protocol::session::ClientRole;
-use flui_protocol::{record::RecordLayer, record::RecordParams, tree::WindowId};
+use flui_protocol::{record::RecordLayer, record::RecordParams};
 
-use crate::agent::Credentials;
-use crate::agent::client::{Connection, Failure};
-use crate::agent::record::{Ending, RecordFailure, Recorded, record};
+use crate::agent::named_window::NamedWindow;
+use crate::agent::observe_app_events;
+use crate::agent::record::{Ending, RecordFailure, Recorded, Recording};
 use crate::error::{CliError, CliResult};
 use crate::ui;
 use flui_driver::trace::native::{FullBound, NativeFiles, WrittenStream};
-
-/// How long the command waits for the app to accept it: it may still be building.
-const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
 /// What `flui record` was asked for.
 #[derive(Debug)]
 pub(crate) struct RecordArgs {
     /// Where the recording goes; `-` is stdout.
     pub(crate) output: PathBuf,
-    /// The window whose runtime is recorded, as the protocol spells it (`w3`).
+    /// The window whose runtime is recorded, as a handle a front end shows (`w3@7f2m`).
     pub(crate) window: Option<String>,
     /// Keep the text the rows carry.
     pub(crate) keep_text: bool,
@@ -46,34 +41,18 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
     let window = args
         .window
         .as_deref()
-        .map(|window| {
-            window.parse::<WindowId>().map_err(|_| {
-                CliError::Usage(format!(
-                    "`{window}` is not a window handle; `flui mcp`'s flui_windows names them (`w3`)"
-                ))
-            })
-        })
+        .map(str::parse::<NamedWindow>)
         .transpose()?;
-    let mut params = RecordParams::input(window).keep_text(args.keep_text);
-    if args.native.is_some() {
-        params.layers.push(RecordLayer::Native);
-    }
-    let credentials = Credentials::find(args.session.as_deref()).map_err(CliError::Missing)?;
-    let mut connection = Connection::connect(&credentials, ClientRole::Observer, CONNECT_WAIT)
-        .map_err(|why| {
-            CliError::Missing(format!(
-                "{why}. Is the app running? Start it with `flui run --agent`."
-            ))
-        })?;
-
     let to_stdout = args.output == Path::new("-");
-    let mut out: Box<dyn Write> = if to_stdout {
-        Box::new(io::stdout().lock())
+    // Nothing is written until the app has started the recording: one it refuses leaves an
+    // earlier recording of the name as it was.
+    let out: Box<dyn Write + Send> = if to_stdout {
+        Box::new(io::stdout())
     } else {
-        let file = File::create(&args.output).map_err(|e| {
-            CliError::context(e, format!("could not create {}", args.output.display()))
-        })?;
-        Box::new(BufWriter::new(file))
+        Box::new(OnFirstWrite {
+            path: args.output.clone(),
+            file: None,
+        })
     };
     let shown = if to_stdout {
         "stdout".to_owned()
@@ -81,27 +60,39 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         args.output.display().to_string()
     };
 
-    let mut native = args
-        .native
-        .as_deref()
-        .map(NativeFiles::create)
-        .transpose()
-        .map_err(|e| CliError::context(e, "could not create the native directory"))?;
+    let is_native = args.native.is_some();
+    let (recording, sink) = Recording::new(out, args.native.map(NativeFiles::new));
+    let mut app = observe_app_events(args.session.as_deref(), sink)?;
+    let window = window.map(|window| window.in_app(&app)).transpose()?;
+    let mut params = RecordParams::input(window).keep_text(args.keep_text);
+    if is_native {
+        params.layers.push(RecordLayer::Native);
+    }
 
-    let interrupted = super::run::install_interrupt_flag();
+    let interrupted = crate::interrupt::listen();
     interrupted.store(false, Ordering::SeqCst);
     ui::step(format!("Recording to {shown}; Ctrl-C stops"))?;
-    let outcome = record(&mut connection, &params, &mut out, native.as_mut(), || {
-        interrupted.load(Ordering::SeqCst)
-    });
-    drop(out);
-    // What arrived of the native streams is written whichever way the recording ended.
-    if let Some(native) = native {
+    let outcome = recording.run(&mut app, params, || interrupted.load(Ordering::SeqCst));
+    // What arrived of the native streams is written whichever way the recording ended, once
+    // something of it was kept.
+    if let Some(native) = recording.into_native(app)
+        && !matches!(
+            outcome,
+            Err(RecordFailure::Start(_) | RecordFailure::Create(_))
+        )
+    {
         let dir = native.dir().display().to_string();
-        let streams = native
-            .finish()
-            .map_err(|e| CliError::context(e, "could not write the native streams"))?;
-        report_native(&dir, &streams)?;
+        match native.finish() {
+            Ok(streams) => report_native(&dir, &streams)?,
+            Err(error) if outcome.is_ok() => {
+                return Err(CliError::context(
+                    error,
+                    "could not write the native streams",
+                ));
+            }
+            // How the recording itself ended is the first failure, and the one to answer.
+            Err(error) => ui::warning(format!("could not write the native streams: {error}"))?,
+        }
     }
     match outcome {
         Ok(Recorded { summary, ending }) => {
@@ -126,22 +117,40 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
             }
             Ok(())
         }
-        Err(RecordFailure::Start(failure)) => Err(CliError::Missing(format!(
-            "the app did not start a recording: {}",
-            describe(&failure)
+        Err(RecordFailure::Start(error)) => Err(CliError::Missing(format!(
+            "the app did not start a recording: {error}"
         ))),
         Err(RecordFailure::Broken { rows, why }) => Err(CliError::Missing(format!(
-            "the recording broke off after {rows} rows ({}); {shown} holds them but no end, \
-             so a replay refuses it",
-            describe(&why)
+            "the recording broke off after {rows} rows ({why}); {shown} holds them but no end, \
+             so a replay refuses it"
         ))),
-        Err(RecordFailure::Write(error)) => Err(CliError::context(
+        Err(RecordFailure::Create(error) | RecordFailure::Write(error)) => Err(CliError::context(
             error,
             format!("could not write the recording to {shown}"),
         )),
         Err(RecordFailure::Native(error)) => {
             Err(CliError::context(error, "could not write a native stream"))
         }
+    }
+}
+
+/// The file at `path`, made or emptied at the first write.
+struct OnFirstWrite {
+    path: PathBuf,
+    file: Option<BufWriter<File>>,
+}
+
+impl Write for OnFirstWrite {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => self.file.insert(BufWriter::new(File::create(&self.path)?)),
+        };
+        file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.as_mut().map_or(Ok(()), BufWriter::flush)
     }
 }
 
@@ -187,15 +196,4 @@ fn report_native(dir: &str, streams: &[WrittenStream]) -> CliResult<()> {
         }
     }
     Ok(())
-}
-
-/// `failure` as a sentence part.
-fn describe(failure: &Failure) -> String {
-    match failure {
-        Failure::Wire(error) => error
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .map_or_else(|| error.to_string(), str::to_owned),
-        Failure::Transport(why) | Failure::Unsent(why) => why.clone(),
-    }
 }

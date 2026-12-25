@@ -135,17 +135,17 @@ impl Client {
     }
 
     /// Start `count` reads with `start`, every one before the loop turns
-    /// again, and turn until each has ended: how many were answered `text`,
-    /// and how many were refused as unavailable.
-    pub(crate) fn reads_at_once(
+    /// again, and turn until each has ended: how many were answered with
+    /// something `expected` takes, and how many were refused as unavailable.
+    pub(crate) fn reads_at_once<T: std::fmt::Debug + 'static>(
         &self,
         count: usize,
-        text: &str,
-        start: impl Fn(Resolver<ClipboardRead>),
+        expected: impl Fn(&T) -> bool,
+        start: impl Fn(Resolver<Result<Option<T>, flui_platform::ClipboardError>>),
     ) -> (usize, usize) {
-        let mut pending: Vec<Completion<ClipboardRead>> = (0..count)
+        let mut pending: Vec<_> = (0..count)
             .map(|_| {
-                let (completion, resolver) = self.answers.source.pending::<ClipboardRead>();
+                let (completion, resolver) = self.answers.source.pending();
                 start(resolver);
                 completion
             })
@@ -159,7 +159,7 @@ impl Client {
                     return true;
                 };
                 match outcome.expect("the read is answered, not abandoned") {
-                    Ok(Some(read)) if &*read == text => answered += 1,
+                    Ok(Some(read)) if expected(&read) => answered += 1,
                     Err(flui_platform::ClipboardError::Unavailable) => refused += 1,
                     other => panic!("a read ended with {other:?}"),
                 }

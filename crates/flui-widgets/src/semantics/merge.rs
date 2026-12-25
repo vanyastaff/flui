@@ -5,7 +5,7 @@ use super::Semantics;
 use flui_foundation::CreationSite;
 use flui_objects::RenderMergeSemantics;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Merges the semantics of all descendants into a single node.
 ///
@@ -27,25 +27,21 @@ pub struct MergeSemantics {
 }
 
 impl Default for MergeSemantics {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl MergeSemantics {
-    fn at(site: CreationSite) -> Self {
-        Self {
-            identifier: None,
-            child: Child::empty(),
-            site,
-        }
-    }
-
     /// Creates a merge-semantics widget.
     #[track_caller]
     pub fn new() -> Self {
-        Self::at(CreationSite::here())
+        Self {
+            identifier: None,
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Set the merged node's stable identifier for tests and automation
@@ -76,25 +72,16 @@ impl MergeSemantics {
     }
 }
 
-impl RenderView for MergeSemantics {
+impl ConfiguredView for MergeSemantics {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMergeSemantics;
+    type Render = RenderMergeSemantics;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut object = RenderMergeSemantics::default();
-        let _ = object.set_identifier(self.identifier.clone());
-        object
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_identifier(self.identifier.clone())
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderMergeSemantics>,
+    ) -> RenderMergeSemantics {
+        RenderMergeSemantics::default().with_identifier(self.identifier.clone())
     }
 
     flui_view::single_child_view_children!();

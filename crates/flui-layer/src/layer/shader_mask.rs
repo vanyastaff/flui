@@ -31,7 +31,7 @@ use flui_painting::paint::{BlendMode, Shader};
 ///     Shader::simple_linear(
 ///         Offset::ZERO,
 ///         Offset::new(100.0, 0.0),
-///         vec![Color::TRANSPARENT, Color::WHITE],
+///         [Color::TRANSPARENT, Color::WHITE],
 ///     ),
 ///     BlendMode::SrcOver,
 ///     Rect::from_xywh(0.0, 0.0, 100.0, 100.0),

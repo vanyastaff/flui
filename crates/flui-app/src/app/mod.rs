@@ -39,6 +39,8 @@ pub(crate) mod runner;
 pub(crate) mod runtime;
 pub(crate) mod storage_host;
 pub(crate) mod window_control;
+#[cfg(feature = "images")]
+mod window_icon;
 pub(crate) mod window_registry;
 // The ui_runtime core lives in the frame runtime (ADR-0083); these aliases keep
 // its `crate::app::…` paths for the runners and the dispatch layer that
@@ -50,8 +52,8 @@ pub(crate) mod window_test_support;
 pub use config::{AppConfig, DiagnosticsProfile, MotionOverride, PointerResampling};
 pub use flui_runtime::frame_failure::{
     DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, PanicText, SamplingFailure,
-    SamplingFailureOrigin, SamplingStage, SegmentPhase,
+    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, PaintPanicSite, PanicText,
+    SamplingFailure, SamplingFailureOrigin, SamplingStage, SegmentPhase,
 };
 pub use flui_runtime::owner_turn::CloseRequestHandler;
 #[cfg(not(target_os = "ios"))]
@@ -59,6 +61,8 @@ pub use flui_runtime::owner_turn::{CloseRequest, CloseRequestError, CloseRespons
 #[cfg(not(target_os = "ios"))]
 pub use flui_view::CloseReason;
 pub use hot_reload::DevReload;
+#[cfg(feature = "images")]
+pub use window_icon::{WindowIconDecodeError, decode_window_icon};
 // The recording hook (ADR-0215 §1): the tap and the records it observes.
 pub use flui_runtime::owner::{InputOutcome, WindowObservation};
 pub use flui_runtime::{
@@ -109,4 +113,6 @@ pub(crate) mod application_control;
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-pub use application_control::{AppControlError, AppHandle, AppWindowError, WindowRequest};
+pub use application_control::{
+    AppControlError, AppHandle, AppWindowError, FragmentProgramError, WindowRequest,
+};

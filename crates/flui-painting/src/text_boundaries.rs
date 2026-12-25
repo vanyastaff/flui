@@ -34,6 +34,15 @@ fn word_segmenter() -> WordSegmenterBorrowed<'static> {
     const { WordSegmenter::new_for_non_complex_scripts(WordBreakInvariantOptions::default()) }
 }
 
+/// Whether painted text ends its line at `character`, however wide its box is.
+///
+/// These are the characters Parley ends a line at. A vertical tab, a form feed and
+/// U+0085 are not among them: a line may end after one, and need not.
+#[must_use]
+pub fn is_line_break(character: char) -> bool {
+    matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 /// The start of the line that holds byte `at`: just past the last LF before
 /// it, or `0`. Always a grapheme and a word boundary.
 fn line_start(text: &str, at: usize) -> usize {
@@ -198,6 +207,41 @@ pub fn next_word_start(text: &str, offset: usize) -> usize {
 /// cost is the lines walked back over, and nothing is collected.
 #[must_use]
 pub fn previous_word_start(text: &str, offset: usize) -> usize {
+    previous_start_of(text, offset, |segment| !segment.whitespace)
+}
+
+/// The end of the first word with a letter or a digit that ends after
+/// `offset`, or the text's length when none does: where a caret moving word
+/// by word stops on macOS and iOS. Unlike for [`word_starts`], punctuation is
+/// no word and is passed over with the whitespace. `offset` is clamped to the
+/// text and rounded forward to a `char` boundary. Costs what
+/// [`next_word_start`] does.
+#[must_use]
+pub fn next_lettered_word_end(text: &str, offset: usize) -> usize {
+    let total = text.len();
+    if offset >= total {
+        return total;
+    }
+    let offset = text.ceil_char_boundary(offset);
+    word_segments_from(text, offset)
+        .find(|segment| segment.end > offset && is_lettered(text, segment))
+        .map_or(total, |segment| segment.end)
+}
+
+/// The start of the last word with a letter or a digit that starts before
+/// `offset`, or `0` when none does: [`next_lettered_word_end`] the other way,
+/// at the cost of [`previous_word_start`].
+#[must_use]
+pub fn previous_lettered_word_start(text: &str, offset: usize) -> usize {
+    previous_start_of(text, offset, |segment| is_lettered(text, segment))
+}
+
+fn is_lettered(text: &str, segment: &WordSegment) -> bool {
+    text[segment.start..segment.end].contains(char::is_alphanumeric)
+}
+
+/// The start of the last segment before `offset` that `is_word` takes.
+fn previous_start_of(text: &str, offset: usize, is_word: impl Fn(&WordSegment) -> bool) -> usize {
     let mut bound = text.ceil_char_boundary(offset.min(text.len()));
     while bound > 0 {
         let mut line_start = bound;
@@ -206,7 +250,7 @@ pub fn previous_word_start(text: &str, offset: usize) -> usize {
             word_segments_from(text, bound - 1).take_while(|segment| segment.start < bound)
         {
             line_start = line_start.min(segment.start);
-            if !segment.whitespace {
+            if is_word(&segment) {
                 word = Some(segment.start);
             }
         }

@@ -78,13 +78,6 @@ impl DevAgentHook for Windows {
 }
 
 /// The answer the next frame's drain gives.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer under test"
-    )
-)]
 fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, ErrorObject> {
     let _ = host.pump(Duration::ZERO);
     answer
@@ -92,13 +85,6 @@ fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, E
         .expect("the drain answers every call it serves")
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer under test"
-    )
-)]
 fn act(
     host: &mut HeadlessHost,
     window: &AgentWindow,
@@ -229,7 +215,7 @@ fn an_act_through_a_locator_that_matches_no_single_element_runs_nothing() {
 fn a_call_that_addresses_another_window_is_refused_where_it_is_made() {
     let (mut host, _agent, window, presses) = shown();
     let element = locate(&mut host, &window, Locator::named("Go")).matches[0].element;
-    let other = WindowId::from_u64(window.id().get() + 1).expect("non-zero");
+    let other = WindowId::from_u64(window.id().as_u64() + 1).expect("non-zero");
 
     let refused = host
         .lease(&window, ClientRole::Observer)

@@ -5,11 +5,17 @@
 // the 2x2 inverse linear CTM `inv_linear`, supporting arbitrary rotation, reflection,
 // translation, and scale in one instanced pass without offscreen blur targets.
 //
-// Reached from `DrawOp::Shadow` and `DrawOp::InsetShadow` in `record/batches/paths.rs`.
+// Reached from `DrawOp::Shadow` and `DrawOp::BoxShadow` in `record/batches/paths.rs`.
 
 const SHADOW_SQRT_2: f32 = 1.41421356237;
 const SHADOW_FLAG_INSET: u32 = 1u;
 const SHADOW_FLAG_SUPERELLIPSE: u32 = 2u;
+const SHADOW_FLAG_MASK_SOLID: u32 = 4u;
+const SHADOW_FLAG_MASK_OUTER: u32 = 8u;
+const SHADOW_FLAG_MASK_INNER: u32 = 12u;
+const SHADOW_FLAG_MASK_STYLE: u32 = 12u;
+// The bits from here up are the index into @group(2) clip_table (0 = unclipped).
+const SHADOW_CLIP_SHIFT: u32 = 8u;
 
 struct VertexInput {
     @location(0) position: vec2<f32>,
@@ -23,7 +29,7 @@ struct InstanceInput {
     @location(6) outer_radii_y: vec4<f32>,         // Local Y corner radii [tl, tr, br, bl]
     @location(7) inner_and_offset: vec4<f32>,      // [inner_local_w, inner_local_h, dev_offset_x, dev_offset_y]
     @location(8) blur_and_spread: vec2<f32>,       // [device_blur_sigma, local_spread]
-    @location(9) flags_and_depth: vec2<u32>,       // [SHADOW_FLAG_*, early-Z depth bits]
+    @location(9) flags_and_depth: vec2<u32>,       // [SHADOW_FLAG_* and the clip entry, early-Z depth bits]
     @location(10) shadow_color: vec4<f32>,         // Linear RGBA
 }
 
@@ -38,6 +44,8 @@ struct VertexOutput {
     @location(6) @interpolate(flat) blur_and_spread: vec2<f32>,
     @location(7) @interpolate(flat) flags: u32,
     @location(8) @interpolate(flat) shadow_color: vec4<f32>,
+    @location(9) world_pos: vec2<f32>,
+    @location(10) clip_place: vec2<f32>,
 }
 
 struct Viewport {
@@ -48,16 +56,140 @@ struct Viewport {
 @group(0) @binding(0)
 var<uniform> viewport: Viewport;
 
-fn erf_approx(x: f32) -> f32 {
-    let s = sign(x);
-    let a = abs(x);
-    let t = 1.0 / (1.0 + 0.3275911 * a);
-    let poly = t * (0.254829592 +
-                    t * (-0.284496736 +
-                    t * (1.421413741 +
-                    t * (-1.453152027 +
-                    t * 1.061405429))));
-    return s * (1.0 - poly * exp(-a * a));
+// The blur of a shape is its coverage convolved with an isotropic Gaussian of `sigma` device
+// pixels (ADR-0479). It is evaluated in the shape's own axes scaled to device pixels
+// (`shadowFrameScale`). Where the map's columns are orthogonal (a rotation or reflection of a
+// per-axis scale) that frame is the device's up to a turn, so the Gaussian stays isotropic and
+// the result is the convolution; under a shear the frame stretches the Gaussian and the result
+// is an approximation (ADR-0479 §3). `sd = sigma * sqrt(2)` is the scale every `erf` term takes.
+
+/// `erf` to 2.4e-4, one square root (Vello's and Impeller's `erf7`).
+fn erf7(x: f32) -> f32 {
+    let y = clamp(x * 1.1283791671, -100.0, 100.0);
+    let yy = y * y;
+    let z = y + (0.24295 + (0.03395 + 0.0104 * yy) * yy) * (y * yy);
+    return z / sqrt(1.0 + z * z);
+}
+
+/// Device pixels per local unit across each pair of faces: the distance to a face in device
+/// pixels is the local distance times this, under any invertible linear map.
+fn shadowFrameScale(inv_linear: vec4<f32>) -> vec2<f32> {
+    return vec2<f32>(
+        1.0 / max(length(inv_linear.xz), 1e-12),
+        1.0 / max(length(inv_linear.yw), 1e-12),
+    );
+}
+
+/// The exact convolution of the sharp box of half extent `b`: the product of its two edges'
+/// one-dimensional profiles.
+fn blurredRectCoverage(p: vec2<f32>, b: vec2<f32>, sd: f32) -> f32 {
+    let along_x = erf7((b.x - p.x) / sd) + erf7((b.x + p.x) / sd);
+    let along_y = erf7((b.y - p.y) / sd) + erf7((b.y + p.y) / sd);
+    return 0.25 * along_x * along_y;
+}
+
+/// How far a corner's arc lies inside its side on the row `from_edge` in from the corner's top or
+/// bottom edge (zero past the corner's band). A corner may reach past the middle of its side
+/// when the corner beside it is smaller, and past the far end of it when that corner is square
+/// (a hole a border leaves); the bands of two curved corners never overlap.
+fn cornerArcInset(from_edge: f32, rx: f32, ry: f32, is_superellipse: bool) -> f32 {
+    if (rx <= 0.0 || ry <= 0.0 || from_edge >= ry) {
+        return 0.0;
+    }
+    let t = clamp(1.0 - from_edge / ry, 0.0, 1.0);
+    var k: f32;
+    if (is_superellipse) {
+        k = sqrt(sqrt(max(1.0 - t * t * t * t, 0.0)));
+    } else {
+        k = sqrt(max(1.0 - t * t, 0.0));
+    }
+    return rx * (1.0 - k);
+}
+
+/// The convolution of a box with rounded corners, row by row (Evan Wallace's "fast rounded
+/// rectangle shadows"): each row is exact along the long side through the corner arcs its two
+/// ends cross, and eight midpoint rows sample the short side within three sigma of `p`. The
+/// rows' Gaussian-weighted mean is scaled by the exact mass of the shape's extent across the
+/// short side, so a point deep inside is lit 1 and the tail past three sigma is not lost.
+fn rowIntegratedCoverage(
+    p_in: vec2<f32>,
+    b_in: vec2<f32>,
+    rx_in: vec4<f32>,
+    ry_in: vec4<f32>,
+    sigma: f32,
+    is_superellipse: bool,
+) -> f32 {
+    var p = p_in;
+    var b = b_in;
+    var rx = rx_in;
+    var ry = ry_in;
+    // Rows run along the longer side, so a turned shape samples the same rows. Exchanging the
+    // axes keeps the top-left and bottom-right corners and swaps the other two.
+    let sum_rx = rx.x + rx.y + rx.z + rx.w;
+    let sum_ry = ry.x + ry.y + ry.z + ry.w;
+    if (b.y > b.x || (b.y == b.x && sum_ry > sum_rx)) {
+        p = p_in.yx;
+        b = b_in.yx;
+        rx = vec4<f32>(ry_in.x, ry_in.w, ry_in.z, ry_in.y);
+        ry = vec4<f32>(rx_in.x, rx_in.w, rx_in.z, rx_in.y);
+    }
+    let lo = max(p.y - 3.0 * sigma, -b.y);
+    let hi = min(p.y + 3.0 * sigma, b.y);
+    if (hi <= lo) {
+        return 0.0;
+    }
+    let sd = sigma * SHADOW_SQRT_2;
+    let step = (hi - lo) / 8.0;
+    var lit = 0.0;
+    var weight = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        let y = lo + (f32(i) + 0.5) * step;
+        let from_top = y + b.y;
+        let from_bottom = b.y - y;
+        let right = b.x - max(
+            cornerArcInset(from_top, rx.y, ry.y, is_superellipse),
+            cornerArcInset(from_bottom, rx.z, ry.z, is_superellipse),
+        );
+        let left = b.x - max(
+            cornerArcInset(from_top, rx.x, ry.x, is_superellipse),
+            cornerArcInset(from_bottom, rx.w, ry.w, is_superellipse),
+        );
+        // An arc longer than the row leaves nothing of it: its end lies past the other side.
+        let row = 0.5 * max(erf7((right - p.x) / sd) + erf7((left + p.x) / sd), 0.0);
+        let dy = (y - p.y) / sigma;
+        let w = exp(-0.5 * dy * dy);
+        lit += row * w;
+        weight += w;
+    }
+    let extent = 0.5 * (erf7((b.y - p.y) / sd) + erf7((b.y + p.y) / sd));
+    return lit / weight * extent;
+}
+
+/// Coverage of the box `b` with corner radii `rx`, `ry` (`[tl, tr, br, bl]`) at `p`, blurred
+/// by `sigma`; all in device pixels of the shape's axes. A sharp box, and a rounded one where no
+/// corner is in reach, is the exact product of its edges; near a rounded corner it integrates
+/// rows.
+fn blurredBoxCoverage(
+    p: vec2<f32>,
+    b: vec2<f32>,
+    rx: vec4<f32>,
+    ry: vec4<f32>,
+    sigma: f32,
+    is_superellipse: bool,
+) -> f32 {
+    if (all(rx <= vec4<f32>(0.0)) || all(ry <= vec4<f32>(0.0))) {
+        return blurredRectCoverage(p, b, sigma * SHADOW_SQRT_2);
+    }
+    // Four sigma from every corner along one axis the arcs are out of the Gaussian's reach (they
+    // hold 3.2e-5 of its mass), so the shape blurs as its box does.
+    let square = b - vec2<f32>(
+        max(max(rx.x, rx.y), max(rx.z, rx.w)),
+        max(max(ry.x, ry.y), max(ry.z, ry.w)),
+    );
+    if (any(abs(p) + vec2<f32>(4.0 * sigma) <= square)) {
+        return blurredRectCoverage(p, b, sigma * SHADOW_SQRT_2);
+    }
+    return rowIntegratedCoverage(p, b, rx, ry, sigma, is_superellipse);
 }
 
 /// Evaluates one active corner zone (`csgn` in `{(-1,-1), (1,-1), (1,1), (-1,1)}`),
@@ -80,12 +212,12 @@ fn evalShadowCorner(
     if (q.x <= 0.0 || q.y <= 0.0) {
         return cur;
     }
-    let u = vec2<f32>(q.x / rx, q.y / ry);
-    let m = max(u.x, u.y);
-    let v = u / m;
     var d_local: f32;
     var n_local: vec2<f32>;
     if (is_superellipse) {
+        let u = vec2<f32>(q.x / rx, q.y / ry);
+        let m = max(u.x, u.y);
+        let v = u / m;
         let v2 = v * v;
         let norm4 = sqrt(sqrt(v2.x * v2.x + v2.y * v2.y));
         let norm_u = m * norm4;
@@ -95,12 +227,9 @@ fn evalShadowCorner(
         d_local = (norm_u - 1.0) / grad_len;
         n_local = (grad / grad_len) * csgn;
     } else {
-        let lv = max(length(v), 1e-20);
-        let norm_u = m * lv;
-        let grad = vec2<f32>(v.x / rx, v.y / ry) / lv;
-        let grad_len = max(length(grad), 1e-20);
-        d_local = (norm_u - 1.0) / grad_len;
-        n_local = (grad / grad_len) * csgn;
+        let field = ellipseQuadrantField(q, vec2<f32>(rx, ry));
+        d_local = field.x;
+        n_local = field.yz * csgn;
     }
     let slope = vec2<f32>(
         dot(n_local, inv_linear.xy),
@@ -117,8 +246,10 @@ fn evalShadowCorner(
 /// Returns `(dist_dev, dev_normal.x, dev_normal.y)` in device pixels for a 4-corner
 /// elliptical rounded box (`is_superellipse == false`) or `n = 4` superellipse (`true`).
 ///
-/// Face distances are converted to device pixels before choosing the active face so
-/// anisotropic scales (`scale(sx, sy)`) never produce a penumbra seam, and corners are
+/// It draws the shape's own anti-aliased edge: a shadow of no blur, the mask styles other than
+/// the plain blur, and an inset shadow's outer clip; no blur reads it (`blurredBoxCoverage`).
+/// Face distances are converted to device pixels before the nearer face is chosen, so the edge
+/// stays one device pixel wide under an anisotropic scale (`scale(sx, sy)`), and corners are
 /// matched by their normalized radius zones (`RRect::contains`) rather than the midpoint.
 fn shadowShapeDeviceField(
     p: vec2<f32>,
@@ -169,19 +300,6 @@ fn shadowShapeDeviceField(
     return field;
 }
 
-fn gaussianCoverage(dist_dev: f32, sigma_dev: f32) -> f32 {
-    if (sigma_dev <= 1e-5) {
-        return 1.0 - smoothstep(-0.5, 0.5, dist_dev);
-    }
-    if (dist_dev > 3.0 * sigma_dev) {
-        return 0.0;
-    }
-    if (dist_dev < -3.0 * sigma_dev) {
-        return 1.0;
-    }
-    return 0.5 - 0.5 * erf_approx(dist_dev / (sigma_dev * SHADOW_SQRT_2));
-}
-
 @vertex
 fn vs_main(
     vertex: VertexInput,
@@ -204,12 +322,20 @@ fn vs_main(
     out.blur_and_spread = instance.blur_and_spread;
     out.flags = instance.flags_and_depth.x;
     out.shadow_color = instance.shadow_color;
+    out.world_pos = world_pos;
+    out.clip_place = placeInClip(instance.flags_and_depth.x >> SHADOW_CLIP_SHIFT, world_pos);
 
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let clip_alpha = clipAlphaFromTable(
+        in.clip_position.xy,
+        in.world_pos,
+        in.flags >> SHADOW_CLIP_SHIFT,
+        in.clip_place,
+    );
     let inv_m = mat2x2<f32>(in.inv_linear.xy, in.inv_linear.zw);
     let is_inset = (in.flags & SHADOW_FLAG_INSET) != 0u;
     let is_superellipse = (in.flags & SHADOW_FLAG_SUPERELLIPSE) != 0u;
@@ -236,42 +362,31 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             shadow_alpha = outer_cov;
         } else {
             let inner_b = inner_size * 0.5;
-            let raw_irx = select(
+            // The silhouette's radii less the spread. Two curved corners that fit a side of the
+            // silhouette fit the hole's, and one beside a square corner may be longer than the
+            // hole's side, which cuts its arc: nothing is left to scale.
+            let inner_rx = select(
                 max(in.outer_radii_x - vec4<f32>(spread_local), vec4<f32>(0.0)),
                 vec4<f32>(0.0),
                 in.outer_radii_x <= vec4<f32>(0.0),
             );
-            let raw_iry = select(
+            let inner_ry = select(
                 max(in.outer_radii_y - vec4<f32>(spread_local), vec4<f32>(0.0)),
                 vec4<f32>(0.0),
                 in.outer_radii_y <= vec4<f32>(0.0),
             );
-            let max_sum = max(
-                max(
-                    (raw_irx.x + raw_irx.y) / max(inner_size.x, 1e-12),
-                    (raw_irx.w + raw_irx.z) / max(inner_size.x, 1e-12),
-                ),
-                max(
-                    (raw_iry.x + raw_iry.w) / max(inner_size.y, 1e-12),
-                    (raw_iry.y + raw_iry.z) / max(inner_size.y, 1e-12),
-                ),
-            );
-            let fit = min(1.0, 1.0 / max(max_sum, 1e-12));
-            let inner_rx = raw_irx * fit;
-            let inner_ry = raw_iry * fit;
 
             let hole_p = inv_m * (in.d_dev - offset_dev);
-            let hole_field = shadowShapeDeviceField(
-                hole_p,
-                inner_b,
-                inner_rx,
-                inner_ry,
-                in.inv_linear,
-                is_superellipse,
-            );
-            let hole_dist_dev = hole_field.x;
             if (sigma_dev <= 1e-5) {
-                let hole_cov = 1.0 - smoothstep(-0.5, 0.5, hole_dist_dev);
+                let hole_field = shadowShapeDeviceField(
+                    hole_p,
+                    inner_b,
+                    inner_rx,
+                    inner_ry,
+                    in.inv_linear,
+                    is_superellipse,
+                );
+                let hole_cov = 1.0 - smoothstep(-0.5, 0.5, hole_field.x);
                 let align = clamp(dot(outer_field.yz, hole_field.yz), 0.0, 1.0);
                 shadow_alpha = mix(
                     outer_cov * (1.0 - hole_cov),
@@ -279,25 +394,60 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                     align,
                 );
             } else {
-                let inner_lit = gaussianCoverage(hole_dist_dev, sigma_dev);
+                let frame = shadowFrameScale(in.inv_linear);
+                let inner_lit = blurredBoxCoverage(
+                    hole_p * frame,
+                    inner_b * frame,
+                    inner_rx * frame.x,
+                    inner_ry * frame.y,
+                    sigma_dev,
+                    is_superellipse,
+                );
                 shadow_alpha = outer_cov * (1.0 - inner_lit);
             }
         }
     } else {
         let sample_p = inv_m * (in.d_dev - offset_dev);
-        let field = shadowShapeDeviceField(
-            sample_p,
-            in.local_size * 0.5,
-            in.outer_radii_x,
-            in.outer_radii_y,
-            in.inv_linear,
-            is_superellipse,
-        );
-        shadow_alpha = gaussianCoverage(field.x, sigma_dev);
+        let mask_style = in.flags & SHADOW_FLAG_MASK_STYLE;
+        // The distance field draws the shape's own anti-aliased edge: the hard shadow and
+        // every mask style but the plain blur.
+        var shape_alpha = 0.0;
+        if (sigma_dev <= 1e-5 || mask_style != 0u) {
+            let field = shadowShapeDeviceField(
+                sample_p,
+                in.local_size * 0.5,
+                in.outer_radii_x,
+                in.outer_radii_y,
+                in.inv_linear,
+                is_superellipse,
+            );
+            shape_alpha = 1.0 - smoothstep(-0.5, 0.5, field.x);
+        }
+        var blur_alpha = shape_alpha;
+        if (sigma_dev > 1e-5) {
+            let frame = shadowFrameScale(in.inv_linear);
+            blur_alpha = blurredBoxCoverage(
+                sample_p * frame,
+                in.local_size * 0.5 * frame,
+                in.outer_radii_x * frame.x,
+                in.outer_radii_y * frame.y,
+                sigma_dev,
+                is_superellipse,
+            );
+        }
+        if (mask_style == SHADOW_FLAG_MASK_SOLID) {
+            shadow_alpha = shape_alpha + blur_alpha * (1.0 - shape_alpha);
+        } else if (mask_style == SHADOW_FLAG_MASK_OUTER) {
+            shadow_alpha = blur_alpha * (1.0 - shape_alpha);
+        } else if (mask_style == SHADOW_FLAG_MASK_INNER) {
+            shadow_alpha = blur_alpha * shape_alpha;
+        } else {
+            shadow_alpha = blur_alpha;
+        }
     }
 
     return vec4<f32>(
         in.shadow_color.rgb,
-        in.shadow_color.a * shadow_alpha * finalClipCoverage(in.clip_position.xy),
+        in.shadow_color.a * shadow_alpha * clip_alpha,
     );
 }

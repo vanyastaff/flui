@@ -5,8 +5,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use flui_protocol::act::{ActionabilityCheck, Effect, EffectKind};
-use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
+use flui_protocol::act::{ActOutcome, ActionabilityCheck, Effect, EffectKind};
+use flui_protocol::error::{ErrorCode, ErrorFields, ErrorObject, HandleKind, Retry};
 use flui_protocol::version::ProtocolVersion;
 
 /// A driver call's result.
@@ -14,15 +14,18 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What a [`Error::Timeout`] waited on.
 ///
-/// The two are answered differently: a call the app's agent left unanswered may have run in the
-/// app, and the input it held is released there; a tool on the host that hung (an accessibility
-/// provider, `adb`, `xcrun`, a browser session, a capture) is the lane's failure, kept with its
-/// message.
+/// The app's and the host's are answered differently: a call the app left unanswered, or that its agent
+/// gave up waiting for, may have run in the app, and the input it held is released there; a tool on the
+/// host that hung (an accessibility provider, `adb`, `xcrun`, a browser session, a capture) is the lane's
+/// failure, kept with its message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Awaited {
-    /// The app's agent: its reply did not come within the call's budget, or it answered `timeout`.
+    /// The app's agent, which did not answer within the call's budget.
     Agent,
+    /// What the app was to come to, a frame or a turn at its input, say: its agent answered
+    /// `timeout`.
+    App,
     /// A tool on the host that the lane, a capture or a scripted double drives.
     Host,
 }
@@ -150,13 +153,13 @@ pub enum Error {
         /// Whether the same call can succeed later.
         retry: Retry,
     },
-    /// No answer came in time. An acting call carries `may_have_run` and is never resent: read
-    /// the tree for its effect.
+    /// No answer came in time. A call that does not repeat (`Method::repeats`, ADR-0421 §4)
+    /// carries `may_have_run` and is never resent: read the tree for its effect.
     #[error("timeout: {message}")]
     Timeout {
-        /// What did not answer: the app's agent or a tool on the host.
+        /// What did not come in time: the agent's answer, what the app was to come to, or a host tool's.
         awaited: Awaited,
-        /// How much of an acting call may have reached the app.
+        /// How much of a call that does not repeat may have reached the app.
         effect: Option<Effect>,
         /// For people.
         message: String,
@@ -181,12 +184,13 @@ pub enum Error {
         /// Whether the same call can succeed later.
         retry: Retry,
     },
-    /// A strict locator matched more than one element.
+    /// A strict locator matched more than one element, or an element offers two commands of the label
+    /// asked for.
     #[error("ambiguous: {message}")]
     Ambiguous {
         /// For people.
         message: String,
-        /// The first ten matches, as outline lines.
+        /// The first ten elements matched, as outline lines; none of a command.
         candidates: Vec<String>,
         /// Whether the same call can succeed later.
         retry: Retry,
@@ -205,9 +209,12 @@ pub enum Error {
         /// Whether the same call can succeed later.
         retry: Retry,
     },
-    /// A handle from an earlier generation that is still unknown after re-reading.
+    /// A handle from an earlier generation that is still unknown after re-reading, or a request meant
+    /// for an earlier run of the app, which the present one did not look at.
     #[error("stale handle {}: {message}", handle.as_deref().unwrap_or("?"))]
     Stale {
+        /// What is stale: an element's or a window's handle, or the process a request was meant for.
+        kind: Option<HandleKind>,
         /// The handle as it was sent.
         handle: Option<String>,
         /// For people.
@@ -256,6 +263,14 @@ pub enum Error {
         /// What it saw.
         event: String,
     },
+    /// The process was asked to end (Ctrl-C, `SIGTERM`) during an OS-input run, and has a handler of
+    /// its own that let it go on: the lane stopped there and released everything it held. The run
+    /// cannot be verified.
+    #[error("the process was asked to end while the {lane} lane sent input")]
+    AskedToEnd {
+        /// The lane that stopped.
+        lane: String,
+    },
     /// A lane failed, or cannot run on this host (no device, a locked desktop, a refused portal).
     #[error("the {lane} lane failed: {message}")]
     Lane {
@@ -293,7 +308,8 @@ pub enum Error {
     /// capability, and the wire states it as `first` with `effect` and `retry`. The driver builds
     /// it when an OS sequence fails after some of its events went out
     /// ([`lane::send_guarded`](crate::lane::send_guarded)), with `retry: never`, since the same
-    /// call would send them again; [`Error::from_wire`] reads an app's answer that carries an
+    /// call would send them again, and when an act that types fails after it moved the focus
+    /// (`incidental`, its retry kept); [`Error::from_wire`] reads an app's answer that carries an
     /// effect on a code whose variant holds none as this, its retry kept.
     #[error("{first} (part of the call went out first)")]
     PartlySent {
@@ -311,6 +327,15 @@ pub enum Error {
         /// For people.
         message: String,
     },
+    /// The app was asked for a semantics action and did not do it: it was off, had nowhere left to go
+    /// (a scroll at its end), or was gone. The wire answers it as an outcome of
+    /// [`EffectKind::Declined`], which the acts of an element refuse, so that a test does not go on
+    /// past an act that was not done.
+    #[error("the app was asked and did not do it{}", outcome.effect.detail.as_deref().map_or_default(|detail| format!(": {detail}")))]
+    Declined {
+        /// The app's answer, with the snapshot that was asked for.
+        outcome: Box<ActOutcome>,
+    },
     /// An expectation did not hold within its timeout: expected against what was last seen.
     #[error("expected {expected}, last saw {actual}")]
     Expectation {
@@ -320,7 +345,7 @@ pub enum Error {
         actual: String,
     },
     /// A file the driver reads (a trace, a baseline image, a native recording) is not what it
-    /// should be: past a bound, of a newer format, or malformed.
+    /// should be: past a bound, of a format this driver does not read, or malformed.
     #[error("{}{}: {message}", path.display(), line.map_or_default(|line| format!(", line {line}")))]
     Unreadable {
         /// The file.
@@ -339,7 +364,7 @@ impl Error {
     /// The error the app answered with, read into its variant, its `retry` kept.
     #[must_use]
     pub fn from_wire(error: ErrorObject) -> Self {
-        let ErrorObject {
+        let ErrorFields {
             code,
             message,
             retry,
@@ -354,7 +379,7 @@ impl Error {
             app,
             client,
             ..
-        } = error;
+        } = error.into_fields();
         // A code whose variant holds no effect, answered with one: the effect is the part of the
         // call that went out before it failed.
         let carried = effect.clone();
@@ -396,7 +421,7 @@ impl Error {
             ErrorCode::FocusElsewhere => Self::FocusElsewhere { message, retry },
             ErrorCode::OutsideTarget => Self::OutsideTarget { message, retry },
             ErrorCode::Timeout => Self::Timeout {
-                awaited: Awaited::Agent,
+                awaited: Awaited::App,
                 effect,
                 message,
                 retry,
@@ -420,6 +445,7 @@ impl Error {
                 retry,
             },
             ErrorCode::Stale => Self::Stale {
+                kind,
                 handle,
                 message,
                 retry,
@@ -461,6 +487,21 @@ impl Error {
         Self::PartlySent {
             effect,
             retry: Retry::Never,
+            first: Box::new(self),
+        }
+    }
+
+    /// This failure of an act that had already moved the focus, or selected what a field holds, and
+    /// sent none of what it was asked for: with the effect `incidental` and its retry kept, or the
+    /// failure itself where it names an effect.
+    #[must_use]
+    pub(crate) fn after_incidental(self) -> Self {
+        if self.effect().is_some() {
+            return self;
+        }
+        Self::PartlySent {
+            effect: Effect::new(EffectKind::Incidental),
+            retry: self.retry(),
             first: Box::new(self),
         }
     }
@@ -518,7 +559,7 @@ impl Error {
             Self::NotFound { candidates, .. } | Self::Ambiguous { candidates, .. } => {
                 object.candidates.clone_from(candidates);
             }
-            Self::UnknownHandle { kind, handle, .. } => {
+            Self::UnknownHandle { kind, handle, .. } | Self::Stale { kind, handle, .. } => {
                 object.kind = *kind;
                 object.handle.clone_from(handle);
             }
@@ -529,7 +570,6 @@ impl Error {
                 object.handle.clone_from(handle);
                 object.exit = *exit;
             }
-            Self::Stale { handle, .. } => object.handle.clone_from(handle),
             Self::NotActionable {
                 failed, covered_by, ..
             } => {
@@ -632,6 +672,18 @@ impl Error {
         Self::gone(HandleKind::Process, None, exit, message)
     }
 
+    /// Whether the app refused a request unlooked at, since it is another run than the connection was
+    /// made to: a relay between them stayed while the app behind it was replaced.
+    pub(crate) const fn is_of_another_run(&self) -> bool {
+        matches!(
+            self,
+            Self::Stale {
+                kind: Some(HandleKind::Process),
+                ..
+            }
+        )
+    }
+
     /// The wire code this error answers to; `None` for the driver's own failures.
     #[must_use]
     pub fn code(&self) -> Option<ErrorCode> {
@@ -660,14 +712,34 @@ impl Error {
             Self::NotDriver { .. } => ErrorCode::NotDriver,
             Self::Platform { .. } => ErrorCode::Platform,
             Self::InterruptedByUser { .. }
+            | Self::AskedToEnd { .. }
             | Self::Lane { .. }
             | Self::ReleaseFailed { .. }
             | Self::PartlySent { .. }
             | Self::Protocol { .. }
+            | Self::Declined { .. }
             | Self::Expectation { .. }
             | Self::Unreadable { .. }
             | Self::Io(_) => return None,
         })
+    }
+
+    /// The name of the driver's own failure, one with no [`Self::code`]: a trace keeps it, so a
+    /// replay tells two of them apart.
+    pub(crate) fn own_failure(&self) -> &'static str {
+        match self {
+            Self::PartlySent { first, .. } => first.own_failure(),
+            Self::InterruptedByUser { .. } => "interrupted_by_user",
+            Self::AskedToEnd { .. } => "asked_to_end",
+            Self::Lane { .. } => "lane",
+            Self::ReleaseFailed { .. } => "release_failed",
+            Self::Protocol { .. } => "protocol",
+            Self::Declined { .. } => "declined",
+            Self::Expectation { .. } => "expectation",
+            Self::Unreadable { .. } => "unreadable",
+            Self::Io(_) => "io",
+            _ => "driver",
+        }
     }
 
     /// Whether the same call can succeed later: what the app said for its answers, what a partly
@@ -697,9 +769,11 @@ impl Error {
             | Self::Platform { retry, .. }
             | Self::PartlySent { retry, .. } => *retry,
             Self::InterruptedByUser { .. }
+            | Self::AskedToEnd { .. }
             | Self::Lane { .. }
             | Self::ReleaseFailed { .. }
             | Self::Protocol { .. }
+            | Self::Declined { .. }
             | Self::Expectation { .. }
             | Self::Unreadable { .. }
             | Self::Io(_) => Retry::Never,
@@ -718,6 +792,7 @@ impl Error {
             | Self::NotFound { effect, .. }
             | Self::InputHeld { effect, .. }
             | Self::NotActionable { effect, .. } => effect.as_ref(),
+            Self::Declined { outcome } => Some(&outcome.effect),
             Self::PartlySent { effect, .. } => Some(effect),
             Self::ReleaseFailed {
                 first: Some(first), ..
@@ -726,11 +801,15 @@ impl Error {
         }
     }
 
-    /// Whether the call may have run: its effect is anything but nothing.
+    /// Whether the call may have run: its effect is anything but nothing, or the app's word that it
+    /// did not do it.
     #[must_use]
     pub fn may_have_run(&self) -> bool {
-        self.effect()
-            .is_some_and(|effect| effect.kind != EffectKind::Partial || effect.sent != Some(0))
+        self.effect().is_some_and(|effect| match effect.kind {
+            EffectKind::Partial => effect.sent != Some(0),
+            EffectKind::Declined => false,
+            _ => true,
+        })
     }
 
     /// Whether this failure means the check could not be made rather than that it failed: a
@@ -749,6 +828,7 @@ impl Error {
                 self,
                 Self::NotSupported { .. }
                     | Self::InterruptedByUser { .. }
+                    | Self::AskedToEnd { .. }
                     | Self::Lane {
                         unavailable: true,
                         ..
@@ -768,7 +848,9 @@ impl Error {
             Self::NotSupported { capability, .. } => {
                 Some(capability.clone().unwrap_or_else(|| "unnamed".to_owned()))
             }
-            Self::InterruptedByUser { .. } => Some("uninterrupted_os_input".to_owned()),
+            Self::InterruptedByUser { .. } | Self::AskedToEnd { .. } => {
+                Some("uninterrupted_os_input".to_owned())
+            }
             Self::Lane {
                 lane,
                 unavailable: true,

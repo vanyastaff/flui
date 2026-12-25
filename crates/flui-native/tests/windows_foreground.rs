@@ -12,6 +12,9 @@
 //! runs only there (`FLUI_TEST_VISIBLE_DESKTOP=1`, docs/testing.md, "The
 //! Windows test desktop"); on the test run's own desktop it says it cannot
 //! verify and returns.
+//!
+//! Each case needs a process of its own, as nextest gives it: Windows puts the
+//! next window of a process that was brought to the front there too.
 
 #![cfg(target_os = "windows")]
 #![expect(
@@ -26,15 +29,15 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use flui_native::{HostWindow, Platform as _, WindowsPlatform};
-use flui_platform::{WindowCommand, WindowOptions};
+use flui_platform::{Attention, CursorGrab, WindowCommand, WindowFocus, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-    VK_SHIFT,
+    GetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    SendInput, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, DispatchMessageW,
@@ -179,6 +182,15 @@ impl Peer {
         answer.expect("BUG: an answer came")
     }
 
+    /// How often the shell said that `hwnd` flashed.
+    fn flashes_of(&mut self, hwnd: HWND) -> usize {
+        let flashed = self.ask("flashes");
+        flashed
+            .split(',')
+            .filter(|raw| raw.parse::<isize>().ok() == Some(hwnd.0 as isize))
+            .count()
+    }
+
     /// Write `line` and read the answer that starts with its first word.
     fn ask(&mut self, line: &str) -> String {
         writeln!(self.input, "{line}").expect("the peer's input");
@@ -256,12 +268,9 @@ fn an_activation_takes_the_foreground_only_when_it_is_handed_over() {
         "the activation took the foreground from the application in front"
     );
     stays_with(&peer, "the refused activation");
-    let flashed = peer.ask("flashes");
     assert!(
-        flashed
-            .split(',')
-            .any(|raw| raw.parse::<isize>().ok() == Some(hwnd.0 as isize)),
-        "the window asked for attention: its taskbar button flashed (flashes: {flashed:?})"
+        peer.flashes_of(hwnd) > 0,
+        "the window asked for attention: its taskbar button flashed"
     );
 
     // SAFETY: the call reads no memory of the caller's and cannot fail.
@@ -282,8 +291,182 @@ fn an_activation_takes_the_foreground_only_when_it_is_handed_over() {
     window.close_for_cleanup();
 }
 
-/// The other application of the case above, run only in the process that
-/// case starts ([`PEER`] set): a plain Win32 window, registered for the
+/// Windows gives a window that opens while the user works in another
+/// application its thread's focus at once, though the keys go to the other
+/// one, and tells it nothing of the focus when it comes to the front. The
+/// window has the keyboard, and may hold the pointer, only from then until the
+/// other one is in front again.
+#[test]
+fn a_window_that_opens_behind_another_has_the_keyboard_once_in_front() {
+    if !crate::input_desktop_for("a window behind another application's") {
+        return;
+    }
+    let platform = WindowsPlatform::try_new().expect("native Windows platform");
+    let mut peer = Peer::start();
+    // SAFETY: the call reads no memory of the caller's; it changes only which
+    // process may set the foreground next.
+    let _ = unsafe { AllowSetForegroundWindow(peer.child.id()) };
+    assert_eq!(
+        peer.ask("front"),
+        "true",
+        "the other application takes the foreground"
+    );
+
+    let opened = crate::Opened::on(
+        &platform,
+        WindowOptions::default()
+            .title("opened behind another")
+            .visible(true),
+    )
+    .expect("a Win32 window opens");
+    let window: Rc<dyn HostWindow> = Rc::clone(&opened.window);
+    let hwnd = crate::win32_handle(window.as_ref());
+    let _ = messages_until(Duration::from_millis(300), || false);
+    stays_with(&peer, "a window opened");
+    // SAFETY: a plain query of this thread's focus.
+    let focus = unsafe { GetFocus() };
+    assert_eq!(focus, hwnd, "Windows gives the window its thread's focus");
+    assert_eq!(
+        window.state().focus,
+        WindowFocus::Inactive,
+        "the keys go to the application in front"
+    );
+    let grab = || {
+        window
+            .admit_and_apply(WindowCommand::SetCursorGrab(CursorGrab::Confined))
+            .unwrap_or_else(|refusal| panic!("a grab is supported: {refusal:?}"));
+        let _ = messages_until(Duration::from_millis(100), || false);
+        window.state().cursor_grab
+    };
+    assert_eq!(
+        grab(),
+        CursorGrab::None,
+        "the pointer is the application in front's"
+    );
+
+    // SAFETY: the call reads no memory of the caller's and cannot fail.
+    let pid = unsafe { GetCurrentProcessId() };
+    assert_eq!(peer.ask(&format!("allow {pid}")), "true");
+    window
+        .admit_and_apply(WindowCommand::Activate)
+        .unwrap_or_else(|refusal| panic!("Activate is supported: {refusal:?}"));
+    assert!(
+        messages_until(Duration::from_secs(2), || foreground() == hwnd),
+        "the window comes to the front"
+    );
+    assert!(
+        messages_until(Duration::from_secs(2), || window.state().focus
+            == WindowFocus::Focused),
+        "the window in front has the keyboard: {:?}",
+        window.state().focus
+    );
+    assert_eq!(
+        grab(),
+        CursorGrab::Confined,
+        "in front, it holds the pointer"
+    );
+
+    // SAFETY: as above.
+    let _ = unsafe { AllowSetForegroundWindow(peer.child.id()) };
+    assert_eq!(peer.ask("front"), "true", "the user goes back");
+    assert!(
+        messages_until(Duration::from_secs(2), || window.state().focus
+            == WindowFocus::Inactive),
+        "the window behind has no keyboard: {:?}",
+        window.state().focus
+    );
+    assert_eq!(
+        window.state().cursor_grab,
+        CursorGrab::None,
+        "the pointer goes with the keyboard"
+    );
+    drop(peer);
+    window.close_for_cleanup();
+}
+
+/// A window behind another application's flashes its taskbar button as it
+/// asks for attention, or is shown after it asked, until it takes the request
+/// back, is hidden or the user comes to it; in front it asks for nothing.
+///
+/// Red-check: leave the button flashing as the window is hidden or comes to the
+/// front, take each `WM_ACTIVATE` for the user, or flash the button of a window
+/// in front.
+#[test]
+fn a_window_asks_for_attention_from_behind_alone() {
+    if !crate::input_desktop_for("a request for attention") {
+        return;
+    }
+    let platform = WindowsPlatform::try_new().expect("native Windows platform");
+    let opened = crate::Opened::on(
+        &platform,
+        WindowOptions::default()
+            .title("asks for attention")
+            .visible(true),
+    )
+    .expect("a Win32 window opens");
+    let window: Rc<dyn HostWindow> = Rc::clone(&opened.window);
+    let hwnd = crate::win32_handle(window.as_ref());
+    let apply = |command: WindowCommand| {
+        window
+            .admit_and_apply(command)
+            .unwrap_or_else(|refusal| panic!("the command is supported: {refusal:?}"));
+    };
+    let mut peer = Peer::start();
+    // SAFETY: the call reads no memory of the caller's; it changes only which
+    // process may set the foreground next.
+    let _ = unsafe { AllowSetForegroundWindow(peer.child.id()) };
+    assert_eq!(peer.ask("front"), "true", "the user is elsewhere");
+
+    // A button that flashes does so about every half second.
+    let flashes = |peer: &mut Peer, wait: u64| {
+        let before = peer.flashes_of(hwnd);
+        let _ = messages_until(Duration::from_millis(wait), || false);
+        peer.flashes_of(hwnd) - before
+    };
+    let still = |peer: &mut Peer, why: &str| {
+        // A flash on its way as the request ended is heard first.
+        let _ = messages_until(Duration::from_millis(200), || false);
+        assert_eq!(flashes(peer, 1500), 0, "{why}");
+    };
+
+    for attention in [Attention::Once, Attention::UntilSeen] {
+        apply(WindowCommand::RequestAttention(Some(attention)));
+        assert!(flashes(&mut peer, 1500) > 0, "{attention:?}");
+        stays_with(&peer, "a request for attention");
+        apply(WindowCommand::RequestAttention(None));
+        still(&mut peer, "the request was taken back");
+    }
+
+    apply(WindowCommand::RequestAttention(Some(Attention::UntilSeen)));
+    apply(WindowCommand::Hide);
+    still(&mut peer, "a hidden window");
+
+    // One asked for while the window has no button is made as it gets one, behind
+    // the other application: Win32 tells the window that it is active then.
+    apply(WindowCommand::RequestAttention(Some(Attention::Once)));
+    apply(WindowCommand::Show);
+    assert!(flashes(&mut peer, 1500) > 0, "shown behind");
+    stays_with(&peer, "a window shown");
+
+    // And it is told of its title alone as the user comes.
+    apply(WindowCommand::RequestAttention(Some(Attention::Once)));
+    // SAFETY: the call reads no memory of the caller's and cannot fail.
+    let pid = unsafe { GetCurrentProcessId() };
+    assert_eq!(peer.ask(&format!("allow {pid}")), "true");
+    apply(WindowCommand::Activate);
+    assert!(
+        messages_until(Duration::from_secs(2), || foreground() == hwnd),
+        "the user comes to the window"
+    );
+    still(&mut peer, "the user came");
+    apply(WindowCommand::RequestAttention(Some(Attention::Once)));
+    still(&mut peer, "a window in front");
+    drop(peer);
+    window.close_for_cleanup();
+}
+
+/// The other application of the cases above, run only in the process each
+/// starts ([`PEER`] set): a plain Win32 window, registered for the
 /// shell's notices, which answers each line its starter writes.
 ///
 /// - `front`: take the foreground the way a user's click gives it, then

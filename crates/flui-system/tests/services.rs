@@ -4,11 +4,10 @@
 //! dropping it ends.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::Duration;
 
+use flui_platform::capability::Abandoned;
 use flui_platform::capability::scripted::{Answer, Expect, Scenario};
-use flui_platform::capability::{Abandoned, Completion};
 use flui_system::autostart::{
     AutostartCapability, AutostartError, AutostartRequest, AutostartState, MalformedAutostart,
 };
@@ -21,27 +20,13 @@ use flui_system::testing::ScriptedSystem;
 use flui_system::user_dirs::{UserDir, UserDirCapability};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
-use crate::{acquire_on, acquire_twice_on, outcome_slot, turn};
+use crate::{acquire_on, acquire_twice_on, settled};
 
 /// A host whose widgets acquire from a scripted system on `scenario`.
 fn scripted(scenario: &Scenario) -> (HeadlessHost, ScriptedSystem) {
     let plugin = ScriptedSystem::on(scenario);
     let host = HeadlessHost::with_scenario(HeadlessWindow::new(10, 10), scenario, &plugin);
     (host, plugin)
-}
-
-/// `pending`'s outcome, once the host's turns settled it.
-fn settled<T: 'static>(host: &mut HeadlessHost, pending: Completion<T>) -> Result<T, Abandoned> {
-    let slot = outcome_slot::<Result<T, Abandoned>>();
-    let into = Rc::clone(&slot);
-    pending.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
-    for _ in 0..10 {
-        turn(host);
-        if slot.borrow().is_some() {
-            break;
-        }
-    }
-    slot.borrow_mut().take().expect("settled within ten turns")
 }
 
 fn id(name: &str) -> ShortcutId {
@@ -125,6 +110,19 @@ fn the_launcher_entry_sends_each_change_once_and_its_handles_share_one_state() {
     assert_eq!(first.state(), second.state());
     assert!(Fraction::try_new(f64::NAN).is_none());
     assert!(Fraction::try_new(1.5).is_none());
+}
+
+/// An icon keeps the count of the process before, so the first call is sent
+/// even where it takes away what this process never set.
+#[test]
+fn the_first_change_of_the_launcher_entry_is_always_sent() {
+    let scenario = Scenario::new();
+    let (mut host, plugin) = scripted(&scenario);
+    let entry =
+        acquire_on::<TaskbarCapability>(&mut host).expect("the scripted plugin provides it");
+    entry.set_count(None);
+    entry.set_count(None);
+    assert_eq!(plugin.taskbar().shown(), [EntryState::default()]);
 }
 
 #[test]

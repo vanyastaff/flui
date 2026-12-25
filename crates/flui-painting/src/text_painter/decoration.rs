@@ -4,37 +4,85 @@
 use flui_foundation::geometry::{Offset, Point, Rect};
 
 use crate::canvas::Canvas;
-use crate::paint::{Paint, Path};
-use crate::parley_text::{DecoratedStretch, LinePlacement};
+use crate::display_list::{GlyphFill, OwnFill, PlacedFills};
+use crate::paint::{Paint, PaintStyle, Path};
+use crate::parley_text::{DecoratedStretch, GlyphFills, LinePlacement};
 use crate::styling::Color;
 use crate::typography::{TextDecoration, TextDecorationLines, TextDecorationStyle};
 
-/// A decoration as a stretch draws it, its colour resolved.
+/// A decoration as a stretch draws it, what it is drawn with resolved.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Drawn {
     lines: TextDecorationLines,
     style: TextDecorationStyle,
-    color: Color,
+    fill: LineFill,
     /// The multiple of the font's thickness.
     scale: f64,
 }
 
+/// What a line is drawn with. A gradient is named here and found in [`Fills`]: it moves with
+/// the text it is laid over, and what is drawn along stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LineFill {
+    /// The gradient of the paragraph, or of the spans a line runs along where they have one.
+    Gradient(Option<OwnFill>),
+    Color(Color),
+}
+
+/// What the glyphs of a text are painted with, for the lines drawn along them.
+pub(super) struct Fills<'a> {
+    pub(super) root: &'a GlyphFill,
+    pub(super) spans: PlacedFills,
+    /// Where on the canvas the top-left is of the text they are laid over.
+    pub(super) at: Offset<f64>,
+}
+
 impl Drawn {
-    /// `decoration` drawn along glyphs that paint in `glyph`, or in `root`
-    /// when they take the paragraph's colour; `None` when it draws nothing
-    /// (no line, or a transparent colour).
+    /// `decoration` drawn along the glyphs of span `span`, painted as `fills` says in a
+    /// paragraph drawn with `root`; `None` when it draws nothing (no line, or a transparent
+    /// colour).
     pub(super) fn of(
         decoration: TextDecoration,
-        glyph: Option<Color>,
-        root: Color,
+        span: usize,
+        fills: &GlyphFills,
+        root: &GlyphFill,
     ) -> Option<Self> {
-        let color = decoration.color.or(glyph).unwrap_or(root);
-        (!decoration.is_none() && !color.is_transparent()).then_some(Self {
+        let own = fills.own(span);
+        let color = decoration.color.or_else(|| match own {
+            Some(_) => fills.color(span),
+            None => root.color(),
+        });
+        let fill = color.map_or(LineFill::Gradient(own), LineFill::Color);
+        let clear = matches!(fill, LineFill::Color(color) if color.is_transparent());
+        (!decoration.is_none() && !clear).then_some(Self {
             lines: decoration.lines,
             style: decoration.style,
-            color,
+            fill,
             scale: f64::from(decoration.thickness.get()),
         })
+    }
+
+    /// Whether it is drawn with a gradient the spans it runs along set.
+    pub(super) fn takes_a_spans_gradient(&self) -> bool {
+        matches!(self.fill, LineFill::Gradient(Some(_)))
+    }
+}
+
+impl Fills<'_> {
+    /// What a line of `fill` is painted with.
+    fn paint(&self, fill: LineFill) -> Paint {
+        let fill = match fill {
+            LineFill::Color(color) => GlyphFill::Color(color),
+            LineFill::Gradient(None) => self.root.clone(),
+            LineFill::Gradient(Some(own)) => self.spans.get(own).unwrap_or(self.root).clone(),
+        };
+        match fill {
+            GlyphFill::Color(color) => Paint::fill(color),
+            // Opaque: the paint's own alpha scales the shader's colours.
+            GlyphFill::Gradient(placed) => {
+                Paint::fill(Color::WHITE).with_shader(placed.shader_at(self.at))
+            }
+        }
     }
 }
 
@@ -56,11 +104,12 @@ const MAX_PATTERN_STEPS: f64 = 4096.0;
 /// dot or dash, and the line is drawn solid.
 const MIN_PATTERN_RESOLUTION: f64 = 16.0;
 
-/// Records the lines of `stretches` this pass draws, for a paragraph with
+/// Records the lines of `stretches` this pass draws, with what `fills` holds, for a paragraph with
 /// its top-left at `offset`.
 pub(super) fn draw(
     canvas: &mut Canvas,
     stretches: &[DecoratedStretch<Drawn>],
+    fills: &Fills<'_>,
     offset: Offset<f64>,
     pass: Pass,
 ) {
@@ -86,7 +135,7 @@ pub(super) fn draw(
         };
         for &(line, placement, kind) in lines {
             if stretch.value.lines.contains(line) {
-                draw_line(canvas, stretch, placement, kind, offset);
+                draw_line(canvas, stretch, fills, placement, kind, offset);
             }
         }
     }
@@ -107,6 +156,7 @@ enum Kind {
 fn draw_line(
     canvas: &mut Canvas,
     stretch: &DecoratedStretch<Drawn>,
+    fills: &Fills<'_>,
     placement: LinePlacement,
     kind: Kind,
     offset: Offset<f64>,
@@ -128,7 +178,7 @@ fn draw_line(
     {
         return;
     }
-    let fill = Paint::fill(drawn.color);
+    let fill = fills.paint(drawn.fill);
     let bar = |top: f64| Rect::from_ltrb(left, top, right, top + thickness);
     // Each step is placed from `left` by its index, never by adding to a
     // running position, which a far offset would absorb.
@@ -191,7 +241,9 @@ fn draw_line(
         TextDecorationStyle::Wavy => match steps(3.0 * thickness) {
             Some(count) => canvas.draw_path(
                 &wave(left, right, top + thickness / 2.0, thickness, count),
-                &Paint::stroke(drawn.color, thickness),
+                &fill
+                    .with_style(PaintStyle::Stroke)
+                    .with_stroke_width(thickness),
             ),
             None => canvas.draw_rect(bar(top), &fill),
         },

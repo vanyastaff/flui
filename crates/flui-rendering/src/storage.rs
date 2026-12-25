@@ -66,8 +66,8 @@ pub use erased::{
 };
 pub use flags::{RenderFlags, RenderFlagsCell};
 pub use links::NodeLinks;
-pub(crate) use node::CheckedOutObject;
 pub use node::RenderNode;
+pub(crate) use node::{CheckedOutObject, RemovedNode};
 pub use state::RenderState;
 pub use state::{BoxLayoutCache, IntrinsicDimension, ProtocolLayoutCache};
 pub(crate) use state::{BoxLayoutRecord, LayoutRecord, SliverLayoutRecord};

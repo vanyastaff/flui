@@ -28,7 +28,7 @@ const PUMPS: usize = 200;
 
 /// Asks `method` with `params` as request `id` and pumps the host until its answer comes: the
 /// answer, past every event line the connection sent before it.
-fn ask(
+pub(crate) fn ask(
     session: &mut Session,
     host: &mut HeadlessHost,
     waker: &Waker,
@@ -68,13 +68,17 @@ fn ask_at(
 }
 
 /// The result of `answer`, or a panic naming the answer.
-fn result_of(answer: Value) -> Value {
+pub(crate) fn result_of(answer: Value) -> Value {
     assert!(answer.get("error").is_none(), "{answer}");
     answer["result"].clone()
 }
 
 /// The windows `session` can name, in the order `window.list` gives.
-fn windows(session: &mut Session, host: &mut HeadlessHost, waker: &Waker) -> Vec<WindowId> {
+pub(crate) fn windows(
+    session: &mut Session,
+    host: &mut HeadlessHost,
+    waker: &Waker,
+) -> Vec<WindowId> {
     let listed = result_of(ask(session, host, waker, 100, "window.list", &json!({})));
     serde_json::from_value::<Vec<WindowId>>(listed["windows"].clone()).expect("the windows' ids")
 }
@@ -350,11 +354,12 @@ fn past_reply_timeout(at: Instant) -> Instant {
     at + Limits::default().reply_timeout + Duration::from_secs(60)
 }
 
-/// Sends `method` with `params` as request `id` at `at` and lets its deadline pass before any
-/// owner turn: the call is queued in the window and not yet played when the conversation
-/// answers it `timeout`. The instant the conversation's clock stands at after it.
+/// Sends `method` with `params` as request `id` at `at`, has the window take it in one owner turn
+/// and lets its deadline pass: the call is queued in the window and not played out when the
+/// conversation answers it `timeout`. The instant the conversation's clock stands at after it.
 fn time_out(
     session: &mut Session,
+    host: &mut HeadlessHost,
     waker: &Waker,
     id: u64,
     method: &str,
@@ -366,6 +371,7 @@ fn time_out(
         at,
     );
     session.poll(at, waker);
+    let _ = host.pump(Duration::ZERO);
     let late = past_reply_timeout(at);
     session.poll(late, waker);
     let answer = transmitted(session)
@@ -389,10 +395,10 @@ fn input_of(held: &Value) -> Value {
 }
 
 /// A mouse that only moved holds nothing and has nothing queued. An `input.inject` that puts it
-/// down, still queued when its request timed out, is named by a `session.holds` sent after it as
+/// down, not played out when its request timed out, is named by a `session.holds` sent after it as
 /// input still to play, beside what the window holds before it plays; once it has played the
 /// answer lists the contact and nothing queued, the gesture of a lease that holds input left
-/// unset. An `input.release_actions` still queued the same way is named likewise.
+/// unset, and nothing after `input.release_actions`.
 #[test]
 fn session_holds_names_the_input_its_lease_still_has_to_play() {
     let service = service(Limits::default(), None);
@@ -437,6 +443,7 @@ fn session_holds_names_the_input_its_lease_still_has_to_play() {
 
     let pressed_at = time_out(
         &mut driver,
+        &mut host,
         &waker,
         3,
         "input.inject",
@@ -473,98 +480,104 @@ fn session_holds_names_the_input_its_lease_still_has_to_play() {
     ));
     assert_eq!(input_of(&pressed), input(&["mouse"], false), "{pressed}");
 
-    let released_at = time_out(
+    let _ = result_of(ask_at(
         &mut driver,
+        &mut host,
         &waker,
         6,
         "input.release_actions",
         &json!({ "window": window }),
         pressed_at,
-    );
-    let releasing = result_of(ask_at(
+    ));
+    let released = result_of(ask_at(
         &mut driver,
         &mut host,
         &waker,
         7,
         "session.holds",
         &json!({}),
-        released_at,
-    ));
-    assert_eq!(input_of(&releasing), input(&["mouse"], true), "{releasing}");
-    for _ in 0..4 {
-        let _ = host.pump(Duration::from_millis(16));
-    }
-    let released = result_of(ask_at(
-        &mut driver,
-        &mut host,
-        &waker,
-        8,
-        "session.holds",
-        &json!({}),
-        released_at,
+        pressed_at,
     ));
     assert_eq!(input_of(&released), input(&[], false), "{released}");
 }
 
-/// In a hidden window, which draws no frame, an injection the driver sent stays queued; a
-/// `session.holds` sent after it is answered anyway, naming the input still to play.
+/// In a hidden window, which draws no frame, an injection the window took stays queued, and so does
+/// the release of a contact it holds; a `session.holds` sent after either is answered anyway, naming
+/// the input still to play beside what is down until it does.
 #[test]
 fn session_holds_answers_in_a_window_that_draws_no_frame() {
-    let service = service(Limits::default(), None);
-    let (mut host, _agent, _presses) = shown(&service);
-    let waker = CountingWaker::new().shared().waker();
-    let mut driver = greeted(&service, Instant::now(), &waker);
-    let window = windows(&mut driver, &mut host, &waker)[0];
-    // The lease opens at the first call, in a drain of the shown window.
-    let _ = result_of(ask(
-        &mut driver,
-        &mut host,
-        &waker,
-        1,
-        "perf.start",
-        &json!({ "window": window }),
-    ));
-    host.set_window_visible(false);
-    let press = InputParams::new(
-        window,
-        ActionSequence::new(vec![InputSource::Pointer {
-            id: "finger".to_owned(),
-            device: PointerDevice::Touch,
-            actions: vec![
-                PointerAction::Move {
-                    to: LogicalPoint::new(50.0, 50.0),
-                    duration_ms: 0,
-                    pressure: None,
-                },
-                PointerAction::Down {
-                    button: PointerButton::Primary,
-                    pressure: None,
-                },
-            ],
-        }]),
-    );
-    let at = time_out(
-        &mut driver,
-        &waker,
-        2,
-        "input.inject",
-        &json!(press),
-        Instant::now(),
-    );
-    let held = result_of(ask_at(
-        &mut driver,
-        &mut host,
-        &waker,
-        3,
-        "session.holds",
-        &json!({}),
-        at,
-    ));
-    assert_eq!(
-        input_of(&held),
-        json!({ "pointers": [], "keys": [], "gesture": false, "input_queued": true }),
-        "{held}"
-    );
+    for is_down_before in [false, true] {
+        let service = service(Limits::default(), None);
+        let (mut host, _agent, _presses) = shown(&service);
+        let waker = CountingWaker::new().shared().waker();
+        let mut driver = greeted(&service, Instant::now(), &waker);
+        let window = windows(&mut driver, &mut host, &waker)[0];
+        // The lease opens at the first call, in a drain of the shown window.
+        let _ = result_of(ask(
+            &mut driver,
+            &mut host,
+            &waker,
+            1,
+            "perf.start",
+            &json!({ "window": window }),
+        ));
+        let press = json!(InputParams::new(
+            window,
+            ActionSequence::new(vec![InputSource::Pointer {
+                id: "finger".to_owned(),
+                device: PointerDevice::Touch,
+                actions: vec![
+                    PointerAction::Move {
+                        to: LogicalPoint::new(50.0, 50.0),
+                        duration_ms: 0,
+                        pressure: None,
+                    },
+                    PointerAction::Down {
+                        button: PointerButton::Primary,
+                        pressure: None,
+                    },
+                ],
+            }]),
+        ));
+        let (method, params) = if is_down_before {
+            let _ = result_of(ask(
+                &mut driver,
+                &mut host,
+                &waker,
+                2,
+                "input.inject",
+                &press,
+            ));
+            ("input.release_actions", json!({ "window": window }))
+        } else {
+            ("input.inject", press)
+        };
+        host.set_window_visible(false);
+        let at = time_out(
+            &mut driver,
+            &mut host,
+            &waker,
+            3,
+            method,
+            &params,
+            Instant::now(),
+        );
+        let held = result_of(ask_at(
+            &mut driver,
+            &mut host,
+            &waker,
+            4,
+            "session.holds",
+            &json!({}),
+            at,
+        ));
+        let pointers: &[&str] = if is_down_before { &["finger"] } else { &[] };
+        assert_eq!(
+            input_of(&held),
+            json!({ "pointers": pointers, "keys": [], "gesture": false, "input_queued": true }),
+            "{method}: {held}"
+        );
+    }
 }
 
 /// Two contacts and two keys pressed in turn are listed as they went down, the earliest first,

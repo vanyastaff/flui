@@ -2,6 +2,7 @@
 //! pointer events landing on its child to callbacks, each one carrying both
 //! the listener's own space and the root's (`PointerDispatch`).
 
+use flui_foundation::CreationSite;
 use flui_foundation::panic::FirstPanic;
 use std::rc::Rc;
 
@@ -18,13 +19,14 @@ use flui_interaction::{
 };
 use flui_objects::RenderListener;
 use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase};
+use flui_rendering::layout::Targets;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{
-    Child, EventContext, EventOutcome, IntoView, RenderObjectContext, RenderView, WriterSource,
-    impl_render_view,
+    Child, ConfiguredView, EventContext, EventOutcome, IntoView, RenderObjectContext,
+    RenderObjectContextError, WriterSource, impl_render_view,
 };
 
-use crate::support::{RefCallback, ref_callback};
+use flui_view::handler::{Handler, RefCallback, ref_callback};
 
 /// A pointer-event callback: receives the dispatch's [`EventContext`] and the event
 /// that landed on the [`Listener`] in both spaces — see [`PointerDispatch`].
@@ -45,14 +47,16 @@ pub(super) struct ContactCallbacks {
 }
 
 /// Store a pointer callback, adapted to report its outcome.
+#[track_caller]
 pub(super) fn pointer_callback<F, R>(callback: F) -> PointerCallback
 where
     F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
     R: EventOutcome,
 {
+    let handler = Handler::new(callback);
     Rc::new(
         move |ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
-            callback(ctx, dispatch).report();
+            handler.enter(ctx)(ctx, dispatch).report();
         },
     )
 }
@@ -142,6 +146,7 @@ pub struct Listener {
     on_smart_zoom_claim: Option<SmartZoomClaimCallback>,
     behavior: HitTestBehavior,
     child: Child,
+    site: CreationSite,
 }
 
 /// The per-kind callbacks of a [`Listener`] that has any, shared with the
@@ -244,6 +249,7 @@ impl PointerTargetHandler for ListenerHandler {
 }
 
 impl Default for Listener {
+    #[track_caller]
     fn default() -> Self {
         Self {
             recognizers: RecognizerSet::default(),
@@ -261,6 +267,7 @@ impl Default for Listener {
             on_smart_zoom_claim: None,
             behavior: HitTestBehavior::DeferToChild,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -293,6 +300,7 @@ impl std::fmt::Debug for Listener {
 impl Listener {
     /// A listener with no callbacks (a transparent pass-through until one is
     /// set), defaulting to [`HitTestBehavior::DeferToChild`].
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }
@@ -358,6 +366,7 @@ impl Listener {
 
     /// Called when a pointer makes contact within the child's bounds.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_down<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -369,6 +378,7 @@ impl Listener {
 
     /// Called when a pointer that was in contact lifts.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_up<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -380,6 +390,7 @@ impl Listener {
 
     /// Called when a pointer moves while in contact.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_move<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -394,6 +405,7 @@ impl Listener {
     /// Hover is modelled as a
     /// [`PointerEvent::Move`] whose current button mask is empty.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_hover<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -406,6 +418,7 @@ impl Listener {
     /// Called when contact is interrupted (the platform cancels the pointer, or
     /// it leaves the surface) — a gesture must abandon any in-flight tracking.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_cancel<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -427,6 +440,7 @@ impl Listener {
     /// leaf-most interested party registers with
     /// [`on_scroll_claim`](Self::on_scroll_claim) instead.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_signal<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -485,6 +499,7 @@ impl Listener {
     /// [`on_pointer_pan_zoom_claim`](Self::on_pointer_pan_zoom_claim)
     /// instead.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_pan_zoom_update<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &PanZoomEvent) -> R + 'static,
@@ -647,11 +662,11 @@ impl Listener {
         }
     }
 
-    /// Reconcile the render object's scroll-claim registration with this
+    /// Reconcile the scroll-claim registration with this
     /// widget configuration: register, replace, or unregister so the lane
     /// mirrors whether `on_scroll_claim` is set.
-    fn sync_scroll_claim(&self, ctx: &RenderObjectContext<'_>, render_object: &mut RenderListener) {
-        match (render_object.claimed_scroll_target(), &self.on_scroll_claim) {
+    fn sync_scroll_claim(&self, ctx: &RenderObjectContext<'_>, targets: &mut Targets) {
+        match (targets.scroll.clone(), &self.on_scroll_claim) {
             (Some(target), Some(claim)) => {
                 let claim = claim.clone();
                 if let Err(error) = ctx.replace_scroll(target.clone(), move |event| claim(event)) {
@@ -663,10 +678,10 @@ impl Listener {
                 if let Err(error) = ctx.unregister_scroll(target) {
                     tracing::debug!(?error, "Listener scroll-claim unregistration failed");
                 }
-                render_object.set_scroll_target(None);
+                targets.scroll = None;
             }
             (None, Some(_)) => {
-                render_object.set_scroll_target(self.register_scroll_claim(ctx));
+                targets.scroll = self.register_scroll_claim(ctx);
             }
             (None, None) => {}
         }
@@ -690,18 +705,11 @@ impl Listener {
         }
     }
 
-    /// Reconcile the render object's pan-zoom-claim registration with this
+    /// Reconcile the pan-zoom-claim registration with this
     /// widget configuration, the way
     /// [`sync_scroll_claim`](Self::sync_scroll_claim) does for scroll.
-    fn sync_pan_zoom_claim(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut RenderListener,
-    ) {
-        match (
-            render_object.claimed_pan_zoom_target(),
-            &self.on_pointer_pan_zoom_claim,
-        ) {
+    fn sync_pan_zoom_claim(&self, ctx: &RenderObjectContext<'_>, targets: &mut Targets) {
+        match (targets.pan_zoom.clone(), &self.on_pointer_pan_zoom_claim) {
             (Some(target), Some(claim)) => {
                 let claim = claim.clone();
                 if let Err(error) = ctx.replace_pan_zoom(target, move |event| claim(event)) {
@@ -712,10 +720,10 @@ impl Listener {
                 if let Err(error) = ctx.unregister_pan_zoom(target) {
                     tracing::debug!(?error, "Listener pan-zoom-claim unregistration failed");
                 }
-                render_object.set_pan_zoom_target(None);
+                targets.pan_zoom = None;
             }
             (None, Some(_)) => {
-                render_object.set_pan_zoom_target(self.register_pan_zoom_claim(ctx));
+                targets.pan_zoom = self.register_pan_zoom_claim(ctx);
             }
             (None, None) => {}
         }
@@ -739,18 +747,11 @@ impl Listener {
         }
     }
 
-    /// Reconcile the render object's smart zoom registration with this widget
+    /// Reconcile the smart zoom registration with this widget
     /// configuration, the way
     /// [`sync_pan_zoom_claim`](Self::sync_pan_zoom_claim) does for pan-zoom.
-    fn sync_smart_zoom_claim(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut RenderListener,
-    ) {
-        match (
-            render_object.claimed_smart_zoom_target(),
-            &self.on_smart_zoom_claim,
-        ) {
+    fn sync_smart_zoom_claim(&self, ctx: &RenderObjectContext<'_>, targets: &mut Targets) {
+        match (targets.smart_zoom.clone(), &self.on_smart_zoom_claim) {
             (Some(target), Some(claim)) => {
                 let claim = claim.clone();
                 if let Err(error) = ctx.replace_smart_zoom(target, move |event| claim(event)) {
@@ -761,69 +762,56 @@ impl Listener {
                 if let Err(error) = ctx.unregister_smart_zoom(target) {
                     tracing::debug!(?error, "Listener smart-zoom-claim unregistration failed");
                 }
-                render_object.set_smart_zoom_target(None);
+                targets.smart_zoom = None;
             }
             (None, Some(_)) => {
-                render_object.set_smart_zoom_target(self.register_smart_zoom_claim(ctx));
+                targets.smart_zoom = self.register_smart_zoom_claim(ctx);
             }
             (None, None) => {}
         }
     }
 }
 
-/// Unregister every target `render_object` holds in the owner lane: what a
-/// listener's element does when it unmounts, for any owner of a
-/// [`RenderListener`].
-pub(crate) fn release_targets(ctx: &RenderObjectContext<'_>, render_object: &mut RenderListener) {
-    // Unmount removes the target from NEW route resolution; an active
-    // cached route keeps its strong handler cell through Up/Cancel.
-    if let Some(target) = render_object.target() {
-        if let Err(error) = ctx.unregister_pointer(target) {
-            tracing::debug!(?error, "Listener target unregistration failed");
+/// Unregisters every target a listener's hit entry carried, when its element unmounts: for any
+/// owner of a [`RenderListener`]. An active cached route keeps its strong handler cell through
+/// Up or Cancel.
+pub(crate) fn release_targets(ctx: &RenderObjectContext<'_>, targets: &Targets) {
+    // The lane may hold the last clone of a handler, whose captures then drop here: one that
+    // panics leaves no other target registered.
+    let mut failure = FirstPanic::new();
+    let released = |target, result: Result<(), RenderObjectContextError>| {
+        if let Err(error) = result {
+            tracing::debug!(?error, target, "Listener target unregistration failed");
         }
-        render_object.set_target(None);
+    };
+    if let Some(target) = targets.pointer.clone() {
+        failure.contain(|| released("pointer", ctx.unregister_pointer(target)));
     }
-    if let Some(target) = render_object.claimed_pan_zoom_target() {
-        if let Err(error) = ctx.unregister_pan_zoom(target) {
-            tracing::debug!(?error, "Listener pan-zoom-claim unregistration failed");
-        }
-        render_object.set_pan_zoom_target(None);
+    if let Some(target) = targets.pan_zoom.clone() {
+        failure.contain(|| released("pan-zoom", ctx.unregister_pan_zoom(target)));
     }
-    if let Some(target) = render_object.claimed_smart_zoom_target() {
-        if let Err(error) = ctx.unregister_smart_zoom(target) {
-            tracing::debug!(?error, "Listener smart-zoom-claim unregistration failed");
-        }
-        render_object.set_smart_zoom_target(None);
+    if let Some(target) = targets.smart_zoom.clone() {
+        failure.contain(|| released("smart zoom", ctx.unregister_smart_zoom(target)));
     }
-    if let Some(target) = render_object.claimed_scroll_target() {
-        if let Err(error) = ctx.unregister_scroll(target) {
-            tracing::debug!(?error, "Listener scroll-claim unregistration failed");
-        }
-        render_object.set_scroll_target(None);
+    if let Some(target) = targets.scroll.clone() {
+        failure.contain(|| released("scroll", ctx.unregister_scroll(target)));
     }
+    failure.resume();
 }
 
-impl RenderView for Listener {
+impl ConfiguredView for Listener {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderListener;
+    type Render = RenderListener;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderListener::new(self.register(ctx), self.behavior);
-        let _ = render_object.set_claims_presses(self.claims_presses());
-        render_object.set_scroll_target(self.register_scroll_claim(ctx));
-        render_object.set_pan_zoom_target(self.register_pan_zoom_claim(ctx));
-        render_object.set_smart_zoom_target(self.register_smart_zoom_claim(ctx));
-        render_object
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // Rebuild replaces the handler INSIDE the existing cell, so an active
-        // cached route observes the new configuration (ADR-0027 §rebuild).
-        match render_object.target() {
+        ctx: &RenderObjectContext<'_>,
+        shown: Option<&RenderListener>,
+    ) -> RenderListener {
+        let mut targets = shown.map_or(Targets::NONE, |shown| shown.targets().clone());
+        // A rebuild replaces the handler INSIDE the existing cell, so an active cached route
+        // observes the new configuration (ADR-0027).
+        match targets.pointer.clone() {
             Some(target) => {
                 if let Some(handler) = self.owner_handler(ctx)
                     && let Err(error) = ctx.replace_pointer_handler(target.clone(), handler)
@@ -832,24 +820,21 @@ impl RenderView for Listener {
                 }
                 self.sync_scroll_contact_feed(ctx, target);
             }
-            None => render_object.set_target(self.register(ctx)),
+            None => targets.pointer = self.register(ctx),
         }
-        self.sync_scroll_claim(ctx, render_object);
-        self.sync_pan_zoom_claim(ctx, render_object);
-        self.sync_smart_zoom_claim(ctx, render_object);
-        render_object.set_behavior(self.behavior);
-        render_object.set_claims_presses(self.claims_presses())
+        self.sync_scroll_claim(ctx, &mut targets);
+        self.sync_pan_zoom_claim(ctx, &mut targets);
+        self.sync_smart_zoom_claim(ctx, &mut targets);
+        RenderListener::new(self.behavior)
+            .with_targets(targets)
+            .with_claims_presses(self.claims_presses())
     }
 
-    fn did_unmount_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        release_targets(ctx, render_object);
+    fn unmounted(&self, ctx: &RenderObjectContext<'_>, last: &RenderListener) {
+        release_targets(ctx, last.targets());
     }
 
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(Listener);
+impl_render_view!(Listener, site = site);

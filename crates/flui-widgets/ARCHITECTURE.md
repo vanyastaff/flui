@@ -428,14 +428,14 @@ as:
   debug and release.
 
 **Why not wait for layout.** A mismatch left to
-`RawBoxLayoutContext::from_erased`'s `debug_assert!` would differ between debug
+`LayoutContext::from_erased`'s `debug_assert!` would differ between debug
 and release builds, hide the offending widget behind `TypeId` text, and let
 secondary bootstrap `InvalidGeometry` panics mask the primary failure in
 harnesses.
 
 **Tests:** `expanded_under_stack_panics_at_attach_with_ancestry_diagnostic`
 (`tests/parent_data_ancestry.rs`) asserts the attach-seam diagnostic and that the
-message is not `RawBoxLayoutContext::from_erased`. Happy paths are in
+message is not `LayoutContext::from_erased`. Happy paths are in
 `tests/flex_parent_data.rs` and `tests/stack_positioned.rs`.
 
 ### Flow presentation and accessibility
@@ -471,17 +471,16 @@ margin, over its area, only when that fraction moves across a threshold
 so a pinned header over the child does not lower the fraction
 (`a_visibility_observer_under_a_pinned_header_counts_what_the_header_paints_over`).
 
-**Why:** the pipeline owner already compares every live watch with each applied scene
-and queues one post-frame delivery for a leader that changed, so the observer asks for
-no frame and runs no comparison per frame of its own. A loop of post-frame callbacks
-that each observer re-registers and that reads the presented placement would cost about
-as much (once per observer on each frame, where the pass runs once per watch on each
-applied scene), and it would add a registration to each frame that each observer must keep
-and drop with its state. The pass holds when a delivery is queued, the re-queue after a
-listener's panic and the pruning of dead watches; each observer holds its latest callback
-and what it last reported (next section). What the pass and the
-leaders cost is in `docs/gaps.md` ("A composited-layer update copies every observer's leader
-in its boundary").
+**Why:** the pipeline owner already reads the watches whose leader an applied scene may have moved
+and queues one post-frame delivery for a leader that did, so the observer asks for
+no frame and runs no comparison of its own. A loop of post-frame callbacks
+that each observer re-registers and that reads the presented placement would cost each observer
+a registration and a read on every frame, where the pass reads the leaders under what the frame
+changed, and for the others compares at most the effects of the content that holds them
+(`flui-rendering`'s `leader_watch::a_frame_reads_the_leaders_it_moved_and_no_other`), and the
+registration would have to be kept and dropped with the state. The pass holds when a delivery is
+queued, the re-queue after a listener's panic and the pruning of dead watches; each observer
+holds its latest callback and what it last reported (next section).
 **Test:** `a_geometry_observer_reports_a_size_change_once`,
 `an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame`.
 
@@ -798,19 +797,29 @@ a critically damped spring unless told otherwise.
 
 `changing_only_the_duration_preserves_motion_and_sets_a_new_deadline` pins the
 builder merge, `new_implicit_widgets_keep_velocity_across_a_spring_retarget`
-the spring path on every new widget but the slide,
+the spring path of the motions that run as animations,
 `animated_size_defaults_to_a_critically_damped_spring` the default and
 `an_active_size_run_migrates_between_registries` the owner staying with the
 state.
 
-`AnimatedSlide` under a spring, in a tree bound to a UI runtime, does not run its motion on the
-UI thread: its state holds the animation at the new target and states the whole spring from the
-offset shown, its velocity kept, as a motion track over it (ADR-0439 §2). The raster side draws
-the track and the hit test reads it at the event's time, so the tree builds and paints nothing
-while the button slides. The state takes the runtime's clock from `LifecycleContext::timer` in
-`create_state`; in a tree with no runtime, and under every curve, the slide runs on the animation.
-`motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity` pins its spring path in
-place of the row above.
+`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur` and
+`AnimatedBackdropBlur` own a
+`TrackedMotion` (`src/animated/tracked_motion.rs`). Under a spring, a cubic curve or a linear one it holds the
+animation at the new target and states the whole run from the value shown, its velocity kept, as a
+motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's
+time, so the tree builds and paints nothing while the child moves. It asks for that at each new
+target: in a tree with no runtime, under a curve that is no single cubic, and where a run does not
+move with the frame clock (`Vsync::runs_in_real_time`: a muted subtree, reduced or scaled motion, a
+motion clock at another rate) the animation runs instead. Both follow the retarget rules above by one function
+(`flui_animation::__runtime::Underway::turn`), the shortened reversal and the deadline a curve-only
+change keeps included, and so does a run that passes from one to the other; an animation that takes
+over from a track shows the value it starts from for one frame more, since an idle animation starts
+with the next frame.
+A child that fades out leaves semantics as the fade begins and the scene when it rests
+(`motion_tracks::a_fade_to_nothing_draws_its_child_until_the_track_rests`).
+`motion_tracks::a_curve_draws_the_same_as_a_track_and_as_an_animation` compares them refresh by
+refresh, `motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity` pins the spring
+and `motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track` the choice.
 
 ### Implicit retarget captures the displayed sample before changing easing
 
@@ -960,7 +969,7 @@ set does not cover. None needs `Send + Sync`: the closures never reach the
 configuration.
 
 **Why the handlers stay owner-local, and where they are stored.**
-`SemanticsActionHandler` is the owner-local `Rc<dyn Fn(ActionCall)>`
+`SemanticsActionHandler` is an owner-local `Rc` closure that answers whether it did it (`ActionOutcome`)
 (`crates/flui-semantics/src/action.rs`), stored in a `SemanticsConfiguration`
 that rides in the annotation render object. The handler is never invoked
 across a thread. A request is resolved and invoked owner-local, through the
@@ -1153,7 +1162,10 @@ resolved through the `Actions` chain where the alternatives are mounted: the
 gesture through `CommandHandle::perform` (from `handle(ctx)` in the widget's
 `build`), the row's custom action, the command's keys through a `Shortcuts`
 around the row's `Focus`, the control's press and the menu item's
-`MenuItem::perform`. A command's key that the platform reserves (traversal,
+`MenuItem::perform`. A command whose intent opens fields (`#[derive(Intent)]`, ADR-0526)
+offers them with its custom action; it reads what a call gives into a copy of the
+intent and performs that, and one filled with a value out of its own bounds is
+offered to nobody and does nothing on any path. A command's key that the platform reserves (traversal,
 Escape, Back, closing a window or tab, typing and text editing, including the
 Cocoa Control-letter bindings) is dropped with a `flui.a11y` warning;
 `ShowContextMenuIntent`'s keys are root bindings of `DefaultFocusTraversal`
@@ -1489,22 +1501,25 @@ mounted-consumer seams.
 
 **Choice:** `RawButton` is a theme-free press target, so an application that
 uses no design system has a button, and its `on_pressed` takes
-`Fn(&mut EventContext<'_>)`, the typed write capability of ADR-0086. It is
+`Fn(&mut EventContext<'_>)`, the typed write capability of ADR-0086. In place of a callback it
+performs an `Intent` (`performs`, ADR-0526 §5): both are one `Press`, and `Press::host` gives
+the control the press bound to the action above it, or none while that cannot be done, which
+for `RawButton` and every button of the catalogs is being disabled. With a callback it is
 stateless and builds one `InteractiveNode` (`interaction/node.rs`,
 `#[doc(hidden)]` for the official catalogs, outside every prelude; ADR-0322 §1): one element and one `RenderInteractive` that carry what the
 wrappers `Semantics`, `GestureDetector`, `Actions`, `Focus` and `FocusRing`
 carry, on the hosts those wrappers run on (`FocusHost`, `RecognizerHost`). The
 node is hit opaquely and mounts the tap recognizer a `GestureDetector` would;
 its semantics are
-`Semantics::new().container(true).role(SemanticsRole::Button).enabled(on_pressed.is_some())`,
+`Semantics::new().container(true).role(SemanticsRole::Button).enabled(press.is_some())`,
 then the click its tap gives, then the focus state. The gesture arena's
-lower-level callback aliases do not change (ADR-0086 §4). Without `on_pressed`
+lower-level callback aliases do not change (ADR-0086 §4). Without a press
 the node is disabled and advertises no click, and a tap does nothing. A press
 may return a write's `Result`; a refused write is logged on `flui.signals`.
 The node binds `ActivateIntent` and `ButtonActivateIntent` to the press and
 consumes `ActivationPressIntent` (Space's key-down); its focus node records
-those bindings, can take focus only with `on_pressed`, and the node paints the
-focus ring while focus is visible. Without `on_pressed` the bindings are
+those bindings, can take focus only with a press, and the node paints the
+focus ring while focus is visible. Without a press the bindings are
 declared but disabled, so an activation key stops there and bubbles unconsumed
 instead of pressing an enclosing control. The button draws no pressed or hovered look:
 it writes its interaction states to the `WidgetStatesController` of `states_controller`, which a design system draws from. **Tests:**
@@ -1603,14 +1618,28 @@ colours differ by 3:1 cover at least a 2 px band along the edge).
 
 ### Editable text separates its document from the visible viewport
 
-Single-line editing retains full document measurement while horizontal
-displacement reveals the caret. Pointer queries add that displacement; IME
+A field keeps the measurement of its full document while a displacement shows
+the caret: sideways in a field of one line, down its lines in one of many
+(ADR-0485). Pointer queries add that displacement; IME
 rectangles subtract it and intersect the actual allocated viewport. Exact
 queries outside it return `PointOutside`. Glyphs, selection, composition and
 caret paint share the viewport clip. The `text_editing` rows
 `long_input_reveals_the_caret_and_maps_visible_pointer_positions` and
 `editable_paint_places_long_text_under_the_viewport_clip` pin the producer and
 paint commands, including RTL and obscured cases.
+
+### A field of many lines scrolls through a position its own layout corrects
+
+`EditableText` owns a `ScrollPosition`, lends it to `RenderEditable` and puts a
+`Scrollable` around the field for the finger, the trackpad and the wheel
+(`editable_text/field_view.rs`). The field's layout corrects the position by the
+least that shows the caret's line, so the frame that paints an edit paints its
+caret in view; no callback after the frame scrolls. The scrollable is part of
+the control (`Scrollable::part_of_control`): no focus node and no semantics node
+of its own, since the field has both. The keys that move by line are one table
+by platform (`editable_text/line_keys.rs`); what they do is `RenderEditable`'s
+answer, since only the layout knows the lines. The family `many_line_editing`
+(`tests/editable_text_lines.rs`) pins each rule.
 
 ### Focused document selection uses the normal action chain
 
@@ -1624,6 +1653,46 @@ Disabled fields cannot retain focus. The `text_editing` family pins this with
 `select_all_replaces_the_complete_unicode_document_without_reporting_selection_as_an_edit`,
 `select_all_without_a_focused_text_field_leaves_the_key_unconsumed`, and
 `select_all_defers_to_an_active_composition_and_recovers_after_commit`.
+
+### The controller keeps the undo history
+
+`TextEditingController` records each change where it is stored: the two functions that write the
+text, one for edits and one for a platform session, tell `EditHistory` (`text/edit_history.rs`) of
+the committed text and the selection before and after. A key, a paste, an input method and assistive
+technology are undone alike, and none of them records anything. A composition is told of only when
+it ends, so it is one step, and nothing is undone while one is active. A step keeps what stood at one
+place and what replaced it, found around the selections, so of two equal letters the typed one is
+taken back. Letters typed up to the next word join into one step, as do characters deleted one after
+another. A thousand steps are kept, and about a mebibyte of their text. `set_text` and `clear` put
+another text in the field and begin another history.
+
+`DefaultFocusTraversal` binds `TextHistoryIntent` as it binds select all, and the field answers it as
+a user edit, which `on_changed` hears. The `undo_and_redo` family (`tests/editable_text_history.rs`)
+pins the steps, the bounds and the chords.
+
+**Rejected:** a history of whole texts taken on a timer, which keeps a copy of the text for each
+pause and undoes whatever happened to fall in it; and recording in the key handler, which misses the
+edits of an input method.
+
+### An Apple field answers the keys of the Cocoa text system
+
+On macOS and iOS a field takes the keys every text field of the system takes: Command with
+an arrow to the ends of the line and of the text, Option+Up and Option+Down by paragraph,
+Command+Backspace to the line's start, Up and Down to the ends of a field of one line,
+and Control with a letter (A, E, F, B, P, N, V, H, D, K, Y, T, O). Option with Left, Right,
+Backspace and Delete goes from word to word over the punctuation between them, to the start of
+one or the end of the next (`flui_painting::text_boundaries::previous_lettered_word_start`,
+`next_lettered_word_end`), where the other platforms stop at punctuation and go to the start
+of the next word. The keys that move or delete are answered by the field's key handler; the
+Control chords are bound by `DefaultFocusTraversal` (`editable_text/apple_keys.rs`), so a
+`Shortcuts` nearer the field keeps a chord an application binds. What Ctrl+K takes out is kept
+by the field, not by the system's shared kill buffer, and a protected field keeps nothing. The
+`apple_text_keys` family (`tests/editable_text_apple_keys.rs`) pins each key.
+
+**Limit:** in a field of one line Up and Down are the field's before they are its ancestors', so that
+a form's scroll view does not take them. An ancestor that offers suggestions hears Down with the
+caret at the end, and Up only once the caret is at the start: such a control needs a way to hear
+these keys first.
 
 ### Clipboard bindings come from `DefaultFocusTraversal`
 
@@ -1645,11 +1714,14 @@ and records the result on its node, so they are the nearest declaration of
 the two intent types and an ancestor mapping never replaces them.
 **Unasserted:** no test pins this.
 
-### Paste drops `\r` as well as `\n`
+### Text from outside keeps the line breaks the field takes
 
-**Choice:** a paste into the single-line field removes both, since a stray
-carriage return is never text the user meant (denying only `\n` would leave a
-`\r` behind from a Windows `\r\n`). **Unasserted:** no test pins this.
+**Choice:** a paste and assistive technology's text pass one function
+(`admitted`, `editable_text/line_keys.rs`): a field of one line drops `\r` and
+`\n`, and a field of many lines stores each `\r\n` and `\r` as `\n`, so one
+Backspace removes a break whatever system the text came from. **Tests:**
+`a_paste_keeps_its_breaks_in_a_field_of_many_lines`,
+`a_screen_reader_reads_and_writes_a_field_of_many_lines`.
 
 ### An obscured field copies nothing
 
@@ -1934,7 +2006,7 @@ recognizer's presence next to them. `GestureDetector`'s
 contact) and its `on_double_tap_down` callback widens the caret `Listener`
 just placed into the enclosing word through
 `RenderEditable::word_range_at_local_offset`, which asks
-`TextPainter::word_boundary` (see "Word and grapheme movement use ICU4X (UAX
+its painter's `word_boundary` (see "Word and grapheme movement use ICU4X (UAX
 #29), not dictionary segmentation"). That is ICU4X word segmentation over the
 same segments Ctrl/Alt+Arrow word-jump walks, and NOT the same function: the
 keyboard path's `next_word_start`/`previous_word_start`
@@ -2009,8 +2081,9 @@ edits but not the caller's own, and `set_value` on a text form field seen by
 
 ### A paragraph's links are focus stops of their own
 
-**Choice:** `Text` with `on_link` lays its paragraph in a `Stack` (constraints passed
-through) beside one zero-size focus stop per link. Each stop hosts a node whose rect is the
+**Choice:** `Text::on_link` makes a `LinkedText`, which lays its `Text` in a `Stack`
+(constraints passed through) beside one zero-size focus stop per link; a text without
+links stays one element. Each stop hosts a node whose rect is the
 link's glyph bounds from the committed layout, kept within the paragraph's box
 (`Focus::rect_provider`, `RenderParagraph::link_bounds`; a last line's box can end a
 rounding error past the paragraph, which would put the link in one row with whatever
@@ -2032,10 +2105,11 @@ around it, and keeps bubbling.
 While the focus is visible the paragraph draws the `FocusRingStyle` bands just outside each
 line of the link's glyphs, so a wrapped link gets a ring per line and the letters stay
 uncovered. The link nodes are focusable and focused with the link, and their `Focus` action
-requests assistive focus; the stops publish no semantics of their own. A link that
-`max_lines` or an ellipsis cut takes no focus: after each layout that changes it, the
-paragraph tells a `ShownLinksListener` which links have glyphs, and the paragraph's state
-rebuilds its stops.
+requests assistive focus; the stops publish no semantics of their own. A link of which no
+glyph is shown takes no focus, whether `max_lines`, an ellipsis or the edge of a clipped
+paragraph hides it: after each layout that changes it, the
+paragraph tells a `ShownLinksListener` which links show one, the `LinkedText`'s state
+keeps the answer in each link's slot, and rebuilds the stops when one changed.
 
 **Why:** one paragraph stop roving between its links would need to re-run outer traversal
 at its first and last link (resolution stops at the nearest `Actions`) and map entry
@@ -2047,7 +2121,7 @@ before the focused one would move the focused node to another element. **Tests:*
 `assistive_technology_focuses_a_link`, `tab_to_a_link_below_the_view_scrolls_it_into_view`,
 `a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read`,
 `select_opens_a_link_and_space_activates_nothing_around_it`,
-`a_link_the_layout_cut_takes_no_focus`,
+`a_link_the_layout_cut_takes_no_focus`, `a_link_is_a_stop_while_the_layout_shows_it`,
 `links_keep_their_focus_when_links_before_them_change`,
 `a_press_spanning_a_rebuild_opens_the_link_it_began_on`,
 `unmounting_a_linked_paragraph_releases_its_links`.
@@ -2165,6 +2239,13 @@ offset of its own; one that never moves is given `ScrollPosition::fixed`. The ax
 resolved once from the configured axis, `reverse` and the ambient `Directionality`, and the
 scrollable orients its gestures by the same value. `standard_scroll_views_scroll_themselves`
 drags and wheels each of them, forward and reversed, with no `Scrollable` of the caller's.
+
+`SingleChildScrollView` is as large as its child, as far as its parent allows, on both axes: its
+viewport is `RenderSingleChildViewport`, which measures the one box before it sizes itself
+([a viewport over one box takes the box's size](../flui-objects/ARCHITECTURE.md#a-viewport-over-one-box-takes-the-boxs-size)).
+So it is a row of a `ListView`, whose rows are measured with no bound along the list, or a child of a
+`Column`, with no `SizedBox` around it. The views over slivers fill a bounded parent and refuse an
+unbounded cross axis; `shrink_wrap` lifts the bound on their main axis alone.
 
 ### A scroll view asks its `ScrollBehavior` what its configuration leaves open
 
@@ -2447,14 +2528,28 @@ tick, before the run's stale delta would carry the offset past the new end. The 
 release record (the extents, the mode and the physics it started with) is the one source
 the rebuild reads: the rebuilt run keeps the physics, or the snap target (now clamped to
 the new extents), whatever physics or snap policy a rebuild of the scrollable installed
-since; a snap is rebuilt even when its target stays in range, since layout may have
-clamped the offset under it. User code the rebuild calls that moves the offset takes the
-run over: the obsolete run stops where it is, and a run that code started goes on; a
+since. A settle whose target both the old and the new extents hold, with the offset where the run put
+it, is not rebuilt: a rebuilt run stands for a frame. Where layout clamped the offset, or the old
+extents cut the settle short, it is. The values of a run are offsets in the viewport it began in, and
+a pager's offsets are rescaled with its viewport (`ScrollPosition::offset_from_viewport`), so a turn or
+a settle in a window resized meanwhile goes on, page for page, to the page it was going to; in a
+viewport of no length it ends there at once, or on the page asked for since the viewport collapsed
+(`a_pager_resized_between_pages_moves_on_to_the_page_it_was_going_to`,
+`a_pager_squeezed_to_nothing_between_pages_opens_on_a_page`). A run to an offset (a turn, an animation,
+a wheel's easing) whose offset layout moved, or whose end it moved, goes on beside its animation by a gap
+that closes with what is left of it (`way::Way`), so the offset gets to its target as the animation ends. A
+correction moves the target with the content, except one at the start; a target the content ends short of is
+the end again once it grows, and what an ancestor took of the steps the run falls short of its target by. A
+correction is told from a move by a clamp by `ScrollPosition::corrected_by_layout`
+(`a_list_that_shrinks_under_an_animation_goes_on_from_its_end`,
+`an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset`). User code the rebuild calls that
+moves the offset takes the run over: the obsolete run stops where it is, and a run that code started goes on; a
 position notify from inside the rebuild starts no second one, and a physics that panics
 ends the run, its failure resuming after the owner's bookkeeping. `ClampingScrollPhysics` returns a release from past an edge to it on a
 critically damped spring, at any velocity, rather than refusing a run there
 (`a_fling_rests_on_the_end_the_measured_rows_give`,
 `a_snap_rests_on_its_target_when_the_end_clamps_the_offset`,
+`a_snap_cut_short_by_the_end_goes_on_when_the_end_moves_out`,
 `a_rebuilt_run_keeps_the_mode_its_release_started_in`,
 `a_rebuilt_run_keeps_the_physics_its_release_started_with`,
 `a_rebuild_taken_over_by_its_physics_stops_the_obsolete_run`,
@@ -3287,7 +3382,7 @@ and the drag's own unmount takes the proxy with it in the same frame. Rows
 `scroll` and `navigator`. They compose `AnchoredDrag` (in `scroll`), so they could not stay in
 `interaction` below it; above `context_menu`, a swipe row composes the theme-free menu as a
 `ContextMenuArea` around itself (`SwipeAlternative::ContextMenu`), while a design package
-passes its own presenter (`SwipeAlternative::PresentedMenu`, as a `MenuSpec` takes one). No
+passes its own `MenuPresenter` (`SwipeAlternative::PresentedMenu`). No
 presenter is injected downward and `interaction` names no menu.
 
 A row's stops are an `AnchoredDragController` over a closed set: closed, the leading and the
@@ -4097,8 +4192,11 @@ wrapper remains present across permission and binding changes, retaining descend
 that continuity. Runtime publication is pinned by
 `system_motion_change_reaches_media_query_and_the_clock`.
 
-`WidgetsApp` resolves supported resources from ordered `preferred_locales`,
-subscribing only to that media field when no explicit locale is authored.
+`WidgetsApp` resolves its locale from the ordered `preferred_locales` against
+`application_locales`, the languages the build declares, and subscribes only to
+the field it reads: neither the preferred ones under an explicit locale, nor the
+declared ones beside a list of its own
+(`an_application_is_rebuilt_for_the_languages_it_reads`).
 Complete locale identity determines exact matches before the established
 script/region/language fallback (ADR-0173). A nested `MediaQuery` remains a whole
 replacement; it does not fall through to an ancestor for an unavailable field.
@@ -4106,27 +4204,28 @@ replacement; it does not fall through to an ancestor for an unavailable field.
 removal and nested-provider precedence. The runtime's
 `preferred_locales_select_resources_and_direction` exercises loaded resources.
 
-`Text` reads inherited text sizing and weight adjustment during its stateless build,
-as Flutter's `Text` reads `MediaQuery.textScalerOf` and `boldTextOf`
+`Text` is one element that owns its paragraph. It reads inherited text sizing and weight
+adjustment while it configures the paragraph, as Flutter's `Text` reads
+`MediaQuery.textScalerOf` and `boldTextOf` in its build
 (`flutter/flutter@3.50.1`, `packages/flutter/lib/src/widgets/text.dart:757` and
-`:729`), and passes them with its spans to `RichText`, the render view of the
-paragraph. `RichText` reads the ambient `Directionality` through
-`RenderObjectContext::depend_on` when it names no direction of its own, as Flutter's
-reads it in `createRenderObject` and `updateRenderObject` (`basic.dart:6665` and
+`:729`). It and `RichText`, the paragraph without what is around it, read the ambient
+`Directionality` through `RenderObjectContext::depend_on` where they name no direction of
+their own, as Flutter's `RichText` reads it in `createRenderObject` and
+`updateRenderObject` (`basic.dart:6665` and
 `:6687`): a direction change reconfigures the same render object
 (`a_text_run_reads_the_ambient_direction_unless_it_names_one`), and a run that names a
 direction takes no dependency (`a_named_direction_takes_no_dependency_on_the_ambient_one`). A `RichText` built
 directly reads no `MediaQuery` and lays its spans out at their authored sizes unless it
 is given a sizing, as Flutter's defaults to `TextScaler.noScaling` (`basic.dart:6535`),
-so the ambient direction is its only dependency; `Text` gives it the `MediaQuery`'s
-sizing, or leaves it to the presentation's with no `MediaQuery` above
+so the ambient direction is its only dependency; `Text` lays out at the `MediaQuery`'s
+sizing, or at the presentation's with no `MediaQuery` above
 (`media_text_scaling_changes_the_laid_out_text`,
 `the_system_text_scale_grows_each_span_once`). Native settings never enter
 `RenderObjectContext`. The paragraph update reports layout and semantics invalidation
 when sizing changes, so the same render object produces updated geometry. Weight
 changes likewise invalidate layout and semantics; EditableText forwards the same inherited adjustment to its painter.
 The common shaping policy runs after authored span inheritance (ADR-0174).
-`Text` composes this path after merging its ambient style. `MediaQueryData`
+`Text` merges its style over the ambient one first. `MediaQueryData`
 carries one validated numeric sizing policy rather than a writable scalar.
 The nearest provider replaces the outer policy, including fixed sizing;
 copying parent data preserves its policy while changing another field.
@@ -4173,16 +4272,16 @@ after a live change in either direction:
 
 ### Global widgets localizations live in the catalog, not in a separate package
 
-**Choice:** `GlobalWidgetsLocalizations`, `GlobalWidgetsLocalizationsDelegate`
-and `RTL_LANGUAGES` live in `flui-widgets`' `localization` module, next to the
-`WidgetsLocalizations` contract they implement.
+**Choice:** `GlobalWidgetsLocalizations` and `GlobalWidgetsLocalizationsDelegate`
+live in `flui-widgets`' `localization` module, next to the
+`WidgetsLocalizations` contract they implement. Which way a locale runs is
+`Locale::is_rtl` in `flui-platform`, the one answer every layer reads.
 
 **Why not a separate package.** A separate package pays off when it carries
 translated strings. Here there are none: every string
-forwards to `DefaultWidgetsLocalizations`, and the only behavior is the RTL
-language table and the delegate. A separate crate held that one table in a
-layer of its own, which ADR-0081 deleted; the table moved down into the
-crate whose contract it implements.
+forwards to `DefaultWidgetsLocalizations`, and the only behavior is the
+direction and the delegate. A separate crate held these in a layer of its
+own, which ADR-0081 deleted.
 
 **Consequences:**
 

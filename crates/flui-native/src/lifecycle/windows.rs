@@ -169,7 +169,7 @@ mod host_events {
         cell::{Cell, RefCell},
         ffi::c_void,
         rc::Rc,
-        time::Instant,
+        time::{Duration, Instant},
     };
 
     use flui_foundation::sync::CrossThreadMutex;
@@ -183,10 +183,12 @@ mod host_events {
                 WTSUnRegisterSessionNotification,
             },
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
+            SystemInformation::GetTickCount64,
             Threading::{
                 GetCurrentThreadId, RegisterWaitForSingleObject, UnregisterWaitEx,
                 WT_EXECUTEONLYONCE,
             },
+            WindowsProgramming::QueryUnbiasedInterruptTime,
         },
         UI::WindowsAndMessaging::{
             EnumThreadWindows, IsWindowVisible, KillTimer, SetTimer, WM_APP, WM_TIMER,
@@ -202,6 +204,21 @@ mod host_events {
     use crate::owner::windows::WindowIdentity;
     use crate::owner::windows::broadcast::Subscriber;
     use crate::owner::windows::control::{OwnerLifecycle, OwnerQueue, PostRefusal};
+    use crate::owner::windows::sleep_notice::SleepNotice;
+
+    /// How long the machine has slept since it started: the time the clock
+    /// that runs through a sleep has over the one that stops, to the tick of
+    /// some 16 ms.
+    fn slept_since_start() -> Duration {
+        let mut awake = 0;
+        // SAFETY: the out-pointer is this frame's own.
+        if !unsafe { QueryUnbiasedInterruptTime(&raw mut awake) }.as_bool() {
+            return Duration::ZERO;
+        }
+        // SAFETY: takes nothing and always answers.
+        let up = Duration::from_millis(unsafe { GetTickCount64() });
+        up.saturating_sub(Duration::from_micros(awake / 10))
+    }
 
     /// Posted by the pool thread that waits on the low-memory event.
     pub(super) const LOW_MEMORY: u32 = WM_APP + 2;
@@ -218,6 +235,10 @@ mod host_events {
         /// The window a shutdown-blocking reason is registered on, while one is.
         blocking: Cell<Option<HWND>>,
         session_notification: Cell<Option<HWND>>,
+        /// The receiver's subscription to the sleeps nobody announces.
+        sleep_notice: RefCell<Option<SleepNotice>>,
+        /// Which of the sleeps and wakes heard were told already.
+        power: messages::PowerHeard,
         memory: RefCell<Option<LowMemoryWait>>,
         /// The owner thread's queue the low-memory wait posts its report to.
         queue: OwnerQueue,
@@ -245,6 +266,8 @@ mod host_events {
                 clock_origin: Instant::now(),
                 blocking: Cell::new(None),
                 session_notification: Cell::new(None),
+                sleep_notice: RefCell::new(None),
+                power: messages::PowerHeard::default(),
                 memory: RefCell::new(None),
                 queue,
                 // The receiver's low-memory report names this host, so a
@@ -269,6 +292,8 @@ mod host_events {
                     // not done because the end was cancelled.
                     self.ask_session_end(SessionEndPhase::Cancelled);
                 }
+                HostEvent::Sleep | HostEvent::Wake
+                    if !self.power.is_news(event, slept_since_start()) => {}
                 HostEvent::Sleep => self.notices.dispatch(SystemNotice::Sleep),
                 HostEvent::Wake => self.notices.dispatch(SystemNotice::Wake),
                 HostEvent::SessionLocked => self.notices.dispatch(SystemNotice::SessionLocked),
@@ -448,6 +473,12 @@ mod host_events {
                     tracing::warn!(%error, "session lock and unlock notices are unavailable");
                 }
             }
+            match SleepNotice::to(receiver) {
+                Ok(notice) => *self.sleep_notice.borrow_mut() = Some(notice),
+                Err(error) => {
+                    tracing::warn!(%error, "a sleep is told only where Windows announces it");
+                }
+            }
             match LowMemoryWait::start(receiver, self.queue.clone(), self.identity) {
                 Ok(wait) => *self.memory.borrow_mut() = Some(wait),
                 Err(error) => tracing::warn!(%error, "low-memory notices are unavailable"),
@@ -460,6 +491,8 @@ mod host_events {
             self.release_block();
             let memory = self.memory.borrow_mut().take();
             drop(memory);
+            let sleep_notice = self.sleep_notice.borrow_mut().take();
+            drop(sleep_notice);
             if self.session_notification.take() == Some(receiver) {
                 // SAFETY: registered on this live window by `attach`.
                 if let Err(error) = unsafe { WTSUnRegisterSessionNotification(receiver) } {
@@ -688,6 +721,9 @@ pub(crate) mod messages {
     //! numbers are the documented message and flag values; a Windows-only test
     //! checks them against the `windows` crate's.
 
+    use std::cell::Cell;
+    use std::time::Duration;
+
     /// `WM_QUERYENDSESSION`: the system asks whether the session may end.
     pub(crate) const WM_QUERYENDSESSION: u32 = 0x0011;
     /// `WM_ENDSESSION`: the session is ending, or an earlier query was cancelled.
@@ -746,6 +782,31 @@ pub(crate) mod messages {
         SessionLocked,
         /// The user's session unlocked.
         SessionUnlocked,
+    }
+
+    /// Which sleeps and wakes were told already. The system announces the
+    /// sleep of a machine without Modern Standby to every window and once more
+    /// to one that subscribed.
+    #[derive(Debug, Default)]
+    pub(crate) struct PowerHeard {
+        /// The last one heard, and how long the machine had slept by then.
+        last: Cell<Option<(HostEvent, Duration)>>,
+    }
+
+    impl PowerHeard {
+        /// Less than a sleep, more than two clocks read one after the other
+        /// differ by.
+        const SAME: Duration = Duration::from_secs(1);
+
+        /// Whether `event`, a sleep or a wake heard once the machine had slept
+        /// for `slept`, is another one than the last. Two of a kind with a
+        /// sleep between them are two: a machine that ran out of battery says
+        /// nothing before it sleeps.
+        pub(crate) fn is_news(&self, event: HostEvent, slept: Duration) -> bool {
+            self.last
+                .replace(Some((event, slept)))
+                .is_none_or(|(last, then)| last != event || slept.saturating_sub(then) > Self::SAME)
+        }
     }
 
     /// What a message asks of the receiver.
@@ -913,12 +974,12 @@ pub(crate) mod messages {
     #[cfg(test)]
     mod tests {
         use super::{
-            FALLBACK_BLOCK_REASON, HostEvent, HostMessage, MAX_BLOCK_REASON_UNITS,
-            PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, QueryAnswer, SessionChange, SessionSight,
-            WM_ENDSESSION, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE,
-            WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
-            WTS_SESSION_LOCK, WTS_SESSION_UNLOCK, block_reason, classify, query_answer,
-            session_change,
+            Duration, FALLBACK_BLOCK_REASON, HostEvent, HostMessage, MAX_BLOCK_REASON_UNITS,
+            PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PowerHeard, QueryAnswer, SessionChange,
+            SessionSight, WM_ENDSESSION, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+            WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT,
+            WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK, block_reason, classify,
+            query_answer, session_change,
         };
 
         fn utf16(text: &str) -> Vec<u16> {
@@ -956,6 +1017,25 @@ pub(crate) mod messages {
                 HostMessage::Event(HostEvent::SessionEndCancelled),
                 "a false flag means the end was cancelled, not that it ended"
             );
+        }
+
+        fn a_sleep_heard_twice_is_told_once() {
+            let heard = PowerHeard::default();
+            let tick = Duration::from_millis(16);
+            let slept = Duration::from_secs(3600);
+            for (event, slept, news) in [
+                (HostEvent::Sleep, tick, true),
+                (HostEvent::Sleep, Duration::ZERO, false),
+                (HostEvent::Wake, slept, true),
+                (HostEvent::Wake, slept + tick, false),
+                (HostEvent::Sleep, slept + tick, true),
+                // A sleep the machine did not go through with.
+                (HostEvent::Wake, slept + tick, true),
+                // The battery ran out: nothing was said before the sleep.
+                (HostEvent::Wake, 2 * slept, true),
+            ] {
+                assert_eq!(heard.is_news(event, slept), news, "{event:?} at {slept:?}");
+            }
         }
 
         fn power_broadcasts_map_sleep_and_one_wake() {
@@ -1150,6 +1230,10 @@ pub(crate) mod messages {
                     (
                         "an_end_session_message_ends_or_cancels_by_its_flag",
                         an_end_session_message_ends_or_cancels_by_its_flag as fn(),
+                    ),
+                    (
+                        "a_sleep_heard_twice_is_told_once",
+                        a_sleep_heard_twice_is_told_once as fn(),
                     ),
                     (
                         "power_broadcasts_map_sleep_and_one_wake",

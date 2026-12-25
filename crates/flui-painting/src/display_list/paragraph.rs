@@ -13,12 +13,14 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Rect, Size};
+use flui_foundation::geometry::{Offset, Rect, Size};
 use smallvec::SmallVec;
 
 use crate::glyphs::{FaceKey, FontBytes, GlyphKey, PlacedGlyph, RunKey, SubpixelBin, Synthesis};
-use crate::styling::Color;
+
 use crate::typography::FontFamilyName;
+
+use super::{GlyphFill, OwnFill, PlacedFills};
 
 /// A font file's bytes and the id that names them in a [`FaceKey`].
 ///
@@ -111,7 +113,7 @@ pub(crate) struct RunData {
     pub(crate) font_size: f32,
     pub(crate) coords: Range<u32>,
     pub(crate) synthesis: Synthesis,
-    pub(crate) color: Option<Color>,
+    pub(crate) fill: Option<OwnFill>,
     pub(crate) baseline: f32,
     pub(crate) glyphs: Range<u32>,
 }
@@ -127,22 +129,24 @@ pub(crate) struct SpanDescription {
     pub(crate) weight: f32,
     pub(crate) italic: bool,
     pub(crate) size: Option<f32>,
-    /// The span's colour where it is not the paragraph command's.
-    pub(crate) color: Option<Color>,
+    /// The span's fill where it is not the paragraph command's, among [`ShapedParagraph::fills`].
+    pub(crate) fill: Option<OwnFill>,
 }
 
-/// The family a span was shaped in, by the family rule (`resolve_family_name`). A paragraph
+/// The first of the families a span was shaped with (`resolve_families`). A paragraph
 /// records one per span every time it is shaped, so it holds the style's own shared name or
 /// a one-byte generic, and its text is made only when a snapshot prints it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ShapedFamily {
-    /// The family's name when it is one the collection holds; `None` for a generic.
-    pub(crate) name: Option<FontFamilyName>,
-    /// Which generic, when `name` is `None`.
-    pub(crate) generic: GenericFamily,
+pub(crate) enum ShapedFamily {
+    /// One the collection holds.
+    Named(FontFamilyName),
+    Generic(GenericFamily),
 }
 
-/// A CSS generic family, one byte beside [`ShapedFamily::name`].
+// Each span of a paragraph holds one: a generic stands where a name has its length.
+const _: () = assert!(size_of::<ShapedFamily>() == size_of::<FontFamilyName>());
+
+/// A CSS generic family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GenericFamily {
     Serif,
@@ -155,29 +159,44 @@ pub(crate) enum GenericFamily {
 impl fmt::Display for ShapedFamily {
     /// `Name("Roboto")` for a held family, the generic's name (`SansSerif`) otherwise.
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.name {
-            Some(name) => write!(out, "Name({:?})", name.as_str()),
-            None => fmt::Debug::fmt(&self.generic, out),
+        match self {
+            Self::Named(name) => write!(out, "Name({:?})", name.as_str()),
+            Self::Generic(generic) => fmt::Debug::fmt(generic, out),
         }
     }
 }
 
-impl fmt::Display for SpanDescription {
+/// A span as [`ShapedParagraph::describe_spans`] prints it.
+struct PrintedSpan<'a> {
+    span: &'a SpanDescription,
+    /// What it is painted with where that is not the paragraph command's fill.
+    fill: Option<&'a GlyphFill>,
+}
+
+impl fmt::Display for PrintedSpan<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { span, fill } = self;
         write!(
             out,
             "len={} family={} weight={} style={}",
-            self.len,
-            self.family,
-            self.weight,
-            if self.italic { "Italic" } else { "Normal" }
+            span.len,
+            span.family,
+            span.weight,
+            if span.italic { "Italic" } else { "Normal" }
         )?;
-        if let Some(size) = self.size {
+        if let Some(size) = span.size {
             write!(out, " size={size:.2}")?;
         }
-        if let Some(color) = self.color {
-            let [r, g, b, a] = color.to_rgba8();
-            write!(out, " color=#{r:02x}{g:02x}{b:02x}{a:02x}")?;
+        match fill {
+            None => {}
+            Some(GlyphFill::Color(color)) => {
+                let [r, g, b, a] = color.to_rgba8();
+                write!(out, " color=#{r:02x}{g:02x}{b:02x}{a:02x}")?;
+            }
+            Some(GlyphFill::Gradient(placed)) => {
+                let stops = placed.shader().ramp().map_or(0, |ramp| ramp.stops().len());
+                write!(out, " gradient of {stops} stops")?;
+            }
         }
         Ok(())
     }
@@ -190,7 +209,7 @@ impl fmt::Display for SpanDescription {
 /// (`TextPainter::layout`), so its size, lines and glyphs are what was laid
 /// out: line breaks, `max_lines`, the ellipsis, per-span faces.
 ///
-/// The tables a label needs (its lines, faces, runs, glyphs, variation
+/// The tables a label needs (its faces, runs, glyphs, variation
 /// coordinates and spans) live inline in the paragraph up to the capacities
 /// below, so a paragraph within them is one allocation, the `Arc` the display
 /// list holds it in; its text is the shaping's, shared. A larger table spills
@@ -200,25 +219,26 @@ pub struct ShapedParagraph {
     /// The text, shared with the shaping the paragraph was painted from.
     pub(crate) text: Arc<str>,
     pub(crate) size: Size<f64>,
-    pub(crate) baselines: SmallVec<[f32; INLINE_LINES]>,
+    /// How many lines are kept. Where each stands is in the runs on it.
+    pub(crate) lines: usize,
     pub(crate) ink: Option<Rect<f64>>,
     pub(crate) faces: SmallVec<[FontFace; INLINE_FACES]>,
     pub(crate) runs: SmallVec<[RunData; INLINE_RUNS]>,
     pub(crate) glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]>,
     pub(crate) coords: SmallVec<[i16; INLINE_COORDS]>,
     pub(crate) spans: SmallVec<[SpanDescription; INLINE_SPANS]>,
+    /// What the spans are painted with that have a fill of their own.
+    pub(crate) fills: PlacedFills,
 }
 
 // Each capacity is sized so the inline table costs no more bytes than the
 // boxed slice and heap block it replaces for a short one-line label: a
 // `SmallVec` holds at least two words inline whatever its capacity, so the
-// lines and coordinates fill those words.
+// coordinates fill those words.
 
-/// Lines a paragraph keeps inline: four `f32` in the two words.
-pub(crate) const INLINE_LINES: usize = 4;
 /// Faces a paragraph keeps inline: one, unless a fallback face shaped a run.
 pub(crate) const INLINE_FACES: usize = 1;
-/// Runs a paragraph keeps inline: one line of one face, size and colour.
+/// Runs a paragraph keeps inline: one line of one face, size and fill.
 pub(crate) const INLINE_RUNS: usize = 1;
 /// Glyphs a paragraph keeps inline: a short label, 12 bytes each.
 pub(crate) const INLINE_GLYPHS: usize = 8;
@@ -227,14 +247,20 @@ pub(crate) const INLINE_COORDS: usize = 8;
 /// Spans a paragraph keeps inline: a plain label is one.
 pub(crate) const INLINE_SPANS: usize = 1;
 
+// Every text on a page is painted as one of these, kept while it is shown.
+const _: () = assert!(size_of::<ShapedParagraph>() <= 384);
+
 impl ShapedParagraph {
-    /// The text the paragraph was shaped from, an ellipsis included.
+    /// The whole text the paragraph was shaped from: what an ellipsis stands for and what a line
+    /// limit leaves out are in it, and the ellipsis is not.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// The paragraph's laid-out box, in logical pixels.
+    /// The box of the paragraph's lines, in logical pixels: as wide as the
+    /// box they were laid out in where the alignment places them by it, and as
+    /// the widest of them otherwise.
     #[must_use]
     pub fn size(&self) -> Size<f64> {
         self.size
@@ -243,7 +269,7 @@ impl ShapedParagraph {
     /// How many lines the paragraph keeps; at least one.
     #[must_use]
     pub fn line_count(&self) -> usize {
-        self.baselines.len().max(1)
+        self.lines.max(1)
     }
 
     /// A box covering every pixel the glyphs can ink, relative to the
@@ -261,19 +287,21 @@ impl ShapedParagraph {
     }
 
     /// One line per span naming what reached the shaper (family, weight,
-    /// style, size, and a span colour where one differs from the root's), so
+    /// style, size, and a span fill where one differs from the root's), so
     /// a snapshot that prints them moves when a span is restyled.
     #[must_use]
     pub fn describe_spans(&self) -> Vec<String> {
         self.spans
             .iter()
-            .map(SpanDescription::to_string)
+            .map(|span| {
+                let fill = span.fill.and_then(|own| self.fills.get(own));
+                PrintedSpan { span, fill }.to_string()
+            })
             .collect::<Vec<String>>()
     }
 
     /// The CSS weight (100 to 900, 400 regular, 700 bold) each span was shaped
-    /// with, in the order of the text; an ellipsis is a span with the weight
-    /// of the span whose style it takes.
+    /// with, in the order of the text. An ellipsis is no span of it.
     pub fn span_weights(&self) -> impl ExactSizeIterator<Item = f32> + '_ {
         self.spans.iter().map(|span| span.weight)
     }
@@ -284,6 +312,20 @@ impl ShapedParagraph {
             paragraph: self,
             data,
         })
+    }
+
+    /// The paragraph with its lines `by` further down its box, which is that much
+    /// taller.
+    pub(crate) fn lowered(mut self, by: f32) -> Self {
+        let far = f64::from(by);
+        self.size.height += far;
+        self.ink = self
+            .ink
+            .map(|ink| ink.translate_offset(Offset::new(0.0, far)));
+        for run in &mut self.runs {
+            run.baseline += by;
+        }
+        self
     }
 }
 
@@ -300,7 +342,7 @@ impl fmt::Debug for ShapedParagraph {
 }
 
 /// One run of a [`ShapedParagraph`]: glyphs of one face, size, variation
-/// instance, synthesis and colour on one line.
+/// instance, synthesis and fill on one line.
 #[derive(Clone, Copy)]
 pub struct ShapedRun<'a> {
     paragraph: &'a ShapedParagraph,
@@ -340,12 +382,11 @@ impl<'a> ShapedRun<'a> {
         self.data.synthesis
     }
 
-    /// The run's colour where it is not the paragraph command's: a span
-    /// coloured apart from the paragraph's root colour. `None` paints in the
-    /// command's colour.
+    /// What the run is painted with where that is not the paragraph command's
+    /// fill: a span with one of its own. `None` paints with the command's.
     #[must_use]
-    pub fn color(&self) -> Option<Color> {
-        self.data.color
+    pub fn fill(&self) -> Option<&'a GlyphFill> {
+        self.data.fill.and_then(|own| self.paragraph.fills.get(own))
     }
 
     /// The run's glyphs, in visual order.
@@ -368,7 +409,12 @@ impl<'a> ShapedRun<'a> {
     /// quarter-pixel bin ([`SubpixelBin::split`]); its baseline row is
     /// `round(baseline × scale)` plus the floor of the fraction plus
     /// `dy × scale`; both then add the whole pixels of `whole` and `offset`.
-    /// Its bitmap is rasterized at `font_size × scale`.
+    /// Its bitmap is rasterized at `font_size × scale` rounded to
+    /// [`GlyphKey::SIZE_STEP`] ([`GlyphKey::rounded_size`]). The key carries
+    /// no colour-glyph foreground: the colour a glyph is drawn in is the
+    /// renderer's to resolve (the span's, or the paragraph's), and it keys
+    /// the glyph with it through
+    /// [`FontRegistry::color_glyph_foreground`](crate::glyphs::FontRegistry::color_glyph_foreground).
     ///
     /// A glyph's column, row and bin thus depend on the bits of `offset`
     /// alone: two calls with the same `offset` and `whole`s that differ by
@@ -390,14 +436,26 @@ impl<'a> ShapedRun<'a> {
         offset: (f64, f64),
         scale: f32,
     ) -> impl Iterator<Item = PlacedGlyph> + 'a {
-        let size = self.data.font_size * scale;
-        let synthesis = self.data.synthesis;
-        let color = self.data.color;
-        let baseline = (self.data.baseline * scale).round();
+        let placement = self.grid_placement(key, whole, offset, scale);
+        self.glyphs()
+            .iter()
+            .filter_map(move |glyph| placement.place(glyph))
+    }
+
+    /// The placement [`Self::placed_glyphs`] gives each glyph, to place one
+    /// glyph of the run at a time: a renderer that draws most of a run
+    /// another way places on the grid only the glyphs it draws there.
+    #[must_use]
+    pub fn grid_placement(
+        &self,
+        key: RunKey,
+        whole: (f64, f64),
+        offset: (f64, f64),
+        scale: f32,
+    ) -> GridPlacement {
         let lead = (whole.0.floor(), whole.1.floor());
         let offset = (offset.0 + (whole.0 - lead.0), offset.1 + (whole.1 - lead.1));
         let inner = (offset.0.floor(), offset.1.floor());
-        let base = (lead.0 + inner.0, lead.1 + inner.1);
         // In [0, 1) before narrowing, which can round it up to 1.0; the pen
         // then starts a pixel on, as the same bits do in every call.
         #[expect(
@@ -405,37 +463,65 @@ impl<'a> ShapedRun<'a> {
             reason = "a fraction narrows to f32; every caller with the same offset bits gets the same f32"
         )]
         let fraction = ((offset.0 - inner.0) as f32, (offset.1 - inner.1) as f32);
-        self.glyphs().iter().filter_map(move |glyph| {
-            let horizontal = glyph.x.mul_add(scale, fraction.0);
-            device_coordinate(f64::from(horizontal))?;
-            device_coordinate(base.0 + f64::from(horizontal))?;
-            let (column, raw_bin) = SubpixelBin::split(horizontal);
-            // Embedded bitmap strikes (`CBDT`/`sbix`/`EBDT`) ignore subpixel X
-            // offsets during rasterization, so collapsing them to `Zero` avoids
-            // 4x duplicate entries on the RGBA8 color atlas page. COLR vector
-            // glyphs apply `x_bin` in their root CTM and keep subpixel binning.
-            let bin = if !key.has_colr && key.has_bitmaps {
-                SubpixelBin::Zero
-            } else {
-                raw_bin
-            };
-            let x = device_coordinate(base.0 + f64::from(column))?;
-            let dy = glyph.dy.mul_add(scale, fraction.1).floor();
-            let y = device_coordinate(f64::from(baseline) + base.1 + f64::from(dy))?;
-            let mut glyph_key = GlyphKey::new(key.face, glyph.id, size, bin)
-                .with_variation(key.variation)
-                .with_synthesis(synthesis);
-            if key.has_colr
-                && let Some(c) = color
-            {
-                glyph_key = glyph_key.with_foreground(c.to_rgba8());
-            }
-            Some(PlacedGlyph {
-                key: glyph_key,
-                x,
-                y,
-                color,
-            })
+        GridPlacement {
+            key,
+            size: self.data.font_size * scale,
+            scale,
+            synthesis: self.data.synthesis,
+            baseline: (self.data.baseline * scale).round(),
+            base: (lead.0 + inner.0, lead.1 + inner.1),
+            fraction,
+        }
+    }
+}
+
+/// Where the glyphs of one run land on the device grid, as
+/// [`ShapedRun::placed_glyphs`] states, for one glyph at a time
+/// ([`ShapedRun::grid_placement`]).
+#[derive(Clone, Copy, Debug)]
+pub struct GridPlacement {
+    key: RunKey,
+    /// The device size, `font_size × scale`, before the key rounds it.
+    size: f32,
+    scale: f32,
+    synthesis: Synthesis,
+    /// The line's baseline in device pixels, rounded.
+    baseline: f32,
+    /// The whole pixels of the paragraph's top-left.
+    base: (f64, f64),
+    /// The paragraph's top-left past `base`, narrowed.
+    fraction: (f32, f32),
+}
+
+impl GridPlacement {
+    /// `glyph` placed in device pixels and keyed for an atlas; `None` where
+    /// its coordinates are not finite or not representable.
+    #[must_use]
+    pub fn place(&self, glyph: &ShapedGlyph) -> Option<PlacedGlyph> {
+        let horizontal = glyph.x.mul_add(self.scale, self.fraction.0);
+        device_coordinate(f64::from(horizontal))?;
+        device_coordinate(self.base.0 + f64::from(horizontal))?;
+        let (column, raw_bin) = SubpixelBin::split(horizontal);
+        // Embedded bitmap strikes (`CBDT`/`sbix`/`EBDT`) ignore subpixel X
+        // offsets during rasterization, so collapsing them to `Zero` avoids
+        // 4x duplicate entries on the RGBA8 color atlas page. COLR and SVG
+        // vector glyphs apply `x_bin` in their root CTM and keep subpixel
+        // binning.
+        let bin = if !self.key.has_vector_color() && self.key.has_bitmaps {
+            SubpixelBin::Zero
+        } else {
+            raw_bin
+        };
+        let x = device_coordinate(self.base.0 + f64::from(column))?;
+        let dy = glyph.dy.mul_add(self.scale, self.fraction.1).floor();
+        let y = device_coordinate(f64::from(self.baseline) + self.base.1 + f64::from(dy))?;
+        let glyph_key = GlyphKey::new(self.key.face, glyph.id, self.size, bin)
+            .with_variation(self.key.variation)
+            .with_synthesis(self.synthesis);
+        Some(PlacedGlyph {
+            key: glyph_key,
+            x,
+            y,
         })
     }
 }

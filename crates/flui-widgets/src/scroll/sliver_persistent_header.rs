@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use flui_animation::{AnimationController, DrivenController};
+use flui_foundation::CreationSite;
 use flui_view::element::{
     FloatingPersistentHeaderView, FloatingPinnedPersistentHeaderView, PinnedPersistentHeaderView,
     ScrollingPersistentHeaderView, SharedHeaderDelegate, SliverPersistentHeaderDelegate,
@@ -43,15 +44,19 @@ pub struct SliverPersistentHeader {
     delegate: Rc<dyn SliverPersistentHeaderDelegate>, // carries flui-view's SharedHeaderDelegate erasure (justified at its declaration) through the facade
     pinned: bool,
     floating: bool,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SliverPersistentHeader {
     /// A scrolling (neither pinned nor floating) header over `delegate`.
+    #[track_caller]
     pub fn new(delegate: impl SliverPersistentHeaderDelegate + 'static) -> Self {
         Self {
             delegate: Rc::new(delegate),
             pinned: false,
             floating: false,
+            site: CreationSite::here(),
         }
     }
 

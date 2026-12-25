@@ -1,19 +1,15 @@
 //! The input context's rules: the key hold, the daemon's choice and the
 //! protocols' values.
 
-use std::path::Path;
-
 use web_time::Instant;
 
 use super::{
     ANSWER_TIMEOUT, ContentType, Daemon, Endpoint, KeyHold, MAX_HELD_KEYS, Told, byte_of_char,
-    chars_before, deletion, endpoints, fcitx_capability, ibus_address, ibus_address_file,
-    ibus_content, preedit_caret,
+    chars_before, deletion, endpoints, fcitx_capability, ibus_content, preedit_caret,
 };
 
-/// The variables set, whether the process is sandboxed, and the daemon to
-/// ask first.
-type EnvironmentCase<'a> = (&'a [(&'a str, &'a str)], bool, Daemon);
+/// The variables set and the daemon they name.
+type EnvironmentCase<'a> = (&'a [(&'a str, &'a str)], Option<Daemon>);
 
 /// What the input method was told, its deletion, and the bytes deleted.
 type DeletionCase = (Told, i32, u32, Option<(u32, u32)>);
@@ -21,7 +17,7 @@ type DeletionCase = (Told, i32, u32, Option<(u32, u32)>);
 #[test]
 fn keys_behind_an_unanswered_key_wait_in_order() {
     let now = Instant::now();
-    let mut hold = KeyHold::default();
+    let mut hold = KeyHold::new(ANSWER_TIMEOUT);
     let first = hold.ask('a', now, |_| {});
     hold.pass('b');
     let third = hold.ask('c', now, |_| {});
@@ -29,12 +25,12 @@ fn keys_behind_an_unanswered_key_wait_in_order() {
         hold.ready().is_empty(),
         "nothing passes the first key's wait"
     );
-    assert!(hold.answer(third, false));
+    assert!(hold.answer(third, false, now));
     assert!(
         hold.ready().is_empty(),
         "an answer behind the wait delivers nothing yet"
     );
-    assert!(hold.answer(first, false));
+    assert!(hold.answer(first, false, now));
     assert_eq!(hold.ready(), ['a', 'b', 'c']);
     assert_eq!(hold.deadline(), None, "nothing is held");
 }
@@ -42,10 +38,10 @@ fn keys_behind_an_unanswered_key_wait_in_order() {
 #[test]
 fn a_key_the_input_method_took_is_not_delivered() {
     let now = Instant::now();
-    let mut hold = KeyHold::default();
+    let mut hold = KeyHold::new(ANSWER_TIMEOUT);
     let taken = hold.ask('a', now, |_| {});
     hold.pass('b');
-    assert!(hold.answer(taken, true));
+    assert!(hold.answer(taken, true, now));
     assert_eq!(hold.ready(), ['b']);
 }
 
@@ -54,7 +50,7 @@ fn a_key_the_input_method_took_is_not_delivered() {
 #[test]
 fn a_forwarded_key_marks_the_oldest_key_still_waiting() {
     let now = Instant::now();
-    let mut hold = KeyHold::default();
+    let mut hold = KeyHold::new(ANSWER_TIMEOUT);
     let other = hold.ask('x', now, |_| {});
     let first = hold.ask('a', now, |_| {});
     let second = hold.ask('b', now, |_| {});
@@ -62,16 +58,29 @@ fn a_forwarded_key_marks_the_oldest_key_still_waiting() {
     assert!(hold.forwarded(first), "the oldest of those named");
     assert!(!hold.forwarded(second));
     assert!(!hold.forwarded(other), "a key not named");
-    assert!(hold.answer(first, true));
+    assert!(hold.answer(first, true, now));
     assert!(!hold.forwarded(first), "an answered key waits no more");
     hold.release_where(|_| true);
     assert!(!hold.forward(|_| true), "no key waits");
 }
 
+/// The input method is asked about one key at a time, so a word typed fast
+/// waits for each letter's answer in turn, and its last letter for them all.
+#[test]
+fn an_answer_starts_the_wait_of_the_keys_behind_it() {
+    let now = Instant::now();
+    let mut hold = KeyHold::new(ANSWER_TIMEOUT);
+    let first = hold.ask('a', now, |_| {});
+    hold.ask('b', now, |_| {});
+    let answered = now + ANSWER_TIMEOUT / 2;
+    assert!(hold.answer(first, true, answered));
+    assert_eq!(hold.deadline(), Some(answered + ANSWER_TIMEOUT));
+    hold.expire(now + ANSWER_TIMEOUT, |key| panic!("{key} is not due"));
+}
 #[test]
 fn an_unanswered_key_is_delivered_at_its_deadline_and_its_late_answer_dropped() {
     let now = Instant::now();
-    let mut hold = KeyHold::default();
+    let mut hold = KeyHold::new(ANSWER_TIMEOUT);
     let slow = hold.ask('a', now, |_| {});
     let next = hold.ask('b', now + ANSWER_TIMEOUT / 2, |_| {});
     assert_eq!(hold.deadline(), Some(now + ANSWER_TIMEOUT));
@@ -86,17 +95,17 @@ fn an_unanswered_key_is_delivered_at_its_deadline_and_its_late_answer_dropped() 
         "the overdue key goes, the next still waits"
     );
     assert!(
-        !hold.answer(slow, true),
+        !hold.answer(slow, true, now + ANSWER_TIMEOUT),
         "an answer after the deadline names no waiting key"
     );
-    assert!(hold.answer(next, false));
+    assert!(hold.answer(next, false, now + ANSWER_TIMEOUT));
     assert_eq!(hold.ready(), ['b']);
 }
 
 #[test]
 fn keys_of_a_context_that_went_are_delivered_in_order() {
     let now = Instant::now();
-    let mut hold = KeyHold::default();
+    let mut hold = KeyHold::new(ANSWER_TIMEOUT);
     hold.ask(('x', 1), now, |_| {});
     hold.ask(('y', 2), now, |_| {});
     hold.ask(('x', 3), now, |_| {});
@@ -119,7 +128,7 @@ fn keys_of_a_context_that_went_are_delivered_in_order() {
 #[test]
 fn a_full_hold_lets_its_oldest_waiting_key_go() {
     let now = Instant::now();
-    let mut hold = KeyHold::default();
+    let mut hold = KeyHold::new(ANSWER_TIMEOUT);
     for key in 0..MAX_HELD_KEYS {
         hold.ask(key, now, |_| {});
     }
@@ -132,65 +141,37 @@ fn a_full_hold_lets_its_oldest_waiting_key_go() {
 #[test]
 fn the_environment_names_the_input_method_to_ask_first() {
     let cases: &[EnvironmentCase<'_>] = &[
-        (&[], false, Daemon::IBus),
-        (&[("XMODIFIERS", "@im=fcitx")], false, Daemon::Fcitx5),
-        (&[("XMODIFIERS", "@im=ibus")], false, Daemon::IBus),
+        (&[], None),
+        (&[("XMODIFIERS", "@im=fcitx")], Some(Daemon::Fcitx5)),
+        (&[("XMODIFIERS", "@im=ibus")], Some(Daemon::IBus)),
         (
             &[("XMODIFIERS", "@im=ibus"), ("GTK_IM_MODULE", "fcitx")],
-            false,
-            Daemon::IBus,
+            Some(Daemon::IBus),
         ),
-        (&[("GTK_IM_MODULE", "fcitx5")], false, Daemon::Fcitx5),
-        (&[("QT_IM_MODULE", "fcitx")], true, Daemon::Fcitx5),
+        (&[("GTK_IM_MODULE", "fcitx5")], Some(Daemon::Fcitx5)),
+        (&[("QT_IM_MODULE", "fcitx")], Some(Daemon::Fcitx5)),
         (
             &[("XMODIFIERS", "@im=none"), ("QT_IM_MODULE", "ibus")],
-            false,
-            Daemon::IBus,
+            Some(Daemon::IBus),
         ),
     ];
-    for (vars, sandboxed, first) in cases {
+    for (vars, named) in cases {
         let var = |name: &str| {
             vars.iter()
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).to_owned())
         };
-        let order = endpoints(var, *sandboxed);
+        let [first, second] = endpoints(var);
+        assert_eq!(first.daemon, named.unwrap_or(Daemon::IBus), "{vars:?}");
+        assert_ne!(first.daemon, second.daemon, "{vars:?}");
+        assert_eq!(first.named, named.is_some(), "{vars:?}");
+        assert!(!second.named, "{vars:?}");
         assert_eq!(
-            order[0],
-            Endpoint {
-                daemon: *first,
-                portal: *sandboxed
-            },
-            "{vars:?}"
+            [first, second].map(Endpoint::starts_when_asked),
+            [*named == Some(Daemon::IBus), false],
+            "only IBus, and only where the session names it: {vars:?}"
         );
-        assert_ne!(order[0].daemon, order[1].daemon, "{vars:?}");
     }
-}
-
-#[test]
-fn the_ibus_address_is_read_where_ibus_writes_it_for_the_display() {
-    let config = Path::new("/home/u/.config");
-    let file = |display: Option<&str>, file: Option<&str>| {
-        let var = |name: &str| match name {
-            "DISPLAY" => display.map(str::to_owned),
-            "IBUS_ADDRESS_FILE" => file.map(str::to_owned),
-            _ => None,
-        };
-        ibus_address_file(var, "abc\n", config)
-    };
-    assert_eq!(file(Some(":1"), None), config.join("ibus/bus/abc-unix-1"));
-    assert_eq!(
-        file(Some("host:2.0"), None),
-        config.join("ibus/bus/abc-host-2")
-    );
-    assert_eq!(file(None, None), config.join("ibus/bus/abc-unix-0"));
-    assert_eq!(file(Some(":1"), Some("/f")), Path::new("/f"));
-    assert_eq!(
-        ibus_address("# comment\nIBUS_ADDRESS=unix:path=/tmp/x,guid=1\nIBUS_DAEMON_PID=7\n")
-            .as_deref(),
-        Some("unix:path=/tmp/x,guid=1")
-    );
-    assert_eq!(ibus_address("IBUS_ADDRESS=\n"), None);
 }
 
 #[test]

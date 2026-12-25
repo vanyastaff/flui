@@ -9,8 +9,8 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::LifecycleContext;
 use flui_view::prelude::{BuildContext, BuildContextExt, StatefulView, StatelessView, ViewState};
 use flui_view::{
-    BoxedView, Child, InheritedView, IntoView, RenderView, ViewExt, impl_inherited_view,
-    impl_render_view,
+    BoxedView, Child, ConfiguredView, InheritedView, IntoView, RenderObjectContext, ViewExt,
+    impl_inherited_view, impl_render_view,
 };
 
 /// Filters whatever is already painted behind its child — a frosted-glass
@@ -96,32 +96,19 @@ struct RawBackdropFilter {
     child: Child,
 }
 
-impl RenderView for RawBackdropFilter {
+impl ConfiguredView for RawBackdropFilter {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderBackdropFilter;
+    type Render = RenderBackdropFilter;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let render = RenderBackdropFilter::new(self.filter.clone())
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderBackdropFilter>,
+    ) -> RenderBackdropFilter {
+        RenderBackdropFilter::new(self.filter.clone())
             .with_blend_mode(self.blend_mode)
-            .with_enabled(self.enabled);
-        match &self.group {
-            Some(group) => render.with_group(group.clone()),
-            None => render,
-        }
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_filter(self.filter.clone())
-            | render_object.set_blend_mode(self.blend_mode)
-            | render_object.set_enabled(self.enabled)
-            | render_object.set_group(self.group.clone())
+            .with_enabled(self.enabled)
+            .with_group(self.group.clone())
     }
 
     flui_view::single_child_view_children!();

@@ -171,6 +171,10 @@ mod builtin {
             Self(Rc::new(curve))
         }
 
+        pub(super) fn value(&self) -> &Builtin {
+            &self.0
+        }
+
         pub(super) fn transform(&self, t: f64) -> f64 {
             match &*self.0 {
                 Builtin::Linear => super::Linear.transform(t),

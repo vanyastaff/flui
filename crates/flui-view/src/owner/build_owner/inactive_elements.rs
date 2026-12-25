@@ -4,6 +4,7 @@ use super::BuildOwner;
 use crate::owner::global_key_reservations;
 use crate::tree::ElementTree;
 use flui_foundation::ElementId;
+use flui_foundation::panic::FirstPanic;
 use flui_rendering::pipeline::DetachedRenderSubtrees;
 
 /// An element that has been deactivated and is pending unmount.
@@ -103,9 +104,14 @@ impl BuildOwner {
     ///
     /// Elements are unmounted in reverse depth order (deepest first) to ensure
     /// children are unmounted before parents.
+    ///
+    /// A destructor that panics in an element stops neither the sweep nor the
+    /// verification of the frame's `GlobalKey`s: the first panic goes on after
+    /// both.
     pub fn finalize_tree(&mut self, tree: &mut ElementTree) {
-        self.unmount_inactive_elements(tree);
-        self.verify_global_key_reservations(tree);
+        let mut failure = self.unmount_inactive_elements(tree);
+        self.verify_global_key_reservations(tree, &mut failure);
+        failure.resume();
     }
 
     /// [`Self::finalize_tree`], then build in the same pass what waits in the
@@ -138,27 +144,42 @@ impl BuildOwner {
     ///
     /// Reports are appended to the diagnostic drain rather than raised, and
     /// each one has already had its losing parent's dangling child edge
-    /// repaired — see [`super::super::global_key_reservations`].
-    fn verify_global_key_reservations(&mut self, tree: &mut ElementTree) {
+    /// repaired: see [`super::super::global_key_reservations`]. The panic of a
+    /// key of the application's, or of a subscriber told of a duplicate, is
+    /// held in `failure`: the other declarations are verified all the same, and
+    /// the ledger starts the next frame empty.
+    fn verify_global_key_reservations(&mut self, tree: &mut ElementTree, failure: &mut FirstPanic) {
         if self.global_key_reservations.is_empty() {
             return;
         }
-        let reports = global_key_reservations::verify(&mut self.global_key_reservations, tree);
-        self.global_key_diagnostics.extend(reports);
+        global_key_reservations::verify(
+            &self.global_key_reservations,
+            tree,
+            &mut self.global_key_diagnostics,
+            failure,
+        );
+        self.global_key_reservations.clear(failure);
     }
 
     /// The inactive-element unmount sweep — [`Self::finalize_tree`]'s first
     /// half, split out so the reservation verification after it runs on
     /// every frame, including the frames with nothing to unmount.
-    pub(super) fn unmount_inactive_elements(&mut self, tree: &mut ElementTree) {
+    ///
+    /// Returns the first panic of what the elements held or of a subscriber told
+    /// of the sweep, for the caller to resume once its own work is done.
+    #[must_use]
+    pub(super) fn unmount_inactive_elements(&mut self, tree: &mut ElementTree) -> FirstPanic {
+        let mut failure = FirstPanic::new();
         if self.inactive_elements.is_empty() {
-            return;
+            return failure;
         }
 
-        tracing::debug!(
-            count = self.inactive_elements.len(),
-            "Finalizing tree - unmounting inactive elements"
-        );
+        failure.contain(|| {
+            tracing::debug!(
+                count = self.inactive_elements.len(),
+                "Finalizing tree - unmounting inactive elements"
+            );
+        });
 
         // Sort by depth (deepest first for unmounting)
         self.inactive_elements
@@ -245,6 +266,7 @@ impl BuildOwner {
             tree_observer: &mut self.tree_observer,
             recovered_panics: &mut self.recovered_panics,
             element_counts: &self.element_counts,
+            build_profiles: &self.build_profiles,
             #[cfg(any(flui_dev_reload, feature = "testing"))]
             kept_image: &mut self.kept_image,
             build_recovered: None,
@@ -259,11 +281,10 @@ impl BuildOwner {
         // we've already given mid-frame state migration its chance —
         // anything still in the inactive queue is genuinely going away,
         // so we slab-remove + unregister the GlobalKey directly.
-        for id in elements_to_unmount.iter().rev() {
-            tree.remove_finalized(*id, &mut element_owner);
-        }
+        failure.absorb(tree.remove_finalized_in_reverse(&elements_to_unmount, &mut element_owner));
 
-        tracing::debug!("Inactive-element sweep complete");
+        failure.contain(|| tracing::debug!("Inactive-element sweep complete"));
+        failure
     }
 
     /// Iteratively collect all element IDs to unmount, parent before

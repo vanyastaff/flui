@@ -52,7 +52,7 @@ use crate::{ElementOwner, tree::ElementTree};
 /// Each manager is its own `Rc<RefCell<…>>` so `service_child_requests` can
 /// clone the managers it services out of the registry and release the
 /// registry's borrow before calling `service`: the service call may register
-/// or unregister managers (`on_mount`/`on_unmount`) without a re-entrant
+/// or unregister managers (a first build, an unmount) without a re-entrant
 /// borrow.
 pub(crate) type ChildManagerRegistry = RefCell<FxHashMap<RenderId, Rc<RefCell<dyn ChildManager>>>>;
 
@@ -90,7 +90,7 @@ pub(crate) trait ChildManager {
     ///   built children via `schedule_build_for` and to push evicted keyed
     ///   children to the inactive queue.
     /// - `pipeline`: the shared render-owner — required to stamp the child's
-    ///   `SliverMultiBoxAdaptorParentData` logical index at mount.
+    ///   `SliverMultiBoxAdaptorParentData` logical index before the child first builds.
     ///
     /// Returns `true` if any children were built or evicted during this call,
     /// `false` if this service pass was a no-op (settled state). Callers
@@ -107,23 +107,23 @@ pub(crate) trait ChildManager {
         pipeline: &PipelineCell,
     ) -> bool;
 
+    /// The sliver's element, the parent of every child built here. `None` before
+    /// its first build.
+    fn host(&self) -> Option<flui_foundation::ElementId>;
+
     /// Drop the bookkeeping for `child`, which a `GlobalKey` retake has just
-    /// grafted onto another parent. The child is no longer this sliver's to
-    /// evict or refresh; touching it would reach into the new parent's
-    /// subtree.
+    /// grafted onto another parent, or which failed and is about to leave the
+    /// tree. The child is no longer this sliver's to evict or refresh;
+    /// touching a grafted one would reach into the new parent's subtree.
     fn forget_child(&mut self, child: flui_foundation::ElementId);
 
     /// Whether `child` is the resident at `logical_index`.
     fn holds_resident(&self, logical_index: usize, child: flui_foundation::ElementId) -> bool;
 
-    /// Re-point `logical_index` from `failed` to `replacement`, the error child
-    /// mounted in its place after `failed` panicked while it rebuilt.
-    fn replace_resident(
-        &mut self,
-        logical_index: usize,
-        failed: flui_foundation::ElementId,
-        replacement: flui_foundation::ElementId,
-    );
+    /// Record `child`, the error child mounted in the place of a resident that
+    /// panicked while it rebuilt, at `logical_index`, which `forget_child`
+    /// left vacant.
+    fn seat_resident(&mut self, logical_index: usize, child: flui_foundation::ElementId);
 
     /// Appends ownership edges for lifecycle traversal into `out`, avoiding an
     /// intermediate allocation.

@@ -9,12 +9,19 @@ use super::{PreparedCost, Result};
 use std::sync::Arc;
 
 use super::{BlitPipeline, SurfaceBlitter};
-use crate::surface::color::OutputEncoding;
+use crate::device::clear::ClearColor;
+use crate::device::color::OutputEncoding;
+use crate::device::encoder::FrameEncoder;
+use crate::device::pipeline_descriptor::{PipelineDescriptor, Stage};
+use crate::device::pipeline_device::PipelineDevice;
+use crate::device::pipeline_table::GroupLayout;
 
 impl SurfaceBlitter {
     /// Presents a retained image into the allocation backing its default view.
     /// Equal color formats and extents can copy their bytes directly; the
-    /// shader route retains format conversion and scaling for other targets.
+    /// shader route converts the format and fills a larger target.
+    /// A test's present with no scene: a blit clears to
+    /// [`ClearColor::default`], white.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn present_to_surface(
         &mut self,
@@ -23,28 +30,49 @@ impl SurfaceBlitter {
         view: &wgpu::TextureView,
         output: OutputEncoding,
     ) -> Result<()> {
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&self.device, None);
-        let permit = self.encode_presentation(retained, surface, view, output, &mut encoder)?;
+        let mut encoder = FrameEncoder::new(&self.device, None);
+        let permit = self.encode_presentation(
+            retained,
+            surface,
+            view,
+            (output, ClearColor::default()),
+            &mut encoder,
+        )?;
         self.domain
             .submit(self.domain.prepare(encoder.finish(), vec![permit])?)?;
         Ok(())
     }
 
     /// Writes `retained` to the surface, converting its colours when `output`
-    /// asks for it.
+    /// asks for it, inside the frame's presentation debug group. A blit
+    /// clears the surface to `clear`, the frame's clear colour, before it
+    /// draws (ADR-0469 §2).
     pub(crate) fn encode_presentation(
         &mut self,
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        output: OutputEncoding,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        (output, clear): (OutputEncoding, ClearColor),
+        encoder: &mut FrameEncoder,
+    ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
+        encoder.with_debug_group("FLUI Present", |encoder| {
+            self.encode_presentation_in_group(retained, surface, view, (output, clear), encoder)
+        })
+    }
+
+    fn encode_presentation_in_group(
+        &mut self,
+        retained: &wgpu::Texture,
+        surface: &wgpu::Texture,
+        view: &wgpu::TextureView,
+        (output, clear): (OutputEncoding, ClearColor),
+        encoder: &mut FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         if let OutputEncoding::Transform(transform) = output {
             return self.encode_transform_blit(
                 retained,
                 view,
-                surface.format(),
+                (surface.format(), clear),
                 transform,
                 encoder,
             );
@@ -58,14 +86,11 @@ impl SurfaceBlitter {
             && retained.usage().contains(wgpu::TextureUsages::COPY_SRC)
             && surface.usage().contains(wgpu::TextureUsages::COPY_DST);
         if !can_copy {
-            return self.encode_blit(retained, view, surface.format(), encoder);
+            return self.encode_blit(retained, view, (surface.format(), clear), encoder);
         }
         self.domain.poll()?;
-        let permit = self.domain.reserve(PreparedCost {
-            objects: 1,
-            ..PreparedCost::default()
-        })?;
-        encoder.copy_texture_to_texture(
+        let permit = self.domain.reserve(PreparedCost::objects(1))?;
+        encoder.copy_presentation_texture(
             retained.as_image_copy(),
             surface.as_image_copy(),
             surface.size(),
@@ -73,142 +98,26 @@ impl SurfaceBlitter {
         Ok(permit)
     }
 
-    /// Lazily create (and cache) the fullscreen blit pipeline.
-    ///
-    /// The pipeline samples the intermediate texture with nearest-neighbour
-    /// filtering and overwrites the surface with no blend equation.  Calling
-    /// this more than once is a no-op after the first build.
-    pub(super) fn blit_pipeline(
-        &mut self,
-        surface_format: wgpu::TextureFormat,
-        asked: super::Asked,
-    ) -> &mut BlitPipeline {
-        if !self.blit_pipelines.contains_key(&surface_format) {
-            tracing::debug!("Creating intermediate-blit pipeline");
-
-            let bind_group_layout =
-                self.device
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                        label: Some("Blit Bind Group Layout"),
-                        entries: &[
-                            // @group(0) @binding(0) — intermediate texture.
-                            // `filterable: false` matches the NonFiltering sampler
-                            // at binding 1; the blit uses Nearest and must not
-                            // over-declare the sampling contract.
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 0,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Texture {
-                                    sample_type: wgpu::TextureSampleType::Float {
-                                        filterable: false,
-                                    },
-                                    view_dimension: wgpu::TextureViewDimension::D2,
-                                    multisampled: false,
-                                },
-                                count: None,
-                            },
-                            // @group(0) @binding(1) — nearest-neighbour sampler.
-                            // NonFiltering matches the Nearest FilterMode used in
-                            // `blit_to_surface` and mirrors `advanced_blend/pipeline.rs`.
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 1,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Sampler(
-                                    wgpu::SamplerBindingType::NonFiltering,
-                                ),
-                                count: None,
-                            },
-                        ],
-                    });
-
-            let pipeline_layout =
-                self.device
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("Blit Pipeline Layout"),
-                        bind_group_layouts: &[Some(&bind_group_layout)],
-                        immediate_size: 0,
-                    });
-
-            let shader_module = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Blit Shader"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                        crate::shaders::BLIT,
-                    )),
-                });
-
-            let pipeline = super::creator(
-                &self.device,
-                self.driver_cache.as_ref(),
-                &self.demanded,
-                asked,
-            )
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Intermediate Blit Pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader_module,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader_module,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: surface_format,
-                        // No blend: every surface texel is replaced by the
-                        // intermediate. Any blend
-                        // equation would composite over the cleared surface
-                        // and would not be pixel-identical to a direct render.
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    unclipped_depth: false,
-                    conservative: false,
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-
-            let _ = self.blit_pipelines.insert(
-                surface_format,
-                BlitPipeline {
-                    pipeline,
-                    bind_group_layout,
-                    cached_bind_groups: crate::resources::small_lru::SmallLru::new(),
-                },
-            );
-        }
-        self.blit_pipelines
-            .get_mut(&surface_format)
-            .expect("BUG: the pipeline of this format was inserted above")
+    /// The blit onto surfaces of `format`, for a frame under way.
+    fn blit(&mut self, format: wgpu::TextureFormat) -> &mut BlitPipeline {
+        self.blit_pipelines.entry(format).or_insert_with(|| {
+            let gpu = self.source.on_frame(&self.device, &self.demanded);
+            let (pipeline, bind_group_layout) = blit_pipeline(gpu, format);
+            BlitPipeline {
+                pipeline,
+                bind_group_layout,
+                cached_bind_groups: crate::resources::small_lru::SmallLru::new(),
+            }
+        })
     }
 
-    /// Blit the intermediate texture 1:1 onto the swapchain surface view.
-    ///
-    /// Used by every retained frame (a partial one, and every frame on a
-    /// surface without COPY_SRC): after all frame passes have rendered into
-    /// the retained target, this method copies it onto the real surface
-    /// without any blend equation (Replace/Copy semantics).
-    ///
-    /// # Arguments
-    ///
-    /// * `intermediate_texture` — the retained target holding the
-    ///   fully-rendered frame.
-    /// * `surface_view` — the swapchain view to write into.
-    /// * `surface_format` — the swapchain surface format.
+    /// Blit `intermediate_texture`, a retained target holding a whole frame,
+    /// 1:1 onto `surface_view` of `surface_format` with no blend equation:
+    /// the blit a window's retained frame presents through
+    /// (`encode_presentation`), run alone for a bench. It has no scene, so
+    /// it clears the surface to white, the colour a scene with no window
+    /// clears to, where a
+    /// window's blit clears to its frame's background.
     // `pub` under `testing`: the `render_throughput` bench measures the
     // retained-target blit. Private otherwise.
     #[cfg_attr(
@@ -227,14 +136,14 @@ impl SurfaceBlitter {
         surface_view: &wgpu::TextureView,
         surface_format: wgpu::TextureFormat,
     ) -> Result<()> {
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(
+        let mut encoder = crate::device::encoder::FrameEncoder::new(
             &self.device,
             Some("Intermediate Blit Encoder"),
         );
         let permit = self.encode_blit(
             intermediate_texture,
             surface_view,
-            surface_format,
+            (surface_format, ClearColor::default()),
             &mut encoder,
         )?;
         self.domain
@@ -246,17 +155,13 @@ impl SurfaceBlitter {
         &mut self,
         intermediate_texture: &wgpu::Texture,
         surface_view: &wgpu::TextureView,
-        surface_format: wgpu::TextureFormat,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        (surface_format, clear): (wgpu::TextureFormat, ClearColor),
+        encoder: &mut FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         self.domain.poll()?;
-        let permit = self.domain.reserve(PreparedCost {
-            objects: 1,
-            ..PreparedCost::default()
-        })?;
+        let permit = self.domain.reserve(PreparedCost::objects(1))?;
         let device = Arc::clone(&self.device);
-        let sampler = self.nearest_sampler();
-        let blit = self.blit_pipeline(surface_format, super::Asked::ByFrame);
+        let blit = self.blit(surface_format);
         let pipeline = blit.pipeline.clone();
         let bind_group_layout = &blit.bind_group_layout;
 
@@ -268,19 +173,14 @@ impl SurfaceBlitter {
                 || {
                     let intermediate_view =
                         intermediate_texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    encoder.count_bind_group_creations(1);
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Blit Bind Group"),
                         layout: bind_group_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(&intermediate_view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&sampler),
-                            },
-                        ],
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&intermediate_view),
+                        }],
                     })
                 },
             )
@@ -294,10 +194,10 @@ impl SurfaceBlitter {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        // Clear the swapchain surface before writing.  Without
-                        // this, pixels outside the intermediate's viewport
-                        // (e.g., after a resize race) would show stale content.
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        // The frame's clear colour (ADR-0469 §2); the blit
+                        // covers every texel, so the clear decides only what an
+                        // uncovered texel would show.
+                        load: wgpu::LoadOp::Clear(clear.wgpu()),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -312,4 +212,52 @@ impl SurfaceBlitter {
         }
         Ok(permit)
     }
+}
+
+/// The pipeline that writes a retained image onto a surface of `format` texel
+/// for texel with no blend equation, and the layout of the image it reads.
+pub(super) fn blit_pipeline(
+    gpu: PipelineDevice<'_>,
+    format: wgpu::TextureFormat,
+) -> (wgpu::RenderPipeline, GroupLayout) {
+    let bind_group_layout = gpu.bind_group_layout(
+        "Blit Bind Group Layout",
+        // The retained image, whose texels are read and not sampled.
+        &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    );
+    let layout = gpu.pipeline_layout("Blit Pipeline Layout", &[Some(&bind_group_layout)]);
+    let shader = gpu.shader("Blit Shader", crate::shaders::BLIT);
+    let pipeline = gpu.render_pipeline(
+        &layout,
+        &PipelineDescriptor {
+            label: "Intermediate Blit Pipeline",
+            vertex: Stage::new(&shader, "vs_main"),
+            buffers: &[],
+            fragment: Some((
+                Stage::new(&shader, "fs_main"),
+                &[Some(wgpu::ColorTargetState {
+                    format,
+                    // No blend: every surface texel is replaced by the
+                    // intermediate. Any blend equation would composite over
+                    // the cleared surface and would not be pixel-identical to
+                    // a direct render.
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            )),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+        },
+    );
+    (pipeline, bind_group_layout)
 }

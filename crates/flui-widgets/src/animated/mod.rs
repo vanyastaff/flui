@@ -12,6 +12,8 @@
 
 mod animated;
 mod animated_align;
+mod animated_backdrop_blur;
+mod animated_blur;
 mod animated_container;
 mod animated_lerp;
 mod animated_opacity;
@@ -25,9 +27,12 @@ pub(crate) mod implicitly_animated;
 mod logical_length;
 mod property_motion;
 mod ticker_mode;
+mod tracked_motion;
 
 pub use animated::{Animated, AnimatedState};
 pub use animated_align::{AnimatedAlign, AnimatedAlignState};
+pub use animated_backdrop_blur::{AnimatedBackdropBlur, AnimatedBackdropBlurState};
+pub use animated_blur::{AnimatedBlur, AnimatedBlurState};
 pub use animated_container::{AnimatedContainer, AnimatedContainerState};
 pub use animated_lerp::{AnimatedLerp, AnimatedLerpState};
 pub use animated_opacity::{AnimatedOpacity, AnimatedOpacityState};

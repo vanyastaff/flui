@@ -5,27 +5,34 @@
 //! are composed here from them ([`crate::compose`]); a lane's need one attached. [`Driver::call`] reaches all of them by type, [`Driver::call_value`] by wire name, so
 //! every front end reaches the same set (ADR-0238 §1).
 
+use std::any::Any;
 use std::fmt;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use flui_protocol::app::AppConfigReading;
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
-use flui_protocol::input::{InputPath, InputPolicy, PointerDevice};
-use flui_protocol::method::{self, Method, MethodEffect, ServedBy};
-use flui_protocol::session::{AppDescription, Capabilities, Closed, Empty, HelloReply, Isolation};
-use flui_protocol::tree::WindowId;
+use flui_protocol::explore::ExploreParams;
+use flui_protocol::input::{InputParams, InputPath, InputPolicy, PointerDevice};
+use flui_protocol::locator::{DerivedLocator, LocatorParams};
+use flui_protocol::method::{self, ElementLocator, Method, ServedBy};
+use flui_protocol::session::{
+    AppDescription, Capabilities, ClientRole, Closed, Empty, HelloReply, Isolation,
+};
+use flui_protocol::tree::{ElementRef, WindowId};
 use flui_protocol::version::ProtocolVersion;
 use flui_protocol::wait::{FramesParams, SettledParams, WaitParams};
-use flui_protocol::window::Windows;
+use flui_protocol::window::{Pixels, Screenshot, Windows};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 
-use crate::connection::{Call, Events, Transport};
+use crate::connection::{Call, Events, Reply, Transport};
 use crate::error::{Error, Result};
+use crate::interrupt::Interrupt;
 use crate::lane::{Lane, LaneWorker};
 use crate::launch::{AppProcess, Launch};
 use crate::os_input::OsInputLock;
@@ -42,9 +49,22 @@ const SOCKET_MARGIN: Duration = Duration::from_secs(10);
 /// The agent's reply bound (`Limits::reply_timeout` of the app's agent).
 const AGENT_REPLY: Duration = Duration::from_secs(5);
 
+/// How long the run that started an app may hold a call for a build: that of a workspace
+/// whose dependencies changed takes minutes.
+const RUN_HOLDS: Duration = Duration::from_mins(10);
+
 /// How long an action may take to find its element actionable, and an expectation to hold, when
 /// the call names no timeout.
-pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const DEFAULT_TIMEOUT: Duration = flui_protocol::client::EXPECT_LIMIT;
+
+/// How often an app that shows no window yet, or a lane that does not find one yet, is asked again.
+pub(crate) const WINDOW_RETRY: Duration = Duration::from_millis(50);
+
+/// The most windows a trace takes for the app's first as it starts, each closed before it was recorded.
+const FIRST_WINDOWS: u32 = 4;
+
+/// How many windows in a row [`Driver::settle`] waits for, where each closes or opens another as it settles.
+const TOP_TURNS: u32 = 5;
 
 /// One target driven through one connection: the app's methods go to its agent as they are, the
 /// driver's are composed from them, and a lane's need one attached.
@@ -53,6 +73,8 @@ pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 /// are synchronous.
 pub struct Driver {
     connection: Box<dyn Transport>,
+    /// What the agent introduced itself with when the session connected.
+    hello: HelloReply,
     /// The process a launch started, ended with the session.
     process: Option<AppProcess>,
     /// Whether the session launched the page it drives (a web build in a browser of its own),
@@ -71,16 +93,26 @@ pub struct Driver {
     announcements: Vec<String>,
     /// How long a call waits past what the app may hold it.
     reply_budget: Duration,
+    /// Raised by those who wait for the calls being made, once they stop.
+    interrupts: Vec<Interrupt>,
+    /// Whether the call being made is answered rather than withdrawn once one is raised.
+    outlasts_interrupts: bool,
     pub(crate) timeout: Duration,
     /// The trace being recorded, between `start_trace` and `finish_trace`.
     trace: Option<TraceWriter>,
     /// How deep the call being run is in commands: only the outermost is a trace's command.
     command_depth: u32,
+    /// Whether a sink takes the events, so none reaches this session.
+    has_sink: bool,
     /// Events a trace took from the connection that are the caller's to take.
     kept_events: Events,
     /// The window the driver drives as a [`flui_protocol::client::Connection`], resolved at the
     /// connection's first call and kept for the session.
     connection_window: Option<WindowId>,
+    /// How long the session holds out for the app's first window with content, once: as long as it
+    /// waited for the app itself, and not at all in process, where no window opens while the caller
+    /// waits, nor after the first look that held out.
+    window_wait: Duration,
 }
 
 impl Driver {
@@ -89,16 +121,18 @@ impl Driver {
     /// # Errors
     ///
     /// [`Error::NotSupported`] naming the lane an artifact needs; the app's failure to start or to
-    /// bind its endpoint in time, with its exit code when it exited first ([`Error::Gone`]); the
+    /// answer at its endpoint in time, with its exit code when it exited first ([`Error::Gone`]); the
     /// agent refusing the hello.
     pub fn launch(launch: Launch) -> Result<Self> {
         match launch.target {
             #[cfg(feature = "headless")]
             crate::launch::Target::Headless(headless) => {
                 let budget = headless.reply_timeout + Duration::from_secs(1);
-                let connection = crate::connection::in_process::InProcess::start(*headless)?;
+                let (connection, hello) =
+                    crate::connection::in_process::InProcess::start(*headless)?;
                 Ok(Self::new(
                     Box::new(connection),
+                    hello,
                     None,
                     Isolation::InProcess,
                     budget,
@@ -107,12 +141,8 @@ impl Driver {
             #[cfg(feature = "chrome")]
             crate::launch::Target::Artifact(crate::launch::Artifact::WasmBundle(ref bundle)) => {
                 let token = crate::launch::launch_token()?;
-                let (session, lines) = crate::lane::chrome::launch(
-                    bundle,
-                    launch.viewport_size(),
-                    &token,
-                    launch.chromedriver_source(),
-                )?;
+                let (session, lines) =
+                    crate::lane::chrome::launch(bundle, launch.viewport_size(), &token)?;
                 let mut driver = Self::page(session, lines, &token, launch.connect_timeout())?;
                 driver.launched_page = true;
                 Ok(driver)
@@ -121,39 +151,25 @@ impl Driver {
         }
     }
 
-    /// Connect to a web app's agent through the WebDriver BiDi session at `websocket_url` (a
-    /// ChromeDriver session's `webSocketUrl`, on the loopback), whose first tab shows the app with
-    /// `token` in its launch object, and drive it through the Chrome lane on that tab
-    /// ([`crate::lane::chrome`]). The page's export may take until `wait` to appear. The browser
-    /// is never ended by the session.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidArgument`] for a URL off the loopback; the session's failure; the page
-    /// defining no export within `wait`, or refusing the hello.
-    #[cfg(feature = "chrome")]
-    pub fn attach_page(websocket_url: &str, token: &str, wait: Duration) -> Result<Self> {
-        let (session, lines) = crate::lane::chrome::bidi::Session::connect(websocket_url, None)?;
-        Self::page(session, lines, token, wait)
-    }
-
     /// The session of a page's agent over `session`, with the Chrome lane on its tab.
     #[cfg(feature = "chrome")]
-    fn page(
-        session: crate::lane::chrome::bidi::Session,
-        lines: crate::lane::chrome::bidi::PageLines,
+    pub(crate) fn page(
+        session: crate::lane::chrome::devtools::Session,
+        lines: crate::lane::chrome::devtools::PageLines,
         token: &str,
         wait: Duration,
     ) -> Result<Self> {
         let lane = crate::lane::chrome::ChromeLane::new(session.clone());
-        let connection =
-            crate::connection::bidi::BidiConnection::connect(session, lines, token, wait)?;
+        let (connection, hello) =
+            crate::connection::page::PageConnection::connect(session, lines, token, wait)?;
         Self::new(
             Box::new(connection),
+            hello,
             None,
             Isolation::HeadlessBrowser,
             AGENT_REPLY + SOCKET_MARGIN,
         )
+        .waiting_for_a_window(wait)
         .with_lane(lane)
     }
 
@@ -168,16 +184,22 @@ impl Driver {
         let connected = SocketConnection::connect(
             &endpoint,
             &launched.token,
+            ClientRole::Driver,
             launch.connect_timeout(),
+            launch.interrupt(),
             &mut || process.is_running(),
         );
         match connected {
-            Ok(connection) => Ok(Self::new(
+            Ok((connection, hello)) => Ok(Self::new(
                 Box::new(connection),
+                hello,
                 Some(process),
                 Isolation::Shared,
                 AGENT_REPLY + SOCKET_MARGIN,
-            )),
+            )
+            .waiting_for_a_window(launch.connect_timeout())),
+            // The app may start still: nobody waits to hear how it ended.
+            Err(error) if launch.interrupt().is_raised() => Err(error),
             Err(error) => match process.exit_code() {
                 Some(code) => Err(Error::process_gone(
                     format!(
@@ -199,40 +221,137 @@ impl Driver {
         ))
     }
 
-    /// Connect to an app already running with its agent at `endpoint`, presenting `token`. An
-    /// attached app is never ended by the session.
+    /// Connect to an app already running with its agent at `endpoint`, presenting `token`, as
+    /// the one client that drives it. An attached app is never ended by the session.
     ///
     /// # Errors
     ///
-    /// When the endpoint cannot be reached within `wait`, or the agent refuses the hello.
+    /// When nobody answers the hello at `endpoint` within `wait`, or the agent refuses it:
+    /// [`Error::NotDriver`] while another client drives the app. An endpoint that closes the
+    /// connection at the hello is greeted again until then, since a port `adb` forwards does so
+    /// until the app has bound its socket; a wrong token reads the same, so it is told once `wait`
+    /// is over. The last try may take up to two seconds more.
     #[cfg(any(unix, windows))]
     pub fn attach(
         endpoint: &crate::connection::socket::Endpoint,
         token: &str,
         wait: Duration,
     ) -> Result<Self> {
-        let connection = crate::connection::socket::SocketConnection::connect(
+        Self::connect(endpoint, token, ClientRole::Driver, wait, &Interrupt::new())
+    }
+
+    /// Connect to an app already running with its agent at `endpoint`, presenting `token`, as an
+    /// observer: beside the client that drives it, so a read never takes the driver's seat. The
+    /// app refuses an observer's call that would act ([`ClientRole::may_call`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::attach`], but for the driver's seat, which an observer leaves free.
+    #[cfg(any(unix, windows))]
+    pub fn observe(
+        endpoint: &crate::connection::socket::Endpoint,
+        token: &str,
+        wait: Duration,
+    ) -> Result<Self> {
+        Self::connect(
             endpoint,
             token,
+            ClientRole::Observer,
             wait,
+            &Interrupt::new(),
+        )
+    }
+
+    /// Connect in `role`, as [`Self::attach`] or [`Self::observe`] does, for as long as `interrupt` is
+    /// not raised.
+    ///
+    /// # Errors
+    ///
+    /// As those two; [`Error::Timeout`] within a moment of `interrupt`, or once a forwarded port that
+    /// neither takes nor refuses the connection was given up, two seconds at the most.
+    #[cfg(any(unix, windows))]
+    pub fn connect(
+        endpoint: &crate::connection::socket::Endpoint,
+        token: &str,
+        role: ClientRole,
+        wait: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<Self> {
+        Self::over_socket(endpoint, token, role, wait, interrupt, None)
+    }
+
+    /// As [`Self::observe`], handing each event the app sends to `sink` as it comes, on the
+    /// connection's own thread: none waits for the caller, so none is dropped for want of room, and
+    /// an answer that reaches the caller finds every event the app sent before it with `sink`.
+    ///
+    /// A sink that blocks stops the reading, and the app then holds what it may leave unread. A call
+    /// of this session, and the end of the session, wait for the event the sink holds: it must wait
+    /// for neither. One that panics loses the event it held, which [`Self::take_events`] counts, and
+    /// is handed the next. A line it cannot read ends the conversation, since it may have been an
+    /// event. The sink is dropped once the conversation ended, after the last event.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::observe`].
+    #[cfg(any(unix, windows))]
+    pub fn observe_events(
+        endpoint: &crate::connection::socket::Endpoint,
+        token: &str,
+        wait: Duration,
+        sink: impl FnMut(Event) + Send + 'static,
+    ) -> Result<Self> {
+        let mut session = Self::over_socket(
+            endpoint,
+            token,
+            ClientRole::Observer,
+            wait,
+            &Interrupt::new(),
+            Some(Box::new(sink)),
+        )?;
+        session.has_sink = true;
+        Ok(session)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn over_socket(
+        endpoint: &crate::connection::socket::Endpoint,
+        token: &str,
+        role: ClientRole,
+        wait: Duration,
+        interrupt: &Interrupt,
+        sink: Option<crate::connection::EventSink>,
+    ) -> Result<Self> {
+        let (mut connection, hello) = crate::connection::socket::SocketConnection::connect(
+            endpoint,
+            token,
+            role,
+            wait,
+            interrupt,
             &mut || true,
         )?;
+        if let Some(sink) = sink {
+            connection.hand_events_to(sink);
+        }
         Ok(Self::new(
             Box::new(connection),
+            hello,
             None,
             Isolation::Shared,
             AGENT_REPLY + SOCKET_MARGIN,
-        ))
+        )
+        .waiting_for_a_window(wait))
     }
 
     fn new(
         connection: Box<dyn Transport>,
+        hello: HelloReply,
         process: Option<AppProcess>,
         target_isolation: Isolation,
         reply_budget: Duration,
     ) -> Self {
         Self {
             connection,
+            hello,
             process,
             launched_page: false,
             target_isolation,
@@ -244,12 +363,28 @@ impl Driver {
             announced: false,
             announcements: Vec::new(),
             reply_budget,
+            interrupts: Vec::new(),
+            outlasts_interrupts: false,
             timeout: DEFAULT_TIMEOUT,
             trace: None,
             command_depth: 0,
+            has_sink: false,
             kept_events: Events::default(),
             connection_window: None,
+            window_wait: Duration::ZERO,
         }
+    }
+
+    /// This session, whose first look for the app's window holds out for it at most `wait`.
+    fn waiting_for_a_window(mut self, wait: Duration) -> Self {
+        self.window_wait = wait;
+        self
+    }
+
+    /// Has the next look for the app's window hold out for it at most `wait`.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    pub(crate) const fn hold_out_for_a_window(&mut self, wait: Duration) {
+        self.window_wait = wait;
     }
 
     /// The session's input policy: synthetic unless asked otherwise (ADR-0238 §5).
@@ -270,10 +405,17 @@ impl Driver {
         self
     }
 
-    /// How long an action finds its element actionable and an expectation holds when the call
-    /// names no timeout; 5 s when not set.
+    /// How long an action may take to find its element actionable when the call names no timeout, and an
+    /// expectation of a tester over the driver to hold; 5 s when not set.
     pub fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
+    }
+
+    /// How long an answer may take past what its call holds before the app is called
+    /// unresponsive: 15 s over a socket when not set. The other end of `flui drive session` makes
+    /// its calls one at a time, so an answer there waits for the calls before it too.
+    pub fn set_reply_budget(&mut self, budget: Duration) {
+        self.reply_budget = budget;
     }
 
     /// Deliver OS input through `lane`, moved onto a worker thread of its own.
@@ -324,7 +466,7 @@ impl Driver {
     /// What the app answered the hello with.
     #[must_use]
     pub fn hello(&self) -> &HelloReply {
-        self.connection.hello()
+        &self.hello
     }
 
     /// The app, as it introduced itself.
@@ -337,6 +479,54 @@ impl Driver {
     #[must_use]
     pub fn protocol(&self) -> ProtocolVersion {
         self.hello().protocol
+    }
+
+    /// Whether the conversation with the app still goes on, as far as is known without asking the
+    /// app: false once the app closed it or went, and a call then fails before anything is sent.
+    pub fn is_connected(&mut self) -> bool {
+        self.look().is_none()
+    }
+
+    /// Why the conversation with the app ended, once [`Self::is_connected`] is false.
+    ///
+    /// Either look also hands a trace what the app sent meanwhile: the connection keeps a bounded number
+    /// of events, so a session that waits for its next command with a trace open looks now and then.
+    pub fn ended(&mut self) -> Option<Error> {
+        let why = self.look()?;
+        Some(self.with_exit(Error::process_gone(why, None)))
+    }
+
+    /// What `error` came of: why the conversation ended, once it did. An app that says it is shutting down has
+    /// as long to be gone as it has to answer a call, so that how it went is told and not only that it was
+    /// going; where nobody can say how, as of an app that was attached to or still runs then, what it said
+    /// stands.
+    pub(crate) fn came_of(&mut self, error: Error) -> Error {
+        if !matches!(error, Error::ShuttingDown { .. }) {
+            return self.ended().unwrap_or(error);
+        }
+        let told = Instant::now();
+        while (self.is_connected() || self.is_running()) && told.elapsed() < self.reply_budget {
+            std::thread::sleep(WINDOW_RETRY);
+            // A connection may learn of its end only as it waits for an answer.
+            let _ = self.windows();
+        }
+        let can_say = self.process.is_some() && !self.is_running();
+        match self.ended() {
+            Some(Error::Gone { exit: None, .. }) if !can_say => error,
+            ended => ended.unwrap_or(error),
+        }
+    }
+
+    /// Whether the driver started the app and its process still runs.
+    fn is_running(&mut self) -> bool {
+        self.process.as_mut().is_some_and(AppProcess::is_running)
+    }
+
+    /// Why the conversation ended, once it did; what the app sent until now goes to the trace.
+    fn look(&mut self) -> Option<String> {
+        let ended = self.connection.ended();
+        self.drain_into_trace();
+        ended
     }
 
     /// The process id of a launched app.
@@ -401,7 +591,8 @@ impl Driver {
             .is_some_and(|capabilities| capabilities.methods.iter().any(|method| method == name))
     }
 
-    /// Call `M` with `params`.
+    /// Call `M` with `params`. A capture answers with its pixels, which came behind the answer
+    /// ([`Screenshot::pixels`]).
     ///
     /// # Errors
     ///
@@ -418,8 +609,8 @@ impl Driver {
                 M::NAME
             ))
         })?;
-        let output = self.call_value(M::NAME, params)?;
-        decode(M::NAME, output)
+        let (output, payload) = self.call_with_payload(M::NAME, params)?;
+        received::<M>(output, payload)
     }
 
     /// Call the method named `method` on the wire with `params` as JSON: what `flui drive call`
@@ -430,20 +621,86 @@ impl Driver {
     /// As [`Self::call`]; [`Error::InvalidArgument`] for a name the table does not have, or
     /// parameters that do not read as the method's.
     pub fn call_value(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_payload(method, params)
+            .map(|(output, _)| output)
+    }
+
+    /// As [`Self::call_value`], with the bytes that followed the answer for a method that
+    /// announces some: the pixels of `window.screenshot` ([`Image::of_screenshot`](crate::pixels::Image::of_screenshot)).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::call_value`]; [`Error::Protocol`] when what follows the answer is not what it
+    /// announced.
+    pub fn call_with_payload(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<(Value, Option<Vec<u8>>)> {
         let row = method::find(method)
             .ok_or_else(|| Error::invalid_argument(format!("no method is named `{method}`")))?;
-        self.command(row.name, params, |driver, params| {
-            driver.dispatch_value(row, params)
+        let mut payload = None;
+        let output = self.command(row.name, params, |driver, params| {
+            let reply = driver.dispatch_value(row, params)?;
+            if let Some(pixels) = &reply.payload {
+                driver.trace_payload(&reply.result, pixels);
+            }
+            payload = reply.payload;
+            Ok(reply.result)
+        })?;
+        Ok((output, payload))
+    }
+
+    /// Run `run`, whose calls another thread may stop waiting for by raising `interrupt`. The one
+    /// under way is withdrawn: it does not run where the app had not begun it, and its error says
+    /// whether it may have. Every later one in `run` is refused unsent, as [`Error::Timeout`]
+    /// without an effect; only what the driver itself must do to leave the app as it was, a release of
+    /// held input and the stop of a trace's recording, is still asked for, with a moment to be answered in.
+    /// Once `run` returned, the session goes on as before.
+    ///
+    /// A lane's own work, the events it sends the OS among it, is not cut short: it ends by its
+    /// own rules, and the next call to the app is the one refused.
+    ///
+    /// # Panics
+    ///
+    /// With what `run` panicked with.
+    pub fn interruptible<T>(
+        &mut self,
+        interrupt: &Interrupt,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.interrupts.push(interrupt.clone());
+        self.run_then(run, |driver| {
+            driver.interrupts.pop();
         })
     }
 
+    /// Withdraw every call from here on once `interrupt` is raised, as [`Self::interruptible`] does for a
+    /// piece of work.
+    pub(crate) fn withdraws_at(&mut self, interrupt: Interrupt) {
+        self.interrupts.push(interrupt);
+    }
+
+    /// Whether whoever waits for the calls being made has stopped.
+    pub(crate) fn is_interrupted(&self) -> bool {
+        self.interrupts.iter().any(Interrupt::is_raised)
+    }
+
+    /// Run `run`, whose calls are made though nobody waits for the driver's any more: each has a
+    /// moment to be answered in. It is for what puts the app back as it was, and for what the driver
+    /// must know the end of to do so later.
+    pub(crate) fn outlasting_interrupts<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.outlasts_interrupts, true);
+        self.run_then(run, |driver| driver.outlasts_interrupts = outer)
+    }
+
     /// Send `row`'s method to whoever serves it.
-    fn dispatch_value(&mut self, row: &'static method::MethodRow, params: Value) -> Result<Value> {
+    fn dispatch_value(&mut self, row: &'static method::MethodRow, params: Value) -> Result<Reply> {
         match row.served_by {
             // A gesture's path is the driver's to choose: it hands the gesture to the agent with
             // that path as its `via`, or composes it from the agent's methods and its lane.
             ServedBy::Agent if crate::compose::decides_path(row.name) => {
-                crate::compose::call(self, row.name, params)
+                crate::compose::call(self, row.name, params).map(Reply::from)
             }
             ServedBy::Agent => {
                 if !self.serves(row.name) {
@@ -453,9 +710,24 @@ impl Driver {
                     ));
                 }
                 let holds = holds_for(row.name, &params);
-                self.agent_value(row.name, row.effect, params, holds)
+                let repeats = crate::connection::call_repeats(row.name, &params);
+                self.agent_reply(row.name, repeats, params, holds)
             }
-            ServedBy::Driver => crate::compose::call(self, row.name, params),
+            // A drive session introduces what its own driver composes with the app: a session of it is
+            // closed there, and a call made of several is made there in one turn.
+            ServedBy::Driver if self.serves(row.name) => {
+                let holds = holds_for(row.name, &params);
+                let repeats = crate::connection::call_repeats(row.name, &params);
+                self.agent_reply(row.name, repeats, params, holds)
+            }
+            ServedBy::Driver => crate::compose::call(self, row.name, params).map(Reply::from),
+            // The run that started the app speaks the same conversation at an endpoint of its own, and
+            // introduces no app there. What it does not serve it refuses itself, with the reason.
+            ServedBy::Supervisor if self.serves(row.name) || self.hello.app.is_none() => {
+                let holds = RUN_HOLDS + holds_for(row.name, &params);
+                let repeats = crate::connection::call_repeats(row.name, &params);
+                self.agent_reply(row.name, repeats, params, holds)
+            }
             ServedBy::Supervisor => Err(Error::not_supported(
                 row.name,
                 format!(
@@ -471,19 +743,51 @@ impl Driver {
         }
     }
 
-    /// Send `method` to the app's agent. A process that went answers with its exit code.
+    /// Send `method` to the app's agent. A call whose answer does not arrive is reported
+    /// `may_have_run` unless it `repeats` ([`Method::repeats`]). A process that went answers with
+    /// its exit code.
     pub(crate) fn agent_value(
         &mut self,
         method: &'static str,
-        effect: MethodEffect,
+        repeats: bool,
         params: Value,
         holds: Duration,
     ) -> Result<Value> {
+        self.agent_reply(method, repeats, params, holds)
+            .map(|reply| reply.result)
+    }
+
+    /// As [`Self::agent_value`], with the payload the answer announced.
+    fn agent_reply(
+        &mut self,
+        method: &'static str,
+        repeats: bool,
+        params: Value,
+        holds: Duration,
+    ) -> Result<Reply> {
+        let budget = self.reply_budget.saturating_add(holds);
+        self.agent_reply_within(method, repeats, params, budget)
+    }
+
+    /// As [`Self::agent_reply`], waited for at most `budget` altogether.
+    pub(crate) fn agent_reply_within(
+        &mut self,
+        method: &'static str,
+        repeats: bool,
+        params: Value,
+        budget: Duration,
+    ) -> Result<Reply> {
+        let interrupts = self.interrupts.clone();
+        if !self.outlasts_interrupts && interrupts.iter().any(Interrupt::is_raised) {
+            return Err(crate::connection::not_sent(method));
+        }
         let call = Call {
             method,
-            effect,
+            repeats,
             params,
-            budget: self.reply_budget.saturating_add(holds),
+            budget,
+            interrupts,
+            outlasts_interrupts: self.outlasts_interrupts,
         };
         self.connection
             .call(call)
@@ -500,12 +804,14 @@ impl Driver {
         M::Params: Serialize,
         M::Output: DeserializeOwned,
     {
+        let repeats = M::repeats(&params);
         let params = serde_json::to_value(params).map_err(|error| {
             Error::invalid_argument(format!(
                 "the parameters of `{}` did not serialize: {error}",
                 M::NAME
             ))
         })?;
+        let mut payload = None;
         let output = self.command(M::NAME, params, |driver, params| {
             if !driver.serves(M::NAME) {
                 return Err(Error::not_supported(
@@ -513,9 +819,11 @@ impl Driver {
                     format!("the app's agent does not serve `{}`", M::NAME),
                 ));
             }
-            driver.agent_value(M::NAME, M::EFFECT, params, holds)
+            let reply = driver.agent_reply(M::NAME, repeats, params, holds)?;
+            payload = reply.payload;
+            Ok(reply.result)
         })?;
-        decode(M::NAME, output)
+        received::<M>(output, payload)
     }
 
     /// Run `run` with `params` as the command `method`: when a trace is being recorded and no
@@ -531,37 +839,72 @@ impl Driver {
         params: P,
         run: impl FnOnce(&mut Self, P) -> Result<O>,
     ) -> Result<O> {
-        if self.trace.is_none() || self.command_depth > 0 {
+        let Some(trace) = self.trace.as_ref().filter(|_| self.command_depth == 0) else {
             return run(self, params);
-        }
+        };
         let written = serde_json::to_value(&params)
             .unwrap_or_else(|error| serde_json::json!({ "unserializable": error.to_string() }));
+        let named = trace.elements_aimed_at(method, &written);
+        let window = trace.window_named_by(method, &written);
+        let (locators, shown) = self.inside_a_command(|driver| {
+            let shown = trace::acts(method).then(|| driver.look_before(window));
+            (driver.locators_of(named), shown.flatten())
+        });
         let now = self.clock();
-        let seq = self
-            .trace
-            .as_mut()
-            .map_or(0, |trace| trace.command(method, written, now));
-        self.command_depth += 1;
-        let mut first = FirstPanic::new();
-        let result = first.contain(|| run(&mut *self, params));
-        self.command_depth -= 1;
-        let Some(result) = result else {
-            std::panic::resume_unwind(
-                first
-                    .into_payload()
-                    .expect("BUG: a command that returned nothing held its panic"),
-            );
-        };
+        let seq = self.trace.as_mut().map_or(0, |trace| {
+            trace.command(method, written, locators, shown, now)
+        });
+        let result = self.inside_a_command(|driver| run(driver, params));
         self.drain_into_trace();
         let now = self.clock();
+        let outcome = match &result {
+            Ok(output) => Ok(serde_json::to_value(output).unwrap_or(Value::Null)),
+            Err(error) => Err(error),
+        };
+        let shown = self.inside_a_command(|driver| {
+            driver.look_after(window, method, outcome.as_ref().map_err(|error| *error))
+        });
         if let Some(trace) = self.trace.as_mut() {
-            let outcome = match &result {
-                Ok(output) => Ok(serde_json::to_value(output).unwrap_or(Value::Null)),
-                Err(error) => Err(error),
-            };
-            trace.result(seq, outcome, now);
+            trace.result(seq, method, outcome, shown, now);
         }
         result
+    }
+
+    /// Run `run` as the work of the command being traced: what it calls is no row of its own.
+    fn inside_a_command<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.command_depth += 1;
+        self.run_then(run, |driver| driver.command_depth -= 1)
+    }
+
+    /// Run `run`, then `after`, which also follows a panic out of `run` before it is resumed.
+    fn run_then<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> T,
+        after: impl FnOnce(&mut Self),
+    ) -> T {
+        let ran = catch(|| run(&mut *self));
+        after(self);
+        ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic.into_payload()))
+    }
+
+    /// The trace being recorded.
+    pub(crate) fn tracing(&mut self) -> Option<&mut TraceWriter> {
+        self.trace.as_mut()
+    }
+
+    /// The locators the app derives for the elements `named`, for a trace to hold beside their
+    /// handles (ADR-0497 §3). An element the app has none for is left out: the act that names it
+    /// says why, as its own refusal.
+    fn locators_of(&mut self, named: Vec<(String, ElementRef)>) -> Vec<(String, DerivedLocator)> {
+        if named.is_empty() || !self.serves(ElementLocator::NAME) {
+            return Vec::new();
+        }
+        let derive = |(place, element)| {
+            let params = LocatorParams::new(element);
+            let derived = self.agent::<ElementLocator>(params, Duration::ZERO);
+            derived.ok().map(|derived| (place, derived))
+        };
+        named.into_iter().filter_map(derive).collect()
     }
 
     /// Hand the events the app sent to the trace, keeping for the caller every one that is not
@@ -590,6 +933,18 @@ impl Driver {
         }
     }
 
+    /// Keep the `pixels` that followed the answer `shot` to a call by its method's name as evidence of the
+    /// command being traced, as [`Window::capture`] keeps its own.
+    fn trace_payload(&mut self, shot: &Value, pixels: &[u8]) {
+        if let Some(trace) = self.trace.as_mut() {
+            let shot = received::<method::WindowScreenshot>(shot.clone(), Some(pixels.to_vec()));
+            match shot.and_then(crate::pixels::Image::of_screenshot) {
+                Ok(image) => trace.evidence_png(&image),
+                Err(_) => trace.lose_evidence(),
+            }
+        }
+    }
+
     /// Keep `image` as evidence of the command being traced.
     pub(crate) fn trace_evidence(&mut self, image: &crate::pixels::Image) {
         if self.command_depth > 0
@@ -600,33 +955,68 @@ impl Driver {
     }
 
     /// Begin recording a trace as `options` describe (ADR-0241): every command from here on is
-    /// written with its result, and the app's input and native recordings beside them where it
-    /// serves them.
+    /// written with its result, and beside them the input and native recordings of the UI runtime that
+    /// hosts the app's first window, where it has one and serves them.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidArgument`] when a trace is being recorded already, or the directory holds
-    /// one; [`Error::Io`] when it cannot be written; the app's refusal of its recording.
+    /// [`Error::InvalidArgument`] when a trace is being recorded already, a sink takes the session's
+    /// events ([`Self::observe_events`]), or the directory holds
+    /// one; [`Error::Io`] when it cannot be written; when the app cannot say which windows it has; its
+    /// refusal of its recording.
     pub fn start_trace(&mut self, options: TraceOptions) -> Result<()> {
-        use flui_protocol::record::{RecordLayer, RecordParams};
-
         if self.trace.is_some() {
             return Err(Error::invalid_argument(
                 "a trace is being recorded already: finish it first",
             ));
         }
-        let placement = self
-            .main_window()
-            .and_then(|mut window| window.placement())
-            .ok();
-        let record =
-            (options.record_layers && self.serves(method::RecordingStart::NAME)).then(|| {
+        if self.has_sink {
+            return Err(Error::invalid_argument(
+                "this session's events go to the sink it was made with, and a trace's rows are \
+                 events: record it on a session of its own",
+            ));
+        }
+        for _ in 1..FIRST_WINDOWS {
+            match self.start_trace_beside_a_window(&options) {
+                // It closed before its recording started: another is the app's first now, or none.
+                Err(Error::Gone {
+                    kind: Some(HandleKind::Window),
+                    ..
+                }) => {}
+                started => return started,
+            }
+        }
+        self.start_trace_beside_a_window(&options)
+    }
+
+    fn start_trace_beside_a_window(&mut self, options: &TraceOptions) -> Result<()> {
+        use flui_protocol::record::{RecordLayer, RecordParams};
+
+        let main = match self.main_window() {
+            Ok(mut window) => {
+                let placement = match window.placement() {
+                    Ok(placement) => Some(placement),
+                    // The window is not known to be there, so neither is what the trace is of.
+                    Err(error @ (Error::Timeout { .. } | Error::Gone { .. })) => return Err(error),
+                    Err(_) => None,
+                };
+                Some((window.id(), placement))
+            }
+            // Nothing to record: no window, or an app that lists none.
+            Err(Error::NotFound { .. } | Error::NotSupported { .. }) => None,
+            Err(error) => return Err(error),
+        };
+        let (window, placement) = main.unzip();
+        let placement = placement.flatten();
+        let record = window
+            .filter(|_| options.record_layers && self.serves(method::RecordingStart::NAME))
+            .map(|window| {
                 let native = self
                     .hello()
                     .capabilities
                     .as_ref()
                     .is_some_and(|capabilities| capabilities.record.contains(&RecordLayer::Native));
-                let mut params = RecordParams::input(None).keep_text(options.keep_text);
+                let mut params = RecordParams::input(Some(window)).keep_text(options.keep_text);
                 if native {
                     params.layers.push(RecordLayer::Native);
                 }
@@ -635,14 +1025,18 @@ impl Driver {
         let layers = record
             .as_ref()
             .map_or_default(|(params, _)| params.layers.clone());
-        let header = self.trace_header(&options, placement, layers);
+        let header = self.trace_header(options, placement, layers);
         // The trace's files come first: once the app records, every way out of here stops it.
-        let mut writer = TraceWriter::create(&options, &header, self.clock())?;
+        let mut writer = TraceWriter::create(options, &header, self.clock())?;
         let Some((params, native)) = record else {
             self.trace = Some(writer);
             return Ok(());
         };
-        let started = match self.agent::<method::RecordingStart>(params, Duration::ZERO) {
+        // Its answer is waited out: a recording nobody has the number of is one nobody stops.
+        let started = self.outlasting_interrupts(|driver| {
+            driver.agent::<method::RecordingStart>(params, Duration::ZERO)
+        });
+        let started = match started {
             Ok(started) => started,
             Err(error) => {
                 writer.abandon();
@@ -680,21 +1074,45 @@ impl Driver {
         }
     }
 
+    /// Whether a trace is being recorded.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    pub(crate) const fn is_tracing(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    /// Whether the trace being recorded stopped at a write that failed, which
+    /// [`Self::finish_trace`] answers with.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    pub(crate) fn has_lost_its_trace(&self) -> bool {
+        self.trace.as_ref().is_some_and(TraceWriter::has_failed)
+    }
+
+    /// The app's recording the trace under way holds: its window and its number there.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    pub(crate) fn traced_recording(
+        &self,
+    ) -> Option<(
+        flui_protocol::tree::WindowId,
+        flui_protocol::record::RecordingNumber,
+    )> {
+        self.trace.as_ref()?.recording()
+    }
+
     /// Stop the app's recording `number` of `window`; called with no trace held, so it is no row
     /// of one.
     fn stop_recording(
         &mut self,
         window: flui_protocol::tree::WindowId,
-        number: u64,
+        number: flui_protocol::record::RecordingNumber,
     ) -> Option<flui_protocol::record::RecordSummary> {
         debug_assert!(
             self.trace.is_none(),
             "a trace's own stop is no command of it"
         );
-        self.agent::<method::RecordingStop>(
-            flui_protocol::record::RecordStopParams::new(window, number),
-            Duration::ZERO,
-        )
+        let stop = flui_protocol::record::RecordStopParams::new(window, number);
+        self.outlasting_interrupts(|driver| {
+            driver.agent::<method::RecordingStop>(stop, Duration::ZERO)
+        })
         .ok()
     }
 
@@ -730,13 +1148,13 @@ impl Driver {
                 lane: self.lane_name().map(str::to_owned),
             },
             window: placement.map(|placement| trace::TraceWindow {
+                id: Some(placement.window),
                 width: placement.size.width,
                 height: placement.size.height,
                 scale: placement.scale,
             }),
             isolation: self.isolation(),
             fidelity: trace::Fidelity { positions },
-            seed: None,
             started_unix_ms,
             privacy: if options.keep_text {
                 trace::Privacy::KeepText
@@ -786,7 +1204,10 @@ impl Driver {
                 message,
                 retry,
             } => {
-                let exit = self.process.as_mut().and_then(AppProcess::exit_code);
+                let process = self.process.as_mut();
+                let exit = process
+                    .and_then(AppProcess::exit_code)
+                    .or_else(|| self.connection.exit_code());
                 Error::Gone {
                     kind: Some(HandleKind::Process),
                     handle,
@@ -800,28 +1221,127 @@ impl Driver {
         }
     }
 
+    /// The app's build as it stands now: a development restart composes another application in the
+    /// same process, which [`app`](Self::app), read at the hello, does not follow.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn app_build(&mut self) -> Result<AppDescription> {
+        self.agent::<method::AppBuild>(Empty {}, Duration::ZERO)
+    }
+
+    /// What the app that runs was configured with.
+    ///
+    /// # Errors
+    ///
+    /// `not_supported` when the app's host composed no configuration, as the testing kit's; as a
+    /// call fails otherwise.
+    pub fn app_config(&mut self) -> Result<AppConfigReading> {
+        self.agent::<method::AppConfig>(Empty {}, Duration::ZERO)
+    }
+
     /// The app's windows with content, in the order they opened.
     ///
     /// # Errors
     ///
     /// When the app cannot answer.
     pub fn windows(&mut self) -> Result<Vec<WindowId>> {
-        self.agent::<method::WindowList>(Empty {}, Duration::ZERO)
-            .map(|Windows { windows, .. }| windows)
+        self.listed().map(|Windows { windows, .. }| windows)
     }
 
-    /// The app's first window.
+    fn listed(&mut self) -> Result<Windows> {
+        self.agent::<method::WindowList>(Empty {}, Duration::ZERO)
+    }
+
+    /// The app's first window. An app that was just launched or attached to may still be starting, so the
+    /// first look holds out for its window, as long as the session may for the app itself.
     ///
     /// # Errors
     ///
     /// [`Error::NotFound`] when the app has no window with content; when the app cannot answer.
     pub fn main_window(&mut self) -> Result<Window<'_>> {
-        let first = self
-            .windows()?
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::not_found("the app has no window with content"))?;
-        Ok(Window::new(self, first))
+        let first = self.windows_once_shown()?.into_iter().next();
+        first
+            .map(|first| Window::new(self, first))
+            .ok_or_else(|| Error::not_found("the app has no window with content"))
+    }
+
+    /// The window the app opened last, which stands on its others: the [main one](Self::main_window),
+    /// and waited for as that is, where the app has no other.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::main_window`].
+    pub fn top_window(&mut self) -> Result<Window<'_>> {
+        let last = self.windows_once_shown()?.into_iter().next_back();
+        last.map(|last| Window::new(self, last))
+            .ok_or_else(|| Error::not_found("the app has no window with content"))
+    }
+
+    /// Hold out until the [window on top](Self::top_window) has settled, as [`Window::settle`] does, at most
+    /// `timeout` of the app's clock; where one opened or closed by then, as long again for the one on top
+    /// now. A window that never settles, as one with a spinner does not, has had its time, and an app with
+    /// no window left has nothing to wait for: neither is an error.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer. One that ended says how, as [`Error::Gone`] with its exit code, and one that is
+    /// going is waited for until it has.
+    pub fn settle(&mut self, timeout: Duration) -> Result<()> {
+        let settled = self.windows_once_shown().and_then(|windows| {
+            let top = windows.last().copied();
+            top.map_or(Ok(()), |top| self.settle_from(top, timeout).map(drop))
+        });
+        settled.map_err(|error| self.came_of(error))
+    }
+
+    /// [`Self::settle`] from the window `top`, which may have closed since: the app's windows once all is
+    /// done, the one on top last.
+    pub(crate) fn settle_from(
+        &mut self,
+        mut top: WindowId,
+        timeout: Duration,
+    ) -> Result<Vec<WindowId>> {
+        let mut turns = 1;
+        loop {
+            match self.window(top).settle(timeout) {
+                Ok(_) => {}
+                // It closed: another is on top now, or none.
+                Err(Error::Gone { .. }) if self.is_connected() => {}
+                Err(error) => return Err(error),
+            }
+            let windows = self.windows()?;
+            let Some(now) = windows.last().copied() else {
+                return Ok(windows);
+            };
+            if std::mem::replace(&mut top, now) == now || turns == TOP_TURNS {
+                return Ok(windows);
+            }
+            turns += 1;
+        }
+    }
+
+    /// The app's windows, as [`Self::windows`] lists them, for a caller that goes on with one: the
+    /// first look of a session holds out for an app that has yet to show its first, as
+    /// [`Self::main_window`] does. One whose windows are closed has none at once.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn windows_once_shown(&mut self) -> Result<Vec<WindowId>> {
+        let asked = Instant::now();
+        let shown = loop {
+            let Windows {
+                windows, starting, ..
+            } = self.listed()?;
+            if !starting || asked.elapsed() >= self.window_wait {
+                break windows;
+            }
+            std::thread::sleep(WINDOW_RETRY);
+        };
+        self.window_wait = Duration::ZERO;
+        Ok(shown)
     }
 
     /// The window `id`.
@@ -834,6 +1354,11 @@ impl Driver {
     pub fn take_events(&mut self) -> (Vec<Event>, u64) {
         self.drain_into_trace();
         let (mut events, dropped) = self.kept_events.take();
+        if self.trace.is_some() {
+            // What arrived after the drain is read at the next one, which hands the trace the rows
+            // of its recording first.
+            return (events, dropped);
+        }
         let (more, more_dropped) = self.connection.take_events();
         events.extend(more);
         (events, dropped.saturating_add(more_dropped))
@@ -965,8 +1490,23 @@ pub(crate) fn decode<T: DeserializeOwned>(method: &str, output: Value) -> Result
     })
 }
 
+/// `M`'s answer as its output, holding the payload that came behind it where the output has a
+/// place for one.
+pub(crate) fn received<M: Method>(output: Value, payload: Option<Vec<u8>>) -> Result<M::Output>
+where
+    M::Output: DeserializeOwned,
+{
+    let mut output = decode::<M::Output>(M::NAME, output)?;
+    if let Some(rows) = payload
+        && let Some(shot) = (&mut output as &mut dyn Any).downcast_mut::<Screenshot>()
+    {
+        shot.pixels = Pixels::rgba8(rows);
+    }
+    Ok(output)
+}
+
 /// How long the app may hold a request for `method` with `params` past serving it: a wait's
-/// timeout, an input sequence's span, a gesture's act timeout. A window method's own parameters
+/// timeout, an input sequence's span, a gesture's act timeout, an exploration. A window method's own parameters
 /// say it ([`Addressed::holds_for`](flui_protocol::method::Addressed::holds_for)); a frame or
 /// settle wait holds for its timeout.
 fn holds_for(method: &str, params: &Value) -> Duration {
@@ -985,10 +1525,16 @@ fn holds_for(method: &str, params: &Value) -> Duration {
             return serde_json::from_value::<SettledParams>(params.clone())
                 .map_or(Duration::ZERO, |p| timeout(p.timeout_ms));
         }
+        method::InputPerformActions::NAME => return held::<InputParams>(params),
+        method::AppExplore::NAME => {
+            // None at all are the defaults, as the run reads them.
+            return serde_json::from_value::<Option<ExploreParams>>(params.clone())
+                .map_or(Duration::ZERO, |p| p.unwrap_or_default().holds_for());
+        }
         _ => {}
     }
     macro_rules! window_methods {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             match method {
                 $($name => held::<$params>(params),)+
                 _ => Duration::ZERO,
@@ -997,3 +1543,6 @@ fn holds_for(method: &str, params: &Value) -> Duration {
     }
     flui_protocol::for_each_window_method!(window_methods)
 }
+
+#[cfg(test)]
+mod tests;

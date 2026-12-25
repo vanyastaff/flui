@@ -115,6 +115,8 @@ impl WindowContext {
         // thread; nor does a retired window stay kept above or below.
         failure.contain(|| self.let_pointer_go(hwnd));
         self.kept_below.set(false);
+        // Nor does it keep the display lit through a slow `closed` handler.
+        failure.contain(|| self.screen_on.let_go());
         if end == NativeEnd::Granted {
             // The visible effect waits for nothing, a handler that is slow
             // to answer `closed` included.
@@ -122,6 +124,11 @@ impl WindowContext {
             // contract); no pointer is passed.
             let _was_visible = unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
+        // The window outlives this context when a keep holds it: it shows its
+        // class's icon from here, so the application's can be destroyed.
+        failure.contain(|| {
+            let _made_none = self.show_icon(hwnd, None);
+        });
         // A modal loop the window ran ends with it, though its end message
         // never comes: its timer stops and the thread's code no longer asks
         // it again.
@@ -184,7 +191,7 @@ impl WindowContext {
                 let removed = self
                     .windows
                     .upgrade()
-                    .and_then(|windows| windows.remove(hwnd, self.identity));
+                    .and_then(|windows| windows.remove(self.window_id));
                 removed.as_ref().is_some_and(|(_, empty)| *empty)
             })
             .unwrap_or(false);

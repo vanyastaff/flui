@@ -404,7 +404,8 @@ fn is_bidi_format(character: char) -> bool {
 }
 
 /// The characters Unicode makes a mandatory line break (UAX #14's `BK`, `CR`, `LF` and `NL`):
-/// the shaper breaks a line at each, so a banner line holds none.
+/// what follows one is a line of its own to whoever wrote the message, those the painted text goes
+/// on past included, so a banner line holds none.
 const LINE_BREAKS: [char; 7] = [
     '\n', '\r', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}',
 ];

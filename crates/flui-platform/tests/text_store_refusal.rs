@@ -52,6 +52,10 @@ impl TextStore for ReadOnlyField {
         ran
     }
 
+    fn pending_grants(&self) -> usize {
+        self.queued.borrow().len()
+    }
+
     fn set_commit_gate(&self, _: CommitGate) {}
 
     fn set_observer(&self, _: Option<Rc<dyn TextStoreObserver>>) {}
@@ -119,6 +123,44 @@ impl TextStoreEdit for ReadOnlySession {
     fn set_composition(&mut self, _: Option<Composition>) -> Result<(), TextStoreError> {
         Err(TextStoreError::Protected)
     }
+}
+
+/// A read and an edit answer the caller at once with what their bodies found,
+/// a refusal inside the lock included.
+#[test]
+fn a_store_read_or_edited_now_answers_its_caller() {
+    let field: &dyn TextStore = &ReadOnlyField::new();
+    assert_eq!(field.read_now(|session| session.document_len()), Ok(LEN));
+    assert_eq!(
+        field.edit_now(|session| session.set_composition(None)),
+        Ok(Err(TextStoreError::Protected))
+    );
+}
+
+/// A store that queues a grant asked for now breaks its contract: the caller
+/// hears that no lock was available, and the grant, run later, does nothing for
+/// a caller that no longer waits.
+#[test]
+fn a_grant_queued_for_a_caller_that_left_does_nothing() {
+    let store = ReadOnlyField::new();
+    store.queues.set(true);
+    let ran = Rc::new(Cell::new(0));
+    let count = |ran: &Rc<Cell<u32>>| {
+        let ran = Rc::clone(ran);
+        move || ran.set(ran.get() + 1)
+    };
+    let field: &dyn TextStore = &store;
+    let (reads, edits) = (count(&ran), count(&ran));
+    assert_eq!(
+        field.read_now(move |_| reads()),
+        Err(TextStoreError::SyncLockUnavailable)
+    );
+    assert_eq!(
+        field.edit_now(move |_| edits()),
+        Err(TextStoreError::SyncLockUnavailable)
+    );
+    assert_eq!(store.run_deferred_grants(), 2, "both grants were queued");
+    assert_eq!(ran.get(), 0, "no body ran for a caller that had left");
 }
 
 /// The late refusals a test hears, in order.

@@ -1,0 +1,6 @@
+1{"id":1,"method":"element.perform_action","params":{"target":{"locator":{"name":{"match":"exact","text":"Go"}}},"action":"invoke"}}
+{"id":2,"method":"window.list","params":{}}
+{"cancel":1}
+ÿ{"cancel":2}
+{"cancel":"never"}
+ÿ{"id":1,"method":"window.list","params":{}}

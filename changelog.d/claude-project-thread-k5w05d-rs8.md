@@ -2,7 +2,7 @@
 - `flui_layer::RasterBase`: the raster side's half of the damage contract, which applies a publication's damage only to the image of its base version on a surface of the same size and draws in full otherwise, naming the reason.
 - `SceneSnapshot::from_version`: a snapshot that carries the published scene version and its base beside the tree the engine draws.
 - `flui_rendering::testing::SceneHost`: a retained scene a pipeline test drives its frames into, with `drive`, `apply`, `drive_cell`, `apply_cell` and `content_of`.
-- `SceneWriter::discard`: a painter hands the scene a content it recorded for a patch that was never applied, and the scene drops it when the next patch opens, outside the painter's borrows.
+- `SceneWriter::discard`: a painter hands the scene a content it recorded and gives up, and the scene drops it outside the painter's borrows: with what the next apply or completion releases, or when the next patch opens.
 - `FrameReport::scene` in `flui-testing`: the frame's scene operations, damage rectangles, full-damage frames, table copies and depth updates, counted by the perf baseline.
 
 ### Changed

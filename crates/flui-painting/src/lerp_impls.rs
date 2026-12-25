@@ -61,47 +61,41 @@ impl Lerp for BoxDecoration {
 /// no taller than the taller end's, and spacing stays finite in `f32`.
 impl Lerp for crate::typography::TextStyle {
     fn lerp_to(&self, other: &Self, t: f64) -> Self {
-        fn both<V: Clone>(
-            a: Option<&V>,
-            b: Option<&V>,
-            t: f64,
-            mix: impl Fn(&V, &V) -> V,
-        ) -> Option<V> {
+        fn both<V>(a: Option<V>, b: Option<V>, t: f64, mix: impl Fn(V, V) -> V) -> Option<V> {
             match (a, b) {
                 (Some(a), Some(b)) => Some(mix(a, b)),
-                _ if t < 0.5 => a.cloned(),
-                _ => b.cloned(),
+                (a, _) if t < 0.5 => a,
+                (_, b) => b,
             }
         }
         // Overflow-aware: finite magnitudes keep a finite interpolation.
-        let scalar = |a: &f64, b: &f64| a.lerp_to(b, t);
-        let colour = |a: &Color, b: &Color| a.lerp_to(b, t);
+        let scalar = |a: f64, b: f64| a.lerp_to(&b, t);
         let near = if t < 0.5 { self } else { other };
-        let shadows = match (&self.shadows, &other.shadows) {
+        let shadows = match (self.shadows(), other.shadows()) {
             (Some(from), Some(to)) if from.len() == to.len() => Some(
                 from.iter()
-                    .zip(to)
+                    .zip(to.iter())
                     .map(|(a, b)| crate::styling::Shadow {
                         color: a.color.lerp_to(&b.color, t),
                         offset: flui_foundation::geometry::Offset::new(
-                            scalar(&a.offset.dx, &b.offset.dx),
-                            scalar(&a.offset.dy, &b.offset.dy),
+                            scalar(a.offset.dx, b.offset.dx),
+                            scalar(a.offset.dy, b.offset.dy),
                         ),
-                        blur_radius: scalar(&a.blur_radius, &b.blur_radius).max(0.0),
+                        blur_radius: scalar(a.blur_radius, b.blur_radius).max(0.0),
                     })
-                    .collect::<crate::typography::SharedSlice<crate::styling::Shadow>>(),
+                    .collect::<std::sync::Arc<[crate::styling::Shadow]>>(),
             ),
-            _ => near.shadows.clone(),
+            _ => near.shadows().cloned(),
         };
         let font_size = both(
-            self.font_size.as_ref(),
-            other.font_size.as_ref(),
+            self.font_size(),
+            other.font_size(),
             t,
             // Shaping needs a strictly positive size it can represent: an
             // overshoot stops inside the positive finite f32 range.
             |a, b| scalar(a, b).clamp(f64::from(f32::MIN_POSITIVE), f64::from(f32::MAX)),
         );
-        let height = both(self.height.as_ref(), other.height.as_ref(), t, |a, b| {
+        let height = both(self.height(), other.height(), t, |a, b| {
             scalar(a, b).max(0.0)
         });
         let height = match (font_size, height) {
@@ -109,52 +103,50 @@ impl Lerp for crate::typography::TextStyle {
             // Both ends resolve against the same inherited size, so the
             // taller relative height bounds the blend.
             (None, Some(height)) => {
-                Some(height.min(self.height.unwrap_or(0.0).max(other.height.unwrap_or(0.0))))
+                let tallest = self
+                    .height()
+                    .unwrap_or(0.0)
+                    .max(other.height().unwrap_or(0.0));
+                Some(height.min(tallest))
             }
             (_, None) => None,
         };
         // Shaping narrows spacing to f32: an overshoot stops inside its
         // finite range.
         let spacing =
-            |a: &f64, b: &f64| scalar(a, b).clamp(-f64::from(f32::MAX), f64::from(f32::MAX));
-        Self {
-            color: both(self.color.as_ref(), other.color.as_ref(), t, colour),
-            background_color: both(
-                self.background_color.as_ref(),
-                other.background_color.as_ref(),
+            |a: f64, b: f64| scalar(a, b).clamp(-f64::from(f32::MAX), f64::from(f32::MAX));
+        near.clone()
+            .with_fill(both(
+                self.fill().cloned(),
+                other.fill().cloned(),
                 t,
-                colour,
-            ),
-            font_size,
-            letter_spacing: both(
-                self.letter_spacing.as_ref(),
-                other.letter_spacing.as_ref(),
+                |a, b| a.lerp_to(&b, t),
+            ))
+            .with_background_color(both(
+                self.background_color(),
+                other.background_color(),
+                t,
+                |a, b| a.lerp_to(&b, t),
+            ))
+            .with_font_size(font_size)
+            .with_letter_spacing(both(
+                self.letter_spacing(),
+                other.letter_spacing(),
                 t,
                 spacing,
-            ),
-            word_spacing: both(
-                self.word_spacing.as_ref(),
-                other.word_spacing.as_ref(),
-                t,
-                spacing,
-            ),
-            height,
-            font_weight: both(
-                self.font_weight.as_ref(),
-                other.font_weight.as_ref(),
-                t,
-                |a, b| {
-                    crate::typography::FontWeight::saturating(scalar(
-                        &f64::from(a.value()),
-                        &f64::from(b.value()),
-                    ))
-                    .unwrap_or(if t < 0.5 { *a } else { *b })
-                },
-            ),
-            shadows,
-            decoration: lerp_decoration(self.decoration, other.decoration, t),
-            ..near.clone()
-        }
+            ))
+            .with_word_spacing(both(self.word_spacing(), other.word_spacing(), t, spacing))
+            .with_height(height)
+            .with_font_weight(both(self.font_weight(), other.font_weight(), t, |a, b| {
+                let mixed = scalar(f64::from(a.value()), f64::from(b.value()));
+                crate::typography::FontWeight::saturating(mixed).unwrap_or(if t < 0.5 {
+                    a
+                } else {
+                    b
+                })
+            }))
+            .with_shadows(shadows)
+            .with_decoration(lerp_decoration(self.decoration(), other.decoration(), t))
     }
 }
 
@@ -205,8 +197,8 @@ fn bounded_height(size: f64, height: f64, ends: [&crate::typography::TextStyle; 
     let tallest = ends
         .iter()
         .map(|end| {
-            end.font_size
-                .zip(end.height)
+            end.font_size()
+                .zip(end.height())
                 .map(|(size, height)| size * height)
         })
         .try_fold(0.0_f64, |tallest, line| line.map(|line| tallest.max(line)))

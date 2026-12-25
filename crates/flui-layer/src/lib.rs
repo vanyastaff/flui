@@ -91,34 +91,43 @@ pub use damage::{
     DamageMode, DamageRect, DamageRegion, FullReason, NonFiniteError, RasterBase, Region,
     ResyncReason,
 };
+#[cfg(target_os = "android")]
+pub use external_surface::AndroidHardwareBuffer;
+#[cfg(windows)]
+pub use external_surface::DxgiSharedHandle;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub use external_surface::IoSurface;
 #[cfg(target_os = "linux")]
 pub use external_surface::{DmaBuf, DmaBufPlane};
 pub use external_surface::{
-    ExternalSurface, SurfaceAccess, SurfaceAlpha, SurfaceEnd, SurfaceFormat, SurfaceMemory,
-    SurfaceRefusal, YuvColor, YuvMatrix, YuvRange,
+    ExternalSurface, SurfaceAccess, SurfaceAlpha, SurfaceBufferKey, SurfaceEnd, SurfaceFormat,
+    SurfaceMemory, SurfaceRefusal, YuvColor, YuvMatrix, YuvPrimaries, YuvRange, YuvTransfer,
 };
 pub use flui_foundation::LayerId;
 pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
-    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, FollowerLayer,
-    ImageFilterLayer, Layer, LeaderClip, LeaderLayer, MeshSurfaceLayer, Motion, OffsetLayer,
-    OpacityLayer, PictureLayer, SemanticLabel, ShaderMaskLayer, TransformLayer,
+    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
+    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerFilter, LeaderClip, LeaderLayer,
+    MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, PictureLayer, SemanticLabel,
+    ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
+#[cfg(feature = "testing")]
+pub use scene::SubtreeBounds;
 pub use scene::{
     AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark,
     ContentVersion, Entry, EntryAddress, EntryIndex, LeaderPlacement, Lineage, Placement,
-    Reclaimed, ReleasedContents, Scene, SceneError, SceneNode, SceneNodeId, SceneNodeMarker,
-    SceneOp, SceneOwner, ScenePublication, SceneVersion, SceneVersionId, SceneWriter, SubtreeCull,
-    SurfaceKey, TextureDamageScratch,
+    Reclaimed, RedrawScratch, ReleasedContents, Scene, SceneBackground, SceneError, SceneNode,
+    SceneNodeId, SceneNodeMarker, SceneOp, SceneOwner, ScenePublication, SceneVersion,
+    SceneVersionId, SceneWriter, SubtreeCull, SubtreeCullScratch, SurfaceKey, WatchedLeaders,
 };
 pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{
     TextureIdsExhaustedError, TextureRegistration, TextureRegistry, TextureUpdates,
 };
 pub use track::{
-    CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackCadence, TrackError,
-    TrackSample, TrackSettled, TrackTime, TransformTrack,
+    BlurTrack, CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackCadence,
+    TrackError, TrackSample, TrackSettled, TrackTicks, TrackTime, TransformTrack,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use tree::{

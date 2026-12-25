@@ -29,7 +29,7 @@ use flui_rendering::pipeline::{PipelineCell, PipelineOwner, TextContextHandle};
 
 /// The hit metadata render object `id` marks its hit entries with: what a hit path would carry
 /// for it (ADR-0424 §2). `None` for an object that publishes none, or one no longer in the
-/// tree. Runs the render object's `metadata`, which may panic.
+/// tree. Runs the render object's `targets`, which may panic.
 pub(crate) fn render_metadata(
     owner: &PipelineOwner,
     id: flui_foundation::RenderId,
@@ -38,10 +38,10 @@ pub(crate) fn render_metadata(
         .render_tree()
         .get(id)
         .and_then(|node| match node.as_box() {
-            Some(entry) => entry.render_object().metadata(),
+            Some(entry) => entry.render_object().targets().metadata,
             None => node
                 .as_sliver()
-                .and_then(|entry| entry.render_object().metadata()),
+                .and_then(|entry| entry.render_object().targets().metadata),
         })
 }
 
@@ -176,7 +176,7 @@ impl RenderingBinding {
     // # First-frame gate
     //
     // `send_frames_to_engine` is `first_frame_sent || deferred_count == 0`.
-    // Layout/compositing-bits/paint always run; only the composite-to-engine
+    // Layout and paint always run; only the composite-to-engine
     // step is gated. The production split lives in `UiRuntime::
     // render_frame` (`crates/flui-runtime/src/ui_runtime/`): the
     // build/layout/paint pipeline always runs in `draw_frame_entered`, and
@@ -413,8 +413,7 @@ mod tests {
     // `RenderingBinding` is no longer singleton-backed — each test
     // below constructs its own, independent instance instead of sharing a
     // process-wide one, so there is nothing left for a test lock to
-    // serialize (the retired semantics-binding test lock guarded exactly
-    // this shared-singleton hazard; see AGENTS.md's "Testing quirks").
+    // serialize.
 
     /// The gate withholds frames while any deferral is held, lifts when the
     /// last is released, and once a frame has been sent stays open: a later

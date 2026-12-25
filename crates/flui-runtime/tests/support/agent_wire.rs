@@ -13,7 +13,7 @@ use flui_foundation::testing::CountingWaker;
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_protocol::{
     envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
-    session::AppDescription,
+    framing::Frame, session::AppDescription, session::Epoch,
 };
 use flui_runtime::agent::{Limits, Service, ServiceConfig, Session};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
@@ -83,7 +83,10 @@ pub(crate) fn service(
 ) -> Service {
     Service::new(ServiceConfig {
         records_native: false,
+        config: None,
+        serves_window_screenshot: false,
         token: TOKEN.to_owned(),
+        epoch: "0000001".parse::<Epoch>().expect("an epoch"),
         app: AppDescription::new("counter", "headless"),
         limits,
         on_driver_gone,
@@ -92,12 +95,20 @@ pub(crate) fn service(
 
 /// A host showing [`Counter`] whose window `service` serves.
 pub(crate) fn shown(service: &Service) -> (HeadlessHost, HeadlessDevAgent, Arc<AtomicU32>) {
+    shown_in(service, |counter| counter)
+}
+
+/// A host showing what `page` makes of a [`Counter`], whose window `service` serves.
+pub(crate) fn shown_in<V: View + Clone>(
+    service: &Service,
+    page: impl FnOnce(Counter) -> V,
+) -> (HeadlessHost, HeadlessDevAgent, Arc<AtomicU32>) {
     let mut agent = HeadlessDevAgent::attach(Served(service.clone()));
     let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200)).with_dev_agent(&mut agent);
     let presses = Arc::new(AtomicU32::new(0));
-    host.attach(&Counter {
+    host.attach(&page(Counter {
         presses: Arc::clone(&presses),
-    })
+    }))
     .expect("mount");
     let _ = host.pump(Duration::from_millis(16));
     (host, agent, presses)
@@ -122,7 +133,10 @@ pub(crate) fn hello_as(token: &str, role: Option<&str>) -> Vec<u8> {
 /// Every line the session has to transmit now.
 pub(crate) fn transmitted(session: &mut Session) -> Vec<Value> {
     std::iter::from_fn(|| session.transmit())
-        .map(|bytes| serde_json::from_slice::<Value>(&bytes).expect("each line is JSON"))
+        .map(|frame| match frame {
+            Frame::Line(line) => serde_json::from_slice::<Value>(&line).expect("each line is JSON"),
+            payload @ Frame::Payload { .. } => panic!("no answer announced {payload:?}"),
+        })
         .collect()
 }
 
@@ -154,7 +168,7 @@ pub(crate) fn greeted_as(
 }
 
 /// The handle of the one window `session` can name, asked for as a client does.
-fn listed_window(
+pub(crate) fn listed_window(
     session: &mut Session,
     host: &mut HeadlessHost,
     now: Instant,
@@ -238,7 +252,8 @@ pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
         session.poll(now, &waker);
         let _ = host.pump(Duration::from_millis(16));
         session.poll(now, &waker);
-        while let Some(bytes) = session.transmit() {
+        while let Some(frame) = session.transmit() {
+            let bytes = frame.into_runs().concat();
             let written = String::from_utf8_lossy(&bytes);
             assert!(presented, "written with no token presented: {written:?}");
             assert_eq!(

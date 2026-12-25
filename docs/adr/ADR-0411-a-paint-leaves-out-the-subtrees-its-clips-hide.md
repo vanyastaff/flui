@@ -1,14 +1,10 @@
 # ADR-0411: A paint leaves out the subtrees its clips hide
 
-- **Status:** Accepted (2026-12-02)
+- **Status:** Superseded (2026-12-23)
 - **Date:** 2026-12-02
-- **Superseded-by:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) for §3's edge at a content's root and
-  the Consequences bullet on a scale below 1 only: the edge comes from the factors the boundaries
-  above the content keep.
-- **Superseded-by:** [ADR-0442](ADR-0442-a-paint-leaves-out-a-hidden-repaint-boundary-past-a-cache-extent.md)
-  for §1's repaint boundary child, §3's exception for a repaint boundary and the Consequences bullet
-  on a child that holds a repaint boundary of its own: a parent places a boundary by its content's
-  reach, grown by a viewport's cache extent, and leaves it out past that.
+- **Superseded-by:** [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
+  whole: it states the rule with a repaint boundary's part (ADR-0442) and measures a hidden subtree
+  that owes a paint instead of painting it.
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   (the scene a paint writes, and the engine walk that skips what damage cannot reach),
   [ADR-0406](ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
@@ -160,7 +156,7 @@ enum Reach {
 ```
 
 A run adds the damage extent of its display list. A run whose painter set the canvas transform
-outright or read where the canvas is (`Canvas::placement_used`) adds `Unbounded`: its ink may
+outright or read where the canvas is adds `Unbounded`: its ink may
 not move with the node, so no reach is kept for it. A fragment scope closes over the reach inside
 it: a rect or rounded-rect clip whose behaviour is not `Clip::None` intersects it, a transform
 scope or the node's own transform effect makes a bounded reach `Unbounded`, and a shader mask, a
@@ -294,7 +290,7 @@ first paint under that scroll),
 `a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipped`,
 `a_child_under_its_own_transform_is_not_hidden_by_where_it_was_laid_out`,
 `a_hidden_child_stays_under_a_scope_that_pins_or_moves_it` (§1's scopes),
-`a_hidden_group_stays_while_a_child_of_it_is_transparent_or_not_laid_out`,
+`a_hidden_group_stays_while_a_child_of_it_is_not_laid_out`,
 `a_hidden_child_a_layout_grew_is_painted_again`,
 `only_a_parent_of_several_children_leaves_one_out` (§4),
 `a_parent_under_no_clip_seals_no_run_for_a_child` (the last driver),
@@ -304,7 +300,7 @@ first paint under that scroll),
 `a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings`,
 `ink_within_a_device_pixel_of_a_clip_is_not_left_out`,
 `a_layout_that_fails_below_a_hidden_child_still_owes_its_paint`,
-`a_paint_that_fails_forgets_every_reach`,
+`a_paint_that_unwinds_forgets_every_reach`,
 `a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again` (§2's rule for the cut),
 `a_clip_that_is_an_effect_leaves_no_child_out` (§2's effect clip) and
 `a_clip_under_a_transform_hides_by_the_device_pixel_there` (§3's edge); the unit tests of

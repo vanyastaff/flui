@@ -205,6 +205,11 @@ impl ClipboardWrite {
     ///
     /// A `TransferPayload::Text` replaces the primary plain-text string; any
     /// other payload is offered alongside it in order.
+    ///
+    /// A host whose clipboard has no form for a representation leaves it out
+    /// and writes the rest, the text always among it (a media type a browser
+    /// does not write; every one on Android and X11 so far). One that has the
+    /// form and could not place it refuses the write.
     #[must_use]
     pub fn with(mut self, payload: TransferPayload) -> Self {
         match payload {

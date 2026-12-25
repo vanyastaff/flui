@@ -218,6 +218,48 @@ fn a_stale_base_is_refused_without_reading_a_long_value() {
     );
 }
 
+/// A pipe in the value's place is refused by every call at once: nothing
+/// waits for a writer that may never come.
+#[cfg(unix)]
+fn a_pipe_in_place_of_the_file_is_refused_without_waiting() {
+    type Call = fn(&FileStore) -> Result<(), StorageError>;
+    let calls: [(&str, Call); 3] = [
+        ("read", |store| store.read(&NOTES, 1024).map(|_| ())),
+        ("copy_aside", |store| store.copy_aside(&NOTES).map(|_| ())),
+        ("a based write", |store| {
+            let base = StoredVersion::of_bytes(b"");
+            store
+                .write(&NOTES, b"later", WriteMode::IfUnchanged(base))
+                .map(|_| ())
+        }),
+    ];
+    for (name, call) in calls {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let dirs = separate_roots(dir.path());
+        std::fs::create_dir_all(&dirs.roaming).expect("root");
+        let made = std::process::Command::new("mkfifo")
+            .arg(dirs.roaming.join("notes"))
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "mkfifo");
+        let (answered, answer) = std::sync::mpsc::channel();
+        let roaming = dirs.roaming.clone();
+        std::thread::spawn(move || answered.send(call(&FileStore::new(dirs))));
+        assert_eq!(
+            answer.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(Err(StorageError::Inaccessible {
+                kind: ErrorKind::InvalidInput
+            })),
+            "{name}"
+        );
+        assert_eq!(
+            staged_files(&roaming),
+            Vec::<String>::new(),
+            "{name} leaves nothing"
+        );
+    }
+}
+
 fn long_non_ascii_path_round_trips() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut root = dir.path().to_path_buf();
@@ -656,6 +698,10 @@ fn platform_cases() -> Vec<(&'static str, fn())> {
 #[cfg(unix)]
 fn platform_cases() -> Vec<(&'static str, fn())> {
     vec![
+        (
+            "a_pipe_in_place_of_the_file_is_refused_without_waiting",
+            a_pipe_in_place_of_the_file_is_refused_without_waiting,
+        ),
         (
             "a_stale_base_is_refused_without_reading_a_long_value",
             a_stale_base_is_refused_without_reading_a_long_value,

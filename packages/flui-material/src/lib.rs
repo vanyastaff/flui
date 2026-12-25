@@ -60,7 +60,6 @@ mod dialog;
 mod divider;
 mod drawer;
 mod elevated_button;
-mod event_callback;
 mod filled_button;
 mod flexible_space_bar;
 mod floating_action_button;
@@ -115,7 +114,7 @@ pub use drawer::{Drawer, DrawerAlignment, DrawerController, DrawerControllerStat
 pub use elevated_button::ElevatedButton;
 pub use filled_button::FilledButton;
 pub use flexible_space_bar::{FlexibleSpaceBar, FlexibleSpaceBarData, FlexibleSpaceBarSettings};
-pub use floating_action_button::{FloatingActionButton, FloatingActionButtonState};
+pub use floating_action_button::FloatingActionButton;
 pub use icon_button::IconButton;
 pub use ink_well::{InkWell, InkWellState};
 pub use input_decorator::{InputDecoration, InputDecorator, InputDecoratorState};

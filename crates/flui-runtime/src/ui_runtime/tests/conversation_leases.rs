@@ -9,9 +9,10 @@ use std::task::Waker;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::catch;
 use flui_foundation::testing::CountingWaker;
+use flui_foundation::trail::Trail;
 use flui_protocol::clock::{ClockParams, ClockRequest};
 use flui_protocol::framing::MAX_LINE;
-use flui_protocol::session::{AppDescription, ClientRole};
+use flui_protocol::session::{AppDescription, ClientRole, Epoch};
 use flui_protocol::tree::WindowId;
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::{Value, json};
@@ -34,10 +35,13 @@ impl Wire {
         Self {
             service: Service::new(ServiceConfig {
                 token: TOKEN.to_owned(),
+                epoch: "0000001".parse::<Epoch>().expect("an epoch"),
                 app: AppDescription::new("leases", "headless"),
                 limits: Limits::default(),
                 on_driver_gone: None,
                 records_native: false,
+                config: None,
+                serves_window_screenshot: false,
             }),
             now: Instant::now(),
             waker: CountingWaker::new().shared().waker(),
@@ -47,7 +51,7 @@ impl Wire {
     /// Serve `presentation`'s window to the service, as a transport's hook does.
     fn serve(&self, ui_runtime: &UiRuntime, presentation: PresentationId) -> WindowId {
         let window = ui_runtime
-            .dev_agent_window(presentation)
+            .dev_agent_window(presentation, &Trail::new())
             .expect("the runtime hosts the presentation");
         let id = window.id();
         self.service.window_opened(window);
@@ -116,7 +120,10 @@ fn line(value: &Value) -> Vec<u8> {
 
 fn transmitted(session: &mut Session) -> Vec<Value> {
     std::iter::from_fn(|| session.transmit())
-        .map(|bytes| serde_json::from_slice::<Value>(&bytes).expect("each line is JSON"))
+        .map(|frame| {
+            serde_json::from_slice::<Value>(&frame.into_runs().concat())
+                .expect("each frame is a line")
+        })
         .collect()
 }
 
@@ -413,8 +420,8 @@ fn an_app_subscription_holds_nothing_in_a_window_and_ends_with_its_conversation(
         json!({ "events": [{ "event": "app.reloaded" }] }),
     );
     assert_eq!(
-        made["result"]["subscription"], 1,
-        "the next conversation starts its own count: {made}"
+        made["result"]["subscription"], 17,
+        "a number names one subscription for the life of the service: {made}"
     );
 }
 
@@ -512,7 +519,7 @@ fn a_call_that_timed_out_waiting_for_its_lease_was_not_sent() {
     let window = wire.serve(&ui_runtime, presentation);
     // The seat is held, so the owner refuses the conversation's open when it gets to it.
     let agent = ui_runtime
-        .dev_agent_window(presentation)
+        .dev_agent_window(presentation, &Trail::new())
         .expect("the runtime hosts the presentation");
     let mut held = agent.lease(ClientRole::Driver).expect("room");
     let _report = ui_runtime.drain_commands();
@@ -575,7 +582,7 @@ fn a_driver_gone_hook_finds_the_conversations_leases_ended() {
         .expect("root attaches");
     let presentation = ui_runtime.presentation_id();
     let agent = ui_runtime
-        .dev_agent_window(presentation)
+        .dev_agent_window(presentation, &Trail::new())
         .expect("the runtime hosts the presentation");
     let asked: Arc<std::sync::Mutex<Option<flui_view::dev_agent::AgentAnswer<_>>>> = Arc::default();
     let hook = {
@@ -588,10 +595,13 @@ fn a_driver_gone_hook_finds_the_conversations_leases_ended() {
     let wire = Wire {
         service: Service::new(ServiceConfig {
             token: TOKEN.to_owned(),
+            epoch: "0000001".parse::<Epoch>().expect("an epoch"),
             app: AppDescription::new("leases", "headless"),
             limits: Limits::default(),
             on_driver_gone: Some(Box::new(hook)),
             records_native: false,
+            config: None,
+            serves_window_screenshot: false,
         }),
         now: Instant::now(),
         waker: CountingWaker::new().shared().waker(),

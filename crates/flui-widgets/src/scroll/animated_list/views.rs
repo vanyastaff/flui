@@ -6,6 +6,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use flui_animation::{MotionSpec, Stagger};
+use flui_foundation::CreationSite;
 use flui_rendering::delegates::SliverGridDelegate;
 use flui_rendering::view::ScrollPosition;
 use flui_view::prelude::StatelessView;
@@ -101,6 +102,7 @@ macro_rules! scroll_view_methods {
                 Self {
                     sliver: self.sliver.clone(),
                     scrolling: self.scrolling.clone(),
+                    site: self.site,
                 }
             }
         }
@@ -147,6 +149,8 @@ macro_rules! scroll_view_methods {
 pub struct AnimatedList<T, K> {
     sliver: SliverAnimatedList<T, K>,
     scrolling: Scrolling,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl<T, K> AnimatedList<T, K>
@@ -159,6 +163,7 @@ where
     /// # Panics
     ///
     /// When two items share a key, with a `BUG:` message naming it.
+    #[track_caller]
     pub fn new<V: IntoView>(
         items: impl IntoIterator<Item = T>,
         key: impl Fn(&T) -> K,
@@ -167,6 +172,7 @@ where
         Self {
             sliver: SliverAnimatedList::new(items, key, builder),
             scrolling: Scrolling::default(),
+            site: CreationSite::here(),
         }
     }
 
@@ -203,6 +209,8 @@ scroll_view_methods!(AnimatedList);
 pub struct AnimatedGrid<T, K> {
     sliver: SliverAnimatedList<T, K>,
     scrolling: Scrolling,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl<T, K> AnimatedGrid<T, K>
@@ -216,6 +224,7 @@ where
     /// # Panics
     ///
     /// When two items share a key, with a `BUG:` message naming it.
+    #[track_caller]
     pub fn new<V: IntoView>(
         grid_delegate: impl SliverGridDelegate + 'static,
         items: impl IntoIterator<Item = T>,
@@ -225,6 +234,7 @@ where
         Self {
             sliver: SliverAnimatedList::grid(grid_delegate, items, key, builder),
             scrolling: Scrolling::default(),
+            site: CreationSite::here(),
         }
     }
 }

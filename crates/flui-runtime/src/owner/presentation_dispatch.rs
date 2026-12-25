@@ -500,6 +500,10 @@ impl PresentationDispatcher {
     /// [`InputOutcome::Unhandled`], which permits the native default. Queued
     /// input suppresses it because the framework cannot answer synchronously.
     ///
+    /// An OS drag that dropped on a window or left it is taken while the
+    /// runtime is there, a closing or closed window included: nobody takes a
+    /// drop there, and the source of the drag hears so.
+    ///
     /// # Errors
     /// Refuses an expired target or host, or an active publication;
     /// [`DispatchError::InboxFull`] for an AT request the runtime's inbox
@@ -524,16 +528,23 @@ impl PresentationDispatcher {
             HostInput::Frame {
                 vsync,
                 target_present,
+                interval,
                 presented,
             } => {
                 let mut request = flui_platform::FrameRequest::new(vsync);
                 if let Some(shown) = target_present {
                     request = request.target_present(shown);
                 }
+                if let Some(interval) = interval {
+                    request = request.interval(interval);
+                }
                 if let Some(presented) = presented {
                     request = request.presented(presented.of_presentation(self.address));
                 }
-                core.deliver(RuntimeWork::Frame(self.address, request), effects)?
+                core.deliver(
+                    RuntimeWork::Frame(self.address, super::text_sizing::FrameRun::first(request)),
+                    effects,
+                )?
             }
             HostInput::Accessibility(request) => {
                 return self.queue_command(&core, |sender| sender.send_accessibility(request));

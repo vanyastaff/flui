@@ -32,9 +32,8 @@ use std::{cell::Cell, rc::Rc};
 use crate::anchored_box::{AnchoredBox, AnchoredSliver};
 use crate::localization::Directionality;
 use crate::semantics::{Semantics, SliverSemantics};
-use crate::support::value_callback;
-use flui_foundation::Subscription;
 use flui_foundation::geometry::{Axis, Rect};
+use flui_foundation::{CreationSite, Subscription};
 use flui_interaction::focus::{
     FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, FocusScopeNode,
     FocusTraversalOverrides, KeyEventResult, RectProvider, TraversalEdgeBehavior,
@@ -44,6 +43,7 @@ use flui_platform::input::keyboard::KeyEvent;
 use flui_semantics::SemanticsConfiguration;
 use flui_view::element::ElementKind;
 use flui_view::environment::FocusTreeRoot;
+use flui_view::handler::{Handler, value_callback};
 use flui_view::prelude::*;
 use flui_view::{Provided, ProvidedValue, RebuildHandle};
 
@@ -144,10 +144,12 @@ pub struct Focus {
     include_semantics: bool,
     rect_provider: Option<RectProvider>,
     sliver: bool,
+    site: CreationSite,
 }
 
 impl Focus {
     /// A focusable subtree with a widget-owned node.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: BoxedView::new(child.into_view()),
@@ -155,6 +157,7 @@ impl Focus {
             include_semantics: true,
             rect_provider: None,
             sliver: false,
+            site: CreationSite::here(),
         }
     }
 
@@ -216,6 +219,7 @@ impl Focus {
     /// when constructing both modes generically, but their node-attribute
     /// values are intentionally ignored in this mode.
     #[must_use]
+    #[track_caller]
     pub fn with_external_node(node: Rc<FocusNode>, child: impl IntoView) -> Self {
         let mut focus = Self::new(child);
         focus.config.host_source(node);
@@ -262,6 +266,7 @@ impl Focus {
     /// that explicitly requests focus inside its own `build` still has its
     /// resulting signal writes refused by the guard.
     #[must_use]
+    #[track_caller]
     pub fn on_focus_change<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, bool) -> R + 'static,
@@ -279,6 +284,7 @@ impl Focus {
     /// focus indication follows this rather than
     /// [`on_focus_change`](Self::on_focus_change).
     #[must_use]
+    #[track_caller]
     pub fn on_visible_focus_change<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, bool) -> R + 'static,
@@ -302,11 +308,14 @@ impl Focus {
     /// [`report`](EventOutcome::report) on a write whose refusal should be
     /// logged (ADR-0086 §6).
     #[must_use]
+    #[track_caller]
     pub fn on_key_event<F>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &KeyEvent) -> KeyEventResult + 'static,
     {
-        self.config.rare_mut().on_key_event = Some(Rc::new(handler));
+        let handler = Handler::new(handler);
+        self.config.rare_mut().on_key_event =
+            Some(Rc::new(move |ctx, event| handler.enter(ctx)(ctx, event)));
         self
     }
 
@@ -362,6 +371,10 @@ impl std::fmt::Debug for Focus {
 impl View for Focus {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -629,25 +642,30 @@ pub struct FocusScope {
     /// route drives its own scope. `None` = widget-owned.
     external_scope: Option<Rc<FocusScopeNode>>,
     edge_behavior: Option<TraversalEdgeBehavior>,
+    site: CreationSite,
 }
 
 impl FocusScope {
     /// A scope with a widget-owned node.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: BoxedView::new(child.into_view()),
             external_scope: None,
             edge_behavior: None,
+            site: CreationSite::here(),
         }
     }
 
     /// Use `scope` instead of a widget-owned node — the caller keeps the
     /// handle (`FocusScope.withExternalFocusNode`, `:826-834`).
+    #[track_caller]
     pub fn with_external_node(scope: Rc<FocusScopeNode>, child: impl IntoView) -> Self {
         Self {
             child: BoxedView::new(child.into_view()),
             external_scope: Some(scope),
             edge_behavior: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -692,6 +710,10 @@ impl std::fmt::Debug for FocusScope {
 impl View for FocusScope {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -928,15 +950,19 @@ pub struct ExcludeFocus {
     /// Whether `child` is a sliver ([`Focus::sliver`]).
     sliver: bool,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl ExcludeFocus {
     /// Creates an excluding focus boundary around `child`.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             excluding: true,
             sliver: false,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

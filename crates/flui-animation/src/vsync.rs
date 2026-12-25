@@ -314,6 +314,9 @@ struct VsyncInner {
     /// the cell its [`VsyncDriver`] shares with the presentation (ADR-0415
     /// §3), read at each use; a registry without one reads its parent's.
     device_pixel_ratio: Option<Rc<Cell<DevicePixelRatio>>>,
+    /// Whether runs on the presentation this registry ticks for move with the frame clock, as
+    /// its [`VsyncDriver`] says; a registry without a word reads its parent's.
+    real_time: Option<bool>,
     request_frame: Option<Rc<dyn Fn()>>,
     next_id: u64,
     closed: bool,
@@ -640,6 +643,36 @@ impl Vsync {
     /// See [`VsyncDriver::share_device_pixel_ratio`].
     pub(crate) fn share_device_pixel_ratio(&self, ratio: Rc<Cell<DevicePixelRatio>>) {
         self.inner.borrow_mut().device_pixel_ratio = Some(ratio);
+    }
+
+    /// See [`VsyncDriver::set_real_time`].
+    pub(crate) fn set_real_time(&self, real_time: bool) {
+        self.inner.borrow_mut().real_time = Some(real_time);
+    }
+
+    /// Whether a run started here now moves with the frame clock for as long as it states, so
+    /// that its whole motion may be stated once as a motion track (ADR-0439 §2): nothing up
+    /// the chain is muted or closed, and the presentation's motion clock runs at its own rate
+    /// with neither reduced motion nor a scaled duration. `false` for a registry no
+    /// presentation drives.
+    #[must_use]
+    pub fn runs_in_real_time(&self) -> bool {
+        let mut registry = Rc::clone(&self.inner);
+        let mut real_time = None;
+        loop {
+            let parent = {
+                let inner = registry.borrow();
+                if inner.closed || inner.muted {
+                    return false;
+                }
+                real_time = real_time.or(inner.real_time);
+                inner.parent.as_ref().and_then(|seat| seat.owner.upgrade())
+            };
+            let Some(parent) = parent else {
+                return real_time.unwrap_or(false);
+            };
+            registry = parent;
+        }
     }
 
     /// The device pixel ratio of the presentation this registry ticks for

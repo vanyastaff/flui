@@ -9,8 +9,13 @@
 //!   chrome regions (ADR-0286);
 //! - `rescale`: the pure half too: the outer size that keeps a window's
 //!   content at its logical size when its DPI changes;
+//! - `resize_step`: the pure half too: which size a drag is about to give the
+//!   window, and when a frame of that size may be shown;
 //! - `record`: the pure half too: what the window procedure records of a
 //!   window, which its wrappers and its context share without a lock;
+//! - `standing`: the pure half too: where the window stands in the desktop's
+//!   input, from what its messages tell of its thread's and which window is in
+//!   front;
 //! - `app_bars`: the auto-hide app bars the shell answers for a monitor, which
 //!   a maximized window without the system's title bar leaves their edge;
 //! - [`material`]: the pure half too: from which build the window draws a
@@ -18,6 +23,11 @@
 //! - [`sizing`]: the pure half too: the steps and the proportion a window
 //!   keeps while the user drags its frame, which Win32 has neither of;
 //! - `cursor`: the cursor the window shows and how it holds the pointer;
+//! - `icon`: the icon the window shows, and the one it shows without the
+//!   application's; `pixel_icon`: an icon or a cursor made of pixels, which
+//!   `icon` and `cursor` own;
+//! - `attention`: how it points the user at itself, and `capture`: whether
+//!   other programs see it in what they read of the screen;
 //! - `holds`: the window context's grab and `WM_SIZING` handling, over
 //!   `cursor` and `sizing`;
 //! - `window`: [`WindowsWindow`], the handle a host hands out, how it opens
@@ -28,6 +38,13 @@
 //! - `proc`: the window's context in its `GWLP_USERDATA` slot and the
 //!   window's own messages, the hook `WindowProc` the host registers on FLUI's
 //!   window class;
+//! - `dpi`: what the window does as its DPI changes;
+//! - `fullscreen`: how it enters and leaves fullscreen;
+//! - `visibility`: what hides it from the screen while it is shown;
+//! - `frames`: when a window's frame is asked for and when it starts;
+//! - `live_resize`: how a step of the user's drag draws its size;
+//! - `layers`: the `DirectComposition` tree that shows the renderer's swap
+//!   chains in the window, one at a time (ADR-0500);
 //! - `close`: how a window ends, its retirement and the destruction or keep
 //!   of the native window after its handler let go;
 //! - `cloak`: the owner thread's one subscription to cloak changes, the hook
@@ -52,7 +69,11 @@
 #[cfg(windows)]
 mod app_bars;
 #[cfg(windows)]
+mod attention;
+#[cfg(windows)]
 pub(crate) mod backdrop;
+#[cfg(windows)]
+mod capture;
 pub(crate) mod chrome;
 #[cfg(windows)]
 mod cloak;
@@ -60,20 +81,38 @@ mod cloak;
 mod close;
 #[cfg(windows)]
 mod cursor;
+#[cfg(windows)]
+mod dpi;
 pub(crate) mod frame_timing;
+#[cfg(windows)]
+mod frames;
+#[cfg(windows)]
+mod fullscreen;
 #[cfg(windows)]
 mod geometry;
 #[cfg(windows)]
 mod holds;
+#[cfg(windows)]
+pub(crate) mod icon;
+#[cfg(windows)]
+mod layers;
 pub(crate) mod limits;
+#[cfg(windows)]
+mod live_resize;
 #[cfg(any(windows, test))]
 pub(crate) mod occlusion;
+#[cfg(windows)]
+mod pixel_icon;
 #[cfg(windows)]
 pub(crate) mod proc;
 #[cfg(any(windows, test))]
 mod record;
 #[cfg(any(windows, test))]
 mod rescale;
+#[cfg(any(windows, test))]
+mod resize_step;
+#[cfg(windows)]
+mod screen;
 #[cfg(windows)]
 mod sent_messages;
 #[cfg(windows)]
@@ -81,6 +120,10 @@ mod set;
 #[cfg(any(windows, test))]
 mod show_requests;
 pub(crate) mod sizing;
+#[cfg(any(windows, test))]
+mod standing;
+#[cfg(windows)]
+mod visibility;
 #[cfg(windows)]
 mod window;
 
@@ -88,6 +131,8 @@ mod window;
 mod app_bar_tests;
 #[cfg(all(test, target_os = "windows"))]
 mod delivery_tests;
+#[cfg(all(test, target_os = "windows"))]
+mod frame_tests;
 #[cfg(all(test, target_os = "windows"))]
 mod geometry_tests;
 

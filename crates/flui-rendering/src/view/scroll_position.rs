@@ -5,8 +5,7 @@
 //!
 //! # Content-dimension feedback
 //!
-//! [`RenderViewport::perform_layout`](super::RenderAbstractViewport)-style
-//! callers report committed extents through [`ViewportOffset::apply_viewport_dimension`]
+//! A viewport reports its committed extents through [`ViewportOffset::apply_viewport_dimension`]
 //! and [`ViewportOffset::apply_content_dimensions`]. Those two methods write
 //! straight into the shared state and schedule (at most) one coalesced
 //! post-frame flush — they never notify synchronously, because firing
@@ -16,6 +15,15 @@
 //! flush handle installed (the bare, non-interactive `.offset(f64)` builder
 //! path, and most unit tests) simply accumulates a dirty flag that is never
 //! read — those positions have no external subscriber to notify.
+//!
+//! The flush tells the listeners of [`ScrollPosition::listenable`]. It tells the viewport too only
+//! when that viewport reported its length and held its content's extent back, as one over a builder
+//! still being built does: any other viewport has laid out under the extents it reported, and a
+//! mark would lay it out again for nothing.
+//!
+//! A render object whose semantics describe the position is not a listener: it is marked
+//! where the state changes, in layout too, so the frame that changed the extents also
+//! publishes them ([`ScrollPosition::invalidate_semantics_of`]).
 //!
 //! # One writer
 //!
@@ -36,6 +44,8 @@ use flui_foundation::panic::commit;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerCallback};
 use flui_scheduler::PostFrameHandle;
 use std::cell::RefCell;
+
+use crate::pipeline::LocalRenderInvalidationHandle;
 
 use super::viewport_offset::{OffsetListeners, ScrollDirection, ViewportOffset};
 
@@ -73,6 +83,15 @@ struct State {
     /// concurrent `apply_content_dimensions` clamp on `pixels` cannot
     /// corrupt — until the viewport resizes back to a real dimension.
     cached_page: Option<f64>,
+    /// Whether `cached_page` was asked for while the viewport was collapsed: a run the collapse ended does
+    /// not write its own over it.
+    is_page_asked_for: bool,
+    /// Whether a layout has told the length of the viewport and not yet the extent of the
+    /// content, which a viewport holds back while a builder below it is still being built. The
+    /// build may end behind a relayout boundary, so the viewport is then owed one more layout.
+    owes_content_extents: bool,
+    /// All that layout has corrected `pixels` by ([`ScrollPosition::corrected_by_layout`]).
+    corrected: f64,
 }
 
 impl State {
@@ -108,6 +127,7 @@ impl State {
             && self.has_applied_viewport_dimension == other.has_applied_viewport_dimension
             && self.has_applied_content_dimensions == other.has_applied_content_dimensions
             && self.cached_page.map(f64::to_bits) == other.cached_page.map(f64::to_bits)
+            && self.is_page_asked_for == other.is_page_asked_for
     }
 
     const fn zero() -> Self {
@@ -120,11 +140,19 @@ impl State {
             has_applied_viewport_dimension: false,
             has_applied_content_dimensions: false,
             cached_page: None,
+            is_page_asked_for: false,
+            owes_content_extents: false,
+            corrected: 0.0,
         }
     }
 }
 
 impl State {
+    fn correct_by(&mut self, correction: f64) {
+        self.pixels += correction;
+        self.corrected += correction;
+    }
+
     fn apply_viewport_dimension(&mut self, viewport_dimension: f64) -> bool {
         // The equality short-circuit only applies once a REAL prior
         // dimension is on record (`has_applied_viewport_dimension`).
@@ -183,6 +211,7 @@ impl State {
                         // in `cached_page` where a concurrent extent
                         // clamp cannot reach it.
                         self.cached_page = Some(page);
+                        self.is_page_asked_for = false;
                         self.pixels = 0.0;
                     } else {
                         self.cached_page = None;
@@ -197,6 +226,7 @@ impl State {
                     // still not divide by zero.
                     if viewport_dimension == 0.0 {
                         self.cached_page = Some(start_page);
+                        self.is_page_asked_for = false;
                         self.pixels = 0.0;
                     } else {
                         self.cached_page = None;
@@ -213,6 +243,7 @@ impl State {
             }
             self.has_applied_viewport_dimension = true;
             self.viewport_dimension = viewport_dimension;
+            self.owes_content_extents = true;
             true
         }
     }
@@ -233,6 +264,7 @@ impl State {
             );
             return (false, true);
         }
+        self.owes_content_extents = false;
         if self.has_applied_content_dimensions
             && (self.min_scroll_extent - min_scroll_extent).abs() < f64::EPSILON
             && (self.max_scroll_extent - max_scroll_extent).abs() < f64::EPSILON
@@ -274,7 +306,7 @@ impl super::viewport_offset::ViewportLayout for ScrollPositionLayout {
         self.proposed.apply_content_dimensions(min, max).1
     }
     fn correct_by(&mut self, correction: f64) {
-        self.proposed.pixels += correction;
+        self.proposed.correct_by(correction);
     }
 }
 
@@ -425,6 +457,10 @@ struct Inner {
     /// The `ViewportOffset` trait's own listeners, kept apart from `notifier`
     /// because they are removed by `Rc` identity, not by `ListenerId`.
     offset_listeners: OffsetListeners,
+    /// The render objects whose semantics describe this position. Told in layout as well,
+    /// where no other listener may run, so each entry only marks its node
+    /// ([`ScrollPosition::invalidate_semantics_of`]).
+    described: ChangeNotifier,
     flush: RefCell<FlushState>,
     /// Scroll-activity state — whether a user drag or ballistic fling is
     /// underway, and which way the user last scrolled. Kept apart from
@@ -446,11 +482,19 @@ struct ActivityState {
 }
 
 impl Inner {
-    /// The single fusion point that fires both notification sinks. Every
-    /// mutation that must be observable — a [`ScrollOffsetWriter`] write and
-    /// the coalesced post-frame flush — routes through here so there is
-    /// exactly one place that decides who gets told.
+    /// Tells everyone of a change made outside layout: the nodes that describe the position,
+    /// then its listeners.
     fn notify(&self) {
+        let mut recovery = flui_foundation::panic::PanicRecovery::new();
+        self.described
+            .notify_listeners_with_recovery(&mut recovery.scope());
+        self.notify_with_recovery(&mut recovery.scope());
+        recovery.finish();
+    }
+
+    /// Tells both listener channels, once each, and not the nodes that describe the position:
+    /// [`notify`](Self::notify) tells those too.
+    fn notify_listeners(&self) {
         let mut recovery = flui_foundation::panic::PanicRecovery::new();
         self.notify_with_recovery(&mut recovery.scope());
         recovery.finish();
@@ -466,10 +510,33 @@ impl Inner {
             .notify_listeners_with_recovery(recovery);
     }
 
+    /// Tells of extents a layout changed: the listeners after the frame, and then the nodes that
+    /// describe the position, for this frame's semantics. A mark wakes the host, whose failure
+    /// must not cost the listeners extents no later layout proposes again.
+    fn tell_of_new_extents(self: &Rc<Self>) {
+        let mut recovery = flui_foundation::panic::PanicRecovery::new();
+        recovery.run(|| self.schedule_metrics_flush());
+        self.described
+            .notify_listeners_with_recovery(&mut recovery.scope());
+        recovery.finish();
+    }
+
+    /// Tells of extents after the frame that laid them out: the position's listeners alone. The
+    /// viewport that reported the extents has laid out under them, so telling it would lay it
+    /// out again for nothing. The exception is a viewport that held its content's extent back.
+    fn tell_flushed_extents(&self) {
+        let owed = self.state.borrow().owes_content_extents;
+        if owed {
+            self.notify_listeners();
+        } else {
+            self.notifier.notify_listeners();
+        }
+    }
+
     /// Mark the extents dirty and, if a flush handle is installed and no
     /// flush is already queued, schedule one coalesced post-frame callback
-    /// that clears the flag and calls `notify()` exactly once.
-    fn mark_metrics_dirty_and_maybe_schedule_flush(self: &Rc<Self>) {
+    /// that clears the flag and tells the listeners exactly once.
+    fn schedule_metrics_flush(self: &Rc<Self>) {
         let mut flush = self.flush.borrow_mut();
         flush.metrics_dirty = true;
         if flush.flush_pending {
@@ -493,7 +560,7 @@ impl Inner {
                     std::mem::take(&mut flush.metrics_dirty)
                 };
                 if was_dirty {
-                    inner.notify();
+                    inner.tell_flushed_extents();
                 }
             })
             .is_err()
@@ -570,15 +637,22 @@ impl Default for ScrollPosition {
 }
 
 impl ScrollPosition {
+    /// A seed that is not a number names no place, and no extents could clamp
+    /// it into their range: the position starts at zero.
     fn seeded(initial_pixels: f64) -> Self {
         Self {
             inner: Rc::new(Inner {
                 state: RefCell::new(State {
-                    pixels: initial_pixels,
+                    pixels: if initial_pixels.is_nan() {
+                        0.0
+                    } else {
+                        initial_pixels
+                    },
                     ..State::zero()
                 }),
                 notifier: ChangeNotifier::new(),
                 offset_listeners: OffsetListeners::default(),
+                described: ChangeNotifier::new(),
                 flush: RefCell::new(FlushState::new()),
                 activity: RefCell::new(ActivityState::default()),
                 activity_notifier: ChangeNotifier::new(),
@@ -588,7 +662,7 @@ impl ScrollPosition {
 
     /// A position at `pixels` that nothing writes: only layout moves it,
     /// clamping it into the extents it reports and applying corrections.
-    /// The offset of a viewport that does not scroll, or of a test.
+    /// The offset of a viewport that does not scroll, or of a test. A NaN is zero.
     #[must_use]
     pub fn fixed(pixels: f64) -> Self {
         Self::seeded(pixels)
@@ -596,7 +670,8 @@ impl ScrollPosition {
 
     /// A position at `initial_pixels`, with no known extents and no flush
     /// handle installed, and its one [`ScrollOffsetWriter`]. Whoever holds
-    /// the writer owns the position's motion.
+    /// the writer owns the position's motion. An infinite value is clamped by the
+    /// first extents, and a NaN is zero.
     #[must_use]
     pub fn with_writer(initial_pixels: f64) -> (Self, ScrollOffsetWriter) {
         let position = Self::seeded(initial_pixels);
@@ -721,6 +796,52 @@ impl ScrollPosition {
             return false;
         }
         state.cached_page = Some(page);
+        state.is_page_asked_for = true;
+        true
+    }
+
+    /// The sum of the corrections by which layout has kept the content in view in place as what is above it
+    /// turned out longer or shorter. How far it grew since tells a target chosen earlier where its content
+    /// is now; a move by a clamp to the extents is no part of it.
+    #[must_use]
+    pub fn corrected_by_layout(&self) -> f64 {
+        self.inner.state.borrow_mut().corrected
+    }
+
+    /// Where an `offset` chosen in a viewport `from` long is in the viewport as it is now: on the same
+    /// page under [`DimensionChangePolicy::KeepFractionalPage`], as the shown offset is rescaled, and
+    /// the same offset under any other policy.
+    #[must_use]
+    pub fn offset_from_viewport(&self, offset: f64, from: f64) -> f64 {
+        let state = self.inner.state.borrow_mut();
+        match state.dimension_policy {
+            DimensionChangePolicy::KeepFractionalPage {
+                viewport_fraction, ..
+            } if from > 0.0 && from.to_bits() != state.viewport_dimension.to_bits() => {
+                round_snap_page(offset / (from * viewport_fraction))
+                    * (state.viewport_dimension * viewport_fraction)
+            }
+            _ => offset,
+        }
+    }
+
+    /// Puts a collapsed viewport on the page `offset` is on in a viewport `from` long, where a run the
+    /// collapse ended was going. Returns whether it did: not under a policy that keeps no page, and not
+    /// over a page asked for since the collapse
+    /// ([`set_cached_page_while_collapsed`](Self::set_cached_page_while_collapsed)).
+    #[must_use]
+    pub fn rest_at_while_collapsed(&self, offset: f64, from: f64) -> bool {
+        let mut state = self.inner.state.borrow_mut();
+        let DimensionChangePolicy::KeepFractionalPage {
+            viewport_fraction, ..
+        } = state.dimension_policy
+        else {
+            return false;
+        };
+        if from <= 0.0 || state.cached_page.is_none() || state.is_page_asked_for {
+            return false;
+        }
+        state.cached_page = Some(round_snap_page(offset / (from * viewport_fraction)));
         true
     }
 
@@ -806,6 +927,23 @@ impl ScrollPosition {
         self.len() == 0
     }
 
+    /// Marks the semantics of `node`, which describes this position, each time the position
+    /// changes: on a write, and when a layout commits other extents or a corrected offset.
+    /// Either way before any listener runs, so a listener that panics does not leave the node
+    /// describing the old state. The returned subscription ends it.
+    ///
+    /// It takes a node and not a callback because layout must run no listener.
+    #[must_use = "dropping the subscription stops the marks"]
+    pub fn invalidate_semantics_of(
+        &self,
+        node: LocalRenderInvalidationHandle,
+    ) -> flui_foundation::Subscription {
+        self.inner.described.listen(Rc::new(move || {
+            // A node that left the tree refuses the mark, and describes nothing.
+            let _ = node.mark_needs_semantics();
+        }))
+    }
+
     /// Whether `self` and `other` are clones of the same underlying position
     /// (share one `Rc`-backed inner state), not merely equal by value. A
     /// widget reconciling an injected `ScrollPosition` against the one
@@ -859,8 +997,6 @@ pub enum OffsetWriteCause {
 /// find no borrow of the writer held.
 ///
 /// `tests/compile_fail/scroll_offset_writer_cannot_be_cloned.rs` pins the diagnostic (`tests/compile_fail.rs`).
-///
-/// `tests/compile_fail/scroll_offset_writer_stays_on_its_thread.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// A clone of the position cannot scroll:
 ///
@@ -992,7 +1128,7 @@ impl ViewportOffset for ScrollPosition {
             changed
         };
         if changed {
-            self.inner.mark_metrics_dirty_and_maybe_schedule_flush();
+            self.inner.tell_of_new_extents();
         }
         Ok(())
     }
@@ -1013,7 +1149,7 @@ impl ViewportOffset for ScrollPosition {
             (changed, state.pixels.to_bits() == pixels)
         };
         if changed {
-            self.inner.mark_metrics_dirty_and_maybe_schedule_flush();
+            self.inner.tell_of_new_extents();
         }
         accepted
     }
@@ -1025,15 +1161,16 @@ impl ViewportOffset for ScrollPosition {
             .borrow_mut()
             .apply_content_dimensions(min_scroll_extent, max_scroll_extent);
         if changed {
-            self.inner.mark_metrics_dirty_and_maybe_schedule_flush();
+            self.inner.tell_of_new_extents();
         }
         accepted
     }
 
     fn correct_by(&mut self, correction: f64) {
-        // No notification: a layout-time correction must not fire
+        // Only the nodes that describe it: a layout-time correction must not fire
         // listeners (ADR-0051: anchor correction is not a scroll).
-        self.inner.state.borrow_mut().pixels += correction;
+        self.inner.state.borrow_mut().correct_by(correction);
+        self.inner.described.notify_listeners();
     }
 
     fn user_scroll_direction(&self) -> ScrollDirection {
@@ -1076,6 +1213,8 @@ mod tests {
 
     use super::*;
 
+    static_assertions::assert_not_impl_any!(ScrollOffsetWriter: Send, Sync);
+
     #[test]
     fn coalesces_multiple_apply_calls_into_one_flushed_notify() {
         let scheduler = UpdateScheduler::new();
@@ -1086,7 +1225,7 @@ mod tests {
 
         let notified = Rc::new(AtomicUsize::new(0));
         let counter = Rc::clone(&notified);
-        position.add_listener(Rc::new(move || {
+        let _listening = position.listenable().listen(Rc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         }));
 

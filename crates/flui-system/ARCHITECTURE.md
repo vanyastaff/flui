@@ -37,7 +37,10 @@ the place of a request past its deadline; on Linux it is the portal's.
 | User folders | `UserDirs` | `UserDirBackend` | `Completion` |
 | Grants | `Grants` | `GrantBackend` | `Completion` |
 | Jump list | `JumpList` | `JumpListBackend` | `Completion` |
+| Status icons | `StatusIcons` | `StatusArea` | a `StatusItem`'s events |
 | The OS | `Os` | `OsBackend` | a value |
+| Secrets | `Secrets` | `SecretBackend` | `Completion` |
+| Notifications | `Notifications` | `NotificationBackend` | `Completion` |
 
 The rules every backend relies on live in the handle, so the scripted doubles and every platform
 have them:
@@ -78,6 +81,127 @@ have them:
   host. A host that cannot label a button refuses a request that labels one before anything is
   shown (`NotYetOnThisHost`), rather than show other words than its author wrote. What each host
   shows is under its heading below, and in `MessageBoxRequest`'s documentation.
+
+## Secrets (`secrets`)
+
+An application's few small secrets (a token, a password, a key), each at most
+`SecretBytes::MAX_LEN` (64 KiB) under a `SecretName`, kept by the system under a key of the user's.
+
+- **One lane a UI runtime** (`lane`, `secrets::lane`) serves every platform: requests are asked of the store
+  one at a time, in the order they were made and off the owner thread, so a read after a write reads
+  what was written wherever the application runs. The lane holds one off-owner place while it has
+  work, and refuses the request past `MAX_WAITING`. A system's part is a `SecretStore` of three
+  calls: a blocking one runs on a thread that ends with the last request, the Secret Service's on the
+  portal's executor.
+- **A value that no longer opens is `Unreadable` and stays where it is.** The application decides
+  whether to write over it; a failure of the service itself is `Failed` or `Locked`, never taken for
+  a lost secret.
+- **`SecretBytes` is overwritten when it drops and its `Debug` shows no byte.** Copies the system's own
+  buffers hold (a Java array, a bus message) are out of its reach.
+- **No secret is synchronised.** A backup cannot carry one to another device where the key stays on
+  this one (iOS, Android, macOS's data protection keychain, and Windows unless a domain roams its
+  users' keys); a keyring of Linux and
+  macOS's login keychain are files that open elsewhere with the user's password.
+- **A Mac application can move from the login keychain to the data protection keychain** (an update
+  that gains a provisioning profile, macOS 10.14 becoming 10.15). A read that finds nothing in the
+  second looks in the first, a write goes to the second and gives up the older copy, and a removal
+  takes the older copy first, so one the user refuses never brings it back.
+- **On Linux the default collection is unlocked before each request**, as a search of KeePassXC says
+  nothing of what is locked. A request that waited behind a question asks nobody once the UI runtime
+  ended.
+- **A key of the Android Keystore is made once.** A lock on a file beside the secrets keeps two UI
+  runtimes or processes from each making it, since the second would replace the first. A write
+  replaces a key the Keystore says it took for good, and never one it failed to answer about: a key
+  whose stored form is damaged is told from a passing failure by nothing, so writes go on failing.
+
+| Platform | Where a secret lies | Who opens it |
+|----------|---------------------|--------------|
+| Windows | a file in `LocalAppData\<application id>\secrets`, sealed by `CryptProtectData` | this user on this machine, given the application's id and the secret's name |
+| macOS, its signature carrying the application identifier entitlement | the data protection keychain | the application |
+| macOS otherwise | the user's login keychain, `<application id>` its service | the application; the user is asked for others |
+| iOS | the Keychain | the application |
+| Linux | an item of the user's Secret Service | the user's session, once the collection is unlocked |
+| Android | a file under `getNoBackupFilesDir`, sealed with AES-GCM by a key of the Android Keystore | the application |
+| Web | nowhere: refused `NotOnThisPlatform`, since a page's storage is open to every script of its origin | |
+
+The files of Windows and Android are one store (`secrets::sealed`), which replaces a file as a whole
+and takes a system's key as a `Seal`. A `Seal` binds the secret's name, so a file copied over
+another's does not open. A desktop application without an id is refused `NotDeclared`: its secrets
+would lie among another's.
+
+## Notifications (`notifications`)
+
+A `Notification` says a title and a body and names a link of the application for itself and for each
+button; a press opens the link as the system opens one
+([ADR-0532](../../docs/adr/ADR-0532-a-press-on-a-notification-is-a-link-of-the-application.md)). It is
+known by a `NotificationId`: one posted under the id of another takes its place, and a later run of the
+application withdraws what an earlier one posted, a page's reload excepted.
+
+- **The system hears the requests in the order they were made.** They go through a lane of their own
+  (`notifications::lane`), Windows', Apple's and Android's on a thread and the portal's on the portal's executor, so a
+  notification posted twice and withdrawn is down, and one place serves them all.
+- **What cannot come back is refused.** The runner says whether the application's links reach it
+  (`ProviderContext::app_links`): not where it declares no scheme, and not in a Linux process that does
+  not own the name the desktop calls. The host answers that last one
+  (`OwnerPlatform::answers_the_desktop`). A press that finds sixteen links waiting for the application's
+  turn leaves its notification up, where the system lets the process decide (the Web).
+- **Who the user sees.** Linux and a packaged Windows application are named by their desktop entry and
+  their manifest. An unpackaged one is known by its id, under which the provider writes the
+  application's name to the user's registry (`Software\Classes\AppUserModelId`); the run an uninstaller
+  makes (`--flui-unregister-associations`) deletes it.
+- **What the user turned off.** Windows and a browser say so, and a post answers `Denied`. The portal
+  says nothing, so a post there answers that the desktop took it.
+- **Android asks its user.** From version 13 a notification needs a permission of the user's, which the
+  manifest names (`android.permission.POST_NOTIFICATIONS` in
+  `[package.metadata.flui.declares.android] permissions`); without it the capability is refused
+  `NotDeclared`. The Activity asks (`android::notifications`, an answer as a picker's) and the lane then
+  reads what the system says. No call tells a user who was never asked from one who said no, so a file
+  beside the secrets records that they answered; an answer that comes after the process ended is
+  recorded by the next one. One question is open at a time and every caller waits for it, since Android
+  answers a second at once, asking nobody. The user can turn off the one channel as well as the
+  application, and either is `Denied`.
+- **Apple has one listener.** The provider's listener stands on the centre from the registration of the plugin
+  on, and hands what is not its own (a push library's) to the one before it, which is back when the run
+  ends or another provider of the capability is chosen.
+- **Apple's buttons are registered first.** A notification names a category, a set of buttons the
+  application registered with the system, so the provider registers one for each set of labels, named by
+  them, and past 64 keeps only those of the notifications still shown. The framework is looked up at run
+  time, since macOS 10.13 has none; a process without a bundle identifier is refused `NotDeclared`, as
+  the framework raises there.
+
+| Platform | How a press comes back | After the application ended |
+|----------|------------------------|----------------------------|
+| Windows | Windows opens the link, and the running instance takes it over | starts it |
+| Linux | the desktop calls `ActivateAction` of the application's bus name, which `flui-native` serves | starts it where a bus service of the name is installed, as in a Flatpak `flui build` makes |
+| Android | the system starts the application's Activity with an `Intent` of the link, from which the host takes the notification down, as Android does not after a button | starts it |
+| macOS, iOS | the system calls the listener `SystemPlugin` puts on the notification centre as it registers, before the launch ends; it opens the link with the run's `AppLinks` (`CapabilityRegistrar::app_links`) | starts it, and then the same |
+| Web | the browser calls a function of the page, which opens the link with `AppLinks` | nothing |
+
+## Status icons (`status_icon`)
+
+[ADR-0534](../../docs/adr/ADR-0534-a-native-menu-is-a-value-and-a-status-icon-is-a-menu-with-a-picture.md)
+decides what an application writes and hears. The rules of the code:
+
+- **The backend holds a picture and never a command.** `StatusArea::show` and `StatusHold::update` hand over a
+  `StatusDrawing`, plain data that crosses threads; the backend answers through a `StatusFeed`, from any thread,
+  with an id. `StatusItem` keeps the `MenuTable` that turns ids into commands, on the owner thread.
+- **No call waits.** A feed locks for the length of a push and wakes with the lock released. Changes are not
+  queued: a backend on a thread of its own compares the newest picture with what it shows.
+- **Linux (`portal/status_item.rs`):** each icon has a bus connection of its own, since a panel knows an item by
+  its connection and two of one process would share the object path `/StatusNotifierItem`. The item answers from the
+  last picture on the bus's executor. It registers again with each `StatusNotifierWatcher` that appears and tells
+  `Shown` while the watcher has a host. A stencil follows the portal's colour scheme, and is light on GNOME, whose
+  panel is dark in both.
+- **Windows (`win32/status_icons`):** one thread with a hidden top-level window for the icons of a runtime,
+  started by the first. `Wanted` is what the application wants, written by its thread; `Shelf` is what the shell was
+  given, and follows it. What is sent to the window is posted on, so nothing runs inside a call of the shell, and
+  nothing is borrowed while a menu runs the thread's messages. The shell keeps the user's place for an icon by the
+  executable and a number, so the number comes from the icon's name. `TaskbarCreated` puts the icons back; a shell
+  that refuses one is asked again after 1, 2, 4 up to 32 seconds. A stencil is filled by `SystemUsesLightTheme`,
+  or by the window text colour of a contrast theme.
+- **macOS (`macos/status_icons.rs`):** an `NSStatusItem` that always has its menu, on the main thread. A menu that
+  is open stays as it is, and the next one is set after the run loop handed out its choice. The place is kept by
+  the item's `autosaveName`. `Unconfirmed` is all macOS lets an application know.
 
 ## Windows (`win32`)
 
@@ -346,8 +470,11 @@ tested on every host (`ios::*::tests`, `apple::*::tests`), and the UIKit calls a
 `ios`-only `uikit` module, checked by CI's iOS type-check. The owed Simulator runs are in the
 parity rows.
 
+The launcher entry is the count on the application's icon and nothing else of it, not confirmed: the
+system shows it where the user allowed a badge, which `Notifications::ask` asks for with the rest.
+
 Threads, as on macOS: UIKit runs on the main thread, and a runtime whose owner thread is another
-one is refused the launcher, the dialogs, the message box, the share sheet and the system
+one is refused the launcher and its entry, the dialogs, the message box, the share sheet and the system
 information with `NotYetOnThisHost`; judging and reading a picked document, writing the file a
 save exports, checking a shared file and naming a folder run on `apple::queue`. Every
 block, delegate method and work item is one call of `os_entry`, and the picker's delegate keeps
@@ -460,7 +587,11 @@ container's, and the folders a container does not hold none. The system's name i
   applied after the answer cannot.
 - When the UI runtime's portal ends, its bus is retired: every request still showing something
   closes its `Request`, every shortcut session closes its `Session`, and the thread stops when
-  the tasks have ended or at `DRAIN_BOUND`. Every call is bounded by `METHOD_TIMEOUT`.
+  the tasks have ended or at `DRAIN_BOUND`.
+- A portal that is on the bus and answers nothing is `Unavailable` after `Reach::call_timeout`
+  (25 s, the reference D-Bus implementation's): every method call, and the `Response` of a request
+  that asks nobody (`request::Asks::Nobody`), which is then closed. A request that may ask the user
+  (`request::Asks::User`) waits until it is answered or let go.
 - A shortcut binding renews its session on the portal that replaces a departed one, and retries
   a failure that can clear (`Unavailable`, a bus failure) on `RETRY`, at most `RETRIES` times in
   a row, then ends with that failure. Nothing is polled.
@@ -474,6 +605,11 @@ container's, and the folders a container does not hold none. The system's name i
 - A user folder is the one `user-dirs.dirs` names, answered only when it is there for the process:
   a Flatpak sees the user's folders only as its manifest exposes them, which nothing but the file
   system shows, and the layer names no folder the process cannot open.
+- The system information is what `os-release(5)` says, the host's file (`/run/host/os-release`)
+  before the sandbox's own, and the processor the kernel names. It needs no portal and is read
+  once for the process, on the owner thread: one small file, bounded, from the file system the
+  process itself was loaded from. A distribution that is updated without releases states no
+  version (`OsInfo::version` is `None`).
 
 ## Android (`android`)
 
@@ -650,7 +786,8 @@ public share. **The system information** is the system properties' release and A
   Android, which have no path to answer, is refused with `NotOnThisPlatform`. Access to a pick
   that outlasts the process is a grant (below).
 - The contents replace the chosen file whole or not at all: they go into a new file beside it,
-  synced, which takes its name, so a failed write leaves the chosen file as it was. A chosen link
+  synced, which takes its name, and the folder is synced after it (Unix), so a failed write leaves
+  the chosen file as it was and a finished one outlasts a power loss. A chosen link
   is written through: the new file is made beside the file the link leads to and takes that
   file's name, so the link stays a link. On Unix the new file is made with the mode of the file it
   replaces, before anything is written to it, so the contents are never readable by more users

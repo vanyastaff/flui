@@ -4,6 +4,15 @@
 - **Date:** 2026-10-01
 - **Supersedes:** ADR-0087 §4 only where it permits rendering into and invalidating
   the previous retained image before a replacement frame is prepared and submitted.
+- **Superseded-by:**
+  - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+    for the byte quotas only: the GPU bytes of the listed prepared resources, the CPU
+    bookkeeping bytes and the committed-plus-candidate footprint check.
+  - [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
+    for Decision paragraph 2's distinct candidate seeded from the committed image and promoted on
+    commit only: a retained frame draws into its one retained image in place inside its single
+    submission. The domain's object and submission counts, device-loss invalidation and the
+    distinction between GPU completion and surface present stand.
 - **Related:** ADR-0006 (record/replay), ADR-0068 (presentation disposition),
   ADR-0091 (UI runtime and GPU ownership).
 
@@ -21,12 +30,14 @@ One instance-owned DeviceDomain coordinates managed painters on one device.
 Preparation reserves resources before allocation and carries charges with the
 prepared work. A consuming submission value binds commands and charges to that
 owner; every production submission uses it. Submitted charges retire through GPU
-completion, unsubmitted charges through discard. Quotas initially cover explicitly
-listed prepared resources; legacy allocations are not represented as a total VRAM cap.
+completion, unsubmitted charges through discard. The domain counts prepared objects
+and submissions, not bytes: every byte the engine keeps is charged by the holder
+that made it to the painter's memory ledger (ADR-0461 §1), which releases a charge
+once the domain reports its last submission complete.
 
 A retained frame renders into a distinct candidate. A partial candidate is seeded
-from the prior committed image before damage is repainted. Both images and the copy
-are admitted resources. A CPU preparation/submission failure discards the candidate
+from the prior committed image before damage is repainted. Both images are charged
+to the retained class of ADR-0461's ledger. A CPU preparation/submission failure discards the candidate
 without changing the committed image; resources used by earlier submissions still
 retire. Known damage remains owed. A successful submission sequence promotes the
 candidate; this is a queue-order commitment, not physical display acknowledgment.
@@ -41,33 +52,27 @@ Raw Device/Queue access remains a trusted embedding interface. Scoped Rust
 references do not prevent clone, destroy, or arbitrary submissions. Managed
 accounting is enforced through the owner, not claimed as isolation from raw callers.
 
-The initial GPU quota covers immutable viewport/gradient bindings, tessellated
-clip preparation, offscreen blur/mask parameters and retained candidate images.
-Existing buffer/texture pools, atlases, caches and external allocations are outside
-it. Recording has a separate per-painter arena-capacity/live-element budget,
+The prepared objects the domain counts are the immutable viewport/gradient
+bindings, tessellated clip preparation and offscreen blur/mask parameters.
+Recording has a separate per-painter arena-capacity/live-element budget,
 shared across seals and scratch copies; it excludes allocator slack, DrawItem
 metadata and upstream tessellation/image-processing allocations.
 
 Managed outer frames own a submission scope. Work emitted by that synchronous
-frame cannot rely on future browser callbacks to make an impossible footprint
+frame cannot rely on future browser callbacks to make an impossible object count
 fit. Such refusal is a hard resource error; still-pending earlier frames may cause
 transient backpressure. The initial scope also bounds total frame submissions,
 independently of callbacks that happen to complete during native polling.
 
 The prior-work backlog window is checked before a frame starts, not against every
 submission of that frame. Its default is 64 pending submissions. The independent
-cumulative frame allowance derives from the prepared object and CPU metadata
-profile (65,536 objects and 128 MiB by default). Each submission additionally
-reserves one metadata object and checked CPU bookkeeping bytes until completion.
+cumulative frame allowance is the prepared object profile, 65,536 objects by
+default, and each submission reserves one metadata object until completion.
 This permits ordinary effect-heavy scenes while still bounding an endless public
-frame even when callbacks retire continuously. These are requested bookkeeping
-charges, not allocator or driver memory measurements. Transient refusal preserves
-runtime frame demand under ADR-0101.
-Allocation-retirement callbacks also count as pending release independently of
-submission callbacks: on WebGPU, dropping an incompatible spare after resize may
-register a callback that cannot run until the current synchronous turn ends. A
-footprint that fits after this release is transient pressure; a known impossible
-committed-plus-candidate footprint is still rejected before admission.
+frame even when callbacks retire continuously. Transient refusal preserves
+runtime frame demand under ADR-0101. A frame's bytes are bounded by ADR-0461's
+hard limit, which refuses a frame's foreground attachments past four budgets with
+`PreparedResourceLimit`.
 
 Submission and callback-registration panics quarantine accounting on the owner
 and invalidate its domain. An early callback is latched until registration
@@ -89,8 +94,9 @@ predicate used by the native recovery loop, independently of the driver callback
 
 - Fail after an early submitted write to a candidate; previous committed readback
   stays unchanged, then a valid frame progresses with the owed damage.
-- A candidate and its submitted uses keep one charge through resize, replacement,
-  discard and delayed completion; no CPU finish or timeout claims GPU completion.
+- A candidate and its submitted uses keep one charge in ADR-0461's ledger through
+  resize, replacement, discard and delayed completion; no CPU finish or timeout
+  claims GPU completion.
 - Two different blur calls and viewport sizes before final submission retain their
   own parameters. First failure propagates through the layer walk.
 - Parent and offscreen painters share admission/ordering; independent device owners
