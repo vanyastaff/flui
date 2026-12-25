@@ -882,7 +882,7 @@ fn a_change_of_headroom_drops_kept_scene3d_images() {
         16 * 16 * 8,
         "dropped scene image bytes stay retiring until the last frame's submission completes"
     );
-    let _ = context.domain.poll();
+    context.domain.poll();
     assert_eq!(
         counted_bytes(&mut context),
         0,

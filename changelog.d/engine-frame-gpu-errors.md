@@ -32,7 +32,7 @@
   command-buffer execution errors and the errors of a browser's WebGPU still reach no frame;
   WebGL2 reports them as native backends do.
 - **`flui-engine`**: every frame that settles `DeviceLost` now marks the device lost, so the
-  executor rebuilds it: a frame that fails with `Error::GpuUnavailable` or `Error::GpuProgress`
+  executor rebuilds it: a frame refused with `Error::DeviceLost` before anything marked the loss
   restamps its slot and is drawn again on a new device, where before it settled `DeviceLost` with
   no rebuild.
 - **`flui-engine`**: `RasterBackend::lose_device` is a required method: an implementation outside

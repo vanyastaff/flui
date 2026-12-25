@@ -2702,7 +2702,7 @@ fn a_threaded_frame_that_did_not_present_counts_toward_the_first_reveal() {
         presentation_id: ui_runtime.active_presentation_for_test(),
     };
     let (shared, slots, _wakes) = threaded_host_at(at, None);
-    slots.script_render(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
+    slots.script_render(ScriptedAnswer::Fail(EngineError::DeviceLost));
     let mut slot = RasterSlot {
         host: shared,
         address: at,

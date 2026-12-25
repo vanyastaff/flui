@@ -16,7 +16,7 @@ use crate::error::Error;
 pub(super) fn status_of(error: &Error) -> (FrameStatus, SurfaceLoss) {
     match error {
         Error::SurfaceReplacementNeeded => (FrameStatus::NotShown, SurfaceLoss::Dropped),
-        Error::DeviceLost | Error::GpuUnavailable | Error::GpuProgress { .. } => {
+        Error::DeviceLost | Error::DeviceRequestRefused { .. } => {
             (FrameStatus::DeviceLost, SurfaceLoss::Kept)
         }
         // A surface reconfigured once by the frame and still refused: its
@@ -64,7 +64,9 @@ pub(super) fn status_of(error: &Error) -> (FrameStatus, SurfaceLoss) {
         | Error::DeviceCreation(_)
         | Error::InvalidTargetSize { .. }
         | Error::SlotIdentityExhausted
-        | Error::ReadbackTimedOut { .. } => (FrameStatus::Failed, SurfaceLoss::Kept),
+        | Error::ReadbackTimedOut { .. }
+        // No retry and no rebuild lets a backend that cannot block wait.
+        | Error::CannotWait => (FrameStatus::Failed, SurfaceLoss::Kept),
     }
 }
 
@@ -162,6 +164,7 @@ impl FaultRebuilds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::DeviceRequestRefusal;
 
     /// Each variant's status and surface loss; a variant that moves is a
     /// decision, which this table records.
@@ -174,14 +177,14 @@ mod tests {
         let cases: Vec<(Error, FrameStatus, SurfaceLoss)> = vec![
             (Error::SurfaceReplacementNeeded, NotShown, Dropped),
             (Error::DeviceLost, DeviceLost, Kept),
-            (Error::GpuUnavailable, DeviceLost, Kept),
             (
-                Error::GpuProgress {
-                    source: wgpu::PollError::Timeout,
+                Error::DeviceRequestRefused {
+                    cause: DeviceRequestRefusal::Overdue,
                 },
                 DeviceLost,
                 Kept,
             ),
+            (Error::CannotWait, Failed, Kept),
             (Error::SurfaceLost, SurfaceStale, Lost),
             (Error::SurfaceValidation, SurfaceStale, Lost),
             (Error::Timeout, Retry, Kept),

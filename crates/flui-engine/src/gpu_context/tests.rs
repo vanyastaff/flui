@@ -29,7 +29,7 @@ fn a_refusal_outlives_the_attempt_that_found_it() {
     let mut refusals = super::RebuildRefusals::default();
     // The first attempt unwinds after these.
     refusals.refuse(released, Error::IncompatibleSurface);
-    refusals.refuse(retried, Error::GpuUnavailable);
+    refusals.refuse(retried, Error::DeviceLost);
     refusals.refuse(detached, Error::IncompatibleSurface);
     // The next finishes: the released window is still without a surface.
     refusals.served(released, false);
@@ -961,7 +961,7 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     );
     assert!(matches!(
         sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::NoSupportedGpu { .. })
     ));
     let retry_at = sender.device().retry_at.expect("the next rebuild is paced");
     clock.advance(retry_at.duration_since(MonotonicClock::now(&clock)));
@@ -1671,6 +1671,25 @@ fn noop_context_with_a_wide_gamut_window(
         crate::testing::ScriptedAcquire::Timeout,
     );
     (context, slot, wide)
+}
+
+/// An answer asked for under a ticket no request carries is refused by name, on a context that
+/// asked for nothing.
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+#[test]
+fn an_answer_nobody_asked_for_is_refused_by_name() {
+    use std::num::NonZeroU64;
+
+    use crate::{error::DeviceRequestRefusal, executor::DeviceRequestId};
+
+    let (mut context, _factory) = noop_context();
+    let ticket = DeviceRequestId::new(NonZeroU64::MIN);
+    assert!(matches!(
+        context.install_requested_device(ticket),
+        Some(Err(Error::DeviceRequestRefused {
+            cause: DeviceRequestRefusal::NoRequestWaiting
+        }))
+    ));
 }
 
 /// A window that changes the formats it draws in is ordered what its frames draw with in its

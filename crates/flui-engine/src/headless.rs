@@ -1438,7 +1438,7 @@ const fn drain_wait() -> wgpu::wgt::PollType<wgpu::SubmissionIndex> {
 /// Waits for every submission on `domain`'s device and retires what it held.
 fn drain(domain: &DeviceDomain) -> Result<()> {
     readback_wait_outcome(&domain.device().poll(drain_wait()), READBACK_TIMEOUT)?;
-    domain.poll()?;
+    domain.poll();
     Ok(())
 }
 

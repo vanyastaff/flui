@@ -1653,7 +1653,9 @@ impl RasterBackend for ScriptedSlots {
             script.answered_requests.clear();
             drop(script);
             if !answered {
-                return Some(Err(Error::GpuUnavailable));
+                return Some(Err(Error::DeviceRequestRefused {
+                    cause: crate::error::DeviceRequestRefusal::NoRequestWaiting,
+                }));
             }
         }
         let takes = self.script.lock().rebuild_takes.clone();
@@ -2791,7 +2793,7 @@ impl<'a> ScriptedWindowSlot<'a> {
         self.renderer.with_testing_context(|context, _| {
             let outcome =
                 context.render(slot, stamp, scene, damage, flui_layer::TrackTime::REST)?;
-            context.collect_slot_timestamps(slot)?;
+            context.collect_slot_timestamps(slot);
             Ok(outcome)
         })
     }
@@ -2842,7 +2844,7 @@ impl<'a> ScriptedWindowSlot<'a> {
         let slot = self.slot;
         self.renderer
             .with_testing_context(|context, _| {
-                context.collect_slot_timestamps(slot)?;
+                context.collect_slot_timestamps(slot);
                 Ok(context.take_gpu_time(slot))
             })
             .expect("scripted window slot is idle")
