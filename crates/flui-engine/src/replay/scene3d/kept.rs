@@ -187,9 +187,8 @@ impl SceneImageCache {
     /// The image kept for `key` that shows `scene`, marked used by the open draw.
     ///
     /// The view handed out here is of a texture the cache owns, not the layer pool:
-    /// the composite gives it back through [`ResolvedImage::give_back`], which leaves
-    /// it with the cache on every exit, an error included, so no later acquire of the
-    /// pool can draw over an image a key still points at.
+    /// it goes on as [`ResolvedImage::Kept`], whose drop gives the pool nothing, so no
+    /// later acquire of the pool can draw over an image a key still points at.
     pub(crate) fn look_up(
         &mut self,
         key: &SceneImageKey,

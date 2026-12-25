@@ -86,9 +86,11 @@ type Home = CrossThreadMutex<Loans>;
 /// A texture the pool lent. Dropping it gives the texture back, on a frame's
 /// error and unwind as on its success.
 ///
-/// The passes of one frame run in the order they were encoded, so a texture
-/// may be lent again as soon as every pass that reads it is encoded; a handle
-/// lives at least as long as that.
+/// A texture may be lent again once every pass that reads it has its place in
+/// the frame, ahead of the passes encoded next: a handle lives at least as
+/// long as that. A 3D scene is recorded on another thread and placed later, so
+/// the surfaces it samples are held until then (ADR-0432,
+/// `Scene3dResources::held_live`).
 pub(crate) struct PooledTexture {
     /// Empty only while the handle drops.
     texture: Option<GpuTexture>,
@@ -292,7 +294,7 @@ impl TexturePool {
     /// Acquire a single-sample texture from the pool (or create a new one).
     ///
     /// Dropping the handle gives the texture back: hold it until every pass of
-    /// the frame that reads it is encoded.
+    /// the frame that reads it has its place ([`PooledTexture`]).
     #[must_use]
     pub(crate) fn acquire(
         &mut self,
@@ -528,7 +530,7 @@ mod tests {
     /// A pooled texture the pool drops, evicted or pushed out by a full
     /// pool, stays counted until the submission that may read it completes.
     ///
-    /// Red-check: drop the `dropped.add` in `evict` or in `return_texture`,
+    /// Red-check: drop the `dropped.add` in `evict` or in `take_in`,
     /// and the transient class reads 0 while submission 4 is in flight.
     #[test]
     fn a_dropped_pool_texture_stays_counted_until_its_submission_completes() {

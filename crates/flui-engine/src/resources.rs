@@ -613,7 +613,7 @@ impl GpuResources {
     }
 
     /// The frame ended: no pass holds a multisample attachment.
-    pub(crate) fn end_frame_loans(&mut self) {
+    pub(crate) fn end_sample_attachments(&mut self) {
         self.sample_attachments.end_frame();
     }
 

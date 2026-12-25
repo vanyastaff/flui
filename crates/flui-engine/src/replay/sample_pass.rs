@@ -613,13 +613,12 @@ fn four_sample_attachment(
                 resource: wgpu::BindingResource::TextureView(scratch.view()),
             }],
         });
-        let seed = Seed {
-            pipeline: sample_seed.pipeline.clone(),
-            bind_group,
-        };
         // The copy and the seeding draw are encoded before any later pass
         // that takes the scratch from the pool again, so it goes back now.
-        seed
+        Seed {
+            pipeline: sample_seed.pipeline.clone(),
+            bind_group,
+        }
     });
     Ok(FourSample::Granted(Granted {
         attachment,

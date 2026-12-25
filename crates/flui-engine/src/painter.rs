@@ -438,7 +438,7 @@ impl FramePainter {
         // Rewinding per `render` would alias a backdrop-flush uniform with a
         // final-render uniform in the same frame (`UniformPool::reset_frame`).
         self.resources.uniform_pool_mut().reset_frame();
-        self.resources.end_frame_loans();
+        self.resources.end_sample_attachments();
         // After the final submit every pooled buffer is free, and an object a
         // holder drops stays counted until the submissions that read it
         // finish, so the pass never frees memory the frame in flight reads.
