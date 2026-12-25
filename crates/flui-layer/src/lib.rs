@@ -107,8 +107,9 @@ pub use flui_foundation::LayerId;
 pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
-    FollowerLayer, ImageFilterLayer, Layer, LeaderClip, LeaderLayer, MeshSurfaceLayer, Motion,
-    OffsetLayer, OpacityLayer, PictureLayer, SemanticLabel, ShaderMaskLayer, TransformLayer,
+    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LeaderClip, LeaderLayer,
+    MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, PictureLayer, SemanticLabel,
+    ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]

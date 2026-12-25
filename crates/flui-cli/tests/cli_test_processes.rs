@@ -227,6 +227,8 @@ fn a_test_does_not_outlive_a_killed_flui() {
     let pid_file = package.path().join("left.pid");
     let deadline = Instant::now() + Duration::from_secs(60);
     while std::fs::read_to_string(&pid_file).map_or(true, |id| id.trim().is_empty()) {
+        let ended = flui.try_wait().expect("it is this process's child");
+        assert_eq!(ended, None, "flui ended before the test that hangs started");
         assert!(
             Instant::now() < deadline,
             "the test that hangs did not start"

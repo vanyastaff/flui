@@ -3,14 +3,14 @@
 //! answers kept aside.
 //!
 //! A [`Transport`] carries that conversation: a local socket to a launched or attached
-//! app ([`socket`]), a web app's page export reached through the Chrome lane's BiDi session
-//! (`bidi`, feature `chrome`), or the headless target's agent served in process (`in_process`,
+//! app ([`socket`]), a web app's page export reached through the Chrome lane's session
+//! (`page`, feature `chrome`), or the headless target's agent served in process (`in_process`,
 //! feature `headless`). It is private: front ends see the `Driver`.
 
-#[cfg(feature = "chrome")]
-pub(crate) mod bidi;
 #[cfg(feature = "headless")]
 pub(crate) mod in_process;
+#[cfg(feature = "chrome")]
+pub(crate) mod page;
 #[cfg(any(unix, windows))]
 pub(crate) mod socket;
 #[cfg(any(unix, windows))]

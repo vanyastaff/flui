@@ -103,7 +103,7 @@ fn standing(items: &[Item], at: TrackTime) -> Vec<Item> {
                 Effect::from(TransformLayer::moving(moving.sample(at).0))
             }
             Layer::Opacity(fading) if fading.track().is_some() => {
-                Effect::from(OpacityLayer::new(fading.alpha_at(at)))
+                Effect::from(OpacityLayer::new(fading.composite_at(at).alpha()))
             }
             _ => layer.clone(),
         };

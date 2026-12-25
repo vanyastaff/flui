@@ -535,8 +535,13 @@ impl Walk<'_> {
                 }
             }
             Layer::Opacity(opacity) => {
-                let identity = opacity.alpha() >= 1.0 && opacity.blend() == BlendMode::SrcOver;
-                if !identity {
+                let composite = opacity.composite();
+                if composite.reaches_past_its_content() {
+                    // It changes what is painted wherever its clips allow, where the group is
+                    // empty too. Under any other mode the marks inside tell where.
+                    self.push(None, Mark::Other(ContrastUnknown::UnresolvedEffect), scope);
+                }
+                if !composite.draws_as_recorded() {
                     inner.effect = inner.effect.unresolved();
                 }
             }

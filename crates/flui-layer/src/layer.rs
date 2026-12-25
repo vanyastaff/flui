@@ -45,7 +45,7 @@ pub use image_filter::ImageFilterLayer;
 pub use leader::LeaderLayer;
 pub use mesh_surface::MeshSurfaceLayer;
 pub use offset::OffsetLayer;
-pub use opacity::OpacityLayer;
+pub use opacity::{GroupComposite, OpacityLayer};
 pub use picture::PictureLayer;
 pub use shader_mask::ShaderMaskLayer;
 pub use transform::{Motion, TransformLayer};
@@ -290,21 +290,6 @@ impl Layer {
     }
 }
 
-/// Normalises a caller-supplied alpha into `0.0..=1.0`.
-///
-/// `f64::clamp` lets `NaN` through, which would leave an `OpacityLayer`
-/// outside the range its type promises. `NaN` becomes 1.0 —
-/// the effect disappears rather than the content — and a debug build trips,
-/// since a `NaN` alpha is a caller bug.
-pub(crate) fn unit_alpha(alpha: f64) -> f64 {
-    debug_assert!(!alpha.is_nan(), "BUG: alpha must be a number in 0.0..=1.0");
-    if alpha.is_nan() {
-        1.0
-    } else {
-        alpha.clamp(0.0, 1.0)
-    }
-}
-
 macro_rules! layer_from_impls {
     (
         inline { $( $inline_variant:ident => $inline_ty:ty; )* }
@@ -384,12 +369,6 @@ mod tests {
             !picture.same_effect(&picture.clone()),
             "a leaf is no effect"
         );
-    }
-
-    #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "alpha must be a number"))]
-    fn nan_alpha_never_escapes_the_unit_range() {
-        assert_eq!(unit_alpha(f64::NAN), 1.0);
     }
 
     #[test]

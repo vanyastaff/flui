@@ -3,6 +3,7 @@
 //! pairwise-disjoint and whole in the clip the layer is composited under.
 
 use flui_foundation::geometry::Rect;
+use flui_layer::GroupComposite;
 use flui_painting::paint::BlendMode;
 
 use crate::record::command_ir::{
@@ -37,8 +38,7 @@ fn clamp_scissors(regions: &mut [ScissorRegion], parent: crate::pixel_space::Roo
 /// Composite parameters of an open layer evaluated for opacity elision.
 #[derive(Clone, Copy)]
 pub(super) struct OpacityGroup<'a> {
-    pub(super) opacity: f32,
-    pub(super) blend: BlendMode,
+    pub(super) composite: GroupComposite,
     pub(super) filters: &'a LayerFilterChain,
     pub(super) composite_clip: Option<&'a GroupClip>,
     pub(super) offscreen_items: &'a [DrawItem],
@@ -53,7 +53,7 @@ pub(super) struct OpacityGroup<'a> {
 /// child items, and drop on the first check without splicing.
 ///
 /// Non-zero `SrcOver` layers without filters or nested items elide by
-/// multiplying `opacity` directly into every instance's alpha when the layer
+/// multiplying the alpha directly into every instance's alpha when the layer
 /// holds at most 64 pairwise-disjoint `Rect`/`Circle`/`Glyph` draws contained
 /// within `composite_bounds` and whole in any `composite_clip`, which is upright
 /// rectangles or is cut by one slot.
@@ -65,8 +65,7 @@ pub(super) fn try_elide_opacity_segment(
     const AA_FRINGE_PX: f32 = 2.0;
 
     let OpacityGroup {
-        opacity,
-        blend,
+        composite,
         filters,
         composite_clip,
         offscreen_items,
@@ -74,19 +73,20 @@ pub(super) fn try_elide_opacity_segment(
         parent_scissor,
     } = group;
 
-    if segment.recording_result().is_err()
-        || !items_recording_ok(offscreen_items)
-        || !opacity.is_finite()
-        || !(0.0..=1.0).contains(&opacity)
-    {
+    if segment.recording_result().is_err() || !items_recording_ok(offscreen_items) {
         return false;
     }
 
-    if opacity <= 0.0 {
-        return blend.keeps_destination_under_transparent_source();
+    if composite.alpha() <= 0.0 {
+        return composite.is_hidden();
     }
 
-    if blend != BlendMode::SrcOver || !filters.is_empty() || !offscreen_items.is_empty() {
+    // An isolated group has a target of its own because something in it reads that target.
+    if composite.is_isolated()
+        || composite.blend() != BlendMode::SrcOver
+        || !filters.is_empty()
+        || !offscreen_items.is_empty()
+    {
         return false;
     }
 
@@ -215,6 +215,7 @@ pub(super) fn try_elide_opacity_segment(
         }
     }
 
+    let opacity = composite.alpha() as f32;
     for inst in &mut segment.rect_batch.instances {
         inst.color[3] *= opacity;
     }
@@ -582,7 +583,9 @@ mod tests {
     #[test]
     fn zero_alpha_under_clip_records_nothing_and_sub_epsilon_below_one_takes_a_layer() {
         use flui_foundation::geometry::Offset;
-        use flui_layer::{ClipRectLayer, Layer, LayerTree, OpacityLayer, PictureLayer, Scene};
+        use flui_layer::{
+            ClipRectLayer, GroupComposite, Layer, LayerTree, OpacityLayer, PictureLayer, Scene,
+        };
         use flui_painting::{Canvas, paint::BlendMode, paint::Clip};
 
         let clip_rect = Rect::from_xywh(20.0, 30.0, 80.0, 60.0);
@@ -622,7 +625,10 @@ mod tests {
             LayerTree::new(Layer::from(ClipRectLayer::new(clip_rect, Clip::HardEdge)));
         let src_zero = src_zero_tree.push_child(
             src_zero_tree.root(),
-            Layer::from(OpacityLayer::with_blend(0.0, Offset::ZERO, BlendMode::Src)),
+            Layer::from(OpacityLayer::group(
+                GroupComposite::new(0.0, BlendMode::Src),
+                Offset::ZERO,
+            )),
         );
         src_zero_tree.push_child(
             src_zero,

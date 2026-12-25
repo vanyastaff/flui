@@ -2174,7 +2174,7 @@ fn a_change_beside_a_foreground_blur_matches_a_full_frame() {
 /// their composite reached, not only under their child.
 #[test]
 fn a_removed_destination_affecting_layer_leaves_nothing_behind() {
-    use flui_layer::{ColorFilterLayer, OpacityLayer};
+    use flui_layer::{ColorFilterLayer, GroupComposite, OpacityLayer};
     use flui_painting::paint::ColorFilter;
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -2191,15 +2191,17 @@ fn a_removed_destination_affecting_layer_leaves_nothing_behind() {
     let effects = [
         (
             "opacity Src",
-            Layer::from(OpacityLayer::with_blend(1.0, Offset::ZERO, BlendMode::Src)),
+            Layer::from(OpacityLayer::group(
+                GroupComposite::new(1.0, BlendMode::Src),
+                Offset::ZERO,
+            )),
             Some([0, 0, 0, 0]),
         ),
         (
             "opacity Clear",
-            Layer::from(OpacityLayer::with_blend(
-                1.0,
+            Layer::from(OpacityLayer::group(
+                GroupComposite::new(1.0, BlendMode::Clear),
                 Offset::ZERO,
-                BlendMode::Clear,
             )),
             Some([0, 0, 0, 0]),
         ),
@@ -2271,7 +2273,7 @@ fn a_removed_destination_affecting_layer_leaves_nothing_behind() {
 ///   clip it was queued with, not over the opacity layer's whole region.
 #[test]
 fn an_effect_layer_composites_its_whole_region_with_its_mode() {
-    use flui_layer::{ClipRectLayer, OpacityLayer, ShaderMaskLayer};
+    use flui_layer::{ClipRectLayer, GroupComposite, OpacityLayer, ShaderMaskLayer};
     use flui_painting::paint::Shader;
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -2294,7 +2296,10 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
             let card = boundary(tree, root_id, Offset::new(40.0, 40.0));
             let layer = tree.push_child(
                 card,
-                Layer::from(OpacityLayer::with_blend(alpha, Offset::ZERO, blend)),
+                Layer::from(OpacityLayer::group(
+                    GroupComposite::new(alpha, blend),
+                    Offset::ZERO,
+                )),
             );
             tree.push_child(layer, red_child());
         }
@@ -2479,7 +2484,8 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
 #[test]
 fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
     use flui_layer::{
-        ClipRectLayer, ColorFilterLayer, ImageFilterLayer, OpacityLayer, ShaderMaskLayer,
+        ClipRectLayer, ColorFilterLayer, GroupComposite, ImageFilterLayer, OpacityLayer,
+        ShaderMaskLayer,
     };
     use flui_painting::paint::{ColorAdjustment, ColorMatrix};
     use flui_painting::paint::{ColorFilter, Shader};
@@ -2503,18 +2509,16 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
     let effects = [
         (
             "opacity Src",
-            vec![Layer::from(OpacityLayer::with_blend(
-                0.5,
+            vec![Layer::from(OpacityLayer::group(
+                GroupComposite::new(0.5, BlendMode::Src),
                 Offset::ZERO,
-                BlendMode::Src,
             ))],
         ),
         (
             "opacity Clear",
-            vec![Layer::from(OpacityLayer::with_blend(
-                1.0,
+            vec![Layer::from(OpacityLayer::group(
+                GroupComposite::new(1.0, BlendMode::Clear),
                 Offset::ZERO,
-                BlendMode::Clear,
             ))],
         ),
         (

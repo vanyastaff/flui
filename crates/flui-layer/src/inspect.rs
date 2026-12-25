@@ -31,7 +31,8 @@ impl Inspect for Layer {
             }
             Layer::Opacity(layer) => {
                 out.field("alpha", &layer.alpha()).unit(Unit::Fraction);
-                out.field("blend", &layer.blend());
+                out.field("blend", &layer.composite().blend());
+                out.field("isolated", &layer.composite().is_isolated());
                 out.field("offset", &layer.offset()).unit(Unit::LogicalPx);
             }
             Layer::ClipRect(layer) => {

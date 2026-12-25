@@ -9,8 +9,8 @@ use flui_painting::styling::Color;
 use super::{DamageMode, LayerDiffer};
 use crate::{
     BackdropFilterLayer, ClipRectLayer, ContentToken, DamageRect, DamageRegion, FollowerLayer,
-    FullReason, Layer, LayerId, LayerLink, LayerNode, LeaderLayer, OffsetLayer, OpacityLayer,
-    PictureLayer, ResyncReason, StampedTree, TransformLayer,
+    FullReason, GroupComposite, Layer, LayerId, LayerLink, LayerNode, LeaderLayer, OffsetLayer,
+    OpacityLayer, PictureLayer, ResyncReason, StampedTree, TransformLayer,
 };
 
 const SURFACE: (u32, u32) = (400, 400);
@@ -619,7 +619,10 @@ fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
 fn layers_that_paint_transparent_pixels_damage_everything() {
     let root = ContentToken::mint();
     let effects = [
-        Layer::from(OpacityLayer::with_blend(1.0, Offset::ZERO, BlendMode::Src)),
+        Layer::from(OpacityLayer::group(
+            GroupComposite::new(1.0, BlendMode::Src),
+            Offset::ZERO,
+        )),
         Layer::from(crate::ColorFilterLayer::new(
             flui_painting::paint::ColorFilter::Mode {
                 color: Color::BLUE,
