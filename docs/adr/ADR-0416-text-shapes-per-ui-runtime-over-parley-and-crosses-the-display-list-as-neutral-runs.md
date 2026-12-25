@@ -40,7 +40,7 @@
   (the GPU context whose painter owns the atlas), [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md)
   (decorations), [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   §4 (a restart renews the collection)
-- **Revised:** 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and that the shape cache
+- **Revised:** 2026-12-25: §1 names the text held without a layout (ADR-0533). 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and that the shape cache
   finds a text by what shapes it, without its colours and its box; its largest entry is 36 KiB, with the table of
   where a paragraph's lines may end in it
 - **Sources:** `linebender/parley@v0.13.0` (the version of the record) and
@@ -133,7 +133,8 @@ included, and a long text that is edited is cut into blocks with a layout each (
 records (§4), and answers every caret, selection, word-boundary and hit query
 (`parley_text/caret.rs`); a query never shapes. Another width keeps the shaping: the size there comes from
 the sums Parley's breaker would make of it, and Parley places the lines when something reads where they
-stand (ADR-0491). No build feature selects another shaper or
+stand (ADR-0491). A text on one line is held as its glyphs and no layout, and shaped once more for the
+first box that breaks it (ADR-0533). No build feature selects another shaper or
 measurement.
 
 - A style's family is resolved by FLUI's rule (§7) before Parley sees it.
@@ -148,8 +149,8 @@ measurement.
 - The context's shape cache finds a text by what shapes it: its characters and the sizes, fonts,
   spacing and direction of its spans, and no colour, box, alignment, line limit or ellipsis. A
   layout of a kept text in the same box, or in one its lines fit as they stand, shares the kept one
-  and its painting; any other finds its lines anew from the shaping (ADR-0491) and shapes nothing. A
-  text shaped once is remembered by its hash alone and kept the second time, and so is each further
+  and its painting; any other finds its lines anew from the shaping (ADR-0491) and shapes nothing,
+  but for the first one a text held as a label alone does not answer (ADR-0533). A text shaped once is remembered by its hash alone and kept the second time, and so is each further
   layout of it, up to 16 of one text. The cache remembers about 65 536 hashes and holds at most
   65 536 paragraphs, none above 36 KiB by its estimate. A paragraph a painter holds stays, since
   letting it go would give nothing back; of those nothing shows it keeps 32 MiB from one frame to the

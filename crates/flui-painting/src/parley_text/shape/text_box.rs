@@ -88,7 +88,7 @@ impl ParagraphLayout {
     /// Where a line that shows `width` starts in the paragraph's box: where Parley's alignment
     /// puts a line as wide that ends hard, which no justified text stretches.
     pub(super) fn line_start(&self, width: f32) -> f32 {
-        let rtl = self.shaping.layout.is_rtl();
+        let rtl = self.shaping.is_rtl();
         let free = self.alignment_width - width;
         match self.alignment {
             _ if free <= 0.0 => {

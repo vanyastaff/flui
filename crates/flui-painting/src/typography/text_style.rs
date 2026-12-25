@@ -314,7 +314,7 @@ impl TextStyle {
             && *letter_spacing == other.letter_spacing
             && *height == other.height
             && *font_family == other.font_family
-            && (rare.is_shared_with(&other.rare) || rare_eq())
+            && (rare.are_unset(&other.rare) || rare_eq())
     }
 
     /// Hashes what [`layout_affecting_eq`](Self::layout_affecting_eq) compares, without

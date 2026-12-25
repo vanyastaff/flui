@@ -123,13 +123,10 @@ impl Rare {
             + fields.shadows.as_deref().map_or(0, size_of_val)
     }
 
-    /// Whether both are the same fields, or neither sets any.
-    pub(super) fn is_shared_with(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
+    /// Whether neither sets any field, which most styles do not. One block in both says nothing of
+    /// their equality: it may hold a NaN, which equals nothing.
+    pub(super) fn are_unset(&self, other: &Self) -> bool {
+        self.0.is_none() && other.0.is_none()
     }
 
     /// These fields where they are set, `parent`'s where they are not. Allocates only where the
@@ -159,7 +156,7 @@ impl Rare {
 
 impl PartialEq for Rare {
     fn eq(&self, other: &Self) -> bool {
-        self.is_shared_with(other) || self.get() == other.get()
+        self.are_unset(other) || self.get() == other.get()
     }
 }
 
