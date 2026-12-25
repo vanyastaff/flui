@@ -34,8 +34,12 @@ fn slow(x: u32, y: u32) -> [u8; 4] {
 
 /// A texel of a picture with a detail of one texel, which a read of level zero alone would alias.
 fn detailed(x: u32, y: u32) -> [u8; 4] {
-    let alpha = if (x / 8 + y / 8) % 2 == 0 { 255 } else { 120 };
-    let checker = if (x + y) % 2 == 0 { 240 } else { 20 };
+    let alpha = if (x / 8 + y / 8).is_multiple_of(2) {
+        255
+    } else {
+        120
+    };
+    let checker = if (x + y).is_multiple_of(2) { 240 } else { 20 };
     [(x * 4) as u8, (y * 5) as u8, checker, alpha]
 }
 
@@ -553,7 +557,7 @@ fn a_close_draw_falls_back_to_the_levels_where_the_tiles_have_no_memory() {
     })
     .image();
     let mut canvas = Canvas::new();
-    canvas.draw_image(image.clone(), Rect::from_xywh(0.0, 0.0, 256.0, 192.0), None);
+    canvas.draw_image(image, Rect::from_xywh(0.0, 0.0, 256.0, 192.0), None);
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let version = writer.next_content_version().expect("a version is left");
@@ -678,7 +682,7 @@ fn an_image_with_a_gain_map_past_the_side_is_admitted_by_what_it_holds() {
         );
         let another = mapped(side);
         let mut tight = crate::resources::memory::MemoryLedger::default();
-        tight.set_explicit_budget(Some((held as u64).div_ceil(4)));
+        tight.set_explicit_budget(Some(held.div_ceil(4)));
         let admitted = cache.load_admitted(TextureKey::drawn(&another, true), &mut tight);
         assert!(admitted.is_ok(), "{side:?}: {:?}", admitted.err());
         assert!(
