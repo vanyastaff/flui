@@ -171,4 +171,26 @@ mod tests {
             );
         }
     }
+
+    /// A run keeps the plain order where it follows it, and is listed where it does not or stands
+    /// in a faded group.
+    #[test]
+    fn a_run_is_recorded_as_its_children_painted_in_turn() {
+        for (before, faded) in [(4, false), (4, true), (2, false)] {
+            let (mut each, mut whole) = (PaintedChildren::default(), PaintedChildren::default());
+            for order in [&mut each, &mut whole] {
+                order.paint_run(0..before);
+                if faded {
+                    order.scopes.push(0.5);
+                }
+            }
+            whole.paint_run(4..8);
+            for slot in 4..8 {
+                each.paint(slot);
+            }
+            let plain = before == 4 && !faded;
+            assert_eq!(whole.listed.is_none(), plain, "{before} {faded}");
+            assert_eq!(whole.into_order(8), each.into_order(8), "{before} {faded}");
+        }
+    }
 }

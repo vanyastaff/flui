@@ -470,6 +470,11 @@ every one with the scene, and a pass that fails or unwinds drops them with its s
 its retry has to walk to the flags and requests the pass took. A layout root that is poisoned
 commits the paint mark a finished layout commits, so a child over it owes paint work.
 
+A parent of more than 16 children steps over the hidden ones 16 at a time: a block holds the union of
+the kept reaches of its children (`child_blocks.rs`, ADR-0490 §5), so a repaint of a long column
+costs what it shows and one test for each block it hides. A block is of one layout of the parent; a mark or
+a forgotten reach below the parent has its blocks ask each child again.
+
 A render object that wants its hidden children skipped clips in its fragment
 (`PaintContext::with_clip_rect`), as the viewports do.
 **Asserted by:** the `paint_reach` cases of `paint_matrix`, and

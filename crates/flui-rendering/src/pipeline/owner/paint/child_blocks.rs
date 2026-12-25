@@ -217,3 +217,196 @@ impl BlockCache {
         self.parents.clear();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::generation::Generation;
+    use flui_foundation::geometry::{Point, Rect};
+
+    use super::*;
+
+    const WINDOW: Cull = Cull::To(Rect::from_min_max(Point::ZERO, Point::new(100.0, 50.0)));
+
+    fn parent() -> RenderId {
+        RenderId::new_gen(3, Generation::FIRST)
+    }
+
+    /// A row 100 units wide and 20 tall at `top`.
+    fn row(top: f64) -> Walked {
+        let ink = Rect::from_min_max(Point::new(0.0, top), Point::new(100.0, top + 20.0));
+        Walked::of(Reach::Within(ink), WINDOW)
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "a few rows")]
+    fn top(slot: usize) -> f64 {
+        slot as f64 * 20.0
+    }
+
+    /// Walks every row of `blocks`, whose parent is painted at `origin`.
+    fn walk(blocks: &mut ChildBlocks, origin: Offset) {
+        for slot in 0..blocks.children {
+            blocks.come_to(slot, origin);
+            blocks.learn(slot, row(origin.dy + top(slot)));
+        }
+    }
+
+    /// A cache that holds what one paint of `children` rows learned.
+    fn painted(children: usize) -> BlockCache {
+        let mut cache = BlockCache::default();
+        let mut blocks = cache
+            .take(parent(), children, 1, true)
+            .expect("the children fill a block");
+        walk(&mut blocks, Offset::ZERO);
+        cache.put_back(parent(), blocks);
+        cache
+    }
+
+    /// The slots a block is stepped over from, and whether it asks its children.
+    fn hidden(blocks: &ChildBlocks, origin: Offset) -> Vec<(usize, bool)> {
+        let slots = 0..blocks.children;
+        slots
+            .clone()
+            .filter_map(|slot| {
+                blocks.starting_at(slot, &slots)?;
+                match blocks.look(slot, origin, WINDOW) {
+                    BlockLook::Hidden { ask, .. } => Some((slot, ask)),
+                    BlockLook::Each => None,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_parent_of_one_block_or_fewer_holds_none() {
+        let mut cache = BlockCache::default();
+        assert!(cache.take(parent(), BLOCK, 1, false).is_none());
+        assert!(cache.take(parent(), BLOCK + 1, 1, false).is_some());
+    }
+
+    /// A block answers with the union of its children, and only while the clips hide it.
+    #[test]
+    fn the_blocks_a_clip_hides_answer_for_their_children_together() {
+        let blocks = painted(40).take(parent(), 40, 1, false).expect("blocks");
+        assert_eq!(hidden(&blocks, Offset::ZERO), [(16, false), (32, false)]);
+        let BlockLook::Hidden { walked, .. } = blocks.look(32, Offset::ZERO, WINDOW) else {
+            panic!("the last block lies below the window");
+        };
+        let ink = Rect::from_min_max(Point::new(0.0, 640.0), Point::new(100.0, 800.0));
+        assert_eq!(
+            walked,
+            Walked {
+                reach: Reach::Within(ink),
+                shown: None,
+                measurable: true
+            },
+            "the last block holds the eight rows that remain"
+        );
+        // Scrolled by 400, the rows of the second block are the ones around the window.
+        let scrolled = Offset::new(0.0, -400.0);
+        assert_eq!(hidden(&blocks, scrolled), [(0, false), (32, false)]);
+        assert_eq!(blocks.look(16, Offset::ZERO, Cull::Open), BlockLook::Each);
+    }
+
+    /// A block that moved until it only touches the clip leaves its children to be asked, since the
+    /// sums that place them round apart; one that did not move is judged as they are.
+    #[test]
+    fn a_block_that_moved_against_the_clip_is_not_stepped_over() {
+        let blocks = painted(40).take(parent(), 40, 1, false).expect("blocks");
+        let against = Offset::new(0.0, -270.0);
+        assert_eq!(blocks.look(16, against, WINDOW), BlockLook::Each);
+        let past = Offset::new(0.0, -269.0);
+        assert_ne!(blocks.look(16, past, WINDOW), BlockLook::Each);
+        let far = Offset::new(0.0, 2.0 * FARTHEST);
+        assert_eq!(blocks.look(16, far, WINDOW), BlockLook::Each);
+        let touching = Cull::To(Rect::from_min_max(Point::ZERO, Point::new(100.0, 320.0)));
+        assert_ne!(blocks.look(16, Offset::ZERO, touching), BlockLook::Each);
+    }
+
+    /// What passes through the parent has its blocks ask their children, until a paint of it ends.
+    #[test]
+    fn a_mark_through_the_parent_has_its_blocks_ask() {
+        for mark in [true, false] {
+            let mut cache = painted(40);
+            if !mark {
+                cache.unsettle(parent());
+            }
+            let blocks = cache.take(parent(), 40, 1, mark).expect("blocks");
+            assert_eq!(hidden(&blocks, Offset::ZERO), [(16, true), (32, true)]);
+            cache.put_back(parent(), blocks);
+            let blocks = cache.take(parent(), 40, 1, false).expect("blocks");
+            assert_eq!(hidden(&blocks, Offset::ZERO), [(16, false), (32, false)]);
+        }
+    }
+
+    /// Another layout, another number of children, a measure and a paint that did not end leave
+    /// nothing to step over.
+    #[test]
+    fn blocks_are_read_only_of_the_layout_and_the_paint_that_made_them() {
+        let nothing: [(usize, bool); 0] = [];
+        let after = |change: fn(&mut BlockCache), children, layout| {
+            let mut cache = painted(40);
+            change(&mut cache);
+            let blocks = cache
+                .take(parent(), children, layout, false)
+                .expect("blocks");
+            hidden(&blocks, Offset::ZERO)
+        };
+        assert_eq!(after(|_| {}, 40, 1).len(), 2);
+        assert_eq!(after(|_| {}, 40, 2), nothing);
+        assert_eq!(after(|_| {}, 41, 1), nothing);
+        assert_eq!(after(|cache| cache.forget(parent()), 40, 1), nothing);
+        assert_eq!(after(BlockCache::clear, 40, 1), nothing);
+        let unfinished = |cache: &mut BlockCache| drop(cache.take(parent(), 40, 1, false));
+        assert_eq!(after(unfinished, 40, 1), nothing);
+    }
+
+    /// A block one of whose children has no kept reach is walked, and so is one whose children the
+    /// walk did not come to one after another.
+    #[test]
+    fn a_block_holds_only_a_whole_run_of_kept_children() {
+        let mut blocks = painted(40).take(parent(), 40, 1, false).expect("blocks");
+        // Came to, with nothing learned.
+        blocks.come_to(20, Offset::ZERO);
+        assert_eq!(hidden(&blocks, Offset::ZERO), [(32, false)]);
+        for slot in 16..32 {
+            blocks.come_to(slot, Offset::ZERO);
+            if slot != 20 {
+                blocks.learn(slot, row(top(slot)));
+            }
+        }
+        assert_eq!(hidden(&blocks, Offset::ZERO), [(32, false)]);
+        for slot in (16..32).rev() {
+            blocks.come_to(slot, Offset::ZERO);
+            blocks.learn(slot, row(top(slot)));
+        }
+        assert_eq!(hidden(&blocks, Offset::ZERO), [(32, false)]);
+        for slot in 16..32 {
+            blocks.come_to(slot, Offset::ZERO);
+            blocks.learn(slot, row(top(slot)).painted_only());
+        }
+        let BlockLook::Hidden { walked, .. } = blocks.look(16, Offset::ZERO, WINDOW) else {
+            panic!("every child is known again");
+        };
+        assert!(!walked.measurable, "no measure answers for its children");
+    }
+
+    /// Slots that begin or end inside a block leave it to be walked.
+    #[test]
+    fn a_block_is_stepped_over_from_its_first_slot_to_its_last() {
+        let blocks = painted(40).take(parent(), 40, 1, false).expect("blocks");
+        assert_eq!(blocks.starting_at(16, &(0..40)), Some(16..32));
+        assert_eq!(blocks.starting_at(32, &(0..40)), Some(32..40));
+        assert_eq!(blocks.starting_at(17, &(0..40)), None);
+        assert_eq!(blocks.starting_at(16, &(16..31)), None);
+        assert_eq!(blocks.starting_at(40, &(0..41)), None);
+    }
+
+    #[test]
+    fn the_blocks_of_a_parent_that_left_the_tree_go_with_it() {
+        let mut cache = painted(40);
+        let mut removed = SlotSet::default();
+        removed.insert(parent());
+        cache.evict(&removed);
+        assert!(cache.parents.is_empty());
+    }
+}

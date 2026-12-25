@@ -340,4 +340,38 @@ mod tests {
             assert_eq!(stack, [7], "{order:?} gave its words back");
         }
     }
+
+    /// A run is recorded as its slots painted one by one are, after any order.
+    #[test]
+    fn a_run_of_slots_is_painted_as_each_of_them_in_turn() {
+        for before in [&[][..], &[0, 1], &[8, 9], &[0, 9], &[5], &[3, 1, 3]] {
+            let run = 4..8;
+            let (mut stack, mut stepped) = (Vec::new(), Vec::new());
+            let (mut each, mut whole) = (PaintedSlots::default(), PaintedSlots::default());
+            let mut order = PaintedChildren::default();
+            let mut painted = Vec::new();
+            for &slot in before {
+                each.paint(&mut stack, 10, painted.iter().copied(), slot);
+                whole.paint(&mut stepped, 10, painted.iter().copied(), slot);
+                order.paint(slot);
+                painted.push(slot);
+            }
+            whole.paint_run(&mut stepped, 10, &order, run.clone());
+            order.paint_run(run.clone());
+            for slot in run {
+                each.paint(&mut stack, 10, painted.iter().copied(), slot);
+                painted.push(slot);
+            }
+            assert!(order.slots().eq(painted.iter().copied()), "{before:?}");
+            for slot in 0..10 {
+                assert_eq!(
+                    whole.paint(&mut stepped, 10, order.slots(), slot),
+                    each.paint(&mut stack, 10, painted.iter().copied(), slot),
+                    "slot {slot} after {before:?}"
+                );
+                order.paint(slot);
+                painted.push(slot);
+            }
+        }
+    }
 }
