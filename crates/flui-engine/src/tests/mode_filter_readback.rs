@@ -217,11 +217,7 @@ fn a_filtered_image_is_what_the_filter_layer_over_it_draws() {
         ("translucent with a range", ranged),
         (
             "straight",
-            crate::tests::support::walked(crate::tests::support::half_float_image(
-                5,
-                5,
-                &texels(140),
-            )),
+            crate::tests::support::half_float_image(5, 5, &texels(140)),
         ),
     ] {
         for filter in filters {

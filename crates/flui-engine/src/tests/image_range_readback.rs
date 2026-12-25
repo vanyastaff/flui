@@ -358,7 +358,7 @@ fn the_cubic_clamps_its_alpha_on_a_float_target() {
         ("sampled", Image::from_rgba8(8, 8, bytes.clone())),
         (
             "walked",
-            crate::tests::support::walked(crate::tests::support::half_float_image(8, 8, &bytes)),
+            crate::tests::support::half_float_image(8, 8, &bytes),
         ),
     ] {
         let drawn = target.frame(4.0, |painter| {

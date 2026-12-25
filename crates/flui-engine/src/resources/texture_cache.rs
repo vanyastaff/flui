@@ -65,7 +65,7 @@ use flui_foundation::IdExhausted;
 mod rows;
 mod tiles;
 
-use rows::{alpha_uploaded, append_row, premultiply, write_in_bands, write_with_repeats};
+use rows::{alpha_uploaded, append_row, premultiply_rgba8, write_in_bands, write_with_repeats};
 pub(crate) use tiles::{TILE_APRON, TileGrid, TileLayout};
 
 /// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
@@ -170,8 +170,8 @@ impl TextureKey {
         Self::drawn(image, false)
     }
 
-    /// The key of the texture a draw of `image` reads: its texels premultiplied, so that the
-    /// sampler interpolates them. A `KTX2` image has one texture, with the levels it carries,
+    /// The key of the texture a draw of `image` reads: its `RGBA8` texels premultiplied, so that
+    /// the sampler interpolates them. A `KTX2` image has one texture, with the levels it carries,
     /// and is premultiplied but where the device samples its blocks; a decoded image has a
     /// one-level texture and, once `mip_chain` asks for it, a separate one with a chain, on an
     /// atlas page of levels or of its own.
@@ -181,10 +181,8 @@ impl TextureKey {
     pub(crate) fn drawn(image: &Image, mip_chain: bool) -> Self {
         Self {
             premultiplied: match image.content() {
-                #[cfg(test)]
-                _ if crate::tests::support::is_walked(image) => false,
                 ImageContent::Ktx2(ktx2) => !ktx2.is_opaque(),
-                _ => true,
+                _ => image.pixels() == ImagePixels::Rgba8,
             },
             own: false,
             ..Self::as_given(image, mip_chain)
@@ -220,7 +218,7 @@ impl TextureKey {
     /// fragment program and a 3D material.
     ///
     /// It is the key of [`Self::drawn`] too for an opaque `KTX2` image, which says so before its
-    /// texels are read.
+    /// texels are read, and for an image wider than sRGB whose chain needs no texel past its own.
     pub(crate) fn as_given(image: &Image, mip_chain: bool) -> Self {
         Self {
             image: image.clone_handle(),
@@ -1125,7 +1123,7 @@ impl TextureCache {
                 let alpha = alpha_uploaded(ImagePixels::Rgba8, data, id.premultiplied);
                 let mut texels = Cow::Borrowed(data);
                 if alpha == TexelAlpha::Premultiplied {
-                    premultiply(ImagePixels::Rgba8, texels.to_mut());
+                    premultiply_rgba8(texels.to_mut());
                 }
                 atlas.upload_image(&self.queue, image_id, &texels);
                 let (atlas_w, atlas_h) = atlas.dimensions();
@@ -1253,7 +1251,7 @@ impl TextureCache {
                     let at = row.min(height - 1) as usize * row_bytes;
                     let own = &data[at..at + row_bytes];
                     append_row(band, own, pixels.bytes_per_pixel(), repeats);
-                    premultiply(pixels, &mut band[start..]);
+                    premultiply_rgba8(&mut band[start..]);
                 },
             );
         } else {
@@ -1351,7 +1349,7 @@ impl TextureCache {
                 let blocks_y = phys_h / bh;
                 let mut texels = Cow::Borrowed(level.bytes());
                 if alpha == TexelAlpha::Premultiplied {
-                    premultiply(ImagePixels::Rgba8, texels.to_mut());
+                    premultiply_rgba8(texels.to_mut());
                 }
                 self.queue.write_texture(
                     TexelCopyTextureInfo {
@@ -1436,7 +1434,7 @@ impl TextureCache {
                 None => self.decode_ktx2_level(ktx2, mip_idx)?,
             };
             if alpha == TexelAlpha::Premultiplied {
-                premultiply(ImagePixels::Rgba8, &mut rgba);
+                premultiply_rgba8(&mut rgba);
             }
             self.queue.write_texture(
                 TexelCopyTextureInfo {
@@ -1813,7 +1811,7 @@ mod tests {
                 .flat_map(|channel| [channel, 255 - channel, channel ^ 0x55, alpha])
                 .collect();
             let straight = texels.clone();
-            premultiply(ImagePixels::Rgba8, &mut texels);
+            premultiply_rgba8(&mut texels);
             for (given, texel) in straight.as_chunks::<4>().0.iter().zip(texels.as_chunks().0) {
                 let expected = [0, 1, 2].map(|at| {
                     let product = f64::from(given[at]) * f64::from(alpha);
@@ -1821,56 +1819,6 @@ mod tests {
                 });
                 let [red, green, blue, kept] = *texel;
                 assert_eq!(([red, green, blue], kept), (expected, alpha), "{given:?}");
-            }
-        }
-    }
-
-    /// A premultiplied half is the nearest one to its product with the alpha, for every finite
-    /// half of either sign under alphas from none to one, and the alpha stays. Under an alpha of
-    /// one each half stays as it is.
-    ///
-    /// Red-check: leave out the rounding constant, or the two powers of two, and a half differs.
-    #[test]
-    fn a_premultiplied_half_is_the_nearest_one() {
-        const ONE: u16 = 0x3C00;
-        const INFINITY: u16 = 0x7C00;
-        let value = |half: u16| {
-            let [exponent, mantissa] = [(half >> 10) & 0x1F, half & 0x03FF].map(f64::from);
-            let magnitude = if exponent == 0.0 {
-                mantissa * 2_f64.powi(-24)
-            } else {
-                (1024.0 + mantissa) * 2_f64.powi(exponent as i32 - 25)
-            };
-            if half & 0x8000 == 0 {
-                magnitude
-            } else {
-                -magnitude
-            }
-        };
-        // None, the least half, the least normal one, a code of 255, a third, a half, the last
-        // before one, and one.
-        for alpha in [0, 1, 0x0400, 0x1C04, 0x3555, 0x3800, 0x3BFF, ONE] {
-            let halves: Vec<u16> = (0..INFINITY)
-                .flat_map(|half| [half, half | 0x8000, INFINITY - 1 - half, alpha])
-                .collect();
-            let mut texels: Vec<u8> = halves.iter().flat_map(|half| half.to_le_bytes()).collect();
-            // A texel fewer than the runs of the loop hold, so that its last one is short.
-            texels.truncate(texels.len() - 8);
-            premultiply(ImagePixels::Rgba16Float, &mut texels);
-            let scaled = texels.as_chunks().0.iter().copied().map(u16::from_le_bytes);
-            for (at, (given, scaled)) in halves.iter().copied().zip(scaled).enumerate() {
-                if at % 4 == 3 || alpha == ONE {
-                    assert_eq!(scaled, given, "alpha {alpha:#06x}");
-                    continue;
-                }
-                let product = value(given) * value(alpha);
-                let step = value((scaled & 0x7FFF) + 1) - value(scaled & 0x7FFF);
-                // A product under the least normal half is rounded twice, first to 1/8192 of a
-                // step.
-                assert!(
-                    (value(scaled) - product).abs() <= step * (0.5 + 1.0 / 8192.0),
-                    "{given:#06x} under {alpha:#06x}: {scaled:#06x}"
-                );
             }
         }
     }

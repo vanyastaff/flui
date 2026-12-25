@@ -54,7 +54,7 @@ fn bc3_is_opaque(block: &[u8; 16]) -> bool {
             // Six values: index 6 is zero, whatever the ends are.
             (0..16).all(|at| bits(u128::from_le_bytes(*block), 16 + at * 3, 3) != 6)
         }
-        (0, 255) | (255, 0) | (255, _) | (_, 255) => super::decode_bc4_channel(&block[..8])
+        (255, _) | (_, 255) => super::decode_bc4_channel(&block[..8])
             .iter()
             .all(|alpha| *alpha == 255),
         (first, second) => {

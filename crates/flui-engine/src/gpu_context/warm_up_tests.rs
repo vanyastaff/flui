@@ -30,7 +30,7 @@ use crate::ProgramDraws;
 use crate::executor::{RasterBackend, SlotId, SlotMint};
 use crate::gpu_context::pipeline_warmup::Order;
 use crate::shaders::keys::{BlendSources, COEFFICIENT_MODES, PipelineKey};
-use crate::tests::support::{half_float_image, walked};
+use crate::tests::support::half_float_image;
 
 pub(super) const SIDE: u32 = 96;
 pub(super) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -196,7 +196,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
     // (ADR-0501 §1).
     let images = [
         image.clone(),
-        walked(half_float_image(4, 4, &[255, 0, 0, 128].repeat(16))),
+        half_float_image(4, 4, &[255, 0, 0, 128].repeat(16)),
     ];
     let triangle = || {
         vec![
@@ -1065,7 +1065,7 @@ fn an_image_of_bytes_draws_with_one_pipeline_at_every_quality() {
         .clone()
         .try_with_range(ImageRange::Hdr)
         .expect("decoded pixels take a range");
-    let straight = walked(half_float_image(4, 4, &bytes));
+    let straight = half_float_image(4, 4, &bytes);
     for (image, expected) in [
         (glass, [1, 0, 0]),
         (ranged, [0, 1, 0]),

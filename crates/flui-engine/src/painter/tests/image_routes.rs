@@ -15,15 +15,10 @@ use flui_painting::{
     styling::Color,
 };
 
-/// `texel` over a `side` by `side` image in each form a draw reads: in bytes, in half floats,
-/// and in half floats whose texels the shader walks.
-fn in_each_form(side: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> [Image; 3] {
+/// `texel` over a `side` by `side` image, in bytes and in half floats.
+fn in_bytes_and_floats(side: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> [Image; 2] {
     let texels = Texels::new(side, side, texel);
-    [
-        texels.image(),
-        texels.half_floats(),
-        crate::tests::support::walked(texels.half_floats()),
-    ]
+    [texels.image(), texels.half_floats()]
 }
 
 /// A picture of smooth and sharp parts, opaque but for the texel at `(0, 0)`: a gradient
@@ -101,8 +96,8 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
             ),
         ];
         let pictures = [
-            ("lines", in_each_form(side, lines(side))),
-            ("glass", in_each_form(side, glass(side))),
+            ("lines", in_bytes_and_floats(side, lines(side))),
+            ("glass", in_bytes_and_floats(side, glass(side))),
         ];
         // One painter, so that each picture is uploaded once.
         let mut painter = painter(&device, &queue);
@@ -111,7 +106,7 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
                 for quality in qualities {
                     for (picture, images) in &pictures {
                         let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
-                        let [bytes, floats, walked] = images.each_ref().map(|image| {
+                        let [sampled, walked] = images.each_ref().map(|image| {
                             render(
                                 &mut painter,
                                 &device,
@@ -126,22 +121,19 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
                             )
                             .pixels
                         });
+                        let worst = sampled
+                            .iter()
+                            .zip(&walked)
+                            .map(|(one, other)| one.abs_diff(*other))
+                            .max();
                         // The sampler rounds its weights to eight bits, and the levels of a
                         // chain of bytes are rounded once each.
-                        for (form, sampled) in [("bytes", &bytes), ("half floats", &floats)] {
-                            let worst = sampled
-                                .iter()
-                                .zip(&walked)
-                                .map(|(one, other)| one.abs_diff(*other))
-                                .max();
-                            assert!(
-                                worst <= Some(3),
-                                "{side} {picture} {placed} {cut} {quality:?} in {form}: \
-                                 {worst:?} codes apart"
-                            );
-                        }
                         assert!(
-                            walked
+                            worst <= Some(3),
+                            "{side} {picture} {placed} {cut} {quality:?}: {worst:?} codes apart"
+                        );
+                        assert!(
+                            sampled
                                 .as_chunks::<4>()
                                 .0
                                 .iter()
@@ -158,9 +150,9 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
 }
 
 /// The sampler reads an image that is opaque, which a `KTX2` image says by its format or its
-/// blocks, and one whose texels the upload premultiplies: in the atlas, in a texture of its own,
-/// in tiles and in a mip chain, from bytes, from half floats and from a plain or a decoded `KTX2`
-/// image, with a range or without. The walk is left with blocks the device samples of which one
+/// blocks, and one whose bytes the upload premultiplies: in the atlas, in a texture of its own, in
+/// tiles and in a mip chain, from bytes and from a plain or a decoded `KTX2` image, with a range
+/// or without. The walk is left with half floats and with blocks the device samples, of which one
 /// lets light through. The entry of a shader that takes the texels as they are given is never
 /// premultiplied, and the one of a shader that tiles the image is the draw's, unless that is in
 /// the atlas.
@@ -226,17 +218,12 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
             Premultiplied,
         ),
         ("half floats", none, floats(255), Opaque),
-        (
-            "half floats, one texel glass",
-            none,
-            floats(254),
-            Premultiplied,
-        ),
+        ("half floats, one texel glass", none, floats(254), Straight),
         (
             "half floats under a range, one texel glass",
             none,
             hdr(floats(254)),
-            Premultiplied,
+            Straight,
         ),
         (
             "opaque half floats under a range",
@@ -439,24 +426,31 @@ fn a_chained_image_takes_whole_cells_within_the_devices_side() {
 }
 
 /// A draw at a scale between two levels shows each by its share, over the levels a `KTX2` image
-/// brings: the sampler where they are opaque or premultiplied, the walk where they are neither.
+/// brings: the sampler where they are opaque or premultiplied, the walk over translucent blocks,
+/// which are decoded for the sampler where the device has no `BC3`.
 ///
 /// Red-check: leave the share out of `read_point` in `texture_image.wgsl`, or mix the two levels
-/// the other way, and a colour is a level's own.
+/// the other way, and a colour is a level's own; multiply no plain level in
+/// `TextureCache::upload_ktx2_texture`, and one is as bright as if it were opaque.
 #[test]
 fn a_scale_between_two_levels_mixes_them() {
     let (device, queue) = test_device_and_queue();
     let mut painter = painter(&device, &queue);
-    for (alpha, is_walked) in [(255, false), (100, false), (100, true)] {
+    let plain = |alpha: u8| {
         let level = |side: usize, texel: [u8; 4]| texel.repeat(side * side);
         let levels = [level(64, [255, 0, 0, alpha]), level(32, [0, 0, 255, alpha])];
-        let encoded = Ktx2Image::encode(Ktx2Format::Rgba8Unorm, 64, 64, &levels).expect("encodes");
+        Ktx2Image::encode(Ktx2Format::Rgba8Unorm, 64, 64, &levels).expect("encodes")
+    };
+    let blocks = |alpha: u8| {
+        let block =
+            |[low, high]: [u8; 2]| [alpha, alpha, 0, 0, 0, 0, 0, 0, low, high, 0, 0, 0, 0, 0, 0];
+        // Red and blue in five bits, six of green between them.
+        let levels = [block([0, 0xF8]).repeat(256), block([0x1F, 0]).repeat(64)];
+        Ktx2Image::encode(Ktx2Format::Bc3RgbaUnorm, 64, 64, &levels).expect("encodes")
+    };
+    for (alpha, encoded) in [(255, plain(255)), (100, plain(100)), (100, blocks(100))] {
         let image = Image::from_ktx2_bytes(&encoded).expect("parses");
-        let image = if is_walked {
-            crate::tests::support::walked(image)
-        } else {
-            image
-        };
+        let format = Ktx2Image::parse(&encoded).expect("parses").format();
         for side in [60_u32, 54, 45, 38] {
             let paint = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::Medium);
             let extent = f64::from(side);
@@ -479,7 +473,7 @@ fn a_scale_between_two_levels_mixes_them() {
             for (channel, expected) in expected.into_iter().enumerate() {
                 assert!(
                     (f64::from(shown[channel]) - expected).abs() <= 3.0,
-                    "{side} pixels, alpha {alpha}, walked {is_walked}: {shown:?} at {share:.3}"
+                    "{side} pixels, {format:?}, alpha {alpha}: {shown:?} at {share:.3}"
                 );
             }
         }
