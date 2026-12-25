@@ -93,11 +93,13 @@ impl PageHandle {
         self.mounted()
     }
 
-    /// Whether this route is on top of its navigator.
+    /// Whether this route is on top of its navigator and, for a navigator
+    /// built in another route's page (an `Outlet`'s, for one), whether that
+    /// page is on top of its own, up to the outermost navigator.
     #[must_use]
     pub fn is_current(&self) -> bool {
         self.mounted()
-            .is_some_and(|navigator| navigator.current() == Some(self.route))
+            .is_some_and(|navigator| super::back_root::is_shown_on_top(&navigator, self.route))
     }
 
     /// Whether a route sits below this one for a pop to return to: Flutter's
@@ -113,8 +115,9 @@ impl PageHandle {
     /// what a back button and the system back key do.
     ///
     /// Returns whether the request was handled. `false` when this route is
-    /// not on top (a popup covers it, or it is gone), when it is a Router's
-    /// last page, or while the UI runtime builds (ADR-0330 §3).
+    /// not current (a popup covers it or its host page, or it is gone), when
+    /// it is a Router's last page, or while the UI runtime builds (ADR-0330
+    /// §3).
     pub fn maybe_pop(&self) -> bool {
         match self.current() {
             Ok(Some(navigator)) => navigator.maybe_pop(),
@@ -130,7 +133,7 @@ impl PageHandle {
     /// [`PageError::DuringBuild`] while the UI runtime builds, and
     /// [`PageError::Gone`] once the route has left its navigator.
     ///
-    /// `Ok(false)` when the route is present but not on top, or is a Router's
+    /// `Ok(false)` when the route is present but not current, or is a Router's
     /// last page; nothing is popped.
     pub fn pop(&self) -> Result<bool, PageError> {
         Ok(self.current()?.is_some_and(|navigator| navigator.pop()))
@@ -206,10 +209,11 @@ impl PageHandle {
     }
 
     /// [`editable`](Self::editable), and the navigator only while this route
-    /// is on top of it.
+    /// is current ([`is_current`](Self::is_current)): a page under a covered
+    /// host page does not act (ADR-0330 §3).
     fn current(&self) -> Result<Option<NavigatorHandle>, PageError> {
         let navigator = self.editable()?;
-        Ok((navigator.current() == Some(self.route)).then_some(navigator))
+        Ok(super::back_root::is_shown_on_top(&navigator, self.route).then_some(navigator))
     }
 }
 
@@ -250,7 +254,8 @@ pub enum PageError {
 /// It also holds what the handle answered when the route's entry built, so a
 /// dependent rebuilds when the route becomes or stops being current, or gains
 /// or loses the route below it: the navigator rebuilds a route's entry each
-/// time it tells the route of a new neighbour.
+/// time it tells the route of a new neighbour, and an entry of a navigator built in
+/// another page depends on that page's scope.
 pub(crate) struct PageScope {
     page: PageHandle,
     status: PageStatus,

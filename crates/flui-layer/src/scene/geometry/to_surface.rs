@@ -379,6 +379,12 @@ mod tests {
                 0.0,
                 1.0,
             ),
+            (
+                "the same lean of a pixel past the cut already",
+                plane([1e200, 1e200, 0.0, 1e-200]),
+                0.5,
+                f64::INFINITY,
+            ),
         ] {
             assert_eq!(ToSurface::of(&map).turned(held), turned, "{named}");
         }

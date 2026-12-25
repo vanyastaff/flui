@@ -51,7 +51,7 @@ mod page_route;
 mod page_transitions;
 mod parallax_transition;
 mod pop_scope;
-mod result;
+pub(crate) mod result;
 mod route;
 mod route_keys;
 pub(crate) mod subtree;

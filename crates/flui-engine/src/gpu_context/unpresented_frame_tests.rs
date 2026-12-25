@@ -1,0 +1,153 @@
+//! On Vulkan, a window whose frame fails before its present configures its surface before
+//! it asks for another image ([`OwedConfigures`]). The order of the calls is
+//! `surface_acquisition_tests`', and a window that shows frames again after
+//! such ones is `tests/window_present.rs`'.
+//!
+//! [`OwedConfigures`]: crate::surface::present::OwedConfigures
+
+use std::sync::atomic::Ordering;
+
+use flui_foundation::FrameStamp;
+use flui_foundation::geometry::{DeviceSize, Rect};
+use flui_foundation::panic::{FirstPanic, discard_payload};
+use flui_layer::{DamageRegion, FullReason, Scene, SceneBuilder};
+use flui_painting::{Canvas, paint::Paint, styling::Color};
+
+use super::GpuContext;
+use super::tests::{
+    configures_refused, drawn_frame, frame_after, noop_context_with_a_scripted_window,
+    square_and_glyph, window_frame,
+};
+use crate::error::Error;
+use crate::executor::{PresentOutcome, RasterBackend, SlotId};
+use crate::testing::{AcquireScript, RefusedCalls, ScriptedAcquire};
+
+/// A window whose surface lends an image whenever it is asked.
+struct Lending {
+    context: GpuContext,
+    slot: SlotId,
+    refused: RefusedCalls,
+    frame: FrameStamp,
+}
+
+impl Lending {
+    fn open() -> Self {
+        Self::over(AcquireScript::new([], ScriptedAcquire::Success))
+    }
+
+    fn over(script: AcquireScript) -> Self {
+        let (context, slot, _window, refused) = noop_context_with_a_scripted_window(script);
+        Self {
+            context,
+            slot,
+            refused,
+            frame: drawn_frame(),
+        }
+    }
+
+    fn frame(&mut self, scene: &Scene) -> crate::error::Result<PresentOutcome> {
+        self.frame = frame_after(self.frame);
+        let whole = DamageRegion::Full(FullReason::FirstFrame);
+        window_frame(&mut self.context, self.slot, self.frame, scene, whole).0
+    }
+
+    /// A frame the engine refuses once it has its image: its layers nest too deep.
+    fn fails(&mut self) {
+        let mut builder = SceneBuilder::new();
+        for _ in 0..70 {
+            builder.push_opacity(0.5);
+        }
+        let mut canvas = Canvas::new();
+        let square = Rect::from_ltrb(0.0, 0.0, 8.0, 8.0);
+        canvas.draw_rect(square, &Paint::fill(Color::rgb(255, 0, 0)));
+        builder.add_picture(canvas.finish());
+        for _ in 0..70 {
+            builder.pop();
+        }
+        let answered = self.frame(&builder.build());
+        assert!(
+            matches!(
+                answered,
+                Err(Error::PreparedResourceLimit {
+                    resource: "effect nesting",
+                    ..
+                })
+            ),
+            "{answered:?}"
+        );
+    }
+
+    fn presents(&mut self) {
+        let answered = self.frame(&square_and_glyph());
+        assert!(
+            matches!(answered, Ok(PresentOutcome::Presented)),
+            "{answered:?}"
+        );
+    }
+
+    /// The configures of the surface since the last question.
+    fn configures(&self) -> usize {
+        configures_refused(&self.refused)
+    }
+}
+
+/// Each frame that fails with an image in hand costs the frame after it one
+/// configure, and a frame that presents costs the next one none.
+///
+/// Red-check: leave `OwedConfigures::has_an_image_out` false at the acquisition
+/// and the frames after the failed ones configure nothing.
+#[test]
+fn a_frame_configures_its_surface_only_after_one_that_failed() {
+    let mut window = Lending::open();
+    window.fails();
+    assert_eq!(window.configures(), 0);
+    window.fails();
+    assert_eq!(window.configures(), 1);
+    window.presents();
+    assert_eq!(window.configures(), 1);
+    window.presents();
+    assert_eq!(window.configures(), 0);
+}
+
+/// A resize after a frame that failed makes the new swap chain the next frame
+/// is owed, so the frame configures nothing itself.
+///
+/// Red-check: drop `OwedConfigures::configured` from `WindowSlot::commit` and the
+/// frame configures the surface a second time.
+#[test]
+fn a_resize_after_a_frame_that_failed_is_the_configure_it_owes() {
+    let mut window = Lending::open();
+    window.fails();
+    window
+        .context
+        .resize(window.slot, DeviceSize::new(64, 48))
+        .expect("the size is within the device's limit");
+    assert_eq!(window.configures(), 1);
+    window.presents();
+    assert_eq!(window.configures(), 0);
+}
+
+/// The image of a frame that unwinds is dropped once the unwind is caught, since wgpu gives
+/// none back to a Direct3D 12 swap chain that a panicking thread drops.
+///
+/// Red-check: hold the image in `WindowSlot::draw_and_present` and not in
+/// `WindowSlot::present`, and the unwinding thread drops it.
+#[test]
+fn a_frame_that_unwinds_gives_its_image_back_outside_the_unwind() {
+    let script = AcquireScript::new([], ScriptedAcquire::Success);
+    let dropped_by_an_unwind = script.dropped_by_an_unwind();
+    let mut window = Lending::over(script);
+    window.context.panic_in_next_frame();
+    let mut caught = FirstPanic::new();
+    let answered = caught.contain(|| window.frame(&square_and_glyph()).is_ok());
+    assert_eq!(answered, None, "the frame unwinds");
+    discard_payload(caught.into_payload().expect("the frame's panic"));
+    assert_eq!(dropped_by_an_unwind.load(Ordering::Relaxed), 0);
+
+    window.presents();
+    assert_eq!(
+        window.configures(),
+        1,
+        "the image was lent before the panic"
+    );
+}

@@ -1799,5 +1799,7 @@ mod shared_glyph_atlas_tests;
 mod swap_mode_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "testing"))]
+mod unpresented_frame_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod warm_up_tests;

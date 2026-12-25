@@ -468,7 +468,9 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   [ADR-0495]). A mode the driver refuses is dropped for the slot's life, and each presented frame names the
   mode it got.
 - **An acquisition reconfigures once.** What stays wrong after that is the frame's answer. A suboptimal texture
-  is presented, and its surface configured right after.
+  is presented, and its surface configured right after. On Vulkan a surface whose last frame ended without a
+  present is configured before it is asked, since wgpu gives that frame's image back to no Vulkan swap chain
+  (`OwedConfigures`).
 - **Shaders blend in extended sRGB encoding.** A surface is negotiated from HDR to wide gamut to sRGB, and any
   encoding but the working one is converted by the blit ([ADR-0256]).
 - **Backends are tried in the order of the platform's family**, each on an instance of its own: Vulkan then GLES,
@@ -552,7 +554,8 @@ what is still held stays counted.
 |---|---|
 | Unit tests beside a module | a model without a device: damage, plans, ledger, admission, geometry |
 | The executor over `testing::ScriptedSlots` | orders of commands, settlements, rebuilds and panics, without a GPU |
-| Slots on wgpu's no-op backend, with scripted acquisitions | a window's frame up to its present; no test presents to a real surface ([gap](../../docs/gaps.md#no-engine-test-presents-to-a-surface)) |
+| Slots on wgpu's no-op backend, with scripted acquisitions | a window's frame up to its present, and what each answer of its surface does to it |
+| `tests/window_present.rs`, on an X server of its own | what a window shows after a frame, over the driver's own swap chain: its pixels, its size, that it hears of a present before it, and the frame's time on the GPU (Linux) |
 | `src/tests`, with `testing` | pixels read back from a local adapter, against the exact area, a reference drawing or the general route |
 | The `golden` target | a frame of each render domain, on the one adapter `goldens.toml` names |
 | `painter_warm_path_allocation`, `warm_frame_allocations` | that recording, graph and tick of a warm frame allocate nothing outside wgpu |

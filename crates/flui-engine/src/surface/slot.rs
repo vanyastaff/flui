@@ -4,13 +4,14 @@
 //!
 //! What is keyed by the presentation lives here: the surface and the target it
 //! needs, the size the owner configured, the colour request and latency, the
-//! configuration the surface holds with the suboptimal episode it is in, and
+//! configuration the surface holds with the configures owed to it, and
 //! the damage and retained target of the frame protocol. Everything keyed by
 //! content (pipelines, glyphs, images, the blit pipelines) is the context's.
 
 use std::sync::Arc;
 
 use flui_foundation::FrameStamp;
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PresentGrant, SwapMode};
 use flui_layer::{DamageRegion, Scene};
 use flui_platform::{DisplayColor, FramePacing, SubpixelOrder, SurfaceTarget};
@@ -31,7 +32,7 @@ use crate::{
     surface::lease::SurfaceLease,
     surface::pacing::{FrameLatency, SwapChoice},
     surface::present::{
-        Acquired, SuboptimalEpisode, SurfaceAcquireBackend, SurfaceAcquireOutcome, SwapchainFrame,
+        Acquired, OwedConfigures, SurfaceAcquireBackend, SurfaceAcquireOutcome, SwapchainFrame,
         acquire_surface_texture_with,
     },
 };
@@ -80,10 +81,10 @@ struct Configured {
     settling: Settling,
     color: ResolvedSurfaceColor,
     supports_copy_src: bool,
-    /// Whether the surface's suboptimal episode had its configure. It is
+    /// The configures the surface is owed for the images it lent. They are
     /// this configuration's: one derived again from the surface's
     /// capabilities starts unanswered, and a released surface leaves none.
-    suboptimal: SuboptimalEpisode,
+    owed_configures: OwedConfigures,
     /// The presents the swap chain of this configuration made: each configure
     /// makes a new one.
     presents: u64,
@@ -388,7 +389,7 @@ impl WindowSlot {
                 settling: Settling::over(),
                 color,
                 supports_copy_src: false,
-                suboptimal: SuboptimalEpisode::default(),
+                owed_configures: OwedConfigures::on(wgpu::Backend::Vulkan),
                 presents: 0,
                 modes: ModeOffer {
                     pacing: FramePacing::Display,
@@ -452,7 +453,7 @@ impl WindowSlot {
                 settling: Settling::over(),
                 color,
                 supports_copy_src,
-                suboptimal: SuboptimalEpisode::default(),
+                owed_configures: OwedConfigures::on(wgpu::Backend::Vulkan),
                 presents: 0,
                 modes: ModeOffer {
                     pacing: FramePacing::Display,
@@ -622,6 +623,7 @@ impl WindowSlot {
         if let Some(configured) = self.configured.as_mut() {
             configured.config = config;
             configured.presents = 0;
+            configured.owed_configures.configured();
         }
         self.frame.surface_changed();
     }
@@ -1073,12 +1075,55 @@ impl WindowSlot {
     /// surface target with the present so the window's presentation report
     /// names it. `clock` times its steps; the acquisition is timed with the
     /// present, as the step that waits on the surface.
+    ///
+    /// The image a frame that unwinds was given is dropped once the unwind is caught:
+    /// wgpu tells the swap chain of an image it gets back only on a thread that is not
+    /// panicking, and Direct3D 12 counts one it is not told of for good, so later frames
+    /// would be drawn to another buffer than the one their present shows.
     #[expect(
         clippy::too_many_arguments,
         reason = "a frame's borrows: the slot's device, the context's painter, the scene, its stamp, and what measures it"
     )]
     fn present(
         &mut self,
+        gpu: &SlotDevice<'_>,
+        painter: &mut FramePainter,
+        offscreen: &mut SurfaceBlitter,
+        scene: &Scene,
+        frame: Option<FrameStamp>,
+        timestamps: Option<&mut crate::device::timestamps::GpuTimestamps>,
+        error_scopes: Option<&mut crate::device::error_scopes::FrameScopeCollector>,
+        clock: &mut crate::device::phases::PhaseClock,
+    ) -> Result<PresentOutcome> {
+        let mut lent = None;
+        let mut caught = FirstPanic::new();
+        let drawn = caught.contain(|| {
+            self.draw_and_present(
+                &mut lent,
+                gpu,
+                painter,
+                offscreen,
+                scene,
+                frame,
+                timestamps,
+                error_scopes,
+                clock,
+            )
+        });
+        drop(lent);
+        caught.resume();
+        drawn.expect("BUG: a contained call that did not return holds its panic")
+    }
+
+    /// The frame of [`Self::present`]. `lent` holds the image it was given until the
+    /// frame presents it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments of `present`, and where the image stays while the frame draws"
+    )]
+    fn draw_and_present(
+        &mut self,
+        lent: &mut Option<SwapchainTexture>,
         gpu: &SlotDevice<'_>,
         painter: &mut FramePainter,
         offscreen: &mut SurfaceBlitter,
@@ -1142,13 +1187,15 @@ impl WindowSlot {
                 #[cfg(all(test, feature = "testing"))]
                 configure_script: self.configure_script.as_ref(),
             },
-            &mut configured.suboptimal,
+            &mut configured.owed_configures,
         );
         clock.since(Phase::Present, acquire_started);
         let (output, after_present) = match acquired {
             Ok(Acquired::Texture(output, after_present)) => {
+                // Out of the unwind's reach before a subscriber runs.
+                let drawn_into = lent.insert(output);
                 drop(acquire_phase);
-                (output, after_present)
+                (&*drawn_into, after_present)
             }
             Ok(Acquired::Occluded) => {
                 drop(acquire_phase);
@@ -1243,6 +1290,9 @@ impl WindowSlot {
         configured.settling.count_present();
         #[cfg(feature = "testing")]
         self.presented_damage.push(damage);
+        let output = lent
+            .take()
+            .expect("BUG: a frame that drew holds the image it was given");
         // A present's failure names no present mode, whatever mode the surface
         // holds, so it is never a refusal of the mode (ADR-0462 §1): it takes
         // the path a `Fifo` present's failure takes.
@@ -1415,7 +1465,7 @@ impl WindowSlot {
             color,
             supports_copy_src,
             presents: 0,
-            suboptimal: SuboptimalEpisode::default(),
+            owed_configures: OwedConfigures::on(gpu.adapter.get_info().backend),
             modes,
         });
         self.frame.surface_changed();
@@ -1666,7 +1716,7 @@ enum SwapchainTexture {
     /// no-op surface hands out no texture, and no test can make a
     /// `wgpu::SurfaceTexture`.
     #[cfg(feature = "testing")]
-    Scripted(wgpu::Texture),
+    Scripted(crate::surface::scripted::ScriptedImage),
 }
 
 impl SwapchainTexture {
@@ -1674,7 +1724,7 @@ impl SwapchainTexture {
         match self {
             Self::Surface(output) => &output.texture,
             #[cfg(feature = "testing")]
-            Self::Scripted(texture) => texture,
+            Self::Scripted(image) => image.texture(),
         }
     }
 
@@ -1689,7 +1739,7 @@ impl SwapchainTexture {
                 queue.present_with_damage(output, damage.rects());
                 None
             }
-            Self::Scripted(texture) => Some(texture),
+            Self::Scripted(image) => Some(image.texture().clone()),
         }
     }
 
@@ -1730,22 +1780,19 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
 
     fn acquire(&mut self) -> SurfaceAcquireOutcome<Self::Frame> {
         #[cfg(feature = "testing")]
-        if let Some(answer) = self.answers.as_deref_mut().map(AcquireScript::answer) {
+        if let Some(script) = self.answers.as_deref_mut() {
+            let answer = script.answer();
             let extra_usage = if self.scripted_only_surface {
                 wgpu::TextureUsages::COPY_SRC
             } else {
                 wgpu::TextureUsages::empty()
             };
-            let texture = || {
-                SwapchainTexture::Scripted(crate::surface::scripted::scripted_surface_texture(
-                    self.gpu.device,
-                    &*self.config,
-                    extra_usage,
-                ))
+            let image = || {
+                SwapchainTexture::Scripted(script.lend(self.gpu.device, &*self.config, extra_usage))
             };
             return match answer {
-                ScriptedAcquire::Success => SurfaceAcquireOutcome::Success(texture()),
-                ScriptedAcquire::Suboptimal => SurfaceAcquireOutcome::Suboptimal(texture()),
+                ScriptedAcquire::Success => SurfaceAcquireOutcome::Success(image()),
+                ScriptedAcquire::Suboptimal => SurfaceAcquireOutcome::Suboptimal(image()),
                 ScriptedAcquire::Timeout => SurfaceAcquireOutcome::Timeout,
                 ScriptedAcquire::Occluded => SurfaceAcquireOutcome::Occluded,
                 ScriptedAcquire::Outdated => SurfaceAcquireOutcome::Outdated,

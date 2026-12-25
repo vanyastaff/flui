@@ -498,7 +498,8 @@ fn a_faulted_window_frame_is_neither_presented_nor_committed() {
         Some(0),
         "in full"
     );
-    assert_eq!(configures_refused(&refused), 0);
+    // The frame that failed had an image of the window's and did not present it.
+    assert_eq!(configures_refused(&refused), 1);
 }
 
 /// The kit's `RefusedCalls` reads the log the domain's handler keeps and

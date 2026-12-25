@@ -280,7 +280,9 @@ pub use reorderable::{
     Reorder, ReorderCause, ReorderHandles, ReorderIntent, ReorderPreview, ReorderableGrid,
     ReorderableGridState, ReorderableItem, ReorderableList, ReorderableListState,
 };
-pub use router::{Nested, Routable, Router, RouterError, RouterHandle, RouterState};
+pub use router::{
+    Nested, Outlet, OutletState, Routable, Router, RouterError, RouterHandle, RouterState,
+};
 // What `#[derive(Routable)]` expands to calls of, and the types the hidden
 // `Routable` methods name: no semver guarantee.
 #[doc(hidden)]
@@ -410,8 +412,8 @@ pub mod prelude {
         IndexedSemantics, IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth,
         KeepScreenOn, LayoutBuilder, LayoutId, LimitedBox, LinkedText, ListBody, ListView,
         Listener, Localizations, LocalizationsDelegate, Mask, MergeSemantics, MouseRegion, Nested,
-        NextFocusAction, NextFocusIntent, Offstage, Opacity, OverflowBar, OverflowBox, Overlay,
-        OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
+        NextFocusAction, NextFocusIntent, Offstage, Opacity, Outlet, OverflowBar, OverflowBox,
+        Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
         PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel, PhysicalShape,
         PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView, PreviousFocusAction,
         PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState, RawTextFormField,
