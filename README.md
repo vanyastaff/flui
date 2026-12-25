@@ -28,8 +28,7 @@
 </p>
 
 <p align="center">
-  <img alt="Pulse, a dark fitness dashboard built with FLUI: activity rings, a week of steps and a table of workouts" src="examples/showcase/tests/goldens/pulse.png" width="68%">
-  <img alt="Home, a Cupertino smart-home remote built with FLUI, with a lit 3D speaker and lamp" src="examples/showcase/tests/goldens/home.png" width="25%">
+  <img alt="Three FLUI apps on one picture: Pulse, a dark desktop dashboard with activity rings and a workout table; Trips, a Material travel screen with a carousel; Home, a Cupertino smart-home remote with a lit 3D speaker and lamp" src="examples/showcase/tests/goldens/hero.png" width="100%">
 </p>
 
 <p align="center"><sub>
@@ -102,7 +101,7 @@ This is [`examples/counter.rs`](examples/counter.rs) without its module comment.
 git clone https://github.com/vanyastaff/flui && cd flui
 cargo run --locked --example counter                     # the counter
 cargo run --locked -p flui-gallery                       # every widget, page by page
-cargo run --locked -p flui-showcase -- pulse             # the screens above: pulse, trips, home
+cargo run --locked -p flui-showcase -- hero              # the picture above; or pulse, trips, home
 ```
 
 Your own application starts from the CLI:
