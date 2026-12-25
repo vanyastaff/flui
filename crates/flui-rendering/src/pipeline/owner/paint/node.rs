@@ -10,7 +10,7 @@ use super::super::{PaintPanicSite, PipelineOwner};
 use super::caught::PassPaint;
 use super::composer::FragmentComposer;
 use super::effect_layers::own_effect_layers;
-use super::own_reach::OwnEffects;
+use super::own_reach::OwnReach;
 use super::reach::Reach;
 use super::{AnchorFrame, PaintInputs};
 use crate::storage::RenderNode;
@@ -51,7 +51,7 @@ pub(super) struct Recorded {
     pub(super) start: usize,
     pub(super) end: usize,
     /// What the walk reads of the node's own effects.
-    pub(super) own: OwnEffects,
+    pub(super) own: OwnReach,
     /// Whether the paint read its anchor: it recorded, and may have placed its
     /// children, where the anchor is, which no flag of the node follows.
     pub(super) read_anchor: bool,
@@ -293,7 +293,7 @@ impl PipelineOwner {
             render_node.paint_raw(recorder, text, children);
             let start = recorder.end();
             own_effect_layers(render_node.paint_effects(), origin, own_effects);
-            (start, OwnEffects::of(own_effects))
+            (start, OwnReach::of(own_effects))
         });
         let (start, own) = match painted {
             Ok(recorded) => {

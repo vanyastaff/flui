@@ -44,11 +44,9 @@ impl PipelineOwner {
         site: PaintSite,
         inputs: &PaintInputs<'_>,
     ) -> Look {
-        let PaintSite {
-            origin, cull, edge, ..
-        } = site;
+        let PaintSite { origin, cull, .. } = site;
         let owes = child.owes_paint_work();
-        if let Some(kept) = composer.work.reach.kept(child_id, owes, origin, cull, edge) {
+        if let Some(kept) = composer.work.reach.kept(child_id, owes, origin, cull) {
             return if kept.reach.hidden_by(cull) {
                 Look::Hidden(kept)
             } else {
@@ -64,7 +62,7 @@ impl PipelineOwner {
             return Look::MayShow;
         }
         let measured = self.measure_subtree(composer, child_id, site, inputs);
-        let measured = composer.work.reach.keep(child_id, origin, edge, measured);
+        let measured = composer.work.reach.keep(child_id, origin, measured);
         if measured.reach.hidden_by(cull) {
             Look::Hidden(measured)
         } else {
@@ -102,7 +100,6 @@ impl PipelineOwner {
             origin,
             anchor,
             cull,
-            edge,
             ..
         } = site;
         let pinned = Walked::of(Reach::Pinned, cull);
@@ -142,7 +139,7 @@ impl PipelineOwner {
         } = recorded;
         let children = render_node.children().len();
         let mut painted_children = PaintedChildren::default();
-        let mut reach = FragmentReach::new(cull, edge, own);
+        let mut reach = FragmentReach::new(cull, own);
         // Whether the walk came to something that only a paint bounds: the rest of the
         // fragment says no more.
         let stopped = 'fragment: {
@@ -174,8 +171,8 @@ impl PipelineOwner {
                         }
                         continue;
                     }
-                    FragmentOp::PushTransform(transform) => {
-                        reach.open_transform(transform.matrix());
+                    FragmentOp::PushTransform(_) => {
+                        reach.open_transform();
                         painted_children.open_transform();
                         continue;
                     }
@@ -196,13 +193,12 @@ impl PipelineOwner {
                     if child.is_repaint_boundary() {
                         break 'fragment true;
                     }
-                    let (cull, edge) = reach.clips();
+                    let cull = reach.cull();
                     let site = PaintSite {
                         origin: origin + offset_override.unwrap_or_else(|| child.offset()),
                         anchor,
                         placed_as_before: false,
                         cull,
-                        edge,
                     };
                     let measured =
                         self.measure_child(composer, child_id, child, site, children, inputs);
@@ -235,18 +231,16 @@ impl PipelineOwner {
         children: usize,
         inputs: &PaintInputs<'_>,
     ) -> Walked {
-        let PaintSite {
-            origin, cull, edge, ..
-        } = site;
+        let PaintSite { origin, cull, .. } = site;
         if children <= 1 || cull == Cull::Open {
             composer.work.reach.forget(child_id);
             return self.measure_subtree(composer, child_id, site, inputs);
         }
         let owes = child.owes_paint_work();
-        if let Some(kept) = composer.work.reach.kept(child_id, owes, origin, cull, edge) {
+        if let Some(kept) = composer.work.reach.kept(child_id, owes, origin, cull) {
             return kept;
         }
         let measured = self.measure_subtree(composer, child_id, site, inputs);
-        composer.work.reach.keep(child_id, origin, edge, measured)
+        composer.work.reach.keep(child_id, origin, measured)
     }
 }

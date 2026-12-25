@@ -40,18 +40,17 @@ fn block(rect: Rect<f64>) -> TreeNode {
     })
 }
 
-/// A child that owes nothing is left out by the reach learned of it only where a clip's edge is
-/// no wider than it was there: shrunk by a transform above, the device pixel around the child's
-/// own clip is wider, and so is what shows of the child.
+/// A child that owes nothing is left out by the reach learned of it, whatever the transform above it
+/// has become since: shrunk, a device pixel is wide enough to share with the clip what the child
+/// draws, and the clip still hides it, as in the first frame of the same tree (ADR-0539).
 ///
-/// Fails against a reach kept without its edge: the frame differs from the first frame of the
-/// same tree.
-pub(crate) fn a_transform_that_shrinks_lets_a_clean_child_reach_farther() {
+/// Fails against an edge as wide as a device pixel is under the transform: the child comes back.
+pub(crate) fn a_transform_that_shrinks_leaves_out_the_same_clean_child() {
     let mount = |scale: &Rc<Cell<f64>>| {
         let scale = Rc::clone(scale);
         let mut strips = Strips::default();
-        // Its clip leaves what starts 6 px below the clip around it: hidden where an edge is
-        // 1 px wide, in view where it is 4.
+        // Its clip leaves what starts 6 units below the clip around it, which a device pixel
+        // under a scale of a quarter is wide enough to share.
         let cut = drawn(|ctx| {
             let below = Rect::from_ltrb(0.0, 16.0, 100.0, 20.0);
             ctx.with_clip_rect(below, Clip::HardEdge, |ctx| {
@@ -81,10 +80,7 @@ pub(crate) fn a_transform_that_shrinks_lets_a_clean_child_reach_farther() {
     scale.set(0.25);
     let shrunk = stage.labels.get("shrunk").expect("it is labelled");
     stage.owner.mark_needs_paint(shrunk);
-    let shown = [
-        Rect::from_ltrb(0.0, 0.0, 10.0, 5.0),
-        Rect::from_ltrb(0.0, 0.0, 25.0, 5.0),
-    ];
+    let shown = [Rect::from_ltrb(0.0, 0.0, 25.0, 5.0)];
     assert_eq!(stage.frame(), shown);
     assert_eq!(mount(&scale).frame(), shown, "as a first paint has it");
 }
