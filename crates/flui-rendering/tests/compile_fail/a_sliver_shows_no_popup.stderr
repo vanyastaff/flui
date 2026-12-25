@@ -1,0 +1,31 @@
+error[E0080]: evaluation panicked: a render object whose `boundary` is `Boundary::Popup` stands in a box tree alone: a popup's surface shows a box
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `flui_rendering::layout::through::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<Popup>>::hit_test_raw::{constant#1}` failed here
+  |
+ ::: src/layout/through.rs
+  |
+  | /             assert!(
+  | |                 !matches!(T::HOOKS.boundary, Some(Boundary::Popup)),
+  | |                 "a render object whose `boundary` is `Boundary::Popup` stands in a box tree alone: a \
+  | |                  popup's surface shows a box"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+ --> src/layout/through.rs
+  |
+  | /         const {
+  | |             assert!(
+  | |                 !matches!(T::HOOKS.boundary, Some(Boundary::Popup)),
+  | |                 "a render object whose `boundary` is `Boundary::Popup` stands in a box tree alone: a \
+  | |                  popup's surface shows a box"
+  | |             );
+  | |         }
+  | |_________^
+
+note: the above error was encountered while instantiating `fn layout::through::<impl RenderObject<SliverProtocol> for Mounted<Popup>>::hit_test_raw`
+  --> tests/compile_fail/a_sliver_shows_no_popup.rs:16:52
+   |
+16 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Popup {}));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -350,6 +350,8 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
                  that `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in \
                  its hit test extent"
             );
+        }
+        const {
             assert!(
                 !matches!(T::HOOKS.boundary, Some(Boundary::Popup)),
                 "a render object whose `boundary` is `Boundary::Popup` stands in a box tree alone: a \

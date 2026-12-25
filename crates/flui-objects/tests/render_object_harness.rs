@@ -16203,6 +16203,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     overflow_bar,
     paragraph_overflow,
     pointer_areas,
+    popup,
     predictions,
     shown,
     single_child_viewport,
