@@ -637,9 +637,9 @@ on that platform.
 - `app_handler_obligation_table`: the same, one row per `AppHandler` method (ready, quit, reopen,
   session end with its answer, host notice, exit policy, wake deadline); a panicking method is
   contained with the first payload kept.
-- `a_platform_window_cannot_cross_a_thread` (compile-fail): sending an `Rc<dyn PlatformWindow>`,
-  an `Arc<dyn PlatformWindow>` or a `&dyn PlatformWindow` to another thread fails with `E0277`.
-  The fixture passes only while the `Send` and `Sync` supertraits are gone.
+- `assert_not_impl_any!` in `crates/flui-platform/tests/surface_target.rs`: `dyn PlatformWindow`, an
+  `Rc`, an `Arc` and a borrow of one are neither `Send` nor `Sync`, which holds only while the
+  `Send` and `Sync` supertraits are gone.
 - `a_surface_target_is_send_sync_and_unavailable_after_close`: a const assertion that the target is
   `HasWindowHandle + HasDisplayHandle + Send + Sync + 'static`, and a conformance row that after
   `closed` it answers `HandleError::Unavailable` (Android: only for a terminated window), and that

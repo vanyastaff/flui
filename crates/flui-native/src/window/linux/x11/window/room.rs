@@ -16,7 +16,9 @@ impl X11Window {
     /// none asked for.
     ///
     /// None waits for the swap chain where the server tells nothing of the window's
-    /// presents, for a window that shows nothing, whose frame presents nothing, nor for
+    /// presents, and then the time since the last one alone holds it
+    /// ([`WindowPresents::frame_starts`](crate::window::linux::x11::window_presents::WindowPresents::frame_starts)),
+    /// nor for a window that shows nothing, whose frame presents nothing, nor for
     /// the frame a window manager waits for as it resizes the window, which gets a chain
     /// of the new size.
     pub(super) fn asked_frame(&self, now: Instant) -> Option<FrameHold> {

@@ -1,7 +1,7 @@
 //! What a presenter says of a swap chain it made, so that the window's host can
 //! start each frame by what the chain holds (ADR-0495, ADR-0514).
 
-use flui_foundation::FrameLatency;
+use flui_foundation::{FrameLatency, PresentedMode};
 
 /// A swap chain about to make its first present
 /// ([`SurfaceTarget::swap_chain_notify`](crate::SurfaceTarget::swap_chain_notify)).
@@ -15,6 +15,10 @@ pub struct NewSwapChain {
     /// ([`DisplayConnection::waits_for_room`](crate::DisplayConnection::waits_for_room))
     /// and the chain gives it.
     pub room: Option<RoomSignal>,
+    /// The mode its presents are made in. The renderer spaces the frames of a
+    /// chain whose presents wait for no refresh
+    /// ([`PresentedMode::waits_for_refresh`]).
+    pub mode: PresentedMode,
 }
 
 impl NewSwapChain {
@@ -25,7 +29,15 @@ impl NewSwapChain {
         Self {
             latency,
             room: None,
+            mode: PresentedMode::Fifo,
         }
+    }
+
+    /// Its presents are made in `mode`, and not in `Fifo`.
+    #[must_use]
+    pub fn presented_in(mut self, mode: PresentedMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// The host waits for `room` before each frame it starts.

@@ -3937,7 +3937,8 @@ though they fitted their time.
 - **X11** counts the presents of the chain `SurfaceTarget::swap_chain_notify` named that the server has
   not completed, with those on their way to it (`window_presents::WindowPresents`). The redraw flag stays
   set, and the completion wakes the loop, which looks again; what ends without a present rings the loop's
-  doorbell where a frame waits for its room.
+  doorbell where a frame waits for its room. Where the server completes none, as under Mesa's software
+  driver, a chain that is to wait for the refresh starts its next frame nine tenths of one after the last that drew.
 - **macOS** keeps the presents that Metal has not told of (`owner::apple::layer_frames::LayerFrames`): each drawable's
   presented handler says when it was shown, on a thread of its own, and has the window look again on its owner lane. A
   frame is due a whole refresh before it is seen, since the window server composes for one, or two where the presents shown
@@ -7186,7 +7187,9 @@ minimized, is in
 moves the work area, so they are converted with the monitor's work-area offset.
 
 **System events** arrive on the hidden top-level receiver (`owner/windows/broadcast.rs`), which a
-message-only window could not be: `WM_QUERYENDSESSION` and `WM_ENDSESSION`, `WM_POWERBROADCAST`,
+message-only window could not be: `WM_QUERYENDSESSION` and `WM_ENDSESSION`, `WM_POWERBROADCAST` (a
+machine with Modern Standby sends it of a sleep to subscribers alone, so the receiver is one,
+`owner::windows::sleep_notice`, and `PowerHeard` drops what it hears twice elsewhere),
 `WM_WTSSESSION_CHANGE`, and a posted message from a pool thread waiting on the low-memory event
 (`lifecycle::windows::host_events`; rules in `lifecycle::windows::messages` and
 `lifecycle::windows::memory_watch`). A session-end query the host answers with a block is refused and

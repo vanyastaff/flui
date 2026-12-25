@@ -535,6 +535,9 @@ impl<T> fmt::Debug for Resolver<T> {
 mod tests {
     use super::*;
 
+    // It settles at its owner's turn, so it never reaches another thread (ADR-0152 §3).
+    static_assertions::assert_not_impl_any!(Completion<u32>: Send, Sync);
+
     #[test]
     fn a_slot_whose_generation_is_exhausted_is_retired_not_reused() {
         let pending = PendingCompletions::new();

@@ -88,7 +88,9 @@ impl flui_platform::SurfaceTarget for X11Surface {
     /// The window's next frame starts once the server completed enough presents
     /// of the swap chain (`WindowPresents::hold`).
     fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
-        self.presents.swap_chain(chain.map(|chain| chain.latency));
+        let waits = (chain.as_ref()).is_none_or(|chain| chain.mode.waits_for_refresh());
+        let latency = chain.map(|chain| chain.latency);
+        self.presents.swap_chain(latency, waits);
     }
 
     /// The frame keeps the room it started with until it is presented, and the next

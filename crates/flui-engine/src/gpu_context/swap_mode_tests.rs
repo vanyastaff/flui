@@ -15,8 +15,8 @@ use flui_layer::{DamageRegion, FullReason};
 use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
 
 use super::tests::{
-    configures_refused, drawn_frame, noop_context, noop_context_with_a_window, square_and_glyph,
-    window_frame,
+    configures_refused, drawn_frame, frame_after, noop_context, noop_context_with_a_window,
+    square_and_glyph, window_frame,
 };
 use crate::executor::{PresentOutcome, RasterBackend, SlotConfig, SlotMint, SlotTarget};
 use crate::surface::slot::{SurfaceOffer, WindowSlot};
@@ -317,6 +317,30 @@ fn set_swap_mode_configures_the_surface_when_the_mode_changes() {
             PresentedMode::Mailbox,
             false
         ))
+    );
+}
+
+/// The window's host hears the mode of the chain a swap mode change made, so
+/// that it holds no frame of a chain whose presents wait for no refresh.
+///
+/// Red-check: tell it `Fifo` whatever the surface was configured with.
+#[test]
+fn a_window_hears_the_mode_its_new_swap_chain_presents_in() {
+    let (mut context, slot, shown, _refused) = a_presented_paced_window();
+    context.set_swap_mode(slot, SwapMode::Newest);
+    let (answered, _) = window_frame(
+        &mut context,
+        slot,
+        frame_after(drawn_frame()),
+        &square_and_glyph(),
+        DamageRegion::Full(FullReason::FirstFrame),
+    );
+    assert!(matches!(answered, Ok(PresentOutcome::Presented)));
+    let chains = shown.announced_swap_chains();
+    let modes: Vec<_> = chains.iter().map(|chain| chain.mode).collect();
+    assert_eq!(
+        modes,
+        [Some(PresentedMode::Fifo), Some(PresentedMode::Mailbox)]
     );
 }
 

@@ -113,9 +113,8 @@ impl PreferenceQueryError {
 /// `flui_native::ProxySendError::Unsupported`. Direct backends create windows
 /// through their owner capability; browser signals follow ADR-0196.
 ///
-/// A window cannot be sent to another thread:
-///
-/// `tests/compile_fail/a_shared_window_cannot_cross_a_thread.rs` pins the diagnostic (`tests/compile_fail.rs`).
+/// A window cannot be sent to another thread, nor any pointer to one
+/// (`assert_not_impl_any!` in `tests/surface_target.rs`).
 ///
 /// # One source of truth
 ///

@@ -22,6 +22,8 @@ use flui_sdk::widgets::{Column, Expanded, SizedBox};
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec};
 
+static_assertions::assert_not_impl_any!(TabController: Send, Sync);
+
 /// A leaf whose `create_state` is counted — proves whether a tab's content
 /// element survived a visibility toggle (`Offstage`) versus being torn down
 /// and rebuilt from scratch. Same fixture shape as

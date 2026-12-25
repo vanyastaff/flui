@@ -10,10 +10,14 @@ use std::rc::Rc;
 
 use flui_interaction::pointer::HitMetadata;
 use flui_semantics::{ActionCall, SemanticsAction, SemanticsConfiguration};
-use flui_widgets::{WidgetStateProperty, WidgetStatesController};
+use flui_widgets::{
+    ScrollController, TextEditingController, WidgetStateProperty, WidgetStatesController,
+};
 
 static_assertions::assert_not_impl_any!(WidgetStateProperty<u32>: Send, Sync);
 static_assertions::assert_not_impl_any!(WidgetStatesController: Send, Sync);
+static_assertions::assert_not_impl_any!(TextEditingController: Send, Sync);
+static_assertions::assert_not_impl_any!(ScrollController: Send, Sync);
 static_assertions::assert_not_impl_any!(SemanticsConfiguration: Send, Sync);
 
 #[test]
