@@ -282,28 +282,58 @@ fn an_identity_repeated_through_a_borrow_is_listed_once() {
     assert!(received.len() > 1, "the change was delivered");
 }
 
-/// A disposed owner holds no tree, so the first tree after it is reported whatever was found before.
+/// A disposed owner reports nothing of the tree it held, taken before or not, and the first tree
+/// after it is reported whatever was found before.
 #[test]
-fn a_defect_met_again_after_a_disposal_is_queued_again() {
-    for case in cases() {
-        let mut f = sound();
-        (case.break_it)(&mut f);
-        f.flush();
-        let first = f.owner.take_diagnostics();
-        assert_eq!(first, std::slice::from_ref(&case.finding));
+fn a_disposed_owner_forgets_what_it_found() {
+    let clash = |f: &mut Fixture| {
+        for item in [4, 6] {
+            f.add(Some(2), 10 + item, (0.0, 0.0, 50.0, 20.0), |c| {
+                c.set_label("Item");
+                c.set_identifier("item");
+            });
+        }
+    };
+    let mut breaks: Vec<(&str, Box<dyn Fn(&mut Fixture)>)> = cases()
+        .into_iter()
+        .map(|case| {
+            (
+                case.what,
+                Box::new(case.break_it) as Box<dyn Fn(&mut Fixture)>,
+            )
+        })
+        .collect();
+    // Clashes are looked for in debug builds only.
+    if cfg!(debug_assertions) {
+        breaks.push(("siblings that share an identifier", Box::new(clash)));
+    }
+    for (what, break_it) in breaks {
+        let mut once = sound();
+        break_it(&mut once);
+        once.flush();
+        let found = once.owner.take_diagnostics();
+        assert_eq!(found.len(), 1, "{what}");
 
-        // Refused and not taken: it goes with the tree it names.
-        let root = f.id_of(1);
-        f.owner.add_child(root, root);
-        f.owner.dispose();
-        assert_eq!(f.owner.take_diagnostics(), [], "{}", case.what);
-        let mut next = sound();
-        (case.break_it)(&mut next);
-        std::mem::swap(f.owner.tree_mut(), next.owner.tree_mut());
-        f.owner.enable();
-        f.owner.set_callback(Rc::new(|_| {}));
-        f.owner.flush();
-        assert_eq!(f.owner.take_diagnostics(), [case.finding], "{}", case.what);
+        for taken in [true, false] {
+            let mut f = sound();
+            break_it(&mut f);
+            f.flush();
+            if taken {
+                assert_eq!(f.owner.take_diagnostics(), found, "{what}");
+            }
+            let root = f.id_of(1);
+            f.owner.add_child(root, root);
+            f.owner.dispose();
+            assert_eq!(f.owner.take_diagnostics(), [], "{what}, taken: {taken}");
+
+            let mut next = sound();
+            break_it(&mut next);
+            std::mem::swap(f.owner.tree_mut(), next.owner.tree_mut());
+            f.owner.enable();
+            f.owner.set_callback(Rc::new(|_| {}));
+            f.owner.flush();
+            assert_eq!(f.owner.take_diagnostics(), found, "{what}, taken: {taken}");
+        }
     }
 }
 

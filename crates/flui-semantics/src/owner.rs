@@ -1670,7 +1670,8 @@ impl SemanticsOwner {
     /// Disposes of the SemanticsOwner.
     ///
     /// This clears all nodes, removes the callback, and disables semantics.
-    /// Nothing found in the old tree outlives it; an owner enabled again starts anew.
+    /// Nothing found in the old tree is reported after it, so a caller takes the diagnostics
+    /// first ([`Self::take_diagnostics`]).
     ///
     /// # Effects
     ///
@@ -1689,6 +1690,9 @@ impl SemanticsOwner {
         self.full_publish_pending = false;
         self.focus_claimants.clear();
         self.tree_finding = None;
+        self.diagnostics.clear();
+        #[cfg(debug_assertions)]
+        self.reported_clashes.clear();
     }
 
     // ========== Tree Operations ==========
@@ -2727,8 +2731,8 @@ impl SemanticsOwner {
     }
 
     /// Takes every diagnostic not yet reported: the edits the tree refused, then what its publications
-    /// found, each oldest first. The pipeline
-    /// moves them onto itself after each flush, so they outlive this owner,
+    /// found, each oldest first. The pipeline moves them onto itself after each flush and before this
+    /// owner retires, so they outlive it,
     /// and its frame driver reports them ([`report_diagnostic`]) with no
     /// lock held.
     #[must_use]

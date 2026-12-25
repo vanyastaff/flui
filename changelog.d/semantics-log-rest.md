@@ -1,8 +1,8 @@
 ### Added
 
-- `flui-semantics`: `RefusedEdit` and
-  `SemanticsDiagnostic::RefusedEdit`: an edit the semantics tree refuses is reported as an error by
-  the frame driver. `SemanticsDiagnostic::UnlabelledCustomAction` names the node a custom action was
+- `flui-semantics`: `RefusedEdit` and `SemanticsDiagnostic::RefusedEdit`: an edit the semantics tree
+  refuses is reported as an error by the frame driver.
+- `flui-semantics`: `SemanticsDiagnostic::UnlabelledCustomAction` names the node a custom action was
   added to without its label.
 
 ### Changed
@@ -18,4 +18,4 @@
   `SemanticsTree` refuses no longer log while the pipeline is borrowed, where a `tracing` subscriber
   that read the window found it busy.
 - `flui-semantics`: a disposed `SemanticsOwner` that is used again reports a defect of its new tree
-  even when the last tree had the same one.
+  even when the last tree had the same one, and nothing of the last tree.

@@ -2020,19 +2020,21 @@ pub(crate) fn a_custom_action_without_a_label_is_reported_on_the_node_it_forms()
         SemanticsAction::CustomAction,
         SemanticsActionHandler::new(|_| {}),
     );
-    let mut owner = window_over(bare);
-    let root = owner.root_id().expect("the window has a root");
-    owner.layout_pass().run_layout().expect("layout");
-    let mut scene = SceneHost::new();
-    let (painted, _) = scene.drive(&mut owner, |owner, writer| {
-        owner.layout_pass().into_paint().run_paint(writer)
-    });
-    painted.expect("paint");
-    let mut frame = owner.layout_pass().into_paint().into_semantics();
-    frame.run_semantics().expect("semantics");
-    let node = AccessibilityNodeId::from(root);
+    let mut run = RenderTester::mount(
+        box_node(SemanticsContainer::default().with_explicit_child_nodes(true)).child(
+            box_node(SemanticsLeaf {
+                configuration: Some(bare),
+                ..SemanticsLeaf::new(20.0)
+            })
+            .label("bare"),
+        ),
+    )
+    .with_constraints(constraints())
+    .with_semantics_enabled()
+    .run_frame();
+    let node = accessibility_id(run.id("bare"));
     assert_eq!(
-        owner.take_semantics_diagnostics(),
+        run.owner_mut().take_semantics_diagnostics(),
         [SemanticsDiagnostic::UnlabelledCustomAction { node }]
     );
 }
