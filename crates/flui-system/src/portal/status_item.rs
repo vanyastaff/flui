@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_platform::IconImage;
 use flui_platform::capability::ForwardToken;
 use flui_platform::menu::MenuEntryId;
 use futures_util::StreamExt as _;
@@ -587,21 +588,24 @@ impl Item {
         ])
     }
 
-    /// The picture in each of [`SIDES`], as the bus writes a pixel: alpha, red,
-    /// green, blue.
+    /// The picture in each of [`SIDES`] it reaches, one of each size, as the bus
+    /// writes a pixel: alpha, red, green, blue.
     fn pixmaps(&self) -> Vec<Pixmap> {
         let picture = &self.drawing.picture;
         let shade = picture.is_stencil().then(|| self.shade.rgb());
-        let pixmap = |side: u16| {
-            let image = picture.icon().at_side(side);
+        // A small picture answers for each larger side with itself.
+        let mut images: Vec<_> = SIDES.map(|side| picture.icon().at_side(side)).into();
+        images.dedup_by_key(|image| image.side());
+        let pixmap = |image: IconImage| {
             let (pixels, _) = image.rgba().as_chunks::<4>();
             let argb = pixels.iter().flat_map(|&[red, green, blue, alpha]| {
                 let [red, green, blue] = shade.unwrap_or([red, green, blue]);
                 [alpha, red, green, blue]
             });
-            (i32::from(side), i32::from(side), argb.collect())
+            let side = i32::from(image.side());
+            (side, side, argb.collect())
         };
-        SIDES.map(pixmap).into()
+        images.into_iter().map(pixmap).collect()
     }
 
     fn answered_item(&mut self, member: &str, call: &zbus::Message) -> zbus::fdo::Result<Answer> {
@@ -765,14 +769,27 @@ async fn read_presence(connection: zbus::Connection, watcher: Option<String>) ->
         "IsStatusNotifierHostRegistered",
     )
     .await;
-    // A watcher without the property has nobody else to show the icon to.
-    let is_shown = shown.is_none_or(|shown| bool::try_from(shown).unwrap_or(true));
-    let presence = if is_shown {
+    let presence = if is_shown(shown) {
         Presence::Shown
     } else {
         Presence::Absent
     };
     Answered::Watcher(watcher, presence)
+}
+
+/// Whether a panel shows icons, by what the watcher answered. A watcher without the
+/// property says nothing against it; one that is gone or silent shows nothing.
+fn is_shown(answer: zbus::Result<OwnedVariant>) -> bool {
+    match answer {
+        Ok(shown) => bool::try_from(shown).unwrap_or(true),
+        Err(zbus::Error::MethodError(name, ..)) => !matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                | "org.freedesktop.DBus.Error.NoReply"
+        ),
+        Err(_) => false,
+    }
 }
 
 /// Whether the user prefers dark colours, read from the portal: the panel of a
@@ -802,14 +819,14 @@ fn unknown(interface: &str, member: &str) -> zbus::fdo::Error {
     zbus::fdo::Error::UnknownMethod(format!("{member:?} is not a method of {interface}"))
 }
 
-/// The property `name`, or `None` where nobody answers with one.
+/// The property `name`.
 async fn property(
     connection: &zbus::Connection,
     owner: &str,
     path: &str,
     interface: &str,
     name: &str,
-) -> Option<OwnedVariant> {
+) -> zbus::Result<OwnedVariant> {
     let answer = connection
         .call_method(
             Some(owner),
@@ -818,14 +835,33 @@ async fn property(
             "Get",
             &(interface, name),
         )
-        .await
-        .ok()?;
-    answer.body().deserialize::<OwnedVariant>().ok()
+        .await?;
+    answer.body().deserialize::<OwnedVariant>()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Answered, Ask, Question, Shade};
+    use super::{Answered, Ask, OwnedVariant, Question, Shade, is_shown};
+
+    /// An application that hides its window counts on its icon: only a watcher that is
+    /// there and says nothing against it is taken for one that shows it.
+    #[test]
+    fn a_watcher_gone_or_silent_shows_no_icon() {
+        let refused = |name: &str| {
+            let call = zbus::Message::method_call("/", "Get")
+                .build(&())
+                .expect("a message");
+            let name = format!("org.freedesktop.DBus.Error.{name}");
+            let name = name.try_into().expect("the name of an error");
+            Err(zbus::Error::MethodError(name, None, call))
+        };
+        assert!(is_shown(Ok(OwnedVariant::from(true))));
+        assert!(!is_shown(Ok(OwnedVariant::from(false))));
+        assert!(!is_shown(Err(zbus::Error::InterfaceNotFound)));
+        assert!(is_shown(refused("UnknownProperty")));
+        assert!(!is_shown(refused("NoReply")));
+        assert!(!is_shown(refused("ServiceUnknown")));
+    }
 
     /// Signals that raise a question come as fast as any program likes.
     #[test]

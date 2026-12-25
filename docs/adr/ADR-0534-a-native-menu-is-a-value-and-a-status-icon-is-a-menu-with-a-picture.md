@@ -72,8 +72,8 @@ what comes back is a value of the application's own type.
    event `closed`, which several shells send before `clicked`.
 6. **A menu has at most one default command**, which Windows writes in bold. A press on what the menu belongs to
    performs it, where the system tells of a press; without one the press opens the menu. It is an entry of the menu,
-   so a user of a system that opens the menu instead finds it there. The keyboard opens the menu on each system
-   (`NIN_KEYSELECT`, `WM_CONTEXTMENU`).
+   so a user of a system that opens the menu instead finds it there. On Windows the keyboard does both:
+   Enter is a press (`NIN_KEYSELECT`), Shift-F10 opens the menu (`WM_CONTEXTMENU`).
 7. **`flui-system`'s `StatusIcons::show(StatusIcon<C>)` answers a `StatusItem<C>`**, which keeps the icon while it
    is held: dropping it takes the icon away, and what was chosen and not yet heard with it. An icon has a name of its
    own among the application's (a second one shown under it is refused), a picture, the text that says what it is, to

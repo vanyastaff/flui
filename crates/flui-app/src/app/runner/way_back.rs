@@ -105,12 +105,12 @@ pub(super) fn serve_way_back() {
 mod tests {
     use std::time::Duration;
 
-    use flui_foundation::{ManualClock, MonotonicClock as _};
+    use flui_foundation::{ManualClock, MonotonicClock as _, PresentationId, UiRuntimeId};
     use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
     use flui_platform::{PlatformWindow as _, WindowCommand};
     use flui_widgets::SizedBox;
 
-    use super::GRACE;
+    use super::{GRACE, Instant, OutOfReach, PresentationAddress};
     use crate::Application;
     use crate::app::runner::host::APP_RUNTIME;
     use crate::testing::{HeadlessRun, HeadlessRunHandle};
@@ -193,6 +193,28 @@ mod tests {
             let looks = after_the_grace(&run, &clock, &window);
             assert_eq!(looks, [false, true], "a second time it waits as long");
         }
+    }
+
+    /// A window the user still sees is a way back to the ones that are hidden, and the
+    /// wait starts once it hides too.
+    #[test]
+    fn a_window_that_is_shown_keeps_the_others_hidden() {
+        let runtime = UiRuntimeId::new(1);
+        let window = |n| PresentationAddress {
+            ui_runtime_id: runtime,
+            presentation_id: PresentationId::new(n),
+        };
+        let (one, other) = (window(1), window(2));
+        let (looks, start) = (OutOfReach::default(), Instant::now());
+        let hidden_at = start + GRACE * 2;
+        for now in [start, start + GRACE, hidden_at] {
+            assert_eq!(looks.look(&[(one, false), (other, true)], true, now), None);
+            assert_eq!(looks.next_due(), None);
+        }
+        let both = [(one, false), (other, false)];
+        assert_eq!(looks.look(&both, true, hidden_at), None);
+        assert_eq!(looks.next_due(), Some(hidden_at + GRACE));
+        assert_eq!(looks.look(&both, true, hidden_at + GRACE), Some(other));
     }
 
     /// An application that never had an icon keeps the windows it hides hidden: it

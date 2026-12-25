@@ -62,7 +62,7 @@ impl StatusFeed {
     }
 
     /// The feed of an icon in no application.
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     pub(crate) fn for_test() -> Self {
         Self::new(flui_platform::capability::WayBack::default().reachable())
     }
@@ -185,5 +185,28 @@ impl StatusFeed {
 impl fmt::Debug for StatusFeed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StatusFeed").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_platform::menu::{Menu, MenuCommand, MenuEntry, MenuTable};
+
+    use super::*;
+
+    /// An application that never asks holds a bounded number of choices, and hears how
+    /// many came to nothing.
+    #[test]
+    fn choices_nobody_asks_for_are_counted_not_kept() {
+        let entry = MenuEntry::from(MenuCommand::new("Open", 1));
+        let menu = Menu::try_new([entry]).expect("well formed");
+        let id = MenuTable::new().draw(&menu).expect("ids left").entries()[0].id;
+        let feed = StatusFeed::for_test();
+        for _ in 0..StatusFeed::MAX_WAITING + 5 {
+            feed.chosen(id, None);
+        }
+        let state = feed.0.lock();
+        assert_eq!(state.told.len(), StatusFeed::MAX_WAITING + 1);
+        assert!(matches!(state.told.back(), Some(Told::Missed(5))));
     }
 }

@@ -151,6 +151,7 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
             }
         }
         for (number, icon) in difference.drawn {
+            let feed = icon.feed.clone();
             let (before, was_there) = {
                 let mut shown = self.shown.borrow_mut();
                 let before = shown.remove(&number);
@@ -169,7 +170,12 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
                 shown.insert(number, now);
                 (before, was_there)
             };
+            // The menu of an icon taken away is not the new one's.
+            let is_new = (before.as_ref()).is_some_and(|before| !before.feed.is_same(&feed));
             drop(before);
+            if is_new && self.open.get() == Some(number) {
+                self.shell.close_menu();
+            }
             self.draw(number, was_there);
         }
         if difference.is_over {

@@ -1,11 +1,11 @@
 //! `ImageFilterLayer` — filters its subtree's pixels: blur, dilate, erode, colour matrix.
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use flui_foundation::geometry::Offset;
 use flui_painting::paint::ImageFilter;
 
+use super::LayerFilter;
 use crate::track::{BlurTrack, TrackTime};
 
 /// Layer that applies an image filter to its children.
@@ -50,80 +50,49 @@ use crate::track::{BlurTrack, TrackTime};
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageFilterLayer {
-    /// Shared with whoever states it, so a layer built again each frame copies no filter.
-    filter: Filter,
+    filter: LayerFilter,
 
     /// Optional offset (for optimization)
     offset: Offset<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum Filter {
-    Still(Arc<ImageFilter>),
-    /// A blur that moves (ADR-0439 §2).
-    Blur(BlurTrack),
-}
-
 impl ImageFilterLayer {
-    /// Filters the subtree's pixels with `filter`.
+    /// Filters the subtree's pixels with `filter`, still or moving.
     #[inline]
     #[must_use]
-    pub fn new(filter: impl Into<Arc<ImageFilter>>) -> Self {
-        Self {
-            filter: Filter::Still(filter.into()),
-            offset: Offset::ZERO,
-        }
+    pub fn new(filter: impl Into<LayerFilter>) -> Self {
+        Self::with_offset(filter, Offset::ZERO)
     }
 
     /// Like [`Self::new`], also translating the subtree by `offset`.
     #[inline]
     #[must_use]
-    pub fn with_offset(filter: impl Into<Arc<ImageFilter>>, offset: Offset<f64>) -> Self {
+    pub fn with_offset(filter: impl Into<LayerFilter>, offset: Offset<f64>) -> Self {
         Self {
-            filter: Filter::Still(filter.into()),
+            filter: filter.into(),
             offset,
         }
     }
 
-    /// Blurs the subtree's pixels as strongly as `track` states over time (ADR-0439 §2).
-    #[must_use]
-    pub const fn tracked(track: BlurTrack) -> Self {
-        Self {
-            filter: Filter::Blur(track),
-            offset: Offset::ZERO,
-        }
-    }
-
-    /// The track the blur follows, `None` for a layer that states its filter alone.
+    /// The track the filter follows, `None` for one that does not move.
     #[inline]
     #[must_use]
     pub const fn track(&self) -> Option<&BlurTrack> {
-        match &self.filter {
-            Filter::Still(_) => None,
-            Filter::Blur(track) => Some(track),
-        }
+        self.filter.track()
     }
 
-    /// The filter applied to the subtree at `at`: the one read the raster side takes at each
-    /// tick.
+    /// The filter applied to the subtree at `at` ([`LayerFilter::at`]).
     #[must_use]
     pub fn filter_at(&self, at: TrackTime) -> Cow<'_, ImageFilter> {
-        match &self.filter {
-            Filter::Still(filter) => Cow::Borrowed(filter),
-            Filter::Blur(track) => Cow::Owned(track.filter_at(at)),
-        }
+        self.filter.at(at)
     }
 
-    /// The filter applied to the subtree, for a tracked layer the
-    /// [strongest](BlurTrack::widest) of its motion: what the layer reads and draws at any time
-    /// lies within the reach of this one. [`filter_at`](Self::filter_at) answers it at a time.
+    /// The filter applied to the subtree, for one that moves the
+    /// [strongest](LayerFilter::widest) of its motion.
     #[inline]
     #[must_use]
     pub fn filter(&self) -> &ImageFilter {
-        match &self.filter {
-            Filter::Still(filter) => filter,
-            Filter::Blur(track) => track.widest(),
-        }
+        self.filter.widest()
     }
 
     /// The translation applied to the subtree (see [`Self::with_offset`]).

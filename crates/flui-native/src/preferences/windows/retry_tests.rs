@@ -56,7 +56,6 @@ fn native_setting_message_replaces_the_cached_observation() {
     let expected = actual.text_scale();
     let stale = rescaled(&actual);
     let seeded = stale.text_scale();
-    settle_on(&source, stale);
     let observed = Arc::new(CrossThreadMutex::new(Vec::new()));
     let output = Arc::clone(&observed);
     let (watchdog_tx, watchdog_rx) = mpsc::channel();
@@ -72,25 +71,26 @@ fn native_setting_message_replaces_the_cached_observation() {
                         Duration::ZERO,
                     ))
                     .expect("watchdog handle");
-                let turns = Cell::new(0_usize);
+                // Held from the first turn on: Windows tells a new receiver its
+                // power settings as the loop starts, and each asks for a read.
+                let stale = Cell::new(Some(stale));
                 owner.on_wake(Box::new(move || {
-                    let source = gate
-                        .shares("notification observation")
-                        .expect("owner")
-                        .preferences;
+                    let held = stale.take();
+                    let is_first = held.is_some();
+                    if let Some(held) = held {
+                        settle_on(&source, held);
+                    }
                     let value = source.sample().expect("a read in the owner's turn");
                     output.lock().push(value.text_scale());
-                    turns.set(turns.get() + 1);
-                    if turns.get() == 1 {
-                        // The turn a new source owes finds the answer it holds.
-                        // Only the message asks for another.
+                    if is_first {
+                        // Only the message asks for another answer.
                         crate::owner::windows::broadcast::send_for_test(
                             receiver,
                             WM_SETTINGCHANGE,
                             0,
                             0,
                         );
-                    } else {
+                    } else if value.text_scale() == expected {
                         let _ = done.send(());
                     }
                 }));
@@ -103,9 +103,11 @@ fn native_setting_message_replaces_the_cached_observation() {
         .expect("watchdog")
         .join()
         .expect("watchdog finished");
+    let observed = observed.lock();
+    assert_eq!(observed.first(), Some(&seeded), "the first turn holds it");
     assert_eq!(
-        observed.lock().first_chunk::<2>(),
-        Some(&[seeded, expected]),
+        observed.last(),
+        Some(&expected),
         "the native message did not replace the answer held"
     );
 }

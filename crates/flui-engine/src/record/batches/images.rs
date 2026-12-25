@@ -389,8 +389,8 @@ impl LoadedImage {
     }
 }
 
-/// How many texels apart the pixels of a draw under `matrix` are, along the axis they are closer
-/// on, where a unit of the canvas shows `texels` along each axis.
+/// How many texels apart the pixels of a draw under `matrix` are, in the direction they are closest
+/// in, where a unit of the canvas shows `texels` along each axis.
 fn finer_step(matrix: Matrix4, texels: [f64; 2]) -> f64 {
     let [x, y] = [[matrix.m[0], matrix.m[1]], [matrix.m[4], matrix.m[5]]];
     Footprint::new(x, y, texels).finer_step()
@@ -628,6 +628,9 @@ impl DrawBatcher {
             (_, Some(fitted)) => fitted,
             (_, None) => src,
         };
+        if !valid_rect(over) {
+            return;
+        }
         let step = finer_step(
             matrix,
             [src.width() / over.width(), src.height() / over.height()],

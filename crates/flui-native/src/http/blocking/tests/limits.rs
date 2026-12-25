@@ -79,10 +79,11 @@ fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_a
     )
     .expect("head arrives");
     let mut body = response.into_body();
-    std::thread::sleep(Duration::from_millis(80));
-    // Drain any prefetched chunks, then observe `Timeout` once followed by `None`.
+    // The body never ends of itself, so only the deadline stops the reads, however
+    // late a busy machine runs the watchdog.
+    let limit = Instant::now() + Duration::from_secs(20);
     let mut saw_timeout = false;
-    for _ in 0..(CHUNKS_IN_FLIGHT + 4) {
+    while Instant::now() < limit {
         match block_on(body.next_chunk()) {
             Some(Ok(_)) => {}
             Some(Err(HttpError::Timeout)) => {

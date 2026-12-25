@@ -27,7 +27,7 @@ use crate::animated::tracked_motion::TrackedMotion;
 ///
 /// Layout and hit testing are the child's. A filter of another kind, or one that does not move, is
 /// [`ImageFiltered`](crate::ImageFiltered)'s; for what is *behind* a child, use
-/// [`BackdropFilter`](crate::BackdropFilter).
+/// [`AnimatedBackdropBlur`](crate::AnimatedBackdropBlur).
 ///
 /// ```
 /// use flui_widgets::{AnimatedBlur, Text};

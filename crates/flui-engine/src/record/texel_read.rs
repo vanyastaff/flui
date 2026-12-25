@@ -162,11 +162,11 @@ impl Footprint {
         }
     }
 
-    /// How many texels apart the pixels are along the axis they are closer on: a row of the target
-    /// or a column. An infinite step where the draw covers no pixels.
+    /// How many texels apart the pixels are in the direction they are closest in, however the draw
+    /// is turned. An infinite step where the draw covers no pixels.
     pub(crate) fn finer_step(&self) -> f64 {
-        let [across, down] = [self.across, self.down].map(|[x, y]| x.hypot(y));
-        let finer = across.min(down);
+        let area = self.across[0] * self.down[1] - self.across[1] * self.down[0];
+        let finer = area.abs() / self.largest();
         if finer > 0.0 { finer } else { f64::INFINITY }
     }
 

@@ -359,7 +359,8 @@ impl Behind {
             // ends, and each icon hears that it did.
             // SAFETY: ends this thread's own loop.
             WM_DESTROY => unsafe { PostQuitMessage(0) },
-            _ if message == self.taskbar_created => {
+            // 0 where the system registered no message, which is `WM_NULL`.
+            _ if message == self.taskbar_created && message != WM_NULL => {
                 shell.post(AREA_BEGAN, WPARAM(0), LPARAM(0));
             }
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SYSCOLORCHANGE => {

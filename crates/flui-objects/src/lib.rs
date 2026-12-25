@@ -88,11 +88,11 @@ pub use decoration_position::DecorationPosition;
 // --- flat re-exports (proxy) ---
 pub use proxy::{
     ClipShape, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, OvalClip, PathClip, RRectClip,
-    RSuperellipseClip, RectClip, RenderAnimatedBlur, RenderAnimatedDecoratedBox,
-    RenderAnimatedOpacity, RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter,
-    RenderBlendGroup, RenderClip, RenderClipOval, RenderClipPath, RenderClipRRect,
-    RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered, RenderColoredBox,
-    RenderCustomPaint, RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer,
+    RSuperellipseClip, RectClip, RenderAnimatedBackdropBlur, RenderAnimatedBlur,
+    RenderAnimatedDecoratedBox, RenderAnimatedOpacity, RenderAnimatedTransform,
+    RenderAnnotatedRegion, RenderBackdropFilter, RenderBlendGroup, RenderClip, RenderClipOval,
+    RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered,
+    RenderColoredBox, RenderCustomPaint, RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer,
     RenderIgnoreBaseline, RenderImageFiltered, RenderLeaderLayer, RenderMask, RenderOpacity,
     RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape, RenderRepaintBoundary,
     RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask, RenderSkeleton,

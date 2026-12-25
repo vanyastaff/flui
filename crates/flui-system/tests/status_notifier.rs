@@ -25,6 +25,7 @@ use crate::acquire;
 use crate::portal::{PrivateBus, pump_until};
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const MENU: &str = "com.canonical.dbusmenu";
 const ITEM_PATH: &str = "/StatusNotifierItem";
@@ -48,6 +49,8 @@ struct Heard {
     goes_when_asked: AtomicBool,
     /// Whether the watcher never says if a panel shows its icons.
     hangs: AtomicBool,
+    /// A panel registers while the watcher is asked for one, which it still denies.
+    panel_comes_when_asked: AtomicBool,
 }
 
 struct Watcher(Arc<Heard>);
@@ -79,6 +82,17 @@ impl Watcher {
         }
         if self.0.hangs.load(Ordering::Relaxed) {
             std::future::pending::<()>().await;
+        }
+        if self.0.panel_comes_when_asked.swap(false, Ordering::Relaxed) {
+            self.0.has_panel.store(true, Ordering::Relaxed);
+            let emitter = zbus::object_server::SignalEmitter::new(connection, WATCHER_PATH)
+                .expect("an emitter");
+            Self::status_notifier_host_registered(&emitter)
+                .await
+                .expect("said");
+            // The icon hears of the panel with this question still out.
+            std::thread::sleep(Duration::from_millis(100));
+            return false;
         }
         self.0.has_panel.load(Ordering::Relaxed)
     }
@@ -121,7 +135,7 @@ impl Desktop {
         heard.looks_first.store(looks_first, Ordering::Relaxed);
         let connection = zruntime::block_on(async {
             zbus::connection::Builder::address(bus.address.as_str())
-                .serve_at("/StatusNotifierWatcher", Watcher(Arc::clone(&heard)))
+                .serve_at(WATCHER_PATH, Watcher(Arc::clone(&heard)))
                 .name(WATCHER)
                 .method_timeout(Duration::from_secs(5))
                 .build()
@@ -134,9 +148,8 @@ impl Desktop {
     /// Say that a panel registered.
     fn panel_came(&self) {
         zruntime::block_on(async {
-            let emitter =
-                zbus::object_server::SignalEmitter::new(&self.connection, "/StatusNotifierWatcher")
-                    .expect("an emitter");
+            let emitter = zbus::object_server::SignalEmitter::new(&self.connection, WATCHER_PATH)
+                .expect("an emitter");
             Watcher::status_notifier_host_registered(&emitter)
                 .await
                 .expect("said");
@@ -263,7 +276,9 @@ fn a_panel_shows_the_icon_and_its_choices_reach_the_application() {
     assert_eq!(<&str>::try_from(&read("Title")), Ok("In step"));
     assert_eq!(bool::try_from(read("ItemIsMenu")), Ok(false));
     let pixmaps = Vec::<(i32, i32, Vec<u8>)>::try_from(read("IconPixmap")).expect("pictures");
-    assert_eq!(pixmaps[0].0, 22);
+    // The icon has one pixel: it goes as it is, once.
+    let sizes: Vec<_> = pixmaps.iter().map(|it| (it.0, it.1, it.2.len())).collect();
+    assert_eq!(sizes, [(1, 1, 4)]);
     assert_eq!(
         pixmaps[0].2[..4],
         [128, 200, 0, 0],
@@ -382,6 +397,26 @@ fn an_answer_of_a_watcher_that_went_tells_nothing() {
         next(&mut host, &mut item, "another without a panel"),
         absent
     );
+}
+
+/// A panel that comes while the watcher is still asked about an earlier one is asked
+/// about once more: the answer that is under way knows nothing of it.
+#[test]
+fn a_panel_that_comes_during_a_question_shows_the_icon() {
+    let bus = PrivateBus::start();
+    let (mut host, mut item) = shown(&bus);
+    let absent = StatusEvent::Presence(Presence::Absent);
+    assert_eq!(next(&mut host, &mut item, "no watcher"), absent);
+    let desktop = Desktop::start(&bus, false, false);
+    assert_eq!(next(&mut host, &mut item, "a watcher alone"), absent);
+    (desktop.heard.panel_comes_when_asked).store(true, Ordering::Relaxed);
+    desktop.panel_came();
+    // Of two answers that wait only the newest is told.
+    let mut heard = next(&mut host, &mut item, "the answer under way");
+    if heard == absent {
+        heard = next(&mut host, &mut item, "the panel");
+    }
+    assert_eq!(heard, StatusEvent::Presence(Presence::Shown));
 }
 
 /// A watcher that hangs gives its name away and stays on the bus. The next one is told

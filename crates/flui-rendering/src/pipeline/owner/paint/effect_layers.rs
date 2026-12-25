@@ -12,9 +12,7 @@ use smallvec::SmallVec;
 use super::own_reach::OwnReach;
 use crate::{
     context::FragmentScope,
-    traits::{
-        Motion, PaintClip, PaintEffects, PaintTransform, image_filter_moved, resolve_path_clip,
-    },
+    traits::{Motion, PaintClip, PaintEffects, PaintTransform, filter_moved, resolve_path_clip},
 };
 
 /// The effect entries one node pushed in a content, the origin it painted at and what the walk
@@ -42,7 +40,7 @@ pub(super) const OWN_EFFECTS: usize = 4;
 /// clip shape, a filter's map and a transform matrix are reported in the node's LOCAL
 /// coordinates while every run inside the layer space carries the
 /// accumulated origin, so each is conjugated by it ([`clip_layer`] for the
-/// clip, [`image_filter_moved`] for the filter, [`conjugate`] for the transform). The opacity layer is
+/// clip, [`filter_moved`] for the filter, [`conjugate`] for the transform). The opacity layer is
 /// origin-independent (always `Offset::ZERO`), which is why an alpha-only
 /// update is correct no matter where the node sits.
 pub(super) fn own_effect_layers(
@@ -155,7 +153,7 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             group,
         } => Effect::from(
             BackdropFilterLayer::new(
-                image_filter_moved(&filter, origin).unwrap_or(filter),
+                filter_moved(filter, origin),
                 blend_mode,
                 bounds.translate_offset(origin),
             )

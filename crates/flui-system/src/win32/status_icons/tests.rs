@@ -354,6 +354,28 @@ fn an_icon_changes_and_goes_under_its_open_menu() {
     assert_eq!(feed.take().1, None);
 }
 
+/// The next icon of the name comes before the thread saw the first one go: the menu
+/// of the first closes all the same.
+#[test]
+fn an_icon_shown_again_under_an_open_menu_closes_it() {
+    let run = Run::new();
+    let (number, _first) = run.show("app", drawing("one", plain()));
+    run.script.said();
+    let (shelf, wanted) = (Rc::clone(&run.shelf), Arc::clone(&run.wanted));
+    let script = run.script.clone();
+    let pick: OpenMenu = Box::new(move |_| {
+        wanted.remove(number);
+        let id = StatusIconId::from_static("app");
+        let shown = wanted.add(&id, drawing("two", plain()), StatusFeed::for_test());
+        assert_eq!(shown.expect("the thread runs").0, number);
+        assert_eq!(shelf.follow(), Next::Listen);
+        assert_eq!(script.said(), ["open", "close", "change two 16"]);
+        None
+    });
+    run.script.0.borrow_mut().menus.push(pick);
+    run.shelf.menu_asked(number, HERE);
+}
+
 #[test]
 fn a_menu_asked_for_under_an_open_one_follows_it() {
     let run = Run::new();

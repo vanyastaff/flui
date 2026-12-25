@@ -348,7 +348,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Counter and acceptance scenarios on the desktop
-        # The step takes 40 to 65 min, most of it building the scenarios' apps: a
+        # The step takes 50 to 80 min, most of it building the scenarios' apps: a
         # scenario that stops answering fails the step at 100 min instead of holding the job.
         timeout-minutes: 100
         env:

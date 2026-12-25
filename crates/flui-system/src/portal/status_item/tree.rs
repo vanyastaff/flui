@@ -62,9 +62,9 @@ impl Node<'_> {
         let children = if depth == 0 {
             Vec::new()
         } else {
-            let below = |entry| Variant::from(Node::Entry(entry).layout(depth - 1, names));
-            // From -1 each level counts further down, and a menu is never so deep
-            // that it comes round.
+            // Any program can ask, with the least number too.
+            let below_depth = if depth < 0 { depth } else { depth - 1 };
+            let below = |entry| Variant::from(Node::Entry(entry).layout(below_depth, names));
             self.children().iter().map(below).collect()
         };
         (self.id(), self.properties(names), children)
@@ -244,6 +244,8 @@ mod tests {
         let picture = table.draw(&sample(true, &[1, 2])).expect("ids left");
         let (id, says, children) = layout(&picture, ROOT, -1, &[]).expect("the menu");
         assert_eq!((id, children.len()), (ROOT, 3));
+        let deepest = layout(&picture, ROOT, i32::MIN, &[]).expect("the menu");
+        assert_eq!(deepest.2, children, "each level for any negative depth");
         assert_eq!(says["children-display"], Variant::from("submenu"));
         let files = number(picture.entries()[2].id);
         let (_, says, children) = layout(&picture, files, 1, &[]).expect("the submenu");
