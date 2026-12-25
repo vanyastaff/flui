@@ -4832,7 +4832,8 @@ fn harness_animated_opacity_states_its_fade() {
 /// A blur follows its animation by layer updates, a refused value keeps the last one, and the
 /// child is laid out and hit where it is. A stated track takes the place of the sample until it
 /// rests on it; a rest away from the sample stays drawn, and the same track stated again after its
-/// rest, or taken back, changes nothing.
+/// rest, or taken back, changes nothing. The boundary is painted as a motion starts and as it rests
+/// where the strongest blur of the motion is on another step of its reach, else never.
 fn harness_animated_blur_states_its_sample_and_its_track() {
     use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime};
     use flui_painting::paint::{FilterLength, ImageFilter};
@@ -4867,9 +4868,13 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         .build();
     controller.set_value(3.0).expect("no build is running");
     let mut run = RenderTester::mount(
-        box_node(RenderAnimatedBlur::new(animation_from(&controller)))
-            .label("blur")
-            .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+        box_node(RenderFlex::row()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
+                box_node(RenderAnimatedBlur::new(animation_from(&controller)))
+                    .label("blur")
+                    .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+            ),
+        ),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -4883,11 +4888,16 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         assert_eq!(filters(&run, start), [blur(shown)], "a sample of {sigma}");
     }
 
+    // Twelve reaches 60 units along each axis, five and six on the step below it.
     let clears = track(12.0, 5.0);
+    let painted = |run: &FrameRun| run.owner().counters().nodes_painted;
+    let before = painted(&run);
     assert_eq!(
         change(&mut run, |node| node.set_track(Some(clears))),
         Impact::COMPOSITED_LAYER_UPDATE
     );
+    let started = painted(&run);
+    assert!(started > before, "the paint holds for the strongest blur");
     assert_eq!(filters(&run, start), [blur(12.0)]);
     assert_eq!(
         filters(&run, start.saturating_add(whole / 2)),
@@ -4900,7 +4910,10 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         Impact::NONE,
         "still on its way"
     );
+    assert_eq!(painted(&run), started);
     assert_eq!(change(&mut run, settle), Impact::COMPOSITED_LAYER_UPDATE);
+    let rested = painted(&run);
+    assert!(rested > started, "the paint holds for the sample again");
     assert_eq!(filters(&run, start), [blur(5.0)], "the sample alone");
     assert_eq!(
         change(&mut run, |node| node.set_track(Some(clears))),
@@ -4912,6 +4925,11 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         Impact::NONE,
         "the settled track taken back"
     );
+    let near = track(6.0, 5.0);
+    for stated in [Some(near), None] {
+        let _ = change(&mut run, |node| node.set_track(stated.clone()));
+        assert_eq!(painted(&run), rested, "a motion inside one step");
+    }
 
     let away = track(5.0, 9.0);
     let _ = change(&mut run, |node| node.set_track(Some(away)));

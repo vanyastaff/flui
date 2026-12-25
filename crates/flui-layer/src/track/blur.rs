@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flui_painting::paint::{FilterLength, ImageFilter, TileMode};
+use flui_painting::paint::{FilterLength, ImageFilter};
 
 use super::{MotionTrack, TrackTime};
 
@@ -33,25 +33,16 @@ pub struct BlurTrack(Arc<Motion>);
 struct Motion {
     sigma: MotionTrack,
     widest: ImageFilter,
-    tile_mode: TileMode,
 }
 
 impl BlurTrack {
     /// A blur of standard deviation `sigma` with transparent edges.
     #[must_use]
     pub fn new(sigma: MotionTrack) -> Self {
-        Self::with_tile_mode(sigma, TileMode::Decal)
-    }
-
-    /// A blur of standard deviation `sigma` that reads past the edges of its input as
-    /// `tile_mode` says.
-    #[must_use]
-    pub fn with_tile_mode(sigma: MotionTrack, tile_mode: TileMode) -> Self {
         let (_, strongest) = sigma.extent();
         Self(Arc::new(Motion {
-            widest: blur(strongest, tile_mode),
+            widest: blur(strongest),
             sigma,
-            tile_mode,
         }))
     }
 
@@ -64,7 +55,7 @@ impl BlurTrack {
     /// The blur at `at`.
     #[must_use]
     pub fn filter_at(&self, at: TrackTime) -> ImageFilter {
-        blur(self.0.sigma.evaluate(at).value, self.0.tile_mode)
+        blur(self.0.sigma.evaluate(at).value)
     }
 
     /// The strongest blur of the whole motion: what it draws at any time lies within the reach
@@ -75,8 +66,7 @@ impl BlurTrack {
     }
 }
 
-fn blur(sigma: f64, tile_mode: TileMode) -> ImageFilter {
+fn blur(sigma: f64) -> ImageFilter {
     // Every value of a track is finite, so the fallback is never taken.
-    let sigma = FilterLength::try_new(sigma).unwrap_or(FilterLength::ZERO);
-    ImageFilter::blur_with_tile_mode(sigma, sigma, tile_mode)
+    ImageFilter::blur(FilterLength::try_new(sigma).unwrap_or(FilterLength::ZERO))
 }
