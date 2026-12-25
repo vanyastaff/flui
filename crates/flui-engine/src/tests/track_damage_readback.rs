@@ -13,7 +13,7 @@ use flui_layer::{
     OpacityLayer, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack,
     SurfaceKey, TrackTime, TransformLayer, TransformTrack,
 };
-use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, Paint};
+use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, Paint, TileMode};
 use flui_painting::{Canvas, styling::Color};
 
 use crate::frame::damage::FramePlan;
@@ -336,14 +336,9 @@ fn a_tick_of_a_scale_or_a_turn_draws_what_a_full_frame_does() {
     }
 }
 
-/// A blur that clears and one that sets in, ticked to rest: each tick is a partial frame whose
-/// picture is the one a full frame draws at that time.
-///
-/// Red-check: read `filter()` in place of `filter_at` where the dispatcher enters the layer and
-/// nothing moves; damage what the blur of the later tick reaches alone, and the halo of the
-/// earlier one stays.
-#[test]
-fn a_tick_of_a_blur_draws_what_a_full_frame_does() {
+/// Ticks the scene `write` makes to rest: each tick is a partial frame of `places` rectangles whose
+/// picture is the one a full frame draws at that time, and unlike the one before it.
+fn tick_to_rest(places: usize, write: impl Fn(&mut ContentBuilder, &mut SceneWriter<'_>)) {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -356,13 +351,7 @@ fn a_tick_of_a_blur_draws_what_a_full_frame_does() {
     let _first = publish(&mut owner, root, |content, writer| {
         let ground = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
         content.chunk(fill(10, writer, ground, Color::BLACK));
-        for (owner, sigma, x) in [(1, curve(9.0, 0.0), 100.0), (2, curve(0.0, 5.0), 800.0)] {
-            let blur = ImageFilterLayer::tracked(BlurTrack::new(sigma));
-            content.push_effect(Effect::from(blur), RenderId::new(owner), 0);
-            let card = Rect::from_xywh(x, x, 60.0, 30.0);
-            content.chunk(fill(10 + owner, writer, card, Color::WHITE));
-            content.pop_effect();
-        }
+        write(content, writer);
     });
     let scene = Scene::from_version(owner.current().clone());
     draw(&mut ticked, &scene, first, START);
@@ -374,10 +363,50 @@ fn a_tick_of_a_blur_draws_what_a_full_frame_does() {
         let Some(FramePlan::RetainedPartial(redrawn)) = ticked.last_plan() else {
             panic!("at {at} ms: {:?}", ticked.last_plan());
         };
-        assert_eq!(redrawn.rects().len(), 2, "at {at} ms: {redrawn:?}");
+        assert_eq!(redrawn.rects().len(), places, "at {at} ms: {redrawn:?}");
         draw(&mut whole, &scene, first, after(at));
         let picture = Some(alike(&ticked, &whole, at));
         assert!(before != picture, "at {at} ms: nothing moved");
         before = picture;
+    }
+}
+
+/// A blur that clears and one that sets in.
+///
+/// Red-check: read `filter()` in place of `filter_at` where the dispatcher enters the layer and
+/// nothing moves; damage what the blur of the later tick reaches alone, and the halo of the
+/// earlier one stays.
+#[test]
+fn a_tick_of_a_blur_draws_what_a_full_frame_does() {
+    tick_to_rest(2, |content, writer| {
+        for (owner, sigma, x) in [(1, curve(9.0, 0.0), 100.0), (2, curve(0.0, 5.0), 800.0)] {
+            let blur = ImageFilterLayer::new(BlurTrack::new(sigma));
+            content.push_effect(Effect::from(blur), RenderId::new(owner), 0);
+            let card = Rect::from_xywh(x, x, 60.0, 30.0);
+            content.chunk(fill(10 + owner, writer, card, Color::WHITE));
+            content.pop_effect();
+        }
+    });
+}
+
+/// A pane of glass over bars that clears or frosts, alone in its scene, one at the edge of the
+/// surface.
+///
+/// Red-check: read `filter()` in place of `filter_at` where the walk records the backdrop, and
+/// nothing moves.
+#[test]
+fn a_tick_of_glass_draws_what_a_full_frame_does() {
+    for (from, to, x) in [(6.0, 0.0, 300.0), (0.0, 6.0, 0.0)] {
+        tick_to_rest(1, |content, writer| {
+            for bar in 0..4 {
+                let bar = Rect::from_xywh(x + 20.0 * f64::from(bar), 400.0, 10.0, 60.0);
+                content.chunk(fill(11, writer, bar, Color::WHITE));
+            }
+            let blur = BlurTrack::with_tile_mode(curve(from, to), TileMode::Mirror);
+            let pane = Rect::from_xywh(x, 410.0, 50.0, 40.0);
+            let glass = BackdropFilterLayer::new(blur, BlendMode::SrcOver, pane);
+            content.push_effect(Effect::from(glass), RenderId::new(1), 0);
+            content.pop_effect();
+        });
     }
 }

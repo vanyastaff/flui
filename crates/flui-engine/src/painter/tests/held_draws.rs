@@ -22,6 +22,15 @@ const SIZE: (u32, u32) = (160, 120);
 
 const TEXTURE: TextureId = TextureId::new(7);
 
+/// The most a channel of one frame is away from the other's, and the `x` and `y` of its pixel.
+fn farthest(one: &[u8], other: &[u8]) -> (u8, usize, usize) {
+    let width = SIZE.0 as usize;
+    let away = one.iter().zip(other).enumerate();
+    away.map(|(at, (a, b))| (a.abs_diff(*b), at / 4 % width, at / 4 / width))
+        .max()
+        .expect("a frame has pixels")
+}
+
 /// What the draws of an image, of a program and of a text show.
 struct Contents {
     image: Image,
@@ -210,23 +219,8 @@ fn a_draw_its_clip_holds_looks_as_one_that_asks_for_the_clip() {
         let (asked, held) = (frame(true), frame(false));
         // The rasterizer of the tests draws a pixel past the first sides of a scissor at four samples.
         assert_eq!(held.work.multisample_passes, 0, "seed {seed}");
-        let worst = asked
-            .pixels
-            .iter()
-            .zip(&held.pixels)
-            .enumerate()
-            .map(|(at, (a, b))| {
-                (
-                    a.abs_diff(*b),
-                    at / 4 % SIZE.0 as usize,
-                    at / 4 / SIZE.0 as usize,
-                )
-            })
-            .max();
-        assert!(
-            worst.is_some_and(|(off, ..)| off <= 2),
-            "seed {seed}: {worst:?} levels off, x, y"
-        );
+        let worst = farthest(&asked.pixels, &held.pixels);
+        assert!(worst.0 <= 2, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             held.work.clip_masks <= asked.work.clip_masks,
             "seed {seed}: {} masks where {} were cut",
@@ -325,13 +319,9 @@ fn draws_that_share_a_scissor_look_as_under_their_own() {
                 .expect("the frame renders")
         };
         let (own, shared) = (frame(true), frame(false));
-        let differs = own
-            .pixels
-            .iter()
-            .zip(&shared.pixels)
-            .position(|(a, b)| a != b);
-        let at = differs.map(|at| (at / 4 % SIZE.0 as usize, at / 4 / SIZE.0 as usize));
-        assert_eq!(at, None, "seed {seed}: the first pixel that differs");
+        // A GPU may round a box in a call with others one level apart: an Apple M1 does, in one pixel.
+        let worst = farthest(&own.pixels, &shared.pixels);
+        assert!(worst.0 <= 1, "seed {seed}: {worst:?} levels off, x, y");
         assert!(shared.work.draws <= own.work.draws, "seed {seed}");
         own_calls += own.work.draws;
         shared_calls += shared.work.draws;

@@ -87,6 +87,16 @@ pub fn image_filters_at(tree: &LayerTree, at: TrackTime) -> Vec<ImageFilter> {
     })
 }
 
+/// Every `BackdropFilter` layer's filter as the raster side draws it at `at`, in pre-order
+/// (ADR-0439 §2). [`TrackTime::REST`] reads every track at rest.
+#[must_use]
+pub fn backdrop_filters_at(tree: &LayerTree, at: TrackTime) -> Vec<ImageFilter> {
+    collect(tree, |layer| match layer {
+        Layer::BackdropFilter(filter) => Some(filter.filter_at(at).into_owned()),
+        _ => None,
+    })
+}
+
 /// Every `Transform` layer's matrix, in pre-order.
 #[must_use]
 pub fn transform_matrices(tree: &LayerTree) -> Vec<Matrix4> {

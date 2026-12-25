@@ -104,6 +104,7 @@ mod lane {
     use flui_protocol::session::{Isolation, Placement};
     use flui_protocol::tree::Tree;
 
+    use super::activity::LaneDevices;
     use super::contacts::{Contacts, PointerKind};
     use super::guard::WindowsGuard;
     use super::held::{HeldButtons, HeldKeys, KeyInput, Keystroke};
@@ -132,8 +133,7 @@ mod lane {
         keys: HeldKeys,
         buttons: HeldButtons,
         contacts: Contacts,
-        touch: Option<SyntheticDevice>,
-        pen: Option<SyntheticDevice>,
+        synthetic: Synthetic,
     }
 
     /// Wait for `guard` to have seen more of the lane's own events than `before`: a hook Windows
@@ -161,12 +161,27 @@ mod lane {
         Ok(())
     }
 
-    /// The synthetic device of `kind` in `slot`, made on first use.
-    fn device(slot: &mut Option<SyntheticDevice>, kind: PointerKind) -> Result<&SyntheticDevice> {
-        if slot.as_ref().is_none_or(|device| device.kind() != kind) {
-            *slot = Some(SyntheticDevice::create(kind)?);
+    /// The synthetic devices the lane injects touch and pen through.
+    #[derive(Debug, Default)]
+    struct Synthetic {
+        touch: Option<SyntheticDevice>,
+        pen: Option<SyntheticDevice>,
+        /// Where the guard reads which devices are the lane's.
+        own: LaneDevices,
+    }
+
+    impl Synthetic {
+        /// The device of `kind`, made on first use.
+        fn of(&mut self, kind: PointerKind) -> Result<&SyntheticDevice> {
+            let slot = match kind {
+                PointerKind::Touch => &mut self.touch,
+                _ => &mut self.pen,
+            };
+            if slot.is_none() {
+                *slot = Some(SyntheticDevice::create(kind, &self.own)?);
+            }
+            Ok(slot.as_ref().expect("BUG: the device was made just above"))
         }
-        Ok(slot.as_ref().expect("BUG: the device was made just above"))
     }
 
     impl WindowsLane {
@@ -185,15 +200,19 @@ mod lane {
         /// desktop this process runs on, announced and guarded.
         #[must_use]
         pub fn for_process(pid: u32) -> Self {
+            let guard = WindowsGuard::new();
+            let synthetic = Synthetic {
+                own: guard.devices().clone(),
+                ..Synthetic::default()
+            };
             Self {
                 pid,
                 located: None,
-                guard: WindowsGuard::new(),
+                guard,
                 keys: HeldKeys::new(),
                 buttons: HeldButtons::default(),
                 contacts: Contacts::new(),
-                touch: None,
-                pen: None,
+                synthetic,
             }
         }
 
@@ -396,6 +415,10 @@ mod lane {
                     device: kind,
                     to,
                 } => {
+                    // Made before the desktop is read: the first of a kind may take a while.
+                    if let Some(kind) = kind_of(*kind) {
+                        self.synthetic.of(kind)?;
+                    }
                     self.checked(window, Some(*to))?;
                     match kind_of(*kind) {
                         Some(kind) => self.inject_move(pointer, kind, *to),
@@ -412,10 +435,11 @@ mod lane {
                         aim::aim_press(self, *at)?;
                         return self.mouse_button(*button, true, delivered);
                     };
+                    // Made before the aim is read: the first of a kind may take a while.
+                    self.synthetic.of(kind)?;
                     aim::admitted(self, *at)?;
-                    let (contacts, slot) = self.contacts_and(kind);
-                    let device = device(slot, kind)?;
-                    contacts.down(pointer, kind, *at, |frame| {
+                    let device = self.synthetic.of(kind)?;
+                    self.contacts.down(pointer, kind, *at, |frame| {
                         delivered
                             .send(&ActingInput, || device.inject(frame))
                             .map_err(Error::from)
@@ -428,9 +452,8 @@ mod lane {
                     at,
                 } => match kind_of(*kind) {
                     Some(kind) => {
-                        let (contacts, slot) = self.contacts_and(kind);
-                        let device = device(slot, kind)?;
-                        contacts.up(pointer, kind, |frame| {
+                        let device = self.synthetic.of(kind)?;
+                        self.contacts.up(pointer, kind, |frame| {
                             delivered
                                 .send(&ActingInput, || device.inject(frame))
                                 .map_err(Error::from)
@@ -459,21 +482,9 @@ mod lane {
         }
 
         fn inject_move(&mut self, pointer: &str, kind: PointerKind, to: DevicePoint) -> Result<()> {
-            let (contacts, slot) = self.contacts_and(kind);
-            let device = device(slot, kind)?;
-            contacts.move_to(pointer, kind, to, |frame| device.inject(frame))
-        }
-
-        /// The contacts and the device slot of `kind`, borrowed apart.
-        fn contacts_and(
-            &mut self,
-            kind: PointerKind,
-        ) -> (&mut Contacts, &mut Option<SyntheticDevice>) {
-            let slot = match kind {
-                PointerKind::Touch => &mut self.touch,
-                _ => &mut self.pen,
-            };
-            (&mut self.contacts, slot)
+            let device = self.synthetic.of(kind)?;
+            self.contacts
+                .move_to(pointer, kind, to, |frame| device.inject(frame))
         }
     }
 
@@ -605,20 +616,14 @@ mod lane {
 
         fn release_all(&mut self) -> Result<()> {
             let _units = DeviceUnits::enter();
-            let (touch, pen) = (&mut self.touch, &mut self.pen);
+            let synthetic = &mut self.synthetic;
             super::release_held(
                 &mut self.keys,
                 &mut self.buttons,
                 &mut self.contacts,
                 |stroke| send_stroke(stroke).map_err(Error::from),
                 |button| win32::mouse_button(button, false).map_err(Error::from),
-                |frame| {
-                    let slot = match frame.kind {
-                        PointerKind::Touch => &mut *touch,
-                        _ => &mut *pen,
-                    };
-                    device(slot, frame.kind)?.inject(frame)
-                },
+                |frame| synthetic.of(frame.kind)?.inject(frame),
             )
         }
 

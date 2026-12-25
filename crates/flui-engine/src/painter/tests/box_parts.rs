@@ -118,6 +118,7 @@ enum Place {
     /// On the grid, which makes the box 0.8 of a pixel shorter than its height: the corners of a
     /// pill then reach past each other, over the centres of a row of pixels.
     Shrunk,
+    /// Turned, with no pixel's centre on a side of the box ([`turn_off_the_grid`]).
     Turned(f32),
     Skewed,
     /// On the grid, and cut by a scissor through three of its corners.
@@ -128,12 +129,24 @@ enum Place {
     TurnedAndCut,
 }
 
+/// The turn whose tangent is a fifth.
+const FIFTH: f32 = 0.197_395_56;
+
+/// Turns the box, and moves it by parts of a pixel that keep every pixel's centre at least 0.02
+/// from its sides at the turns of [`PLACES`]: which side of an aliased edge a centre on it falls on is
+/// a tie, and each GPU settles it its own way. Both turns have a rational tangent, so the centres
+/// come only so near.
+fn turn_off_the_grid(painter: &mut FramePainter, turn: f32) {
+    painter.translate(Offset::new(0.2375, 0.25));
+    painter.rotate(turn);
+}
+
 const PLACES: [Place; 9] = [
     Place::Upright(0.0),
     Place::Upright(0.4),
     Place::Shrunk,
-    Place::Turned(0.2),
-    Place::Turned(0.785),
+    Place::Turned(FIFTH),
+    Place::Turned(std::f32::consts::FRAC_PI_4),
     Place::Skewed,
     Place::Cut,
     Place::Sliver,
@@ -178,14 +191,15 @@ fn put(painter: &mut FramePainter, form: Form, place: Place, pass: Pass) {
                 scale, 0.0, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.5, 0.0, 1.0,
             ));
         }
-        Place::Turned(turn) => painter.rotate(turn),
+        Place::Turned(turn) => turn_off_the_grid(painter, turn),
         // Its upright sides are a quarter of a pixel apart for each unit of the box, and no
         // pixel's centre lies on its contour, where an aliased edge is a tie.
         Place::Skewed => painter.transform(&Matrix4::new(
             0.8, 0.0, 0.0, 0.0, -1.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.137, 0.211, 0.0, 1.0,
         )),
         Place::Cut | Place::Sliver => {}
-        Place::TurnedAndCut => painter.rotate(0.2),
+        // No centre is nearer than 0.01 to its sides.
+        Place::TurnedAndCut => painter.rotate(FIFTH),
     }
     let area = Rect::from_ltrb(-41.0, -36.0, 41.0, 36.0);
     draw(painter, form, area, pass == Pass::Aliased);

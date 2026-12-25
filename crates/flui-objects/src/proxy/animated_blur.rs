@@ -5,7 +5,7 @@ use flui_foundation::Single;
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_layer::{BlurTrack, MotionTrack, TrackTime};
-use flui_painting::paint::{FilterLength, ImageFilter};
+use flui_painting::paint::TileMode;
 use flui_rendering::{
     RenderUpdateImpact,
     context::{BoxHitTestContext, BoxLayoutContext},
@@ -14,7 +14,7 @@ use flui_rendering::{
     traits::{PaintEffects, PaintFilter, RenderBox},
 };
 
-use crate::animation_sample::AnimationSample;
+use super::blur_motion::BlurMotion;
 
 /// A render object that blurs the picture its child paints, the standard deviation of the blur
 /// the value of an animation, in this node's units along both axes.
@@ -31,12 +31,7 @@ use crate::animation_sample::AnimationSample;
 /// [`RenderImageFiltered`](super::RenderImageFiltered)'s.
 #[derive(Debug)]
 pub struct RenderAnimatedBlur {
-    sigma: AnimationSample<f64>,
-    /// The motion as [`set_track`](Self::set_track) stated it, kept after it settles, so the same
-    /// track stated again changes nothing.
-    track: Option<BlurTrack>,
-    /// Whether the layer carries `track`: until the raster side reported it settled.
-    drawn: bool,
+    motion: BlurMotion,
 }
 
 impl RenderAnimatedBlur {
@@ -44,16 +39,14 @@ impl RenderAnimatedBlur {
     #[must_use]
     pub fn new(sigma: ProxyAnimation<f64>) -> Self {
         Self {
-            sigma: AnimationSample::new(sigma, 0.0, |sigma| sigma.is_finite()),
-            track: None,
-            drawn: false,
+            motion: BlurMotion::new(sigma, TileMode::Decal),
         }
     }
 
     /// The standard deviation the animation states, where a drawn track rests.
     #[must_use]
     pub fn sigma(&self) -> f64 {
-        self.sigma.get()
+        self.motion.sigma()
     }
 
     /// States the whole motion of the standard deviation, or takes it back with `None`
@@ -61,13 +54,7 @@ impl RenderAnimatedBlur {
     /// lowers a run to a track holds its animation at the run's target. The same track stated
     /// again changes nothing, also after it settled.
     pub fn set_track(&mut self, track: Option<MotionTrack>) -> RenderUpdateImpact {
-        if self.track.as_ref().map(BlurTrack::sigma) == track.as_ref() {
-            return RenderUpdateImpact::NONE;
-        }
-        let shown = self.drawn;
-        self.drawn = track.is_some();
-        self.track = track.map(BlurTrack::new);
-        if shown || self.drawn {
+        if self.motion.set_track(track) {
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
         } else {
             RenderUpdateImpact::NONE
@@ -78,13 +65,7 @@ impl RenderAnimatedBlur {
     /// settled.
     #[must_use]
     pub fn drawn_track(&self) -> Option<&BlurTrack> {
-        self.track.as_ref().filter(|_| self.drawn)
-    }
-
-    /// The blur the animation states.
-    fn blur(&self) -> ImageFilter {
-        // The sample is finite, and one below zero is no length: it blurs nothing.
-        ImageFilter::blur(FilterLength::try_new(self.sigma.get()).unwrap_or(FilterLength::ZERO))
+        self.motion.drawn_track()
     }
 }
 
@@ -125,31 +106,23 @@ impl RenderBox for RenderAnimatedBlur {
     }
 
     fn paint_effects(&self, _size: Size) -> PaintEffects {
-        PaintEffects::NONE.with_filter(match self.drawn_track() {
-            Some(track) => PaintFilter::tracked_blur(track.clone()),
-            None => PaintFilter::image(self.blur()),
-        })
+        PaintEffects::NONE.with_filter(PaintFilter::image(self.motion.filter()))
     }
 
     fn track_settled(&mut self, at: TrackTime) -> RenderUpdateImpact {
-        // The animation holds the value the track rests at; one that rests elsewhere stays
-        // drawn, or dropping it would change the picture.
-        let rests = self.drawn_track().is_some_and(|track| {
-            track.sigma().is_settled(at) && track.filter_at(TrackTime::REST) == self.blur()
-        });
-        if !rests {
-            return RenderUpdateImpact::NONE;
+        if self.motion.settle(at) {
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+        } else {
+            RenderUpdateImpact::NONE
         }
-        self.drawn = false;
-        RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.sigma
+        self.motion
             .attach(&handle, RenderUpdateImpact::COMPOSITED_LAYER_UPDATE);
     }
 
     fn detach(&mut self) {
-        self.sigma.detach();
+        self.motion.detach();
     }
 }

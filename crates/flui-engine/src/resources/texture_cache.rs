@@ -774,8 +774,8 @@ impl TextureCache {
         self.textures.len()
     }
 
-    /// Whether a draw of `image` whose pixels are `step` texels apart, along the axis they are
-    /// closer on, reads its tiles: decoded pixels past the texture side, shown finer than the first
+    /// Whether a draw of `image` whose pixels are `step` texels apart, in the direction they are
+    /// closest in, reads its tiles: decoded pixels past the texture side, shown finer than the first
     /// level that fits it. A `KTX2` image is never tiled, and neither is one with a range: its map
     /// is sampled at the whole image's coordinates, which a tile's do not give (ADR-0457 §3).
     pub(crate) fn draws_tiles(&self, image: &Image, step: f64) -> bool {

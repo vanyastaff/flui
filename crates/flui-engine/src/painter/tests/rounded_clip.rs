@@ -4,6 +4,7 @@ use super::{
     clip_frames::{Rendered, SAMPLED, Stage, contour_of},
     *,
 };
+use crate::resources::glyph_coverage::CoverageTable;
 use flui_foundation::geometry::{Matrix4, Offset, RRect, RSuperellipse, Radius};
 use flui_painting::{
     paint::{Clip, Paint, Path},
@@ -997,11 +998,19 @@ fn a_rounded_clip_cuts_letters_alike_in_both_passes() {
     let [whole, depth, ordered] = [(false, false), (true, false), (true, true)]
         .map(|(clipped, ordered)| lines(clipped, ordered));
     assert_eq!((depth.early_z_passes, ordered.early_z_passes), (1, 0));
+    // The sampler weighs texels in steps of 1/256: a texel read at its centre may be a step of coverage off,
+    // which the correction for black letters makes several levels of.
+    let row = *CoverageTable::skia_default().row(0);
+    let step = row
+        .windows(2)
+        .map(|of| of[1] - of[0])
+        .max()
+        .expect("a row of 256");
     let mut cut = 0;
     for (at, (&one, &other)) in depth.pixels.iter().zip(&ordered.pixels).enumerate() {
         let pixel = (at / 4 % 64, at / 4 / 64);
         assert!(
-            one.abs_diff(other) <= 1,
+            one.abs_diff(other) <= 1 + step,
             "pixel {pixel:?}: {one} in one pass, {other} in the other"
         );
         cut += usize::from(one.abs_diff(whole.pixels[at]) > 128);

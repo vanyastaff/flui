@@ -994,6 +994,15 @@ impl BoundaryContent {
         self.indexes.tracks_settle
     }
 
+    /// Each effect that follows a track, with the render object that pushed it, in paint order.
+    pub fn tracked_layers(&self) -> impl Iterator<Item = (RenderId, &Layer)> + '_ {
+        self.tracked_effects()
+            .filter_map(|(at, layer)| match self.entries()[at.get()] {
+                Entry::Effect { owner, .. } => Some((owner, layer)),
+                Entry::Chunk { .. } | Entry::Slot { .. } => None,
+            })
+    }
+
     /// Each effect that follows a track with its layer, in paint order.
     pub(crate) fn tracked_effects(&self) -> impl Iterator<Item = (EntryIndex, &Layer)> + '_ {
         self.indexes
