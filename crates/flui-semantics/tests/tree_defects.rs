@@ -294,18 +294,13 @@ fn a_disposed_owner_forgets_what_it_found() {
             });
         }
     };
-    let mut breaks: Vec<(&str, Box<dyn Fn(&mut Fixture)>)> = cases()
+    let mut breaks: Vec<(&str, fn(&mut Fixture))> = cases()
         .into_iter()
-        .map(|case| {
-            (
-                case.what,
-                Box::new(case.break_it) as Box<dyn Fn(&mut Fixture)>,
-            )
-        })
+        .map(|case| (case.what, case.break_it))
         .collect();
     // Clashes are looked for in debug builds only.
     if cfg!(debug_assertions) {
-        breaks.push(("siblings that share an identifier", Box::new(clash)));
+        breaks.push(("siblings that share an identifier", clash));
     }
     for (what, break_it) in breaks {
         let mut once = sound();
