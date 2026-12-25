@@ -33,6 +33,16 @@ disallowed-methods = [
     # ARCHITECTURE.md). This helper keeps each global the compositor announces in a list
     # that only grows with them.
     { path = "wayland_client::globals::registry_queue_init", reason = "it keeps every global the compositor announces: read the registry through a `Dispatch<WlRegistry, ()>` that binds a global as it is announced and keeps none" },
+    # The calls that take a guard of a std lock, beside the types in `disallowed-types` below: a
+    # lock reached through a dependency's field, or in a file whose tables carry a
+    # `disallowed_types` exception, never has its type written where that lint looks (ADR-0418 §4).
+    { path = "std::sync::Mutex::lock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::Mutex::try_lock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::RwLock::read", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::RwLock::write", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::RwLock::try_read", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::RwLock::try_write", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::Condvar::wait", reason = "ADR-0418: wait with flui_foundation::sync::CrossThreadCondvar on a CrossThreadMutexGuard" },
     # A resolved accessibility action runs through one door, `PresentationState::dispatch_semantics_action`
     # in flui-runtime, which tells the tap regions of an activation before the handler (ADR-0424 §6).
     # That call carries the one `#[expect]`; test code is exempt at its crate root (ADR-0303 §5).

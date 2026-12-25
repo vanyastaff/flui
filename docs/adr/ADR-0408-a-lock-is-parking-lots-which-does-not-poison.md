@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-12-01)
 - **Date:** 2026-12-01
 - **Superseded-by:** [ADR-0418](ADR-0418-state-two-threads-share-is-a-cross-thread-lock.md) for §1,
-  §3, §4 and the Confirmation's "Current forms" line only: a FLUI crate locks through
+  §3, §4 and the Confirmation only: a FLUI crate locks through
   `flui_foundation::sync::CrossThreadMutex`, which wraps `parking_lot`'s types, and the move to
   `std::sync::nonpoison` changes that wrapper alone.
 - **Supersedes:** [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §7 only (its
@@ -91,8 +91,10 @@ application, and no new public type.
 
 ### Confirmation
 
-- clippy's `disallowed-types` refuses std's `Mutex`, `RwLock` and `Condvar` in production and test
-  code alike, and `deny.toml` refuses `parking_lot` outside `flui-foundation` (ADR-0418 §3 and §4).
+- clippy's `disallowed-types` refuses std's `Mutex`, `RwLock` and `Condvar` by name, in tests as
+  well, and its `disallowed-methods` the calls that take their guards in production code, where the
+  type is not written; `deny.toml` refuses `parking_lot` outside `flui-foundation` (ADR-0418 §3
+  and §4).
 - AGENTS.md "Current forms" names `parking_lot` in its "Use" column and the std lock in "Not".
 
 ## Pros and cons of the options

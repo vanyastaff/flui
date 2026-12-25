@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
 - **Supersedes:** [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) §1, §3
-  and §4 and its Confirmation's "Current forms" line only (the choice of `parking_lot`'s types
+  and §4 and its Confirmation only (the choice of `parking_lot`'s types
   at each site: a FLUI crate locks through `flui_foundation::sync`, which wraps them; that no
   lock poisons stands; §4's move to
   `std::sync::nonpoison` now changes `flui_foundation::sync` alone), and
@@ -52,7 +52,7 @@ that does not?
 
 1. `flui_foundation::sync::{CrossThreadMutex, CrossThreadCondvar}` over `parking_lot`; a
    `deny.toml` ban on `parking_lot` whose `wrappers` shrink a crate at a time, then the root
-   `disallowed-types` refuses the raw lock types.
+   `disallowed-types` refuses std's lock types.
 2. Each owner-local crate's own `clippy.toml` lists the lock types (the `flui-painting` form).
 3. Keep ADR-0408: raw `parking_lot` everywhere, and §5 held by the readers of a review.
 4. A lock annotated with the state it guards, checked for thread affinity (the `GUARDED_BY` form).
@@ -83,7 +83,9 @@ holds it for each crate as soon as that crate moves.
    `wrappers`; the others are third-party parents. A read-write shape gets its `CrossThread*`
    form with the first site that needs one.
 4. The root `clippy.toml`'s `disallowed-types` lists std's `Mutex`, `RwLock` and `Condvar`, which
-   `deny.toml` cannot ban. It holds test code too.
+   `deny.toml` cannot ban, in test code too, and `disallowed-methods` lists the calls that take
+   their guards, for a site that never writes the type or whose file carries a `disallowed_types`
+   exception for its tables.
    `flui-painting`'s `clippy.toml` stays as ADR-0416 §3's rung: it is the root file with the
    text path's entry added (`CrossThreadMutex`), and a change to the root
    file is copied into it in the same change.
