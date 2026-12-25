@@ -1984,7 +1984,7 @@ impl InteractionDispatchHandle {
     ///
     /// This is a lane-level primitive, not the still-mounted-region case: a
     /// render object that is merely rebuilt with an empty callback set stays
-    /// registered (see `MouseRegion::sync_mouse_region_target`,
+    /// registered (see `MouseRegion::part`,
     /// `crates/flui-widgets/src/interaction/mouse_region.rs`, which calls
     /// [`replace_mouse_region`](Self::replace_mouse_region) with the empty
     /// set instead of this method: a mounted region's callbacks are replaced
@@ -2492,11 +2492,7 @@ impl InteractionDispatchHandle {
         target: PathClipTarget,
         size: Size,
     ) -> Result<Path, InteractionDispatchError> {
-        let cell = self.path_clip_cell(target)?;
-        let clipper = cell.snapshot();
-        Ok(invoke_snapshot(cell.clone(), clipper, |clipper| {
-            cell.ask(clipper, size)
-        }))
+        Ok(Self::ask_path(&self.path_clip_cell(target)?, size))
     }
 
     /// The path a registered path clipper last gave for `size`; the clipper is
@@ -2506,10 +2502,16 @@ impl InteractionDispatchHandle {
         target: PathClipTarget,
         size: Size,
     ) -> Result<Path, InteractionDispatchError> {
-        match self.path_clip_cell(target.clone())?.given(size) {
-            Some(path) => Ok(path),
-            None => self.invoke_path_clipper(target, size),
-        }
+        let cell = self.path_clip_cell(target)?;
+        Ok(cell
+            .given(size)
+            .unwrap_or_else(|| Self::ask_path(&cell, size)))
+    }
+
+    fn ask_path(cell: &Rc<PathClipCell>, size: Size) -> Path {
+        invoke_snapshot(Rc::clone(cell), cell.snapshot(), |clipper| {
+            cell.ask(clipper, size)
+        })
     }
 
     fn path_clip_cell(

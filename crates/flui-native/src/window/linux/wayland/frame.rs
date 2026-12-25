@@ -47,10 +47,28 @@ struct Out {
 pub(crate) struct Callbacks {
     out: Option<Out>,
     issued: u64,
+    /// The last ticket issued before the window hid.
+    forgotten: u64,
     unanswered: u32,
 }
 
 impl Callbacks {
+    /// These with every ticket issued so far forgotten: no commit is waited
+    /// for, and tickets go on from there.
+    pub(crate) const fn forget(&self) -> Self {
+        Self {
+            out: None,
+            issued: self.issued,
+            forgotten: self.issued,
+            unanswered: 0,
+        }
+    }
+
+    /// Whether `ticket` was forgotten.
+    pub(crate) const fn forgot(&self, ticket: u64) -> bool {
+        ticket <= self.forgotten
+    }
+
     /// The instant the window gives up the callback that is out.
     pub(crate) fn gives_up_at(&self) -> Option<Instant> {
         self.out.map(|out| out.armed + out.grace)
@@ -220,6 +238,11 @@ impl ConfigureCommit {
 /// sends the surface no `leave`.
 pub(crate) fn first_live<T: Copy>(entered: &[T], live: impl Fn(T) -> bool) -> Option<T> {
     entered.iter().copied().find(|output| live(*output))
+}
+
+/// The last output in `entered` the compositor still announces.
+pub(crate) fn last_live<T: Copy>(entered: &[T], live: impl Fn(T) -> bool) -> Option<T> {
+    entered.iter().rev().copied().find(|output| live(*output))
 }
 
 /// What the compositor said about whether it draws a window.
@@ -453,6 +476,7 @@ mod tests {
     fn a_removed_output_names_no_display() {
         let live = |output: u32| output != 7;
         assert_eq!(first_live(&[7, 9], live), Some(9));
+        assert_eq!(last_live(&[9, 11, 7], live), Some(11));
         assert_eq!(first_live(&[7], live), None);
         assert_eq!(first_live::<u32>(&[], live), None);
     }

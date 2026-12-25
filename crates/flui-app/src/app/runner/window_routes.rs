@@ -280,13 +280,6 @@ impl WindowRoutes {
     }
 
     /// Route the window's surface changes.
-    #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32", test)),
-        expect(
-            dead_code,
-            reason = "only the Android, iOS and web hosts release a window's surface"
-        )
-    )]
     pub(crate) fn route_surface_changed(&self, route: impl FnMut(SurfaceChange) + 'static) {
         self.surface_changed.set(Box::new(route));
         let held = self.held.borrow_mut().surface.take();

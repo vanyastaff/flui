@@ -568,17 +568,16 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderIgnoreBaseline)).child(leaf())
     }),
     ("RenderListener", || {
-        box_node(RenderListener::new(None, HitTestBehavior::Opaque)).child(leaf())
+        box_node(Mounted::new(RenderListener::new(HitTestBehavior::Opaque))).child(leaf())
     }),
     ("RenderInteractive", || {
         box_node(RenderInteractive::new(RenderListener::new(
-            None,
             HitTestBehavior::Opaque,
         )))
         .child(leaf())
     }),
     ("RenderMouseRegion", || {
-        box_node(RenderMouseRegion::new()).child(leaf())
+        box_node(Mounted::new(RenderMouseRegion::new())).child(leaf())
     }),
     ("RenderSliverCarousel", || {
         let layout = CarouselLayout::uncontained(100.0).expect("a positive extent");
@@ -842,7 +841,6 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderToolbarPages", "page_count", "1"),
     ("RenderFirstThatFits", "shown", "1"),
     ("RenderGrid", "has_visual_overflow", "false"),
-    ("RenderListener", "has_child", "true"),
     ("RenderSliverClipRect", "clip", "0,0 400x40"),
     ("RenderSliverClipRRect", "clip", "0,0 400x40"),
     ("RenderDecoratedSliver", "decoration_rect", "0,0 400x40"),
@@ -1222,7 +1220,7 @@ fn an_annotation_describes_what_it_annotates() {
             "RenderInteractive",
             || {
                 let mut interactive =
-                    RenderInteractive::new(RenderListener::new(None, HitTestBehavior::Opaque));
+                    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
                 let _ = interactive.set_semantics(Some(
                     RenderSemanticsAnnotations::from_configuration(super::labelled("Tap")),
                 ));

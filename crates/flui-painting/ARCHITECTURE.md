@@ -23,7 +23,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (the one writer of its fallback lists); constructed by the composition root |
 | Per-UI runtime text context | `text_layout/context.rs` | `TextContext`, one UI runtime's Parley font and layout contexts over the `FontCollection`, used through `&mut`; constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
-| Parley shaping | `parley_text/{shape,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{cutting,display,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
+| Parley shaping | `parley_text/{shape,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{cutting,display,kept_line,label,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs`, `glyphs/msdf/texels.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,effect_parameter,device_kernel,local_reach,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, `hit_test`, and SVG path data read and written), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs; their numbers are `FilterLength`, `FilterAmount` and `UnitAmount`, which hold no NaN and no infinity, and `ImageFilter::device_sigma` and `device_radius` map their lengths to the device for the engine and the scene alike, ADR-0447), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
@@ -210,11 +210,12 @@ The `ShapedParagraph` it paints is collected from the same layout by the first
 painting (`ParagraphLayout::painted`), so a paragraph that is measured and never
 drawn collects no glyph. Intrinsic widths come from the same shaping
 (`content_widths`, decision 9).
-What a query shapes of a text that is not laid out yet stays with the painter as its probe
+What a query shapes of a text that is not laid out yet, or is laid out as a label that does not answer,
+stays with the painter as its probe
 (`src/text_painter/probe.rs`): the next query and the layout move its lines (ADR-0491) or
 break them again, so a text asked for its widths, its height and its baseline and then laid
-out is shaped once. A text that is laid out answers a query for another box from a copy of
-its layout that shares the shaping. A changed text or setting leaves of either its buffers alone, for the next
+out is shaped once. Any other text that is laid out answers a query for another box from a
+copy of its layout that shares the shaping. A changed text or setting leaves of either its buffers alone, for the next
 text to be shaped in (`NextShaping`).
 Merged/scaled span styles and the root default are prepared once per uncached
 measurement. A committed layout reuses that owned typography for its intrinsic
@@ -240,7 +241,8 @@ left-aligned text in any box its lines fit as they stand, shares the shaping (th
 layout, its text and span records) through an `Arc`, with no shaping, no line
 breaking and no copy. In a box that ends the lines elsewhere, or under another
 alignment, line limit, wrapping or ellipsis, its lines are found anew from that
-shaping and nothing is shaped. A fill is in no shaping: the painter holds the
+shaping and nothing is shaped, but for a text the cache has as a label alone, whose lines are shaped once
+and kept beside it (ADR-0533). A fill is in no shaping: the painter holds the
 fills of its spans' glyphs beside it (`GlyphFills`). The first painting of a kept
 shaping is kept with it and the fills it is in, so a later painter in those paints
 that `ShapedParagraph` instead of collecting its glyphs again, and one in others
@@ -279,11 +281,17 @@ A registration (the collection's generation) and `reclaim` drop them all.
 that a kept text lays out what one shaped for its box does, what leaves and what stays, and both
 resets; `a_page_taken_away_leaves_the_context_its_bound_of_texts` (`flui-rendering`) the trim.
 
-A shaping holds the heap it fills. Parley builds a layout in buffers that grow by doubling, and
+A text on one line, left to right, of one style and a glyph a cluster, is kept as a `Label`
+(`parley_text/shape/label.rs`, ADR-0533): the run's face and metrics, and a glyph and an advance a letter. A
+painter's layout makes it of the layout Parley built, a measurement never does, and `KeptLine` is what
+painting and the queries read of either. It answers for each box the line fits; the first narrower one has
+the text shaped again into a layout, which it keeps from then on. "Delivered" takes 448 bytes beside its
+painter. `a_label_answers_as_its_lines_do` holds the two forms equal to the bit.
+
+Any other shaping holds the heap it fills. Parley builds a layout in buffers that grow by doubling, and
 reserves a glyph for every character though a cluster holds its own where it has one, at its
 pen. So a text new to its painter is built in the one layout the context keeps for that
-(`TextContext::working_layout`) and keeps a copy whose buffers fit it (`Shaping::fit`): "Margaret
-Hamilton" keeps 1 977 bytes beside the 376 of its painter. The same text in another size or font is
+(`TextContext::working_layout`) and keeps a copy whose buffers fit it (`Shaping::fit`). The same text in another size or font is
 built there too, and so is one more than twice as long as the longest its painter's buffers have
 held, or less than half, or of so many more or fewer spans; a text of many short lines is as long as
 what those take. A text near those, as a counter's next
@@ -294,14 +302,14 @@ paragraph the cache comes to share gives all such room up.
 `text_memory_contract` holds what a text keeps, what a new and a changed one ask of the heap, and
 that the cache counts what it holds.
 
-A paragraph laid out at another width keeps its shaping. Its lines are added up (ADR-0491): Parley breaks them
+A paragraph laid out at another width keeps its shaping, unless that was a label. Its lines are added up (ADR-0491): Parley breaks them
 at the first width that moves them, the
 second reads from the shaping where a line may end and by how much each cluster moves the pen
 (`parley_text/line_ends.rs`), and each width after that is an addition a cluster and a comparison a word,
 which give the number of lines, their height, the widest one and the range of
 widths that has the same ones. Nothing is placed for it. What reads where the lines
 stand (a painting, a caret, a hit test, the line metrics) goes through
-`ParagraphLayout::layout`, which has Parley break a layout into the lines that were
+`ParagraphLayout::parley_lines`, which has Parley break a layout into the lines that were
 counted; a paragraph read at its last width is placed at once at the next, in a layout
 of its own, and one that is counted and then read holds a second layout until a width moves its lines. The
 size is the same to the bit whichever way it was found: a line is added up as Parley's breaker adds it, in
@@ -986,7 +994,8 @@ UI runtime level by `a_ui_runtime_measures_text_with_the_faces_of_its_own_collec
 **Rule:** the painted glyphs, line metrics, carets, selection boxes, word boundaries and hit-testing all come
 from one Parley layout on the UI runtime's context, and size, baselines and intrinsic widths from the
 shaping in it: from its lines, or at a width that moved them from the sums Parley's breaker
-makes of its clusters (ADR-0491), which are equal to the bit. `TextPainter`'s cache keeps
+makes of its clusters (ADR-0491), which are equal to the bit. A text on one line has its glyphs and
+clusters copied out of that layout and drops it (ADR-0533). `TextPainter`'s cache keeps
 the `ParagraphLayout` beside the paragraph it paints, and the queries
 (`parley_text/caret.rs`) answer in the painted box's coordinates: each
 cluster edge uses the native aligned line offset and cluster advance, just
@@ -1075,7 +1084,7 @@ line, so `"ab\ncd"` gave the selection `3..5` no box. One layout makes that
 disagreement impossible.
 
 **Accepted trade-offs:** a painter keeps the whole Parley layout (runs,
-clusters, glyphs) in its cache beside the shaped paragraph, text that never
+clusters, glyphs) of a text that is no label in its cache beside the shaped paragraph, text that never
 gets a cursor query included: with the paragraph, about 66 bytes per char of
 a 570-char paragraph (ADR-0092 gate 6, `benches/text_startup.rs`). The first cursor query places the kept lines' clusters once and
 keeps them with the layout; a later query walks them without allocating, in

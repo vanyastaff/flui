@@ -9,7 +9,7 @@ use flui_interaction::{
     events::Cursor,
     pointer::{
         CursorRequest, HitTestBehavior, MouseEnterCallback, MouseExitCallback, MouseHoverCallback,
-        MouseRegionCallbacks,
+        MouseRegionCallbacks, MouseRegionTarget,
     },
 };
 use flui_objects::RenderMouseRegion;
@@ -17,7 +17,7 @@ use flui_platform::input::pointer::PointerSource;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::handler::Handler;
 use flui_view::{
-    Child, EventContext, EventOutcome, IntoView, RenderView, WriterSource, impl_render_view,
+    Child, ConfiguredView, EventContext, EventOutcome, IntoView, WriterSource, impl_render_view,
 };
 
 /// An enter, hover or exit callback, stored already adapted to report its
@@ -197,12 +197,6 @@ impl MouseRegion {
             .on_exit(move |_ctx: &mut EventContext<'_>, _pointer, _position| left.pointer_left())
     }
 
-    fn configure(&self, render_object: &mut RenderMouseRegion) {
-        render_object.set_cursor(self.cursor.clone());
-        render_object.set_opaque(self.opaque);
-        render_object.set_behavior(self.behavior);
-    }
-
     /// The lane's callback set, each opening its write from `writer`.
     fn mouse_callbacks(&self, writer: &WriterSource) -> MouseRegionCallbacks {
         let on_enter: Option<MouseEnterCallback> = self
@@ -228,139 +222,95 @@ impl MouseRegion {
         self.on_enter.is_some() || self.on_hover.is_some() || self.on_exit.is_some()
     }
 
-    /// The render object of this region, and whether the lane holds its
-    /// callbacks (see [`update_part`](Self::update_part)).
-    pub(crate) fn create_part(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> (RenderMouseRegion, bool) {
-        let mut render_object = RenderMouseRegion::new();
-        self.configure(&mut render_object);
-        let installed = self.sync_mouse_region_target(ctx, &mut render_object);
-        (render_object, installed)
-    }
-
-    /// Bring `render_object` to this region, and answer whether the lane now
-    /// holds this region's callbacks. `false` when the context has no owner
-    /// graph, the lane refused the registration or the replacement, or the
-    /// region has no callbacks and never registered: a caller that skips an
-    /// unchanged update calls this again until it answers `true`.
-    pub(crate) fn update_part(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut RenderMouseRegion,
-    ) -> bool {
-        self.configure(render_object);
-        self.sync_mouse_region_target(ctx, render_object)
-    }
-
-    /// Keep the render object's one mouse-region target in sync with the
-    /// complete enter/hover/exit callback set, and answer whether the lane
-    /// holds this set now.
+    /// The render object of this region after `shown`, and whether the lane now holds this
+    /// region's callbacks. `false` when the context has no owner graph, the lane refused the
+    /// registration or the replacement, or the region has no callbacks and never registered: a
+    /// caller that skips an unchanged update asks again until it answers `true`.
     ///
-    /// A target, once registered, stays registered for as long as the render
-    /// object stays mounted — including across a rebuild that empties the
-    /// callback set down to none. A `RenderMouseRegion` stays a valid mouse
-    /// tracker annotation with empty callback fields for as long as it is
-    /// attached; there is no "unregister while still attached" state.
-    /// Dropping the lane registration here instead would make
-    /// `RenderMouseRegion::mouse_tracker_annotation`
-    /// (`crates/flui-objects/src/interaction/mouse_region.rs`) stop
-    /// contributing an annotation to hit-test results the moment callbacks
-    /// are emptied (it requires `Some(target)`), which a stationary
-    /// device's postframe recheck reads as "the region departed" and
-    /// resolves a stale exit against the callback set that was active
-    /// before the rebuild — see
-    /// [`did_unmount_render_object`](Self::did_unmount_render_object) below
-    /// for the call that DOES need to end registration, because there the
-    /// render object is truly leaving the tree.
-    fn sync_mouse_region_target(
+    /// A target, once registered, stays for as long as the render object is mounted, through a
+    /// rebuild that empties the callbacks too. Released there, it would leave the hit path, and
+    /// the check after the frame would read a mouse that has not moved as gone from the region
+    /// and run the exit callback of the build before.
+    pub(crate) fn part(
         &self,
         ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut RenderMouseRegion,
-    ) -> bool {
+        shown: Option<&RenderMouseRegion>,
+    ) -> (RenderMouseRegion, bool) {
+        let shown = shown.and_then(RenderMouseRegion::target).cloned();
+        let (target, installed) = self.sync_target(ctx, shown);
+        let part = RenderMouseRegion::new()
+            .with_target(target)
+            .with_cursor(self.cursor.clone())
+            .with_opaque(self.opaque)
+            .with_behavior(self.behavior);
+        (part, installed)
+    }
+
+    fn sync_target(
+        &self,
+        ctx: &flui_view::RenderObjectContext<'_>,
+        shown: Option<MouseRegionTarget>,
+    ) -> (Option<MouseRegionTarget>, bool) {
+        if shown.is_none() && !self.has_callbacks() {
+            return (None, false);
+        }
         let Some(writer) = ctx.writer_source() else {
-            if self.has_callbacks() {
-                tracing::debug!(
-                    "MouseRegion mounted without an owner graph; \
-                     enter/exit events will not be delivered"
-                );
-            }
-            return false;
+            tracing::debug!(
+                "MouseRegion mounted without an owner graph; \
+                 enter/exit events will not be delivered"
+            );
+            return (shown, false);
         };
-        match render_object.mouse_region_target() {
-            Some(target) => match ctx.replace_mouse_region(target, self.mouse_callbacks(&writer)) {
-                Ok(()) => true,
-                Err(error) => {
+        let callbacks = self.mouse_callbacks(&writer);
+        match shown {
+            Some(target) => {
+                let replaced = ctx.replace_mouse_region(target.clone(), callbacks);
+                if let Err(error) = &replaced {
                     tracing::warn!(?error, "MouseRegion callback replacement failed");
-                    false
+                }
+                (Some(target), replaced.is_ok())
+            }
+            None => match ctx.register_mouse_region(callbacks) {
+                Ok(target) => (Some(target), true),
+                Err(error) => {
+                    tracing::debug!(
+                        ?error,
+                        "MouseRegion mounted without an active interaction lane; \
+                         enter/exit events will not be delivered"
+                    );
+                    (None, false)
                 }
             },
-            None if self.has_callbacks() => {
-                match ctx.register_mouse_region(self.mouse_callbacks(&writer)) {
-                    Ok(target) => {
-                        render_object.set_mouse_region_target(Some(target));
-                        true
-                    }
-                    Err(error) => {
-                        tracing::debug!(
-                            ?error,
-                            "MouseRegion mounted without an active interaction lane; \
-                             enter/exit events will not be delivered"
-                        );
-                        false
-                    }
-                }
-            }
-            None => false,
         }
     }
 }
 
-/// Detach the target of a mouse region that leaves the tree for good, as
-/// its own unmount does: a pending exit is not delivered to it.
-pub(crate) fn release_part(
-    ctx: &flui_view::RenderObjectContext<'_>,
-    render_object: &mut RenderMouseRegion,
-) {
-    if let Some(target) = render_object.mouse_region_target() {
-        // `detach_mouse_region`, not `unregister_mouse_region`: this
-        // render object is being permanently removed from the tree, so
-        // any pending exit a stationary device's postframe recheck might
-        // otherwise resolve against it must not fire. See
-        // `RenderObjectContext::detach_mouse_region`'s doc for why the
-        // two calls differ.
-        if let Err(error) = ctx.detach_mouse_region(target) {
-            tracing::debug!(?error, "MouseRegion target detach failed");
-        }
-        render_object.set_mouse_region_target(None);
+/// Detaches the target of a mouse region that leaves the tree for good, as its own unmount does:
+/// a pending exit, which the check after the frame would otherwise resolve against it, is not
+/// delivered (`RenderObjectContext::detach_mouse_region`).
+pub(crate) fn release_part(ctx: &flui_view::RenderObjectContext<'_>, part: &RenderMouseRegion) {
+    if let Some(target) = part.target()
+        && let Err(error) = ctx.detach_mouse_region(target.clone())
+    {
+        tracing::debug!(?error, "MouseRegion target detach failed");
     }
 }
 
-impl RenderView for MouseRegion {
+impl ConfiguredView for MouseRegion {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMouseRegion;
+    type Render = RenderMouseRegion;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
+    fn configure(
+        &self,
+        ctx: &flui_view::RenderObjectContext<'_>,
+        shown: Option<&RenderMouseRegion>,
+    ) -> RenderMouseRegion {
         // Whether the lane took the callbacks is logged where it refused them.
-        self.create_part(ctx).0
+        self.part(ctx, shown).0
     }
 
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let _installed = self.update_part(ctx, render_object);
-        flui_rendering::RenderUpdateImpact::NONE
-    }
-
-    fn did_unmount_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        release_part(ctx, render_object);
+    fn unmounted(&self, ctx: &flui_view::RenderObjectContext<'_>, last: &RenderMouseRegion) {
+        release_part(ctx, last);
     }
 
     flui_view::single_child_view_children!();

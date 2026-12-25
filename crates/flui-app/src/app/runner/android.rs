@@ -5,8 +5,8 @@ use flui_widgets::app_root;
 use super::frame_pacing::{FallbackGate, PendingWork, WakeAction, frame_is_dirty, wake_action};
 use super::host::{APP_RUNTIME, OwnerHostClearGuard, install_owner_platform, with_owner_platform};
 use super::owner_dispatch::{
-    ExitWatchdog, RuntimeEvent, RuntimeTask, dispatch_platform_ui_runtime, install_input_wiring,
-    prepare_platform_ui_runtime, teardown_platform_ui_runtime_logged,
+    ExitWatchdog, install_input_wiring, prepare_platform_ui_runtime,
+    teardown_platform_ui_runtime_logged,
 };
 use super::raster_host::RasterSlot;
 use crate::app::AppConfig;
@@ -310,19 +310,7 @@ where
         // `on_ready` is `FnOnce`, and a recreated activity is a new
         // `android_main` with a new platform and window (`android-activity`
         // 0.6.1, `native_activity/glue.rs`'s `ANativeActivity_onCreate`).
-        let surface_address = owner_dispatch.address;
-        routes.route_surface_changed(move |change| {
-            let available = change == flui_platform::SurfaceChange::Rebuild;
-            // A surface on its way repaints the window in full. That half is
-            // deferrable, so it goes through the ui_runtime dispatch, which
-            // may queue it while the dispatcher is mid-phase.
-            if surface_host.set_surface(surface_address, available) {
-                let _ = dispatch_platform_ui_runtime(
-                    owner_dispatch,
-                    RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
-                );
-            }
-        });
+        installation.follow_surface(surface_host);
 
         // 9. Store the window in AppRuntime's redraw-poke slot — BEFORE
         // marking the lifecycle Resumed or requesting the initial redraw.

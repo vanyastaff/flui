@@ -2887,7 +2887,7 @@ fn recovered_surface_notification_resubmits_the_scene() {
     );
     dispatch_platform_ui_runtime(
         dispatcher,
-        RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
+        RuntimeTask::Event(RuntimeEvent::SurfaceRestored),
     )
     .expect("surface notification accepted");
     pump();

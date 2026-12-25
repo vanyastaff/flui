@@ -887,7 +887,7 @@ fn hint_is_reapplied_when_the_native_window_is_replaced_after_resume() {
     // is gone, and the host sends the current one again.
     let _ = dispatch_platform_ui_runtime(
         win.dispatcher,
-        RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
+        RuntimeTask::Event(RuntimeEvent::SurfaceRestored),
     );
     assert_eq!(win.native.frame_rate_hints(), [High, High]);
 
@@ -895,7 +895,7 @@ fn hint_is_reapplied_when_the_native_window_is_replaced_after_resume() {
         .frame_rate_demand_changed(win.dispatcher.address, FrameRateDemand::Idle);
     let _ = dispatch_platform_ui_runtime(
         win.dispatcher,
-        RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
+        RuntimeTask::Event(RuntimeEvent::SurfaceRestored),
     );
     assert_eq!(
         win.native.frame_rate_hints(),

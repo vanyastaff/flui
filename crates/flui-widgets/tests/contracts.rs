@@ -1399,8 +1399,12 @@ fn scroll_physics_and_activity_default_behavior() {
                 crate::scroll::a_snap_cut_short_by_the_end_goes_on_when_the_end_moves_out,
             ),
             (
-                "scroll::a_list_that_shrinks_under_an_animation_waits_for_it_at_its_end",
-                crate::scroll::a_list_that_shrinks_under_an_animation_waits_for_it_at_its_end,
+                "scroll::a_list_that_shrinks_under_an_animation_goes_on_from_its_end",
+                crate::scroll::a_list_that_shrinks_under_an_animation_goes_on_from_its_end,
+            ),
+            (
+                "scroll::an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset",
+                crate::scroll::an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset,
             ),
             (
                 "scroll::a_rebuilt_run_keeps_the_mode_its_release_started_in",

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::bounded_wait::{PIPELINE_CACHE_LOAD_BOUND, wait_within};
 use super::shared_host::resume_unless_unwinding;
 #[cfg(not(target_arch = "wasm32"))]
-use super::thread_link::{DetachWait, ThreadLink};
+use super::thread_link::{Leaving, ThreadLink};
 use super::{
     CarriedSlot, DeviceReports, Executor, HostPrograms, HostSlot, Placed, RasterFactory,
     RasterHost, Redraws, RestorePace, WindowHandles, damage_mode, in_flight_limit, refused,
@@ -41,7 +41,7 @@ impl RasterHost {
             deferred_panic: FirstPanic::new(),
             carried: rustc_hash::FxHashMap::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            detaching: Vec::new(),
+            leaving: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             death_wake: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -651,20 +651,14 @@ impl RasterHost {
             }
         }
         placed.redraws.follow(&placed.slots);
-        #[cfg(not(target_arch = "wasm32"))]
-        let _forgotten = self.link.borrow_mut().slots.remove(&address);
         // A raster thread takes the slot down on its own turn; the window's
         // surface is given back once it did, which the shared host waits for
         // with its borrow released (ADR-0305 §9).
         #[cfg(not(target_arch = "wasm32"))]
-        if let Executor::Threaded(handle) = &placed.executor {
-            self.detaching.push(DetachWait {
-                handle: Rc::clone(handle),
-                sender: placed.sender.clone(),
-                slot: slot.slot,
-                redraws: placed.redraws.clone(),
-                target: Arc::clone(&slot.surface_target),
-            });
+        {
+            let mut link = self.link.borrow_mut();
+            self.leaving.extend(link.wait_for(address, Leaving::Slot));
+            let _forgotten = link.slots.remove(&address);
         }
         let _turned = caught.contain(|| placed.turn_executor());
     }

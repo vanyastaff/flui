@@ -38,8 +38,7 @@ use super::host::{
     with_owner_platform,
 };
 use super::owner_dispatch::{
-    RuntimeEvent, RuntimeTask, close_this_window, dispatch_platform_frame,
-    dispatch_platform_ui_runtime, install_input_wiring, prepare_ui_runtime_alongside,
+    close_this_window, dispatch_platform_frame, install_input_wiring, prepare_ui_runtime_alongside,
     teardown_platform_ui_runtime,
 };
 use super::raster_host::RasterSlot;
@@ -424,16 +423,7 @@ where
     // `CAMetalLayer` behind it is torn down, before this callback returns,
     // and made again when one returns (`RasterHost::set_surface`), as on
     // Android. Only the ui_runtime half, the full repaint, is dispatched.
-    let surface_address = owner_dispatch.address;
-    routes.route_surface_changed(move |change| {
-        let available = change == flui_platform::SurfaceChange::Rebuild;
-        if surface_host.set_surface(surface_address, available) {
-            let _ = dispatch_platform_ui_runtime(
-                owner_dispatch,
-                RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
-            );
-        }
-    });
+    installation.follow_surface(surface_host);
 
     // The scene's facts — metrics, safe area, lifecycle, appearance and
     // display — reach the presentation through the window's one snapshot

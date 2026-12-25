@@ -61,6 +61,15 @@ pub(crate) struct SeenCommit {
 }
 
 impl CommitFeedbacks {
+    /// These with every feedback asked so far forgotten; the numbers go on.
+    pub(crate) fn forget(&self) -> Self {
+        Self {
+            newest: self.newest,
+            confirmed: self.newest,
+            ..Self::default()
+        }
+    }
+
     /// A present of `frame` is about to commit (`None` for a present that
     /// shows no frame): the earlier feedbacks it puts in doubt are
     /// forgotten, and the number the present's feedback carries, `None`

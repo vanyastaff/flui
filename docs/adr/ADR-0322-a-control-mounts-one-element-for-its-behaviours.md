@@ -125,7 +125,7 @@ single-child box of its child's size. It is made of parts, each the value of the
 that carries the behaviour alone: a `RenderListener` (always present: where the object is hit and
 its pointer targets), an optional `RenderMouseRegion`, an optional `RenderSemanticsAnnotations`
 and an optional `FocusRingStyle` painted as a foreground. The views that configure those objects
-configure the parts (`Listener` and `Semantics` through their own `RenderView` impls), and the
+configure the parts (`Listener` by its `ConfiguredView`, `Semantics` by its `RenderView`), and the
 object forwards each question of `RenderBox` to the part that answers it, so no rule of a wrapper
 is written twice. A part that is absent registers nothing, describes nothing and paints nothing.
 The object publishes its identity into a `SubtreeAnchor` while mounted, which is how its focus

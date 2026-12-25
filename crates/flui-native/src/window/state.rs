@@ -802,7 +802,7 @@ impl WindowStateCell {
 
     /// The mode a change in flight at `now` asked for: a read that finds the
     /// window in another mode is a step on its way there.
-    #[cfg(any(x11_host, test))]
+    #[cfg(any(linux_host, test))]
     pub(crate) fn mode_in_flight(&self, now: web_time::Instant) -> Option<WindowMode> {
         self.last
             .lock()

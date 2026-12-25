@@ -20,6 +20,8 @@
   semantics of a box wrapper alike. `PaintClip::contains` and `PaintClip::approximate_bounds` answer
   a hit and the bounds for assistive technology, and `traits::read_path_clip` the path the last paint
   asked for.
+- **`flui-rendering`**: the hooks `fills_without_child`, for a wrapper that is an area before it has
+  a child, and `claims_presses`; and `Hit::letting_through`, for a node that hides nothing below it.
 - **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to
   an application's own shape.
 - **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
@@ -77,6 +79,15 @@
   `RenderClipPath` and `RenderShaderMask` are configurations too. A clip is built with `new` for its
   default shape or `of(shape, behavior)` for one of `RectClip`, `OvalClip`, `RRectClip`,
   `RSuperellipseClip` and `PathClip`.
+- **`flui-rendering`**: a render object answers what its entry of a hit path carries in one value,
+  `RenderObject::targets` with `layout::Targets`, in place of `pointer_target`, `scroll_target`,
+  `pan_zoom_target`, `smart_zoom_target`, `mouse_cursor`, `mouse_tracker_annotation` and `metadata`.
+  `RenderBox` and `RenderSliver` have it alike, so a sliver can listen for the pointer.
+- **`flui-objects`**: `RenderListener` and `RenderMouseRegion` are configurations.
+  `RenderListener::new` takes the behaviour, and `with_targets` and `with_claims_presses` set the
+  rest; `RenderMouseRegion` is built by `with_target`, `with_cursor`, `with_opaque` and
+  `with_behavior`. `RenderInteractive` takes its parts by `set_pointer` and `set_mouse`, in place of
+  `pointer_mut` and `mouse_mut`.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
   `Oval`.
 - **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and
@@ -141,6 +152,9 @@
 - **`flui-objects`**: `ClipGeometry`, `RoundedClipGeometry` and `Oval`, in place of which a clip holds
   a `ClipShape`; the setters of the clips and of `RenderShaderMask`, and `RenderClip::hard_edge` and
   `RenderClip::anti_alias`: `new` takes the `Clip`.
+- **`flui-objects`**: the setters of `RenderListener` and of `RenderMouseRegion`, the switch
+  `valid_for_mouse_tracker`, which nothing turned off, and the type `MouseRegionCallback`, which
+  nothing took.
 - **`flui-testing`**: `sliver_opacity_paint_alpha` and `sliver_opacity_skip_paint` of a widget test,
   which `opacity_paint_alpha` and `opacity_skip_paint` answer for both trees.
 - **`flui-rendering`**: the compositing phase of a frame (ADR-0529): `FramePass::into_compositing`,

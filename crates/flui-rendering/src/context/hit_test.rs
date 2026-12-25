@@ -344,7 +344,7 @@ impl<'ctx, A: Arity, PD: ParentData> HitTestContext<'ctx, BoxProtocol, A, PD> {
     }
 
     /// Routes this hit's pointer events to `target`, in place of the
-    /// node-wide [`RenderBox::pointer_target`](crate::traits::RenderBox::pointer_target).
+    /// node-wide [`RenderBox::targets`](crate::traits::RenderBox::targets).
     ///
     /// For a node whose parts answer a pointer differently: a paragraph
     /// routes a hit on a link to that link's target and a hit on plain text
@@ -355,7 +355,7 @@ impl<'ctx, A: Arity, PD: ParentData> HitTestContext<'ctx, BoxProtocol, A, PD> {
     }
 
     /// Asks for `cursor` over this hit, in place of the node-wide
-    /// [`RenderBox::mouse_cursor`](crate::traits::RenderBox::mouse_cursor),
+    /// [`RenderBox::targets`](crate::traits::RenderBox::targets),
     /// under the same condition as
     /// [`set_self_hit_pointer_target`](Self::set_self_hit_pointer_target).
     pub fn set_self_hit_cursor(&mut self, cursor: CursorRequest) {
