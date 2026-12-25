@@ -88,7 +88,7 @@ macro_rules! answers_row {
 impl UiRuntime {
     /// Runs the annotating method `M` on `params` in `presentation` and answers `reply`: the
     /// handler is given the presentation's annotations and nothing else, and the frame a change
-    /// owes is requested once the answer is sent (module docs, "Annotations").
+    /// owes is requested once the answer is sent ("Annotations" in the docs of [`agent_serve`](super)).
     fn run_annotation<M: Annotate<Hold = K>, K: Kind>(
         &self,
         presentation: PresentationId,
@@ -134,7 +134,8 @@ impl UiRuntime {
         }
     }
 
-    /// Runs `M` on `params` in `presentation` and answers `reply`: see the module docs.
+    /// Runs `M` on `params` in `presentation` and answers `reply`: see the docs of
+    /// [`agent_serve`](super).
     fn run_window_method<M: Serve<Hold = K>, K: Kind>(
         &self,
         presentation: PresentationId,

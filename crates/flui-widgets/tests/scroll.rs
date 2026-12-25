@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Axis, DevicePixelRatio, Size};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Size, Vec2};
 
 use crate::common::{LaidOut, lay_out, tight};
 use crate::nested_scroll::{Device, at, line, seq, show};
@@ -52,7 +52,7 @@ use flui_objects::{
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPrecision};
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::view::ScrollDirection;
+use flui_rendering::view::{ScrollDirection, ViewportOffset};
 use flui_semantics::SemanticsRole;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
@@ -60,8 +60,8 @@ use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec,
 use flui_view::environment::VsyncScope;
 use flui_view::{IntoView, SignalWriteExt, ViewExt};
 use flui_widgets::{
-    BouncingScrollPhysics, ClampingScrollPhysics, Directionality, ScrollController, ScrollView,
-    SharedScrollPhysics, SingleChildScrollView, SizedBox, Text,
+    BouncingScrollPhysics, ClampingScrollPhysics, Directionality, NestedScroll, ScrollController,
+    ScrollView, SharedScrollPhysics, SingleChildScrollView, SizedBox, Text, Transform,
 };
 
 /// The point `(x, y)` of the window.
@@ -3502,6 +3502,184 @@ pub(crate) fn a_snap_rests_on_its_target_when_the_end_clamps_the_offset() {
         controller.pixels()
     );
     t.finish();
+}
+
+/// A settle whose target the content no longer reaches turns to the end of the content, and goes on to its
+/// target when the content reaches it again: a list settles up toward its anchor at 500 as its end moves in
+/// to 450 and back out.
+pub(crate) fn a_snap_cut_short_by_the_end_goes_on_when_the_end_moves_out() {
+    let controller = ScrollController::new();
+    let height = Rc::new(Cell::new(1300.0));
+    let resized = Rc::new(flui_foundation::ChangeNotifier::new());
+    let mut t = show(
+        300.0,
+        300.0,
+        resizable_snapping_list(&controller, Some(three_anchors()), &height, &resized),
+    );
+    controller.jump_to(360.0).expect("no build is running");
+    t.pump();
+    t.perform(&seq::slow(
+        Device::Touch,
+        at(150.0, 100.0),
+        at(150.0, 160.0),
+    ));
+    t.pump_for(FRAME * 2);
+    for end in [450.0, 1000.0] {
+        height.set(end + 300.0);
+        resized.notify_listeners();
+        t.pump_for(FRAME * 2);
+        let settling = controller.pixels();
+        assert!(
+            settling > 300.0 && settling < 450.0,
+            "premise: on its way with the end at {end}, at {settling}"
+        );
+    }
+    t.pump_for(FRAME * 120);
+    assert!(
+        (controller.pixels() - 500.0).abs() <= 0.5,
+        "the settle rests on its anchor, at {}",
+        controller.pixels()
+    );
+    t.finish();
+}
+
+/// Content that shrinks under an animation leaves the list at its new end until the animation is back
+/// within it: the list never shows the room past its content, and it comes to rest where the animation
+/// goes, less what an ancestor took of it.
+pub(crate) fn a_list_that_shrinks_under_an_animation_waits_for_it_at_its_end() {
+    struct Case {
+        name: &'static str,
+        from: f64,
+        to: f64,
+        /// What an ancestor takes of the first steps, and of the steps once the list waits.
+        taken: [f64; 2],
+        /// The end the content moves out to while the list waits at 500.
+        regrown: Option<f64>,
+        /// What layout moves the offset by once the list moves again, as rows above it measured otherwise.
+        corrected: f64,
+        scale: f64,
+        rests: f64,
+    }
+    let plain = Case {
+        name: "back to the start",
+        from: 2000.0,
+        to: 100.0,
+        taken: [0.0; 2],
+        regrown: None,
+        corrected: 0.0,
+        scale: 1.0,
+        rests: 100.0,
+    };
+    let cases = [
+        Case {
+            name: "the end moves out again",
+            regrown: Some(600.0),
+            ..plain
+        },
+        Case {
+            name: "an ancestor took of it before",
+            taken: [60.0, 0.0],
+            rests: 160.0,
+            ..plain
+        },
+        Case {
+            name: "an ancestor takes of it meanwhile",
+            taken: [0.0, 60.0],
+            rests: 160.0,
+            ..plain
+        },
+        Case {
+            name: "in a scaled subtree",
+            scale: 1.1,
+            ..plain
+        },
+        Case {
+            name: "layout corrects the offset once it moves again",
+            corrected: 30.0,
+            rests: 130.0,
+            ..plain
+        },
+        Case {
+            name: "to an offset past the new end",
+            to: 800.0,
+            rests: 500.0,
+            ..plain
+        },
+        Case {
+            name: "away from the start",
+            from: 0.0,
+            to: 2000.0,
+            rests: 500.0,
+            ..plain
+        },
+        plain,
+    ];
+    for case in cases {
+        let name = case.name;
+        let controller = ScrollController::new();
+        let height = Rc::new(Cell::new(2300.0));
+        let resized = Rc::new(flui_foundation::ChangeNotifier::new());
+        let ancestor = crate::nested_scroll::Probe::new();
+        let takes = Rc::new(Cell::new(0.0_f64));
+        ancestor.set_pre({
+            let takes = Rc::clone(&takes);
+            move |step| {
+                let taken = takes.get().min(step.available.y.abs());
+                takes.set(takes.get() - taken);
+                Vec2::new(0.0, taken.copysign(step.available.y))
+            }
+        });
+        let list = resizable_list(&controller, &height, &resized, |list| list);
+        let mut t = show(
+            300.0,
+            300.0,
+            NestedScroll::new(
+                ancestor.connection(),
+                Transform::scale(case.scale, case.scale).child(list),
+            ),
+        );
+        controller.jump_to(case.from).expect("no build is running");
+        t.pump();
+        takes.set(case.taken[0]);
+        controller
+            .animate_to(case.to, FRAME * 20, SharedCurve::new(curves::LINEAR))
+            .expect("no build is running");
+        while (controller.pixels() - case.from).abs() < 150.0 || controller.pixels() < 600.0 {
+            t.pump_for(FRAME);
+        }
+        height.set(800.0);
+        resized.notify_listeners();
+        t.pump_for(FRAME);
+        assert_eq!(controller.pixels(), 500.0, "{name}: it waits at the end");
+        takes.set(case.taken[1]);
+        t.pump_for(FRAME);
+        if let Some(end) = case.regrown {
+            height.set(end + 300.0);
+            resized.notify_listeners();
+        }
+        let mut correction = case.corrected;
+        for _ in 0..30 {
+            t.pump_for(FRAME);
+            if correction != 0.0 && controller.pixels() < 500.0 {
+                ViewportOffset::correct_by(
+                    &mut controller.position(),
+                    std::mem::take(&mut correction),
+                );
+            }
+            assert!(
+                (0.0..=case.regrown.unwrap_or(500.0)).contains(&controller.pixels()),
+                "{name}: at {}",
+                controller.pixels()
+            );
+        }
+        assert!(
+            (controller.pixels() - case.rests).abs() < 1e-6,
+            "{name}: rests at {}, not {}",
+            controller.pixels(),
+            case.rests
+        );
+        t.finish();
+    }
 }
 
 /// A run rebuilt for new extents keeps the mode its release started in: a

@@ -104,6 +104,8 @@ mod presented_placement;
 mod random_edits;
 #[path = "render_viewport.rs"]
 mod render_viewport;
+#[path = "resized_scroll_position.rs"]
+mod resized_scroll_position;
 #[path = "seam_records.rs"]
 mod seam_records;
 #[path = "semantics_assembly.rs"]

@@ -1,0 +1,67 @@
+//! What an offset chosen in a viewport of one length is in one of another, and the page a viewport
+//! squeezed to no length opens on.
+
+use flui_rendering::view::{DimensionChangePolicy, ScrollPosition, ViewportOffset};
+
+/// A position of a viewport 400 long, on page 3 of pages half as long.
+fn half_pages() -> ScrollPosition {
+    let mut position = ScrollPosition::fixed(600.0);
+    position.set_dimension_policy(DimensionChangePolicy::KeepFractionalPage {
+        viewport_fraction: 0.5,
+        initial_page: Some(3.0),
+    });
+    let _ = position.apply_viewport_dimension(400.0);
+    position
+}
+
+#[test]
+fn an_offset_of_another_viewport_is_on_the_same_page_where_pages_are_kept() {
+    let mut position = half_pages();
+    let _ = position.apply_viewport_dimension(800.0);
+    assert_eq!(position.pixels(), 1200.0, "the shown offset keeps its page");
+    for (offset, from, now) in [
+        (600.0, 400.0, 1200.0),
+        (700.0, 400.0, 1400.0),
+        (-50.0, 400.0, -100.0),
+        (700.0, 800.0, 700.0),
+        (700.0, 0.0, 700.0),
+    ] {
+        assert_eq!(
+            position.offset_from_viewport(offset, from),
+            now,
+            "{offset} of a viewport of {from}"
+        );
+    }
+}
+
+#[test]
+fn an_offset_of_another_viewport_is_the_same_where_pixels_are_kept() {
+    let mut position = ScrollPosition::fixed(600.0);
+    let _ = position.apply_viewport_dimension(400.0);
+    let _ = position.apply_viewport_dimension(800.0);
+    assert_eq!(position.offset_from_viewport(700.0, 400.0), 700.0);
+    assert!(!position.rest_at_while_collapsed(700.0, 400.0));
+}
+
+#[test]
+fn a_run_ended_by_a_collapse_leaves_its_page_unless_one_was_asked_for() {
+    for asked in [None, Some(1.0)] {
+        let mut position = half_pages();
+        assert!(
+            !position.rest_at_while_collapsed(800.0, 400.0),
+            "not collapsed"
+        );
+        let _ = position.apply_viewport_dimension(0.0);
+        if let Some(page) = asked {
+            assert!(position.set_cached_page_while_collapsed(page));
+        }
+        assert_eq!(
+            position.rest_at_while_collapsed(800.0, 400.0),
+            asked.is_none()
+        );
+        assert_eq!(position.cached_page(), asked.or(Some(4.0)));
+        let _ = position.apply_viewport_dimension(0.0);
+        let _ = position.apply_viewport_dimension(800.0);
+        assert_eq!(position.pixels(), asked.unwrap_or(4.0) * 400.0);
+    }
+}

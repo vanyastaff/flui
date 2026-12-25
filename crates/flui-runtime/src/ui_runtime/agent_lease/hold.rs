@@ -230,6 +230,8 @@ impl Held<'_, Subscription> {
         semantics: Option<SemanticsHandle>,
     ) -> Result<SubscriptionNumber, AgentError> {
         let lease = self.lease;
+        // What a refusal leaves here is dropped once the table is let go.
+        let mut asked = Some((filters, semantics));
         self.table(|leases| {
             let held = leases
                 .each_observed()
@@ -247,6 +249,7 @@ impl Held<'_, Subscription> {
             let (holds, _) = leases
                 .observed_mut(lease)
                 .expect("BUG: the lease was found in the table above");
+            let (filters, semantics) = asked.take().expect("BUG: the table runs its body once");
             holds
                 .subscriptions
                 .push(Subscriber::new(number, filters, semantics));

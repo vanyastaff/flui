@@ -83,6 +83,9 @@ struct State {
     /// concurrent `apply_content_dimensions` clamp on `pixels` cannot
     /// corrupt — until the viewport resizes back to a real dimension.
     cached_page: Option<f64>,
+    /// Whether `cached_page` was asked for while the viewport was collapsed: a run the collapse ended does
+    /// not write its own over it.
+    is_page_asked_for: bool,
     /// Whether a layout has told the length of the viewport and not yet the extent of the
     /// content, which a viewport holds back while a builder below it is still being built. The
     /// build may end behind a relayout boundary, so the viewport is then owed one more layout.
@@ -122,6 +125,7 @@ impl State {
             && self.has_applied_viewport_dimension == other.has_applied_viewport_dimension
             && self.has_applied_content_dimensions == other.has_applied_content_dimensions
             && self.cached_page.map(f64::to_bits) == other.cached_page.map(f64::to_bits)
+            && self.is_page_asked_for == other.is_page_asked_for
     }
 
     const fn zero() -> Self {
@@ -134,6 +138,7 @@ impl State {
             has_applied_viewport_dimension: false,
             has_applied_content_dimensions: false,
             cached_page: None,
+            is_page_asked_for: false,
             owes_content_extents: false,
         }
     }
@@ -198,6 +203,7 @@ impl State {
                         // in `cached_page` where a concurrent extent
                         // clamp cannot reach it.
                         self.cached_page = Some(page);
+                        self.is_page_asked_for = false;
                         self.pixels = 0.0;
                     } else {
                         self.cached_page = None;
@@ -212,6 +218,7 @@ impl State {
                     // still not divide by zero.
                     if viewport_dimension == 0.0 {
                         self.cached_page = Some(start_page);
+                        self.is_page_asked_for = false;
                         self.pixels = 0.0;
                     } else {
                         self.cached_page = None;
@@ -781,6 +788,44 @@ impl ScrollPosition {
             return false;
         }
         state.cached_page = Some(page);
+        state.is_page_asked_for = true;
+        true
+    }
+
+    /// Where an `offset` chosen in a viewport `from` long is in the viewport as it is now: on the same
+    /// page under [`DimensionChangePolicy::KeepFractionalPage`], as the shown offset is rescaled, and
+    /// the same offset under any other policy.
+    #[must_use]
+    pub fn offset_from_viewport(&self, offset: f64, from: f64) -> f64 {
+        let state = self.inner.state.borrow_mut();
+        match state.dimension_policy {
+            DimensionChangePolicy::KeepFractionalPage {
+                viewport_fraction, ..
+            } if from > 0.0 && from.to_bits() != state.viewport_dimension.to_bits() => {
+                round_snap_page(offset / (from * viewport_fraction))
+                    * (state.viewport_dimension * viewport_fraction)
+            }
+            _ => offset,
+        }
+    }
+
+    /// Puts a collapsed viewport on the page `offset` is on in a viewport `from` long, where a run the
+    /// collapse ended was going. Returns whether it did: not under a policy that keeps no page, and not
+    /// over a page asked for since the collapse
+    /// ([`set_cached_page_while_collapsed`](Self::set_cached_page_while_collapsed)).
+    #[must_use]
+    pub fn rest_at_while_collapsed(&self, offset: f64, from: f64) -> bool {
+        let mut state = self.inner.state.borrow_mut();
+        let DimensionChangePolicy::KeepFractionalPage {
+            viewport_fraction, ..
+        } = state.dimension_policy
+        else {
+            return false;
+        };
+        if from <= 0.0 || state.cached_page.is_none() || state.is_page_asked_for {
+            return false;
+        }
+        state.cached_page = Some(round_snap_page(offset / (from * viewport_fraction)));
         true
     }
 
