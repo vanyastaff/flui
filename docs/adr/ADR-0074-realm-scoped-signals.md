@@ -433,9 +433,10 @@ What the numbers say:
 - One changed value rebuilds exactly its readers (plus each reader's child): 2 elements instead
   of 20 003 for a row, 4 instead of 44 for a keystroke; 3.6× and 2.1× faster.
 - Relayout counts are equal everywhere; idle cost is unchanged with 10 000 registered readers.
-- **Fan-out writes** were slower in the prototype, 1.77 ms against 1.01 for 600 readers, because each
-  reader went through the inbox alone. Scheduled together they are not: release profile, 2026-12-25,
-  0.68 ms (0.66 to 0.70) against 0.64 (0.60 to 0.68).
+- **Fan-out writes** took 1.77 ms against 1.01 for 600 readers while each reader went through the
+  inbox alone (dev profile, as the table above). With the readers scheduled together the two are
+  within each other's spread: 0.68 ms (0.66 to 0.70) against 0.64 (0.60 to 0.68), release profile,
+  2026-12-25.
 - **Append is no better**: the list root legitimately rebuilds and re-emits every child. Stopping
   propagation at unchanged children is `Memo<V>`/`can_update`'s job, orthogonal to this ADR.
 

@@ -90,7 +90,7 @@ the go/no-go measurement in the ADR lands"; the facade's comment (`Cargo.toml:64
 
 - The measurement is recorded in ADR-0074 §8.1. It meets the rebuild-count and idle-overhead
   criteria and missed "frame time ≤ A" in two scenarios: fan-out, which scheduling the readers
-  together has since closed, and append (35.57 ms against 33.98 ms), which `Memo<V>` bounds.
+  together has since brought within the spread of the runs, and append (35.57 ms against 33.98 ms), which `Memo<V>` bounds.
 - #1090 has landed (`588251a1c`): `FieldMask` (`crates/flui-view/src/view/inherited.rs:114`),
   `depend_on_field` (`crates/flui-view/src/context/build_context.rs:648`) and the acceptance
   tests `crates/flui-widgets/tests/media_query_fields.rs` and
@@ -313,7 +313,7 @@ The go/no-go preconditions that the manifest comments name are met, with this ev
   `crates/flui-widgets/tests/media_query_fields.rs` and
   `packages/flui-material/tests/theme_fields.rs`.
 - **The measurement.** ADR-0074 §8.1 records it. Of its two frame-time misses, scheduling the
-  readers together closed fan-out, and `Memo<V>` bounds append.
+  readers together brought fan-out within the spread of the runs, and `Memo<V>` bounds append.
 
 Accepting this ADR is therefore the go decision on ADR-0074 §8.1. Unifying the field-mask and
 signal registries (#1254) is not a precondition.

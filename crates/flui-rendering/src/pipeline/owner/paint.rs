@@ -322,9 +322,9 @@ impl PipelineOwner {
         }
 
         // Dirty-list residue scan: any queued node the paint did not REACH
-        // (multi-root, detached subtree, or a child its parent stopped laying
-        // out). Warn + clear so the bug is visible AND the dirty list doesn't
-        // accumulate across frames.
+        // (multi-root, detached subtree, or a child the picture leaves out).
+        // Clear, so that the dirty list doesn't accumulate across frames, and
+        // warn of what nothing explains, so that the bug is visible.
         //
         // Keyed on what the walk recorded, not on the node still being flagged
         // needs-paint. That flag is cleared by the walk itself while a pass
@@ -355,7 +355,7 @@ impl PipelineOwner {
                         id = dirty_node.id.as_u64(),
                         depth = dirty_node.depth,
                         "run_paint: dirty node not reached by root descent (multi-root, \
-                         detached subtree, or a child its parent stopped laying out); \
+                         detached subtree); \
                          paint dropped, flag cleared, boundary record dropped"
                     );
                 }
@@ -417,7 +417,7 @@ impl PipelineOwner {
     }
 
     /// Whether the paint keeps `id` out of the picture on purpose: `id` is in the tree of the root,
-    /// and at it or on the way to it there is a node whose subtree the walk does not enter
+    /// and at it or on the way to it there is a node whose subtree is not drawn
     /// ([`paint_walk_draws`](Self::paint_walk_draws)), or one its parent's last paint did not draw
     /// or its latest layout did not place.
     fn left_out_of_the_picture(&self, id: RenderId) -> bool {

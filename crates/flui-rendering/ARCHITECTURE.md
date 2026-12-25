@@ -637,8 +637,8 @@ was the reachable case and overrides it from `skip_count` — see
 `harness_theater_offstage_from_the_first_pass_publishes_no_semantics`, which is red without it.
 
 **A skip must drop the cached output too.** `run_paint`'s residue scan clears the dirty flag of
-any node the descent did not reach — it has always done that, with a warning, for multi-root and
-detached subtrees — and this gate makes a third case reach it: a child that received a paint-only
+any node the descent did not reach. For multi-root and detached subtrees it does so with a warning;
+this gate makes a third case reach it, logged at `debug`: a child that received a paint-only
 update while unplaced. Clearing the flag while keeping the boundary's record is what makes
 that lossy, because a child placed again under unchanged constraints short-circuits its own layout
 and requeues nothing, so the stale content is kept as it is and the update is gone for good. The
