@@ -42,9 +42,12 @@ impl GpuContext {
             .into_payload()
             .expect("BUG: a draw that unwound left its panic");
         let text = payload_text(&*payload).map(str::to_owned);
-        match poisoned {
-            Poisoned::New(_) => record.left_out_panic.record(payload),
-            Poisoned::Again(_) => discard_payload(payload),
+        let unheld = match poisoned {
+            Poisoned::New(_) => record.left_out_panic.hold(payload),
+            Poisoned::Again(_) => Some(payload),
+        };
+        if let Some(payload) = unheld {
+            discard_payload(payload);
         }
         // Last: a subscriber is user code, and its panic is the frame's.
         match poisoned {
@@ -83,7 +86,11 @@ impl GpuContext {
         };
         let text = payload_text(&*payload).map(str::to_owned);
         match (draw, self.slots.get_mut(slot)) {
-            (SlotDraw::Frame { .. }, Some(record)) => record.left_out_panic.record(payload),
+            (SlotDraw::Frame { .. }, Some(record)) => {
+                if let Some(later) = record.left_out_panic.hold(payload) {
+                    discard_payload(later);
+                }
+            }
             _ => caught.record(payload),
         }
         let _told = caught.contain(|| {
@@ -98,8 +105,7 @@ impl GpuContext {
 
     /// The first panic `slot`'s frames were drawn without since the last one was taken.
     pub(super) fn take_slot_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
-        let record = self.slots.get_mut(slot)?;
-        std::mem::replace(&mut record.left_out_panic, FirstPanic::new()).into_payload()
+        self.slots.get_mut(slot)?.left_out_panic.take()
     }
 }
 

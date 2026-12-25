@@ -193,7 +193,7 @@ pub(super) fn draw<B: RasterBackend>(
         after.contain(|| backend.lose_device());
     }
     if let Some(payload) = after.contain(|| backend.take_left_out_panic(id)).flatten() {
-        let extra = slot.inbox.lock().hold_left_out(payload);
+        let extra = slot.inbox.lock().left_out.hold(payload);
         if let Some(extra) = extra {
             discard_payload(extra);
         }

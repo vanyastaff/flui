@@ -1786,6 +1786,8 @@ mod layered_chain_tests;
 #[cfg(all(test, feature = "testing"))]
 mod memory_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+mod poisoned_tests;
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod refusal_tests;
 #[cfg(all(test, feature = "testing"))]
 mod scene_image_tests;

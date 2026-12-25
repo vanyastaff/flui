@@ -21,7 +21,7 @@ use flui_platform::{DisplayColor, SubpixelOrder};
 use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, LateFrameFault, SlotVisibility};
 use super::snapshot::SnapshotAnswers;
 use super::surface::SlotSurface;
-use crate::{FrameLatency, error::Error};
+use crate::{FrameLatency, error::Error, frame::left_out_panic::LeftOutPanic};
 
 /// How many settlements an inline slot holds undrained: the executor starts
 /// no frame of a slot whose ring is full (ADR-0305 §4, §5).
@@ -177,7 +177,7 @@ pub(crate) struct InboxState {
     /// The first panic a draw of the slot's frames left a display list or an effect layer out
     /// for and answered all the same (ADR-0540 §5), not taken by the owner yet. No failure of
     /// the slot: its frame settled as the draw came out.
-    pub(crate) left_out: Option<Box<dyn Any + Send>>,
+    pub(crate) left_out: LeftOutPanic,
     /// Whether a panic of the slot was held since its last settlement and
     /// the owner has not taken it.
     pub(crate) panicked: bool,
@@ -237,7 +237,7 @@ impl SlotInbox {
                 announced: 0,
                 phase: SlotPhase::Attaching,
                 failure: None,
-                left_out: None,
+                left_out: LeftOutPanic::default(),
                 panicked: false,
                 track_settled: None,
                 tracks_cut: false,
@@ -276,7 +276,6 @@ impl Drop for InboxState {
     fn drop(&mut self) {
         let frame = self.frame.take();
         let failure = self.failure.take();
-        let left_out = self.left_out.take();
         let mut caught = FirstPanic::new();
         if let Some(frame) = frame {
             let _dropped = caught.contain(move || drop(frame));
@@ -288,7 +287,7 @@ impl Drop for InboxState {
             }
             None => {}
         }
-        for payload in [left_out, caught.into_payload()].into_iter().flatten() {
+        if let Some(payload) = caught.into_payload() {
             discard_payload(payload);
         }
     }
@@ -381,19 +380,6 @@ impl InboxState {
         let unannounced =
             usize::try_from(self.written.saturating_sub(self.announced)).unwrap_or(usize::MAX);
         self.settlements.len().saturating_sub(unannounced)
-    }
-
-    /// Keep `payload` for the owner unless an earlier one waits; hand back the one not kept, for
-    /// the caller to discard once the lock is released.
-    #[must_use]
-    pub(crate) fn hold_left_out(
-        &mut self,
-        payload: Box<dyn Any + Send>,
-    ) -> Option<Box<dyn Any + Send>> {
-        match &self.left_out {
-            None => self.left_out.replace(payload),
-            Some(_) => Some(payload),
-        }
     }
 
     /// Keep `failure` if none is held, or in place of a held refusal when it

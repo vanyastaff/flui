@@ -1629,6 +1629,12 @@ impl FramePainter {
         )
     }
 
+    /// The next fill or stroke that is cut into triangles panics.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) const fn panic_in_next_tessellation(&mut self) {
+        self.batcher.tessellator.panic_in_next_call();
+    }
+
     /// The first panic of the tessellation of a fill that the frame drew from its tiles, since
     /// the last call (ADR-0540 §4).
     pub(crate) fn take_cut_panic(&mut self) -> flui_foundation::panic::FirstPanic {

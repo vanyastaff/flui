@@ -44,8 +44,11 @@ impl EntryPlace {
     /// The place of the entry at `at` of `scene`; `None` when it holds neither a list nor an
     /// effect.
     fn of(scene: &SceneVersion, at: EntryAddress) -> Option<Self> {
-        let position = usize::try_from(at.entry.get()).ok()?;
-        let entry = scene.node(at.node)?.content().entries().get(position)?;
+        let entry = scene
+            .node(at.node)?
+            .content()
+            .entries()
+            .get(at.entry.get())?;
         Self::of_entry(at.node, entry)
     }
 
@@ -121,18 +124,19 @@ impl RecordedFrom {
         track_time: TrackTime,
     ) -> Option<Self> {
         let content = scene.node(at.node)?.content();
-        let position = usize::try_from(at.entry.get()).ok()?;
-        let (content, draws_textures, track_time) = match content.entries().get(position)? {
+        let (content, draws_textures, track_time) = match content.entries().get(at.entry.get())? {
             Entry::Chunk { chunk, .. } => {
                 let textures = !chunk.textures().is_empty();
                 (EntryContent::List(chunk.version()), textures, None)
             }
             Entry::Effect { .. } => {
-                let moves = content
+                // A track that rests moves the effect no more, whatever the time.
+                let track_time = content
                     .effect_layer(at.entry)
-                    .is_some_and(|layer| layer.track_settles_at().is_some());
+                    .and_then(flui_layer::Layer::track_settles_at)
+                    .map(|settles| track_time.min(settles));
                 let content = EntryContent::Effect(Arc::downgrade(content));
-                (content, false, moves.then_some(track_time))
+                (content, false, track_time)
             }
             Entry::Slot { .. } => return None,
         };
@@ -343,5 +347,186 @@ impl PoisonedEntries {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.held.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::SurfaceGeneration;
+    use flui_layer::{Chunk, SceneOp, SceneOwner, SurfaceKey};
+
+    use super::*;
+
+    const AMBIENT: AmbientKey = AmbientKey::new((64, 64), false);
+    const SURFACE: SurfaceKey = SurfaceKey {
+        size: (64, 64),
+        generation: SurfaceGeneration::ZERO,
+    };
+
+    /// A scene of one list for each owner, each of a version of its own.
+    fn lists(
+        owner: &mut SceneOwner,
+        owners: std::ops::Range<usize>,
+    ) -> (SceneVersion, Vec<EntryAddress>) {
+        let mut writer = owner.writer();
+        let node = writer.current().root();
+        let mut content = BoundaryContent::builder();
+        let mut at = Vec::new();
+        for number in owners {
+            let version = writer.next_content_version().expect("a content version");
+            let list = flui_painting::Canvas::new().finish();
+            let chunk = Chunk::new(RenderId::new(number + 1), 0, version, list);
+            let entry = content.chunk(Arc::new(chunk));
+            at.push(EntryAddress { node, entry });
+        }
+        writer.push(SceneOp::Publish {
+            node,
+            content: Arc::new(content.finish()),
+        });
+        owner.apply(SURFACE).expect("the scene applies");
+        (owner.current().clone(), at)
+    }
+
+    /// Draws `scene` as a slot's frame whose recording panics at each list, and answers how many
+    /// draws the frame took; `None` for one that failed.
+    fn frame(
+        entries: &mut PoisonedEntries,
+        (scene, lists): &(SceneVersion, Vec<EntryAddress>),
+    ) -> Option<usize> {
+        entries.begin_frame();
+        for draws in 1.. {
+            let recorded = lists
+                .iter()
+                .find(|at| entries.admits(scene, **at, || Ctm::IDENTITY, AMBIENT, TrackTime::REST));
+            let Some(at) = recorded else {
+                return Some(draws);
+            };
+            entries.begin(*at);
+            entries.poison(scene)?;
+        }
+        unreachable!("BUG: a frame draws again until it ends")
+    }
+
+    /// An effect layer is recorded from the content it stands in, which has no version for one
+    /// layer, and, while its track moves, from the time. At rest the time is nothing to it, nor to
+    /// a layer without a track.
+    ///
+    /// Red-check: leave the track's time out of `RecordedFrom` and the second row is not tried;
+    /// take the time as it is and the third is.
+    #[test]
+    fn a_held_effect_is_tried_when_its_track_moved_it() {
+        use flui_foundation::geometry::Offset;
+        use flui_layer::{CubicBezier, CubicBezierTrack, Effect, MotionTrack, OpacityLayer};
+
+        const START: TrackTime = TrackTime::from_nanos(5_000_000);
+        let after = |millis| START.saturating_add(std::time::Duration::from_millis(millis));
+        let whole = std::time::Duration::from_millis(100);
+        let track = CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, START, whole, 0.0, 1.0);
+        let moving = OpacityLayer::tracked(
+            Into::<MotionTrack>::into(track.expect("a curve track")),
+            Offset::ZERO,
+        );
+        let still = OpacityLayer::new(0.5);
+        for (name, layer, then, now, is_tried) in [
+            ("the same time", &moving, after(10), after(10), false),
+            ("a later time", &moving, after(10), after(20), true),
+            (
+                "a later time at rest",
+                &moving,
+                after(100),
+                after(200),
+                false,
+            ),
+            (
+                "a layer without a track",
+                &still,
+                after(10),
+                after(20),
+                false,
+            ),
+        ] {
+            let mut owner = SceneOwner::new();
+            let mut writer = owner.writer();
+            let node = writer.current().root();
+            let mut content = BoundaryContent::builder();
+            content.push_effect(Effect::from(layer.clone()), RenderId::new(1), 0);
+            let entry = content.pop_effect().expect("the effect just pushed");
+            let at = EntryAddress { node, entry };
+            writer.push(SceneOp::Publish {
+                node,
+                content: Arc::new(content.finish()),
+            });
+            owner.apply(SURFACE).expect("the scene applies");
+            let scene = owner.current().clone();
+
+            let mut entries = PoisonedEntries::default();
+            let mut is_recorded = |scene: &SceneVersion, time| {
+                entries.begin_frame();
+                let mut draws = 0;
+                while entries.admits(scene, at, || Ctm::IDENTITY, AMBIENT, time) {
+                    entries.begin(at);
+                    entries.poison(scene).expect("there is room");
+                    draws += 1;
+                }
+                draws == 1
+            };
+            assert!(is_recorded(&scene, then), "{name}: precondition");
+            assert_eq!(is_recorded(&scene, now), is_tried, "{name}");
+
+            let mut writer = owner.writer();
+            let content = scene.node(node).expect("the root").content();
+            let content = writer
+                .with_effects(content, [])
+                .expect("no index to refuse");
+            writer.push(SceneOp::Publish { node, content });
+            owner.apply(SURFACE).expect("the scene applies");
+            let repainted = owner.current().clone();
+            assert!(is_recorded(&repainted, now), "{name}: another content");
+        }
+    }
+
+    /// An entry that waits for its turn and is no longer met, scrolled off the screen, holds up no
+    /// other: the frame after tries the one that is met.
+    ///
+    /// Red-check: keep `waits_since` of an entry the frame before did not meet and the third frame
+    /// tries nothing.
+    #[test]
+    fn an_entry_no_frame_comes_to_holds_up_no_other() {
+        let mut owner = SceneOwner::new();
+        let mut entries = PoisonedEntries::default();
+        let broken = lists(&mut owner, 0..3);
+        assert_eq!(frame(&mut entries, &broken), Some(4));
+        assert!(!entries.waits());
+        let repainted = lists(&mut owner, 0..3);
+        assert_eq!(frame(&mut entries, &repainted), Some(2));
+        assert!(entries.waits(), "the second and the third");
+
+        let first_alone = lists(&mut owner, 0..1);
+        assert_eq!(frame(&mut entries, &first_alone), Some(1), "not its turn");
+        assert!(entries.waits());
+        assert_eq!(frame(&mut entries, &first_alone), Some(2));
+        assert!(!entries.waits());
+    }
+
+    /// The record holds [`MOST_HELD`] entries, and the frame that brings one more fails, since none
+    /// that the scene has is dropped for it. Those the scene has no more make room.
+    ///
+    /// Red-check: insert past the bound and the frame of one list more is drawn; keep the entries
+    /// that are gone and the scene of other lists fails.
+    #[test]
+    fn a_record_holds_so_many_entries_and_drops_those_that_are_gone() {
+        let mut owner = SceneOwner::new();
+        let mut entries = PoisonedEntries::default();
+        let full = lists(&mut owner, 0..MOST_HELD);
+        assert_eq!(frame(&mut entries, &full), Some(MOST_HELD + 1));
+        assert_eq!(frame(&mut entries, &full), Some(1), "each is left out");
+
+        let one_more = lists(&mut owner, 0..MOST_HELD + 1);
+        assert_eq!(frame(&mut entries, &one_more), None);
+        assert_eq!(entries.len(), MOST_HELD);
+
+        let others = lists(&mut owner, MOST_HELD..MOST_HELD + 3);
+        assert_eq!(frame(&mut entries, &others), Some(4));
+        assert_eq!(entries.len(), 3, "the lists of the scene before are gone");
     }
 }

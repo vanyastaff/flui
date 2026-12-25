@@ -6,12 +6,11 @@
 
 use std::sync::Arc;
 
-use flui_foundation::panic::FirstPanic;
-
 use crate::device::error_scopes::ScopeAnswers;
 use crate::device::timestamps::GpuTimestamps;
 use crate::error::Error;
 use crate::executor::SlotId;
+use crate::frame::left_out_panic::LeftOutPanic;
 use crate::frame::outcome::RedrawOwed;
 use crate::frame::protocol::RasterCounters;
 use crate::gpu_context::offscreen::OffscreenSlot;
@@ -103,7 +102,7 @@ pub(crate) struct SlotRecord {
     pub(crate) poisoned: PoisonedEntries,
     /// The first panic a draw of the slot left an entry out for and answered all the same,
     /// until the executor takes it.
-    pub(crate) left_out_panic: FirstPanic,
+    pub(crate) left_out_panic: LeftOutPanic,
     /// Bounded pending browser WebGPU error-scope answers for the current
     /// device generation (ADR-0460 §1).
     pub(crate) scope_answers: Arc<ScopeAnswers>,
@@ -121,7 +120,7 @@ impl SlotRecord {
             unread_counters: None,
             scene_images: SceneImageCache::default(),
             poisoned: PoisonedEntries::default(),
-            left_out_panic: FirstPanic::new(),
+            left_out_panic: LeftOutPanic::default(),
             scope_answers: ScopeAnswers::new(),
             formats: None,
         }

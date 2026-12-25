@@ -440,11 +440,16 @@ pub(crate) fn record_pass(
             if self.backend.painter_mut().begin_entry(version, at) {
                 return true;
             }
-            let local = match item {
-                Item::Chunk(chunk) => chunk.commands().bounds(),
-                Item::Layer(_) | Item::Placed(_) => None,
+            let (local, textures) = match item {
+                Item::Chunk(chunk) => (chunk.commands().bounds(), chunk.textures()),
+                Item::Layer(_) | Item::Placed(_) => (None, &[][..]),
             };
             let bounds = self.backend.painter().left_out_bounds(local);
+            // A texture registered after the panic owes the list its region, as one that was
+            // refused for the texture is owed it (ADR-0463 §3).
+            for texture in textures {
+                (self.backend.painter_mut()).note_missing_texture(*texture, bounds);
+            }
             let kind = flui_foundation::LayerFault::Panicked;
             self.left_out.note(site.key(), kind, || bounds);
             false

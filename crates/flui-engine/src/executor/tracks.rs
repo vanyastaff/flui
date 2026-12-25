@@ -324,7 +324,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         }
         // The draw's own failure is held first, a later backend call's after it.
         let mut ticked = Self::settle_tick(slot, tracked, drawn, at, rendered, first);
-        ticked.told |= after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_some();
+        ticked.told |= after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
         if let Some(payload) = after {
             hold(&slot.inbox, SlotFailure::Panicked(payload), first);
         }

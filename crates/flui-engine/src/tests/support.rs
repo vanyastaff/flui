@@ -601,13 +601,23 @@ impl tracing::Subscriber for PanickingSubscriber {
 #[cfg(feature = "testing")]
 pub(crate) const INJECTED_AT_EVENT: &str = "injected panic at a tracing event";
 
-/// A `tracing` subscriber that panics once, at the first event whose message
-/// holds `marker`, so a test unwinds the engine at a chosen point of its
-/// work: a subscriber is code the engine does not own.
+/// A `tracing` subscriber that panics at the events whose message holds
+/// `marker`, so a test unwinds the engine at a chosen point of its work: a
+/// subscriber is code the engine does not own.
 #[cfg(feature = "testing")]
 pub(crate) struct PanicAtEvent {
     marker: &'static str,
-    armed: std::sync::atomic::AtomicBool,
+    panics: Panics,
+    /// What [`Self::and_counts`] counts.
+    counted: Vec<(&'static str, std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
+}
+
+#[cfg(feature = "testing")]
+enum Panics {
+    /// At the first event, with [`INJECTED_AT_EVENT`].
+    Once(std::sync::atomic::AtomicBool),
+    /// At each, counted here, with a payload that ends in its number.
+    Each(std::sync::Arc<std::sync::atomic::AtomicUsize>),
 }
 
 #[cfg(feature = "testing")]
@@ -616,8 +626,32 @@ impl PanicAtEvent {
     pub(crate) fn new(marker: &'static str) -> Self {
         Self {
             marker,
-            armed: std::sync::atomic::AtomicBool::new(true),
+            panics: Panics::Once(std::sync::atomic::AtomicBool::new(true)),
+            counted: Vec::new(),
         }
+    }
+
+    /// Panics at every event whose message holds `marker`, and counts them
+    /// into `count`.
+    pub(crate) fn each(
+        marker: &'static str,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        Self {
+            marker,
+            panics: Panics::Each(count),
+            counted: Vec::new(),
+        }
+    }
+
+    /// Also counts the events whose `event` field is `name`, into `count`.
+    pub(crate) fn and_counts(
+        mut self,
+        name: &'static str,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        self.counted.push((name, count));
+        self
     }
 }
 
@@ -636,20 +670,46 @@ impl tracing::Subscriber for PanicAtEvent {
     fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
-        struct Message(String);
-        impl tracing::field::Visit for Message {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        #[derive(Default)]
+        struct Read {
+            message: String,
+            name: String,
+        }
+        impl tracing::field::Visit for Read {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    value.clone_into(&mut self.name);
+                }
+            }
+
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
                 if field.name() == "message" {
-                    self.0 = format!("{value:?}");
+                    self.message = format!("{value:?}");
                 }
             }
         }
-        let mut message = Message(String::new());
-        event.record(&mut message);
-        if message.0.contains(self.marker)
-            && self.armed.swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
-            std::panic::panic_any(INJECTED_AT_EVENT);
+        let mut read = Read::default();
+        event.record(&mut read);
+        for (name, count) in &self.counted {
+            if *name == read.name {
+                count.fetch_add(1, Relaxed);
+            }
+        }
+        if !read.message.contains(self.marker) {
+            return;
+        }
+        match &self.panics {
+            Panics::Once(armed) => {
+                if armed.swap(false, Relaxed) {
+                    std::panic::panic_any(INJECTED_AT_EVENT);
+                }
+            }
+            Panics::Each(count) => {
+                let number = count.fetch_add(1, Relaxed) + 1;
+                std::panic::panic_any(format!("{INJECTED_AT_EVENT}, number {number}"));
+            }
         }
     }
 
