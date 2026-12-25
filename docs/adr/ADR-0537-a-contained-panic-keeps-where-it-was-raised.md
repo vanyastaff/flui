@@ -144,7 +144,7 @@ Chosen: option 5, in builds with `debug_assertions` only.
   which the paint pass fills from the `CaughtPanic` of the paint (ADR-0478 §5).
 - `window.log`'s `LogEntry` gains `panic_location: Option<SourceLocation>`
   (`flui_protocol::overlay::SourceLocation`: `file`, `line`, `column`), skipped when absent.
-  `PROTOCOL_VERSION` moves to 0.83, whose schema only adds the field.
+  `PROTOCOL_VERSION` moves to 0.84, whose schema only adds the field.
 
 ### §5. Process-global state
 

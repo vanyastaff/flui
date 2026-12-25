@@ -16,7 +16,7 @@ use crate::input_tap::HeldInputRow;
 pub(crate) const HELD_POINTER_CAPACITY: usize = 256;
 
 /// One held pointer event and the surface of the window it addressed: the
-/// window itself or a surface embedded in it, where it is dispatched once
+/// window itself, a surface embedded in it or a popup of it, where it is dispatched once
 /// the tree is committed.
 ///
 /// While a recording runs it also holds the event's input row, which

@@ -37,7 +37,7 @@ and put `serde` on the Stable contract crate.
    (`UiRuntime::input_taps`, so a headless host records what a runner does); an application
    installs one per runtime through `flui-app`'s `AppConfig::input_tap`, which re-exports
    the tap and record types. An `Input` row holds the `InputSurface`/`WindowId` it addressed
-   (the window, or a surface embedded in it, ADR-0207 §5), `t` (the `EventTime`), the arrival
+   (the window, a surface embedded in it, or a popup of it, ADR-0207 §5), `t` (the `EventTime`), the arrival
    time, the dispatch result and the `InputSequenceId` dispatch placed it in. Pointer input a
    presentation holds until its tree is committed (ADR-0048) gets its row where the runtime
    dispatches it: with the time it arrived, the event as dispatched (held moves folded into it)
@@ -58,7 +58,8 @@ and put `serde` on the Stable contract crate.
    member, ahead of the verdicts it made (row
    `a_polled_deadline_records_its_contest_before_its_verdicts`). A recording names
    sequences, embedded surfaces and members by value, since a reader cannot mint them; a replay
-   resolves an embedded surface against the ones its host embedded in the same order. The
+   resolves an embedded surface against the ones its host embedded in the same order, and a popup by
+   the id its window mints again. The
    header holds devices, scale factors, the behavior values in effect (each window's per-kind
    gesture values, as values and never a preset's name, and the `SystemPreferences` revision
    with its values), the clocks and a major format version; replay restores the windows' scales,

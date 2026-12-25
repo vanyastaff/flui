@@ -18,6 +18,7 @@ pub(crate) const VARIANTS: &[(&str, &str)] = &[
     ("HostInput", "AssistiveFocus"),
     ("RecordedSurface", "Window"),
     ("RecordedSurface", "Embedded"),
+    ("RecordedSurface", "Popup"),
     ("InputOutcome", "Handled"),
     ("InputOutcome", "Unhandled"),
     ("InputOutcome", "Queued"),

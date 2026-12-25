@@ -3,7 +3,7 @@
 //! This module provides `RenderNode`, an enum that wraps protocol-specific
 //! `RenderEntry<P>` variants for storage in `RenderTree`.
 
-use flui_foundation::RenderId;
+use flui_foundation::{PopupId, RenderId};
 
 use super::{entry::RenderEntry, links::NodeLinks};
 use crate::protocol::{BoxProtocol, RenderObject, SliverProtocol};
@@ -459,15 +459,15 @@ impl RenderNode {
     }
 
     /// Whether this node's subtree is shown on a popup's surface
-    /// (`RenderObject::is_popup_boundary`). Only a repaint boundary is asked, so the walks that
+    /// (`RenderObject::popup`). Only a repaint boundary is asked, so the walks that
     /// ask each node pay a flag read for the others.
     pub(crate) fn is_popup_boundary(&self) -> bool {
-        self.is_repaint_boundary_flag() && self.shows_popup()
+        self.is_repaint_boundary_flag() && self.popup().is_some()
     }
 
-    /// What the render object answers of `RenderObject::is_popup_boundary`, whatever the flag.
-    pub(crate) fn shows_popup(&self) -> bool {
-        with_entry!(self, entry => entry.render_object().is_popup_boundary())
+    /// The popup the render object names, whatever the flag.
+    pub(crate) fn popup(&self) -> Option<PopupId> {
+        with_entry!(self, entry => entry.render_object().popup())
     }
 
     /// Reads the `IS_REPAINT_BOUNDARY` storage flag.

@@ -365,10 +365,11 @@ impl UiRuntime {
             mut held,
             ..
         } = tail;
-        if producer.frame_commit_state() == FrameCommitState::Committed
-            && !producer.gestures().is_hover_frozen()
-        {
-            held.absorb(Self::refresh_hover_of(producer));
+        if producer.frame_commit_state() == FrameCommitState::Committed {
+            held.absorb(producer.follow_popups());
+            if !producer.gestures().is_hover_frozen() {
+                held.absorb(Self::refresh_hover_of(producer));
+            }
         }
         held.contain(|| {
             if retry_needed {

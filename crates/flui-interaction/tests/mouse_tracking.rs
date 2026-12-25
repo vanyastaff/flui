@@ -425,7 +425,7 @@ fn stationary_device_on_an_embedded_surface_follows_layout() {
                 probes.borrow_mut().push((surface, position, kind));
                 match surface {
                     InputSurface::Window => path(&[(1, window_region.clone())]),
-                    InputSurface::Embedded(_) => HitTestResult::new(),
+                    _ => HitTestResult::new(),
                 }
             });
     });
@@ -505,7 +505,7 @@ fn a_withdrawn_surface_exits_and_forgets_its_sources() {
                 probes.borrow_mut().push(surface);
                 match surface {
                     InputSurface::Window => path(&[(1, window_region.clone())]),
-                    InputSurface::Embedded(_) => path(&[(1, embedded_region.clone())]),
+                    _ => path(&[(1, embedded_region.clone())]),
                 }
             });
     });
@@ -514,6 +514,46 @@ fn a_withdrawn_surface_exits_and_forgets_its_sources() {
         probes.into_inner(),
         [InputSurface::Window],
         "the surface's source is forgotten"
+    );
+}
+
+/// A mouse that crosses from the window onto a popup past its edge hovers the popup before the
+/// window hears it left: the popup's region stays hovered until the
+/// popup reports a leave.
+fn a_window_leave_keeps_the_hover_of_a_popup() {
+    use flui_foundation::{IdMint, PopupId};
+    use flui_interaction::{binding::GestureBinding, ids::InputSurface};
+    let lane = InteractionLane::try_new().expect("lane");
+    let binding = GestureBinding::new();
+    let log = Log::default();
+    let popup = InputSurface::Popup(IdMint::<PopupId>::new().next().expect("an id"));
+    let handle = lane.dispatch_handle();
+    let at = Offset::new(10.0, 10.0);
+    lane.enter(|| {
+        for (surface, name) in [(InputSurface::Window, "W"), (popup, "P")] {
+            let region = logging_region(&handle, name, &log);
+            let event = hover(MOUSE, PointerKind::Mouse, at, 1);
+            let _ = binding.dispatch_pointer_on(surface, &event, |_| path(&[(1, region.clone())]));
+        }
+    });
+    assert_eq!(take(&log).len(), 2, "both are entered");
+
+    let probes = RefCell::new(Vec::new());
+    lane.enter(|| {
+        binding.handle_pointer_left_window();
+        binding
+            .mouse_tracker()
+            .refresh_devices(None, |surface, _, _| {
+                probes.borrow_mut().push(surface);
+                HitTestResult::new()
+            });
+    });
+    let exits = take(&log);
+    assert!(exits[0].starts_with("exit W"), "{exits:?}");
+    assert_eq!(probes.into_inner(), [popup], "its pointer is still there");
+    assert!(
+        exits[1].starts_with("exit P"),
+        "the refresh found nothing: {exits:?}"
     );
 }
 
@@ -537,9 +577,7 @@ fn an_embedded_device_swept_by_a_window_leave_is_not_reprobed() {
                     flui_interaction::ids::InputSurface::Window => {
                         path(&[(1, window_region.clone())])
                     }
-                    flui_interaction::ids::InputSurface::Embedded(_) => {
-                        path(&[(1, embedded_region.clone())])
-                    }
+                    _ => path(&[(1, embedded_region.clone())]),
                 }
             });
     });
@@ -2062,6 +2100,10 @@ fn mouse_tracking_ordering_and_cursor_deferral() {
             (
                 "an embedded device swept by a window leave is not reprobed",
                 an_embedded_device_swept_by_a_window_leave_is_not_reprobed,
+            ),
+            (
+                "a window leave keeps the hover of a popup",
+                a_window_leave_keeps_the_hover_of_a_popup,
             ),
             (
                 "deferring cursor",

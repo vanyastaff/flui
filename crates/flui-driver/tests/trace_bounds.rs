@@ -482,7 +482,7 @@ mod scripted {
         json!({
             "recording": 1,
             "window": "w1",
-            "header": { "flui_recording": 6, "clock": "monotonic", "windows": [{ "window": 1, "scale_factor": 1.0 }] },
+            "header": { "flui_recording": 7, "clock": "monotonic", "windows": [{ "window": 1, "scale_factor": 1.0 }] },
         })
     }
 

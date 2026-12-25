@@ -1234,6 +1234,16 @@ impl UiRuntime {
             presented |= moved;
         });
 
+        // The surfaces of the popups follow the tree the window shows, before the hover below reads
+        // what their pointers are over.
+        for presentation in self
+            .presentations
+            .iter()
+            .filter(|presentation| presentation.frame_commit_state() == FrameCommitState::Committed)
+        {
+            hover_panic.absorb(presentation.follow_popups());
+        }
+
         // Each window refreshes from its own acknowledged tree. A sibling's
         // failed segment cannot substitute its tree or suppress this work.
         for presentation in self

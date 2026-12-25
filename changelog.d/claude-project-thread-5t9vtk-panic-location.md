@@ -1,7 +1,7 @@
 ### Added
 
 - **`flui-protocol`**: a `window.log` entry names the file, line and column a contained panic was
-  raised at (`LogEntry::panic_location`, protocol 0.83), in a debug build whose failure detail
+  raised at (`LogEntry::panic_location`, protocol 0.84), in a debug build whose failure detail
   keeps the panic's text (ADR-0537).
 - **`flui-foundation`**: `panic::PanicLocation` and `panic::location::install_hook`, which wraps
   the process's panic hook to record where each panic is raised; a catch of `flui_foundation::panic`
