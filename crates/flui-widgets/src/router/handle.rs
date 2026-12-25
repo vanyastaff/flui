@@ -9,7 +9,7 @@ use flui_foundation::{ListenerCallback, MutatedDuringBuild, Subscription};
 use super::placement::StartedRuns;
 use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared, clone_routes, paths};
-use super::run::Shown;
+use super::run::{RunPath, Shown};
 use crate::navigator::{NavigatorHandle, RouteResult};
 use flui_view::navigation::{RouteParseError, RoutePath};
 
@@ -132,43 +132,53 @@ impl<R: Routable> RouterHandle<R> {
         let _editing = self.editable()?;
         let navigator = self.shared.navigator()?;
         let _told = self.shared.announce_on_exit();
-        let mut below = self.shared.top_entry();
         let mut started = StartedRuns::new();
-        let mut runs = self.shared.runs_for(&route, below.as_ref(), &mut started);
-        let continues = |below: &Option<RouterEntry<R>>, runs: &super::run::RunPath| {
-            below
-                .as_ref()
-                .and_then(|below| below.runs.first().copied())
-                .filter(|run| runs.first() == Some(run))
-        };
-        // A page of the run goes on its `Outlet`'s navigator, under every
-        // popup of the Router's: those go first, as `replace` dismisses them.
-        // Their observers may navigate, so the top is read again.
-        if continues(&below, &runs).is_some() && self.popup_on_top(&navigator) {
-            self.dismiss_popups(&navigator);
-            self.mounted()?;
-            below = self.shared.top_entry();
-            started.clear();
-            runs = self.shared.runs_for(&route, below.as_ref(), &mut started);
-        }
-        let continued = continues(&below, &runs);
         let mut entry = RouterEntry {
             key: self.shared.keys.entry(),
             route: Rc::new(route),
-            runs,
+            runs: RunPath::new(),
         };
-        drop(below);
-        // A value that continues the top run is a page of the run's
-        // `Outlet`; the shell stays (ADR-0443 §2).
-        if let Some(run) = continued {
+        let mut dismissed = false;
+        let mut given_back = 0;
+        loop {
+            // A value whose own code moves the stack each time its page is
+            // built starts a run of its own rather than being placed for
+            // ever.
+            let below = if given_back < 2 {
+                self.shared.top_entry()
+            } else {
+                None
+            };
+            started.clear();
+            entry.runs = self
+                .shared
+                .runs_for(&entry.route, below.as_ref(), &mut started);
+            let continued = below
+                .as_ref()
+                .and_then(|below| below.runs.first().copied())
+                .filter(|run| entry.runs.first() == Some(run));
+            // A value that continues the top run is a page of the run's
+            // `Outlet`; the shell stays (ADR-0443 §2).
+            let Some(run) = continued else {
+                break;
+            };
+            // That page goes under every popup of the Router's: those go
+            // first, as `replace` dismisses them. Their observers may
+            // navigate, so the top is read again.
+            if !dismissed && self.popup_on_top(&navigator) {
+                dismissed = true;
+                drop(below);
+                self.dismiss_popups(&navigator);
+                self.mounted()?;
+                continue;
+            }
+            // Given back: the run left, or was covered, while the value's
+            // own code ran. It is placed over what the stack holds now.
             entry = match self.shared.push_into_run(run, entry) {
                 Ok(result) => return Ok(result),
                 Err(entry) => entry,
             };
-            // The run left while the value's own code ran: it starts one of
-            // its own.
-            started.clear();
-            entry.runs = self.shared.runs_for(&entry.route, None, &mut started);
+            given_back += 1;
         }
         let shown = entry
             .runs

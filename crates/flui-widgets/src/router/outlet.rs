@@ -248,6 +248,14 @@ impl<C: Routable> OutletState<C> {
             ));
             return;
         };
+        // Recorded before the run places anything: a page's code that panics
+        // in it leaves an outlet that still hands the run back. Waiting
+        // counts as registered, since the run hands itself to this outlet
+        // when the one that shows it leaves.
+        self.registration = Some(Registration {
+            run: scope.run,
+            level: Rc::clone(&level),
+        });
         match level.register(&self.parts, ctx.rebuild_handle()) {
             Ok(()) => {}
             Err(OutletRefusal::Waiting) => {
@@ -257,14 +265,8 @@ impl<C: Routable> OutletState<C> {
                     "another `Outlet` shows this run; this one shows nothing until that one leaves"
                 );
             }
-            Err(OutletRefusal::NoRun) => return,
+            Err(OutletRefusal::NoRun) => self.registration = None,
         }
-        // Waiting counts as registered: the run hands itself to this outlet
-        // when the one that shows it leaves.
-        self.registration = Some(Registration {
-            run: scope.run,
-            level,
-        });
     }
 
     /// Report once why this outlet shows nothing.
@@ -278,8 +280,8 @@ impl<C: Routable> OutletState<C> {
 
 impl<C: Routable> ViewState<Outlet<C>> for OutletState<C> {
     /// Find the run through the shell's scope and register for it: the
-    /// Router seeds the run's pages on this outlet's navigator before it
-    /// mounts, so a deep link opens every level in one frame.
+    /// build that follows seeds the run's pages on this outlet's navigator as
+    /// it mounts, so a deep link opens every level in one frame.
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.attach(ctx);
     }
@@ -290,13 +292,14 @@ impl<C: Routable> ViewState<Outlet<C>> for OutletState<C> {
     }
 
     fn build(&self, _view: &Outlet<C>, _ctx: &dyn BuildContext) -> impl IntoView {
-        let holds = self
+        let Some(registration) = self
             .registration
             .as_ref()
-            .is_some_and(|registration| registration.level.holds(&self.parts));
-        if !holds {
+            .filter(|registration| registration.level.holds(&self.parts))
+        else {
             return SizedBox::shrink().boxed();
-        }
+        };
+        registration.level.seed();
         crate::navigator::back_root::activation_bounds(
             &self.navigator,
             Navigator::new(NavigatorHandle::clone(&self.navigator)).boxed(),
@@ -306,15 +309,15 @@ impl<C: Routable> ViewState<Outlet<C>> for OutletState<C> {
     /// Take the new page function and transitions, and rebuild every page,
     /// as a Router does for its own.
     fn did_update_view(&mut self, _old_view: &Outlet<C>, new_view: &Outlet<C>) {
-        *self.parts.page.borrow_mut() = Rc::clone(&new_view.page);
-        self.parts
-            .transitions
-            .borrow_mut()
-            .clone_from(&new_view.transitions);
+        // The replaced closures' captures are dropped with nothing borrowed.
+        let page = self.parts.page.replace(Rc::clone(&new_view.page));
+        let transitions = self.parts.transitions.replace(new_view.transitions.clone());
+        let replaced = (Terminal::new(page), Terminal::new(transitions));
         self.parts
             .transition_duration
             .set(new_view.transition_duration);
         self.navigator.rebuild_pages();
+        drop(replaced);
     }
 
     fn dispose(&mut self) {

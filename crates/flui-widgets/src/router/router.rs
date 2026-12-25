@@ -634,17 +634,22 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
     /// page's animation controller is made with its duration. A changed
     /// initial stack is ignored after mount.
     fn did_update_view(&mut self, _old_view: &Router<R>, new_view: &Router<R>) {
-        *self.shared.page.borrow_mut() = Rc::clone(&new_view.page);
-        self.shared
+        // The replaced closures' captures are dropped with nothing borrowed.
+        let page = self.shared.page.replace(Rc::clone(&new_view.page));
+        let transitions = self
+            .shared
             .transitions
-            .borrow_mut()
-            .clone_from(&new_view.transitions);
+            .replace(new_view.transitions.clone());
         self.shared
             .transition_duration
             .set(new_view.transition_duration);
         let old_hook = self.shared.on_unknown.replace(new_view.on_unknown.clone());
-        drop(old_hook);
         self.navigator.rebuild_pages();
+        drop((
+            Terminal::new(page),
+            Terminal::new(transitions),
+            Terminal::new(old_hook),
+        ));
     }
 
     /// Leave the URL-owner slot with the tree, so a sibling router still
