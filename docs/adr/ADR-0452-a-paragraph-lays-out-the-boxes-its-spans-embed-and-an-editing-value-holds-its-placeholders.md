@@ -42,14 +42,14 @@
   crate may hold),
   [ADR-0409](ADR-0409-every-catalog-widget-has-a-gallery-page-held-by-the-gallerys-own-test.md) (every catalog export is shown
   or classified)
-- **Sources:** `flutter/flutter@493b58a7` (3.50.3; `paragraph.dart`, `editable.dart`,
+- **Sources:** `flutter/flutter@fd84ba6d` (3.50.4; `paragraph.dart`, `editable.dart`, `text.dart`,
   `text_painter.dart`, `widget_span.dart` and `editable_text.dart` are under
   `packages/flutter/lib/src/` in `rendering/`, `painting/` and `widgets/`),
   `androidx/androidx@a6cc50a3`, `DioxusLabs/blitz@984c8fff`, `linebender/xilem@1b91b693`,
   Parley 0.14.0 and `parley_engine` 0.14.0 as published on crates.io, the version
-  `Cargo.toml:583` pins, and the bindings the workspace pins for the two platform constants of
+  `Cargo.toml:584` pins, and the bindings the workspace pins for the two platform constants of
   §10 (`windows` 0.62.2, `objc2-app-kit` 0.3.2); each cited inline with its path and lines. Code
-  on `main` is cited as `path:line` at `5c8ecb9bc`
+  on `main` is cited as `path:line` at `d6253c3ed`
 
 ## Context and problem statement
 
@@ -89,10 +89,10 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | A render object's regions are read before all of its children or after all of them, whether or not the children are presented, and a sibling's sort key is its own configuration's | `SemanticsRegions` (`crates/flui-semantics/src/regions.rs:56`); the walk appends the first list (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`), each child's fragments in slot order under `presents_children` (`:971`, the test at `:773`), then the second list (`:1084`); keyed siblings sort before unkeyed ones, which keep that order (`by_sort_key`, `:1521`) |
 | A non-link paragraph publishes one label, and one that routes links reads by regions keyed in three spaces | `describe_semantics_configuration` (`paragraph.rs:1226`), `reads_by_regions` (`:400`), `semantics_regions` (`:1183`); `RegionIdentity` (`crates/flui-objects/src/text/paragraph/links.rs:505`) |
 | Three records hold what a layout showed, and a test finds every type that keeps one | `OverflowClip`, `SliverParts` and `ShownClip` (`crates/flui-objects/src/shown.rs:1`); `RECORD_TYPES` and `every_keeper_of_a_shown_record_runs_the_shared_row` (`crates/flui-objects/tests/harness/shown.rs:3791`, `:3972`) |
-| The workspace is on Parley 0.14.0 | `Cargo.toml:583` |
+| The workspace is on Parley 0.14.0 | `Cargo.toml:584` |
 
 Flutter gives a span a widget (`WidgetSpan`) and lays its render object out inside the
-paragraph. Its record, read at 3.50.3:
+paragraph. Its record, read at 3.50.4:
 
 | Behaviour | Evidence |
 |---|---|
@@ -803,9 +803,16 @@ impl InlineContentBuilder {
     ) -> &mut Self;
     /// Appends what `fill` appends as the children of a span with `style`.
     pub fn styled(&mut self, style: TextStyle, fill: impl FnOnce(&mut Self)) -> &mut Self;
-    pub fn build(self) -> InlineContent;
+    /// The content appended so far. It leaves the builder empty.
+    pub fn build(&mut self) -> InlineContent;
 }
 ```
+
+Every method takes the builder by `&mut`, `build` included, so a chain on a temporary and a
+builder filled in a loop both compile: `InlineContentBuilder::new().text("a").build()`, and
+`for word in words { text.text(word); }` before `text.build()`. A `build(self)` would refuse
+the chain, whose last link is a `&mut` (E0507). A `fill` closure appends through the builder it
+is handed and returns nothing: `text.styled(bold, |text| { text.widget(Chip::new("Ada")); })`.
 
 `Text::rich` (`text.rs:137`) and `RichText::new` (`rich_text.rs:65`) take
 `impl Into<InlineContent>`, so a call that passes a `TextSpan` compiles as it does today.
@@ -1036,8 +1043,10 @@ back is a writer of its own beside `replace`, private to the crate: the ids it r
 removed from this value by the step it reverses, so none is in the value twice. A step is
 found by comparing two values (`Step::between`, `:132`), and its ends are where the text and
 the ids both agree, where they are where the text agrees today. Of three adjacent chips with
-the second deleted, the step so holds the second and the third, not the last character alone,
-and its undo leaves the three ids in their places. A change of ids alone is a step for the
+the second deleted, the first chip agrees from the start and the third from the end, so the
+step holds the second chip alone and its undo puts that id back between the other two. The
+text alone agrees over both characters that are left and would place the removal by the
+selection (`:133` to `:139`). A change of ids alone is a step for the
 same reason, and the bytes a history is bounded by (`:16`, `:20`) count a step's ids.
 
 Three readers of the text as a string, and what each answers:
@@ -1248,7 +1257,7 @@ sized as any span. ADR-0412 stands: §8 says what a text with children compares.
 | R14's acceptance (`:1011`) | `pasting_an_object_replacement_character_adds_no_placeholder` over paste, `set_text` and an IME commit | the test keeps its name, which is still true, and its table expects the character in the text; `a_write_that_hands_a_chips_character_back_keeps_the_chip`, `a_whole_value_write_removes_only_the_chips_it_leaves_out`, `an_id_only_change_reaches_on_changed_and_not_the_platform` and `undoing_a_deleted_chip_restores_its_id` join the list |
 | R13's acceptance (`:949`) and its #35869 row (`:969`) | `harness_paragraph_places_a_child_after_a_truncated_one`, a paragraph whose first placeholder has no box and whose second has one | the row stands, and its paragraph is one a start ellipsis cuts: ADR-0503 hides a range at the start of a line, so a hidden placeholder stands before a kept one. `harness_paragraph_places_a_child_after_a_fixed_placeholder` joins it |
 | `design.md`, decision 18 (`:880` to `:887`) and the ADR's row (`:746`) | one id per U+FFFC; the alternative fails because a session write carries the whole value | one id per placeholder position and §9's rule; the alternative's reason is corrected, since a session's edits are range replacements (`text_store.rs:193`), and it fails for the reasons option 6 gives below |
-| `design.md`, "Unverified" (`:971`) and `design-parity.md` W14 (`:1089`, `:1091`) | Parley 0.13.0; `parley_text/shape.rs` drops the placed box | 0.14.0 (`Cargo.toml:583`); the three readers that pass a box over (`kept_line.rs:105`, `line_ends.rs:631`, `shape.rs:1257`) |
+| `design.md`, "Unverified" (`:971`) and `design-parity.md` W14 (`:1089`, `:1091`) | Parley 0.13.0; `parley_text/shape.rs` drops the placed box | 0.14.0 (`Cargo.toml:584`); the three readers that pass a box over (`kept_line.rs:105`, `line_ends.rs:631`, `shape.rs:1257`) |
 | W14, the span tree (`:1105`) and `tasks.md`, the painting task (`:296`) | `PlaceholderSpan` keeps its `serde` form | it keeps the derive; its form and that of a `TextSpan` with children change (§1) |
 | W14, the count (`:1112`) | the paragraph refuses a count that differs | the painter checks it once for both objects (§4) |
 | W14, `InlineBoxes` (`:1127`, `:1160`) and `tasks.md`, the paragraph and field tasks (`:319`, `:323`, `:333`) | `InlineBoxes` in `text/inline_boxes.rs`, committing to a `SliverParts` | §5: the dropped `Laid` of ADR-0521, or `shown::InlineParts` while the text family has the form of `main`; a `SliverParts` begins from sliver constraints |
