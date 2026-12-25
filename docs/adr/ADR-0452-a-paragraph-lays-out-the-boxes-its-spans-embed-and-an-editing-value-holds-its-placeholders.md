@@ -47,9 +47,10 @@
   `packages/flutter/lib/src/` in `rendering/`, `painting/` and `widgets/`),
   `androidx/androidx@a6cc50a3`, `DioxusLabs/blitz@984c8fff`, `linebender/xilem@1b91b693`,
   Parley 0.14.0 and `parley_engine` 0.14.0 as published on crates.io, the version
-  `Cargo.toml:584` pins, and the bindings the workspace pins for the two platform constants of
-  §10 (`windows` 0.62.2, `objc2-app-kit` 0.3.2); each cited inline with its path and lines. Code
-  on `main` is cited as `path:line` at `d6253c3ed`
+  `Cargo.toml:584` pins, `icu_segmenter` 2.4.0 as `Cargo.lock` resolves it, and the bindings
+  the workspace pins for the two platform constants of §10 (`windows` 0.62.2, `objc2-app-kit`
+  0.3.2); each cited inline with its path and lines. Code on `main` is cited as `path:line` at
+  `d6253c3ed`
 
 ## Context and problem statement
 
@@ -235,6 +236,7 @@ the lines of a text it has shaped (`testing.rs:103`).
 | A layout of a paragraph with children | each child laid out once, and its baseline asked only under `PlaceholderAlignment::Baseline` | `harness_paragraph_lays_each_inline_child_out_once` |
 | An intrinsic width of a paragraph with children | 0 shapings where the painter holds a shaping of the text, the committed layout's or one a question left: the boxes are edited in the copy the painter keeps for questions. One shaping where it holds none | `an_intrinsic_width_asked_with_other_boxes_shapes_nothing` (the minimum and the maximum after a layout, each with its own boxes) and `an_intrinsic_width_asked_first_shapes_once`, over `text_context_shapings` |
 | A placeholder in the text | one position: one scalar, one UTF-16 unit, one grapheme, one caret stop, one deletion | `a_placeholder_takes_one_text_position`, `an_object_replacement_character_is_a_grapheme_and_a_word_of_its_own`, `harness_editable_backspace_removes_an_inline_child_whole` |
+| A mark beside a chip | a comma, a full stop and a closing bracket stay on the chip's line and an opening bracket stays with the chip after it, as beside a word (Parley's builder allows a break on both sides of a box) | `a_box_keeps_the_punctuation_beside_it_on_its_line`, one row for each of the four marks, and `a_line_breaks_beside_an_object_replacement_character_as_uax_14_says` |
 | An edit of a value that holds no placeholder | the allocations of the same edit of a `SharedText` on `main` (`shared_text.rs:19`): none where no other holder keeps the older text, one copy of the text where one does | `an_edit_of_a_value_without_placeholders_allocates_as_shared_text_does`, under `CountingAllocator` |
 | An edit of a value that holds placeholders | none beyond the text's where no other holder keeps the older value; one more where one does, the copy of the list | `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`, under `CountingAllocator` |
 | A key typed in a long field | the counts of `main`: the narrowing of a write reads its range and its text, never the rest of the value | `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` (`crates/flui-widgets/tests/perf/long_field.rs:76`), with unchanged baselines |
@@ -414,6 +416,45 @@ span's before the lines are broken (`Layout::root_span_metrics`, `src/layout/lay
 The CSS rule costs no second pass and centres a box on lowercase text. `PlaceholderAlignment`
 is `#[non_exhaustive]` (`text_spans.rs:646`), so a variant for the middle of the ascent and
 descent, or one relative to the line, can join it.
+
+**Line breaks beside a box.** Parley's builder gives every box a line break opportunity
+before it and after it, whatever stands there (`break_before: Some(true)`, `break_after:
+Some(true)`, `builder.rs:614`, `:615`, under a note that CSS's rule for an atomic inline is
+not followed yet, `:612`). A comma, a full stop or a closing bracket after a chip may so begin
+the next line, and an opening bracket before one may end a line, where a word in the chip's
+place keeps each of them. The paragraph answers the pairs beside a box itself:
+
+- **The class.** A box breaks as UAX #14 breaks U+FFFC, whose class is CB, a contingent
+  break: LB20 gives it an opportunity on each side, and the rules above LB20 take one away.
+  There is none after a box before a closing bracket, a question or exclamation mark or a
+  slash (LB13), before a comma, a full stop, a colon or a semicolon (the infix separators),
+  before a space (LB7) or a combining mark (LB9), and none before a box after an opening
+  bracket, also across one space (LB14); none on either side beside a quotation mark (LB19),
+  a no-break space (LB12, LB12a) or a word joiner (LB11). A letter, a digit, a hyphen, an
+  ideograph and another box leave the opportunity. `parley_engine` holds the same rule for a
+  side its caller leaves unset (`analyzer.rs:123`, `:147`); Parley's builder sets both sides
+  and offers no way to unset one.
+- **The source.** The answer is ICU4X's, from the module that is the one source of boundaries
+  (ADR-0416 §6): `text_boundaries` gains
+  `line_break_between(before_before: Option<char>, before: char, after: char) -> bool`,
+  which asks the line segmenter about those code points. FLUI keeps no table of classes to
+  move with Unicode's.
+- **The seam.** `RangedBuilder::set_line_break_override` (`builder.rs:121`) takes a function
+  that is asked about each pair of adjacent code points with the one before them
+  (`LineBreakOverrideFn`, `parley_engine-0.14.0/src/break_overrides.rs:40`,
+  `LineBreakContext`, `:11`), and its answer goes before the box's own two flags
+  (`parley_engine-0.14.0/src/analysis.rs:991` to `:1006`). The paragraph's function answers
+  `Some` of `line_break_between` for a pair that holds a U+FFFC and `None` for any other
+  pair, so the text around a box breaks as Parley breaks it. A U+FFFC with no box has the
+  same class and the same answers, from the function or from Parley's own analysis.
+- **Only where a box is.** The function is set where the boxes are pushed, in every pass,
+  and only for a text that holds a box: a text without one is built with no override, as on
+  `main`, and pays no call for each pair. The rule is a function of the text and of where its
+  boxes stand, which the key's first part holds, so the key gains nothing for it.
+- **What it does not hold.** The function sees one code point before the pair, so an opening
+  bracket, two spaces and a box may break before the box, which LB14 forbids. A chip and the
+  mark after it that do not fit on one line together are still split by the break `main`
+  allows inside a word that overflows its line (`shape.rs:1764`).
 
 The rectangles are the ones Parley answers after bidirectional reordering, alignment and
 justification: a box is a cluster of its run, placed at the run's running offset
@@ -1282,7 +1323,7 @@ sized as any span. ADR-0412 stands: §8 says what a text with children compares.
 | `crates/flui-painting/src/typography/README.md:14` | lists `PlaceholderDimensions` with no account of what it carries | the painting change |
 | `crates/flui-painting/src/text_painter/measure.rs:361` and `:431` | "the caller tracks placeholder positions separately"; the shaper gives the character a glyph | the painting change |
 | `crates/flui-painting/ARCHITECTURE.md`, "Text" (`:202`) | a measurement combines the shaping scratch and the sizing | the painting change, which adds the boxes |
-| `crates/flui-painting/src/text_boundaries.rs:1` and `crates/flui-painting/ARCHITECTURE.md:27` | the boundaries are those of ICU4X's segmenters, which Parley clusters with | the painting change, which adds the tailoring and the shaping split that keeps the shaper in step |
+| `crates/flui-painting/src/text_boundaries.rs:1` and `crates/flui-painting/ARCHITECTURE.md:27` | grapheme and word boundaries, those of ICU4X's segmenters, which Parley clusters with | the painting change, which adds the tailoring, the shaping split that keeps the shaper in step and the line break beside a box (§3) |
 | `crates/flui-painting/src/text_painter/measurement.rs:53` | "only the box can have changed here" | the painting change: the box and the boxes' sizes |
 | `crates/flui-painting/src/parley_text/line_ends.rs:623` | a line is as tall as the boxes of the spans on it | the painting change: and as an inline box on it |
 | `crates/flui-painting/src/text_painter/long_text.rs:51` | a text with placeholders is a `TextPainter`'s | the painting change |
@@ -1330,6 +1371,8 @@ Each change carries its `changelog.d` fragment (§8).
   an ellipsis cuts too, and in a long field lays out one block.
 - Good, because the shaper, not a second pass of FLUI's, places a box under bidirectional
   reordering and justification.
+- Good, because a mark beside a chip stays on the chip's line by the rule that keeps it beside
+  a word, from the segmenter every other boundary comes from.
 - Good, because a paragraph reads by regions by what its spans hold and not by what a layout
   shows, so a change of width keeps its nodes.
 - Good, because a store never changes text an input method wrote, and a chip stays through a
@@ -1343,6 +1386,8 @@ Each change carries its `changelog.d` fragment (§8).
   of either in the workspace moves in one change.
 - Bad, because a paragraph that holds a box has neither a label nor a table of line ends, so
   Parley breaks its lines at each width that moves them.
+- Bad, because the line break beside a box is answered with one code point of context: an
+  opening bracket, two spaces and a chip may break before the chip.
 - Bad, because an intrinsic width of a paragraph with children copies the shaping the first
   time it is asked with other boxes than the layout's, where a paragraph of text reads both
   widths from its layout.
@@ -1400,6 +1445,10 @@ Each change carries its `changelog.d` fragment (§8).
   `a_baseline_placeholder_sits_on_the_baseline`,
   `placeholders_in_right_to_left_text_are_ordered_with_their_runs`,
   `a_justified_line_moves_its_placeholders`,
+  `a_box_keeps_the_punctuation_beside_it_on_its_line` (a comma, a full stop and a closing
+  bracket after a box and an opening bracket before one, each at a width that holds the box
+  with its mark and not the word after; a space after a box and a letter before one, where
+  the line breaks; a fixed box and a measured one),
   `a_box_in_a_text_with_a_synthesized_weight_is_placed_once` (the box and a shaping split are
   in the layout the second build leaves),
   `a_text_with_a_box_is_no_label_and_has_no_table_of_line_ends`,
@@ -1425,6 +1474,9 @@ Each change carries its `changelog.d` fragment (§8).
   `crates/flui-widgets/tests/editable_text.rs`) gains a row for a box and one for a U+FFFC
   with no box, each followed by a combining mark. The second row is what holds the shaping
   split's boundary, which Parley documents as its behaviour "currently".
+  `a_line_breaks_beside_an_object_replacement_character_as_uax_14_says`, in the same file, is
+  §3's rule as pairs: none before each of the marks §3 names, none after an opening bracket,
+  with one space between too, and one beside a letter, a digit, a hyphen and another U+FFFC.
 - **§5**, as harness rows in `crates/flui-objects/tests/`:
   `hits_and_publishes_a_child_only_where_it_paints` for `RenderParagraph` and for
   `RenderEditable`, which `every_keeper_of_a_shown_record_runs_the_shared_row` requires where
@@ -1691,8 +1743,21 @@ Each change carries its `changelog.d` fragment (§8).
   `RangedBuilder::push_shaping_split` (`builder.rs:87`, "Currently, this also introduces a
   grapheme boundary" at `:81`), `AlignmentBaseline` (`src/style/mod.rs:138`) and
   `VerticalAlign` (`:186`); a box as a grapheme of its own in
-  `parley_engine-0.14.0/src/analyzer.rs:126`. The published crate carries no changelog, so
-  each claim about Parley here is one about that source.
+  `parley_engine-0.14.0/src/analyzer.rs:126`. The break on each side of a box that the builder
+  sets (`builder.rs:614`, `:615`, the note at `:612`), the rule `parley_engine` follows for a
+  side left unset (`analyzer.rs:123`, `:147`), `RangedBuilder::set_line_break_override`
+  (`builder.rs:121`), the function it takes and what the function is told
+  (`parley_engine-0.14.0/src/break_overrides.rs:40`, `:11`), and the order of an override, a
+  box's flags and the text's rules (`parley_engine-0.14.0/src/analysis.rs:991` to `:1006`).
+  The published crate carries no changelog, so each claim about Parley here is one about
+  that source.
+- Run on 2026-12-25 in a scratch crate outside the repository, against Parley 0.14.0 and
+  `icu_segmenter` 2.4.0 as `Cargo.lock` resolves them: a function of the type
+  `LineBreakOverrideFn` that asks ICU4X's line segmenter is accepted by
+  `RangedBuilder::set_line_break_override` and a layout with a box builds under it; the
+  segmenter answers the pairs §3 lists as §3 lists them; a builder whose methods and `build`
+  take `&mut self` compiles as a chain on a temporary and in a loop (§8); a content behind
+  `Rc<dyn PlaceholderContent>` is read back as its own type through `Any` (§9).
 - The two platform constants of §10 are read from the bindings the workspace pins:
   `TS_CHAR_EMBEDDED` is 65532, which is U+FFFC
   (`windows-0.62.2/src/Windows/Win32/UI/TextServices/mod.rs:15124`), and
@@ -1704,7 +1769,8 @@ Each change carries its `changelog.d` fragment (§8).
   placeholder. §3 goes by the API's documentation, and the consequence that names the
   difference from Flutter rests on it. No Flutter issue about the dry layout of an inline
   child was looked for: the dry rule of §5 follows from FLUI's own layout contract.
-- Not run: `Middle` through Parley's shift, a box under a justified right-to-left line, a box
+- Not run: `Middle` through Parley's shift, a box under a justified right-to-left line, a line
+  wrapped beside a box under the override of §3 with a font, a box
   as a unit of a start or a middle ellipsis, the content widths read after an edited box, the
   walk of §6 with a region among the children, and a chip's node under a field's. The rows of
   "Confirmation" settle each; a row that fails for a cause in Parley is reported upstream and
