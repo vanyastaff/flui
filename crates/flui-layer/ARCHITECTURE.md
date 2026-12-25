@@ -295,15 +295,17 @@ them. A scope's footprint folds only its effects and slots, in one pass in paint
 the effects open around the entry it reads, each effect starting from its direct chunks' union; a
 clip over
 filters with a kernel bounds their scope by the clip. Any other clip keeps what a pixel shows of the
-scope in it (`cut_by`), by the map from it to the surface that the fold knows, with the scope first grown
-to all its blur reaches under that map and the blur spent at the cut: what the two share
-where that map keeps the sides of a rect upright, grown by a pixel's reach there where it turns, the
-strip of the clip within a pixel's reach of the scope where they share nothing, and the whole clip
-under a perspective, since an anti-aliased edge shows
-content in a pixel the two share ([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4).
-Of what a clip cut in a stored bound, which no chain above is known for, the strip nearest to it stands
-for a clip that cut everything away, however far, and the whole clip for one that cuts a blur or
-stands under a turn ([ADR-0517](../../docs/adr/ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)).
+scope in it (`cut_by`), since an anti-aliased edge shows content in a pixel the two share: the box they
+share, or where they share none the strip of the clip nearest to the scope
+([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4).
+A pixel a map turns stands beside that by a part of itself, which the scope carries in device pixels
+beside its box (`Scope::turned`), each map it crosses adding its own, and the footprint adds with the
+kernel. So one rule serves a bound that is stored, which no chain above is known for, and one read
+through a chain that is. A known chain says two things more: the scope is first grown to all its blur
+reaches under the map to the surface and the blur is spent at the cut, and content no pixel spans to from
+the clip is cut away. A stored bound keeps the strip however far the content is, and the whole clip where
+it cuts a blur ([ADR-0517](../../docs/adr/ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)).
+Under a perspective, or a motion track that turns, a clip is kept whole.
 A node's foreground filter inputs are read
 only once the damage meets its subtree footprint, in one fold; until then only the content's
 closure entries are visited, never its other chunks. A surface

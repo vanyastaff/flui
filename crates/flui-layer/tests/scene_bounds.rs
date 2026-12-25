@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_layer::{
     BoundaryContent, Bounds, Chunk, ClipRectLayer, ContentVersion, DamageRect, DamageRegion,
     Effect, Entry, FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer,
@@ -812,6 +812,68 @@ pub(crate) fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts()
         "{turns:?} is not the turned strip {strip:?}"
     );
     assert_eq!(beside, (0.5, 0.5), "half a pixel under a turn at rest");
+}
+
+/// How far a turned pixel can stand beside what a clip left is kept beside the bound in device
+/// pixels, so no scale above the node says anything of it: half a pixel for a turn that scales both
+/// axes alike, more under a map that stretches one direction more than another, and as much under a
+/// track that turns as at the worst of its angles.
+pub(crate) fn how_far_a_turned_pixel_stands_is_kept_in_pixels() {
+    let scaled =
+        |x: f64, y: f64| Effect::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
+    let spinning = || {
+        let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
+        let start = TrackTime::from_nanos(5_000_000);
+        let angle = SpringTrack::try_released(
+            spring,
+            start,
+            TrackSample {
+                value: 0.0,
+                velocity: 0.0,
+            },
+            1.0,
+            0.001,
+        )
+        .expect("a spring track");
+        let track = TransformTrack::rotation(angle.into(), Point::ZERO);
+        Effect::from(TransformLayer::tracked(Matrix4::IDENTITY, track))
+    };
+    let clip = || {
+        Effect::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
+            50.5, 0.0, 300.0, 20.0,
+        )))
+    };
+    let magnified = || {
+        let filter = ImageFilter::try_magnify(Point::ZERO, 3.0).expect("a finite magnifier");
+        Effect::from(ImageFilterLayer::new(filter))
+    };
+    for (named, over, pixels) in [
+        ("upright", vec![scaled(4.0, 1.0), clip()], 0.0),
+        ("a turn", vec![turned(), clip()], 0.5),
+        ("a turn of what a clip did not cut", vec![turned()], 0.5),
+        (
+            "a thumbnail of a turn",
+            vec![scaled(0.1, 0.1), turned(), clip()],
+            0.5,
+        ),
+        (
+            "a turn stretched",
+            vec![scaled(4.0, 1.0), turned(), clip()],
+            2.0,
+        ),
+        ("a turn over a turn", vec![turned(), turned(), clip()], 1.5),
+        ("a turn under a clip", vec![clip(), turned(), clip()], 0.5),
+        ("a turn magnified", vec![magnified(), turned(), clip()], 1.5),
+        ("a track that turns", vec![spinning(), clip()], 0.5),
+        (
+            "a track over a turn",
+            vec![spinning(), turned(), clip()],
+            1.5,
+        ),
+    ] {
+        let list = ListScene::showing(&[ROW], &over);
+        assert_eq!(list.bounds().turned, pixels, "{named}");
+    }
 }
 
 /// A page boundary holding a card boundary holding a badge boundary, each

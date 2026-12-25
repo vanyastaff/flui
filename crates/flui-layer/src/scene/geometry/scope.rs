@@ -358,4 +358,33 @@ mod tests {
             );
         }
     }
+
+    /// Under a chain that is known, content no pixel spans to from the clip is cut away: a pixel
+    /// further than its own width, and what a turned one stands beside the box, says none does.
+    #[test]
+    fn a_known_chain_cuts_away_what_no_pixel_spans_to() {
+        let clip = Rect::from_ltrb(0.0, 0.0, 50.0, 50.0);
+        let mut links = Links::new();
+        links.push(Link::Clip(clip));
+        let strip = Reach::Rect(Rect::from_ltrb(49.0, 10.0, 50.0, 20.0));
+        for (apart, turned, kept) in [
+            (0.75, 0.0, strip),
+            (1.25, 0.0, Reach::Nothing),
+            (1.25, 0.5, strip),
+            (1.75, 0.5, Reach::Nothing),
+        ] {
+            let drawn = Scope {
+                local: Reach::Rect(Rect::from_ltrb(50.0 + apart, 10.0, 70.0, 20.0)),
+                turned,
+                ..Scope::EMPTY
+            };
+            for (outer, kept) in [(ToSurface::SURFACE, kept), (ToSurface::STORED, strip)] {
+                assert_eq!(
+                    drawn.through(&links, outer).local,
+                    kept,
+                    "{apart} apart, {turned} beside, {outer:?}"
+                );
+            }
+        }
+    }
 }

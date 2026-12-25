@@ -335,6 +335,13 @@ mod tests {
             ),
             // The pixel follows the lean of the one axis the shear moves.
             ("a shear", plane([1.0, 0.0, 3.0, 1.0]), 0.0, 3.0),
+            // Both axes lean one way, and what one gives the other takes back.
+            (
+                "a shear of both axes",
+                plane([1.0, 0.9, 0.9, 1.0]),
+                0.0,
+                9.0,
+            ),
             ("no area", plane([1.0, 1.0, 1.0, 1.0]), 0.0, 0.0),
             (
                 "out of range",
