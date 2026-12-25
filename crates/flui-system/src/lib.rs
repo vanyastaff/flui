@@ -63,6 +63,7 @@ pub mod sandbox;
 pub mod secrets;
 pub mod share;
 pub mod shortcuts;
+pub mod status_icon;
 mod stored_name;
 pub mod taskbar;
 #[cfg(any(test, feature = "testing"))]
@@ -156,5 +157,7 @@ fn platform_providers() -> providers::Providers {
         os: Refused(NotYetOnThisHost),
         grants: Refused(NotYetOnThisHost),
         secrets: Refused(NotYetOnThisHost),
+        notifications: Refused(NotYetOnThisHost),
+        status_icons: Refused(NotYetOnThisHost),
     }
 }

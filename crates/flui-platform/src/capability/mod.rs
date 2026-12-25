@@ -32,6 +32,7 @@ mod registrar;
 mod runtime_local;
 #[cfg(any(test, feature = "scripted"))]
 pub mod scripted;
+mod way_back;
 mod window_lifetime;
 mod window_ref;
 
@@ -53,6 +54,7 @@ pub use main_thread::{MAX_POSTED_WORK, MainThreadRefused, PostedWork};
 pub use owner::{OwnerJob, OwnerPoster, OwnerRetired, OwnerScope, PendingCompletions};
 pub use registrar::{CapabilityRegistrar, Plugin, RegisteredProvider};
 pub use runtime_local::RuntimeLocals;
+pub use way_back::{ForwardToken, Reachable, WayBack};
 pub use window_lifetime::{WindowCloseWatch, WindowCloser, WindowLifetime};
 pub use window_ref::WindowRef;
 
@@ -212,6 +214,13 @@ impl<'a> ProviderContext<'a> {
     /// no link of its own.
     pub fn app_links(&self) -> Result<AppLinks, UnsupportedReason> {
         self.host.app_links()
+    }
+
+    /// How the user gets back to an application that shows no window, for a
+    /// service that keeps it within reach.
+    #[must_use]
+    pub fn way_back(&self) -> WayBack {
+        self.host.way_back()
     }
 
     /// The application's id (ADR-0351), which a desktop portal attributes

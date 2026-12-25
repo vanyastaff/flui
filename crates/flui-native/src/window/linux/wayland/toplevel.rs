@@ -980,6 +980,10 @@ impl WaylandWindow {
     /// one of a seat that is gone, no token brings the focus: the window asks
     /// for the user's attention instead.
     fn ask_activation(&self) -> Result<(), ApplyError> {
+        if self.come_forward() {
+            self.hand_back_tokens();
+            return Ok(());
+        }
         let input = self.last_input.latest();
         let asked = match input.filter(|input| input.seat.is_alive()) {
             Some(input) => self.ask_for_token(TokenPurpose::Activation, Some(input)),
@@ -990,6 +994,18 @@ impl WaylandWindow {
         } else {
             Err(not_carried_out(&WindowCommand::Activate))
         }
+    }
+
+    /// Whether the window holds a token to come forward with, which it hands back
+    /// once it is shown: one it has, or the one the desktop gave as the user chose
+    /// something of the application's outside its windows.
+    fn come_forward(&self) -> bool {
+        let given = (self.table.upgrade()).and_then(|table| table.take_forward());
+        let mut tokens = self.record.tokens.lock();
+        if let Some(token) = given {
+            tokens.grant(token);
+        }
+        tokens.are_held()
     }
 
     /// Ask for the user's attention with a token that names no input, or take
@@ -1569,7 +1585,10 @@ impl PlatformWindow for WaylandWindow {
             // The compositor's requests follow at the owner's turn, once the
             // handler has let go of what it draws with.
             WindowCommand::Hide | WindowCommand::Show => {
-                self.visible.set(command == WindowCommand::Show);
+                let shows = command == WindowCommand::Show;
+                if !self.visible.replace(shows) && shows {
+                    self.come_forward();
+                }
                 if let Some(waker) = self.waker.upgrade() {
                     waker.wake();
                 }

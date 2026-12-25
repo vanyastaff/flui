@@ -65,6 +65,8 @@ extend-ignore-re = [
 flui = "flui"
 # Apple App Store Connect rejection codes (`ITMS-90683`), cited in ADR-0154.
 ITMS = "ITMS"
+# The notification prefix of Win32's `shellapi.h` (`NIN_SELECT`), split off by the check.
+NIN = "NIN"
 # Shepperd's method (S. W. Shepperd 1978): quaternion from a rotation matrix.
 shepperd = "shepperd"
 # Win32 `FORMATETC::ptd`, the target-device pointer of an OLE data format.

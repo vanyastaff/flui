@@ -689,6 +689,7 @@ pub(crate) fn providers() -> Providers {
                 ctx,
             )
         }),
+        status_icons: Provision::Refused(flui_platform::UnsupportedReason::NotOnThisPlatform),
         secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
             let (activity, java) = host::<SecretCapability>(ctx, Reach::FrameworkOnly)?;
             let folder = keystore::folder(&activity);
