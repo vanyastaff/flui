@@ -854,35 +854,50 @@ record is written by code that is generic over the key.
   the region does not hold, and calls `R::set_pinned(&[K])` with their keys in ascending order.
   A pinned child inside the region is not in the slice: the region's walk lays it out, and a
   key in both would be laid out twice. `main` filters by its band the same way
-  (`sliver_adaptor.rs:875-881`). The render object keeps the slice in a `PinnedChildren<K>`, a
+  (`sliver_adaptor.rs:875-882`). The render object keeps the slice in a `PinnedChildren<K>`, a
   sorted inline buffer, and lays those children out outside its region (ADR-0265). On `main` the
   hand-over is a `BTreeSet<usize>` built by the host and cloned by the object.
 - **A host watches the table from its mount to its unmount.** The table keeps, by host element,
   the `LocalRenderInvalidationHandle` of each lazy host's render node. The host registers it at
-  the seam that registers its manager and re-registers when its render id changes, where `main`
-  inserts it on every service (`sliver_adaptor.rs:883-886`); `forget_holder` drops it when the
-  host unmounts (`keep_alive.rs:201-204`), and a handle whose node has detached is dropped the
-  first time it refuses a mark. The set is bounded by the lazy hosts mounted.
+  the seam that registers its manager, in the first build that creates its render object
+  (ADR-0494), where `main` inserts it on every service (`sliver_adaptor.rs:883-886`);
+  `forget_holder` drops it when the host unmounts (`keep_alive.rs:202-205`), and a handle whose
+  node has detached is dropped the first time it refuses a mark. The set is bounded by the lazy
+  hosts mounted.
 - **A release lays the watching hosts out.** The table marks every watching host for layout
   when a pin is taken or released, as on `main` (`keep_alive.rs:122-141`), and when a holder's
   last lease ends, which `main` does not do. That second case has two entries, the `Drop` of a
   lease that leaves its holder with none (`:372-388`) and `forget_holder` for a holder that
   unmounts with leases (`:195-209`). A release that leaves its holder holding marks nothing.
-  The handles are copied out of the table before any is marked, so no borrow of the table is
-  held while the render side records the mark and asks for a frame.
+- **Any number of releases between two services mark each host once.** The table holds one
+  flag: a release that finds it clear sets it and marks the hosts, and a release that finds it
+  set does nothing. The build owner clears it at the start of each service pass, before any
+  host resolves its leases (§3), and that pass runs after every layout of a frame, with or
+  without a host in the set.
+  - A release the flag swallowed is not lost. The first release marked the host, the host's
+    layout commits and records it (§2 item 5, a pass whose region is unchanged included), and
+    the service that follows resolves the leases as they are then, the later releases among
+    them.
+  - A release after the flag was cleared marks again, so a hold that ends during a service or
+    after it is served by the next pass.
+  - A page that unmounts frees every holder under it in one rebuild. On `main` each pin among
+    them walks every watcher and allocates two lists (`:126-135`); here the first walks them and
+    the rest read a flag.
+  - The handles are copied into a buffer the table keeps: the buffer is taken out of the table,
+    filled, marked from and put back, so a mark allocates nothing once the buffer has grown and
+    no borrow of the table is held while the render side records the mark and asks for a frame.
 - **So a released child leaves in the next frame, with no scroll.** The mark lays the host out,
-  its pass commits and records the host (§2 item 4, a pass whose region is unchanged included),
-  and the service that follows finds the child outside the region with no lease and evicts it.
-  This closes, for every lazy host, the limit ADR-0056 states under "Releasing the last hold
-  does not itself schedule anything". That record left it open because a rebuild of the holder
-  did not reach the sliver's layout; the handle of ADR-0265 reaches it, and this record uses it
-  for every lease. Nothing but the keep-alive table says a child is held, and the render object
-  has no set of its own that could still name the child, which is the disagreement behind
-  Flutter's #138977.
+  its pass commits and records the host, and the service that follows finds the child outside
+  the region with no lease and evicts it. This closes, for every lazy host, the limit ADR-0056
+  states under "Releasing the last hold does not itself schedule anything". That record left it
+  open because a rebuild of the holder did not reach the sliver's layout; the handle of ADR-0265
+  reaches it, and this record uses it for every lease. Nothing but the keep-alive table says a
+  child is held, and the render object has no set of its own that could still name the child,
+  which is the disagreement behind Flutter's #138977.
 - **What a release costs.** One layout of each lazy host of the tree, and a service that reads
-  each demand and changes nothing where nothing was released. The table does not know which
-  host a holder sits in, since it resolves that through the tree when a service asks
-  (`keep_alive.rs:66-76`), and a `Drop` has no tree to ask.
+  each demand and changes nothing where nothing was released, however many holds ended. The
+  table does not know which host a holder sits in, since it resolves that through the tree when
+  a service asks (`keep_alive.rs:66-75`), and a `Drop` has no tree to ask.
 - **The kept key is part of the region.** A list whose header is stuck outside the band states
   `IndexBand::new(band).keeping(header)`. The host builds and keeps a key because the region
   holds it, and no longer reads `kept_outside_band()` back from the render object.
@@ -905,52 +920,132 @@ ordinals along one axis, with no child, no element and no `LazyKey` in
 
 | State | Owner | Copies on `main` | What each becomes |
 |---|---|---|---|
-| The keys a pass wants | the render object's `LazyDemand<K>` | the arena's `pending_child_requests`, the owner's `pending_child_requests`, the build owner's `requests_by_sliver`, the slice handed to `service` | the committed keys of the demand, swapped into the host's buffer by `take`; the three transport copies are removed |
+| The keys a pass wants | the render object's `LazyDemand<K>` | the arena's `pending_child_requests`, the owner's `pending_child_requests`, the build owner's `requests_by_sliver`, the slice handed to `service` | the committed keys of the demand, swapped into the host's buffer by `take` and given back by `restore` when a service did not reach them; the three transport copies are removed |
 | The region a pass keeps | the same `LazyDemand<K>` | the arena's `pending_retain_bands`, the owner's `pending_retain_bands`, the build owner's `bands_by_sliver`, the two arguments of `service`, the default `(0, usize::MAX)` | `LazyDemand::region`; the copies and the default are removed |
-| Which hosts have a demand no host took | the pipeline owner's `pending_lazy_hosts` | implied by the two sinks, then the build owner's set of ids, `affected_ids` and `manager_rcs` | one `SlotSet<RenderId>`, lent to the walk; an id leaves it when its demand is taken or its node is removed |
-| Which child sits at which key | the host's `LazyChildren<K>` | `SparseChildren::by_logical_index`, the tree slot, `CoreState::sliver_slot`, the parent data's `index`, `LogicalSlotMap` | the map, the two mirrors and the per-pass table of §4; the tree slot is 0 |
+| Which hosts have a demand no host served | the pipeline owner's `pending_lazy_hosts` | implied by the two sinks, then the build owner's set of ids, `affected_ids` and `manager_rcs` | one `SlotSet<RenderId>`, lent to the walk; an id leaves it when a building service of its host returned or its node is removed |
+| Which child sits at which key | the host's `LazyChildren<K>` | `SparseChildren::by_logical_index`, the tree slot, the parent data's `index`, `LogicalSlotMap` | the map, the mirror and the per-pass table of §4; the tree slot is 0 and no element holds a copy (ADR-0494) |
 | The semantic position of a list's child | the manager's `SemanticSetMapping` | the behaviour's `semantics` field, asked through `sliver_slot_for_child` | the manager composes `LazySlot::Index` from it; the behaviour's field and the trait method are removed |
 | The key kept outside the band | the render object, as part of the region it commits | the object's `kept_outside_band` field, `LazyMultiBoxRender::kept_outside_band()`, `KeptOutsideBand::index` | `IndexBand::keeping`; `KeptOutsideBand`, renamed `KeptOutsideRegion` with the map's method, keeps the held children and their resident |
 | A keep-alive lease and a pin | the build owner's `KeepAlive` table, by holder | none by position | unchanged |
 | The hosts a release lays out | the same table, by host element | `pin_watchers`, written on every service | written when the host's manager is registered, removed when the host unmounts |
+| Whether a release marked the hosts since the last service | the same table, one flag | none: every pin's release walks the watchers | set by the first release, cleared when a service pass starts (§6) |
 | The held and the pinned children of a service | resolved from the table and the tree on each service | two `SmallVec` of two inline entries, returned by value | two buffers the host keeps |
 | The pinned keys | derived by the host on each service | the host's `BTreeSet<usize>`, `PinnedChildren::indices` in each of six objects | a slice handed to `set_pinned`, and the object's `PinnedChildren<K>` |
 | An item's identity and its state | the view key and the element (ADR-0052) | `FindIndexByKey` twice, `FindIndexByKeyRef`, the reconcile's hash index over view keys | `FindKey<K>`; the hash index stays, since a view key is a value the application supplies |
 | The extent of a row or a column | the `Virtualizer` of the render object | none | unchanged (§7) |
+| The window an object serves for a count that means "none" | the object, `UNBOUNDED_SENTINEL_WINDOW` in `sliver_grid.rs` | none | unchanged, and held at or under the transport's cap by a `const` assertion (§2 item 7) |
 
 ### §9 Failure paths
 
 - **The builder or `find_key` panics.** Each call is contained per key as on `main` (ADR-0052
   items 4 and 5): the key gets the error view, the other keys of the pass are built, and the map
-  holds every child that mounted. The demand was taken before the first call, so a panic leaves
-  no wanted key behind to be built twice. A panic that is not contained, the mount of the error
-  view itself, leaves the service through the guard of §3, which finishes the merge.
+  holds every child that mounted.
+- **A service unwinds.** A panic that is not contained, the mount of the error view itself, leaves
+  `service` through the guard of §3. Three records are then
+  put right, each by its owner, before the panic goes on:
+  - **the map** holds every child that mounted: the guard finished the merge without the
+    builder;
+  - **the demand** gets back the keys the merge had not passed. The build owner catches the
+    service under the pass's `FirstPanic`, as on `main` (`child_requests.rs:311-325`), and
+    calls `restore_unserved` on the manager that panicked, which lends itself the object and
+    calls `LazyDemand::restore`. A pass that committed since the `take` stands, since it is the
+    later statement (§2 item 3), and the keys given back are dropped;
+  - **the set** still holds the host: an id leaves it only after `service` returned (§2 item
+    8). The hosts the pass had not reached are in it too, with their demands untaken.
+
+  The build owner then marks the failed host for layout, as `main` marks every sliver whose
+  requests it took (`:340-349`), and resumes the first panic. The next pass of the host asks
+  again, and its service finds the keys either way: restored, or stated anew. `main` holds the
+  same end by a different route: its service took the requests of every sliver before the
+  first ran, so it marks all of them. Here one host was taken from, and one is marked.
+  `restore_unserved` runs no code of an application: a checkout of the object and a move of
+  `Copy` keys. The pass keeps the first panic of several (`FirstPanic`, ADR-0281).
 - **The layout unwinds or returns early.** §2 item 2: the demand of the last finished pass
-  stands. §2 item 4: an object that committed before the walk unwound is in the set, and is
-  served.
-- **The render object cannot be lent.** §2 item 7: `Served::Busy`, the keys and the id stay, and
-  a frame is owed.
+  stands. §2 item 5: an object that committed before the walk unwound is in the set, and is
+  served. A node whose paint is poisoned by a failed layout (ADR-0478) keeps its demand as any
+  node does: the poison is read by paint, and the demand by the service.
+- **The render object cannot be lent.** §2 item 8: a stale id is passed over, and a host in the
+  set whose manager is registered and whose object is another type or is checked out is a
+  `BUG:` that names the id. No path answers "busy" and waits for a frame.
 - **No host.** A render object laid out with no manager registered for its id (a host being
   unmounted, a test that mounts the object alone) commits its demand. Its id stays in the set
   while its node lives and the service passes over it, where `main` drops the request
-  (`child_requests.rs:204-215`). The demand is bounded by §2 item 6 and the set by the objects
-  alive.
+  (`child_requests.rs:211-217`, `:227-230`). The demand is bounded by §2 item 7 and the set by
+  the objects alive.
 - **The host is replaced.** A new host element creates its own render object, so it has a new
   `RenderId`, an empty map and a demand no pass has committed. The old node's removal takes its
   id out of the set, and nothing of the old host's demand reaches the new one.
 - **A resident fails to update or mount.** `resident_slot(failed)` answers its position from the
-  map, the replacement mounts there, and `replace_resident(failed, replacement)` swaps the child
-  in the entry that holds `failed`. The entry is found by `ElementId`, so a child that moved
-  between the failure and its report is replaced where it now sits.
-- **More keys than a pass may want.** §2 item 6: `ChildLayout::Deferred`, the walk stops, the
+  map, `forget_child(failed)` vacates the entry, the replacement mounts at that position and
+  `seat_resident(slot, replacement)` records it, the order `main` has
+  (`sparse_children.rs:797-808`). The position is read from the map and not from the failed
+  element, so a child that moved between the failure and its report is replaced where it now
+  sits. A replacement whose mount panics leaves the entry vacant, as on `main`, and the next
+  pass wants the key again.
+- **More keys than a pass may want.** §2 item 7: `ChildLayout::Deferred`, the walk stops, the
   pass is not settled, and the rest follows in later passes and frames.
 - **A lease ends while a layout or a service runs.** The mark is the one a pin's release makes
   on `main` from the same places (an unmount inside a service, a `Drop` inside a rebuild): the
   host is laid out again in the fixpoint or in the next frame, and a service that finds nothing
-  to evict answers `Settled`, so no release costs more than one pass of a host.
+  to evict answers `Settled`, so no release costs more than one pass of a host. A release
+  inside a service pass comes after the flag was cleared, so it marks (§6).
+- **A position is asked of a host that is being served.** §4: a `BUG:`. The readers that ask
+  run in a first build or a rebuild, after the services of the pass returned.
 - **Arithmetic.** A region is built from half-open ranges of `usize`; `IndexBand::keeping` and
   `AxisRuns` store bounds and add nothing, and a count of keys is never formed. The projection
   of §7 reads a field of the key. The arithmetic from an offset to an ordinal is the object's.
+
+### §10 The demand in a render object written as its configuration
+
+ADR-0521 is accepted and partly built: `main` has `Render`, `Mounted<T>` and the kind `Through`,
+and `BoxLayout`, `SliverLayout` and the other kinds are not built
+([`docs/gaps.md`](../gaps.md#accepted-adr-sections-not-built-yet)). Its §8 moves the slivers and
+the viewports last, with `LazyMultiBoxRender` and "the sparse children of `flui-view`", and its
+§3 already names what a lazy sliver's body is given: `Rows`, "rows by index", and
+`Rows::keep(band, also: Option<usize>)`. This section says who owns the demand in that form, so
+that the family's move replaces the entry a body calls and no owner.
+
+| In the form of `main` (`RenderSliver`, `RenderBox`) | In the form of ADR-0521 |
+|---|---|
+| `LazyDemand<K>` is a field of the render object | `Mounted<T>` holds it, beside the output, the memory and the table `E`: a body runs through `&self`, and "nobody has `&mut` access to a mounted configuration" (ADR-0521 §1) |
+| `ctx.demand_pass(&mut self.demand)` opens the pass | the walk opens it and lends it inside `Rows` |
+| `pass.want(index)` | a row asked of `Rows` that is absent |
+| `ctx.retain(pass, IndexBand::new(band).keeping(header))` | `Rows::keep(band, also)`, which is that call: `also` is `IndexBand::keeping` |
+| the pass commits in `retain`, and one dropped without it states nothing (§2 items 1 and 2) | `keep` records the region, and the walk calls `retain` when the body answered `Ok`, with the output and the placements (ADR-0521 §7 point 5). A body that fails, halts with a correction or unwinds commits no demand, by the same rule |
+| `LazyRender` is implemented for each of the six objects | it is implemented once, for `Mounted<T>` of a `T` whose children are lazy, and the host of §3 does not change |
+| `set_pinned(&[K])` writes the object's `PinnedChildren<K>` | the element writes the pinned keys through `Mounted`, "which marks layout" (ADR-0521 §3), and `Rows` lends them |
+| a box states a demand through the same two entries (§2 item 4) | a kind of children of a box, below |
+
+**A box that builds on demand needs a kind ADR-0521 does not have.** Its `Lazy<E, D>` is a
+sliver's alone (`InSliver`), and "the kinds `Lazy` in a box" is one of its compile-fail cases.
+The two-axis viewport is a box whose children are built on demand by a cell, so the change that
+brings it adds one kind:
+
+| `Children` | The body gets | A question |
+|---|---|---|
+| `Cells<E, D>` | `Cells`: cells by `CellIndex`, the table `E`, and `Cells::keep(region: CellRegion)` | is refused, as for `Repeated`: a viewport's size is its room's, and its `answers` hook says so where a parent asks |
+
+`Cells` is `InBox`, lends a `DemandPass<CellIndex>` as `Rows` lends one of `usize`, and commits as
+`Rows` does. The compile-fail case of `Lazy` in a box stays: a box cannot take rows by index and
+a sliver cannot take cells. Adding a kind is the case ADR-0521 names under "To revisit", "a
+render object that cannot be written with the kinds of §3", so the acceptance of this record
+either carries that addition as a supersession of §3's list of kinds or leaves it to the record
+of the two-axis viewport; "What acceptance writes" names the choice as the owner's.
+
+**Which form each change is written in.**
+
+- The first change (§2 to §6 for the index key) keeps the six lazy slivers in the form they
+  have on `main`. They are no new render objects, and their family moves whole and last
+  (ADR-0521 §8), after `SliverLayout` and `Rows` exist.
+- The family's move then replaces `demand_pass` and `retain` in six bodies by `Rows`, moves the
+  six `LazyDemand<usize>` fields into `Mounted`, and deletes the six implementations of
+  `LazyRender` for the one. The host, the map, the set of hosts and the keep-alive table are
+  untouched: none of them names the form of the render object.
+- The two-axis viewport is a new render object, and "new render objects are written in the new
+  form from the change that brings it" (ADR-0521 §8). The change that brings it writes it as a
+  `BoxLayout` with `Cells` when `BoxLayout` is on `main` by then, and as a `RenderBox` over
+  `demand_pass` and `retain` when it is not, with the kind `Cells` added by the change that
+  moves the viewports. `tasks.md` records which under RC25.
 
 ### What acceptance writes, and what each change rewrites
 
