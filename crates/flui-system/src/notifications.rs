@@ -53,14 +53,7 @@ use flui_platform::{SystemFailure, Unsupported};
 
 use crate::stored_name;
 
-#[cfg(any(
-    test,
-    windows,
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios"
-))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod lane;
 
 /// The notification capability: `ctx.capability::<NotificationCapability>()`

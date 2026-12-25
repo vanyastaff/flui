@@ -2,8 +2,8 @@
 
 - **Crate deletions ([ADR-0081](/docs/adr/ADR-0081-workspace-tiers-and-reach-facts.md)): where the
   items went.**
-  - `flui::localizations::{GlobalWidgetsLocalizations, GlobalWidgetsLocalizationsDelegate,
-    RTL_LANGUAGES}` → `flui::widgets::…` (no feature needed).
+  - `flui::localizations::{GlobalWidgetsLocalizations, GlobalWidgetsLocalizationsDelegate}` →
+    `flui::widgets::…` (no feature needed).
   - `flui_localizations::BoxedLocalizationsDelegate` → `flui_widgets::BoxedLocalizationsDelegate`
     (unchanged; the old crate re-exported it).
   - `flui_tree::{Arity, Leaf, Optional, Single, Exact, AtLeast, Range, Variable, Never}` →
@@ -26,8 +26,8 @@
 ### Removed
 
 - **`flui-localizations`** ([ADR-0081](/docs/adr/ADR-0081-workspace-tiers-and-reach-facts.md)). It
-  held no translated strings; its RTL table and delegate moved to `flui_widgets::localization`
-  (see Changed for the paths).
+  held no translated strings; its delegate moved to `flui_widgets::localization` (see Changed for the
+  paths).
 - **`flui-tree`** ([ADR-0081](/docs/adr/ADR-0081-workspace-tiers-and-reach-facts.md)). The
   `TreeRead`/`TreeNav`/`TreeWrite` traits had no generic consumer and became inherent methods on
   the trees that used them; the arity markers and `IndexedSlot` moved to `flui-foundation`.

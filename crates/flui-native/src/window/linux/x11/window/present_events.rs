@@ -89,8 +89,8 @@ impl PresentEvents {
 
     /// The renderer has another swap chain, which holds `latency` presents, or none.
     /// Any thread.
-    pub(super) fn swap_chain(&self, latency: Option<FrameLatency>) {
-        self.presents.lock().swap_chain(latency);
+    pub(super) fn swap_chain(&self, latency: Option<FrameLatency>, waits_for_refresh: bool) {
+        (self.presents.lock()).swap_chain(latency, waits_for_refresh);
     }
 
     /// The renderer is about to present `frame` to the window, from the swap
@@ -147,7 +147,7 @@ impl PresentEvents {
 
     /// A frame of the window has `begun` at `now`.
     pub(super) fn frame_starts(&self, begun: Begun, now: Instant) {
-        (self.presents.lock().turns).frame_starts(begun.start, now);
+        self.presents.lock().frame_starts(begun, now);
     }
 
     /// The window's thread is done with the frame it started.

@@ -352,8 +352,7 @@ this one path (ADR-0151 §9).
 - **The window stays on its owner thread; other threads get a target and a
   requester (ADR-0254 §5).** `PlatformWindow` is neither `Send` nor `Sync`, so
   no window, nor any `Rc`, `Arc` or borrow of one, crosses a thread
-  (`a_platform_window_cannot_cross_a_thread`, a compile-fail fixture, and
-  `assert_not_impl_any!` in `tests/surface_target.rs`). The thread that
+  (`assert_not_impl_any!` in `tests/surface_target.rs`). The thread that
   presents frames takes `surface_target()`: a `SurfaceTarget`
   (`HasWindowHandle + HasDisplayHandle + Send + Sync + 'static`) that answers
   `HandleError::Unavailable` once the window is gone, does not keep the

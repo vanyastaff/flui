@@ -2207,6 +2207,9 @@ pub struct AnnouncedSwapChain {
     /// How many presents the new one holds between the application and the
     /// screen; `None` where the surface has none any more.
     pub latency: Option<flui_foundation::FrameLatency>,
+    /// The mode its presents are made in; `None` where the surface has none any
+    /// more.
+    pub mode: Option<flui_foundation::PresentedMode>,
 }
 
 impl FakeWindow {
@@ -2383,7 +2386,8 @@ impl flui_platform::SurfaceTarget for FakeWindow {
         let presents_before = self.announced.lock().len();
         self.swap_chains.lock().push(AnnouncedSwapChain {
             presents_before,
-            latency: chain.map(|chain| chain.latency),
+            latency: chain.as_ref().map(|chain| chain.latency),
+            mode: chain.map(|chain| chain.mode),
         });
     }
 

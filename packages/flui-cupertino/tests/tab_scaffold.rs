@@ -14,6 +14,8 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Icon, IconData, SizedBox};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
+static_assertions::assert_not_impl_any!(CupertinoTabController: Send, Sync);
+
 /// The window a scaffold fills.
 fn scaffold_window() -> TestWindow {
     TestWindow::new(WindowSpec::new(400, 800))

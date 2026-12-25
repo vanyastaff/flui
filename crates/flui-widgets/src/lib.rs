@@ -160,8 +160,8 @@ pub use scene3d_view::Scene3dView;
 pub use localization::{
     BoxedLocalizationsDelegate, BoxedWidgetsLocalizations, DefaultWidgetsLocalizations,
     DefaultWidgetsLocalizationsDelegate, Directionality, GlobalWidgetsLocalizations,
-    GlobalWidgetsLocalizationsDelegate, Localizations, LocalizationsDelegate, RTL_LANGUAGES,
-    WidgetsLocalizations, basic_locale_list_resolution,
+    GlobalWidgetsLocalizationsDelegate, Localizations, LocalizationsDelegate, WidgetsLocalizations,
+    basic_locale_list_resolution,
 };
 
 pub use animated::{
