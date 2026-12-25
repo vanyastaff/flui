@@ -6,5 +6,5 @@
 
 ### Changed
 
-- **`flui-layer`**: a partial frame grows the damage of what stands under a turn by half a pixel on each side, where it
-  grew it by up to two.
+- **`flui-layer`**: a partial frame grows the damage of what stands under a turn that scales both axes alike by half a
+  pixel on each side, where it grew it by up to two. An uneven scale or a shear needs more, by as much as they differ.
