@@ -123,4 +123,8 @@ impl<R: Routable> PageStack for RouterShared<R> {
         // nothing.
         self.ask_top().unwrap_or(false)
     }
+
+    fn popup_host(&self) -> Option<NavigatorHandle> {
+        self.navigator().ok()
+    }
 }

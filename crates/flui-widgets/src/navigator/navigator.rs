@@ -59,6 +59,7 @@ use super::history::{DeferredEffect, FlushOutcome, RouteHistory};
 use super::modal_route::ModalHandle;
 use super::observer::{NavigatorObserver, Notification, deliver};
 use super::overlay_route::NavigatorRoute;
+use super::page_stack::PagesOf;
 use super::page_transitions::{AdoptedTransitions, PageTransitions};
 use super::result::RouteResult;
 use super::route::{AnyResult, RouteId, RoutePopDisposition, UndeliveredResult};
@@ -185,9 +186,9 @@ struct NavigatorShared {
     /// The enclosing modal route this navigator sits inside, if nested;
     /// re-resolved on every `build` and cleared in `dispose`.
     enclosing_page: RefCell<Option<super::PageHandle>>,
-    /// The stack its pages belong to, when that spans navigators: a
-    /// Router's, which owns this navigator, so held weakly.
-    page_stack: RefCell<Option<Weak<dyn super::page_stack::PageStack>>>,
+    /// Whose its pages are. A Router owns this navigator, so [`PagesOf`] holds
+    /// its stack weakly.
+    pages_of: RefCell<PagesOf>,
     /// Its place in the presentation's Back descent (ADR-0443 §3).
     back: super::back_root::BackStacks,
     /// The tokens of the elements mounted over this handle. A handle outlives
@@ -926,7 +927,7 @@ impl NavigatorHandle {
             nested_hero_registration: RefCell::new(None),
             enclosing: RefCell::new(None),
             enclosing_page: RefCell::new(None),
-            page_stack: RefCell::new(None),
+            pages_of: RefCell::default(),
             back: super::back_root::BackStacks::new(),
             mounted: RefCell::new(Vec::new()),
             user_gestures_in_progress: Rc::new(Cell::new(0)),
@@ -1705,18 +1706,29 @@ impl NavigatorHandle {
             && !self.removes_last_page(&history, route)
     }
 
-    /// Make this navigator's pages those of `stack`, or its own alone.
-    pub(crate) fn set_page_stack(&self, stack: Option<Weak<dyn super::page_stack::PageStack>>) {
-        self.shared.page_stack.replace(stack);
+    /// Say whose this navigator's pages are.
+    pub(crate) fn set_pages_of(&self, pages_of: PagesOf) {
+        self.shared.pages_of.replace(pages_of);
+    }
+
+    /// The navigator that holds the popups this navigator's routes open: the
+    /// outermost one of their stack, or this one where they are of none.
+    /// `None` once the stack has let them go.
+    pub(super) fn popup_host(&self) -> Option<NavigatorHandle> {
+        if matches!(&*self.shared.pages_of.borrow(), PagesOf::Navigator) {
+            return Some(self.clone());
+        }
+        self.page_stack()?
+            .popup_host()
+            .filter(NavigatorHandle::is_mounted)
     }
 
     /// The stack this navigator's pages belong to.
     pub(super) fn page_stack(&self) -> Option<Rc<dyn super::page_stack::PageStack>> {
-        self.shared
-            .page_stack
-            .borrow()
-            .as_ref()
-            .and_then(Weak::upgrade)
+        match &*self.shared.pages_of.borrow() {
+            PagesOf::Stack(stack) => stack.upgrade(),
+            PagesOf::Navigator | PagesOf::Released => None,
+        }
     }
 
     /// Whether this navigator's UI runtime is building now. A mutation a

@@ -29,6 +29,7 @@ use super::routable::Routable;
 use super::router::{RouterEntry, RouterScope, RouterShared};
 use super::stack_core::StackCore;
 use crate::navigator::lifecycle::Terminal;
+use crate::navigator::page_stack::PagesOf;
 use crate::navigator::result::{Completer, RouteResult};
 use crate::navigator::{NavigatorHandle, NavigatorObserver, RouteId, RouteTransitionsBuilder};
 
@@ -461,7 +462,7 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
             return;
         };
         navigator.add_observer(observer);
-        navigator.set_page_stack(Some(shared.page_stack()));
+        navigator.set_pages_of(PagesOf::Stack(shared.page_stack()));
         if navigator.is_mounted() {
             shared.sync_run(self.run);
         }

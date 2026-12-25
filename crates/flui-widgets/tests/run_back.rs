@@ -455,6 +455,7 @@ fn a_back_asks_the_scope_of_a_page_whose_outlet_is_hidden() {
         assert_eq!(seen.stack(), stack);
     }
 }
+
 #[test]
 fn a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time() {
     let seen = Rc::new(Seen::default());
@@ -463,6 +464,7 @@ fn a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time() {
     assert!(app.back());
     settle(&mut app);
     assert_eq!(seen.stack(), [AppRoute::Home, index()]);
+    assert!(app.host.window().system_navigation_state().handles_back);
     assert!(app.back());
     settle(&mut app);
     assert_eq!(seen.stack(), [AppRoute::Home]);
@@ -594,4 +596,54 @@ fn a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first() {
     assert!(below.is_current(), "the page stays");
     assert_eq!(below.pop(), Ok(true));
     assert!(!below.is_current(), "then the page goes");
+}
+
+#[test]
+fn an_entry_of_the_shells_own_history_waits_for_the_runs_last_page() {
+    let local = Rc::new(RefCell::new(None));
+    let shell = Rc::new(RefCell::new(None));
+    let router = {
+        let (local, shell) = (Rc::clone(&local), Rc::clone(&shell));
+        Router::from_stack(
+            vec![AppRoute::Home, index(), privacy()],
+            move |route: &AppRoute, ctx: &dyn BuildContext| {
+                if *route == AppRoute::Home {
+                    return SizedBox::new(10.0, 10.0).boxed();
+                }
+                *shell.borrow_mut() = Router::<AppRoute>::of(ctx).ok().zip(PageHandle::of(ctx));
+                let probe = HandleProbe {
+                    sink: Rc::clone(&local),
+                };
+                let outlet = Outlet::new(|_pane: &PaneRoute, _ctx: &dyn BuildContext| {
+                    SizedBox::new(10.0, 10.0).boxed()
+                });
+                Column::new(vec![
+                    probe.into_view().boxed(),
+                    Expanded::new(outlet).boxed(),
+                ])
+                .boxed()
+            },
+        )
+        .expect("a stack that is not empty")
+    };
+    let mut t = Tester::mount(router);
+    settle_tester(&mut t);
+    let local = local.borrow().clone().expect("the shell has a history");
+    let (router, shell) = shell.borrow().clone().expect("the shell was built");
+    let removed = Rc::new(Cell::new(false));
+    let _entry = local.add(LocalHistoryEntry::new().on_remove({
+        let removed = Rc::clone(&removed);
+        move || removed.set(true)
+    }));
+    assert_eq!(shell.pop(), Ok(true));
+    settle_tester(&mut t);
+    assert_eq!(router.stack(), [AppRoute::Home, index()]);
+    assert!(
+        !removed.get(),
+        "the run's entry goes before the shell's own"
+    );
+    assert_eq!(shell.pop(), Ok(true));
+    settle_tester(&mut t);
+    assert!(removed.get(), "then the shell's own");
+    assert_eq!(router.stack(), [AppRoute::Home, index()]);
 }
