@@ -59,7 +59,6 @@ impl GpuReplay {
                 tint: [1.0; 3],
                 mode: flui_painting::paint::BlendMode::SrcOver,
                 clip: op.composite_clip.as_ref(),
-                attachment_to_root: op.input.attachment_to_root,
                 scissor: None,
                 foreground_is_coverage: false,
             },

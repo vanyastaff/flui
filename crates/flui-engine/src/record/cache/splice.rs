@@ -77,7 +77,6 @@ impl DrawSegment {
             textured_mesh_vertices: _,
             textured_mesh_indices: _,
             takes_stripes: _,
-            attachment_to_root: _,
             clip_table: _,
             runs: _,
             record_error: _,
@@ -397,7 +396,7 @@ impl DrawSegment {
             (textured_mesh_indices.iter()).map(|&index| index + textured_vertex_base),
         );
         let index_bases = [mesh_index_base, textured_index_base];
-        let entered_through = ambient.chain.form_through(self.attachment_to_root);
+        let entered_through = ambient.chain.form();
         self.shader_fills.extend(
             &mut self.budget,
             shader_fills.iter().map(|fill| {

@@ -627,7 +627,6 @@ impl GpuReplay {
                     mode: fill.blend,
                     // The layer holds the fill as its clip left it.
                     clip: None,
-                    attachment_to_root: segment.attachment_to_root,
                     scissor: fill.scissor,
                     foreground_is_coverage: false,
                 },
