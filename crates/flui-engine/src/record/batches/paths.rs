@@ -674,7 +674,13 @@ impl DrawBatcher {
         if !(scale > 0.0 && scale.is_finite()) {
             return;
         }
-        let Some(fitted) = Self::fit_shadow_rrect(&silhouette) else {
+        let fitted = match side {
+            BoxShadowSide::Outer => Self::fit_shadow_rrect(&silhouette),
+            // The canvas records it with the corners it has, some of them longer than a side
+            // (`BoxShadowSide::Inset`).
+            BoxShadowSide::Inset { .. } => silhouette.is_finite().then_some(silhouette),
+        };
+        let Some(fitted) = fitted else {
             return;
         };
         let sigma_dev = (f64::from(sigma.get()) * scale) as f32;

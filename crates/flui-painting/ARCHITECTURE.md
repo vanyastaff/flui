@@ -1837,8 +1837,12 @@ The box's radii are fitted to its rectangle once (`fitted_rrect`), and the borde
 padding box and the shadow's silhouette are derived from the fitted radii. Fitted apart, a radius
 wider than the box gives the outer and the inner edge different scales, and the ring between them
 changes width along the corner. The border's hole and the inset shadow are recorded with one inner
-edge, whose radii the engine scales until they fit
-([gaps](../../docs/gaps.md#a-border-is-thinner-inside-a-corner-as-tall-as-its-box)).
+edge, with the corners the border leaves: a radius of 40 on a height of 40 leaves 38 in a hole 36
+high under a border of 2, and the hole is its box cut by that arc. Scaled to 36, the arc would leave
+the border 1.2 wide at the corner's middle
+(`a_border_keeps_its_width_in_a_corner_as_tall_as_its_box` and
+`an_inset_shadow_follows_a_corner_longer_than_its_side`,
+`crates/flui-engine/src/tests/cut_corner_readback.rs`).
 
 `an_outer_shadow_keeps_its_offset_blur_and_color`,
 `a_shadow_spread_shapes_its_corners_by_the_css_curve`,

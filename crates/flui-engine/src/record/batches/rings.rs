@@ -20,31 +20,17 @@ pub(super) fn ring_path(
     inner: &RRect,
     placed: Result<(Fitted, Fitted), NotSnapped>,
 ) -> Option<Path> {
-    let (outer, inner) = match placed {
-        Ok((fitted_outer, fitted_inner)) => (
-            RRect {
-                rect: fitted_outer.local(),
-                ..*outer
-            },
-            RRect {
-                rect: fitted_inner.local(),
-                ..*inner
-            },
-        ),
-        Err(_between_pixels) => (*outer, *inner),
-    };
+    let (outer, inner) = fitted_ring(outer, inner, &placed);
     let has_area = |rrect: &RRect| rrect.width() > 0.0 && rrect.height() > 0.0;
-    let outer = fitted_rrect(&outer);
     if !has_area(&outer) {
         return None;
     }
-    let inner = fitted_rrect(&inner);
     let mut ring = Path::from_rrect(outer);
     if !has_area(&inner) {
         return Some(ring);
     }
-    if !rrect_strictly_nests(&outer, &inner) {
-        return ring.op(&Path::from_rrect(inner), PathOp::Difference);
+    if reaches_past_a_side(&inner) || !rrect_strictly_nests(&outer, &inner) {
+        return ring.op(&hole_path(&inner)?, PathOp::Difference);
     }
     // The hole runs against the box around it, so that in a pixel both their
     // edges cross its area is taken from the box's: under the even-odd rule the
@@ -86,6 +72,160 @@ pub(super) fn fitted_rrect(rrect: &RRect) -> RRect {
     }
 }
 
+/// The two boxes of a ring where `placed` puts them, with the corners they are drawn with: the
+/// outer one's fitted to its sides, the inner one's as [`fitted_hole`] reads them.
+pub(super) fn fitted_ring(
+    outer: &RRect,
+    inner: &RRect,
+    placed: &Result<(Fitted, Fitted), NotSnapped>,
+) -> (RRect, RRect) {
+    let (outer_rect, inner_rect) = match placed {
+        Ok((outer, inner)) => (outer.local(), inner.local()),
+        Err(_between_pixels) => (outer.rect, inner.rect),
+    };
+    let fitted = fitted_rrect(&RRect {
+        rect: outer_rect,
+        ..*outer
+    });
+    let hole = fitted_hole(outer, inner, inner_rect);
+    if !reaches_past_a_side(&hole) {
+        return (fitted, hole);
+    }
+    // The grid may have shortened the outer corners with their box. The band keeps its width.
+    let recorded = outer.normalized();
+    let less = |radius: Radius<f64>, recorded: Radius<f64>, fitted: Radius<f64>| {
+        Radius::elliptical(
+            (radius.x - (recorded.x - fitted.x).max(0.0)).max(0.0),
+            (radius.y - (recorded.y - fitted.y).max(0.0)).max(0.0),
+        )
+    };
+    let hole = RRect::from_rect_and_corners(
+        hole.rect,
+        less(hole.top_left, recorded.top_left, fitted.top_left),
+        less(hole.top_right, recorded.top_right, fitted.top_right),
+        less(
+            hole.bottom_right,
+            recorded.bottom_right,
+            fitted.bottom_right,
+        ),
+        less(hole.bottom_left, recorded.bottom_left, fitted.bottom_left),
+    );
+    (fitted, hole)
+}
+
+/// `inner` on the rectangle `placed` it went to, with the corners it cuts a hole in `outer` with.
+///
+/// A corner a band leaves of a corner of `outer` that takes a whole side of it is longer than the
+/// hole's side: 40 on a height of 40 leaves 38 in a hole 36 high under a band 2 wide. It keeps its
+/// radius, and the hole is its box cut by the arc, wherever the arc's centre lies. Scaled to 36,
+/// the arc would leave the band thinner in the corner than along its sides.
+///
+/// Any other hole is fitted to its sides as every shape is ([`RRect::normalized`]): one whose
+/// corners fit, two curved corners that overlap along a side, and a radius longer than the outer
+/// corner's, which no band leaves (a `circular(9999.0)` that stands for a round end). One with a
+/// value that is not finite keeps it, for the checks downstream to refuse.
+fn fitted_hole(outer: &RRect, inner: &RRect, placed: Rect) -> RRect {
+    let on_placed = |hole: RRect| RRect {
+        rect: placed,
+        ..hole
+    };
+    let drawn = |radius: Radius<f64>| {
+        if radius.x > 0.0 && radius.y > 0.0 {
+            radius
+        } else {
+            Radius::ZERO
+        }
+    };
+    let hole = RRect::from_rect_and_corners(
+        inner.rect,
+        drawn(inner.top_left),
+        drawn(inner.top_right),
+        drawn(inner.bottom_right),
+        drawn(inner.bottom_left),
+    );
+    if inner.is_finite() && outer.is_finite() && reaches_past_a_side(&hole) {
+        let outer = outer.normalized();
+        let is_within =
+            |inner: Radius<f64>, outer: Radius<f64>| inner.x <= outer.x && inner.y <= outer.y;
+        let overlap = |a: f64, b: f64, side: f64| a > 0.0 && b > 0.0 && a + b > side * (1.0 + 1e-9);
+        let (tl, tr, br, bl) = (
+            hole.top_left,
+            hole.top_right,
+            hole.bottom_right,
+            hole.bottom_left,
+        );
+        if is_within(tl, outer.top_left)
+            && is_within(tr, outer.top_right)
+            && is_within(br, outer.bottom_right)
+            && is_within(bl, outer.bottom_left)
+            && !overlap(tl.x, tr.x, hole.width())
+            && !overlap(bl.x, br.x, hole.width())
+            && !overlap(tl.y, bl.y, hole.height())
+            && !overlap(tr.y, br.y, hole.height())
+        {
+            return on_placed(hole);
+        }
+    }
+    fitted_rrect(&on_placed(*inner))
+}
+
+/// Whether a corner of `hole` is longer than a side of it, which cuts the corner's arc.
+pub(super) fn reaches_past_a_side(hole: &RRect) -> bool {
+    [
+        hole.top_left,
+        hole.top_right,
+        hole.bottom_right,
+        hole.bottom_left,
+    ]
+    .iter()
+    .any(|radius| radius.x > hole.width() || radius.y > hole.height())
+}
+
+/// The contour of `hole`, a [`fitted_hole`] with an area; `None` where it is not finite.
+///
+/// A corner longer than a side of the hole is cut out of the box by itself: a box long enough for
+/// it, sharing its vertex, is intersected with the rest.
+fn hole_path(hole: &RRect) -> Option<Path> {
+    let rect = hole.rect;
+    let mut corners = [
+        hole.top_left,
+        hole.top_right,
+        hole.bottom_right,
+        hole.bottom_left,
+    ];
+    let mut cuts = Vec::<Path>::new();
+    for at in 0..corners.len() {
+        let radius = corners[at];
+        if radius.x <= rect.width() && radius.y <= rect.height() {
+            continue;
+        }
+        corners[at] = Radius::ZERO;
+        let (is_right, is_low) = (at == 1 || at == 2, at >= 2);
+        let (width, height) = (radius.x.max(rect.width()), radius.y.max(rect.height()));
+        let left = if is_right {
+            rect.right() - width
+        } else {
+            rect.left()
+        };
+        let top = if is_low {
+            rect.bottom() - height
+        } else {
+            rect.top()
+        };
+        let mut alone = [Radius::ZERO; 4];
+        alone[at] = radius;
+        let [tl, tr, br, bl] = alone;
+        let long = Rect::from_xywh(left, top, width, height);
+        cuts.push(Path::from_rrect(RRect::from_rect_and_corners(
+            long, tl, tr, br, bl,
+        )));
+    }
+    let [tl, tr, br, bl] = corners;
+    let fitting = Path::from_rrect(RRect::from_rect_and_corners(rect, tl, tr, br, bl));
+    cuts.iter()
+        .try_fold(fitting, |hole, cut| hole.op(cut, PathOp::Intersect))
+}
+
 /// Conservative `O(1)` check that `inner` lies strictly inside `outer` (`inner ⊆ outer`),
 /// allowing [`ring_path`] to skip the boolean subtraction in the
 /// common border case, and an elliptical ring to draw as one instance that takes
@@ -98,8 +238,6 @@ pub(super) fn rrect_strictly_nests(outer: &RRect, inner: &RRect) -> bool {
     {
         return false;
     }
-    let half_ow = outer.width() * 0.5;
-    let half_oh = outer.height() * 0.5;
     let check_corner = |out_r: Radius<f64>,
                         in_r: Radius<f64>,
                         out_edge_x: f64,
@@ -111,9 +249,6 @@ pub(super) fn rrect_strictly_nests(outer: &RRect, inner: &RRect) -> bool {
      -> bool {
         if !(out_r.x > 0.0 && out_r.y > 0.0) {
             return true;
-        }
-        if out_r.x > half_ow || out_r.y > half_oh {
-            return false;
         }
         // The inner shape stops short of the outer corner's radius box on
         // one axis, so no point of it reaches the outer arc.
@@ -178,7 +313,7 @@ pub(super) fn rrect_strictly_nests(outer: &RRect, inner: &RRect) -> bool {
 mod tests {
     use flui_foundation::geometry::{Point, RRect, Radius, Rect};
 
-    use super::{fitted_rrect, ring_path, rrect_strictly_nests};
+    use super::{fitted_hole, fitted_rrect, reaches_past_a_side, ring_path, rrect_strictly_nests};
     use crate::{record::state_stack::NotSnapped, tests::support::Numbers};
 
     /// Whether the ring of the two boxes, `[left, top, width, height, radius]`
@@ -336,6 +471,138 @@ mod tests {
             }
         }
         assert!(nested > 100 && apart > 100, "{nested} nested, {apart} not");
+    }
+
+    /// Whether `at` is in `rrect` as it stands, its box cut by the ellipse of each corner.
+    fn is_inside(rrect: &RRect, at: Point<f64>) -> bool {
+        let rect = rrect.rect;
+        let (left, top) = (at.x - rect.left(), at.y - rect.top());
+        let (right, bottom) = (rect.right() - at.x, rect.bottom() - at.y);
+        left.min(top).min(right).min(bottom) >= 0.0
+            && [
+                (rrect.top_left, left, top),
+                (rrect.top_right, right, top),
+                (rrect.bottom_right, right, bottom),
+                (rrect.bottom_left, left, bottom),
+            ]
+            .into_iter()
+            .all(|(radius, x, y)| {
+                x >= radius.x
+                    || y >= radius.y
+                    || (1.0 - x / radius.x).hypot(1.0 - y / radius.y) <= 1.0
+            })
+    }
+
+    /// The borders of boxes with corners up to a whole side long, of any four widths: each hole
+    /// nests in its box, and the ring is the one less the other.
+    #[test]
+    fn a_border_nests_in_its_box_whatever_side_a_corner_takes() {
+        let mut numbers = Numbers::new(0x2545_F491_4F6C_DD1D);
+        let mut below = |bound: u32| f64::from(numbers.below(bound * 16)) / 16.0;
+        let mut cut = 0;
+        for _ in 0..600 {
+            let mut corner = || match below(3) {
+                kind if kind < 1.0 => Radius::ZERO,
+                kind if kind < 2.0 => Radius::circular(below(50)),
+                _ => Radius::elliptical(below(60), below(50)),
+            };
+            let outer = RRect::from_rect_and_corners(
+                Rect::from_ltrb(0.0, 0.0, 60.0, 50.0),
+                corner(),
+                corner(),
+                corner(),
+                corner(),
+            )
+            .normalized();
+            let [left, top, right, bottom] = [0; 4].map(|_| below(24));
+            let less = |radius: Radius<f64>, x: f64, y: f64| {
+                Radius::elliptical((radius.x - x).max(0.0), (radius.y - y).max(0.0))
+            };
+            let inner = RRect::from_rect_and_corners(
+                Rect::from_ltrb(left, top, 60.0 - right, 50.0 - bottom),
+                less(outer.top_left, left, top),
+                less(outer.top_right, right, top),
+                less(outer.bottom_right, right, bottom),
+                less(outer.bottom_left, left, bottom),
+            );
+            let hole = fitted_hole(&outer, &inner, inner.rect);
+            cut += u32::from(reaches_past_a_side(&hole));
+            assert!(rrect_strictly_nests(&outer, &hole), "{hole:?} in {outer:?}");
+            let ring = ring_path(&outer, &inner, Err(NotSnapped::Grid)).expect("a ring");
+            for _ in 0..24 {
+                let at = Point::new(below(60), below(50));
+                let near = [(-0.1, 0.0), (0.1, 0.0), (0.0, -0.1), (0.0, 0.1), (0.0, 0.0)];
+                let around = near.map(|(x, y)| {
+                    let at = Point::new(at.x + x, at.y + y);
+                    (is_inside(&outer, at), is_inside(&hole, at))
+                });
+                // Where an edge is as near as this, the curve of the path may be on its other side.
+                if around.iter().any(|&side| side != around[0]) {
+                    continue;
+                }
+                let (is_in_box, is_in_hole) = around[0];
+                assert!(is_in_box || !is_in_hole, "{at:?}: {hole:?} in {outer:?}");
+                assert_eq!(
+                    ring.contains(at),
+                    is_in_box && !is_in_hole,
+                    "{at:?} of {outer:?} less {hole:?}"
+                );
+            }
+        }
+        assert!(cut > 60, "only {cut} holes had an arc cut by a side");
+    }
+
+    /// A radius no band leaves is fitted to the hole's side, as a shape's own corner is: one longer
+    /// than the outer corner, one in a square corner, and two that overlap.
+    #[test]
+    fn a_hole_no_band_left_is_fitted_to_its_sides() {
+        let boxed = |[left, top, right, bottom]: [f64; 4], [a, b, c, d]: [f64; 4]| {
+            RRect::from_rect_and_corners(
+                Rect::from_ltrb(left, top, right, bottom),
+                Radius::circular(a),
+                Radius::circular(b),
+                Radius::circular(c),
+                Radius::circular(d),
+            )
+        };
+        let (outside, inside) = ([0.0, 0.0, 100.0, 40.0], [2.0, 2.0, 98.0, 38.0]);
+        for (outer, inner) in [
+            ([9999.0, 0.0, 0.0, 0.0], [9997.0, 0.0, 0.0, 0.0]),
+            ([0.0; 4], [38.0, 0.0, 0.0, 0.0]),
+            ([40.0, 0.0, 0.0, 0.0], [38.0, 0.0, 0.0, 4.0]),
+            ([20.0; 4], [36.0; 4]),
+            ([38.0, 0.0, 0.0, 2.0], [37.0, 0.0, 0.0, 2.0]),
+        ] {
+            let (outer, inner) = (boxed(outside, outer), boxed(inside, inner));
+            let hole = fitted_hole(&outer, &inner, inner.rect);
+            assert_eq!(hole, inner.normalized(), "{inner:?} in {outer:?}");
+            let ring = ring_path(&outer, &inner, Err(NotSnapped::Grid)).expect("a ring");
+            assert!(
+                !ring.contains(Point::new(60.0, 20.0)),
+                "{inner:?} has no hole"
+            );
+        }
+        let (outer, inner) = (
+            boxed(outside, [40.0, 40.0, 0.0, 0.0]),
+            boxed(inside, [38.0, 38.0, 0.0, 0.0]),
+        );
+        assert_eq!(fitted_hole(&outer, &inner, inner.rect), inner);
+
+        // A corner a band leaves no height of is square, beside one longer than its side.
+        let flat = |x: f64, y: f64| Radius::elliptical(x, y);
+        let outer = RRect {
+            top_left: flat(60.0, 2.0),
+            ..outer
+        };
+        let inner = RRect {
+            top_left: flat(58.0, 0.0),
+            ..inner
+        };
+        let hole = fitted_hole(&outer, &inner, inner.rect);
+        assert_eq!(
+            (hole.top_left, hole.top_right),
+            (Radius::ZERO, inner.top_right)
+        );
     }
 
     /// The corner of a hole that stands out of the outer box's arc is not filled.

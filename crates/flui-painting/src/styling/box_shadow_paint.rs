@@ -76,7 +76,7 @@ fn cast(canvas: &mut Canvas, shape: CastShape, side: BoxShadowSide, shadow: &Box
         );
         return;
     }
-    canvas.draw_box_shadow(silhouette, side, shadow.offset, sigma, shadow.color);
+    canvas.draw_shadow_of(silhouette, side, shadow.offset, sigma, shadow.color);
 }
 
 /// `circle` as the rounded square of its bounds.
