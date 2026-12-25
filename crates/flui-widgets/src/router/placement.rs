@@ -27,6 +27,7 @@ use super::run::{
     ShellContent, ShellRoute, Shown,
 };
 use crate::navigator::lifecycle::Terminal;
+use crate::navigator::page_stack::PagesOf;
 use crate::navigator::{
     NavigatorHandle, PageRoute, RouteAnimation, RouteId, RoutePageBuilder, RouteTransitionsBuilder,
 };
@@ -613,7 +614,7 @@ impl<R: Routable> RouterShared<R> {
             return;
         };
         navigator.remove_observer(placement.observer());
-        navigator.set_page_stack(None);
+        navigator.set_pages_of(PagesOf::Released);
         let ids = navigator.present_route_ids();
         let mut pages = self.pages.borrow_mut();
         for id in ids {
