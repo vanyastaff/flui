@@ -144,12 +144,13 @@ impl ToSurface {
         // `beside` follows from the size of neither axis of the space, and `stretched` not from the
         // size of the two together: the products of the cells can leave the range of an `f64`.
         let [a, b, c, d] = plane;
-        let (x, y) = (a.abs().max(b.abs()), c.abs().max(d.abs()));
-        let unit = [a / x, b / x, c / y, d / y];
-        if x == 0.0 || y == 0.0 || area(unit) == 0.0 {
+        let (across, down) = (a.abs().max(b.abs()), c.abs().max(d.abs()));
+        let unit = [a / across, b / across, c / down, d / down];
+        if across == 0.0 || down == 0.0 || area(unit) == 0.0 {
             return 0.0;
         }
-        let pixels = stretched(plane.map(|cell| cell / x.max(y)), held) + beside(unit);
+        let size = across.max(down);
+        let pixels = stretched(plane.map(|cell| cell / size), held) + beside(unit);
         // A rounding above a half is no reach.
         ((pixels - LEAN) * 2.0).ceil().max(0.0) / 2.0
     }
