@@ -47,7 +47,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
             Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
                 ctms.push((ctm, carried));
             }
-            Link::Hidden | Link::Everywhere => {}
+            Link::Popup(_) | Link::Hidden | Link::Everywhere => {}
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
                 if let Some(map) = links.map(link) {
                     map.after(&mut ctm);
@@ -60,7 +60,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
     for link in links.steps().iter().rev() {
         out = match *link {
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => out,
-            Link::Hidden => Reach::Nothing,
+            Link::Popup(_) | Link::Hidden => Reach::Nothing,
             Link::Everywhere => Reach::Unbounded,
             Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
                 let (ctm, carried) = ctms
@@ -191,7 +191,7 @@ impl Chain {
                 ),
                 Link::Extent(rect) => Outer::Extent(mapped(&self.ctm, rect).spread(self.carried)),
                 Link::Everywhere => Outer::Everywhere,
-                Link::Hidden => Outer::Hidden,
+                Link::Popup(_) | Link::Hidden => Outer::Hidden,
             };
             self.innermost = Some(steps.push(step, self.innermost));
         }

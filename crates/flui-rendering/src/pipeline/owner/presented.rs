@@ -58,11 +58,13 @@ pub struct PresentedNode {
     /// (`RenderObject::drawn_transform`), mapped into the window: the bounding box of its four
     /// corners.
     pub rect: Rect,
-    /// The part of [`Self::rect`] inside every ancestor's clip and the window, `None` when it
+    /// The part of [`Self::rect`] inside every ancestor's clip and the window, or under a popup
+    /// inside its page and the clips below that, past the window too. `None` when it
     /// covers no area.
     pub visible: Option<Rect>,
     /// The opacity the node is drawn at, `0.0..=1.0`: the shown alpha of its own group
-    /// times every ancestor's, 0 under a mode that shows no colour of its group.
+    /// times every ancestor's, up to the popup it is on, 0 under a mode that shows no colour of its
+    /// group.
     pub opacity: f64,
 }
 

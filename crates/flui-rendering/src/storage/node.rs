@@ -462,8 +462,12 @@ impl RenderNode {
     /// (`RenderObject::is_popup_boundary`). Only a repaint boundary is asked, so the walks that
     /// ask each node pay a flag read for the others.
     pub(crate) fn is_popup_boundary(&self) -> bool {
-        self.is_repaint_boundary_flag()
-            && with_entry!(self, entry => entry.render_object().is_popup_boundary())
+        self.is_repaint_boundary_flag() && self.shows_popup()
+    }
+
+    /// What the render object answers of `RenderObject::is_popup_boundary`, whatever the flag.
+    pub(crate) fn shows_popup(&self) -> bool {
+        with_entry!(self, entry => entry.render_object().is_popup_boundary())
     }
 
     /// Reads the `IS_REPAINT_BOUNDARY` storage flag.

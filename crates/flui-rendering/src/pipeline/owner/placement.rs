@@ -7,7 +7,8 @@
 //! skips is not drawn, a transform step is
 //! [`RenderObject::apply_paint_transform`](crate::traits::RenderObject::apply_paint_transform)
 //! with the follower placement the last composite resolved, and a clip is the parent's
-//! [`describe_approximate_paint_clip`](crate::traits::RenderObject::describe_approximate_paint_clip).
+//! [`describe_approximate_paint_clip`](crate::traits::RenderObject::describe_approximate_paint_clip),
+//! which the page of a popup replaces with its own box, being shown on a surface of its own.
 //! The input-region walk and the presented-node walk compose through them, and
 //! [`PipelineOwner::presented_placement`] answers one node by them, so none of the three
 //! disagrees on what is drawn where. The hooks they call are the render objects' own, pure in
@@ -200,8 +201,9 @@ impl PipelineOwner {
     /// limit), then the parent's paint transform for the slot and the child's follower
     /// placement. `tracked` stands in for the parent's paint transform where a motion track
     /// moves its content and the caller reads it at a time of its own; without it a track is
-    /// read at rest. A popup is shown whole on its own surface, so it takes its page for its clip.
-    /// read at rest. `None` when the parent has no laid-out size, did not place the child in
+    /// read at rest. A popup is shown whole on its own surface: it keeps the place of its corner
+    /// alone and takes its page for its clip.
+    /// `None` when the parent has no laid-out size, did not place the child in
     /// its current layout, or the mapping is not finite.
     pub(super) fn child_placement(
         &self,
@@ -237,6 +239,7 @@ impl PipelineOwner {
             return None;
         }
         if child.is_popup_boundary() {
+            transform = popup_placement(&transform)?;
             let page = Rect::from_origin_size(Point::ZERO, child.laid_out_size()?);
             clip = map_rect(&transform, page).unwrap_or(Rect::ZERO);
         }
@@ -262,4 +265,12 @@ fn approximate_paint_clip(node: &RenderNode, slot: usize, size: Size) -> Option<
             .render_object()
             .describe_approximate_paint_clip(slot, size),
     }
+}
+
+/// Where the page of a popup laid out at `transform` stands: its corner where that puts it, and
+/// no scale or turn, since the ancestors' transforms are not drawn on the popup's surface
+/// (ADR-0536 §5). `None` where the corner has no finite place.
+pub(super) fn popup_placement(transform: &Matrix4) -> Option<Matrix4> {
+    let (x, y) = transform.project_plane_point(0.0, 0.0)?;
+    (x.is_finite() && y.is_finite()).then(|| Matrix4::translation(x, y, 0.0))
 }

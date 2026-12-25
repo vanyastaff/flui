@@ -250,6 +250,7 @@ impl<'v> Geometry<'v> {
         // them, a clip under a rotation by the rect that covers it.
         let mut ctm = Matrix4::IDENTITY;
         let mut clip: Option<Rect<f64>> = None;
+        let mut on_popup = false;
         for link in links.steps() {
             match *link {
                 Link::Clip(rect) => {
@@ -261,6 +262,11 @@ impl<'v> Geometry<'v> {
                             .unwrap_or(Rect::ZERO)
                     }));
                 }
+                // Its surface shows the page whole: the clips outside it cut nothing of it.
+                Link::Popup(page) => {
+                    clip = Some(clip_on_surface(&ctm, page)?);
+                    on_popup = true;
+                }
                 Link::Hidden => return None,
                 Link::Swept(_) | Link::Filter(..) | Link::Extent(_) | Link::Everywhere => {}
                 Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
@@ -271,7 +277,11 @@ impl<'v> Geometry<'v> {
             }
         }
         let transform = finite(ctm).ok()?;
-        Some(LeaderPlacement { transform, clip })
+        Some(LeaderPlacement {
+            transform,
+            clip,
+            on_popup,
+        })
     }
 
     /// Whether every clip above the leader on its chain (`steps`, innermost
@@ -393,6 +403,7 @@ pub(super) fn product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
             | Link::Swept(_)
             | Link::Filter(..)
             | Link::Extent(_)
+            | Link::Popup(_)
             | Link::Everywhere => {}
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
                 if let Some(map) = links.map(link) {

@@ -493,3 +493,31 @@ pub(crate) fn a_clip_projected_onto_a_line_covers_nothing() {
         "the clip covers {expected:?}: {left:?}"
     );
 }
+
+/// A leader on a popup's page has the place its chain gives it, and its page for a clip, cut by
+/// the clips below the popup and by none above.
+///
+/// Red-check: give the popup's step of the chain no place, or keep the clip above it.
+pub(crate) fn a_popup_gives_its_page_past_the_clips_above() {
+    let link = LayerLink::new();
+    let popup = flui_foundation::IdMint::new().next().expect("an id");
+    let page = Rect::from_xywh(0.0, 0.0, 120.0, 80.0);
+    let placed = |inner: Rect| {
+        placement(link, |scene| {
+            scene
+                .open(clip(0.0, 0.0, 100.0, 100.0))
+                .open(OffsetLayer::new(Offset::new(90.0, 300.0)))
+                .open(flui_layer::PopupLayer::new(popup, page))
+                .open(ClipRectLayer::new(inner, Clip::HardEdge))
+                .open(leader(link, 10.0, 20.0))
+                .draw();
+        })
+        .expect("the leader has a place")
+    };
+    let whole = placed(page);
+    assert_eq!(at(&whole, 0.0, 0.0), (100.0, 320.0));
+    assert_eq!(whole.clip, Some(Rect::from_xywh(90.0, 300.0, 120.0, 80.0)));
+    assert!(whole.on_popup);
+    let cut = placed(Rect::from_xywh(0.0, 0.0, 50.0, 200.0));
+    assert_eq!(cut.clip, Some(Rect::from_xywh(90.0, 300.0, 50.0, 80.0)));
+}

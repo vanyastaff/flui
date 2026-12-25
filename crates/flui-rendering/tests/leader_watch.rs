@@ -12,7 +12,7 @@ use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::{LeaderWatch, PipelineCell, PipelineOwner},
-    testing::{SceneHost, box_node, tree, update_render_object},
+    testing::{SceneHost, TreeNode, box_node, tree, update_render_object},
 };
 use flui_scheduler::{Instant, OwnerFrame, UpdateScheduler};
 // Lower-crate test drives a frame through the composition-root seam
@@ -35,16 +35,21 @@ struct Scene {
 
 impl Scene {
     fn new(height: f64) -> Self {
+        Self::with_leader(height, |leader| leader)
+    }
+
+    /// The scene with the leader held by what `around` puts around it.
+    fn with_leader(height: f64, around: impl FnOnce(TreeNode) -> TreeNode) -> Self {
         let link = LayerLink::new();
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
             box_node(RenderFlex::row())
                 .child(box_node(RenderSizedBox::fixed(0.0, 10.0)).label("lead"))
-                .child(
+                .child(around(
                     box_node(Mounted::new(RenderLeaderLayer::new(link)))
                         .child(box_node(RenderSizedBox::fixed(10.0, height)).label("sized")),
-                ),
+                )),
         );
         owner.set_root_id(Some(root));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
@@ -1646,4 +1651,23 @@ fn a_panic_while_the_leaders_are_read_loses_no_change() {
     }
     row.turn(row.spinner, 2.0);
     assert_eq!(row.leaders_read(), 0, "and none once more");
+}
+
+/// A leader on a popup's page past the window's edge is heard whole, at its place: a watch that
+/// measures what is shown counts it as shown.
+///
+/// Red-check: cut the clip of a leader on a popup to the window.
+#[test]
+fn a_leader_on_a_popup_past_the_window_is_heard_whole() {
+    let popup = flui_foundation::IdMint::new().next().expect("an id");
+    let scene = Scene::with_leader(20.0, |leader| {
+        box_node(Mounted::new(flui_objects::RenderPopup::new(popup))).child(leader)
+    });
+    let watch = scene.watch(scene.link);
+    scene.shift(300.0);
+    scene.paint();
+    let heard = watch.geometry().expect("the leader is painted");
+    let page = flui_foundation::geometry::Rect::from_xywh(300.0, 0.0, 10.0, 20.0);
+    assert_eq!(heard.origin, Some(page.origin()));
+    assert_eq!(heard.clip, page);
 }

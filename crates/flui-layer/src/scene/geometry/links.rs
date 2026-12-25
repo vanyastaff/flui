@@ -46,8 +46,10 @@ pub(crate) enum Link<'v> {
     Extent(Rect<f64>),
     /// The effect itself changes every pixel the clips outside it allow.
     Everywhere,
-    /// Nothing inside is drawn on this surface: a follower that resolves to nothing, or a
-    /// popup, which has its own.
+    /// The page of a popup, over this rect of the inner space: drawn on a surface of its own and
+    /// nowhere on this one, yet it has a place here (ADR-0536 §5).
+    Popup(Rect<f64>),
+    /// Nothing inside is drawn: a follower that resolves to nothing.
     Hidden,
 }
 
@@ -124,6 +126,7 @@ impl<'v> Links<'v> {
             | Link::Filter(..)
             | Link::Extent(_)
             | Link::Everywhere
+            | Link::Popup(_)
             | Link::Hidden => None,
         }
     }
@@ -262,7 +265,7 @@ pub(super) fn layer_links<'v>(
             out.push(Link::Extent(surface.viewport()));
         }
         // Drawn on a surface of its own: this one shows nothing of it (ADR-0536 §5).
-        Layer::Popup(_) => out.push(Link::Hidden),
+        Layer::Popup(popup) => out.push(Link::Popup(popup.page())),
         _ => {}
     }
 }
@@ -339,6 +342,7 @@ mod tests {
             | Link::Swept(_)
             | Link::Resolved(_)
             | Link::Carried(_)
+            | Link::Popup(_)
             | Link::Hidden => EffectReach::Moved,
             Link::Everywhere | Link::Extent(_) => EffectReach::Everywhere,
             Link::Filter(filter, _) => {

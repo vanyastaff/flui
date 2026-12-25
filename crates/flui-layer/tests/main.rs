@@ -76,6 +76,10 @@ fn annotation_lookup() {
         &[
             ("topmost_first", a::topmost_first),
             (
+                "a_popups_regions_are_not_the_windows",
+                a::a_popups_regions_are_not_the_windows,
+            ),
+            (
                 "offsets_and_transforms_map_the_point",
                 a::offsets_and_transforms_map_the_point,
             ),
@@ -1029,6 +1033,10 @@ fn leader_placement() {
         "leader_placement",
         &[
             ("no_clip_on_the_chain", p::no_clip_on_the_chain),
+            (
+                "a_popup_gives_its_page_past_the_clips_above",
+                p::a_popup_gives_its_page_past_the_clips_above,
+            ),
             (
                 "a_follower_on_the_chain_places_the_leader_and_its_clip",
                 p::a_follower_on_the_chain_places_the_leader_and_its_clip,

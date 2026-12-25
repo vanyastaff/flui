@@ -8,16 +8,19 @@ use flui_interaction::pointer::HitTestResult;
 use flui_layer::{Layer, LayerNode, LayerTree, TrackTime};
 use flui_objects::{
     RenderClipRect, RenderColoredBox, RenderInputRegion, RenderOpacity, RenderPopup,
-    RenderSemanticsAnnotations, RenderStack,
+    RenderSemanticsAnnotations, RenderSliverToBoxAdapter, RenderStack, RenderTransform,
 };
 use flui_painting::DrawOp;
 use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
+use flui_rendering::constraints::AxisDirection;
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::StackParentData;
-use flui_rendering::testing::{FrameRun, Probe, RenderTester, TreeNode, box_node};
+use flui_rendering::testing::{FrameRun, Probe, RenderTester, TreeNode, box_node, sliver_node};
+use flui_semantics::SemanticsNode;
 
+use super::sliver_testing::{MAIN, filler, frame, viewport};
 use super::{annotated, labelled};
 
 /// The window.
@@ -51,7 +54,7 @@ fn page() -> TreeNode {
 }
 
 /// The window's content under [`page`], whose popup stands under a clip to the window, at half
-/// opacity.
+/// opacity, in a node of its own at half its size.
 fn window(corner: Point) -> TreeNode {
     box_node(RenderStack::new())
         .child(
@@ -78,9 +81,21 @@ fn window(corner: Point) -> TreeNode {
                         box_node(Mounted::new(RenderOpacity::new(0.5))).child(
                             box_node(RenderStack::new()).child(at(
                                 corner,
-                                box_node(Mounted::new(RenderPopup::new(popup_id())))
-                                    .label("popup")
-                                    .child(page()),
+                                box_node(RenderTransform::new(Matrix4::scaling(0.5, 0.5, 1.0)))
+                                    .child(
+                                        annotated(
+                                            RenderSemanticsAnnotations::from_configuration(
+                                                labelled("holder"),
+                                            )
+                                            .with_container(true),
+                                        )
+                                        .label("holder")
+                                        .child(
+                                            box_node(Mounted::new(RenderPopup::new(popup_id())))
+                                                .label("popup")
+                                                .child(page()),
+                                        ),
+                                    ),
                             )),
                         ),
                     ),
@@ -184,31 +199,67 @@ fn a_popup_is_hit_on_its_own_surface_alone() {
     assert!(on_popup(130.0, 10.0).is_empty(), "past the page");
 }
 
-/// The page stays in the window's tree as a node of its own, its bounds uncut by the clip above
-/// it, and no node above it clips its children, which would leave it out for a screen reader.
+/// The semantics node of the node labelled `name`.
+fn published<'a>(run: &'a FrameRun, name: &str) -> (Rect, &'a SemanticsNode) {
+    let owner = run.owner().semantics_owner().expect("semantics is enabled");
+    let tree = owner.tree();
+    tree.find_by_accessibility_id(run.id(name).into())
+        .and_then(|id| Some((tree.window_rect(id)?, tree.get(id)?)))
+        .unwrap_or_else(|| panic!("{name} has a semantics node"))
+}
+
+/// The page stays in the window's tree as a node of its own, its bounds uncut and unscaled by what
+/// is above it, and no node above it clips its children, which would leave it out for a screen
+/// reader.
 #[test]
 fn a_popup_page_is_published_whole_past_the_window() {
     let run = run();
-    let tree = run
-        .owner()
-        .semantics_owner()
-        .expect("semantics is enabled")
-        .tree();
-    let node = |name| {
-        tree.find_by_accessibility_id(run.id(name).into())
-            .unwrap_or_else(|| panic!("{name} has a semantics node"))
+    for name in ["popup", "page"] {
+        let (rect, node) = published(&run, name);
+        assert_eq!((rect, node.config().is_hidden()), (PAGE, false), "{name}");
+    }
+    for name in ["route", "holder"] {
+        assert!(!published(&run, name).1.clips_children(), "{name}");
+    }
+}
+
+/// A row scrolled just past the edge is hidden, and a screen reader leaves out a hidden node with
+/// all below it: a row that holds a popup is not, since its page is shown.
+#[test]
+fn a_node_past_the_edge_that_holds_a_popup_is_not_hidden() {
+    let axis = AxisDirection::TopToBottom;
+    let row = |name: &'static str, child| {
+        sliver_node(RenderSliverToBoxAdapter::new()).child(
+            annotated(
+                RenderSemanticsAnnotations::from_configuration(labelled(name)).with_container(true),
+            )
+            .label(name)
+            .child(child),
+        )
     };
-    let popup = node("popup");
-    assert_eq!(tree.window_rect(popup), Some(PAGE));
-    assert_eq!(tree.window_rect(node("page")), Some(PAGE));
-    assert!(!tree.get(node("page")).expect("live").config().is_hidden());
-    let route = tree.get(node("route")).expect("live");
-    assert!(route.children().contains(&popup));
-    assert!(!route.clips_children(), "the page lies past the route");
+    let popup = box_node(Mounted::new(RenderPopup::new(popup_id()))).child(page());
+    let plain = box_node(RenderColoredBox::red(PAGE.width(), 10.0));
+    let run = frame(
+        axis,
+        viewport(
+            axis,
+            0.0,
+            [
+                filler(axis, MAIN + 10.0),
+                row("plain", plain),
+                row("holder", popup),
+            ],
+        ),
+    );
+    let hidden = |name| published(&run, name).1.config().is_hidden();
+    assert_eq!(
+        (hidden("plain"), hidden("holder"), hidden("page")),
+        (true, false, false)
+    );
 }
 
 /// What the window says of the page's place: it is shown whole and at full opacity past the
-/// clip and the fade above it, and no region of it is the window's chrome.
+/// clip, the fade and the scale above it, and no region of it is the window's chrome.
 #[test]
 fn a_popup_page_is_presented_whole_and_is_no_chrome_of_its_window() {
     let run = run();

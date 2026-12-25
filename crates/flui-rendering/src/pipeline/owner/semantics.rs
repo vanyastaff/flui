@@ -34,7 +34,7 @@ use crate::{
     traits::SemanticsClip,
 };
 
-use super::{PipelineOwner, subtree_arena::ensure_stack};
+use super::{PipelineOwner, placement::popup_placement, subtree_arena::ensure_stack};
 
 #[cfg(any(test, feature = "testing"))]
 mod assembly_record;
@@ -303,6 +303,8 @@ struct BuiltSemanticsNode<'f> {
     /// Everything below the node, merged content included, lies inside the
     /// rect of the node above it: see [`PendingSemanticsNode::form`].
     contained: bool,
+    /// The node is a popup's page or has one below it.
+    holds_popup: bool,
     /// A child, at any depth but not under a set of its own, declares its
     /// place in a set: see [`Self::declares_position`].
     child_declares_position: bool,
@@ -348,6 +350,13 @@ impl SemanticsChild<'_> {
         match self {
             Self::Built(built) => built.contained,
             Self::Kept(kept) => kept.facts.contained,
+        }
+    }
+
+    fn holds_popup(&self) -> bool {
+        match self {
+            Self::Built(built) => built.holds_popup,
+            Self::Kept(kept) => kept.facts.holds_popup,
         }
     }
 
@@ -398,9 +407,11 @@ struct PendingSemanticsNode<'f> {
     clip_inside: bool,
     children: FrameVec<'f, SemanticsChild<'f>>,
     /// The content merged into the node, which has no node of its own, lies
-    /// inside its rect, and the node is no popup's: a popup is shown past
-    /// whatever holds it, so no node above it may clip its children.
-    holds_inside: bool,
+    /// inside its rect.
+    absorbed_inside: bool,
+    /// The node is the page of a popup, shown past whatever holds it (ADR-0536 §6): no node
+    /// above clips its children, nor is hidden with it.
+    is_popup: bool,
     /// The clips hide this node's own rect. The hidden flag belongs to the
     /// node it forms, not to its configuration: merged into an ancestor, it
     /// says nothing about the ancestor, whose own rect decides.
@@ -435,10 +446,13 @@ impl<'f> PendingSemanticsNode<'f> {
     /// counts a child with no area as outside its clipping parent and drops
     /// it unless a sibling next to it lies inside.
     fn form(mut self) -> SemanticsChild<'f> {
-        if self.hidden_by_clip {
+        let holds_popup = self.is_popup || self.children.iter().any(SemanticsChild::holds_popup);
+        // A reader leaves out a hidden node with all below it, and a popup below is shown.
+        if self.hidden_by_clip && !holds_popup {
             self.config.set_hidden(true);
         }
-        let contained = self.holds_inside
+        let contained = self.absorbed_inside
+            && !holds_popup
             && self.children.iter().all(|child| {
                 !is_nothing(child.rect())
                     && is_inside(child.rect(), &self.rect)
@@ -458,6 +472,7 @@ impl<'f> PendingSemanticsNode<'f> {
             reveal_rect: self.reveal_rect,
             clips_children,
             contained,
+            holds_popup,
             child_declares_position: self.children.iter().any(SemanticsChild::declares_position),
             placement: Placement::default(),
             children: self.children,
@@ -824,7 +839,7 @@ fn present_child<'a>(
     if child.is_popup_boundary() {
         return Some(PresentedChild {
             node: child,
-            transform: child_transform,
+            transform: popup_placement(&child_transform)?,
             clips: SemanticsClips::default(),
             slot_paint: None,
             slot_semantics: None,
@@ -871,6 +886,7 @@ fn build_semantics_fragments_impl<'f>(
                     reveal_rect: Rect::ZERO,
                     clips_children: false,
                     contained: true,
+                    holds_popup: false,
                     child_declares_position: false,
                     placement: Placement::default(),
                     children: Vec::new_in(regions.built),
@@ -1174,7 +1190,8 @@ fn build_semantics_fragments_impl<'f>(
         reveal_rect,
         clip_inside,
         children,
-        holds_inside: absorbed_inside && !node.is_popup_boundary(),
+        absorbed_inside,
+        is_popup: node.is_popup_boundary(),
         hidden_by_clip: clipped.hidden,
     };
 
@@ -1350,7 +1367,8 @@ fn append_region_fragments<'f>(
                 .paint
                 .is_some_and(|clip| lies_in(&clip, &clipped.rect)),
             children: Vec::new_in(regions.built),
-            holds_inside: true,
+            absorbed_inside: true,
+            is_popup: false,
             hidden_by_clip: clipped.hidden,
         };
         fragments.push(if decisions.forms_node {
@@ -1427,7 +1445,7 @@ fn merge_child_fragments<'f>(
             }
             SemanticsFragment::Pending(pending) => {
                 fold.absorb(&pending.config);
-                absorbed_inside &= pending.holds_inside && is_inside(&pending.rect, host);
+                absorbed_inside &= pending.absorbed_inside && is_inside(&pending.rect, host);
                 if children.capacity() == 0 {
                     // Nothing is listed yet, so `children` holds no memory: take this list over
                     // with room for the fragments still to come.

@@ -32,7 +32,11 @@ pub struct LeaderPlacement {
     /// clip mapped onto the surface as the rect that covers it; `None` when
     /// no clip lies on the chain, and `Rect::ZERO` when the clips leave
     /// nothing, two that only touch included.
+    /// Under a popup it is the popup's page, cut by the clips below that alone.
     pub clip: Option<Rect<f64>>,
+    /// Whether the leader is drawn on the surface of a popup, so its place may lie past the edge
+    /// of the window's (ADR-0536 §5).
+    pub on_popup: bool,
 }
 
 /// Where an entry sits: its boundary's node and its index in that content.
