@@ -29,12 +29,12 @@ fn popup_id() -> PopupId {
     IdMint::new().next().expect("a fresh mint issues")
 }
 
-/// `child` placed at the top left of [`PAGE`].
-fn at_page(child: TreeNode) -> TreeNode {
+/// `child` placed at `corner` of the window.
+fn at(corner: Point, child: TreeNode) -> TreeNode {
     child.with_stack_parent_data(
         StackParentData::new()
-            .with_left(PAGE.left())
-            .with_top(PAGE.top()),
+            .with_left(corner.x)
+            .with_top(corner.y),
     )
 }
 
@@ -52,7 +52,7 @@ fn page() -> TreeNode {
 
 /// The window's content under [`page`], whose popup stands under a clip to the window, at half
 /// opacity.
-fn window() -> TreeNode {
+fn window(corner: Point) -> TreeNode {
     box_node(RenderStack::new())
         .child(
             box_node(RenderColoredBox::green(WINDOW.width, WINDOW.height))
@@ -76,7 +76,8 @@ fn window() -> TreeNode {
                     .label("route")
                     .child(
                         box_node(Mounted::new(RenderOpacity::new(0.5))).child(
-                            box_node(RenderStack::new()).child(at_page(
+                            box_node(RenderStack::new()).child(at(
+                                corner,
                                 box_node(Mounted::new(RenderPopup::new(popup_id())))
                                     .label("popup")
                                     .child(page()),
@@ -88,7 +89,12 @@ fn window() -> TreeNode {
 }
 
 fn run() -> FrameRun {
-    RenderTester::mount(window())
+    run_at(PAGE.origin())
+}
+
+/// A frame of the window with the page at `corner`.
+fn run_at(corner: Point) -> FrameRun {
+    RenderTester::mount(window(corner))
         .with_size(WINDOW)
         .with_semantics_enabled()
         .run_frame()
@@ -125,26 +131,34 @@ fn popup_layer(tree: &LayerTree) -> (Rect, Vec<(Rect, Color)>) {
     (layer.page(), ink)
 }
 
-/// The page is drawn under its popup's layer from the layer's origin, though it lies past a clip
-/// to the window; a change of the page past that clip is drawn too.
+/// The page is drawn under its popup's layer from the layer's origin, wherever it lies: across the
+/// edge of a clip to the window or far past it, where other content is not painted (ADR-0490 §6).
+/// A change of the page is drawn there too.
 #[test]
 fn a_popup_boundary_paints_at_the_origin() {
-    let mut run = run();
     let whole = Rect::from_origin_size(Point::ZERO, PAGE.size());
-    assert_eq!(
-        popup_layer(run.layer_tree().expect("a painted frame")),
-        (whole, vec![(whole, Color::RED)])
-    );
+    for corner in [PAGE.origin(), Point::new(10.0, 2000.0)] {
+        let mut run = run_at(corner);
+        let layer = |run: &FrameRun| popup_layer(run.layer_tree().expect("a painted frame"));
+        assert_eq!(
+            layer(&run),
+            (whole, vec![(whole, Color::RED)]),
+            "{corner:?}"
+        );
 
-    let ink = run.id("ink");
-    flui_rendering::testing::update_render_object::<RenderColoredBox>(
-        run.owner_mut(),
-        ink,
-        |ink| ink.set_color([0.0, 0.0, 1.0, 1.0]),
-    );
-    run.pump();
-    let (_, painted) = popup_layer(run.layer_tree().expect("a painted frame"));
-    assert_eq!(painted, [(whole, Color::BLUE)]);
+        let ink = run.id("ink");
+        flui_rendering::testing::update_render_object::<RenderColoredBox>(
+            run.owner_mut(),
+            ink,
+            |ink| ink.set_color([0.0, 0.0, 1.0, 1.0]),
+        );
+        run.pump();
+        assert_eq!(
+            layer(&run),
+            (whole, vec![(whole, Color::BLUE)]),
+            "{corner:?}"
+        );
+    }
 }
 
 /// A position on the window meets what lies under the page; one on the popup's surface is tested
