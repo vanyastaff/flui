@@ -768,6 +768,20 @@ mod tests {
     use flui_foundation::geometry::{RRect, Rect};
     use flui_painting::{paint::Paint, styling::Color};
 
+    /// Red-check: leave `renew` empty and what the last call left is kept; leave the count out of
+    /// it and the strokes drawn before are not told of.
+    #[test]
+    fn a_renewed_tessellator_keeps_only_what_waits_to_be_told() {
+        let mut tessellator = Tessellator {
+            dashed_strokes_drawn_solid: 2,
+            ..Tessellator::new()
+        };
+        tessellator.panic_in_next_call();
+        tessellator.renew();
+        assert!(!tessellator.panics_in_next_call);
+        assert_eq!(tessellator.take_dashed_strokes_drawn_solid(), 2);
+    }
+
     #[test]
     fn hairline_stroke_width_scales_inversely_with_ctm_scale() {
         let mut tessellator = Tessellator::new();

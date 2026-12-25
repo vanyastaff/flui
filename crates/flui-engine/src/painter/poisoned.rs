@@ -284,7 +284,8 @@ impl PoisonedEntries {
                 false
             }
             PanickedOn::Read(_) | PanickedOn::Unread => {
-                let has_the_turn = self.turn.is_none() || held.waits_since == self.turn;
+                // Neither says a frame where none waited for this one.
+                let has_the_turn = held.waits_since == self.turn;
                 let tried = has_the_turn && !self.tried_in_vain;
                 if !tried {
                     held.waits_since.get_or_insert(self.frame);
@@ -365,7 +366,6 @@ impl PoisonedEntries {
     /// the one it leaves.
     pub(crate) fn leave_device(&mut self) {
         self.held.clear();
-        self.recording = None;
     }
 
     #[cfg(test)]
@@ -631,16 +631,152 @@ mod tests {
         let mut entries = PoisonedEntries::default();
         let broken = lists(&mut owner, 0..3);
         assert_eq!(frame(&mut entries, &broken), Some(4));
-        assert!(!entries.waits());
+        assert!(!entries.owes_a_frame(false));
         let repainted = lists(&mut owner, 0..3);
         assert_eq!(frame(&mut entries, &repainted), Some(2));
-        assert!(entries.waits(), "the second and the third");
+        assert!(entries.owes_a_frame(false), "the second and the third");
 
         let first_alone = lists(&mut owner, 0..1);
         assert_eq!(frame(&mut entries, &first_alone), Some(1), "not its turn");
-        assert!(entries.waits());
+        assert!(entries.owes_a_frame(false));
         assert_eq!(frame(&mut entries, &first_alone), Some(2));
-        assert!(!entries.waits());
+        assert!(!entries.owes_a_frame(false));
+    }
+
+    /// An entry whose repeated draw ended before it came to it, by a panic of the frame's own say,
+    /// was read by none: the next frame tries it, though the scene is the same.
+    ///
+    /// Red-check: leave `ThisFrame` as it is in `begin_frame` and the next frame takes what it
+    /// meets for what the entry panicked on.
+    #[test]
+    fn an_entry_the_repeated_draw_did_not_come_to_is_tried_again() {
+        let mut owner = SceneOwner::new();
+        let mut entries = PoisonedEntries::default();
+        let (scene, at) = lists(&mut owner, 0..1);
+        entries.begin_frame();
+        assert!(entries.admits(&scene, at[0], || UNDER));
+        entries.begin(at[0]);
+        assert!(entries.poison(&scene).is_some());
+
+        assert!(is_tried_once(&mut entries, &scene, at[0], UNDER));
+        assert!(!is_tried_once(&mut entries, &scene, at[0], UNDER));
+    }
+
+    /// A panic with no place after a frame that ended in an entry is no entry's: the note of that
+    /// frame does not outlast it.
+    ///
+    /// Red-check: leave `recording` as it is in `begin_frame` and the list is held for it.
+    #[test]
+    fn a_frame_takes_no_note_from_the_one_before() {
+        let mut owner = SceneOwner::new();
+        let mut entries = PoisonedEntries::default();
+        let (scene, at) = lists(&mut owner, 0..1);
+        entries.begin_frame();
+        entries.begin(at[0]);
+
+        entries.begin_frame();
+        assert_eq!(entries.poison(&scene), None);
+    }
+
+    /// Of the entries that are due the one that waited longest is tried, whichever was repainted
+    /// since and whichever the scene draws first.
+    ///
+    /// Red-check: take the latest frame for the turn and the third frame tries the first list
+    /// again, which panicked in the first.
+    #[test]
+    fn the_entry_that_waited_longest_has_the_turn() {
+        let mut owner = SceneOwner::new();
+        let mut entries = PoisonedEntries::default();
+        let broken = lists(&mut owner, 0..3);
+        assert_eq!(frame(&mut entries, &broken), Some(4));
+        for tried in [0, 1, 2] {
+            let (scene, at) = lists(&mut owner, 0..3);
+            entries.begin_frame();
+            let turn = at
+                .iter()
+                .position(|at| entries.admits(&scene, *at, || UNDER));
+            assert_eq!(turn, Some(tried));
+            entries.begin(at[tried]);
+            assert!(entries.poison(&scene).is_some());
+            for at in &at {
+                assert!(!entries.admits(&scene, *at, || UNDER), "one is tried");
+            }
+        }
+    }
+
+    /// An entry that waited for its turn and is again what it panicked on waits for nothing, so an
+    /// idle window comes to rest.
+    ///
+    /// Red-check: keep `waits_since` of an entry met as it panicked and every frame owes one more.
+    #[test]
+    fn an_entry_that_is_what_it_panicked_on_again_waits_no_more() {
+        let mut owner = SceneOwner::new();
+        let mut entries = PoisonedEntries::default();
+        let broken = lists(&mut owner, 0..2);
+        assert_eq!(frame(&mut entries, &broken), Some(3));
+        let repainted = lists(&mut owner, 0..2);
+        assert_eq!(frame(&mut entries, &repainted), Some(2), "the first");
+        assert!(entries.owes_a_frame(false), "the second waits");
+
+        assert_eq!(
+            frame(&mut entries, &broken),
+            Some(1),
+            "not the first's turn"
+        );
+        assert_eq!(frame(&mut entries, &broken), Some(2), "the first");
+        assert!(!entries.owes_a_frame(false));
+    }
+
+    /// Another texture tries no entry that draws none: neither a list nor an effect layer.
+    ///
+    /// Red-check: make every held entry due in `textures_changed`.
+    #[test]
+    fn a_texture_tries_no_entry_that_draws_none() {
+        let mut owner = SceneOwner::new();
+        let mut entries = PoisonedEntries::default();
+        let (scene, at) = lists(&mut owner, 0..1);
+        assert!(is_tried_once(&mut entries, &scene, at[0], UNDER));
+        entries.textures_changed();
+        assert!(!is_tried_once(&mut entries, &scene, at[0], UNDER));
+
+        let mut content = BoundaryContent::builder();
+        content.push_effect(flui_layer::OpacityLayer::new(0.5), RenderId::new(1), 0);
+        let entry = content.pop_effect().expect("the effect just pushed");
+        let node = scene.root();
+        owner.writer().push(SceneOp::Publish {
+            node,
+            content: Arc::new(content.finish()),
+        });
+        owner.apply(SURFACE).expect("the scene applies");
+        let at = EntryAddress { node, entry };
+        assert!(is_tried_once(&mut entries, owner.current(), at, UNDER));
+        entries.textures_changed();
+        assert!(!is_tried_once(&mut entries, owner.current(), at, UNDER));
+    }
+
+    /// A partial frame that draws a held entry again owes one more, a full one does not, and
+    /// neither does the partial frame after them.
+    ///
+    /// Red-check: leave `drawn_again` as it is in `begin_frame` and each partial frame owes one
+    /// more from then on.
+    #[test]
+    fn a_partial_frame_that_draws_an_entry_again_owes_one_more() {
+        let mut owner = SceneOwner::new();
+        let mut entries = PoisonedEntries::default();
+        let broken = lists(&mut owner, 0..1);
+        assert_eq!(frame(&mut entries, &broken), Some(2));
+
+        let (scene, at) = lists(&mut owner, 0..1);
+        entries.begin_frame();
+        assert!(entries.admits(&scene, at[0], || UNDER));
+        entries.begin(at[0]);
+        entries.end(&scene);
+        assert_eq!(
+            [true, false].map(|it| entries.owes_a_frame(it)),
+            [true, false]
+        );
+        entries.begin_frame();
+        assert!(!entries.owes_a_frame(true));
     }
 
     /// A frame that came to no entry, being hidden, takes no entry's turn: the next tries the one
@@ -658,7 +794,7 @@ mod tests {
         assert_eq!(frame(&mut entries, &repainted), Some(2), "the first");
 
         entries.begin_frame();
-        assert!(!entries.waits());
+        assert!(!entries.owes_a_frame(false));
         let (scene, at) = lists(&mut owner, 0..2);
         entries.begin_frame();
         let recorded: Vec<bool> = at

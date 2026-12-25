@@ -410,6 +410,40 @@ fn an_effect_that_panics_as_it_closes_fails_its_frame() {
     assert_eq!(stage.again().without(), (0, None));
 }
 
+/// A panic with no place that follows a held list is the frame's, not the list's, and one before
+/// the walk leaves the record as it was.
+///
+/// Red-check: note an entry `FramePainter::begin_entry` leaves out and the frame is drawn again
+/// for the list without end; let the painter of a draw that did not begin go with the record and
+/// the list is held no more.
+#[test]
+fn a_panic_beside_a_held_list_is_the_frames() {
+    let Some(mut stage) = Stage::open() else {
+        return;
+    };
+    let panics = Arc::default();
+    let whole = stage.list(0, filled(square(0), Color::RED));
+    let broken = stage.broken(1);
+    let scene = [half_shown(vec![whole, broken])];
+    let first = panicking_at(AT_FAULT, &panics, || stage.show(&scene));
+    assert!(first.left_out.is_some());
+    assert_eq!(stage.held(), 1);
+
+    let closing = panicking_at(AT_CLOSING, &Arc::default(), || stage.again());
+    assert_eq!(closing.status, FrameStatus::Retry);
+    assert!(closing.failed.is_some());
+    assert_eq!((closing.left_out, stage.held()), (None, 1));
+
+    stage.executor.backend_mut().panic_in_next_draw_setup();
+    let setup = stage.again();
+    assert_eq!(setup.status, FrameStatus::Retry);
+    assert!(setup.failed.is_some());
+    assert_eq!(stage.held(), 1);
+    let last = panicking_at(AT_FAULT, &panics, || stage.again());
+    assert_eq!(last.without(), (1, Some(LayerFault::Panicked)));
+    assert_eq!(panics.load(Relaxed), 1, "the list is not recorded again");
+}
+
 /// A held list is tried again once anything it is recorded from is another, and only then: it
 /// panics once more after each such change, and after no other.
 ///
