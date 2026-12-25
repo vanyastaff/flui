@@ -141,7 +141,7 @@ fn resolve_at_depth(
     // is projected through the chain accumulated so far at each clip: a product
     // that keeps a perspective a lower layer gives, and no depth, since every
     // layer on it is taken by what it makes of the plane (ADR-0437).
-    let hide_when_clipped = follower.leader_clip() == LeaderClip::Hide;
+    let mut hide_when_clipped = follower.leader_clip() == LeaderClip::Hide;
     let anchor = follower.leader_anchor().along_size(leader.size());
     let mut leader_chain = Matrix4::IDENTITY;
     for id in tree.ancestors(leader_id) {
@@ -153,7 +153,13 @@ fn resolve_at_depth(
             let (x, y) = leader_chain
                 .project_plane_point(anchor.dx, anchor.dy)
                 .ok_or(Unresolved::Hidden)?;
-            if !layer.clip_admits(Point::new(x, y)) {
+            if let Layer::Popup(popup) = layer {
+                // The page is shown whole on its surface: what clips it above cuts nothing of it.
+                if !popup.page().contains(Point::new(x, y)) {
+                    return Err(Unresolved::Hidden);
+                }
+                hide_when_clipped = false;
+            } else if !layer.clip_admits(Point::new(x, y)) {
                 return Err(Unresolved::Hidden);
             }
         }

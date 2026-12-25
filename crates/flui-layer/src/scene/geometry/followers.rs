@@ -250,9 +250,15 @@ impl<'v> Geometry<'v> {
         // them, a clip under a rotation by the rect that covers it.
         let mut ctm = Matrix4::IDENTITY;
         let mut clip: Option<Rect<f64>> = None;
-        let mut on_popup = false;
-        for link in links.steps() {
+        // The surface of a popup shows its page whole: the clips outside it cut nothing of it.
+        let page = links
+            .steps()
+            .iter()
+            .rposition(|link| matches!(link, Link::Popup(_)));
+        for (index, link) in links.steps().iter().enumerate() {
             match *link {
+                Link::Clip(_) | Link::Popup(_) if page.is_some_and(|page| index < page) => {}
+                Link::Popup(rect) => clip = Some(clip_on_surface(&ctm, rect)?),
                 Link::Clip(rect) => {
                     let on_surface = clip_on_surface(&ctm, rect)?;
                     clip = Some(clip.map_or(on_surface, |outer| {
@@ -261,11 +267,6 @@ impl<'v> Geometry<'v> {
                             .filter(|left| left.width() > 0.0 && left.height() > 0.0)
                             .unwrap_or(Rect::ZERO)
                     }));
-                }
-                // Its surface shows the page whole: the clips outside it cut nothing of it.
-                Link::Popup(page) => {
-                    clip = Some(clip_on_surface(&ctm, page)?);
-                    on_popup = true;
                 }
                 Link::Hidden => return None,
                 Link::Swept(_) | Link::Filter(..) | Link::Extent(_) | Link::Everywhere => {}
@@ -280,14 +281,15 @@ impl<'v> Geometry<'v> {
         Some(LeaderPlacement {
             transform,
             clip,
-            on_popup,
+            on_popup: page.is_some(),
         })
     }
 
     /// Whether every clip above the leader on its chain (`steps`, innermost
     /// first and the leader itself first of all) admits the leader's anchor
     /// point, projected through the chain below that clip, as
-    /// `resolve_follower_transform` tests it: `Hidden` when one leaves it out.
+    /// `resolve_follower_transform` tests it: `Hidden` when one leaves it out. The page of a popup is
+    /// the last clip tested.
     fn admit_anchor(self, steps: &[Up], anchor: Offset, nesting: usize) -> Result<(), Unresolved> {
         let mut chain = Matrix4::IDENTITY;
         for (index, step) in steps.iter().enumerate() {
@@ -304,6 +306,15 @@ impl<'v> Geometry<'v> {
                         let (x, y) = chain
                             .project_plane_point(anchor.dx, anchor.dy)
                             .ok_or(Unresolved::Hidden)?;
+                        if let Layer::Popup(popup) = layer {
+                            // The page is shown whole on its surface: what clips it above cuts
+                            // nothing of it.
+                            return if popup.page().contains(Point::new(x, y)) {
+                                Ok(())
+                            } else {
+                                Err(Unresolved::Hidden)
+                            };
+                        }
                         if !layer.clip_admits(Point::new(x, y)) {
                             return Err(Unresolved::Hidden);
                         }

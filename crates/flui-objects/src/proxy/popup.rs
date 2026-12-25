@@ -46,7 +46,5 @@ impl Render for RenderPopup {
         .boundary(Boundary::Popup)
         .paint(|shown, ctx| {
             ctx.with_popup(shown.node.id, PaintContext::paint_children_in_order);
-        })
-        // A boundary of merging too, so the page forms its own node under any ancestor.
-        .semantics(|_, config| config.set_merge_boundary(true));
+        });
 }

@@ -153,6 +153,10 @@ fn follower_resolution() {
                 f::a_cycle_through_leaders_resolves_to_nothing,
             ),
             (
+                "hide_ends_at_the_page_of_a_popup",
+                f::hide_ends_at_the_page_of_a_popup,
+            ),
+            (
                 "hide_follows_the_anchor_through_the_leader_clip",
                 f::hide_follows_the_anchor_through_the_leader_clip,
             ),

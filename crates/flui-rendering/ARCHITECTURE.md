@@ -1775,7 +1775,8 @@ delivery, or after a listener panicked, queues the next
 
 A box whose hooks state `Boundary::Popup` shows its subtree on the surface of a popup of the window
 (ADR-0536 §5, §6). It is always a repaint boundary, painted from its own origin, and each walk that
-carries something down the tree starts over at it. Paint opens a `PopupLayer` and resets the cull. The
+carries something down the tree starts over at it, except the chains of leaders and followers, which keep
+a transform above it. Paint opens a `PopupLayer` and resets the cull. The
 hit test and the input regions of the window skip it, and `PipelineOwner::hit_test_from` starts from it.
 `presented_nodes` and `presented_placement` keep the corner of the page alone (`popup_placement`), with
 the page for a clip. Semantics publishes the page at that corner under no clip, and a node that holds a

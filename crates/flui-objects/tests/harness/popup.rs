@@ -7,13 +7,14 @@ use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitTestResult;
 use flui_layer::{Layer, LayerNode, LayerTree, TrackTime};
 use flui_objects::{
-    RenderClipRect, RenderColoredBox, RenderInputRegion, RenderOpacity, RenderPopup,
-    RenderSemanticsAnnotations, RenderSliverToBoxAdapter, RenderStack, RenderTransform,
+    RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderInputRegion,
+    RenderOpacity, RenderPopup, RenderSemanticsAnnotations, RenderSliverToBoxAdapter, RenderStack,
+    RenderTransform,
 };
 use flui_painting::DrawOp;
 use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
-use flui_rendering::constraints::AxisDirection;
+use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::StackParentData;
@@ -256,6 +257,55 @@ fn a_node_past_the_edge_that_holds_a_popup_is_not_hidden() {
         (hidden("plain"), hidden("holder"), hidden("page")),
         (true, false, false)
     );
+}
+
+/// A popup that opens and closes under a node that otherwise stays as it was changes whether the
+/// row above it is hidden: a frame that walks only what changed says so as a whole walk does.
+#[test]
+fn a_row_past_the_edge_is_hidden_again_when_its_popup_goes() {
+    let axis = AxisDirection::TopToBottom;
+    let container = |name: &'static str| {
+        annotated(
+            RenderSemanticsAnnotations::from_configuration(labelled(name)).with_container(true),
+        )
+        .label(name)
+    };
+    // Past the box and past the page on every side, so the popup changes neither how far the box's
+    // subtree reaches nor that the box clips no child of it.
+    let wide = container("wide").child(box_node(RenderColoredBox::red(400.0, 200.0)));
+    let popup = box_node(Mounted::new(RenderPopup::new(popup_id())))
+        .label("popup")
+        .child(page());
+    // Of a fixed size, so a change of the stack's children lays out nothing above it.
+    let inner = container("inner").child(
+        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+            40.0, 10.0,
+        ))))
+        .child(
+            box_node(RenderStack::new().with_clip_behavior(Clip::None))
+                .label("stack")
+                .child(at(Point::ZERO, wide))
+                .child(at(Point::ZERO, popup)),
+        ),
+    );
+    // A second child: what a frame knows of a subtree it keeps where the tree branches.
+    let beside = container("beside").child(box_node(RenderColoredBox::red(5.0, 5.0)));
+    let row = container("row").child(box_node(RenderFlex::row()).child(beside).child(inner));
+    let row = sliver_node(RenderSliverToBoxAdapter::new()).child(row);
+    let mut run = frame(axis, viewport(axis, 0.0, [filler(axis, MAIN + 10.0), row]));
+    let hidden = |run: &FrameRun| published(run, "row").1.config().is_hidden();
+    assert!(!hidden(&run), "over an open popup");
+
+    let (stack, popup) = (run.id("stack"), run.id("popup"));
+    let all = run.owner().render_tree().children(stack).to_vec();
+    let kept: Vec<RenderId> = all.iter().copied().filter(|&id| id != popup).collect();
+    run.owner_mut().set_render_children(stack, &kept);
+    run.pump();
+    assert!(hidden(&run), "with the popup gone");
+
+    run.owner_mut().set_render_children(stack, &all);
+    run.pump();
+    assert!(!hidden(&run), "over the popup opened again");
 }
 
 /// What the window says of the page's place: it is shown whole and at full opacity past the

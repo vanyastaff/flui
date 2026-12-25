@@ -1688,6 +1688,11 @@ fn describe_semantics_configuration(
                 .describe_semantics_configuration(&mut config);
         }
     }
+    if node.is_popup_boundary() {
+        // No node above takes the page for its own content, so what is true of a node that holds a
+        // popup reaches every node above the page.
+        config.set_merge_boundary(true);
+    }
     regions.callbacks.retain(&config);
     if config
         .sort_key()
