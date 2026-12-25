@@ -192,8 +192,8 @@ impl ClipReplayState {
     }
 
     /// The mask of `extent` pixels that `clip` leaves from the root pixel `first`
-    /// on: one kept from an earlier draw, or else the
-    /// tiles to draw it with, in [`Self::tiles`].
+    /// on: one kept from an earlier draw, or else the tiles to draw it with, in
+    /// [`Self::tiles`].
     fn work_out(
         &mut self,
         clip: &ClipChain,
