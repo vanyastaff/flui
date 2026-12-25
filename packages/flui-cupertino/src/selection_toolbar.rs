@@ -116,6 +116,7 @@ pub(crate) struct CupertinoSelectionMenu;
 /// One button of the toolbar: `child` centred in its padding, `label` heard,
 /// `tap` run on a tap. It never takes the focus, so the field keeps it and
 /// its input session.
+#[track_caller]
 fn toolbar_button(
     child: BoxedView,
     label: String,

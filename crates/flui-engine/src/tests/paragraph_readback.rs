@@ -5,6 +5,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_layer::SceneBuilder;
 use flui_painting::FontCollection;
+use flui_painting::GlyphFill;
 use flui_painting::{Canvas, TextPainter};
 use flui_painting::{
     styling::Color,
@@ -416,6 +417,58 @@ fn synthetic_bold_inks_more_than_regular(renderer: &crate::headless::HeadlessRen
     );
 }
 
+/// Synthetic bold on the field route inks as much more than Regular as it
+/// does on the grid: a slot rasterized at the canonical 48 px grows by the
+/// 1/32 ratio, and a run drawn at 10 or 20 px, where the grid grows by more
+/// (up to 1/24), takes the difference as the field's edge bias.
+fn field_bold_inks_as_grid_bold(renderer: &crate::headless::HeadlessRenderer) {
+    use flui_painting::typography::FontWeight;
+
+    let fonts = FontCollection::new();
+    let coverage = |size: f64, weight: FontWeight, angle: f64| -> u64 {
+        let painter = laid_out(
+            &fonts,
+            "Hamburg Hamburg",
+            black(size).with_font_weight(weight),
+            TextDirection::Ltr,
+            f64::INFINITY,
+        );
+        let mut canvas = Canvas::new();
+        canvas.translate(ORIGIN.dx, ORIGIN.dy + 20.0);
+        // Any rotation takes the field route; none, the grid.
+        canvas.rotate(angle);
+        painter.paint(&mut canvas, Offset::ZERO);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        renderer
+            .render_scene(&builder.build(), WIDE)
+            .expect("the headless capture path rasterizes a paragraph")
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u64::from(255 - p[0]))
+            .sum()
+    };
+    // The ink bold adds over Regular: the outline's growth along its length,
+    // whatever the two routes' Regular inks (the field's antialiasing ramp
+    // differs from a hinted mask's).
+    let added = |size: f64, angle: f64| {
+        coverage(size, FontWeight::W700, angle) as f64
+            - coverage(size, FontWeight::W400, angle) as f64
+    };
+    // 10 px draws the field under the antialiasing ramp's one-pixel floor,
+    // 20 px above it. Under the floor a bias the ramp does not scale adds 9%
+    // less ink than the grid, past the 7% bound.
+    for size in [10.0, 20.0] {
+        let (grid, field) = (added(size, 0.0), added(size, 0.02));
+        assert!(grid > 0.0, "grid bold inks more than Regular at {size} px");
+        assert!(
+            (field - grid).abs() <= 0.07 * grid,
+            "ink bold adds over Regular at {size} px: grid {grid}, field {field}"
+        );
+    }
+}
+
 /// CJK over the host's faces breaks at U+2028 as Latin does.
 fn cjk_breaks_at_a_line_separator(renderer: &crate::headless::HeadlessRenderer) {
     let fonts = FontCollection::with_host_fonts(&flui_painting::HostFonts::scan());
@@ -643,10 +696,12 @@ fn colliding_font_scene(text: &str, family: &str) -> flui_layer::Scene {
             line_height: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: flui_painting::typography::TextOverflow::Visible,
+            max_height: None,
         })
         .expect("readback fixture has valid shaping inputs")
-        .to_shaped(None);
+        .to_shaped();
     let paragraph = std::sync::Arc::new(
         flui_painting::testing::paragraph_with_font_ids(&paragraph, 1)
             .expect("fixture font ids fit u64"),
@@ -786,10 +841,12 @@ fn changing_frames_register_only_the_faces_they_name(renderer: &crate::headless:
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("readback fixture has valid shaping inputs")
-            .to_shaped(None),
+            .to_shaped(),
         )
     };
     let app = shape("Hamburg", 14.0);
@@ -839,10 +896,12 @@ fn off_scissor_paragraph_skips_atlas_rasterization() {
             line_height: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: flui_painting::typography::TextOverflow::Visible,
+            max_height: None,
         })
         .expect("readback fixture has valid shaping inputs")
-        .to_shaped(None),
+        .to_shaped(),
     );
     assert!(
         paragraph.ink_bounds().is_some(),
@@ -875,7 +934,8 @@ fn parley_runs_read_back() {
         return;
     };
     type Row = (&'static str, fn(&crate::headless::HeadlessRenderer));
-    let rows: [Row; 12] = [
+    let rows: [Row; 13] = [
+        ("field_bold_inks_as_grid_bold", field_bold_inks_as_grid_bold),
         (
             "ordinary_to_plugin_repaints_with_the_new_font",
             ordinary_to_plugin_repaints_with_the_new_font,
@@ -1346,4 +1406,111 @@ fn colrv1_scaled_color_glyph_filters_premultiplied_without_dark_edge_halo() {
         min_ez_red >= 246,
         "Early-Z axis-aligned COLRv1 red stem over red backdrop must have no dark fringe, got min red {min_ez_red}"
     );
+}
+
+/// A `COLR` glyph that paints `CPAL` index `0xFFFF` paints in its run's
+/// resolved colour (ADR-0413 §2): the span's colour, or the paragraph's
+/// where the span has none, on the device grid at rest and in a distance
+/// field under a rotation. A key without the foreground draws it grey. A
+/// translucent colour weighs the glyph once, as it weighs a rectangle: a
+/// foreground keyed with its alpha would be weighed again by the draw.
+#[test]
+fn a_colr_foreground_glyph_paints_in_its_runs_colour() {
+    use flui_foundation::geometry::Rect;
+    use flui_painting::paint::Paint;
+
+    // The glyph draws left of this column; a rectangle of the colour it
+    // should paint in, right of it.
+    const REFERENCE_LEFT: f64 = 200.0;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(flui_painting::testing::colrv1_foreground_font())
+        .expect("the generated COLRv1 foreground font registers");
+    let green = Color::rgb(0, 160, 0);
+    let blue = Color::rgb(0, 0, 255);
+    let translucent_blue = Color::rgba(0, 0, 255, 128);
+    // (row, span colour, paragraph colour, rotation in radians: 0 rests on
+    // the grid)
+    let rows: [(&str, Option<Color>, Color, f64); 6] = [
+        ("grid, the span's colour", Some(blue), green, 0.0),
+        ("grid, the paragraph's colour", None, green, 0.0),
+        (
+            "grid, a translucent paragraph colour",
+            None,
+            translucent_blue,
+            0.0,
+        ),
+        ("field, the span's colour", Some(blue), green, 0.3),
+        ("field, the paragraph's colour", None, green, 0.3),
+        (
+            "field, a translucent span colour",
+            Some(translucent_blue),
+            green,
+            0.3,
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (row, span, paragraph_colour, rotation) in rows {
+        // The root's colour is the paragraph's, which the paint passes
+        // beside the runs; a child span's own colour is its run's.
+        let root = TextStyle::new()
+            .with_font_size(48.0)
+            .with_font_family("ColrForeground");
+        let child = span.map_or_else(TextStyle::new, |colour| TextStyle::new().with_color(colour));
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::with_children(vec![TextSpan::styled("A", child)]).with_style(root))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(
+                &mut flui_painting::TextContext::new(&fonts),
+                0.0,
+                f64::INFINITY,
+            )
+            .expect("the COLR fixture has valid layout inputs");
+        let paragraph = recorded(&painter);
+        assert!(
+            paragraph
+                .runs()
+                .all(|run| run.fill().and_then(GlyphFill::color) == span
+                    && run.glyphs().iter().all(|glyph| glyph.id == 1)),
+            "{row}: precondition: the run is the generated font's 'A' in the span's colour"
+        );
+        let resolved = span.unwrap_or(paragraph_colour);
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_ltrb(REFERENCE_LEFT, 10.0, REFERENCE_LEFT + 40.0, 50.0),
+            &Paint::fill(resolved),
+        );
+        canvas.translate(64.0, 40.0);
+        canvas.rotate(rotation);
+        canvas.draw_paragraph(&paragraph, Offset::ZERO, paragraph_colour);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        let pixels = renderer
+            .render_scene(&builder.build(), WIDE)
+            .expect("the COLR paragraph renders");
+
+        let want = pixel(&pixels, 220, 30);
+        let near = |p: [u8; 4], c: [u8; 4]| (0..3).all(|i| p[i].abs_diff(c[i]) <= 24);
+        let painted = ink_in(&pixels, 0.0..f64::from(WIDE.1), 0.0..REFERENCE_LEFT, inked)
+            .into_iter()
+            .map(|(x, y)| pixel(&pixels, x, y))
+            .collect::<Vec<[u8; 4]>>();
+        let in_colour = painted.iter().filter(|p| near(**p, want)).count();
+        let in_grey = painted
+            .iter()
+            .filter(|p| near(**p, [128, 128, 128, 255]))
+            .count();
+        if in_colour < 400 || in_grey > 0 {
+            failed.push(format!(
+                "{row}: {in_colour} of {} inked pixels near the rectangle's {want:?}, {in_grey} in the grey default",
+                painted.len()
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

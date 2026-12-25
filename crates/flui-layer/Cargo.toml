@@ -32,8 +32,6 @@ flui-foundation = { workspace = true }
 # Layers carry recorded painting (`DisplayList`, `Canvas`).
 flui-painting = { workspace = true }
 
-# The external-texture registry is fed from producer threads.
-parking_lot = { workspace = true }
 # A chunk names the one texture it usually draws inline (ADR-0304 §2).
 smallvec = { workspace = true }
 # The backdrop groups a frame's closures join, keyed by group identity.
@@ -49,6 +47,8 @@ criterion = { workspace = true }
 flui-layer = { path = ".", features = ["testing"] }
 # `tests/` count allocations with `testing::heap::CountingAllocator`.
 flui-foundation = { workspace = true, features = ["testing"] }
+# A paragraph whose font bytes are a caller's (`testing::paragraph_with_font_bytes`).
+flui-painting = { workspace = true, features = ["testing"] }
 # The persistent table's model test against `BTreeMap`.
 proptest = { workspace = true }
 

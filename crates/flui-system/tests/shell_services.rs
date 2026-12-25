@@ -431,18 +431,15 @@ fn the_os_is_what_its_system_says() {
     let scenario = Scenario::new();
     let (mut host, plugin) = host_on(&scenario);
     let os = acquire_on::<OsCapability>(&mut host).expect("scripted OS");
-    let info = OsInfo::new(
-        "Windows 11",
-        OsVersion {
-            major: 10,
-            minor: 0,
-            patch: 26_100,
-        },
-        Architecture::Aarch64,
-    );
+    let version = OsVersion {
+        major: 10,
+        minor: 0,
+        patch: 26_100,
+    };
+    let info = OsInfo::new("Windows 11", version, Architecture::Aarch64);
     plugin.os().set_info(info.clone());
     assert_eq!(os.info(), info);
-    assert_eq!(info.version.to_string(), "10.0.26100");
+    assert_eq!(version.to_string(), "10.0.26100");
     scenario
         .verify()
         .expect("nothing was asked of the scenario");

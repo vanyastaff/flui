@@ -1,7 +1,5 @@
-//! Rich context implementations for layout and hit testing.
-//!
-//! This module provides high-level context types that wrap the capability
-//! traits and provide ergonomic APIs for common operations.
+//! The contexts a render object's methods are given: what it may ask of the walk that drives
+//! it, typed by its arity and the parent data of its children.
 //!
 //! # Context Types
 //!
@@ -99,7 +97,7 @@ pub use layout::LayoutContext;
 pub use paint::FragmentOp;
 #[cfg(not(any(test, feature = "testing")))]
 pub(crate) use paint::FragmentOp;
-pub(crate) use paint::FragmentScope;
+pub(crate) use paint::{AbandonedRecording, FragmentScope};
 pub use paint::{FragmentRecorder, PaintAnchor, PaintContext, PaintFragment};
 
 // ============================================================================

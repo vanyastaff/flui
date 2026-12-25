@@ -80,8 +80,7 @@ fn a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corn
     );
 
     painter
-        .resources
-        .lower_frame(
+        .lower_frame_for_test(
             &mut items,
             crate::graph::frame::FrameAttachment {
                 origin: AttachmentOrigin::ROOT,
@@ -99,7 +98,7 @@ fn a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corn
         op.stage.is_some(),
         "the group is a stage of the frame graph"
     );
-    painter.resources.release_frame_graph();
+    painter.release_frame_graph_for_test();
 }
 
 #[test]
@@ -121,5 +120,40 @@ fn a_layer_seen_edge_on_records_nothing_and_fails_nothing() {
     assert!(
         painter.draw_order.is_empty(),
         "nothing is drawn for a plane folded onto a line"
+    );
+}
+
+/// A canvas refuses every op under a perspective row (ADR-0465 §2), so a
+/// command matrix that has one is a recording defect: a debug build stops on
+/// it, and a release build draws nothing under it and records the frame.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "a command matrix has a perspective row")]
+fn a_command_matrix_with_a_perspective_row_stops_a_debug_build() {
+    let (device, queue) = crate::tests::support::test_device_and_queue("Perspective command");
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, SIZE);
+    painter.save();
+    painter.transform(&turned_card());
+}
+
+/// What a release build runs for a command matrix with a perspective row,
+/// reached in every profile: `transform` is its debug check and then
+/// `concat_command`.
+#[test]
+fn a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check() {
+    let (device, queue) = crate::tests::support::test_device_and_queue("Perspective command");
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, SIZE);
+    painter.save();
+    painter.concat_command(&turned_card());
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+        &Paint::fill(Color::RED),
+    );
+    painter.restore();
+    painter.recording_result().expect("the frame records");
+    painter.finish_current_segment();
+    assert!(
+        painter.draw_order.is_empty(),
+        "nothing is drawn under the collapsed transform"
     );
 }

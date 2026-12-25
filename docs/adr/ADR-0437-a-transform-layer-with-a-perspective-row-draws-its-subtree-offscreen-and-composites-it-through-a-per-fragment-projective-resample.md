@@ -2,9 +2,14 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Revised:** 2026-12-23 (§1: coordinate queries, hits, semantics, the contrast audit and what a matrix hides read the same
+  flattened maps)
+- **Superseded-by:** [ADR-0465](ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
+  for §3 only (a canvas refuses an op under a perspective row when it records it, so the engine
+  no longer collapses one); §3 below states the current rule
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   (the `Transform3d` whose layer this draws), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
-  (the frame graph the group lowers onto), [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+  (the frame graph the group lowers onto), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (no pipeline is compiled on the frame path), [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   (the grid a flattened transform keeps), [ADR-0430](ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)
   (text resolution under a projection)
@@ -36,7 +41,7 @@ recording, damage and pipeline rules it already has?
 - **No non-finite geometry is published** (`AGENTS.md`, "Recurring defects"): a quad that crosses
   the camera plane is cut before any divide, in bounds and in shaders alike.
 - **Offscreens lower onto the frame graph** (ADR-0429) and no pipeline is compiled on the frame
-  path (ADR-0420).
+  path (ADR-0456).
 - **Damage and allocation follow what is shown**: the composite's bounds are the projected
   corners' box, and no input texture outgrows the device's texture limit.
 - **Cost scales with the number of projected layers**, which in a UI is small (a flipped card, a
@@ -75,6 +80,13 @@ shader with one constant.
 `FramePainter::open_transform_layer` and `FramePainter::transform` (a command's matrix) take the
 map; an affine one concatenates as before. A transform is flattened at each layer, as CSS's flat
 `transform-style` flattens and as `Matrix4::project_plane_point` projects.
+What answers of a box's place composes the same flattened maps (`Matrix4::flattened`), so it stands
+where the box is drawn: coordinate queries (`PipelineOwner::transform_to`), the placement an inspector
+outlines (`presented_placement`), the transform a hit records, a semantics node's rect, the contrast
+audit's mask and the scene's damage. The product of the matrices is another place: two turns of 45° about
+Y make one of 90°, which shows nothing, and the picture stands at half its width. Whether a matrix
+hides its subtree, from the paint and from a hit alike, is the flattened map's determinant too: a scale
+that leaves no depth hides nothing.
 
 ### §2 A transform layer with a perspective row
 
@@ -114,10 +126,11 @@ dispatcher keeps one `TransformScope` per open offset or transform push, so its 
 ### §3 A command's matrix with a perspective row
 
 A canvas command's matrix is installed per command, outside the layer walk's push and pop, so no
-scope closes a group around it. `FramePainter::transform` collapses the transform for such a
-matrix: the command and the commands sharing its matrix draw nothing, and the frame records.
-`docs/gaps.md` ("A canvas transform with a perspective row draws nothing") holds what lowering it
-takes.
+scope closes a group around it. A canvas refuses an op recorded under such a matrix by its kind
+and counts it (ADR-0465 §2), so no command carries one; a matrix that does reach
+`FramePainter::transform` is a recording defect, which a debug build stops on and a release build
+collapses (ADR-0465 §3). A painter that draws under a camera wraps its subtree in a `Transform3d`
+layer, which §2 draws.
 
 ### Consequences
 
@@ -156,12 +169,16 @@ takes.
   card whose near part lies behind the camera records, draws up to its far edge and not past it,
   and a picture beside it draws).
 - `tests::projective_layer_readback::a_canvas_transform_with_a_perspective_row_drops_only_its_draws`
-  (§3).
+  (§3, through the recording refusal).
 - `painter::tests::projective::a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corners`
   (one `DrawItem::Filter` with one `ImageFilterPass::Projective`; its output support is the
   projected corners' box grown by at most 6 px; its input frame exceeds the card's 200 x 100
   device pixels; the frame graph gives it a stage) and
   `painter::tests::projective::a_layer_seen_edge_on_records_nothing_and_fails_nothing`.
+- §1's reading by everything but the engine: `a_box_under_two_turns_is_answered_where_it_is_drawn` and
+  `a_hit_under_two_turns_reads_the_point_drawn_there` (`crates/flui-rendering/tests/nested_turns.rs`),
+  `a_text_under_two_turns_is_judged_on_the_fill_it_is_drawn_on` (`tests/text_contrast.rs`), and in
+  `flui-objects` `a_transform_of_no_depth_shows_and_hits_its_child`.
 - `filters::resample::homography` tests (bounds cut at the camera plane, nothing for a rect wholly
   behind it, the largest scale where the card nears the camera, a folded plane is no homography)
   and `record::plane_map` tests (a planar matrix passes unchanged, a turn about X flattens to its

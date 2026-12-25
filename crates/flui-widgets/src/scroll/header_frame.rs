@@ -12,6 +12,7 @@
 
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_objects::HeaderFrameRecord;
 pub use flui_objects::HeaderLayout;
 use flui_view::prelude::*;
@@ -33,6 +34,7 @@ use flui_view::{InheritedView, impl_inherited_view};
 pub struct HeaderFrame {
     layout: Option<HeaderLayout>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl HeaderFrame {
@@ -71,7 +73,7 @@ impl InheritedView for HeaderFrame {
     }
 }
 
-impl_inherited_view!(HeaderFrame);
+impl_inherited_view!(HeaderFrame, site = site);
 
 /// The state behind a child-sized header: the record its render object
 /// writes and the wake that rebuilds the header when the record changes.
@@ -124,6 +126,7 @@ impl HeaderFrameState {
         HeaderFrame {
             layout: self.record.layout(),
             child: child.clone(),
+            site: CreationSite::here(),
         }
         .into_view()
         .boxed()

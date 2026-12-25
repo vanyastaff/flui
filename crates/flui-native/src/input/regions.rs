@@ -60,7 +60,7 @@ impl ProjectedInputRegions {
     /// a call made from there projects against it, and the commit after is
     /// one step, the last word. `true` when the OS is to be handed the set
     /// now ([`sent`](Self::sent)).
-    #[cfg(any(test, target_os = "macos", target_os = "ios", target_os = "android"))]
+    #[cfg(any(test, apple_host, target_os = "android"))]
     pub(crate) fn update_in<S>(
         cell: &std::cell::RefCell<S>,
         projection: impl Fn(&mut S) -> &mut Self,
@@ -122,15 +122,7 @@ impl ProjectedInputRegions {
     /// The device-pixel regions the OS was last handed: what the Win32 window
     /// answers its hit test from, the AppKit, X11 and Wayland windows a
     /// press, and the Android window the exclusion rectangles it posts.
-    #[cfg(any(
-        test,
-        windows,
-        target_os = "macos",
-        target_os = "ios",
-        x11_host,
-        wayland_host,
-        target_os = "android"
-    ))]
+    #[cfg(any(test, windows, apple_host, linux_host, target_os = "android"))]
     #[must_use]
     pub(crate) fn sent(&self) -> &[DeviceInputRegion] {
         &self.sent
@@ -155,7 +147,7 @@ fn project(region: InputRegion, ratio: DevicePixelRatio) -> Option<DeviceInputRe
     }
 }
 
-#[cfg(any(test, x11_host, wayland_host))]
+#[cfg(any(test, linux_host))]
 pub(crate) mod presses;
 
 #[cfg(test)]

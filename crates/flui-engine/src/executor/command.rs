@@ -7,13 +7,14 @@
 use std::fmt;
 
 use flui_foundation::{
-    FrameEpoch, PresentationAddress, SurfaceGeneration, geometry::DeviceSize,
+    DebugOverlays, FrameEpoch, PresentGrant, PresentationAddress, SurfaceGeneration, SwapMode,
+    geometry::{DeviceRect, DeviceSize},
     memory::MemoryPressureLevel,
 };
 use flui_layer::SceneSnapshot;
-use flui_platform::DisplayColor;
+use flui_platform::{DisplayColor, SubpixelOrder};
 
-use super::SlotId;
+use super::{SlotId, snapshot::SnapshotTicket};
 use crate::{FrameLatency, PendingSurface, SurfaceColor};
 
 /// How many lifecycle commands wait for the executor before a send answers
@@ -24,7 +25,8 @@ pub const LIFECYCLE_CAPACITY: usize = 64;
 ///
 /// `Attach`, `Release`, `Restore`, `Detach` and `RetryDevice` travel in order
 /// on the bounded lifecycle queue; `Frame` and `Configure` coalesce in the
-/// slot's inbox; `Trim` coalesces to the strongest level. A turn drains the lifecycle queue
+/// slot's inbox; `SetMemoryBudget` keeps its latest value; `Trim` coalesces to
+/// the strongest level. A turn drains the lifecycle queue
 /// before any inbox, so a frame never reaches a slot that is not attached yet.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -76,6 +78,9 @@ pub enum RasterCommand {
         /// What changes.
         change: SlotChange,
     },
+    /// Bounds the engine's cache and transient GPU memory at `budget` bytes,
+    /// or restores the window-derived bound when `None` (ADR-0461 §3).
+    SetMemoryBudget(Option<u64>),
     /// Give back GPU memory the next frames can rebuild, before the next frame.
     Trim(MemoryPressureLevel),
     /// Adopt `device` in place of the context's device. The owner sends it
@@ -92,6 +97,29 @@ pub enum RasterCommand {
         /// The device the probe answered.
         device: crate::device::GpuDevice,
     },
+    /// Register `draws`' fragment program so its pipelines are compiled ahead
+    /// of the frames and retained across critical memory trims and device
+    /// rebuilds (ADR-0456 §1).
+    RegisterFragmentProgram {
+        /// The program and the blend modes and geometries its draws use.
+        draws: crate::ProgramDraws,
+    },
+    /// Drop `program`'s registration and the pipelines it kept (ADR-0456 §1).
+    UnregisterFragmentProgram {
+        /// The program to unregister.
+        program: flui_painting::paint::FragmentProgram,
+    },
+    /// Copy `slot`'s retained working image (or `region` of it, clipped to the
+    /// image) into a staging buffer without drawing a frame, answering `ticket`
+    /// once into the slot's snapshot answer record (ADR-0472 §1, §2).
+    Snapshot {
+        /// The slot whose retained image is copied.
+        slot: SlotId,
+        /// The owner-minted ticket this snapshot answers.
+        ticket: SnapshotTicket,
+        /// Sub-region in device pixels; `None` copies the whole image.
+        region: Option<DeviceRect>,
+    },
 }
 
 impl RasterCommand {
@@ -104,8 +132,13 @@ impl RasterCommand {
             | Self::Restore { slot, .. }
             | Self::Detach { slot }
             | Self::Frame { slot, .. }
-            | Self::Configure { slot, .. } => Some(*slot),
-            Self::Trim(_) | Self::RetryDevice { .. } => None,
+            | Self::Configure { slot, .. }
+            | Self::Snapshot { slot, .. } => Some(*slot),
+            Self::SetMemoryBudget(_)
+            | Self::Trim(_)
+            | Self::RetryDevice { .. }
+            | Self::RegisterFragmentProgram { .. }
+            | Self::UnregisterFragmentProgram { .. } => None,
         }
     }
 }
@@ -144,14 +177,16 @@ impl SlotTarget {
 ///
 /// ```
 /// use flui_engine::executor::{SlotConfig, SlotVisibility};
-/// use flui_engine::{FrameLatency, SurfaceColor};
+/// use flui_engine::{FrameLatency, SurfaceColor, SwapMode};
 ///
 /// let config = SlotConfig::new()
 ///     .visibility(SlotVisibility::Shown)
 ///     .surface_color(SurfaceColor::Srgb8)
 ///     .display_color(None)
-///     .frame_latency(FrameLatency::Low);
+///     .frame_latency(FrameLatency::Low)
+///     .swap_mode(SwapMode::Newest);
 /// assert_eq!(config.frame_latency, FrameLatency::Low);
+/// assert_eq!(config.swap_mode, SwapMode::Newest);
 /// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -166,10 +201,25 @@ pub struct SlotConfig {
     /// How many frames a window slot's swapchain holds ahead of the display
     /// (ADR-0347).
     pub frame_latency: FrameLatency,
+    /// How a window slot's frames reach the screen: the mode its surface is
+    /// configured with is this request resolved against what the surface
+    /// offers (ADR-0462 §1). An offscreen slot ignores it.
+    pub swap_mode: SwapMode,
+    /// Whether the window can draw a material behind its content: its
+    /// capabilities report the material available, on this platform, device
+    /// and host. A window slot then asks its
+    /// surface for premultiplied alpha, chosen once when the surface is
+    /// attached, so a transparent background shows the material (ADR-0469
+    /// §3). An offscreen slot ignores it.
+    pub may_show_material: bool,
+    /// Post-composition debug overlays enabled on the slot at attach
+    /// (ADR-0459 §4).
+    pub debug_overlays: DebugOverlays,
 }
 
 impl SlotConfig {
-    /// A slot that starts shown, in sRGB, at balanced latency.
+    /// A slot that starts shown, in sRGB, at balanced latency, paced by the
+    /// display, without a material or debug overlays.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -177,7 +227,32 @@ impl SlotConfig {
             surface_color: SurfaceColor::Srgb8,
             display_color: None,
             frame_latency: FrameLatency::Balanced,
+            swap_mode: SwapMode::Paced,
+            may_show_material: false,
+            debug_overlays: DebugOverlays::NONE,
         }
+    }
+
+    /// The configuration drawing `debug_overlays` after composition.
+    #[must_use]
+    pub const fn debug_overlays(mut self, debug_overlays: DebugOverlays) -> Self {
+        self.debug_overlays = debug_overlays;
+        self
+    }
+
+    /// The configuration asking for `swap_mode`.
+    #[must_use]
+    pub const fn swap_mode(mut self, swap_mode: SwapMode) -> Self {
+        self.swap_mode = swap_mode;
+        self
+    }
+
+    /// The configuration of a window that can draw a material behind its
+    /// content when `may_show_material`.
+    #[must_use]
+    pub const fn may_show_material(mut self, may_show_material: bool) -> Self {
+        self.may_show_material = may_show_material;
+        self
     }
 
     /// The configuration with `visibility`.
@@ -222,9 +297,20 @@ pub enum SlotChange {
     /// the window moved to another display (ADR-0256 §6). An offscreen slot
     /// ignores it.
     DisplayColor(DisplayColor),
+    /// How the stripes of the window's pixels stand from now on, for its text to take where the
+    /// place under it is opaque; `None` for a window whose text is grayscale: its display has
+    /// none, the user wants none, or its pixels are not the display's one to one (ADR-0528 §4).
+    /// An offscreen slot ignores it.
+    Subpixels(Option<SubpixelOrder>),
     /// How many frames the window's swapchain holds ahead of the display. An
     /// offscreen slot ignores it.
     FrameLatency(FrameLatency),
+    /// How the window's frames reach the screen from now on (ADR-0462). An
+    /// offscreen slot ignores it.
+    SwapMode(SwapMode),
+    /// Post-composition debug overlays drawn on the slot from now on
+    /// (ADR-0459 §4).
+    DebugOverlays(DebugOverlays),
 }
 
 /// Whether a slot's presentation reaches the screen: the window's visible,
@@ -412,6 +498,33 @@ pub struct FrameOutcome {
     pub panicked: bool,
     /// Raster and GPU work counters when the frame rendered on a GPU backend.
     pub counters: Option<crate::frame::protocol::RasterCounters>,
+    /// The kind of the first GPU error the frame's own work raised, when the
+    /// device refused it (ADR-0460 §2): the frame was neither committed nor
+    /// presented, and `status` is the retry, failure or device loss its
+    /// slot's streak of such frames gave it. The host hands it to the runtime,
+    /// which reports it as the frame's failure.
+    pub fault: Option<flui_foundation::GpuFault>,
+    /// The present mode the frame was presented with and the mode asked for
+    /// (ADR-0462 §3), for a frame that settled [`FrameStatus::Presented`] on a
+    /// window slot; `None` for any other status and for an offscreen slot.
+    pub grant: Option<PresentGrant>,
+}
+
+/// The late correction of a frame that had already settled optimistically as
+/// shown before its asynchronous GPU error scope reported a fault (browser
+/// WebGPU, ADR-0460 §1, §2).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LateFrameFault {
+    /// The presentation the frame was stamped for.
+    pub address: PresentationAddress,
+    /// The frame's epoch.
+    pub epoch: FrameEpoch,
+    /// What §2's escalation made of the frame (`Retry`, `Failed`, or
+    /// `DeviceLost`).
+    pub status: FrameStatus,
+    /// The kind of the first GPU error the frame's work raised.
+    pub fault: flui_foundation::GpuFault,
 }
 
 pub(crate) use flui_foundation::GpuFrameTime;
@@ -419,7 +532,8 @@ pub(crate) use flui_foundation::GpuFrameTime;
 /// Whether the executor still takes commands (ADR-0305 §9).
 ///
 /// An inline executor stops only by shutting down; a raster thread also
-/// dies, when it does not answer within [`DETACH_DEADLINE`].
+/// dies, when its owner waits for it and it gets nothing done for
+/// [`WEDGED_AFTER`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ExecutorHealth {
@@ -429,8 +543,9 @@ pub enum ExecutorHealth {
     /// [`FrameStatus::Failed`], and every send answers
     /// [`RasterSendError::Gone`].
     ShutDown,
-    /// Its raster thread did not answer within [`DETACH_DEADLINE`], or ended
-    /// without an executor: every send answers [`RasterSendError::Gone`], and
+    /// Its raster thread got nothing done for [`WEDGED_AFTER`] while its owner
+    /// waited, or ended without an executor: every send answers
+    /// [`RasterSendError::Gone`], and
     /// the owner's sender settles every frame still pending in an inbox
     /// [`FrameStatus::Failed`] at its next drain, since the thread no longer
     /// can; a frame queued behind a render the wedged thread holds settles
@@ -442,11 +557,17 @@ pub enum ExecutorHealth {
     Died,
 }
 
-/// How long an owner waits for a raster thread to answer an attach, a detach
-/// or a stop before it marks the executor [`ExecutorHealth::Died`]: above
-/// wgpu's one-second acquire timeout, so one slow acquire is not a wedge
-/// (ADR-0305 §9).
-pub const DETACH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a raster thread gets nothing done before an owner that waits for it
+/// (an attach, a detach, the stop) marks the executor [`ExecutorHealth::Died`]
+/// (ADR-0305 §9). A thread that draws for longer is slow: each call of the
+/// backend that returns, and each pipeline a frame builds or waits for, starts the
+/// time again.
+///
+/// Meant to be above what one call takes that still returns: a surface's acquire
+/// waits one second, and Windows resets a GPU that hangs once it finds one busy for
+/// two ([`TdrDelay`](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/tdr-registry-keys)),
+/// after which the call fails and the executor rebuilds the device.
+pub const WEDGED_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What went wrong on a raster thread, for its owner to report as it reports
 /// a device's failure ([`RasterSender::take_executor_failure`]).
@@ -455,10 +576,11 @@ pub const DETACH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExecutorFailure {
-    /// The thread did not answer within the deadline: the executor died.
-    #[error("the raster thread did not answer within {waited:?}; rendering stopped")]
+    /// The thread got nothing done while the owner waited for it: the executor
+    /// died.
+    #[error("the raster thread got nothing done in {waited:?}; rendering stopped")]
     Wedged {
-        /// How long the owner waited.
+        /// How long the owner waited since the last thing it got done.
         waited: std::time::Duration,
     },
     /// Code the executor does not own panicked outside a slot's own command
@@ -475,90 +597,5 @@ pub enum ExecutorFailure {
 
 static_assertions::assert_impl_all!(ExecutorFailure: std::error::Error, Send, Sync, std::any::Any);
 
-/// What a backend did with the frame it was handed.
-///
-/// A three-state answer rather than a `bool`, because the two ways a frame
-/// fails to reach `present()` are not the same event and have opposite
-/// consequences for the caller's pacing:
-///
-/// - [`NoDamage`](Self::NoDamage): nothing was owed, so the loop may park.
-/// - [`NotShown`](Self::NotShown): content was owed and could not be put on
-///   screen, so the caller retries rather than counting the frame done.
-///
-/// # Examples
-///
-/// ```
-/// use flui_engine::executor::PresentOutcome;
-///
-/// assert!(PresentOutcome::Presented.is_presented());
-/// assert!(!PresentOutcome::NoDamage.is_withheld());
-/// assert!(PresentOutcome::NotShown.is_withheld());
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "every site that classifies a frame names each disposition, and a new one must not compile until each does"
-)]
-pub enum PresentOutcome {
-    /// The frame reached `present()`.
-    Presented,
-    /// Nothing was owed: the backend had no damage to paint.
-    NoDamage,
-    /// Content was owed and could not be shown (occluded, released, or unwound).
-    NotShown,
-}
-
-impl PresentOutcome {
-    /// Whether the frame reached the screen.
-    #[must_use]
-    pub const fn is_presented(self) -> bool {
-        matches!(self, Self::Presented)
-    }
-
-    /// Whether the frame owed content it never managed to show, and so
-    /// needs a retry rather than being counted as finished.
-    #[must_use]
-    pub const fn is_withheld(self) -> bool {
-        matches!(self, Self::NotShown)
-    }
-
-    /// Whether the executor hands the frame's raster counters to the owner:
-    /// a frame that reached the screen or owed nothing. A backend makes a
-    /// report of the painter's work only for such a frame, so the work of
-    /// one that was not shown waits for the next delivered report.
-    pub(crate) const fn delivers_counters(self) -> bool {
-        matches!(self, Self::Presented | Self::NoDamage)
-    }
-}
-
-/// Whether a lent render keeps or clears fonts registered by earlier lent scenes.
-///
-/// # Examples
-///
-/// ```
-/// use flui_engine::executor::FontReset;
-///
-/// assert_eq!(FontReset::default(), FontReset::Keep);
-/// assert!(!FontReset::Keep.should_reset());
-/// assert!(FontReset::Reset.should_reset());
-/// ```
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "font state on a lent render is either kept or reset"
-)]
-pub enum FontReset {
-    /// Retain fonts registered by earlier lent scenes.
-    #[default]
-    Keep,
-    /// Clear fonts registered by earlier lent scenes before rendering.
-    Reset,
-}
-
-impl FontReset {
-    /// Whether fonts from earlier lent scenes should be cleared.
-    #[must_use]
-    pub const fn should_reset(self) -> bool {
-        matches!(self, Self::Reset)
-    }
-}
+pub use crate::frame::PresentOutcome;
+pub use crate::surface::FontReset;

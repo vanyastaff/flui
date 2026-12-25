@@ -5,6 +5,7 @@ use flui_view::LifecycleContext;
 use std::rc::Rc;
 
 use flui_animation::{Animation, ProxyAnimation};
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::RelativeRect;
 use flui_objects::RenderAnimatedInset;
 use flui_painting::paint::Clip;
@@ -46,15 +47,19 @@ pub struct PositionedTransition {
     rect: Rc<dyn Animation<RelativeRect>>,
     clip_behavior: Clip,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl PositionedTransition {
     /// A positioned transition driven by `rect`, placing `child`.
+    #[track_caller]
     pub fn new(rect: Rc<dyn Animation<RelativeRect>>, child: impl IntoView) -> Self {
         Self {
             rect,
             clip_behavior: Clip::HardEdge,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

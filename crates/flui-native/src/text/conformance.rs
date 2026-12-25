@@ -24,13 +24,13 @@ use flui_platform::text::store::{TextStore, TextStoreHost};
 
 /// A field focused on the Linux hosts' text input client, with a seat's
 /// `zwp_text_input_v3` in its window.
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub struct TextInputV3 {
     client: Rc<crate::text::linux::text_input::TextInputClient>,
     wire: Rc<v3::Wire>,
 }
 
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 impl TextInputV3 {
     /// A client serving `store`, its seat's text input entered and enabled.
     #[must_use]
@@ -67,23 +67,28 @@ impl TextInputV3 {
     }
 }
 
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 mod v3 {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use flui_foundation::geometry::Bounds;
 
-    use crate::text::linux::text_input::{ChangeCause, ContentType, TextInputWire};
+    use crate::text::linux::text_input::{ChangeCause, ContentType, LastWord, TextInputWire};
 
     /// A seat's text input that takes the client's requests and counts its
     /// commits, as the compositor's serial does.
     #[derive(Default)]
     pub(super) struct Wire {
         commits: Cell<u32>,
+        last_word: RefCell<LastWord>,
     }
 
     impl TextInputWire for Wire {
         fn enable(&self) {}
+
+        fn enable_resets(&self) -> bool {
+            true
+        }
 
         fn disable(&self) {}
 
@@ -102,6 +107,10 @@ mod v3 {
 
         fn commits(&self) -> u32 {
             self.commits.get()
+        }
+
+        fn last_word(&self) -> &RefCell<LastWord> {
+            &self.last_word
         }
     }
 }
@@ -176,7 +185,7 @@ mod appkit {
     }
 }
 
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 impl std::fmt::Debug for TextInputV3 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextInputV3").finish_non_exhaustive()
@@ -208,23 +217,13 @@ impl AndroidMirror {
     #[must_use]
     pub fn focus(store: Rc<dyn TextStore>) -> Self {
         use crate::text::android::ime::{Change, EditorInfo, Ledger, Mirror};
-        use flui_platform::text::store::{LockGrant, LockTiming};
 
         let ledger = Rc::new(Ledger::default());
         let editor = EditorInfo::of(store.status());
-        let read = Rc::new(std::cell::RefCell::new(None));
-        let (out, publisher) = (Rc::clone(&read), Rc::clone(&ledger));
-        let _granted = store
-            .request_lock(
-                LockGrant::read(move |session| {
-                    *out.borrow_mut() = Some(publisher.publish(session, Change::Focus, editor));
-                }),
-                LockTiming::Sync,
-            )
-            .expect("BUG: the table focuses a free store, which grants a sync read");
-        let snapshot = read
-            .take()
-            .expect("BUG: a granted sync read has run when the grant returns");
+        let publisher = Rc::clone(&ledger);
+        let snapshot = store
+            .read_now(move |session| publisher.publish(session, Change::Focus, editor))
+            .expect("BUG: the table focuses a free store, which reads at once");
         let mut mirror = Mirror::default();
         let _install = mirror.install(&snapshot);
         Self {
@@ -343,21 +342,14 @@ impl WebTextarea {
     /// When the store refuses a synchronous read, which a free store grants.
     #[must_use]
     pub fn focus(store: Rc<dyn TextStore>) -> Self {
-        use flui_platform::text::store::{LockGrant, LockTiming};
-
-        let read = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let out = Rc::clone(&read);
-        let _granted = store
-            .request_lock(
-                LockGrant::read(move |session| {
-                    *out.borrow_mut() = crate::text::ime::document_text(session)
-                        .encode_utf16()
-                        .collect();
-                }),
-                LockTiming::Sync,
-            )
-            .expect("BUG: the table focuses a free store, which grants a sync read");
-        let mirror = crate::text::web::ime::FieldValue::of(&read.take(), false);
+        let text: Vec<u16> = store
+            .read_now(|session| {
+                crate::text::ime::document_text(session)
+                    .encode_utf16()
+                    .collect()
+            })
+            .expect("BUG: the table focuses a free store, which reads at once");
+        let mirror = crate::text::web::ime::FieldValue::of(&text, false);
         Self {
             store,
             mirror: std::cell::RefCell::new(mirror),

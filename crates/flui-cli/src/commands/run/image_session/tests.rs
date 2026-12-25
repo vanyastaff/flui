@@ -29,7 +29,7 @@ fn session(fixture: &Fixture) -> ImageSession {
         None,
         None,
         Vec::new(),
-        false,
+        super::AppAsks::default(),
     );
     assert_eq!(
         session.recorder,

@@ -3,20 +3,19 @@
 //! category locales, GNOME's clock format, Foundation's locale and calendar,
 //! Android's calendar and the browser's `Intl` week info.
 
-#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
+#[cfg(any(windows, apple_host, test))]
 use flui_platform::NumberingSystem;
 #[cfg(any(linux_host, test))]
 use flui_platform::RegionalFormats;
 #[cfg(any(
     windows,
-    target_os = "macos",
-    target_os = "ios",
+    apple_host,
     target_os = "android",
     target_arch = "wasm32",
     test
 ))]
 use flui_platform::Weekday;
-#[cfg(any(windows, linux_host, target_os = "macos", target_os = "ios", test))]
+#[cfg(any(windows, linux_host, apple_host, test))]
 use flui_platform::{HourCycle, Locale, MeasurementSystem, RegionOverride};
 
 /// `LOCALE_IFIRSTDAYOFWEEK`: `0` is Monday through `6`, Sunday.
@@ -39,7 +38,7 @@ pub(crate) fn windows_measurement(value: &str) -> Option<MeasurementSystem> {
 /// The hour cycle a time pattern writes its hours in: `h` 1 to 12, `H` 0 to
 /// 23, `K` 0 to 11 and `k` 1 to 24, outside quoted literals. A pattern without
 /// hours has none.
-#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
+#[cfg(any(windows, apple_host, test))]
 pub(crate) fn hour_cycle_of_pattern(pattern: &str) -> Option<HourCycle> {
     let mut quoted = false;
     for unit in pattern.chars() {
@@ -101,7 +100,7 @@ pub(crate) fn windows_numbering(
 
 /// `NSCalendar.firstWeekday` and `java.util.Calendar.getFirstDayOfWeek`: `1`
 /// is Sunday through `7`, Saturday.
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", test))]
+#[cfg(any(apple_host, target_os = "android", test))]
 pub(crate) fn sunday_first_weekday(day: usize) -> Option<Weekday> {
     let from_sunday = day.checked_sub(1).filter(|&index| index < 7)?;
     Weekday::ALL.get((from_sunday + 6) % 7).copied()
@@ -115,7 +114,7 @@ pub(crate) fn iso_weekday(day: u8) -> Option<Weekday> {
 }
 
 /// `NSLocaleMeasurementSystem`: `Metric`, `U.S.` or `U.K.`.
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) fn apple_measurement(value: &str) -> Option<MeasurementSystem> {
     match value {
         "Metric" => Some(MeasurementSystem::Metric),
@@ -128,7 +127,7 @@ pub(crate) fn apple_measurement(value: &str) -> Option<MeasurementSystem> {
 /// The numbering system an ICU locale identifier's `numbers` keyword names,
 /// as Foundation spells the user's choice: `ar_SA@numbers=latn`, keywords
 /// separated by `;`.
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) fn icu_numbering(identifier: &str) -> Option<NumberingSystem> {
     let (_, keywords) = identifier.split_once('@')?;
     keywords
@@ -141,7 +140,7 @@ pub(crate) fn icu_numbering(identifier: &str) -> Option<NumberingSystem> {
 /// The region whose formats apply when it is not the region of the first
 /// preferred language, as the formats locale names it. Without a region, or
 /// when it is the language's own, there is no override.
-#[cfg(any(windows, linux_host, target_os = "macos", target_os = "ios", test))]
+#[cfg(any(windows, linux_host, apple_host, test))]
 pub(crate) fn region_override(
     formats_region: Option<&str>,
     first_language: Option<&Locale>,

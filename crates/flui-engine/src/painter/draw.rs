@@ -38,6 +38,11 @@ impl super::FramePainter {
             rect,
             paint
         );
+        if self.draw_mask_blurred_shader(rect, is_stroke(paint), paint, |painter, mask| {
+            painter.draw_path(&flui_painting::paint::Path::rectangle(rect), mask);
+        }) {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -50,16 +55,30 @@ impl super::FramePainter {
 
     /// Draw a filled or stroked rounded rectangle.
     ///
-    /// `rrect` carries the axis-aligned bounds and per-corner radii.  The
-    /// shape is batched as a `RectInstance` with the corner radii encoded;
-    /// the SDF evaluator in `rect_instanced.wgsl` clips to the rounded
-    /// boundary in the fragment shader, so no tessellation is needed for
-    /// simple rounded rects.
+    /// `rrect` carries the axis-aligned bounds and per-corner radii. A solid
+    /// `SrcOver` fill is batched as a `RectInstance` when its corners are
+    /// circular and no longer than half the shorter side, and as an
+    /// `EllipticalRectInstance` otherwise; the SDF evaluator in
+    /// `rect_instanced.wgsl` or `rect_elliptical.wgsl` cuts the rounded
+    /// boundary in the fragment shader, so no tessellation is needed. A solid
+    /// `SrcOver` stroke takes the same instances: a `RectInstance` band on
+    /// circular corners, an `EllipticalRectInstance` on any other corners
+    /// that are all rounded or under a round join (ADR-0427 §1).
     pub(crate) fn draw_rrect(
         &mut self,
         rrect: flui_foundation::geometry::RRect,
         paint: &flui_painting::paint::Paint,
     ) {
+        if self.draw_mask_blurred_shader(
+            rrect.bounding_rect(),
+            is_stroke(paint),
+            paint,
+            |painter, mask| {
+                painter.draw_path(&flui_painting::paint::Path::from_rrect(rrect), mask);
+            },
+        ) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -75,6 +94,19 @@ impl super::FramePainter {
         rsuperellipse: flui_foundation::geometry::RSuperellipse,
         paint: &flui_painting::paint::Paint,
     ) {
+        if self.draw_mask_blurred_shader(
+            rsuperellipse.outer_rect(),
+            is_stroke(paint),
+            paint,
+            |painter, mask| {
+                painter.draw_path(
+                    &flui_painting::paint::Path::from_rsuperellipse(rsuperellipse),
+                    mask,
+                );
+            },
+        ) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -104,6 +136,24 @@ impl super::FramePainter {
             radius,
             paint
         );
+        let r = f64::from(radius);
+        if r > 0.0
+            && self.draw_mask_blurred_shader(
+                flui_foundation::geometry::Rect::from_ltrb(
+                    center.x - r,
+                    center.y - r,
+                    center.x + r,
+                    center.y + r,
+                ),
+                is_stroke(paint),
+                paint,
+                |painter, mask| {
+                    painter.draw_path(&flui_painting::paint::Path::circle(center, r), mask);
+                },
+            )
+        {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -131,6 +181,11 @@ impl super::FramePainter {
             rect,
             paint
         );
+        if self.draw_mask_blurred_shader(rect, is_stroke(paint), paint, |painter, mask| {
+            painter.draw_path(&flui_painting::paint::Path::oval(rect), mask);
+        }) {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -186,10 +241,13 @@ impl super::FramePainter {
 
     /// Draw a double rounded rectangle (annular ring / bordered shape).
     ///
-    /// Renders the area between `outer` and `inner` rounded rectangles.
-    /// Typical use: a border or ring where `inner` carves out the fill.
-    /// Both shapes must be coaxial (same center); the behaviour is undefined
-    /// if `inner` extends beyond `outer`.
+    /// Renders `outer` less `inner`. A solid `SrcOver` fill whose inner shape
+    /// is the outer one's concentric band on circular corners is a
+    /// `RectInstance`, and such a band the `RectInstance` refuses (fitted
+    /// sides of unequal width, or sides too thin to stay apart) tessellates;
+    /// any other ring whose inner shape provably nests in the outer one is an
+    /// `EllipticalRectInstance`; the rest tessellate the difference
+    /// (ADR-0427 §1).
     pub(crate) fn draw_drrect(
         &mut self,
         outer: flui_foundation::geometry::RRect,
@@ -233,6 +291,15 @@ impl super::FramePainter {
             p2,
             paint
         );
+        // A line is a stroke whatever the paint's style.
+        if self.draw_mask_blurred_shader(
+            flui_foundation::geometry::Rect::from_ltrb(p1.x, p1.y, p2.x, p2.y),
+            true,
+            paint,
+            |painter, mask| painter.draw_line(p1, p2, mask),
+        ) {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -243,8 +310,22 @@ impl super::FramePainter {
         batcher.draw_line(&mut target, state, p1, p2, paint);
     }
 
+    /// Whether a stroked draw under `paint` and the current transform and clip
+    /// classifies as [`crate::device::samples::SingleCoverage::Required`]
+    /// (ADR-0481 §1).
+    pub(crate) fn stroke_requires_single_coverage(
+        &self,
+        paint: &flui_painting::paint::Paint,
+    ) -> bool {
+        crate::record::batches::DrawBatcher::stroke_requires_single_coverage(
+            paint,
+            &self.state,
+            self.blends,
+        )
+    }
+
     /// Draws a shaped paragraph with its top-left at `position` (local
-    /// pixels); `color` paints every glyph without a span colour of its own.
+    /// pixels); `fill` paints every glyph without a fill of its own.
     ///
     /// Glyphs are placed under the current transform, clip, and opacity and
     /// recorded into the current segment like any other primitive; bitmaps
@@ -253,15 +334,16 @@ impl super::FramePainter {
         &mut self,
         paragraph: &flui_painting::ShapedParagraph,
         position: flui_foundation::geometry::Point<f64>,
-        color: flui_painting::styling::Color,
+        fill: impl Into<flui_painting::GlyphFill>,
     ) {
+        let fill = fill.into();
         tracing::trace!(
             lines = paragraph.line_count(),
             ?position,
-            ?color,
+            ?fill,
             "FramePainter::draw_paragraph"
         );
-        let cull = self.glyph_cull();
+        let how = self.glyph_draw(crate::record::batches::GlyphInk::Text);
         let super::RecordBorrows {
             mut target,
             state,
@@ -274,9 +356,8 @@ impl super::FramePainter {
             glyph_atlas,
             paragraph,
             position,
-            color,
-            crate::record::batches::GlyphInk::Text,
-            cull,
+            &fill,
+            how,
         );
     }
 
@@ -308,7 +389,7 @@ impl super::FramePainter {
         if let Some(spec) = blur.clone() {
             self.save_layer_with_image_filter(spec);
         }
-        let cull = self.glyph_cull();
+        let how = self.glyph_draw(crate::record::batches::GlyphInk::Silhouette);
         let super::RecordBorrows {
             mut target,
             state,
@@ -321,9 +402,8 @@ impl super::FramePainter {
             glyph_atlas,
             paragraph,
             position,
-            color,
-            crate::record::batches::GlyphInk::Silhouette,
-            cull,
+            &flui_painting::GlyphFill::Color(color),
+            how,
         );
         if blur.is_some() {
             self.restore_layer();
@@ -332,64 +412,86 @@ impl super::FramePainter {
 
     /// Draw an arbitrary path.
     ///
-    /// Known rounded rectangles and rounded superellipses with circular corners
-    /// use the direct SDF shape route for antialiased `SrcOver` fills without
-    /// shaders. Other geometry and paint semantics retain the path route below.
+    /// A plain fill (antialiased, `SrcOver`, no shader) of a path made as one
+    /// shape is the draw of that shape (`record::path_shape::PathShape`): a
+    /// rectangle, an oval, a rounded rectangle, or a rounded superellipse with
+    /// circular corners. A gradient or solid shader fill (antialiased,
+    /// `SrcOver`, no mask filter) of a non-empty rectangle or a rounded
+    /// rectangle also dispatches through `draw_rect` or `draw_rrect`. Any other
+    /// path, and any other paint of such a path, takes the path route below.
     ///
-    /// The path is tessellated by lyon into a triangle mesh for filled paths or
-    /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
+    /// An anti-aliased fill in a colour or a gradient is drawn as tiles of its
+    /// contour at one sample (ADR-0512, ADR-0522), a stroke as the tiles of its
+    /// outline (ADR-0520). A path the tiles refuse, one whose paint sets
+    /// `Paint::shares_edges` and one with an image are cut into triangles by
+    /// lyon and drawn at four samples. For `SrcOver` blend mode the mesh
     /// is accumulated in the current `DrawSegment`; for advanced (dst-read)
-    /// blend modes the tessellated segment is isolated into a
-    /// `DrawItem::SsaaPath` so `flush_advanced_layer` can dst-read the backdrop.
+    /// blend modes the mesh is isolated into a `DrawItem::AdvancedShape` so
+    /// `flush_advanced_shape` can dst-read the backdrop.
     ///
     /// Tessellation quality is governed by the current CTM scale (see
     /// `current_max_scale`).
+    ///
+    /// A paint with both a shader and a mask filter draws the shader through
+    /// the path's blurred coverage, as a rectangle, a rounded rectangle, a
+    /// rounded superellipse, a circle, an oval and a line do
+    /// (`draw_mask_blurred_shader`, ADR-0455 §2).
     pub fn draw_path(
         &mut self,
         path: &flui_painting::paint::Path,
         paint: &flui_painting::paint::Paint,
     ) {
-        // Material surfaces retain their exact rounded-rectangle source in
-        // Path. Keep that geometry on the direct shape route instead of
-        // creating a supersampled attachment, resolve and composite per card.
-        // Elliptical corners stay on the path route: the direct shape shader
-        // currently uses circular radii. Strokes and other Paint semantics
-        // likewise retain their existing path implementation. `Path` leaves exactly the
-        // shapes this route accepts unbuilt (`ShapeHint::may_defer`): keep them in step. A
-        // stroke, another paint or a clip of such a shape reads its curves, which each
-        // recorded clone then builds for itself.
+        if self.draw_mask_blurred_shader(
+            path.compute_bounds(),
+            is_stroke(paint),
+            paint,
+            |painter, mask| painter.draw_path(path, mask),
+        ) {
+            return;
+        }
+        // A `Material` fills its surface with the path of its shape, and a
+        // screen holds dozens of them: as a path each fill is tiles of its
+        // contour with a draw of its own, as its shape it is an analytic instance in
+        // the single-sample pass of its neighbours. A clip to the path reads
+        // the same shape, so the two end at one edge. `Path` leaves a rounded
+        // shape this route draws unbuilt (`ShapeHint::may_defer`): a stroke
+        // or another paint of it reads its curves, which each recorded clone
+        // then builds for itself. A fill that says it shares its edges is not
+        // this route's: an analytic instance covers a pixel of a shared edge
+        // as tiles do (ADR-0512 §5).
         if paint.style == flui_painting::paint::PaintStyle::Fill
             && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
             && paint.anti_alias
-            && !paint.has_shader()
+            && !paint.shares_edges
         {
-            if let Some(rrect) = path.rrect_hint()
-                && crate::record::instancing::is_direct_circular_box(
-                    rrect.bounding_rect(),
-                    [
-                        rrect.top_left,
-                        rrect.top_right,
-                        rrect.bottom_right,
-                        rrect.bottom_left,
-                    ],
+            use crate::record::path_shape::PathShape;
+            let gradient_or_solid_shader = paint.shader.as_ref().is_some_and(|shader| {
+                matches!(
+                    shader,
+                    flui_painting::paint::Shader::LinearGradient { .. }
+                        | flui_painting::paint::Shader::RadialGradient { .. }
+                        | flui_painting::paint::Shader::SweepGradient { .. }
+                        | flui_painting::paint::Shader::Solid { .. }
                 )
-            {
-                self.draw_rrect(rrect, paint);
-                return;
-            }
-            if let Some(rse) = path.rsuperellipse_hint()
-                && crate::record::instancing::is_direct_circular_box(
-                    rse.outer_rect(),
-                    [
-                        rse.tl_radius(),
-                        rse.tr_radius(),
-                        rse.br_radius(),
-                        rse.bl_radius(),
-                    ],
-                )
-            {
-                self.draw_rsuperellipse(rse, paint);
-                return;
+            });
+            if !paint.has_shader() {
+                match PathShape::of(path) {
+                    Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
+                    Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
+                    Some(PathShape::RSuperellipse(rse)) => {
+                        return self.draw_rsuperellipse(rse, paint);
+                    }
+                    Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
+                    None => {}
+                }
+            } else if gradient_or_solid_shader && paint.mask_filter.is_none() {
+                match PathShape::of(path) {
+                    Some(PathShape::Rect(rect)) if rect.width() > 0.0 && rect.height() > 0.0 => {
+                        return self.draw_rect(rect, paint);
+                    }
+                    Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
+                    _ => {}
+                }
             }
         }
         let super::RecordBorrows {
@@ -402,11 +504,6 @@ impl super::FramePainter {
     }
 
     /// Draw an image with an explicit blend mode.
-    ///
-    /// Pass `BlendMode::SrcOver` for the default compositing behaviour (byte-identical
-    /// to the path before advanced-blend support).  When `blend_mode.is_advanced()`
-    /// the draw is isolated into a
-    /// `DrawItem::AdvancedShape` so `flush_advanced_layer` can dst-read the backdrop.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn draw_image(
         &mut self,
@@ -423,7 +520,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_image(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             dst_rect,
             blend_mode,
@@ -433,8 +530,8 @@ impl super::FramePainter {
     /// Draw an in-bounds texel region under the current affine transform.
     ///
     /// Filtering applies to decoded straight channels before Paint tint/alpha.
-    /// Invalid geometry or nonfinite filter coefficients omit the complete
-    /// operation; quota failures remain sticky.
+    /// Invalid geometry omits the complete operation; quota failures remain
+    /// sticky.
     #[expect(
         clippy::too_many_arguments,
         reason = "The source rectangle and optional fitted tile preserve the recorded image operation"
@@ -458,7 +555,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_image_region(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             src,
             dst,
@@ -485,7 +582,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_image_nine_slice_painted(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             centre,
             dst,
@@ -493,12 +590,15 @@ impl super::FramePainter {
         );
     }
 
+    /// Draws the sprites of `image`, each colour combined with its sprite by
+    /// `color_blend` and the result composited by `paint`'s blend mode.
     pub(crate) fn draw_atlas_painted(
         &mut self,
         image: &flui_painting::paint::Image,
         sprites: &[flui_foundation::geometry::Rect<f64>],
         transforms: &[flui_foundation::geometry::Matrix4],
         colors: Option<&[flui_painting::styling::Color]>,
+        color_blend: flui_painting::paint::BlendMode,
         paint: Option<&flui_painting::paint::Paint>,
     ) {
         let super::RecordBorrows {
@@ -510,21 +610,17 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_atlas_painted(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             sprites,
             transforms,
             colors,
-            paint.map_or(flui_painting::paint::BlendMode::SrcOver, |p| p.blend_mode),
+            color_blend,
             paint,
         );
     }
 
     /// Draw a tiled image with an explicit blend mode.
-    ///
-    /// Pass `BlendMode::SrcOver` for the default tiling behaviour.  When
-    /// `blend_mode.is_advanced()` ALL tiles are collected into ONE
-    /// `DrawItem::AdvancedShape` so every tile reads the original backdrop.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn draw_image_repeat(
         &mut self,
@@ -542,7 +638,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_image_repeat(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             dst,
             repeat,
@@ -573,7 +669,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_image_filtered(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             dst,
             filter,
@@ -610,46 +706,32 @@ impl super::FramePainter {
         batcher.draw_shadow(&mut target, state, path, color, elevation);
     }
 
-    /// Draw an analytical single-pass inner shadow clipped to `silhouette`.
-    pub(crate) fn draw_inset_shadow(
+    /// Draw the shadow of a box on `side` of its edge, at `offset`, blurred by `sigma`, in
+    /// `color` as authored.
+    pub(crate) fn draw_box_shadow(
         &mut self,
         silhouette: flui_foundation::geometry::RRect,
+        side: flui_painting::BoxShadowSide,
         offset: flui_foundation::geometry::Offset<f64>,
         sigma: flui_painting::BlurSigma,
-        spread: f64,
         color: flui_painting::styling::Color,
     ) {
-        crate::record::batches::DrawBatcher::draw_inset_shadow(
-            &mut self.current_segment,
-            &self.state,
-            silhouette,
-            offset,
-            sigma,
-            spread,
-            color,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_box_shadow(&mut target, state, (silhouette, side), offset, sigma, color);
     }
 
-    /// Draw indexed triangle geometry with per-vertex color + uv.
-    ///
-    /// # `tex_coords` parameter
-    ///
-    /// The per-vertex uv extraction IS implemented (the
-    /// `tex_coords` slice is consumed at the per-vertex loop, copied into
-    /// `Vertex::tex_coord`, and baked into the GPU vertex buffer).  What is
-    /// NOT yet wired is the **texture-binding pipeline path**:
-    /// `PipelineKey::from_paint(paint)` returns a solid-color pipeline today,
-    /// so the uv values reach the vertex shader but the fragment shader has no
-    /// texture to sample.  A textured pipeline-key variant is tracked as
-    /// follow-up work; until then `tex_coords` callers pre-populate the vertex
-    /// stream for forward-compat (the data path is correct, only the pipeline
-    /// binding is missing).
+    /// Draw `mesh` (ADR-0457 §2): a strip or a fan expands to a triangle list
+    /// here, and a mesh with texture coordinates under an image shader samples
+    /// the image, combined with its vertex colours by `blend_mode`.
     pub(crate) fn draw_vertices(
         &mut self,
-        vertices: &[flui_foundation::geometry::Point<f64>],
-        colors: Option<&[flui_painting::styling::Color]>,
-        tex_coords: Option<&[flui_foundation::geometry::Point<f64>]>,
-        indices: &[u16],
+        mesh: &flui_painting::VertexMesh,
+        blend_mode: flui_painting::paint::VertexBlendMode,
         paint: &flui_painting::paint::Paint,
     ) {
         let super::RecordBorrows {
@@ -658,15 +740,7 @@ impl super::FramePainter {
             state,
             ..
         } = self.recording();
-        batcher.draw_vertices(
-            &mut target,
-            state,
-            vertices,
-            colors,
-            tex_coords,
-            indices,
-            paint,
-        );
+        batcher.draw_vertices(&mut target, state, mesh, blend_mode, paint);
     }
 
     /// Draw a registered external texture with explicit per-draw sampling.
@@ -796,22 +870,20 @@ impl super::FramePainter {
 /// The largest device-pixel sigma a text shadow's blur is drawn with
 /// (ADR-0309 §3).
 ///
-/// The blur samples `2·⌈√3·σ⌉ + 1` texels per pixel and pass at full
-/// resolution, over the text's box grown by that radius, against the
-/// frame's effect budget. At 64 a full-width line of a 4K window costs
-/// about 6·10⁸ of the budget's 10⁹; a logical sigma of 32 is exact at a
-/// device pixel ratio of 2. A downsampled blur would lift the cap.
+/// The blur halves its input until a bounded kernel draws the sigma, over the
+/// text's box grown by its reach, against the frame's effect budget. A
+/// logical sigma of 32 is exact at a device pixel ratio of 2.
 const MAX_TEXT_SHADOW_DEVICE_SIGMA: f32 = 64.0;
 
 /// The layer filter that blurs a text shadow of `sigma` logical pixels under
 /// a transform whose largest scale is `scale`, or `None` when the shadow is
-/// drawn sharp: a zero sigma, or one the filter cannot weigh after scaling.
+/// drawn sharp: a zero sigma, or one a scale of zero leaves nothing of.
 fn text_shadow_blur(
     sigma: flui_painting::BlurSigma,
     scale: f32,
 ) -> Option<crate::record::command_ir::ImageFilterSpec> {
     let device = (sigma.get() * scale).min(MAX_TEXT_SHADOW_DEVICE_SIGMA);
-    if !(device > 0.0 && (device * device).is_normal()) {
+    if device <= 0.0 {
         return None;
     }
     let spec = crate::record::command_ir::ImageFilterSpec::Blur {
@@ -826,4 +898,9 @@ fn text_shadow_blur(
             None
         }
     }
+}
+
+/// Whether `paint` strokes the geometry it draws.
+fn is_stroke(paint: &flui_painting::paint::Paint) -> bool {
+    paint.style == flui_painting::paint::PaintStyle::Stroke
 }

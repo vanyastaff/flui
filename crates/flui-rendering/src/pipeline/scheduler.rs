@@ -10,10 +10,10 @@
 //!   holds its own clone for the callback setters; both share one notifier).
 //!
 //! **Correctness contract (the wake-on-mark invariant):**
-//! Every *new* queue entry admits one visual wake so a quiescent platform event
-//! loop can produce the frame. Canonical `commit_*` helpers complete numeric
-//! admission first; mark wrappers or the scoped owner then deliver an owned
-//! snapshot outside the notifier lock. A duplicate mark
+//! *New* queue entries admit a visual wake, one for all the marks of an update, so
+//! a quiescent platform event loop can produce the frame. Canonical `commit_*`
+//! helpers complete numeric admission first; mark wrappers or the scoped owner then
+//! deliver an owned snapshot outside the notifier lock. A duplicate mark
 //! (the frame is already scheduled) fires *no* second wake. Mid-phase marks
 //! (while a phase flag is set) route into the matching
 //! `mid_layout_marks` side queue and are drained back into `dirty` at phase
@@ -28,8 +28,7 @@
 //! RenderTree)` pair can be constructed in tests without a full
 //! `PipelineOwner`, channel, or `Arc<RwLock>` setup.
 
-use flui_foundation::RenderId;
-use rustc_hash::FxHashSet;
+use flui_foundation::{RenderId, SlotSet};
 use smallvec::smallvec;
 
 use crate::storage::RenderTree;
@@ -67,15 +66,9 @@ impl LayoutStamp {
 
 /// Identifies one of the three pipeline phases that set a phase
 /// flag.
-///
-/// Compositing does NOT have its own flag — mid-compositing marks route via
-/// [`PhaseKind::Layout`] (the compositing pass runs as part of the layout
-/// pipeline's passes). This enum models the cross-product
-/// without hiding it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PhaseKind {
     /// The layout phase, sets `is_laying_out`.
-    /// Also governs mid-compositing mark routing.
     Layout,
     /// The paint phase, sets `is_painting`.
     Paint,
@@ -108,10 +101,6 @@ pub(super) struct DirtyTracker {
     mid_layout_marks: DirtySets,
 
     /// True while `run_layout` is iterating `dirty.needs_layout`.
-    ///
-    /// Also gates mid-compositing mark routing (compositing runs inside the
-    /// layout pipeline; compositing roots selected by the canonical ancestor
-    /// walk are routed here while layout is active.
     is_laying_out: bool,
 
     /// True while `run_paint` is iterating `dirty.needs_paint`.
@@ -251,22 +240,11 @@ impl DirtyTracker {
     /// previously poisoned node earns another layout attempt exactly here.
     ///
     /// The walk is idempotent, and stops where an earlier walk already
-    /// settled the path (see [`Self::commit_needs_layout`]). Missing `RenderId`s
+    /// settled the path. Missing `RenderId`s
     /// (post-removal stale references) are silent no-ops.
     ///
-    /// Delivers a visual wake only after a new boundary entry is committed.
-    pub(super) fn mark_needs_layout(
-        &mut self,
-        tree: &mut RenderTree,
-        id: RenderId,
-        on_invalidated: &mut dyn FnMut(RenderId),
-    ) {
-        if self.commit_needs_layout(tree, id, on_invalidated) {
-            self.notify_visual_update();
-        }
-    }
-
-    /// Commit the complete invalidation walk without entering user code.
+    /// Runs no code of the host: `true` when a new boundary entry was queued,
+    /// which the caller has to wake a frame for.
     ///
     /// A walk stamps every node it passes with the current layout-walk
     /// epoch, and a later walk that reaches a stamped node stops there: the
@@ -633,77 +611,9 @@ impl DirtyTracker {
         }
     }
 
-    /// Marks compositing bits dirty and schedules the node responsible for the
-    /// update, preserving repaint-boundary transition behavior.
-    ///
-    /// Established boundaries stop at themselves, introduced or removed
-    /// boundaries walk through non-boundary ancestors, and a boundary parent
-    /// leaves its child as the responsible queued root.
-    pub(super) fn mark_needs_compositing_bits_update(
-        &mut self,
-        tree: &RenderTree,
-        node_id: RenderId,
-    ) {
-        if self.commit_needs_compositing_bits_update(tree, node_id) {
-            self.notify_visual_update();
-        }
-    }
-
-    /// Commit the compositing walk and its responsible queue root before waking.
-    pub(super) fn commit_needs_compositing_bits_update(
-        &mut self,
-        tree: &RenderTree,
-        node_id: RenderId,
-    ) -> bool {
-        let mut current = node_id;
-        loop {
-            let Some(node) = tree.get(current) else {
-                return false;
-            };
-            if node.needs_compositing_bits_update() {
-                return false;
-            }
-            node.mark_needs_compositing_bits_update();
-
-            let Some(parent_id) = tree.parent(current) else {
-                return self.schedule_compositing_root(current, node.depth() as usize);
-            };
-            let Some(parent) = tree.get(parent_id) else {
-                return self.schedule_compositing_root(current, node.depth() as usize);
-            };
-            if parent.needs_compositing_bits_update() {
-                return false;
-            }
-            if (!node.was_repaint_boundary() || !node.is_repaint_boundary_flag())
-                && !parent.is_repaint_boundary_flag()
-            {
-                current = parent_id;
-                continue;
-            }
-
-            return self.schedule_compositing_root(current, node.depth() as usize);
-        }
-    }
-
-    fn schedule_compositing_root(&mut self, node_id: RenderId, depth: usize) -> bool {
-        let target = if self.is_laying_out {
-            &mut self.mid_layout_marks.needs_compositing
-        } else {
-            &mut self.dirty.needs_compositing
-        };
-        target.push(DirtyNode::new(node_id, depth))
-    }
-
-    /// Adds a node to the semantics dirty list.
-    ///
-    /// Routes via `is_assembling_semantics`. Fires the wake on a new entry only.
-    pub(super) fn add_node_needing_semantics(&mut self, node_id: RenderId, depth: usize) {
-        if self.commit_node_needing_semantics(node_id, depth) {
-            self.notify_visual_update();
-        }
-    }
-
-    /// Admit semantics work without invoking the presentation wake.
+    /// Adds a node to the semantics dirty list of the running phase, without
+    /// waking a frame: `true` for a new entry, which the caller has to wake one
+    /// for.
     pub(super) fn commit_node_needing_semantics(
         &mut self,
         node_id: RenderId,
@@ -713,22 +623,6 @@ impl DirtyTracker {
             &mut self.mid_layout_marks.needs_semantics
         } else {
             &mut self.dirty.needs_semantics
-        };
-        target.push(DirtyNode::new(node_id, depth))
-    }
-
-    /// Admit a semantics placement mark (a transform or a translation moved
-    /// the node's subtree) without invoking the presentation wake. Routes by
-    /// phase the way [`Self::commit_node_needing_semantics`] does.
-    pub(super) fn commit_node_needing_semantics_geometry(
-        &mut self,
-        node_id: RenderId,
-        depth: usize,
-    ) -> bool {
-        let target = if self.is_assembling_semantics {
-            &mut self.mid_layout_marks.needs_semantics_geometry
-        } else {
-            &mut self.dirty.needs_semantics_geometry
         };
         target.push(DirtyNode::new(node_id, depth))
     }
@@ -745,10 +639,7 @@ impl DirtyTracker {
     /// Drains the mid-phase side queue into the active `dirty` set.
     ///
     /// Called by [`Self::exit_phase`] at the end of every phase (success and
-    /// error paths alike). Also available for external callers that need to
-    /// drain mid-marks between phase invocations without going through the full
-    /// phase-exit flow (e.g., the `PipelineOwner::drain_mid_layout_marks` API
-    /// used by `flui-app` and integration tests).
+    /// error paths alike).
     ///
     /// Returns the total entries moved across every set (informational).
     ///
@@ -761,17 +652,11 @@ impl DirtyTracker {
             .needs_layout
             .append(&mut self.mid_layout_marks.needs_layout);
         self.dirty
-            .needs_compositing
-            .append(&mut self.mid_layout_marks.needs_compositing);
-        self.dirty
             .needs_paint
             .append(&mut self.mid_layout_marks.needs_paint);
         self.dirty
             .needs_semantics
             .append(&mut self.mid_layout_marks.needs_semantics);
-        self.dirty
-            .needs_semantics_geometry
-            .append(&mut self.mid_layout_marks.needs_semantics_geometry);
         drained
     }
 
@@ -782,13 +667,13 @@ impl DirtyTracker {
     /// Evicts all entries for `removed_ids` from both `dirty` and
     /// `mid_layout_marks`. Called by `remove_render_object` before the slab
     /// slots are freed so no phase walks a freed id.
-    pub(super) fn evict(&mut self, removed_ids: &FxHashSet<RenderId>) {
+    pub(super) fn evict(&mut self, removed_ids: &SlotSet<RenderId>) {
         self.forget_layout_walks();
         self.dirty.evict(removed_ids);
         self.mid_layout_marks.evict(removed_ids);
         if self
             .blocked_layout
-            .is_some_and(|id| removed_ids.contains(&id))
+            .is_some_and(|id| removed_ids.contains(id))
         {
             self.blocked_layout = None;
         }
@@ -810,20 +695,16 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn dirty_node_count(&self) -> usize {
         self.dirty.needs_layout.len()
-            + self.dirty.needs_compositing.len()
             + self.dirty.needs_paint.len()
             + self.dirty.needs_semantics.len()
-            + self.dirty.needs_semantics_geometry.len()
     }
 
     /// Returns `true` when `dirty` has at least one entry in any queue.
     #[inline]
     pub(super) fn has_dirty_nodes(&self) -> bool {
         !self.dirty.needs_layout.is_empty()
-            || !self.dirty.needs_compositing.is_empty()
             || !self.dirty.needs_paint.is_empty()
             || !self.dirty.needs_semantics.is_empty()
-            || !self.dirty.needs_semantics_geometry.is_empty()
     }
 
     /// Returns `true` when any mid-phase marks are pending drain.
@@ -854,12 +735,6 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn paint_queue_len(&self) -> usize {
         self.dirty.needs_paint.len()
-    }
-
-    /// Returns the number of entries in the compositing dirty queue.
-    #[inline]
-    pub(super) fn compositing_queue_len(&self) -> usize {
-        self.dirty.needs_compositing.len()
     }
 
     /// Returns the number of entries in the semantics dirty queue.
@@ -904,12 +779,6 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn has_layout_work(&self) -> bool {
         !self.dirty.needs_layout.is_empty()
-    }
-
-    /// Returns `true` when the compositing queue has at least one entry.
-    #[inline]
-    pub(super) fn has_compositing_work(&self) -> bool {
-        !self.dirty.needs_compositing.is_empty()
     }
 
     /// Returns `true` when the paint queue has at least one entry.
@@ -1006,60 +875,18 @@ impl DirtyTracker {
     }
 
     // =========================================================================
-    // Sort-in-place + slice accessors (for compositing / paint / semantics)
+    // Sort-in-place + slice accessors (for paint / semantics)
     // =========================================================================
-
-    /// Sorts the compositing queue shallow-first.
-    ///
-    /// Call before borrowing the queue as a slice via
-    /// [`Self::compositing_queue_as_slice`]. Two-step idiom because the
-    /// compositing walk iterates a shared slice while deferring mutations
-    /// — sort cannot happen mid-iteration.
-    pub(super) fn sort_compositing_shallow_first(&mut self) {
-        self.dirty.needs_compositing.sort_shallow_first();
-    }
-
-    /// Returns a shared slice of the compositing queue.
-    ///
-    /// Call after [`Self::sort_compositing_shallow_first`]. The slice is
-    /// valid until the next `&mut self` operation on this tracker.
-    #[inline]
-    pub(super) fn compositing_queue_as_slice(&self) -> &[DirtyNode] {
-        self.dirty.needs_compositing.as_slice()
-    }
-
-    /// Removes entries from the paint queue whose id is in `remove_ids`, and
-    /// withdraws any composited-layer-update classification they carried.
-    ///
-    /// Used by the compositing walk's lost-boundary branch: a node that
-    /// was a repaint boundary is removed from the paint queue (the old
-    /// boundary-targeted entry) and re-enqueued at its new depth.
-    ///
-    /// The update record has to go with it. It addresses retained output the
-    /// node no longer owns, and the re-enqueue that follows walks PAST the node
-    /// to an ancestor boundary — so `mark_needs_paint`'s own withdrawal clears
-    /// the ancestor's record, never this one. Leaving it behind puts the node
-    /// in both classifications at once, which is the state `run_paint` asserts
-    /// against and, worse, the one a failed pass turns into a lost repaint.
-    pub(super) fn retain_paint_queue(&mut self, remove_ids: &rustc_hash::FxHashSet<RenderId>) {
-        self.dirty.needs_paint.retain_not_in(remove_ids);
-    }
-
-    /// Clears the compositing queue without processing it.
-    ///
-    /// Retains the Vec's backing capacity for the next frame.
-    #[inline]
-    pub(super) fn clear_compositing_queue(&mut self) {
-        self.dirty.needs_compositing.clear();
-    }
 
     /// Sorts the paint queue deep-first.
     ///
     /// Deepest-first ordering (leaves before ancestors) means boundary
     /// children emit their layers before
-    /// ancestor compositing decisions are resolved.
-    pub(super) fn sort_paint_deep_first(&mut self) {
-        self.dirty.needs_paint.sort_deep_first();
+    /// their ancestors take them in.
+    pub(super) fn sort_paint_deep_first(&mut self, tree: &RenderTree) {
+        self.dirty
+            .needs_paint
+            .sort_deep_first(|id| tree.get(id).map(|node| usize::from(node.depth())));
     }
 
     /// Clears the paint queue without processing it.
@@ -1070,22 +897,12 @@ impl DirtyTracker {
         self.dirty.needs_paint.clear();
     }
 
-    /// Sorts the semantics queue shallow-first.
-    ///
-    /// Roots dispatch before their descendants so a parent's config is
-    /// assembled before children fold into it.
-    pub(super) fn sort_semantics_shallow_first(&mut self) {
-        self.dirty.needs_semantics.sort_shallow_first();
-        self.dirty.needs_semantics_geometry.sort_shallow_first();
-    }
-
     /// Clears the semantics queue without processing it.
     ///
     /// Retains the Vec's backing capacity for the next frame.
     #[inline]
     pub(super) fn clear_semantics_queue(&mut self) {
         self.dirty.needs_semantics.clear();
-        self.dirty.needs_semantics_geometry.clear();
     }
 
     // =========================================================================
@@ -1105,23 +922,10 @@ impl DirtyTracker {
         self.dirty.needs_paint.as_slice()
     }
 
-    /// Returns the nodes needing compositing bits update.
-    #[cfg(any(test, feature = "testing"))]
-    #[inline]
-    pub(super) fn nodes_needing_compositing_bits_update(&self) -> &[DirtyNode] {
-        self.dirty.needs_compositing.as_slice()
-    }
-
     /// Returns the nodes needing semantics update.
     #[inline]
     pub(super) fn nodes_needing_semantics(&self) -> &[DirtyNode] {
         self.dirty.needs_semantics.as_slice()
-    }
-
-    /// Returns the nodes whose subtree's semantics only moved.
-    #[inline]
-    pub(super) fn nodes_needing_semantics_geometry(&self) -> &[DirtyNode] {
-        self.dirty.needs_semantics_geometry.as_slice()
     }
 
     // =========================================================================
@@ -1178,7 +982,7 @@ mod tests {
         }
     }
 
-    // A mount queues every node once and leaves its queues that wide; a
+    // A frame that marks many nodes leaves its queues that wide; a
     // release gives the room back, keeps what is still queued, and waits for
     // a running phase to finish iterating.
     fn released_room_keeps_queued_work_and_waits_out_a_running_phase() {
@@ -1386,9 +1190,13 @@ mod tests {
 
         // Fewer removed than queued: each is looked up, the last entry moved
         // into its place stays findable.
-        let few: FxHashSet<RenderId> = [ids[0], ids[17], ids[39]].into_iter().collect();
+        let few: SlotSet<RenderId> = [ids[0], ids[17], ids[39]].into_iter().collect();
         tracker.evict(&few);
-        let kept: Vec<RenderId> = ids.iter().copied().filter(|id| !few.contains(id)).collect();
+        let kept: Vec<RenderId> = ids
+            .iter()
+            .copied()
+            .filter(|id| !few.contains(*id))
+            .collect();
         assert_eq!(queued(&tracker), (kept.clone(), kept.clone()));
         for &id in &kept {
             assert!(
@@ -1406,7 +1214,7 @@ mod tests {
         assert_eq!(queued(&tracker), (kept.clone(), kept.clone()));
 
         // More removed than queued: one walk of each set.
-        let many: FxHashSet<RenderId> = ids
+        let many: SlotSet<RenderId> = ids
             .iter()
             .copied()
             .skip(10)
@@ -1416,7 +1224,7 @@ mod tests {
         let left: Vec<RenderId> = kept
             .iter()
             .copied()
-            .filter(|id| !many.contains(id))
+            .filter(|id| !many.contains(*id))
             .collect();
         assert_eq!(queued(&tracker), (left.clone(), left));
     }
@@ -1466,7 +1274,7 @@ mod tests {
     //
     // These tests need a tree with parent links, so we build one via
     // PipelineOwner's insert API. The walk logic lives in
-    // DirtyTracker::mark_needs_layout; the tests exercise it through the thin
+    // DirtyTracker::commit_needs_layout; the tests exercise it through the thin
     // forwarder `owner.mark_needs_layout` and verify results on
     // `owner.scheduler.dirty`.
     // =========================================================================

@@ -197,7 +197,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use flui_platform::http::{Http, HttpError, HttpRequest};
+    use flui_platform::http::{Http, HttpError, HttpRequest, HttpUrl};
     use flui_runtime::execution::{DeterministicExecutors, ExecutionServices};
 
     use super::*;
@@ -247,6 +247,10 @@ mod tests {
         (address, seen)
     }
 
+    fn get(url: impl AsRef<str>) -> HttpRequest {
+        HttpRequest::get(HttpUrl::try_new(url.as_ref()).expect("an address"))
+    }
+
     fn ok(body: &[u8]) -> Vec<u8> {
         let mut response = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -258,8 +262,8 @@ mod tests {
     }
 
     /// The table of what a request on the run's lanes answers: a body, a
-    /// status, a body past its limit, a failed TLS handshake, a URL that is
-    /// not HTTP, and an embedder's executors, which send too; each polled on
+    /// status, a body past its limit, a failed TLS handshake, and an embedder's
+    /// executors, which send too; each polled on
     /// a thread with no async runtime.
     #[test]
     fn requests_on_the_runs_lanes_answer_without_a_runtime_of_the_callers() {
@@ -273,38 +277,31 @@ mod tests {
         let services = Arc::new(ExecutionServices::with_defaults());
         let http = http_over(&services);
 
-        let response = block_on(http.send(HttpRequest::get(format!("http://{address}/image"))))
+        let response = block_on(http.send(get(format!("http://{address}/image"))))
             .expect("the server answers");
         assert!(response.status().is_success());
         let body = block_on(response.into_body().into_bytes()).expect("the body arrives");
         assert_eq!(body, b"bytes");
 
-        let missing = block_on(http.send(HttpRequest::get(format!("http://{address}/missing"))))
+        let missing = block_on(http.send(get(format!("http://{address}/missing"))))
             .expect("a 404 is a response");
         assert_eq!(missing.status().as_u16(), 404);
 
-        let too_large =
-            block_on(http.send(HttpRequest::get(format!("http://{address}/large")).body_limit(16)));
+        let too_large = block_on(http.send(get(format!("http://{address}/large")).body_limit(16)));
         assert!(
             matches!(too_large, Err(HttpError::TooLarge { limit: 16 })),
             "{too_large:?}"
         );
 
-        let handshake = block_on(http.send(HttpRequest::get(format!("https://{address}/image"))));
+        let handshake = block_on(http.send(get(format!("https://{address}/image"))));
         assert!(
             matches!(handshake, Err(HttpError::Tls { .. })),
             "a server that does not speak TLS fails the handshake: {handshake:?}"
         );
 
-        let not_http = block_on(http.send(HttpRequest::get("file:///etc/hosts")));
-        assert!(
-            matches!(not_http, Err(HttpError::InvalidUrl { .. })),
-            "{not_http:?}"
-        );
-
         let embedder = DeterministicExecutors::new();
         let hosted = Arc::new(ExecutionServices::with_host(embedder.host_executors()));
-        let pending = http_over(&hosted).send(HttpRequest::get(format!("http://{address}/image")));
+        let pending = http_over(&hosted).send(get(format!("http://{address}/image")));
         assert_eq!(
             embedder.run_until_idle(),
             1,
@@ -335,7 +332,7 @@ mod tests {
         let http = http_over(&services);
         let wait = Duration::from_secs(10);
 
-        let pending = http.send(HttpRequest::get(format!("http://{address}/silent")));
+        let pending = http.send(get(format!("http://{address}/silent")));
         assert_eq!(seen.recv_timeout(wait), Ok("accepted"));
         drop(pending);
         assert_eq!(
@@ -344,8 +341,8 @@ mod tests {
             "a request dropped before its head closes its connection"
         );
 
-        let response = block_on(http.send(HttpRequest::get(format!("http://{address}/stream"))))
-            .expect("the head arrives");
+        let response =
+            block_on(http.send(get(format!("http://{address}/stream")))).expect("the head arrives");
         assert_eq!(seen.recv_timeout(wait), Ok("accepted"));
         drop(response);
         assert_eq!(
@@ -355,10 +352,7 @@ mod tests {
         );
 
         let held = block_on(
-            http.send(
-                HttpRequest::get(format!("http://{address}/large"))
-                    .deadline(Duration::from_millis(300)),
-            ),
+            http.send(get(format!("http://{address}/large")).deadline(Duration::from_millis(300))),
         )
         .expect("the head arrives within the deadline");
         assert_eq!(seen.recv_timeout(wait), Ok("accepted"));
@@ -374,10 +368,9 @@ mod tests {
         );
 
         let shut_down = Arc::new(ExecutionServices::with_defaults());
-        let response = block_on(
-            http_over(&shut_down).send(HttpRequest::get(format!("http://{address}/stream"))),
-        )
-        .expect("the head arrives");
+        let response =
+            block_on(http_over(&shut_down).send(get(format!("http://{address}/stream"))))
+                .expect("the head arrives");
         assert_eq!(seen.recv_timeout(wait), Ok("accepted"));
         drop(shut_down);
         assert_eq!(
@@ -390,7 +383,7 @@ mod tests {
         let refused = http_over(&services_gone);
         drop(services_gone);
         assert_eq!(
-            block_on(refused.send(HttpRequest::get(format!("http://{address}/b")))).map(|_| ()),
+            block_on(refused.send(get(format!("http://{address}/b")))).map(|_| ()),
             Err(HttpError::Refused(
                 flui_platform::executor::SpawnError::ShuttingDown
             ))
@@ -427,14 +420,14 @@ mod tests {
         )));
         assert_eq!(http.authority(), scripted.handle().authority());
         let saturated = || {
-            block_on(http.send(HttpRequest::get("https://example.test/a"))).map(|_| ())
+            block_on(http.send(get("https://example.test/a"))).map(|_| ())
                 == Err(HttpError::Refused(
                     flui_platform::executor::SpawnError::Saturated,
                 ))
         };
 
-        let response = block_on(http.send(HttpRequest::get("https://example.test/a")))
-            .expect("the scripted response");
+        let response =
+            block_on(http.send(get("https://example.test/a"))).expect("the scripted response");
         embedder.run_until_idle();
         assert!(saturated(), "an answered body holds the lane's one slot");
         drop(response);
@@ -442,8 +435,8 @@ mod tests {
         assert!(!saturated(), "a dropped body gives its slot back");
         embedder.run_until_idle();
 
-        let read = block_on(http.send(HttpRequest::get("https://example.test/a")))
-            .expect("the scripted response");
+        let read =
+            block_on(http.send(get("https://example.test/a"))).expect("the scripted response");
         let mut body = read.into_body();
         let chunk = block_on(body.next_chunk());
         assert_eq!(chunk, Some(Ok(b"abc".to_vec())));
@@ -453,7 +446,7 @@ mod tests {
         embedder.run_until_idle();
 
         assert_eq!(
-            block_on(http.send(HttpRequest::get("https://example.test/gone"))).map(|_| ()),
+            block_on(http.send(get("https://example.test/gone"))).map(|_| ()),
             Err(HttpError::Connect {
                 detail: "refused".to_owned()
             })
@@ -464,7 +457,7 @@ mod tests {
 
         drop(services);
         assert_eq!(
-            block_on(http.send(HttpRequest::get("https://example.test/a"))).map(|_| ()),
+            block_on(http.send(get("https://example.test/a"))).map(|_| ()),
             Err(HttpError::Refused(
                 flui_platform::executor::SpawnError::ShuttingDown
             ))

@@ -35,12 +35,7 @@ pub(crate) mod windows;
 
 /// The lifecycle position of every loop that hears its host's lifecycle in
 /// its own callbacks: macOS, iOS, Android, and the Linux hosts.
-#[cfg(any(
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    linux_host
-))]
+#[cfg(any(target_os = "android", apple_host, linux_host))]
 impl<L: crate::owner::notices::LifecycleHooks> crate::host::Lifecycle<L> for L {
     fn release_session_end(owner: &L) {
         owner.release_session_end();

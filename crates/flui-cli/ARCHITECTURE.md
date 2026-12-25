@@ -96,7 +96,7 @@ keystore where the Android Gradle plugin keeps it (`ANDROID_USER_HOME`, `ANDROID
 `ANDROID_SDK_HOME`, then Java's `user.home`: `USERPROFILE` on Windows, `HOME` elsewhere), so an APK
 from either packager installs over the other's; a release build signs with `[signing.android]`
 (keystore and alias), its passwords read from `FLUI_ANDROID_KEYSTORE_PASSWORD` and
-`FLUI_ANDROID_KEY_PASSWORD` by `apksigner` (`env:`) and by Gradle, never written to argv or a file;
+`FLUI_ANDROID_KEY_PASSWORD` by `apksigner` (`env:`), `jarsigner` (`:env`) and Gradle, never written to argv or a file;
 a release of an application that names no key is signed with the debug key and the build warns,
 so `flui run --release` still installs. A Gradle release whose script reads no
 `flui.signing.storeFile` is refused before Gradle runs, and an `app-<profile>-unsigned.apk` newer
@@ -105,6 +105,25 @@ write `<name>-<profile>.apk`, and the packager without Gradle removes its unsign
 It also states `android:extractNativeLibs="false"`, which the Android Gradle plugin writes itself,
 so the stored, aligned libraries are mapped from the archive
 (`the_linked_manifest_maps_the_libraries_from_the_archive`).
+
+`flui build android --aab` adds the app bundle Google Play takes. Without Gradle the CLI writes it
+itself (`build/android_bundle.rs`): `aapt2 link --proto-format` turns the APK's manifest into the
+bundle's, the libraries, dex files and assets go under `base/`, and the two messages Play splits it
+by, `BundleConfig.pb` (libraries stored at a 16 KB alignment) and `base/native.pb` (the ABI of each
+library directory), are encoded field by field. The options were `bundletool build-bundle`, the
+documented way, which makes every machine that builds fetch a 32 MB jar to write a ZIP and two short
+messages, and a protobuf library with Google's schemas, which costs the CLI a dependency and
+generated code for the same two. What the format could change under the encoder is held twice: the encoded bytes
+equal `bundletool`'s own for one module (`the_messages_are_the_bytes_bundletool_writes`), and
+`store-packages.yml` has `bundletool` validate a signed bundle, make the APKs Play would serve an
+emulator with 16 KB pages and install them there, where the application is pressed
+(`a_release_bundle_runs_on_a_device_with_16_kb_pages`). `jarsigner` signs the bundle with the key
+the APK is signed with, since `apksigner` takes none; the bundle reaches the output directory only
+once it is signed (`only_a_signed_bundle_reaches_the_output`). A Gradle project runs its bundle task
+beside the APK's, and a bundle without a signature, which Gradle writes under the same name, is
+refused (`a_gradle_bundle_that_is_not_signed_is_refused`). `--abi` names the ABIs of both packages;
+a bundle with 32-bit libraries and not the 64-bit ones, which Play refuses, is refused before the
+compile (`android_packages_are_refused_where_no_store_takes_them`).
 
 `flui run --scene` pushes to one device by serial (`--device`, or the one online) and copies the
 plugin with `adb -s <serial> shell run-as <AppId> cp <staged> files/<lib>`, each word its own
@@ -187,10 +206,11 @@ the bundle, and each command runs through the packager's runner with absolute pa
 (`signing_embeds_the_bytes_checked_and_signs_inside_out`,
 `a_mac_bundle_embeds_its_profile_and_signs_its_nested_code`,
 `a_plan_whose_profile_was_not_decoded_signs_nothing`, `an_ad_hoc_plan_signs_by_absolute_paths`).
-Both packagers build through `build/staging.rs`'s `Publication`: a scratch directory beside the
-output, with a lock file beside it that the build holds while it lives, every tool run by one
-`ToolRunner` under one deadline, and a rename over the output after the verification, so a failed
-or cancelled signature leaves the earlier bundle (`a_mac_bundle_is_published_only_once_signed`,
+These packagers build through `build/staging.rs`'s `Publication`, as the Linux ones do: a scratch
+directory beside the output, with a lock file beside it that the build holds while it lives, every
+tool run by one `ToolRunner` under a deadline, and a rename over the output after the verification,
+so a failed or cancelled signature leaves the earlier bundle
+(`a_mac_bundle_is_published_only_once_signed`,
 `publication_rolls_back_and_retains_backup_when_rollback_fails`,
 `cancelled_before_publication_preserves_destination`, `the_tool_runner_answers_fails_and_stops`).
 The iOS packagers' worker is cancelled through a `CancelToken` when its future is dropped; the
@@ -200,11 +220,12 @@ output and the earlier one in its scratch: the next build of that output finds t
 unheld lock, puts the earlier output back when nothing is at the output path, says so, and removes
 ended scratch directories, reporting one it cannot remove
 (`the_next_build_puts_back_what_a_killed_one_left`, `a_scratch_that_cannot_be_removed_is_reported`).
-An output that is a link or a file is refused (`a_link_or_a_file_at_the_output_is_refused`), and
-the size of the staged output counts links inside it (a framework's `Versions/Current`) without
-following them and refuses one that leaves it
-(`the_size_walk_counts_files_and_refuses_a_link_out_of_the_output`). `--dry-run` prints `Plan::describe` and returns
-before the compile, refused for any other target
+An output that is a link is refused, and so is a file where a directory goes
+(`a_link_or_a_file_at_the_output_is_refused`) or a directory where a package file does, which a single
+rename replaces (`a_file_is_published_over_a_file_alone`), and the size of the staged output counts
+links inside it (a framework's `Versions/Current`) without following them and refuses one that leaves
+it (`the_size_walk_counts_files_and_refuses_a_link_out_of_the_output`). `--dry-run` prints
+`Plan::describe` and returns before the compile, refused for any other target
 (`a_dry_run_lists_the_commands_for_the_bundle_as_staged`,
 `a_dry_run_prints_the_signing_plan_and_builds_nothing`,
 `a_dry_run_is_refused_where_no_bundle_is_signed`). The `--json` result's `signing` is `signed`,
@@ -362,19 +383,24 @@ delivered as an XCFramework, whatever Xcode project the project's iOS directory 
 `ProjectName`, checked when `flui.toml` loads, so no generated Kotlin, XML, JSON or HTML file
 receives a name that breaks out of its string; the shown name is `[app] display_name`
 (`DisplayName`, free text that each writer escapes), used for `CFBundleDisplayName`, the desktop
-entry's `Name`, the Android label and the web title. The file is refused past `MAX_CONFIG_BYTES`
+entry's `Name`, the Android label and the web title. `[app] languages` is a `Languages`: at least
+one tag, none twice, each of the three subtags Android, Apple and Windows agree on, in one case,
+so every writer takes it as it is (`a_tag_the_systems_read_apart_is_refused`); the Android resource
+that lists them is linked by the packager without Gradle and lies where Gradle packs it
+(`build/android_locales.rs`). The file is refused past `MAX_CONFIG_BYTES`
 before it is decoded (`a_project_file_is_checked_when_it_loads`). Schemes and domains are the
 application's own: a crate another crate of the build links by a normal or build edge is refused
 when it declares them (`only_the_application_declares_the_links_it_opens`), since the run admits
-what `#[flui::main]` reads from the crate it marks. A Linux build writes the desktop entry and the
-shared-mime-info package beside the executable (`build/linux_desktop.rs`,
-`a_linux_desktop_registers_what_the_application_opens`). The entry is written for every Linux
+what `#[flui::main]` reads from the crate it marks. A Linux build writes the desktop entry, the icon
+and the shared-mime-info package beside the executable (`build/linux_desktop.rs`,
+`a_linux_desktop_registers_what_the_application_opens`,
+`the_entry_names_the_icon_the_theme_keeps`). The entry is written for every Linux
 build (ADR-0351), named by what the window carries and naming it again as `StartupWMClass`: the
 id `flui.toml` declares, else the executable's name in ASCII (`app_id::executable_class`, held to
 `flui_foundation::executable_class`), so two examples keep two entries
 (`the_entry_is_named_by_what_the_window_carries`). No build passes `FLUI_APP_ID` itself
-(`DesktopBuilder::cargo_env`, `a_build_compiles_no_application_id_in_by_itself`): the id reaches
-the application only from the cargo configuration every command writes from `flui.toml`, so one
+(`DesktopBuilder::cargo_env`, `a_build_compiles_no_application_id_in_by_itself`): the id, and the
+languages beside it, reach the application only from the cargo configuration every command writes from `flui.toml`, so one
 application is compiled with one identity whatever command, target or example builds it.
 
 `flui build windows --msix` (`build/msix/`) makes the package Windows installs, one module per
@@ -401,15 +427,16 @@ published as `CN=<name>` with the organization ID Windows requires of an unsigne
 (`an_msix_test_package_is_announced_before_the_compile`) and in its `--json` result's `signing`,
 which is `signed`, `unsigned` or `test-package` for an MSIX package
 (`the_json_result_says_how_a_package_was_signed`). `msix::Plan::try_new` makes, before the
-application compiles, every refusal the project or the host decides: the identity, the signing
-key, the packager and `signtool`, the logos, the assets, a URL scheme longer than the 2048
-characters of a protocol's name, and a directory at `<output>/msix` the build did not make; after
+application compiles, every refusal the project or the host decides: the identity, the Windows
+floor, the signing key, the packager and `signtool`, the logos, the assets, a URL scheme longer than
+the 2048 characters of a protocol's name, and a directory at `<output>/msix` the build did not make; after
 the compile only an executable whose name is not UTF-8, a tool's own failure, or the file
 system's, remains (`the_plan_refuses_what_the_project_decides`,
-`without_a_packager_the_plan_is_refused`, `an_msix_identity_refusal_comes_before_the_compile`,
+`without_a_packager_the_plan_is_refused`, `an_msix_refusal_of_the_project_comes_before_the_compile`,
 `an_executable_name_that_is_not_utf8_is_refused`). `AppxManifest.xml` names one full-trust
-application with `runFullTrust`, targets Windows 10 1809 (build 17763, the first to install MSIX
-itself; FLUI's own floor stays lower for the unpackaged application), and declares each URL
+application with `runFullTrust`, installs from the higher of `[platforms.windows] min` and Windows 10
+1809 (build 17763, the first to install MSIX itself; FLUI's own floor stays lower for the unpackaged
+application; `a_package_installs_from_the_windows_floor_the_project_asks_for`), and declares each URL
 scheme as a `uap:Protocol` (`a_protocol_name_is_at_most_2048_characters`) and each file type as a
 `uap:FileTypeAssociation` named by its extension, which the declarations already keep to lower-case
 letters and digits, one type per extension, with `desktop2:AllowSilentDefaultTakeOver`, so the
@@ -462,12 +489,12 @@ line to add, under the stable ids `project.declarations`, `project.android-manif
 carries a note saying so (`doctor_lists_what_a_manifest_lacks_of_the_crates_declarations`).
 
 `flui doctor --domains` (`commands/doctor/domains.rs`) fetches each associated domain's
-`apple-app-site-association` and `assetlinks.json` with `Https`: `ureq` over rustls with the
-platform's verifier, the client a Linux host's HTTP capability runs (ADR-0280), `https` only, no
-redirect, a 15-second deadline and 128 KiB. The fetch sits behind the `Fetch` trait, so
-`each_associated_domain_is_checked_for_both_files` answers from a table without a network, and
-`doctor_checks_the_associated_domains_only_when_asked` shows that nothing is fetched without
-the flag.
+`apple-app-site-association` and `assetlinks.json` with the client of `https.rs`: `ureq` over
+rustls with the platform's verifier, the client a Linux host's HTTP capability runs (ADR-0280),
+`https` only, no redirect, a 15-second deadline and 128 KiB. The fetch sits behind the `Fetch`
+trait, so `each_associated_domain_is_checked_for_both_files` answers from a table without
+a network, and `doctor_checks_the_associated_domains_only_when_asked` shows that nothing is
+fetched without the flag.
 
 `flui add <capability>` (`commands/add.rs`) links a capability crate: it enables the facade
 feature that carries it (`toml_edit`, the file's formatting kept) or, without the facade, runs
@@ -506,6 +533,58 @@ directory and a rustflags string in an included file holds no directory of the f
 the two locations by package and by `build/`, and was compiled with the included flag
 (`a_release_binary_names_no_directory_of_the_build_machine`).
 
+### A build learns from the tests
+
+`flui build <desktop> --release --pgo` builds the application twice (`commands/build/training.rs`): its
+tests, which count which way the code goes while they run, and then the application, which the compiler
+optimizes by those counts (`build/guide.rs`). FLUI's CPU time in a frame is spread over hundreds of
+functions with no hot one among them, which is what this optimization is for.
+
+Measured on the acceptance application's dashboard, headless on four cores, the median of a program with a
+profile against the same build without one. The profile comes from a build of other features, as tests are,
+and is of starting, changing pages, scrolling and
+hovering at 300 rows; the operations marked with a star are not in it.
+
+| Operation | Without | With |
+|---|---|---|
+| Start, 3000 rows | 160 ms | 135 ms |
+| Change the page, 300 rows | 11.1 ms | 8.9 ms |
+| Search, 3000 rows* | 101 ms | 85 ms |
+| Filter, 3000 rows* | 30 ms | 25 ms |
+| Resize the window, 3000 rows* | 38 ms | 30 ms |
+| Scroll by a notch, 3000 rows | 5.4 ms | 4.5 ms |
+| Type a character* | 0.20 ms | 0.14 ms |
+
+In a window the gain is smaller, because the renderer and the driver's share of the main thread learn
+nothing from tests without a window. An application of `flui create` that shows this dashboard, with one
+test that changes pages and scrolls, on Xvfb with a software Vulkan driver: a click from page to page takes
+47.3 ms of the main thread's time without a profile and 43.6 ms with one at 300 rows, 197 ms and 171 ms
+at 3000. Its release build takes 10 minutes there from nothing, `--pgo` about twice as long, and the
+executable grows from 29.4 to 31.3 MB.
+
+- **The tests are the training.** They are what a project has that opens its screens and uses them
+  without a window, and the same way each time. `flui test` runs them (`commands/test/training.rs`),
+  so a failure is told as there, and it ends the build: a profile of an application that does not work
+  is of the wrong way. A script against a window would count the renderer too, and needs a display and
+  a script to maintain; a profile FLUI ships would need no training, and fits only the compiler and
+  the source it was taken with. Sampling (AutoFDO) needs no second build, but is unstable in rustc.
+- **A crate is known by its package.** A profile finds a function by its symbol, and a symbol holds what
+  cargo has the compiler tell the crate by, the features of the crate and of all it depends on among
+  it. The tests link FLUI with the feature `testing`, so by cargo's names no function they ran would be
+  the application's: the second build takes its time, warns of nothing and gains nothing. `flui`
+  therefore stands in for the compiler in both builds (`compiler_stand_in.rs`) and tells it each crate
+  by its package's name, version and directory. The compiler itself tells a library from a program
+  of one name, so a library's own tests may link it. Crates that run while cargo builds keep cargo's
+  names. `trained_is_what_the_application_shares_with_its_tests` holds this.
+- **The rest of the two builds is alike** where it changes the code that is counted: the features of
+  the build mode, `codegen-units = 1` and the rustflags. The link's optimization is not, and is off for
+  the tests.
+- **A function no test ran is optimized as without a profile**, since `llvm-profdata merge --sparse`
+  leaves it out rather than calls it cold. The renderer, which no headless test runs, stays as fast as it
+  was. Keeping the zeros gave the same times within the noise.
+- **A profile's file is named by what it holds.** Cargo does not look into a file a flag names, so a
+  new profile under the old name would leave every crate as it was built.
+
 ### Local source dependencies are explicit Cargo paths
 
 `flui create NAME --local` selects the current working directory as the source
@@ -527,9 +606,12 @@ explicit local path is predictable for developers and agents.
 
 The tradeoff is deliberate: moving the generated application is supported,
 while moving the source checkout requires updating the dependency paths.
-Without `--local` the dependency is the git tag of the CLI's own release, until
-the framework is on crates.io and the registry version replaces it
-(`FRAMEWORK_ON_CRATES_IO` in `templates/source.rs`).
+Without `--local` the dependency is the repository at the git tag of the CLI's own
+release, or at `main` for a CLI built between releases, whose tag does not exist
+(`git_reference` in `templates/source.rs`,
+`a_project_without_a_local_checkout_depends_on_the_repository_at_the_clis_version`),
+until the framework is on crates.io and the registry version replaces it
+(`FRAMEWORK_ON_CRATES_IO`).
 CLI integration tests cover external destinations and compile all three template
 shapes; source-validation failures must leave no partially created application.
 
@@ -592,7 +674,7 @@ minimal local dependency identities. They verify admission and execution without
 opening a window; they do not substitute for the generated application's own
 interaction regression or live platform verification.
 
-### `flui run --agent`, `flui mcp`, `flui record` and `flui perf record` share a session file and a contract crate
+### `flui run --agent`, `flui mcp`, `flui drive`, `flui record` and `flui perf record` share a session file and a contract crate
 
 The commands meet at the app's driver agent (ADR-0239) through a small
 credentials file, `target/flui-agent.json` (`CARGO_TARGET_DIR` honoured), and
@@ -611,20 +693,38 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   on Unix, a protected current-user DACL on Windows) and removed with the session
   unless a newer run replaced it. Every cargo command of the run gets the same
   feature, or cargo would build twice. The token is in the app's
-  environment and the file, never in the `--json` stream.
+  environment and the file, never in the `--json` stream. Each process the run
+  starts finds the endpoint clear (`Session::next_run`) and draws an epoch of its
+  own, by which the handles of one are told from the next's (ADR-0502). On Unix a client takes the
+  file only where its own
+  user or the superuser owns it (`agent::read_own`), since whoever wrote it names
+  the endpoint a client tells its token to, and tells the token only to an endpoint
+  its own user serves (`flui-driver`'s `connect_local`, by the peer the kernel names):
+  a killed run leaves a file whose directory under `/tmp` another user can make
+  again. A forwarded port names no peer, so the file of a run that has ended is
+  refused for one. On Windows neither is asked
+  ([gap](../../docs/gaps.md#on-windows-a-session-file-is-read-whoever-wrote-it)).
 - **Android.** The app binds the abstract socket `@flui-agent-<hex>` (ADR-0288
   §6), which only the device reaches, so the session holds an
   `adb forward tcp:0 localabstract:<name>` and the file names that loopback
   port (`Endpoint::Forwarded`) where a desktop session names the app's own
-  endpoint (`Endpoint::Local`). `am start` hands the app the endpoint and the
-  token as the intent's string extras; `adb`'s connections arrive as the
+  endpoint (`Endpoint::Local`). `am start` hands the app the endpoint and the token
+  as the intent's string extras; `adb`'s connections arrive as the
   shell's user, which the app admits. The forward is removed with the session,
   after the app is stopped. A release build gets the `driver` feature through
   `cargo ndk`. The token stays out of every rendered `adb` command.
 - **Browser.** A page has no socket, so the command reaches it for the client
   (ADR-0288 §6): it starts the browser itself (`agent::browser::launch`, a
-  profile of its own, `--remote-debugging-port=0`, the WebSocket read off its
-  stderr) and drives one tab through a `BrowserLink`, the five things the relay
+  profile of its own) and reaches a Chromium on Linux and macOS over two pipes
+  only it holds (`--remote-debugging-pipe`, `browser::pipe`): a debugging port
+  lets whatever finds it on the machine drive the browser. The browser reads
+  them as descriptors 3 and 4, where `/bin/sh` moves the stdin and stdout
+  `std::process` hands it, and ends itself once they close, however the command
+  ended. Firefox, which has no pipes and takes one session, and a Chromium on
+  Windows ([gap](../../docs/gaps.md#a-chromium-on-windows-listens-on-a-debugging-port))
+  listen on a loopback port they pick (`--remote-debugging-port=0`), the
+  WebSocket read off their stderr. The command drives one tab through a
+  `BrowserLink`, the five things the relay
   asks of a tab: install a preload and load a URL, call a function that gets a
   report function last and keep what it returns, call a function on what was
   kept, release what was kept, and read the tab's events. A call waits for its
@@ -639,9 +739,22 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   binding); the session and the relay never see which. Both report a
   navigation once its document commits (`browsingContext.navigationCommitted`,
   `Page.frameNavigated`), so a Firefox older than `bidi::MIN_FIREFOX`, which
-  reports no commit, is refused at `session.new`. The preload installs
-  `PAGE_LAUNCH_GLOBAL` in top-level documents only, so every reload is given
-  the launch again. The relay (`agent::browser::relay`) serves the session's
+  reports no commit, is refused at `session.new`. The tab goes where its page
+  sends it, so both what the preload installs and what a connect call opens are
+  bound to the origin the app is served at (`PageOrigin`): the preload installs
+  `PAGE_LAUNCH_GLOBAL` in top-level documents of that origin alone, so every
+  reload is given the launch again and another site never holds the token, and a
+  connect call finds no export in another site's document, whatever it defines.
+  Over the DevTools protocol the report function is a global of every frame and
+  of every site the tab shows, so a report counts only from the execution context
+  the browser made for the app's origin in the top frame, checked as the event
+  arrives: another site can neither answer a client nor fill the queue. What any
+  page writes does not end the link: half a surrogate pair in a string is read as
+  U+FFFD (`flui_driver::browser::parse`), and a pipe's message longer than one may be is
+  skipped; over a WebSocket such a message ends the link, since `tungstenite` reads
+  nothing after it. A document the
+  browser brings back from its cache would come with connections the relay ended,
+  so that cache is off. The relay (`agent::browser::relay`) serves the session's
   usual local endpoint on one polling thread, holding at most `MAX_CLIENTS`
   connections at once and closing any connection past that bound as it connects,
   and carries each client to a
@@ -665,32 +778,91 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   refuses leaves its connection ended when the page's end follows in the same
   events, and closes it otherwise; closing a connection the page already ended
   does nothing there. `flui mcp` does not change. The relay and
-  `flui run`'s own endpoint (`agent::supervisor`, `app.reload`, `app.process`) poll their
+  `flui run`'s own endpoint (`agent::supervisor`, `app.reload`, `app.process`, `app.explore`) poll their
   clients through `flui_protocol::endpoint::PolledStream` (`agent::listener::polled`),
   the one rule the app's agent and the driver read and write a local endpoint
   by on Windows as on Unix. The WebSocket is
   `tungstenite`'s handshake and framing over a loopback `TcpStream`, no TLS.
   Safari is refused ([The driver agent cannot reach a page in Safari](../../docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari)).
-- **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC, no
-  SDK, so the CLI's graph does not grow) and forwards each call as
-  one protocol method, its parameters checked against the method's parameter
-  type before anything is sent. It connects on the first call and reconnects
-  once per call, because the app restarts under `flui run`: a request that
-  never reached the app goes again, one that did goes again only when its
-  method reads, since one that acts may have run. A reply is awaited on the
-  connection's own thread for a bounded time, so a peer that is not an agent
-  cannot hang the MCP client. Element handles are scoped to a window, so a
-  call without `window` is resolved only when the app has exactly one.
+- **Serve.** `flui mcp` (`commands::mcp`) serves `flui_driver::mcp` on stdio (ADR-0421
+  §7 to §10). The tools, their schemas and the connections are the driver's
+  ([its `ARCHITECTURE.md`](../flui-driver/ARCHITECTURE.md)); the command turns its flags
+  into the `Grant` of what a model may call and is the server's `Host`: it reads the
+  session file at every connection, because the app moves when `flui run` restarts it, and
+  asks the run for `app.reload`, `app.process` and `app.explore` (`agent::run`, which `flui drive`
+  shares). With `--traces` it says on stderr where the trace of a closed connection is, which
+  `flui drive trace` reads as it does a drive session's.
+- **Drive.** `flui drive <group> <member>` (`commands::drive`) makes one call and exits.
+  Its commands are `flui_protocol::for_each_method!`'s rows (`drive::row`) and
+  its flags the properties of each row's parameter schema, walked by
+  `flui_driver::rows::schema` and written by `drive::flag`, so a method or a field added to
+  the contract is a command or a flag with no code here
+  (`every_method_is_a_command_clap_accepts`,
+  `every_parameter_of_every_method_has_a_flag`). What a flag holds becomes the
+  protocol's own JSON, checked by the row's parameter type before a connection is
+  opened; a locator, a point and a rectangle have a short form (`drive::notation`),
+  every other value is JSON in place or from a file no longer than a call may be. The connection is
+  `flui_driver::Driver`'s: `Driver::observe` for a row an
+  observer may call, `Driver::attach` for the rest. A call that would only set,
+  make or release a hold is refused before it is sent, since the hold ends with
+  the connection (ADR-0421 §7), unless a drive session keeps one. `flui_driver::rows::unmet` reads each answer as its
+  method's output type and says whether the check it answers passed; one it cannot read
+  passes nothing. Elements are printed as the driver writes them (`Row::text`), with no budget. A Ctrl-C
+  withdraws the call (`interrupt::for_calls`, `Driver::interruptible`, ADR-0421 §4); the command says
+  whether it had begun and exits 130, also when the answer crossed it.
+  A row whose output is a `Screenshot` takes `-o`, the file its pixels go to as a PNG, and no other
+  row does; the browser relay writes the page's base64 as the frame it spells.
+- **Drive session.** `flui drive session start` (`agent::drive_session`) keeps one driver's
+  connection, whose leases hold what the commands leave (ADR-0421 §7), and serves an endpoint named
+  by `flui-agent.drive.json` beside the session file. A thread owns the `Driver` and makes the calls
+  one after another; a call whose client went before its turn is not made
+  (`a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time`), nor is one whose
+  turn has not come when the session ends (`an_interrupted_drive_session_makes_no_call_that_waited`).
+  Each call is made under the `Interrupt` of its own `Answering`, which the endpoint raises when its
+  client withdraws it or goes, or when the session ends, so a client that is killed leaves no press to
+  come (`a_drive_session_withdraws_the_call_of_a_client_that_went`).
+  The hello it answers with is the app's with what its driver composes added, so a command's own
+  `Driver` speaks to it as to an app, and waits as long as its turn takes. The session is the file's
+  one writer and remover and holds the lock on `flui-agent.drive.lock` for as long as it lives, which
+  the operating system frees with the process, so a command knows by the lock alone whether a session
+  lives (`a_drive_session_keeps_its_file_for_as_long_as_it_lives`), and by the app the file names
+  whether it is one over its app
+  (`a_session_over_the_app_of_an_earlier_run_takes_no_call_for_a_later_one`). A call that asks for
+  events is refused, by the command and by the session, since nobody would read them.
+- **A session's trace.** `flui drive session start --trace` has the session's `Driver` keep a trace
+  (ADR-0241) of the calls it makes for the commands. The thread that makes the calls ends it, after
+  the last of them and before the app's connection closes, whichever way the session ends
+  (`Calls::end_trace`): an interrupted session withdraws the call under way, which an app that serves
+  answers within a moment, and says that the trace is cut short only when it is not done two seconds
+  later. `flui drive trace codegen`, `trace replay` and `trace show`
+  (`commands::drive::trace`) are readers of `flui_driver::trace` and hold no rule of their own
+  but these: a test's file is never written over, a replay is refused while a session drives
+  the app, whose holds are not the trace's, and what a trace holds reaches a terminal with its control
+  characters escaped, since it may come from elsewhere.
+- **Served endpoints.** The run endpoint and a drive session are one server (`agent::serving`) with
+  two `Answers`: it owns the greeting, the token, the bound on clients and on what one leaves unread,
+  the check of the run a request names, and the payload behind an answer. A call is answered at once
+  or handed on, and one that is handed on is settled once: whoever has it begins it, or the endpoint
+  lets it go because its client went or withdrew it or the endpoint ends, and says that it did not run
+  (`a_call_that_is_let_go_is_not_made_and_one_that_is_made_is_not_let_go`). One begun is told that
+  nobody waits for it, and its client is answered within `WITHDRAWN_WAIT` (half a second) whether or
+  not it is done: a reload is not, and goes on. A `cancel` naming a request of another client, or one
+  answered already, is passed over. One begun and left unanswered is `timeout` to a client that
+  withdrew it and `shutting_down` to one that waits, with `may_have_run` where the call does not
+  repeat. It polls every 10 ms, and every half millisecond while a client is talking to it, so a
+  command through a session takes about 2 ms more than one without.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
   `recording.start` for the input layer (§11). The answer's header and every row
   of the `recording.row` events then go to the file as the input recording's JSON
   Lines, each line flushed as it is written, so a recording cut off keeps
-  what arrived. The connection hands events to whoever waits on it
-  (`Connection::next_event`, `request_seeing`); a request alone passes them
-  over. Ctrl-C (the flag `flui run` listens with) or the app's own `end` row
-  ends the loop, and `recording.stop` then answers what the recording came to,
-  the rows admitted before the stop and the `end` row arriving ahead of the
+  what arrived. The rows are written by the connection's sink
+  (`Driver::observe_events`, ADR-0421 §8) on the thread that reads them, so a
+  slow disk slows the reading and none waits where it could be dropped; one the
+  sink hears before the command has read the header waits for it. Ctrl-C (the
+  flag `flui run` listens with) or the app's own `end` row ends the wait, and
+  `recording.stop` then answers what the recording came to, the rows admitted
+  before the stop and the `end` row being written before the command has the
   answer. A recording whose `end` row never came fails the command. With
   `--native <dir>` it asks for the native layer too, and each stream's
   `recording.native_line` lines go to `flui_driver::trace::native::NativeFiles` (the writer a
@@ -700,10 +872,13 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   devices being known only once its rows are), then `index.json`. The part
   files are written whichever way the recording ended, so a cut-off one keeps
   its native rows as well.
-- **Perf.** `flui perf record` (`commands::perf::record`) connects as an
-  observer too, starts a `perf.start` span on the window, and asks
-  `perf.stop` once its standard input gives a line or ends; the report goes,
+- **Perf.** `flui perf record` (`commands::perf::record`) and `flui perf views`
+  (`commands::perf::views`) connect as an observer too, start a `perf.start` span on
+  the window, and ask `perf.stop` once their standard input gives a line or ends
+  (`commands::perf::span`). `record` asks for no views, and the report goes,
   unchanged, into one `FrameTimes` line appended to the records file.
+  `views` prints the views that built, one line per type and place of creation, or
+  with `--json` one `perf.views` event.
   `flui perf trend` (`commands::perf::trend`) reads such files and judges each
   record's 90th-percentile frame time against the 95th percentile of the same
   scenario's and platform's last 30 earlier runs (ADR-0396 §4). It reads no
@@ -711,7 +886,8 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   `MAX_HISTORY_FILES` in `commands::perf`), and
   leaves out a history file it cannot read whole, naming it, while the others
   still count.
-- **Tests.** `agent::mcp::tests` pin the tool-to-method mapping;
+- **Tests.** The server is tested in `flui-driver`; `the_flags_of_mcp_say_which_tools_it_lists`
+  pins the flags;
   `an_agent_reads_and_taps_the_app_run_with_agent_through_mcp` runs
   `flui run --agent`, `flui mcp` and a fixture app end to end, and
   `an_optimized_agent_build_turns_on_the_driver_feature_and_a_debug_one_needs_none`
@@ -727,7 +903,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   installed, which CI's Linux image has. `cli_record` runs `flui record`
   against a stand-in agent: a recording the app ends, one Ctrl-C stops, one cut
   off, one refused, and one holding the native layer, whose streams are
-  written with the devices their rows read (Unix).
+  written with the devices their rows read (Unix). `cli_drive` runs `flui drive` against
+  the same stand-in: the role each command connects in, the line it sends, and the exit
+  code of an answer, a refusal and a wait that ran out (Unix).
 
 ### `flui create` writes the agent files; `flui analyze` lints skills
 
@@ -753,14 +931,93 @@ without the marker is the application's and is never replaced or removed.
 ### Native iOS selection and launch
 
 `build ios` means a native executable application; `--lib` opts into static-library
-XCFramework delivery. Exact simulator UDIDs are resolved before Cargo. The booted
-device's `SIMULATOR_ARCHS` must be one recognized architecture, consistent with
-runtime supportedArchitectures when present. There is no host-run fallback.
+XCFramework delivery. Exact simulator UDIDs are resolved before Cargo. The app is built
+for one architecture the booted device's `SIMULATOR_ARCHS` lists and its runtime's
+`supportedArchitectures`, where it names them, supports: the Mac's own first, since a device
+that runs Intel code too lists both (`a_simulator_that_runs_two_architectures_gets_the_macs_own`).
+There is no host-run fallback.
 Commands have deadlines and drain both output streams. Install and launch use
 the validated bundle's identity and selected UDID, without shutting down devices.
-Config SemVer maps to numeric Apple keys while the full value remains in FLUIVersion.
+A run launches the app and leaves it; with `--agent` it stays attached
+(`simctl launch --console`), since the session's socket and token go when the command does. Ctrl-C
+and `SIGTERM` are held for the whole run, the build included, so the session's files go with it,
+and they alone end the app by its bundle identifier: after an exit of its own the identifier may
+name the copy another run started
+(`a_stopped_run_ends_its_app_and_an_app_that_ended_by_itself_leaves_the_next_copy_alone`).
 The unavailable-device integration test guards against accidental host execution;
 SDK-required build-pipeline tests (`src/build/tests/`) verify actual application bundle delivery.
+
+### What App Store Connect reads is written without an Xcode project
+
+`xcodebuild archive` and `-exportArchive` would write the archive, the icon and the SDK keys, and
+need a project FLUI does not have; a generated one is a second statement of everything `flui.toml`
+says. The bundle asks the tools under them instead. `actool` compiles the one PNG of `[app] icon`
+into `Assets.car` and states the `Info.plist` keys that name it (`build/apple_icon.rs`); a catalog it
+only warns about compiles to nothing, so the build is refused unless both the catalog and the keys
+are there (`a_catalog_that_compiled_no_icon_is_refused`). `xcrun`, `xcodebuild` and `sw_vers` name
+the SDK, the Xcode and the Mac, written under the keys Xcode uses, into a device bundle alone
+(`build/ios_sdk.rs`). The `.ipa` is the published bundle in a ZIP, its permissions and links kept,
+moved over an earlier one only when whole (`build/ipa.rs`,
+`the_archive_holds_the_bundle_as_it_was_signed`). `store-packages.yml` builds one on a Mac and reads
+it back with Apple's own tools (`an_ios_release_is_archived_with_what_app_store_connect_reads`).
+
+The icon is one file for the application, not one per platform: it is checked once
+(`build/app_icon.rs`) for the strictest reader, the App Store, which wants 1024 pixels and no alpha
+channel, and every smaller size scales down from it: a Linux package has three
+(`the_entry_names_the_icon_the_theme_keeps`), averaged in linear light
+(`a_smaller_icon_keeps_the_light_of_the_whole_one`).
+
+### The two Linux packages are one tree, laid out here and packed by each format's tool
+
+`flui build linux --appimage` and `--flatpak` (`build/linux_package.rs`) share the tree the desktop
+reads: the executable and its assets in `bin`, the entry and the icon in `share`, as
+`linux_desktop.rs` stages them for an unpackaged build. An AppImage has it under `usr` with the entry
+and the icon again at its root; `AppRun` is a link to the executable rather than a script, so the
+process looks for its assets beside itself
+(`an_appimage_starts_the_executable_its_assets_are_beside`). A Flatpak has it under `files`, beside a
+`metadata` file. `flatpak-builder` would compile the application inside the SDK from a manifest that
+states the build a second time, so its three last steps are run instead: `build-finish`,
+`build-export` and `build-bundle`.
+
+The sandbox opens for a window and the GPU and nothing else. A project widens it by name in
+`[linux] flatpak_permissions`, and only an option of `build-finish` that changes the sandbox is
+taken, so none replaces the command or the runtime FLUI states
+(`a_permission_is_an_option_that_changes_the_sandbox`,
+`a_flatpak_asks_for_a_window_and_what_the_project_names`). The values an option takes grow with each
+release of `flatpak`, so no list of them is kept here: the host's `flatpak` finishes an empty build
+directory with the project's permissions before the compile. The menu sections have no such tool on
+every host, so the registry's names stand in `build/linux_categories.rs`
+(`categories_are_registered_and_name_a_main_one`): `appimagetool` makes nothing of an entry with an
+unregistered one. The runtime branch is a constant: Flathub keeps one for two years, and the next
+replaces it here.
+
+An id, an icon, a tool or a runtime file that is missing, and an output that is a link or a
+directory, are refused before the compile too
+(`a_package_no_tool_would_make_is_refused_before_the_build`,
+`an_output_no_package_may_replace_is_refused_before_the_build`). Each package is made in the scratch of
+a `Publication` and all are made before one is published
+(`a_format_that_fails_leaves_every_earlier_package`), under a deadline of an hour, since a packer
+compresses the whole application. `store-packages.yml` starts both packages of a release and presses
+the application in them (`a_linux_release_runs_as_an_appimage_and_as_a_flatpak`).
+
+### An upload speaks the store's API; a notarisation runs Apple's tools
+
+`flui upload ios` (`app_store/`) could run Apple's uploader: `altool` needs a Mac, Transporter a Mac
+or a Java runtime. App Store Connect has taken builds through its public API since version 4.1, so
+the command asks it directly and the upload needs no Mac: `connect.rs` announces the build and its
+file, puts each part where App Store Connect says once the parts are seen to be the whole archive,
+and asks for the verdict at widening intervals. The storage that takes the parts never sees the
+account's token, and each request to the API carries one of its own that stands ten minutes
+(`an_archive_reaches_the_build_app_store_connect_opened_for_it`). A part is sent again when it is
+lost; an announcement is not, since App Store Connect may have carried it out
+(`a_lost_part_is_sent_again_and_a_lost_announcement_is_not`). The network and the clock sit behind
+the `Wire` trait, and both commands that reach the network share the client of `https.rs`.
+
+A notarisation has a public API too, and it needs a second upload protocol with its own signature.
+The bundle is staged and signed only on a Mac, where Xcode's `notarytool` and `stapler` are, so
+`build/apple_signing/notary.rs` runs those in the bundle's publication: a bundle Apple refuses is
+never published (`a_mac_bundle_is_published_only_once_notarised`). `notarytool` ends well for a
+refused bundle, so the answer is read, not the exit code.
 
 ### One output policy, two audiences
 
@@ -775,6 +1032,42 @@ Every listing and the dev loop emit JSON, not only a daemon, and JSON mode
 never mixes human text into stdout.
 The alternative — a `Context` parameter threaded through every helper — was
 rejected as pure noise for commands that are free functions.
+
+### `flui test` runs each test in a process of its own
+
+A test that hangs is then stopped alone, with what it started, and one that aborts is named; in one
+process for all, both end the report. It costs nothing that can be measured: the 513 tests of
+`flui-widgets`' main program take 38.1 s in one process on four threads and 38.5 s in 513
+processes, four at once (an empty test process starts and ends in 6 ms). The keeper that ends a test with a killed `flui`
+(`flui_driver::process_tree`) came after these figures and adds some 0.3 ms a test. Workers that take a batch
+of tests each were measured too: batches of 8 take 36.9 s, of 32 take 68.5 s and of 128 take
+108.0 s, since the last batch runs on one core while the others wait.
+
+Cargo alone knows what a test program is started with: its directory, the package's `CARGO_*`
+variables, the path its dynamic libraries are found on. `commands/test/programs.rs` asks it. After
+the build a second `cargo test` finds `flui` named the runner of this machine's programs, by
+`CARGO_TARGET_<TRIPLE>_RUNNER`, which cargo reads before every file; `flui` started so writes down
+what it was started with and runs nothing. The runner the project configures is read by cargo's
+rules (`commands/test/host_runner.rs`), and each test starts through it. A program built for another
+target runs whole in that second `cargo test`, through its own runner, and its report is read as
+text.
+
+`commands/test/harness_args.rs` divides what follows `--` by who answers it: the program's list, the
+process of each test, or the run. `commands/test/run.rs` puts a run together: which tests, in what
+order, and what comes of them.
+
+`commands/test/pool.rs` starts each test through `src/process_tree.rs`: a kill-on-close job on
+Windows, a process group on Unix. The group takes the test out of the terminal's foreground, so
+Ctrl-C reaches it through `flui`, which stops what runs, says what ran and exits 130. The build
+stays in the foreground, where a credential helper may ask for a password.
+
+Libtest's own text is read (`commands/test/harness_report.rs`) where a program runs whole: the
+documentation examples, a program with `harness = false`, one of another target. Libtest's JSON
+output is unstable, and cargo names a target only in its text. The child's standard output and error
+share one pipe (`CommandRunner::run_lines`), so a target's heading, which cargo prints to standard
+error, comes before the cases it heads. A line the report does not recognise is shown under
+`--verbose`. Cargo's own end decides whether such a run failed: where the failed tests of the
+report do not account for it, the last 64 KiB of those lines are shown.
 
 ### Interactivity is decided once, up front
 
@@ -791,6 +1084,13 @@ A CI job that forgot the project name gets a one-line fix, not a hung runner.
 build/test/lint/format failure, 5 device not found, 6 not a FLUI project, 7
 needs a terminal, 130 interrupted). Scripts branch on the code; the text is for
 people.
+
+A context a command adds keeps the code of what it wraps. A `BuildError` is 3
+when the machine lacks what the build needs, which
+`BuildError::is_of_the_environment` alone lists, and 4 otherwise. A program the
+host has not is told from one that failed where it is started
+(`util::environment::not_started`; `a_build_exits_by_whose_fault_it_is`,
+`a_build_without_a_toolchain_is_the_environments_failure`).
 
 ### External tools run with a deadline
 
@@ -818,7 +1118,8 @@ terminal), and in `--json` mode its stdout and stderr are piped and forwarded as
 pipes its stderr in human mode too, writing it on to the terminal and keeping the tail
 `app.process` reads (`agent::app_process`). The child is
 stopped on every exit path, including errors, so a failed `flui run` never
-leaves an orphaned app; a real SIGINT with nobody at the keyboard exits 130.
+leaves an orphaned app; a real SIGINT with nobody at the keyboard exits 130, and so does a
+`SIGTERM`, which reaches the CLI alone (`a_terminated_run_stops_its_app`).
 
 ## The build pipeline is a module, not a crate
 

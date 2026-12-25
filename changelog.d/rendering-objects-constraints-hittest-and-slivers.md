@@ -7,7 +7,7 @@
 - Added the missing `self.child_is_empty` guard to `RenderFittedBox::hit_test` to match `paint()`.
 - Added `sliver_child_is_visible`, `subtree_entries`, and `blocks_hit_slop` barrier recording to `PipelineOwner::hit_test_sliver_subtree_impl`, and routed failed hit-slop probe rollbacks through `walk.discard` and `walk.roll_back`.
 - Rejected negative `cross_axis_extent` in `RenderSliverCrossAxisGroup::perform_layout`.
-- Gated `RenderBackdropFilter::always_needs_compositing` on `self.enabled && self.has_child` and returned `PAINT | COMPOSITING_BITS` from `set_enabled`.
+- `RenderBackdropFilter::set_enabled` returns `PAINT`.
 
 ### Changed
 

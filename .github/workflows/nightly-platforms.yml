@@ -1,55 +1,71 @@
 name: Nightly platforms
 
-# The platform code that ci.yml only type-checks, and only on main, run every
+# The platform code that ci.yml only type-checks, and only in its full lane, run every
 # night on GitHub's hosted runners against main (the repository is public, so
-# they are free). On a pull request ci.yml runs Linux alone, and stays that fast:
-# this workflow runs on a schedule, by hand, and on a pull request that edits
-# this file, the live scenario, the image session `flui run` drives it with, or the
-# reader of an image's code ranges, never on any other.
+# they are free). No pull request starts it: the hosted Macs and Windows machines
+# are few, and every open pull request waits for the same ones. The owner starts a
+# lane on a branch by hand (Actions, "Run workflow") where a change needs it before
+# the merge: `lane` is a job below, or `all` for the nightly run, and a newer run of
+# a lane on a branch cancels the older one.
 #
 #   desktop — on windows-latest and macos-latest: flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that
-#             need the input desktop on the runner's; AppKit), the GPU
-#             readback suites on Direct3D 12, which a runner
-#             without a GPU answers with WARP (ADR-0244 §1), and on Metal, the
-#             reader of an image's code ranges (Mach-O, PE).
+#             need the input desktop on the runner's; AppKit, then the
+#             AppKit case that needs the front), the driver's macOS lane and its
+#             Chrome lane on the Mac, and the reader of an image's code ranges (Mach-O, PE).
+#   gpu     — on the same two: the GPU readback suites on Direct3D
+#             12, which a runner without a GPU answers with WARP (ADR-0244 §1),
+#             and on Metal.
 #   desktop-scenarios — on the same two, beside them: the counter and
 #             acceptance scenarios on the desktop.
 #   linux  — the counter and acceptance scenarios on the native X11 host
 #             under Xvfb.
-#   ios     — the counter scenario on a booted iOS Simulator.
-#   android — the counter scenario on an Android emulator (x86_64, KVM).
+#   wayland — the native Wayland host on Weston, sway, Mutter and KWin, each
+#             without a display: the window cases and the counter scenario, and on Mutter the reload.
+#   ios     — the counter scenario and the Simulator's own on a booted iOS Simulator.
+#   android — the counter scenario and the emulator's own on an Android emulator
+#             (x86_64, KVM), and the counter used by ear there through TalkBack.
+#   web     — in Chrome, Firefox and Safari: flui-native's DOM suite, and in
+#             the first two the counter scenario. In Chrome the driver's own lane too, its `web-input`
+#             scenario on a page built by `flui build web`.
+#   nvda    — on windows-latest, the driver's scenarios with Windows' own input, its Chrome lane, a form filled in by ear
+#             through NVDA, and Japanese written in it through Microsoft IME.
 #
 # The counter scenario is one test, `an_agent_presses_the_counter_on_a_live_device`
 # in crates/flui-cli/tests/cli_live_agent.rs: it creates the counter app, runs
 # it with `flui run --agent --device $FLUI_CLI_LIVE_DEVICE`, and through
-# `flui mcp` presses Increment and reads the count change. Where FLUI cannot
-# drive the device yet it fails as that device's docs/gaps.md entry.
+# `flui mcp` presses Increment and reads the count change.
+#
+# The systems' scenarios, `an_android_emulator_reaches_the_application` and
+# `an_ios_simulator_reaches_the_application` in crates/flui-cli/tests/cli_live_device.rs, launch
+# tests/fixtures/host_events_app/ the same way and have the system act on it, through `adb` and
+# `simctl`: input, the home screen and back, a rotation, dark mode, a link, a copy.
 #
 # The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
-# runs on the desktop legs: it presses Increment, saves two edits
+# runs on the desktop legs and on Mutter: it presses Increment, saves two edits
 # of the counter's label and reads the new label with the count kept after each reload, saves
 # the size its own render object lays out at and reads the node at the new size with the count
 # kept, doubles the state of a view a macro declares in a body and reads the restart its refused
 # adopt raises, then adds a field to the counter's state and reads the new label with the count
 # at 0 after the restart.
 #
-# The export scenario, `the_dylib_of_every_official_package_fits_a_windows_dll` in the same
-# file, runs on the Windows leg (the others skip it): it runs a counter that names every
+# The exploration, `a_counter_that_fails_at_three_is_found` in cli_drive_explore.rs, runs on the desktop
+# legs: `flui drive explore` finds the presses that break a counter and writes them as a test.
+#
+# The export scenario, `the_dylib_of_every_official_package_fits_a_windows_dll` in
+# cli_live_agent.rs, runs on the Windows leg (the others skip it): it runs a counter that names every
 # official package and every facade feature that links one, and reads the export count of its
 # development dylib against the budget of ADR-0096 §4.
 #
-# The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, runs
-# only when the workflow is started by hand with `time-reloads`, which runs it alone on Windows,
-# or on a push to a pull request this workflow takes while the pull request carries the
-# `performance` label (adding the label starts nothing):
+# The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, is
+# the lane `reload-timing`, which no nightly run holds:
 # it saves the same two edits under the static build and under images and prints each one's
 # time, the measurement ADR-0096 §2 asks of a host.
 #
 # The acceptance scenario, `an_agent_drives_the_acceptance_app_on_the_desktop` in the same
 # file, runs on the desktop legs: it builds tests/fixtures/acceptance_app/ as a project of
 # its own and, through `flui mcp` alone, goes from its home page to Settings and back, waiting
-# for each page with `flui_wait` instead of reading in a loop. Its build is a test of its own,
+# for each page with `wait_until` instead of reading in a loop. Its build is a test of its own,
 # `the_acceptance_app_builds_and_answers_on_the_desktop`, which nextest runs first with a
 # build's budget (.config/nextest.toml), so the scenario's budget covers only driving the app.
 #
@@ -77,26 +93,22 @@ on:
     - cron: "43 1 * * *"
   workflow_dispatch:
     inputs:
-      time-reloads:
-        description: "Only time an image reload against the static build on Windows (ADR-0096 §2)"
-        type: boolean
-        default: false
-  pull_request:
-    paths:
-      - ".github/workflows/nightly-platforms.yml"
-      - "crates/flui-cli/tests/cli_live_agent.rs"
-      - "packages/flui-hot-reload/src/image/code_range.rs"
-      - "crates/flui-cli/src/commands/run/image_session.rs"
-      - "crates/flui-cli/src/commands/run/dev_dylib.rs"
-      - "crates/flui-cli/src/commands/run/dev_dylib/image_compile.rs"
-      - "crates/flui-cli/src/commands/run/dep_info.rs"
-      - "crates/flui-cli/src/commands/run/staged.rs"
-      - "crates/flui-cli/src/commands/run/launch.rs"
-      - "crates/flui-cli/src/commands/perf.rs"
-      - "crates/flui-cli/src/commands/perf/**"
-      - "crates/flui-cli/src/build/util/process.rs"
-      - "crates/flui-driver/src/lane/windows/job.rs"
-      - ".github/actions/frame-trend/action.yml"
+      lane:
+        description: "The job to run; `all` is the nightly run, `reload-timing` runs by hand alone"
+        type: choice
+        default: all
+        options:
+          - all
+          - desktop
+          - gpu
+          - desktop-scenarios
+          - linux
+          - wayland
+          - ios
+          - android
+          - web
+          - nvda
+          - reload-timing
 
 permissions:
   contents: read
@@ -108,8 +120,8 @@ defaults:
     shell: bash
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.lane || 'all' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -121,27 +133,21 @@ env:
   SCENARIO: cli_live_agent::an_agent_presses_the_counter_on_a_live_device
   # The desktop legs also run the reload scenario and drive the acceptance application
   # through `flui mcp`, timing its frames.
-  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop) | test(=cli_live_agent::the_acceptance_app_records_its_frame_times)"
+  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop) | test(=cli_live_agent::the_acceptance_app_records_its_frame_times) | test(=cli_drive_explore::a_counter_that_fails_at_three_is_found)"
 
 jobs:
   desktop:
-    name: ${{ matrix.os }} (flui-native, GPU readback on ${{ matrix.gpu }})
-    if: ${{ !inputs.time-reloads }}
+    name: ${{ matrix.os }} (flui-native)
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'desktop' }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-    # The suites take about 100 minutes on Windows.
-    timeout-minutes: 180
+    # Windows takes about 45 minutes, most of it building.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            gpu: dx12
-            platform: windows
-          - os: macos-latest
-            gpu: metal
-            platform: macos
+        os: [windows-latest, macos-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,7 +158,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9
 
@@ -191,6 +197,40 @@ jobs:
           cargo nextest run -p flui-native --locked --all-features --no-fail-fast
           -E 'test(=contract::test_window_lifecycle_contract) | test(/^windows_foreground::/) | test(/^windows_test_desktop::/) | test(=drag::windows::tests::ole_drag_and_drop_on_real_windows)'
 
+      # On macOS the AppKit activation case needs a second application to take
+      # the front from the run's; where none could, it said it could not
+      # verify in the suite above. `FLUI_REQUIRE_APPKIT_FRONT` runs it again
+      # and makes that a failure, and keeps the system's answers it printed.
+      - name: AppKit cases that need the front
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        env:
+          FLUI_REQUIRE_APPKIT_FRONT: "1"
+        run: >-
+          cargo nextest run -p flui-native --locked --no-fail-fast --success-output final --test appkit_window
+          -E 'test(=an_activation_from_behind_follows_the_systems_answer)'
+
+      # The same scenarios with Quartz events, read through the accessibility API. The image grants
+      # what a step starts Accessibility, Input Monitoring and Screen Recording
+      # (actions/runner-images, `configure-tccdb-macos.sh`); a run without the permission it needs fails and
+      # names it. One at a time: a Mac has one application in front.
+      - name: The driver's macOS lane
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        env:
+          FLUI_REQUIRE_MACOS_PERMISSIONS: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
+          -E 'test(/^macos_desktop::/)'
+
+      # The browser inherits its two pipes from the driver, on macOS as descriptors. The page of its
+      # own app is the `web` job's.
+      - name: The driver's Chrome lane
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        env:
+          FLUI_REQUIRE_CHROME: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
+          -E 'test(/^chrome_browser::/) - test(=chrome_browser::the_web_input_scenario_runs_in_headless_chrome)'
+
       # The wrapper's own tests (ADR-0355): its command-line quoting, and that a
       # window a started process shows lands on the run's desktop. Windows-only
       # code, so no Linux job compiles them.
@@ -207,10 +247,13 @@ jobs:
 
       # What a build tool started, after the tool exits and after its build is
       # cancelled: the cancellation case is Windows' kill-on-close job, which
-      # no Linux job compiles.
-      - name: cargo nextest run -p flui-cli (build tool process tree)
+      # no Linux job compiles. With it the image manifest replaced while the
+      # app reads it, which only Windows can refuse.
+      - name: cargo nextest run -p flui-cli (build tool process tree, image manifest)
         if: ${{ !cancelled() }}
-        run: cargo nextest run -p flui-cli --locked --bin flui -E 'test(/build::util::process::/)'
+        run: >-
+          cargo nextest run -p flui-cli --locked --bin flui
+          -E 'test(/build::util::process::/) | test(=commands::run::tests::a_manifest_an_app_is_reading_is_replaced)'
 
       # The reader of an image's code ranges, whose Mach-O and PE parts no
       # Linux job compiles to run (ADR-0394 §2).
@@ -218,27 +261,59 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo nextest run -p flui-hot-reload --locked --lib -E 'test(/code_range/)'
 
-      # The GPU readback suites, as ci.yml's `test` job runs them on Linux.
-      # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. A Windows
-      # runner has no GPU, so Direct3D 12 answers with WARP, the fallback
-      # ADR-0244 §1 names.
+  # The engine's and the facade's GPU readbacks, in a job of their own: on Windows WARP draws
+  # them on the CPU for about an hour.
+  gpu:
+    name: ${{ matrix.os }} (GPU readback on ${{ matrix.gpu }})
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'gpu' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, gpu: dx12, profile: warp, threads: 4 }
+          - { os: macos-latest, gpu: metal, profile: default, threads: 1 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9
+
+      # The suites ci.yml's `GPU_SUITES` names, selected here by package: a suite added there is
+      # added here. `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. A Windows runner has
+      # no GPU, so Direct3D 12 answers with WARP, the fallback ADR-0244 §1 names, and nextest's
+      # `warp` profile gives its tests their time.
       - name: GPU readbacks on ${{ matrix.gpu }}
-        if: ${{ !cancelled() }}
+        # Below the job's: a step past its limit fails, a job past its own is cancelled.
+        timeout-minutes: 130
         env:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: ${{ matrix.gpu }}
+          NEXTEST_PROFILE: ${{ matrix.profile }}
+          NEXTEST_TEST_THREADS: ${{ matrix.threads }}
         run: |
+          status=0
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
-            --locked --no-fail-fast --test-threads 1
+            --locked --no-fail-fast || status=1
           cargo nextest run -p flui --no-default-features --run-ignored all \
-            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
+            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast \
+            || status=1
+          exit "$status"
 
-  # The desktop scenarios, beside the suites rather than after them: on Windows the suites take
-  # about 100 minutes (the GPU readbacks 45 of them, one test thread on WARP) and the scenarios
-  # 80, which together outgrew the 180-minute job.
+  # The desktop scenarios, beside the suites rather than after them: on Windows they take about 80
+  # minutes, most of it building.
   desktop-scenarios:
     name: ${{ matrix.os }} (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'desktop-scenarios' }}
     runs-on: ${{ matrix.os }}
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -264,7 +339,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9
 
@@ -273,7 +348,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Counter and acceptance scenarios on the desktop
-        # The step takes 40 to 65 min, most of it building the scenarios' apps: a
+        # The step takes 50 to 80 min, most of it building the scenarios' apps: a
         # scenario that stops answering fails the step at 100 min instead of holding the job.
         timeout-minutes: 100
         env:
@@ -296,7 +371,7 @@ jobs:
   # broken here too and not as three platform failures.
   linux:
     name: Linux X11 (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'linux' }}
     runs-on: ubuntu-26.04
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -313,7 +388,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9
 
@@ -349,9 +424,134 @@ jobs:
           platform: linux-x11
           records: ${{ runner.temp }}/frame-times.jsonl
 
+  # The native Wayland host on the compositors people run, each started without a display:
+  # Weston, sway (wlroots), GNOME's Mutter and KDE's KWin. A pull request runs the window cases on
+  # Weston and the optional ones on sway; here all four run them, and the counter.
+  wayland:
+    name: Wayland on ${{ matrix.compositor }} (window cases, counter scenario)
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'wayland' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compositor: weston
+            package: weston
+            # What each compositor offers of `Optional` (tests/wayland_window.rs): a case that finds
+            # one of its names missing fails instead of saying what it skipped.
+            offers: maximize
+          - compositor: sway
+            package: sway
+            offers: foreign-toplevel,fractional-scale,seat,xdg-activation,xdg-decoration,xdg-foreign
+          - compositor: mutter
+            package: mutter
+            reload: true
+            offers: fractional-scale,maximize,seat,xdg-activation,xdg-foreign
+          - compositor: kwin
+            package: kwin-wayland
+            offers: fractional-scale,maximize,seat,toplevel-icon,xdg-activation,xdg-decoration,xdg-foreign
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9
+
+      # The compositor, the libraries the Wayland host loads at run time, and Mesa's lavapipe and
+      # llvmpipe for the window's surface.
+      - name: Install ${{ matrix.compositor }}, libwayland, xkbcommon and Mesa
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            ${{ matrix.package }} dbus libwayland-client0 libxkbcommon0 mesa-vulkan-drivers
+            libegl-mesa0 libgl1-mesa-dri
+
+      # Its socket lives in a runtime directory of its own. Mutter and KWin want a session bus,
+      # which `dbus-run-session` gives them. KWin's package marks it `cap_sys_nice`, which the
+      # kernel refuses to a runner's process, so the mark goes.
+      - name: Start ${{ matrix.compositor }} without a display
+        env:
+          COMPOSITOR: ${{ matrix.compositor }}
+        run: |
+          set -euo pipefail
+          runtime="$RUNNER_TEMP/compositor"
+          mkdir -p "$runtime"
+          chmod 700 "$runtime"
+          case "$COMPOSITOR" in
+            weston)
+              set -- weston --backend=headless --socket=flui --idle-time=0 ;;
+            sway)
+              # A scale that is a fraction, and the window whose request for its own frame sway
+              # honours only when it floats.
+              printf '%s\n' 'output * scale 1.5' \
+                'for_window [title="a floating frame"] floating enable' > "$runtime/sway.conf"
+              export WLR_BACKENDS=headless WLR_RENDERER=pixman
+              set -- sway --config "$runtime/sway.conf" ;;
+            mutter)
+              set -- dbus-run-session -- mutter --headless --wayland --no-x11 \
+                --virtual-monitor 1280x1024 --wayland-display flui ;;
+            kwin)
+              sudo setcap -r "$(readlink -f "$(command -v kwin_wayland)")"
+              set -- dbus-run-session -- kwin_wayland --virtual --width 1280 --height 1024 \
+                --no-lockscreen --socket flui ;;
+          esac
+          env -u DISPLAY -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$runtime" \
+            nohup "$@" > "$RUNNER_TEMP/compositor.log" 2>&1 &
+          socket=
+          for _ in $(seq 1 200); do
+            # sway names its socket itself.
+            socket="$(find "$runtime" -maxdepth 1 -type s \( -name flui -o -name 'wayland-*' \) -printf '%f\n' | head -n 1)"
+            [ -n "$socket" ] && break
+            sleep 0.1
+          done
+          [ -n "$socket" ] || { cat "$RUNNER_TEMP/compositor.log"; exit 1; }
+          {
+            echo "XDG_RUNTIME_DIR=$runtime"
+            echo "WAYLAND_DISPLAY=$socket"
+            echo "FLUI_REQUIRE_WAYLAND=1"
+          } >> "$GITHUB_ENV"
+
+      # sway tiles and maximizes nothing, so the case whose subject is a maximized window has none.
+      - name: The window cases on ${{ matrix.compositor }}
+        env:
+          FLUI_REQUIRE_COMPOSITOR: ${{ matrix.offers }}
+          LEFT_OUT: ${{ matrix.compositor == 'sway' && 'test(=wayland_window::a_window_maximized_before_fullscreen_returns_to_normal)' || 'none()' }}
+        run: >-
+          cargo nextest run -p flui-native --locked --all-features --no-fail-fast
+          --test-threads 1 --success-output final
+          -E "test(/^wayland_window::/) - $LEFT_OUT"
+
+      - name: cargo fetch (the scenario's app builds offline)
+        if: ${{ !cancelled() }}
+        run: cargo fetch --locked
+
+      # The reload scenario runs on one compositor: it edits the app, which no compositor sees.
+      - name: Counter scenario on ${{ matrix.compositor }}${{ matrix.reload && ', and an edited counter' || '' }}
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        env:
+          FLUI_CLI_LIVE_DEVICE: desktop
+          DISPLAY: ""
+          RELOAD: ${{ matrix.reload && 'test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images)' || 'none()' }}
+        run: >-
+          cargo nextest run -p flui-cli --locked --no-capture --no-fail-fast --test cli_it
+          -E "test(=$SCENARIO) | $RELOAD"
+
+      - name: What ${{ matrix.compositor }} said
+        if: ${{ failure() }}
+        run: tail -n 100 "$RUNNER_TEMP/compositor.log"
+
   ios:
-    name: iOS Simulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    name: iOS Simulator (counter scenario, what the system does)
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'ios' }}
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -366,7 +566,7 @@ jobs:
           targets: aarch64-apple-ios-sim
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9
 
@@ -386,12 +586,15 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           echo "FLUI_CLI_LIVE_DEVICE=$udid" >> "$GITHUB_ENV"
 
-      - name: Counter scenario on the Simulator
-        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
+      # `--no-capture` runs one test at a time: the two drive one Simulator.
+      - name: Scenarios on the Simulator
+        run: |
+          cargo nextest run -p flui-cli --locked --no-capture --no-fail-fast --test cli_it \
+            -E "test(=$SCENARIO) | test(=cli_live_device::an_ios_simulator_reaches_the_application)"
 
   android:
-    name: Android emulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    name: Android emulator (counter scenario, what the system does, counter by ear through TalkBack)
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'android' }}
     # 24.04: the image the emulator runner's KVM and emulator dependencies are
     # documented on.
     runs-on: ubuntu-24.04
@@ -416,7 +619,7 @@ jobs:
           targets: x86_64-linux-android
 
       - name: Install cargo-nextest and cargo-ndk
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9,cargo-ndk
 
@@ -431,7 +634,8 @@ jobs:
           cargo fetch --locked
           cargo nextest run -p flui-cli --locked --test cli_it --no-run
 
-      - name: Counter scenario on the emulator
+      # `--no-capture` runs one test at a time: the two drive one emulator.
+      - name: Scenarios on the emulator
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           FLUI_CLI_LIVE_DEVICE: emulator-5554
@@ -449,16 +653,225 @@ jobs:
           # `flui run` follows the app's own log only; a native crash is in
           # the crash buffer, printed when the scenario fails, and bounded
           # in case the device has gone.
-          script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)" || { timeout 60 adb logcat -d -b crash; exit 1; }
+          script: cargo nextest run -p flui-cli --locked --no-capture --no-fail-fast --test cli_it -E "test(=$SCENARIO) | test(=cli_live_device::an_android_emulator_reaches_the_application)" || { timeout 60 adb logcat -d -b crash; exit 1; }
+
+      # The counter by ear (`crates/flui-cli/tests/cli_live_talkback.rs`): the `google_apis` image
+      # carries TalkBack and a voice for it, and the test plugs in a keyboard of its own. The
+      # emulator is a new one, whatever the scenario left on the first.
+      - name: The counter used by ear through TalkBack
+        if: ${{ !cancelled() }}
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          FLUI_CLI_TALKBACK_EMULATOR: emulator-5554
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          avd-name: talkback
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E 'test(=cli_live_talkback::the_counter_is_used_by_ear_through_talkback)' || { timeout 60 adb logcat -d -b crash; exit 1; }
+
+  # The web host in the three engines: flui-native's DOM suite, which main's CI runs in Chrome
+  # alone, and the counter in the two browsers `flui run --agent` drives (Safari has no remote
+  # protocol of its own, docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari). Each is the
+  # browser the runner's image carries, a stable release its users have.
+  web:
+    name: Web in ${{ matrix.browser }} (DOM suite${{ matrix.counter && ', counter scenario' || '' }})
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'web' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { browser: chrome, os: ubuntu-26.04, counter: true }
+          - { browser: firefox, os: ubuntu-26.04, counter: true }
+          - { browser: safari, os: macos-latest, counter: false }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+
+      # The test runner of the wasm-bindgen the lockfile names, which it must match exactly.
+      - name: Read the locked wasm-bindgen version
+        id: wasm_bindgen
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --locked --format-version 1 --all-features \
+            | jq -r '[.packages[] | select(.name == "wasm-bindgen") | .version] | unique | .[0]')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install cargo-nextest and wasm-bindgen-cli
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9,wasm-bindgen-cli@${{ steps.wasm_bindgen.outputs.version }}
+
+      # The runner takes the driver whose variable is set, and one alone.
+      - name: DOM suite in ${{ matrix.browser }}
+        env:
+          BROWSER: ${{ matrix.browser }}
+          # The wasm32 build's warnings are ci.yml's to refuse.
+          CARGO_BUILD_WARNINGS: warn
+          WASM_BINDGEN_TEST_TIMEOUT: "120"
+        run: |
+          set -euo pipefail
+          case "$BROWSER" in
+            chrome) CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" && export CHROMEDRIVER ;;
+            firefox) GECKODRIVER="$GECKOWEBDRIVER/geckodriver" && export GECKODRIVER ;;
+            safari)
+              sudo safaridriver --enable
+              export SAFARIDRIVER=/usr/bin/safaridriver ;;
+          esac
+          cargo test -p flui-native --locked --target wasm32-unknown-unknown --test web_browser
+
+      - name: cargo fetch (the scenario's app builds offline)
+        if: ${{ !cancelled() && matrix.counter }}
+        run: cargo fetch --locked
+
+      - name: Counter scenario in ${{ matrix.browser }}
+        if: ${{ !cancelled() && matrix.counter }}
+        timeout-minutes: 45
+        env:
+          FLUI_CLI_LIVE_DEVICE: browser:${{ matrix.browser }}
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
+          cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
+
+      # The driver's Chrome lane sends the browser its own input: the `web-input` scenario on a
+      # page this step builds as an application would be, and each rule of Chrome the lane rests on.
+      # One at a time: without a GPU the page is drawn in software, and beside another
+      # test it answers too late.
+      - name: The driver's Chrome lane
+        if: ${{ !cancelled() && matrix.browser == 'chrome' }}
+        env:
+          FLUI_REQUIRE_CHROME: "1"
+          FLUI_WEB_INPUT_BUNDLE: ${{ runner.temp }}/scenario-page
+        run: |
+          set -euo pipefail
+          cargo run -p flui-cli --locked --bin flui -- \
+            build web --example scenario_page --output "$FLUI_WEB_INPUT_BUNDLE"
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast \
+            -E 'test(/^chrome_browser::/)'
+
+  # A screen reader on Windows: NVDA speaks an app's form to a test that fills it in by ear
+  # (`crates/flui-driver/tests/nvda.rs`). The copy is a portable one of a release named here, with
+  # a voice that makes no sound; it is a program of its own the test starts, and nothing of it is
+  # built into FLUI. The runner has no user, so the test runs on its own desktop, where Windows
+  # takes the injected keys.
+  nvda:
+    name: Windows input desktop (the driver's lane, a form filled in by ear, Japanese written)
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'nvda' }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 90
+    env:
+      NVDA_VERSION: 2026.3.3
+      NVDA_SHA256: 30825468ff67afa161c7be0ba28560faa5a93a16a99f7e374a0f966612aeeb8e
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: Make a portable copy of NVDA
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output nvda-setup.exe \
+            "https://download.nvaccess.org/releases/$NVDA_VERSION/nvda_$NVDA_VERSION.exe"
+          echo "$NVDA_SHA256 *nvda-setup.exe" | sha256sum --check
+          mkdir nvda
+          ./nvda-setup.exe --create-portable-silent --portable-path="$(cygpath --windows "$PWD/nvda")"
+          test -f nvda/nvda.exe
+          echo "FLUI_NVDA=$(cygpath --windows "$PWD/nvda/nvda.exe")" >> "$GITHUB_ENV"
+
+      # Five times over: a reader asks about the text while the app still answers a key, and what it
+      # hears of an edit it met halfway depends on the moment. All five run, for how often is a clue.
+      - name: A form filled in by ear through NVDA
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+          FLUI_REQUIRE_NVDA: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --stress-count 5 --no-fail-fast
+          -E 'test(=nvda::a_form_is_filled_in_by_ear)'
+
+      # The scenarios of every pull request's headless target, played with Windows' own input: the
+      # runner has no user, so its desktop takes what the lane sends. Before the language changes,
+      # since the typed text is the layout's. One at a time: a desktop has one foreground.
+      - name: The driver's Windows lane on the input desktop
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
+          -E 'test(/^windows_desktop::/)'
+
+      # The browser inherits its two pipes from the driver, on Windows as handles. The page of its
+      # own app is the `web` job's.
+      - name: The driver's Chrome lane
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_REQUIRE_CHROME: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
+          -E 'test(/^chrome_browser::/) - test(=chrome_browser::the_web_input_scenario_runs_in_headless_chrome)'
+
+      # The image carries Microsoft's Japanese input method; it only has to be the user's first.
+      - name: Make Japanese the user's language
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Set-WinUserLanguageList ja-JP -Force
+          Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips
+
+      - name: Japanese written through Microsoft IME
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_MICROSOFT_IME: "1"
+          FLUI_NATIVE_RECORDING_BLESS: "1"
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture
+          -E 'test(=microsoft_ime::japanese_is_written_through_microsoft_ime)'
+
+      # What the input method did, printed when this run wrote it. Checked in under this name, with
+      # a row in `input_method_recordings_replay_on_the_headless_host` of `flui-native`'s
+      # recordings, it replays on the headless host of every pull request.
+      - name: The recording of Microsoft IME
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          recording=crates/flui-native/tests/native_recording/win32_microsoft_ime_japanese.jsonl
+          if [ -n "$(git status --porcelain -- "$recording")" ]; then
+            cat "$recording"
+          else
+            echo "This run wrote no recording."
+          fi
 
   # ADR-0096 §2 times a host's image reload against its static build on the same edit, the
-  # evidence that images serve there. Run by hand with `time-reloads`, which runs this job
-  # alone, or on a push to a pull request this workflow takes while it carries the
-  # `performance` label (adding the label starts nothing), beside the other legs;
-  # the two sessions' times are in the step's log.
+  # evidence that images serve there. A lane of its own, run by hand; the two sessions'
+  # times are in the step's log.
   reload-timing:
     name: Windows (reload timing)
-    if: ${{ inputs.time-reloads || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'performance')) }}
+    if: ${{ inputs.lane == 'reload-timing' }}
     runs-on: windows-latest
     # Two sessions, each building the counter from cold, about 16 minutes each there.
     timeout-minutes: 120
@@ -472,7 +885,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9
 
@@ -489,8 +902,10 @@ jobs:
 
   report:
     name: report
-    needs: [desktop, desktop-scenarios, linux, ios, android]
-    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.time-reloads }}
+    needs: [desktop, desktop-scenarios, gpu, linux, wayland, ios, android, web, nvda]
+    # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
+    # is not, and is a failure.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (!inputs.lane || inputs.lane == 'all') }}
     runs-on: ubuntu-26.04
     permissions:
       issues: write
@@ -507,8 +922,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         with:
           title: Nightly platforms are red on main
-          outcome: ${{ contains(needs.*.result, 'failure') && 'failure' || (contains(needs.*.result, 'cancelled') && 'cancelled' || 'success') }}
+          outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
           body: >-
-            A nightly platform run failed on main. The run names the leg and
-            the failing test; fix it or file it as a gap:
+            A nightly platform run failed on main. The run names the leg (a cancelled one ran
+            out of its time) and the failing test; fix it or file it as a gap:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

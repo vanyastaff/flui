@@ -2,16 +2,20 @@
 //! sweep_gradient_rect, shadow_rect, dispatch_shader.
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::Shader;
-use flui_painting::{paint::BlendMode, paint::Paint};
+use flui_painting::paint::{BlendMode, Paint, Shader, TileMode};
 
 use super::{
     super::{
-        command_ir::{DrawRun, DrawSegment},
-        effects::GradientStop,
+        command_ir::{DrawRun, DrawSegment, MeshGradient, RecordError, ShaderFillPaint},
+        effects::{
+            gradient::pack_gradient_flags,
+            gradient_header::{GRADIENT_KIND_SHIFT, GradientHeader},
+        },
+        ramps::{PackedRamp, StopEncoding},
         state_stack::GpuStateStack,
     },
     DrawBatcher, RecordTarget,
+    shader_fills::{program_over, unit_in},
 };
 
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
@@ -40,15 +44,27 @@ impl GradientKind {
 
 #[derive(Clone, Copy)]
 pub(crate) struct GradientPaintSpec<'a> {
-    pub stops: &'a [GradientStop],
-    pub flags: u32,
+    pub ramp: &'a PackedRamp,
+    pub tile_mode: TileMode,
     pub geometry: ShaderGeometry<'a>,
     pub blend: BlendMode,
+    pub single_coverage: crate::device::samples::SingleCoverage,
 }
 
 // The fragment shaders binary-search stops in O(log N). Allow rich multi-stop
 // LUT/Oklab ramps (up to 8 stop-texture rows per draw) while bounding abuse.
 pub(crate) const MAX_GRADIENT_STOPS: usize = 4096;
+
+/// The rows of the gradient stop texture every device can create: the
+/// `max_texture_dimension_2d` floor of WebGL2 and GLES 3.0, below which wgpu
+/// reports no device.
+pub(crate) const GRADIENT_STOP_TABLE_ROWS: u32 = 2048;
+
+/// The stops a segment's table holds in [`GRADIENT_STOP_TABLE_ROWS`] rows,
+/// so its upload at replay fits every device (`gradient_stop_rows`).
+pub(crate) const GRADIENT_STOPS_PER_SEGMENT: usize = GRADIENT_STOP_TABLE_ROWS as usize
+    * crate::shaders::keys::GRADIENT_STOP_ROW_BYTES
+    / std::mem::size_of::<crate::record::effects::GradientStop>();
 
 // Reduce only the phase in f64. The signed span is independent: reducing
 // a complete turn modulo TAU would turn a real gradient into a solid stop.
@@ -132,7 +148,6 @@ struct PackedRadial {
     center: glam::Vec2,
     radius: f32,
     focal: [f32; 4],
-    tile: f32,
 }
 
 fn packed_radial(
@@ -140,13 +155,11 @@ fn packed_radial(
     bounds: Rect<f64>,
 ) -> Result<PackedRadial, crate::error::GeometryError> {
     use crate::error::GeometryError;
-    use flui_painting::paint::TileMode;
     let Shader::RadialGradient {
         center,
         radius,
         focal,
         focal_radius,
-        tile_mode,
         ..
     } = shader
     else {
@@ -156,20 +169,7 @@ fn packed_radial(
     };
     let focal = focal.unwrap_or(*center);
     let r0 = focal_radius.unwrap_or(0.0);
-    let coordinates = [center.dx, center.dy, focal.dx, focal.dy, *radius, r0];
-    if coordinates.iter().any(|v| !v.is_finite()) {
-        return Err(GeometryError::NonFinite {
-            context: "radial circles",
-        });
-    }
-    if *radius < 0.0 || r0 < 0.0 {
-        return Err(GeometryError::InvalidRadius);
-    }
-    if focal == *center && r0 == *radius && r0 != 0.0 {
-        return Err(GeometryError::Unrepresentable {
-            context: "coincident radial circles",
-        });
-    }
+    radial_circles(*center, *radius, focal, r0)?;
     let local = [
         center.dx - bounds.left(),
         center.dy - bounds.top(),
@@ -243,95 +243,322 @@ fn packed_radial(
         center: glam::vec2(packed[0], packed[1]),
         radius: packed[2],
         focal: [packed[3], packed[4], packed[5], packed[6]],
-        tile: match tile_mode {
-            TileMode::Clamp => 0.0,
-            TileMode::Repeat => 1.0,
-            TileMode::Mirror => 2.0,
-            TileMode::Decal => 3.0,
-        },
     })
+}
+
+/// The two circles of a radial gradient: finite, neither radius negative,
+/// and not one circle twice, which no `t` interpolates between.
+fn radial_circles(
+    center: flui_foundation::geometry::Offset<f64>,
+    radius: f64,
+    focal: flui_foundation::geometry::Offset<f64>,
+    focal_radius: f64,
+) -> Result<(), crate::error::GeometryError> {
+    use crate::error::GeometryError;
+    let coordinates = [
+        center.dx,
+        center.dy,
+        focal.dx,
+        focal.dy,
+        radius,
+        focal_radius,
+    ];
+    if coordinates.iter().any(|v| !v.is_finite()) {
+        return Err(GeometryError::NonFinite {
+            context: "radial circles",
+        });
+    }
+    if radius < 0.0 || focal_radius < 0.0 {
+        return Err(GeometryError::InvalidRadius);
+    }
+    if (radius != 0.0 && (radius.recip() as f32 == 0.0))
+        || (focal_radius != 0.0 && (focal_radius.recip() as f32 == 0.0))
+    {
+        return Err(GeometryError::Unrepresentable {
+            context: "radial normalization",
+        });
+    }
+    if focal == center && focal_radius == radius && focal_radius != 0.0 {
+        return Err(GeometryError::Unrepresentable {
+            context: "coincident radial circles",
+        });
+    }
+    Ok(())
+}
+
+/// A value the instance carries as `f32`: finite, and not a nonzero value
+/// that narrows to zero.
+fn packs_to_f32(value: f64) -> Result<(), crate::error::GeometryError> {
+    use crate::error::GeometryError;
+    if !value.is_finite() {
+        Err(GeometryError::NonFinite {
+            context: "gradient payload",
+        })
+    } else if !(value as f32).is_finite() || (value != 0.0 && value as f32 == 0.0) {
+        Err(GeometryError::Unrepresentable {
+            context: "gradient payload",
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// The one rule a gradient meets before any route draws it, whatever
+/// geometry it covers: a radial gradient's circles and a sweep's angles, since
+/// a ramp's stops hold by themselves ([`flui_painting::styling::ColorRamp`]). A
+/// shape's or a path's fill ([`DrawBatcher::dispatch_shader`]), a
+/// mask-blurred fill and a shader mask (`FramePainter::begin_shader_mask`)
+/// all admit a gradient through this rule, and [`validate_gradient_payload`]
+/// then packs the coordinates against the bounds drawn.
+/// A shader that is not a gradient passes.
+pub(crate) fn gradient_rule(shader: &Shader) -> Result<(), crate::error::GeometryError> {
+    match shader {
+        Shader::RadialGradient {
+            center,
+            radius,
+            focal,
+            focal_radius,
+            ..
+        } => radial_circles(
+            *center,
+            *radius,
+            focal.unwrap_or(*center),
+            focal_radius.unwrap_or(0.0),
+        ),
+        Shader::SweepGradient {
+            start_angle,
+            end_angle,
+            ..
+        } => packed_sweep_angles(*start_angle, *end_angle).map(|_| ()),
+        _ => Ok(()),
+    }
 }
 
 // Validate the payload before stop storage or a destination-read segment is admitted.
 // Coordinates are rebased in f64 first: a large logical origin is not itself
 // an unrepresentable local gradient.
-fn validate_gradient_payload(
+pub(crate) fn validate_gradient_payload(
     shader: &Shader,
     bounds: Rect<f64>,
 ) -> Result<(), crate::error::GeometryError> {
-    use crate::error::GeometryError;
-    let pack = |value: f64| {
-        if !value.is_finite() {
-            Err(GeometryError::NonFinite {
-                context: "gradient payload",
-            })
-        } else if !(value as f32).is_finite() || (value != 0.0 && value as f32 == 0.0) {
-            Err(GeometryError::Unrepresentable {
-                context: "gradient payload",
-            })
-        } else {
-            Ok(())
+    gradient_rule(shader)?;
+    if !matches!(
+        shader,
+        Shader::LinearGradient { .. }
+            | Shader::RadialGradient { .. }
+            | Shader::SweepGradient { .. }
+    ) {
+        return Ok(());
+    }
+    packs_to_f32(bounds.width())?;
+    packs_to_f32(bounds.height())?;
+    match shader {
+        Shader::LinearGradient { from, to, .. } => {
+            packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds).map(|_| ())
         }
+        Shader::RadialGradient { .. } => packed_radial(shader, bounds).map(|_| ()),
+        Shader::SweepGradient { center, .. } => {
+            packs_to_f32(center.dx - bounds.left())?;
+            packs_to_f32(center.dy - bounds.top())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A gradient's geometry in the coordinates of a box, from its top-left, as
+/// `gradients/parameter.wgsl` reads it.
+pub(super) struct PackedGeometry {
+    /// `0` for a linear gradient, `1` for a radial and `2` for a sweep.
+    pub(super) kind: u32,
+    pub(super) tile_mode: TileMode,
+    pub(super) geometry: [f32; 4],
+    /// A radial gradient's first circle.
+    pub(super) focal: [f32; 4],
+}
+
+/// `shader`'s geometry over `bounds`, one [`validate_gradient_payload`] admits there; `None`
+/// for a shader that is no gradient.
+pub(super) fn packed_geometry(
+    shader: &Shader,
+    bounds: Rect<f64>,
+) -> Result<Option<PackedGeometry>, crate::error::GeometryError> {
+    validate_gradient_payload(shader, bounds)?;
+    let packed = |kind, tile_mode: &TileMode, geometry, focal| {
+        Ok(Some(PackedGeometry {
+            kind,
+            tile_mode: *tile_mode,
+            geometry,
+            focal,
+        }))
     };
-    let point = |horizontal: f64, vertical: f64| {
-        pack(horizontal - bounds.left())?;
-        pack(vertical - bounds.top())
-    };
-    pack(bounds.width())?;
-    pack(bounds.height())?;
-    let (colors, stops) = match shader {
+    match shader {
         Shader::LinearGradient {
             from,
             to,
-            colors,
-            stops,
+            tile_mode,
             ..
         } => {
-            packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)?;
-            (colors, stops)
+            let line = packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)?;
+            packed(0, tile_mode, line, [0.0; 4])
         }
-        Shader::RadialGradient { colors, stops, .. } => {
-            packed_radial(shader, bounds)?;
-            (colors, stops)
+        Shader::RadialGradient { tile_mode, .. } => {
+            let circles = packed_radial(shader, bounds)?;
+            let second = [circles.center.x, circles.center.y, circles.radius, 0.0];
+            packed(1, tile_mode, second, circles.focal)
         }
         Shader::SweepGradient {
             center,
             start_angle,
             end_angle,
-            colors,
-            stops,
+            tile_mode,
             ..
         } => {
-            point(center.dx, center.dy)?;
-            packed_sweep_angles(*start_angle, *end_angle)?;
-            (colors, stops)
+            let [start, end] = packed_sweep_angles(*start_angle, *end_angle)?;
+            let (x, y) = (center.dx - bounds.left(), center.dy - bounds.top());
+            packed(2, tile_mode, [x as f32, y as f32, start, end], [0.0; 4])
         }
-        _ => return Ok(()),
-    };
-    let mut previous = 0.0_f32;
-    for index in 0..colors.len() {
-        let even = index as f32 / colors.len().saturating_sub(1).max(1) as f32;
-        let position = if let Some(value) = stops.as_deref().and_then(|values| values.get(index)) {
-            pack(*value)?;
-            (*value as f32).clamp(0.0, 1.0)
-        } else {
-            even
-        };
-        if position < previous {
-            return Err(GeometryError::Unrepresentable {
-                context: "gradient stop order",
-            });
-        }
-        previous = position;
+        _ => Ok(None),
     }
-    Ok(())
+}
+
+/// Where the stops of a gradient stand among a segment's, and how its shaders read them.
+#[derive(Clone, Copy)]
+pub(super) struct PlacedRamp {
+    first_stop: usize,
+    count: u32,
+    encoding: StopEncoding,
+}
+
+/// Where the header of a gradient and its stops stand among a segment's stops.
+#[derive(Clone, Copy)]
+pub(super) struct PlacedHeader {
+    pub(super) ramp: PlacedRamp,
+    pub(super) header: u32,
+}
+
+/// The stops a header names.
+pub(super) enum HeaderRamp<'a> {
+    /// They go before it.
+    New(&'a PackedRamp),
+    /// They stand in the table already.
+    Placed(PlacedRamp),
+}
+
+/// Adds the header of the gradient of `ramp`, whose geometry in a box of `box_size` is
+/// `packed`, to the segment's stops, for vertices placed in a space of which a unit goes
+/// `scale` in that box. `None` where they do not fit, which they do in a segment just begun.
+pub(super) fn place_header(
+    segment: &mut DrawSegment,
+    ramp: &HeaderRamp<'_>,
+    packed: &PackedGeometry,
+    box_size: [f32; 2],
+    scale: f32,
+) -> Option<PlacedHeader> {
+    let table = &mut segment.current_gradient_stops;
+    let added = match ramp {
+        HeaderRamp::New(ramp) => ramp.len(),
+        HeaderRamp::Placed(_) => 0,
+    };
+    if table.len() + added + GradientHeader::STOPS > GRADIENT_STOPS_PER_SEGMENT {
+        return None;
+    }
+    let ramp = match *ramp {
+        HeaderRamp::New(ramp) => {
+            let first_stop = table.len();
+            ramp.append_to(table, &mut segment.budget);
+            PlacedRamp {
+                first_stop,
+                count: ramp.count(),
+                encoding: ramp.encoding(),
+            }
+        }
+        HeaderRamp::Placed(placed) => placed,
+    };
+    let header = table.len();
+    let entry = GradientHeader {
+        scale,
+        box_size,
+        flags: (pack_gradient_flags(packed.tile_mode, ramp.encoding)
+            | (packed.kind << GRADIENT_KIND_SHIFT)) as f32,
+        stop_count: ramp.count as f32,
+        stops_back: (header - ramp.first_stop) as f32,
+        padding: [0.0; 2],
+        geometry: packed.geometry,
+        focal: packed.focal,
+    };
+    table.extend_from_slice(&mut segment.budget, &entry.into_stops());
+    Some(PlacedHeader {
+        ramp,
+        header: header as u32,
+    })
+}
+
+/// Whether `shader` has no more stops than a draw may and meets [`gradient_rule`]; the error is
+/// `segment`'s where it does not.
+fn admits_gradient(segment: &mut DrawSegment, shader: &Shader) -> bool {
+    let stops = shader.ramp().map_or(0, |ramp| ramp.stops().len());
+    if stops > MAX_GRADIENT_STOPS {
+        segment.record_limit("gradient stops per draw", stops, MAX_GRADIENT_STOPS);
+        return false;
+    }
+    if let Err(error) = gradient_rule(shader) {
+        segment.budget.record_error(RecordError::Geometry(error));
+        return false;
+    }
+    true
+}
+
+/// Adds the stops of `shader`, a gradient or a colour, to the open segment for a mesh of about
+/// `pixels` pixels that reads it at points of `bounds`, or to the next segment where they do not
+/// fit in this. `None`, and nothing is recorded, for a gradient that cannot be drawn, which the
+/// segment is told.
+pub(super) fn place_mesh_gradient(
+    target: &mut RecordTarget<'_>,
+    shader: &Shader,
+    bounds: Rect<f64>,
+    pixels: f64,
+) -> Option<MeshGradient> {
+    if !admits_gradient(target.segment, shader) {
+        return None;
+    }
+    let packed = match packed_geometry(shader, bounds) {
+        // A colour stands at every place along a line of no length.
+        Ok(packed) => packed.unwrap_or(PackedGeometry {
+            kind: 0,
+            tile_mode: TileMode::Clamp,
+            geometry: [0.0; 4],
+            focal: [0.0; 4],
+        }),
+        Err(error) => {
+            (target.segment.budget).record_error(RecordError::Geometry(error));
+            return None;
+        }
+    };
+    // The alpha of the paint scales the mesh as its colours leave it (`ShaderFill::opacity`).
+    let ramp = (target.ramps).pack(shader, 1.0, pixels, &target.segment.budget)?;
+    let held = target.segment.current_gradient_stops.len();
+    if held + ramp.len() > GRADIENT_STOPS_PER_SEGMENT {
+        target.seal();
+    }
+    let segment = &mut *target.segment;
+    let first_stop = segment.current_gradient_stops.len() as u32;
+    ramp.append_to(&mut segment.current_gradient_stops, &mut segment.budget);
+    Some(MeshGradient {
+        first_stop,
+        stop_count: ramp.count(),
+        flags: pack_gradient_flags(packed.tile_mode, ramp.encoding())
+            | (packed.kind << GRADIENT_KIND_SHIFT),
+        box_size: [bounds.width() as f32, bounds.height() as f32],
+        geometry: packed.geometry,
+        focal: packed.focal,
+    })
 }
 
 /// Checked indexing for the immutable table; failures remain authoritative at seal.
 fn reserve_gradient_stops(
     segment: &mut DrawSegment,
     kind: GradientKind,
-    stops: &[GradientStop],
+    stops: &PackedRamp,
 ) -> Option<u32> {
     if stops.len() > MAX_GRADIENT_STOPS {
         segment.record_limit("gradient stops per draw", stops.len(), MAX_GRADIENT_STOPS);
@@ -352,15 +579,32 @@ fn reserve_gradient_stops(
 /// What a shader-painted primitive covers.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ShaderGeometry<'a> {
-    /// The instance's own rounded box over its bounds, with per-corner radii
-    /// `[tl, tr, br, bl]` (0.0 = sharp). Its SDF supplies the edge coverage.
-    RoundedBox([f32; 4]),
-    /// Triangles in the local space of the draw, inside its bounds. The
-    /// triangles are the coverage; the gradient is evaluated where they land.
+    /// The instance's own rounded box over its bounds, with per-corner
+    /// horizontal and vertical semi-axes `[tl, tr, br, bl]` (0.0 = sharp).
+    /// Its SDF supplies the edge coverage.
+    RoundedBox {
+        radii_x: [f32; 4],
+        radii_y: [f32; 4],
+    },
+    /// Triangles in the local space of the draw, inside its bounds, except
+    /// a fragment program's fill past its box ([`DrawBatcher::fill_past_box`]).
+    /// The triangles are the coverage; the gradient is evaluated where they
+    /// land.
     Mesh {
         positions: &'a [[f32; 2]],
         indices: &'a [u32],
     },
+}
+
+impl ShaderGeometry<'_> {
+    /// A rounded box whose corners are circular with these per-corner radii.
+    #[must_use]
+    pub(crate) const fn circular(radii: [f32; 4]) -> Self {
+        Self::RoundedBox {
+            radii_x: radii,
+            radii_y: radii,
+        }
+    }
 }
 
 /// Bit 31 of an instance's stop-count word: the instance covers a mesh, so
@@ -368,6 +612,13 @@ pub(crate) enum ShaderGeometry<'a> {
 /// `include/coverage.wgsl`). Stop counts never reach it: they are at most
 /// [`MAX_GRADIENT_STOPS`].
 const GRADIENT_MESH_BIT: u32 = 1 << 31;
+
+struct GradientCoverage {
+    corner_radii: [f32; 4],
+    corner_radii_y: [f32; 4],
+    stop_word: u32,
+    mesh: Option<std::ops::Range<u32>>,
+}
 
 /// The corner radii and stop-count word an instance of `geometry` carries,
 /// and the mesh range its run draws. A mesh enters `segment` in the
@@ -378,22 +629,24 @@ fn gradient_coverage(
     segment: &mut DrawSegment,
     geometry: ShaderGeometry<'_>,
     bounds: Rect<f64>,
-    stop_count: usize,
-) -> Option<([f32; 4], u32, Option<std::ops::Range<u32>>)> {
-    let stop_count = stop_count as u32;
+    stop_count: u32,
+) -> Option<GradientCoverage> {
     match geometry {
-        ShaderGeometry::RoundedBox(radii) => Some((radii, stop_count, None)),
+        ShaderGeometry::RoundedBox { radii_x, radii_y } => Some(GradientCoverage {
+            corner_radii: radii_x,
+            corner_radii_y: radii_y,
+            stop_word: stop_count,
+            mesh: None,
+        }),
         ShaderGeometry::Mesh { positions, indices } => {
-            let (left, top) = (bounds.left(), bounds.top());
-            let (width, height) = (bounds.width(), bounds.height());
-            let unit = positions.iter().map(|&[x, y]| {
-                [
-                    ((f64::from(x) - left) / width) as f32,
-                    ((f64::from(y) - top) / height) as f32,
-                ]
-            });
+            let unit = positions.iter().map(|&position| unit_in(bounds, position));
             let mesh = segment.append_gradient_mesh(unit, indices)?;
-            Some(([0.0; 4], stop_count | GRADIENT_MESH_BIT, Some(mesh)))
+            Some(GradientCoverage {
+                corner_radii: [0.0; 4],
+                corner_radii_y: [0.0; 4],
+                stop_word: stop_count | GRADIENT_MESH_BIT,
+                mesh: Some(mesh),
+            })
         }
     }
 }
@@ -414,10 +667,11 @@ impl DrawBatcher {
         paint: GradientPaintSpec<'_>,
     ) {
         let GradientPaintSpec {
-            stops,
-            flags,
+            ramp,
+            tile_mode,
             geometry,
             blend,
+            single_coverage,
         } = paint;
         if segment.recording_result().is_err() {
             return;
@@ -425,17 +679,19 @@ impl DrawBatcher {
 
         use crate::record::instancing::LinearGradientInstance;
 
-        let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Linear, stops) else {
+        let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Linear, ramp) else {
             return;
         };
-        let Some((corner_radii, stop_word, mesh)) =
-            gradient_coverage(segment, geometry, bounds, stops.len())
+        let Some(GradientCoverage {
+            corner_radii,
+            corner_radii_y,
+            stop_word,
+            mesh,
+        }) = gradient_coverage(segment, geometry, bounds, ramp.count())
         else {
             return;
         };
-        segment
-            .current_gradient_stops
-            .extend_from_slice(&mut segment.budget, stops);
+        ramp.append_to(&mut segment.current_gradient_stops, &mut segment.budget);
 
         let instance = LinearGradientInstance::new(
             [
@@ -448,30 +704,35 @@ impl DrawBatcher {
             corner_radii,
             stop_word,
         )
+        .with_corner_radii_y(corner_radii_y)
         .with_stop_offset(stop_offset)
         .with_transform(
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
             [bounds.left(), bounds.top()],
         )
         .with_clip_id(clip_id)
-        .with_flags(flags);
+        .with_flags(
+            pack_gradient_flags(tile_mode, ramp.encoding())
+                | crate::record::effects::gradient::weighted_mode_flags(blend),
+        );
 
         let _ = segment
             .linear_gradient_batch
             .add_budgeted(&mut segment.budget, instance);
-        segment.record_run(
-            DrawRun::LinearGradient(
-                segment.linear_gradient_batch.len().saturating_sub(1)
-                    ..segment.linear_gradient_batch.len(),
-            ),
-            state.clip_chain_ref(),
-        );
         DrawSegment::push_gradient_run(
             &mut segment.budget,
             &mut segment.linear_gradient_runs,
             state.current_scissor(),
             blend,
             mesh,
+            single_coverage,
+        );
+        segment.record_run(
+            DrawRun::LinearGradient(
+                segment.linear_gradient_batch.len().saturating_sub(1)
+                    ..segment.linear_gradient_batch.len(),
+            ),
+            state.clip_chain_ref(),
         );
     }
 
@@ -486,10 +747,11 @@ impl DrawBatcher {
         paint: GradientPaintSpec<'_>,
     ) {
         let GradientPaintSpec {
-            stops,
-            flags,
+            ramp,
+            tile_mode,
             geometry,
             blend,
+            single_coverage,
         } = paint;
         if segment.recording_result().is_err() {
             return;
@@ -497,17 +759,19 @@ impl DrawBatcher {
 
         use crate::record::instancing::RadialGradientInstance;
 
-        let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Radial, stops) else {
+        let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Radial, ramp) else {
             return;
         };
-        let Some((corner_radii, stop_word, mesh)) =
-            gradient_coverage(segment, geometry, bounds, stops.len())
+        let Some(GradientCoverage {
+            corner_radii,
+            corner_radii_y,
+            stop_word,
+            mesh,
+        }) = gradient_coverage(segment, geometry, bounds, ramp.count())
         else {
             return;
         };
-        segment
-            .current_gradient_stops
-            .extend_from_slice(&mut segment.budget, stops);
+        ramp.append_to(&mut segment.current_gradient_stops, &mut segment.budget);
 
         let instance = RadialGradientInstance::new(
             [
@@ -521,31 +785,36 @@ impl DrawBatcher {
             corner_radii,
             stop_word,
         )
-        .with_circles(radial.focal, radial.tile)
+        .with_corner_radii_y(corner_radii_y)
+        .with_focal(radial.focal)
         .with_stop_offset(stop_offset)
         .with_transform(
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
             [bounds.left(), bounds.top()],
         )
         .with_clip_id(clip_id)
-        .with_flags(flags);
+        .with_flags(
+            pack_gradient_flags(tile_mode, ramp.encoding())
+                | crate::record::effects::gradient::weighted_mode_flags(blend),
+        );
 
         let _ = segment
             .radial_gradient_batch
             .add_budgeted(&mut segment.budget, instance);
-        segment.record_run(
-            DrawRun::RadialGradient(
-                segment.radial_gradient_batch.len().saturating_sub(1)
-                    ..segment.radial_gradient_batch.len(),
-            ),
-            state.clip_chain_ref(),
-        );
         DrawSegment::push_gradient_run(
             &mut segment.budget,
             &mut segment.radial_gradient_runs,
             state.current_scissor(),
             blend,
             mesh,
+            single_coverage,
+        );
+        segment.record_run(
+            DrawRun::RadialGradient(
+                segment.radial_gradient_batch.len().saturating_sub(1)
+                    ..segment.radial_gradient_batch.len(),
+            ),
+            state.clip_chain_ref(),
         );
     }
 
@@ -561,10 +830,11 @@ impl DrawBatcher {
     ) {
         let (center, [start_angle, end_angle]) = sweep;
         let GradientPaintSpec {
-            stops,
-            flags,
+            ramp,
+            tile_mode,
             geometry,
             blend,
+            single_coverage,
         } = paint;
         if segment.recording_result().is_err() {
             return;
@@ -572,17 +842,19 @@ impl DrawBatcher {
 
         use crate::record::instancing::SweepGradientInstance;
 
-        let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Sweep, stops) else {
+        let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Sweep, ramp) else {
             return;
         };
-        let Some((corner_radii, stop_word, mesh)) =
-            gradient_coverage(segment, geometry, bounds, stops.len())
+        let Some(GradientCoverage {
+            corner_radii,
+            corner_radii_y,
+            stop_word,
+            mesh,
+        }) = gradient_coverage(segment, geometry, bounds, ramp.count())
         else {
             return;
         };
-        segment
-            .current_gradient_stops
-            .extend_from_slice(&mut segment.budget, stops);
+        ramp.append_to(&mut segment.current_gradient_stops, &mut segment.budget);
 
         let instance = SweepGradientInstance::new(
             [
@@ -597,17 +869,29 @@ impl DrawBatcher {
             corner_radii,
             stop_word,
         )
+        .with_corner_radii_y(corner_radii_y)
         .with_stop_offset(stop_offset)
         .with_transform(
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
             [bounds.left(), bounds.top()],
         )
         .with_clip_id(clip_id)
-        .with_flags(flags);
+        .with_flags(
+            pack_gradient_flags(tile_mode, ramp.encoding())
+                | crate::record::effects::gradient::weighted_mode_flags(blend),
+        );
 
         let _ = segment
             .sweep_gradient_batch
             .add_budgeted(&mut segment.budget, instance);
+        DrawSegment::push_gradient_run(
+            &mut segment.budget,
+            &mut segment.sweep_gradient_runs,
+            state.current_scissor(),
+            blend,
+            mesh,
+            single_coverage,
+        );
         segment.record_run(
             DrawRun::SweepGradient(
                 segment.sweep_gradient_batch.len().saturating_sub(1)
@@ -615,40 +899,31 @@ impl DrawBatcher {
             ),
             state.clip_chain_ref(),
         );
-        DrawSegment::push_gradient_run(
-            &mut segment.budget,
-            &mut segment.sweep_gradient_runs,
-            state.current_scissor(),
-            blend,
-            mesh,
-        );
     }
 
     /// Dispatch a shader paint over `geometry` — a filled rect/rrect/circle's
     /// rounded box, or a tessellated path's mesh — to the correct gradient
-    /// pipeline, or divert to an isolated `DrawItem::AdvancedShape` when the
-    /// paint carries an advanced (dst-read) blend mode.
+    /// pipeline, or divert to an isolated `DrawItem::AdvancedShape` when the device
+    /// mixes the mode of the paint with a copy of what is under it.
     ///
     /// Returns `true` if the shader was handled; `false` means fall through to
     /// solid-color fill. [`Self::shades_with_gradient_pipeline`] answers the
     /// same question before a caller tessellates.
     ///
-    /// When `paint.blend_mode.is_advanced()`:
-    ///   1. The current segment is sealed (Z-order guarantee: prior content lands
-    ///      on the surface before the backdrop is copied).
-    ///   2. The gradient instance + its stops are isolated in a fresh
+    /// Under a mode the device draws in place ([`BlendSources::draws_in_place`](crate::shaders::keys::BlendSources::draws_in_place)) the instance is
+    /// a draw of the open segment and its run carries `paint.blend_mode`, which keys the
+    /// pipeline. Under another:
+    ///   1. The current segment is sealed, so prior content lands
+    ///      on the surface before the backdrop is copied.
+    ///   2. The gradient instance and its stops are isolated in a fresh
     ///      `DrawSegment` with stop offsets relative to that fresh buffer.
     ///   3. The `DrawSegment` is wrapped in `DrawItem::AdvancedShape` and pushed
     ///      onto the draw order, where `flush_advanced_layer` picks it up at replay.
     ///
-    /// Every non-advanced mode reaches the instanced gradient pipelines with
-    /// `paint.blend_mode` recorded on its draw run, which is what keys the
-    /// pipeline; `SrcOver` is one of them rather than the only one.
-    ///
     /// # AA note
     ///
     /// A rounded box is shader-AA (analytic SDF). A mesh's coverage is its
-    /// triangles, aliased like the solid tessellated route outside SSAA.
+    /// triangles, smoothed by the four-sample pass it draws in (ADR-0454 §2).
     ///
     /// The paint style is the caller's: a rounded box is a fill, a mesh is
     /// whatever outline the caller tessellated.
@@ -670,64 +945,45 @@ impl DrawBatcher {
             return true;
         }
 
-        let Some(raw_shader) = &paint.shader else {
+        let Some(shader) = &paint.shader else {
             return false;
         };
-        let (shader, color_space) = raw_shader.unwrap_color_space();
-        if let ShaderGeometry::Mesh { indices, .. } = geometry
-            && (indices.is_empty() || bounds.width() <= 0.0 || bounds.height() <= 0.0)
-        {
-            // No triangle has area: nothing to paint, and nothing to fall back to.
-            return Self::shades_with_gradient_pipeline(paint);
-        }
+        let empty_mesh = matches!(
+            geometry,
+            ShaderGeometry::Mesh { indices, .. }
+                if indices.is_empty() || bounds.width() <= 0.0 || bounds.height() <= 0.0
+        );
 
         // A box's coverage goes through the grid (ADR-0425 §4). A gradient's points and an
         // image shader's matrix are local coordinates that each carrier computes against the
-        // box it is handed, so stops and texels stay where they were recorded while the box
-        // takes its fitted edges. A fragment program's `uv` spans its box, so that box keeps
-        // its recorded edges; a mesh has no edge parallel to an axis.
+        // box it is handed, and a fragment program is told the box its `uv` spans, so stops,
+        // texels and `uv` stay where they were recorded while the box takes its fitted edges.
+        // A mesh has no edge parallel to an axis.
         let recorded = bounds;
         let bounds = match geometry {
-            ShaderGeometry::RoundedBox(_) => state
+            ShaderGeometry::RoundedBox { .. } => state
                 .fit_edges(bounds)
                 .map_or(bounds, |fitted| fitted.local()),
             ShaderGeometry::Mesh { .. } => bounds,
         };
 
-        if let Shader::Image(img_shader) = shader {
-            if img_shader.image.is_none() {
-                return false;
+        let fill = match shader {
+            Shader::Image(image) => Some(ShaderFillPaint::Image(image.clone())),
+            Shader::Fragment(program) => Some(program_over(bounds, recorded, program)),
+            _ => None,
+        };
+        if let Some(fill) = fill {
+            if !empty_mesh {
+                Self::dispatch_shader_fill(target.segment, state, bounds, paint, geometry, fill);
             }
-            return Self::dispatch_shader_fill(
-                target,
-                state,
-                bounds,
-                paint,
-                geometry,
-                crate::record::command_ir::ShaderFillPayload::Image(img_shader.clone()),
-            );
-        }
-        if let Shader::Fragment(frag_shader) = shader {
-            return Self::dispatch_shader_fill(
-                target,
-                state,
-                recorded,
-                paint,
-                geometry,
-                crate::record::command_ir::ShaderFillPayload::Fragment(frag_shader.clone()),
-            );
+            return true;
         }
 
-        let color_count = match shader {
-            Shader::LinearGradient { colors, .. }
-            | Shader::RadialGradient { colors, .. }
-            | Shader::SweepGradient { colors, .. } => colors.len(),
-            _ => 0,
-        };
-        if color_count > MAX_GRADIENT_STOPS {
-            target
-                .segment
-                .record_limit("gradient stops per draw", color_count, MAX_GRADIENT_STOPS);
+        if !admits_gradient(target.segment, shader) {
+            return true;
+        }
+        if empty_mesh {
+            // No triangle has area: nothing to paint, and nothing to fall back to.
             return true;
         }
         if let Err(error) = validate_gradient_payload(shader, bounds) {
@@ -737,11 +993,6 @@ impl DrawBatcher {
                 .record_error(crate::record::command_ir::RecordError::Geometry(error));
             return true;
         }
-        let stops = Self::shader_to_gradient_stops(raw_shader);
-        if stops.is_empty() {
-            return false;
-        }
-
         let matrix = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
         // The geometry validator uses f64; the instance affine is an f32 ABI.
         // A finite root bound does not imply its individual coefficients survive
@@ -780,6 +1031,17 @@ impl DrawBatcher {
             }
         };
 
+        // The paint's alpha scales the shader as it scales an image shader
+        // or a fragment program (`ShaderFill::opacity`); scaling each
+        // stop's alpha is exact in every interpolation space.
+        let (across, down) = (matrix.x_axis.truncate(), matrix.y_axis.truncate());
+        let pixels = bounds.width() * bounds.height() * across.cross(down).z.abs();
+        let opacity = paint.color.alpha_f32();
+        let budget = &target.segment.budget;
+        let Some(ramp) = target.ramps.pack(shader, opacity, pixels, budget) else {
+            return false;
+        };
+
         // The rebased origin is an f32 instance attribute as well.
         let origin = matrix * glam::dvec4(bounds.left(), bounds.top(), 0.0, 1.0);
         for coordinate in [origin.x, origin.y] {
@@ -796,15 +1058,12 @@ impl DrawBatcher {
             }
         }
 
-        // Advanced (dst-read) modes have no fixed-function blend state, and a
-        // gradient never reaches the tessellated funnel that diverts them. Seal
-        // prior content so it lands before the backdrop is sampled, record the
-        // gradient `SrcOver` into an isolated segment (its stop offsets start at
-        // 0), and let `flush_advanced_layer` apply the mode when compositing
-        // it. Keying the run by the advanced mode would ask `GradientPipelines`
-        // for a pipeline that cannot exist. Every other mode is expressible as
-        // a blend state, so its run carries `paint.blend_mode` and
-        // `GradientPipelines` keys the pipeline by it.
+        let single_coverage = match geometry {
+            ShaderGeometry::Mesh { .. } => {
+                Self::classify_tessellated_coverage(paint, state, target.blends)
+            }
+            ShaderGeometry::RoundedBox { .. } => crate::device::samples::SingleCoverage::NotNeeded,
+        };
         let draw = |recorded_into: &mut DrawSegment, clip_id: u32, blend: BlendMode| -> bool {
             match shader {
                 Shader::Solid { .. } => {
@@ -815,10 +1074,11 @@ impl DrawBatcher {
                         bounds,
                         [0.0; 4],
                         GradientPaintSpec {
-                            stops: &stops,
-                            flags: 0,
+                            ramp: &ramp,
+                            tile_mode: TileMode::Clamp,
                             geometry,
                             blend,
+                            single_coverage,
                         },
                     );
                 }
@@ -831,10 +1091,6 @@ impl DrawBatcher {
                     let parameter =
                         packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)
                             .expect("BUG: linear parameter validated before recording");
-                    let flags = crate::record::effects::gradient::pack_gradient_flags(
-                        *tile_mode,
-                        color_space,
-                    );
                     Self::draw_gradient_rect(
                         recorded_into,
                         clip_id,
@@ -842,20 +1098,17 @@ impl DrawBatcher {
                         bounds,
                         parameter,
                         GradientPaintSpec {
-                            stops: &stops,
-                            flags,
+                            ramp: &ramp,
+                            tile_mode: *tile_mode,
                             geometry,
                             blend,
+                            single_coverage,
                         },
                     );
                 }
                 Shader::RadialGradient { tile_mode, .. } => {
                     let radial = packed_radial(shader, bounds)
                         .expect("BUG: radial circles validated before recording");
-                    let flags = crate::record::effects::gradient::pack_gradient_flags(
-                        *tile_mode,
-                        color_space,
-                    );
                     Self::draw_radial_gradient_rect(
                         recorded_into,
                         clip_id,
@@ -863,10 +1116,11 @@ impl DrawBatcher {
                         bounds,
                         radial,
                         GradientPaintSpec {
-                            stops: &stops,
-                            flags,
+                            ramp: &ramp,
+                            tile_mode: *tile_mode,
                             geometry,
                             blend,
+                            single_coverage,
                         },
                     );
                 }
@@ -881,10 +1135,6 @@ impl DrawBatcher {
                         (center.dx - bounds.left()) as f32,
                         (center.dy - bounds.top()) as f32,
                     );
-                    let flags = crate::record::effects::gradient::pack_gradient_flags(
-                        *tile_mode,
-                        color_space,
-                    );
                     let angles = packed_sweep_angles(*start_angle, *end_angle)
                         .expect("BUG: sweep angles validated before recording");
                     Self::draw_sweep_gradient_rect(
@@ -894,10 +1144,11 @@ impl DrawBatcher {
                         bounds,
                         (c, angles),
                         GradientPaintSpec {
-                            stops: &stops,
-                            flags,
+                            ramp: &ramp,
+                            tile_mode: *tile_mode,
                             geometry,
                             blend,
+                            single_coverage,
                         },
                     );
                 }
@@ -905,7 +1156,19 @@ impl DrawBatcher {
             }
             true
         };
-        if !paint.blend_mode.is_advanced() {
+        if target.blends.draws_in_place(paint.blend_mode) {
+            // A segment's stops are one texture at replay, whose rows no
+            // device keeps below `GRADIENT_STOP_TABLE_ROWS`: a draw that
+            // would overflow them opens the next segment instead.
+            if target
+                .segment
+                .current_gradient_stops
+                .len()
+                .saturating_add(ramp.len())
+                > GRADIENT_STOPS_PER_SEGMENT
+            {
+                target.seal();
+            }
             let clip_id = Self::intern_state_clip(target, state);
             return draw(target.segment, clip_id, paint.blend_mode);
         }
@@ -939,133 +1202,22 @@ impl DrawBatcher {
 
     /// Whether [`Self::dispatch_shader`] paints `paint` through a gradient
     /// pipeline rather than declining it to the solid route, so a caller can
-    /// decide before tessellating for it. A gradient without colors has no
-    /// stops, so it declines like an image shader does.
+    /// decide before tessellating for it.
     pub(super) fn shades_with_gradient_pipeline(paint: &Paint) -> bool {
-        let Some(raw) = &paint.shader else {
+        let Some(shader) = &paint.shader else {
             return false;
         };
-        match raw.unwrap_color_space().0 {
-            Shader::Solid { .. } | Shader::Fragment(_) => true,
+        match shader {
+            Shader::Solid { .. }
+            | Shader::Fragment(_)
+            | Shader::LinearGradient { .. }
+            | Shader::RadialGradient { .. }
+            | Shader::SweepGradient { .. } => true,
             Shader::Image(img) => img.image.is_some(),
-            Shader::LinearGradient { colors, .. }
-            | Shader::RadialGradient { colors, .. }
-            | Shader::SweepGradient { colors, .. } => !colors.is_empty(),
             _ => false,
         }
     }
-
-    fn dispatch_shader_fill(
-        target: &mut RecordTarget<'_>,
-        state: &GpuStateStack,
-        bounds: Rect<f64>,
-        paint: &Paint,
-        geometry: ShaderGeometry<'_>,
-        payload: crate::record::command_ir::ShaderFillPayload,
-    ) -> bool {
-        if !bounds.left().is_finite()
-            || !bounds.top().is_finite()
-            || !bounds.width().is_finite()
-            || !bounds.height().is_finite()
-        {
-            target
-                .segment
-                .budget
-                .record_error(crate::record::command_ir::RecordError::Geometry(
-                    crate::error::GeometryError::NonFinite {
-                        context: "shader fill bounds",
-                    },
-                ));
-            return true;
-        }
-        if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
-            return true;
-        }
-        let matrix = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
-        let mapped = matrix * glam::dvec4(bounds.left(), bounds.top(), 0.0, 1.0);
-        for coefficient in [
-            matrix.x_axis.x,
-            matrix.x_axis.y,
-            matrix.y_axis.x,
-            matrix.y_axis.y,
-            mapped.x,
-            mapped.y,
-            bounds.left(),
-            bounds.top(),
-            bounds.width(),
-            bounds.height(),
-        ] {
-            let packed = coefficient as f32;
-            if !packed.is_finite() || (coefficient != 0.0 && packed == 0.0) {
-                target.segment.budget.record_error(
-                    crate::record::command_ir::RecordError::Geometry(
-                        crate::error::GeometryError::Unrepresentable {
-                            context: "shader fill affine coefficient",
-                        },
-                    ),
-                );
-                return true;
-            }
-        }
-        let (corner_radii, mesh) = match geometry {
-            ShaderGeometry::RoundedBox(radii) => (radii, None),
-            ShaderGeometry::Mesh { positions, indices } => {
-                if indices.is_empty() {
-                    return true;
-                }
-                let mesh_bytes = positions
-                    .len()
-                    .saturating_mul(std::mem::size_of::<[f32; 2]>())
-                    .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
-                let mesh_elements = positions.len().saturating_add(indices.len());
-                if !target.segment.budget.charge(mesh_bytes, mesh_elements) {
-                    return true;
-                }
-                let (left, top) = (bounds.left(), bounds.top());
-                let (width, height) = (bounds.width(), bounds.height());
-                let unit_positions: Vec<[f32; 2]> = positions
-                    .iter()
-                    .map(|&[x, y]| {
-                        [
-                            ((f64::from(x) - left) / width) as f32,
-                            ((f64::from(y) - top) / height) as f32,
-                        ]
-                    })
-                    .collect();
-                ([0.0; 4], Some((unit_positions, indices.to_vec())))
-            }
-        };
-        let attachment_to_root = target.segment.attachment_to_root;
-        let clip = state.clip_chain();
-
-        target.seal();
-        target
-            .order
-            .push(crate::record::command_ir::DrawItem::ShaderFill(Box::new(
-                crate::record::command_ir::ShaderFillOp {
-                    payload,
-                    bounds: [
-                        bounds.left() as f32,
-                        bounds.top() as f32,
-                        bounds.width() as f32,
-                        bounds.height() as f32,
-                    ],
-                    corner_radii,
-                    transform: [
-                        matrix.x_axis.x as f32,
-                        matrix.x_axis.y as f32,
-                        matrix.y_axis.x as f32,
-                        matrix.y_axis.y as f32,
-                    ],
-                    transform_translate: [mapped.x as f32, mapped.y as f32, 0.0, 0.0],
-                    opacity: paint.color.alpha_f32(),
-                    blend: paint.blend_mode,
-                    scissor: state.current_scissor(),
-                    clip,
-                    attachment_to_root,
-                    mesh,
-                },
-            )));
-        true
-    }
 }
+
+#[cfg(test)]
+mod tests;

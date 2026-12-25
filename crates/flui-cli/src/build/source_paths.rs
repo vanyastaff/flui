@@ -29,7 +29,7 @@ use std::str::FromStr as _;
 
 use cargo_platform::{Cfg, Platform};
 
-use crate::build::error::{BuildError, BuildResult};
+use crate::build::error::BuildResult;
 use crate::build::util::{cargo_config, environment};
 
 /// The separator cargo puts between the flags of `CARGO_ENCODED_RUSTFLAGS`.
@@ -95,11 +95,7 @@ impl SourcePathRemap {
         let metadata = cargo_metadata::MetadataCommand::new()
             .current_dir(dir)
             .exec()
-            .map_err(|error| BuildError::CommandFailed {
-                command: "cargo metadata".into(),
-                exit_code: -1,
-                stderr: error.to_string(),
-            })?;
+            .map_err(crate::build::util::cargo::metadata_failed)?;
         let registries =
             cargo_home.map_or_default(|home| registry_sources(&home.join("registry").join("src")));
         Ok(Self::of_dirs(BuildDirs {
@@ -189,25 +185,30 @@ impl SourcePathRemap {
         self.remaps.iter().map(Remap::flag).collect()
     }
 
-    /// What cargo is given so that the flags join the author's rustflags from
-    /// `source` (see [`RustflagsSource::of_build`]).
-    pub(crate) fn onto(&self, source: &RustflagsSource) -> CargoRustflags {
-        source.joined(&self.flags())
+    /// What cargo is given so that the flags, and `more` after them, join the
+    /// author's rustflags from `source` (see [`RustflagsSource::of_build`]).
+    pub(crate) fn onto(&self, source: &RustflagsSource, more: &[String]) -> CargoRustflags {
+        source.joined(&[self.flags().as_slice(), more].concat())
     }
 }
 
 /// What a release build of the project in `dir` for `triple` gives cargo on
-/// top of its own arguments: the rewrites, joined to the rustflags this
-/// process's environment and the project's cargo configuration give.
+/// top of its own arguments: the rewrites and the flags `more`, joined to the
+/// rustflags this process's environment and the project's cargo configuration
+/// give.
 ///
 /// # Errors
 ///
 /// When `cargo metadata` fails for the project, or `rustc` cannot list the
 /// target's cfgs that a `target.'cfg(…)'` table needs.
-pub(crate) fn release_rustflags(dir: &Path, triple: &str) -> BuildResult<CargoRustflags> {
+pub(crate) fn release_rustflags(
+    dir: &Path,
+    triple: &str,
+    more: &[String],
+) -> BuildResult<CargoRustflags> {
     let cargo_home = cargo_config::cargo_home(dir);
     let remap = SourcePathRemap::of_project(dir, cargo_home.as_deref())?;
-    Ok(remap.onto(&rustflags_source(dir, triple)?))
+    Ok(remap.onto(&rustflags_source(dir, triple)?, more))
 }
 
 /// The source a build for `triple` run in `dir` reads its rustflags from: this process's

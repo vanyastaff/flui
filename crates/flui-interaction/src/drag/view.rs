@@ -5,7 +5,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use flui_platform::transfer::data::{
@@ -15,7 +14,9 @@ use flui_platform::transfer::data::{
 use flui_platform::transfer::drag::DragSessionKey;
 
 use super::item::SessionData;
+use super::requests::{Answer, Pending, Requests};
 use crate::events::PointerKind;
+use crate::pointer::LocalPayloadId;
 
 /// Where a drag comes from, relative to the target looking at it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,7 +65,9 @@ pub struct DragView<'a> {
     pub(super) scope: DragScope,
     pub(super) allowed: TransferActions,
     pub(super) source: Option<&'a Rc<dyn DragTransport>>,
-    pub(super) in_flight: Option<&'a Arc<InFlight>>,
+    /// The receiver looking, and where what it asks is logged; `None` before the drag's tracker
+    /// hands the view to one.
+    pub(super) asker: Option<(&'a Arc<Requests>, LocalPayloadId)>,
     pub(super) pointer: PointerKind,
 }
 
@@ -78,6 +81,27 @@ impl std::fmt::Debug for DragView<'_> {
 }
 
 impl<'a> DragView<'a> {
+    /// This view, as the receiver `by` sees it.
+    pub(super) fn asked_by<'b>(
+        &self,
+        requests: &'b Arc<Requests>,
+        by: LocalPayloadId,
+    ) -> DragView<'b>
+    where
+        'a: 'b,
+    {
+        DragView {
+            asker: Some((requests, by)),
+            data: self.data,
+            offer: self.offer,
+            key: self.key,
+            scope: self.scope,
+            allowed: self.allowed,
+            source: self.source,
+            pointer: self.pointer,
+        }
+    }
+
     /// Where this drag comes from.
     #[must_use]
     pub fn scope(&self) -> DragScope {
@@ -130,14 +154,32 @@ impl<'a> DragView<'a> {
 
     /// The first item's in-process value of type `T`, if the drag is
     /// redeemable here and carries one.
+    ///
+    /// A receiver that looks for it as it takes the drop has its data if the drag carries one, and
+    /// went without it if not: such a drop is told to its source as failed, unless the receiver was
+    /// given something else it asked for. A look while the drag hovers decides nothing.
     #[must_use]
     pub fn value<T: Any>(&self) -> Option<&'a T> {
-        self.data.and_then(SessionData::value::<T>)
+        let value = self.data.and_then(SessionData::value::<T>);
+        self.redeemed(value.is_some());
+        value
     }
 
-    /// Every item's in-process value of type `T`, in item order.
+    /// Every item's in-process value of type `T`, in item order. A look for them as the receiver
+    /// takes the drop counts as one for [`value`](Self::value).
     pub fn values<T: Any>(&self) -> impl Iterator<Item = &'a T> + use<'a, T> {
-        self.data.into_iter().flat_map(SessionData::values::<T>)
+        let data = self.data;
+        self.redeemed(data.is_some_and(|data| data.value::<T>().is_some()));
+        data.into_iter().flat_map(SessionData::values::<T>)
+    }
+
+    /// A receiver that takes the drag's value as it takes the drop has its data (ADR-0312 §4), and
+    /// one that looks for a value the drag lacks is left without it as one that asks for an absent
+    /// format is. A look while the drag hovers says nothing: what it lends ends with the callback.
+    fn redeemed(&self, carries: bool) {
+        if let Some((requests, by)) = self.asker {
+            requests.looked(by, carries);
+        }
     }
 
     /// The serialized formats the drag offers, in the source's preference order.
@@ -165,66 +207,28 @@ impl<'a> DragView<'a> {
     /// limit still cannot hand the target more than it asked for.
     #[must_use]
     pub fn request(&self, format: &TransferFormat, limits: TransferLimits) -> Option<DragFetch> {
-        if let Some(data) = self.data {
-            let index = data.find(format)?;
-            let request = TransferRequest::ready(data.serialized(index));
-            return Some(DragFetch::new(request, limits, None));
-        }
-        let offer = self.offer?;
-        let index = offer.find(format)?;
-        let source = self.source?;
-        let guard = self.in_flight.map(FetchGuard::new);
-        Some(DragFetch::new(
-            source.request(offer.id(), index, limits),
-            limits,
-            guard,
-        ))
-    }
-}
-
-/// How the owner is woken from another thread: a request made from a drop
-/// resolves or is dropped there, and the owner's loop may be asleep.
-pub type OwnerWake = Arc<dyn Fn() + Send + Sync>;
-
-/// The requests of one offer that have not resolved, over every window that
-/// hovers it. Each hover holds a clone; a request outlives the hover that
-/// made it.
-pub(crate) struct InFlight {
-    count: AtomicUsize,
-    wake: OwnerWake,
-}
-
-impl InFlight {
-    pub(crate) fn new(wake: OwnerWake) -> Arc<Self> {
-        Arc::new(Self {
-            count: AtomicUsize::new(0),
-            wake,
-        })
-    }
-
-    /// Whether no request of the offer is outstanding.
-    pub(crate) fn is_idle(&self) -> bool {
-        self.count.load(Ordering::Acquire) == 0
-    }
-}
-
-/// Holds a drop open at the OS while a request made from it is outstanding.
-/// The last one released wakes the owner, which concludes the drop on its next
-/// tick: the request may resolve on any thread, with the owner's loop asleep.
-struct FetchGuard(Arc<InFlight>);
-
-impl FetchGuard {
-    fn new(in_flight: &Arc<InFlight>) -> Self {
-        in_flight.count.fetch_add(1, Ordering::AcqRel);
-        Self(Arc::clone(in_flight))
-    }
-}
-
-impl Drop for FetchGuard {
-    fn drop(&mut self) {
-        if self.0.count.fetch_sub(1, Ordering::AcqRel) == 1 {
-            (self.0.wake)();
-        }
+        // Counted before the transport hears of it: asking may run the owner's messages.
+        let awaited = || self.asker.map(|(requests, by)| requests.awaited(by));
+        let asked = if let Some(data) = self.data {
+            data.find(format).map(|index| {
+                let pending = awaited();
+                (TransferRequest::ready(data.serialized(index)), pending)
+            })
+        } else if let (Some(offer), Some(source)) = (self.offer, self.source) {
+            offer.find(format).map(|index| {
+                let pending = awaited();
+                (source.request(offer.id(), index, limits), pending)
+            })
+        } else {
+            None
+        };
+        let Some((request, pending)) = asked else {
+            if let Some((requests, by)) = self.asker {
+                requests.looked(by, false);
+            }
+            return None;
+        };
+        Some(DragFetch::new(request, limits, pending))
     }
 }
 
@@ -233,22 +237,45 @@ impl Drop for FetchGuard {
 /// A `Send` future. Dropping it before it resolves cancels the delivery. The
 /// runtime concludes the drop with the OS once every request made from it has
 /// resolved or been dropped, so a target may fetch after its callback returned.
+///
+/// A move deletes the source's original, so a drop counts as done only where its target has the
+/// data: a request made as it took the drop that fails or is dropped before it resolves tells the
+/// source that nothing was taken. So does one of its hover that fails after the drop, one of its
+/// hover that it drops after the drop having asked for nothing again, and a target that asked and
+/// was given nothing. A request made as it took the drop whose payload is in memory is given then:
+/// whether the target polls it makes no difference.
 #[must_use = "dropping a DragFetch cancels the request"]
 pub struct DragFetch {
     request: TransferRequest,
     // What the target asked for: every payload the request resolves with is
     // held to it.
     limits: TransferLimits,
-    // Released when the request resolves or is dropped.
-    hold: Option<FetchGuard>,
+    // Ended as the request is answered, or let go of with it.
+    pending: Option<Pending>,
 }
 
 impl DragFetch {
-    fn new(request: TransferRequest, limits: TransferLimits, hold: Option<FetchGuard>) -> Self {
-        Self {
+    /// A fetch of `request`. A drop does not wait for the target to poll one made with its answer.
+    fn new(request: TransferRequest, limits: TransferLimits, pending: Option<Pending>) -> Self {
+        let mut fetch = Self {
             request,
             limits,
-            hold,
+            pending,
+        };
+        let fits = fetch.request.answer().map(
+            |answer| matches!(answer, Ok(payload) if limits.enforce(payload.byte_len()).is_ok()),
+        );
+        match fits {
+            Some(true) => fetch.pending = fetch.pending.take().and_then(Pending::in_memory),
+            Some(false) => fetch.end(Answer::Refused),
+            None => {}
+        }
+        fetch
+    }
+
+    fn end(&mut self, answer: Answer) {
+        if let Some(pending) = self.pending.take() {
+            pending.end(answer);
         }
     }
 }
@@ -269,7 +296,11 @@ impl Future for DragFetch {
         let limits = self.limits;
         let result =
             result.and_then(|payload| limits.enforce(payload.byte_len()).map(|()| payload));
-        drop(self.hold.take());
+        self.end(if result.is_ok() {
+            Answer::Given
+        } else {
+            Answer::Refused
+        });
         Poll::Ready(result)
     }
 }

@@ -22,6 +22,7 @@ use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     FrameRun, RenderReads, RenderTester, box_node, update_render_object,
 };
@@ -49,7 +50,7 @@ fn controller(value: f64) -> (DrivenController, AnimationController) {
 fn mounted(node: flui_rendering::testing::TreeNode) -> FrameRun {
     RenderTester::mount(
         box_node(RenderFlex::row())
-            .child(box_node(RenderRepaintBoundary::new()).child(node.label("transform"))),
+            .child(box_node(Mounted::new(RenderRepaintBoundary)).child(node.label("transform"))),
     )
     .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
     .run_frame()
@@ -252,14 +253,14 @@ fn disposal_keeps_the_sample_until_reattach() {
         .expect("one animated transform")
         .render;
     let boundary = run
-        .only::<RenderRepaintBoundary>()
+        .only::<Mounted<RenderRepaintBoundary>>()
         .expect("one boundary")
         .render;
     let token = run
         .owner_mut()
         .detach_render_subtrees(&[transform])
         .expect("the transform detaches");
-    run.owner_mut().adopt_render_child(boundary, transform);
+    flui_rendering::testing::append_child(run.owner_mut(), boundary, transform);
     run.owner_mut()
         .attach_render_subtrees(token)
         .expect("the transform reattaches");
@@ -410,7 +411,7 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
 
         assert_eq!(
             set_matrix(&mut run, Matrix4::translation(20.0, 0.0, 0.0)),
-            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS_GEOMETRY,
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS,
             "{name}: a moving translation patches its layer"
         );
         let patched = pump(&mut run);
@@ -526,7 +527,7 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
     let impact = set_track(&mut run, Some(track));
     assert_eq!(
         impact,
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY,
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
         "a first track brings the layer"
     );
     assert_eq!(set_track(&mut run, Some(track)), RenderUpdateImpact::NONE);
@@ -581,12 +582,13 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
 
     // Turned back mid-flight: the layer is patched, and at the switch the button is hit where
     // it was drawn under the track it replaces.
-    let back = track
-        .try_retarget(mid, Offset::new(0.0, 0.0))
-        .expect("a retarget");
+    let back = TransformTrack::translation(
+        axis(120.0).try_retarget(mid, 0.0).expect("a retarget"),
+        axis(0.0).try_retarget(mid, 0.0).expect("a retarget"),
+    );
     assert_eq!(
         set_track(&mut run, Some(back)),
-        RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS_GEOMETRY
+        RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS
     );
     assert!(
         pump(&mut run) <= PATCH_REPAINTS,
@@ -602,7 +604,7 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
     // Without a track the identity paints with no layer again.
     assert_eq!(
         set_track(&mut run, None),
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
     );
     pump(&mut run);
     assert!(layer_motions(&run).is_empty(), "no track, no layer");
@@ -610,4 +612,74 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
         run.owner().hit_revision(mid).is_some(),
         "no track left to move at any time"
     );
+}
+
+/// The track a `RenderAnimatedTransform` draws is told by the node it moves: a spring over a node
+/// of no size, whose child draws outside it, still runs to its rest, and a slide whose direction
+/// turns mid-run goes on along the mirrored way.
+///
+/// Red-check: tell the corner of a small node by its own size, or leave the drawn track as it was
+/// in `set_text_direction`.
+pub(super) fn harness_an_animated_transforms_track_follows_its_node() {
+    use flui_foundation::TextDirection;
+    use flui_layer::{Spring, SpringTrack, TrackTime, TransformTrack};
+    use flui_objects::{TranslationFraction, ValueTrack};
+
+    fn moved(
+        run: &mut FrameRun,
+        change: impl Fn(&mut RenderAnimatedTransform) -> RenderUpdateImpact,
+    ) -> TransformTrack {
+        let id = run.only::<RenderAnimatedTransform>().expect("one").render;
+        update_render_object::<RenderAnimatedTransform>(run.owner_mut(), id, change);
+        run.read_all::<RenderAnimatedTransform, Option<TransformTrack>>(|node| {
+            node.drawn_track().copied()
+        })[0]
+            .1
+            .expect("a drawn track")
+    }
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
+    let track = SpringTrack::try_new(spring, start, 0.0, 1.0, 1e-4)
+        .expect("a track")
+        .into();
+
+    for motion in [
+        TransformMotion::Scale {
+            scale: ProxyAnimation::new(Rc::new(ConstantAnimation::new(1.0))),
+        },
+        TransformMotion::Rotation {
+            turns: ProxyAnimation::new(Rc::new(ConstantAnimation::new(1.0))),
+        },
+    ] {
+        let mut run = mounted(
+            box_node(RenderAnimatedTransform::new(motion))
+                .child(box_node(RenderColoredBox::red(0.0, 0.0))),
+        );
+        let drawn = moved(&mut run, |node| {
+            node.set_track(Some(ValueTrack::Scalar(track)))
+        });
+        // Just before it settles a point ten pixels out is a tenth of a pixel from its rest.
+        let rests = drawn.settles_at();
+        let near = TrackTime::from_nanos(rests.as_nanos() - 1);
+        let (x, y) = drawn.matrix_at(near).transform_point(10.0, 0.0);
+        assert!((x - 10.0).hypot(y) < 0.11, "at ({x}, {y}) as it settles");
+    }
+
+    let mut run = mounted(
+        box_node(RenderAnimatedTransform::new(TransformMotion::Slide {
+            offset: ProxyAnimation::new(Rc::new(ConstantAnimation::new(TranslationFraction::ZERO))),
+            text_direction: TextDirection::Ltr,
+        }))
+        .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height))),
+    );
+    let mid = start.saturating_add(Duration::from_millis(60));
+    let across = |track: TransformTrack| track.matrix_at(mid).transform_point(0.0, 0.0).0;
+    let ltr = across(moved(&mut run, |node| {
+        node.set_track(Some(ValueTrack::Pair(track, track)))
+    }));
+    let rtl = across(moved(&mut run, |node| {
+        node.set_text_direction(TextDirection::Rtl)
+    }));
+    assert!(ltr > 1.0, "on its way: {ltr}");
+    assert_eq!(rtl, -ltr);
 }

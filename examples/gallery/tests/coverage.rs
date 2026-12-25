@@ -252,7 +252,7 @@ fn pending(table: &toml::Table, catalog: &str) -> Result<BTreeSet<String>, Strin
     Ok(names)
 }
 
-/// The views one source file declares, as [`declared_views`] reads them.
+/// The views one source file declares, as their text says.
 fn views_in(source: &str, views: &mut BTreeSet<String>) {
     let mut derived = false;
     for line in source.lines() {
@@ -270,7 +270,10 @@ fn views_in(source: &str, views: &mut BTreeSet<String>) {
             views.extend(name_at(rest));
         }
         if line.starts_with("#[derive(") {
-            derived = line.contains("View");
+            // `ViewValue` compares a value; it declares no view.
+            derived = line
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|name| name.ends_with("View"));
         } else if let Some(rest) = line
             .strip_prefix("pub struct ")
             .or_else(|| line.strip_prefix("struct "))
@@ -284,22 +287,137 @@ fn views_in(source: &str, views: &mut BTreeSet<String>) {
     }
 }
 
-/// The names the sources under `dir` declare as views, as far as their text says: the type of
-/// an `impl … View for Name` and the struct under a derive of a view trait. The text misses
-/// views (a generic impl over a parameter, an alias), so the set only ever refuses a name.
-fn declared_views(dir: &Path, views: &mut BTreeSet<String>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            declared_views(&path, views)?;
-            continue;
+/// The types one source file gives a place in the code where they were made: a struct with a
+/// `CreationSite` field, or an impl that writes `creation_site`. The compiler reports such a
+/// field that nothing reads, as one is whose view does not answer it.
+fn sited_in(source: &str, sited: &mut BTreeSet<String>) {
+    let mut item = None;
+    for line in source.lines() {
+        let rest = line.strip_prefix("pub struct ").or_else(|| {
+            let (_, rest) = line.strip_prefix("impl")?.split_once(" for ")?;
+            Some(rest)
+        });
+        if let Some(rest) = rest {
+            item = rest
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .filter(|name| is_name(name));
         }
-        if path.extension().is_none_or(|extension| extension != "rs") {
-            continue;
+        let line = line.trim();
+        if line.ends_with(": CreationSite,") || line.starts_with("fn creation_site(") {
+            sited.extend(item.map(str::to_owned));
         }
-        views_in(&std::fs::read_to_string(&path)?, views);
     }
-    Ok(())
+}
+
+/// The constructors one source file writes without `#[track_caller]`, each as its type and its
+/// name: a function of a type at column 0 that takes no `self` and answers `Self`, or an `Option`
+/// or a `Result` of it. The site such
+/// a one records is its own line, or the line of another constructor it calls.
+fn untracked_in(source: &str, untracked: &mut Vec<(String, String)>) {
+    let mut lines = source.lines();
+    let (mut item, mut tracked) = (None, false);
+    while let Some(line) = lines.next() {
+        if let Some(head) = line.strip_prefix("impl") {
+            // `impl<C: Seq> Row<C> {` and `impl Default for Row {` are both of `Row`.
+            let mut depth = 0_usize;
+            let of = head.split_once(" for ").map_or_else(
+                || {
+                    head.trim_start_matches(|c| {
+                        match c {
+                            '<' => depth += 1,
+                            '>' => depth = depth.saturating_sub(1),
+                            _ => return depth > 0,
+                        }
+                        true
+                    })
+                },
+                |(_, name)| name,
+            );
+            item = of
+                .trim_start()
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next();
+        }
+        let Some(inner) = line
+            .strip_prefix("    ")
+            .filter(|line| !line.starts_with(' '))
+        else {
+            continue;
+        };
+        if inner.starts_with('#') || inner.starts_with("//") {
+            tracked |= inner == "#[track_caller]";
+            continue;
+        }
+        let was_tracked = std::mem::take(&mut tracked);
+        let Some((_, rest)) = inner.split_once("fn ") else {
+            continue;
+        };
+        let mut signature = rest.to_owned();
+        while !signature.contains(['{', ';']) {
+            let Some(more) = lines.next() else { break };
+            signature.push_str(more.trim());
+        }
+        let name = signature.split(['(', '<']).next().unwrap_or_default();
+        let takes_self = signature
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == "self");
+        if let Some(item) = item
+            && !was_tracked
+            && !takes_self
+            && ["-> Self", "-> Option<Self", "-> Result<Self"]
+                .iter()
+                .any(|answer| signature.contains(answer))
+        {
+            untracked.push((item.to_owned(), name.to_owned()));
+        }
+    }
+}
+
+/// What the sources of the catalog at `sources`, from the gallery's manifest, declare.
+fn declared(sources: &str) -> Declared {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(sources);
+    let mut declared = Declared::default();
+    declared
+        .read(&dir)
+        .unwrap_or_else(|why| panic!("{}: {why}", dir.display()));
+    declared
+}
+
+/// What the sources of a catalog say about its types, as far as their text does.
+#[derive(Default)]
+struct Declared {
+    /// The type of an `impl … View for Name` and the struct under a derive of a view trait. The
+    /// text misses views (a generic impl over a parameter, an alias), so the set only ever refuses
+    /// a name.
+    views: BTreeSet<String>,
+    /// The types that say where they were made ([`sited_in`]).
+    sited: BTreeSet<String>,
+    /// The constructors that do not record their caller ([`untracked_in`]).
+    untracked: Vec<(String, String)>,
+}
+
+impl Declared {
+    /// Reads every source file under `dir`.
+    fn read(&mut self, dir: &Path) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                self.read(&path)?;
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path)?;
+            views_in(&source, &mut self.views);
+            sited_in(&source, &mut self.sited);
+            if source.contains(": CreationSite,") {
+                untracked_in(&source, &mut self.untracked);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The names a catalog's pages show, with every page that shows each.
@@ -407,14 +525,38 @@ fn every_catalog_export_is_shown_or_classified() {
             support: &support,
         };
         failures.extend(accounts.failures());
-        let mut views = BTreeSet::new();
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(sources);
-        declared_views(&dir, &mut views).unwrap_or_else(|why| panic!("{}: {why}", dir.display()));
-        for name in support.intersection(&views) {
+        let declared = declared(sources);
+        for name in support.intersection(&declared.views) {
             failures.push(format!(
                 "[{key}] support of coverage.toml lists {name}, which the sources of {path} \
                  declare as a view: a view has a page."
             ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}\n", failures.join("\n"));
+}
+
+/// Every view a catalog exports has a field for the place it was made at, and every constructor
+/// of it records its caller there, so that an inspector, a rebuild profile and an error lead to
+/// the line that made it. `every_page_opens_at_its_route_and_settles` reads the places of the
+/// views the pages build.
+#[test]
+fn every_exported_view_says_where_it_was_made() {
+    let mut failures = Vec::new();
+    for (_, _, path, source, sources) in ROOTS {
+        let exports = root_exports(source).unwrap_or_else(|why| panic!("{path}: {why}"));
+        let declared = declared(sources);
+        for name in exports.intersection(&declared.views) {
+            if !declared.sited.contains(name) {
+                failures.push(format!(
+                    "{path}::{name} needs a field `site: CreationSite` that its constructors fill \
+                     with `CreationSite::here()`"
+                ));
+            }
+            let untracked = declared.untracked.iter().filter(|(of, _)| of == name);
+            failures.extend(untracked.map(|(_, constructor)| {
+                format!("{path}::{name}::{constructor} needs `#[track_caller]`")
+            }));
         }
     }
     assert!(failures.is_empty(), "\n{}\n", failures.join("\n"));
@@ -583,6 +725,10 @@ fn the_view_reader_finds_impls_and_derives() {
         ),
         ("#[derive(Debug, StatefulView)]\nstruct Menu;", "Menu"),
         ("#[derive(Clone, Debug)]\npub struct MenuController {", ""),
+        (
+            "#[derive(Clone, PartialEq, ViewValue)]\npub struct Speed(f64);",
+            "",
+        ),
         ("impl From<BoxedView> for Slot {", ""),
         ("impl ViewState<Menu> for MenuState {", ""),
         (
@@ -594,6 +740,83 @@ fn the_view_reader_finds_impls_and_derives() {
         let mut views = BTreeSet::new();
         views_in(source, &mut views);
         let found = views.into_iter().collect::<Vec<String>>().join(" ");
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
+/// The forms that give a type the place it was made at, and a neighbour that has none.
+#[test]
+fn the_site_reader_finds_fields_and_impls() {
+    let cases = [
+        (
+            "pub struct Card {\n    #[view(site)]\n    site: CreationSite,\n}\npub struct Bare;",
+            "Card",
+        ),
+        (
+            "impl View for LinkedText {\n    fn creation_site(&self) -> CreationSite {",
+            "LinkedText",
+        ),
+        (
+            "impl<T: Clone> View for Field<T> {\n    fn creation_site(&self) -> CreationSite {",
+            "Field",
+        ),
+        ("pub struct Bare {\n    child: BoxedView,\n}", ""),
+        (
+            "pub struct Bare;\nimpl Card {\n    fn at(site: CreationSite) {}",
+            "",
+        ),
+    ];
+    for (source, expected) in cases {
+        let mut sited = BTreeSet::new();
+        sited_in(source, &mut sited);
+        let found = sited.into_iter().collect::<Vec<String>>().join(" ");
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
+/// The constructors the reader takes, and the functions beside them that make no view.
+#[test]
+fn the_constructor_reader_finds_what_records_no_caller() {
+    let cases = [
+        ("impl Card {\n    pub fn new() -> Self {", "Card::new"),
+        (
+            "impl Card {\n    pub(crate) const fn of(a: u8) -> Self {",
+            "Card::of",
+        ),
+        (
+            "impl<C: Seq> Row<C> {\n    pub fn new(children: C) -> Self {",
+            "Row::new",
+        ),
+        (
+            "impl Default for Card {\n    fn default() -> Self {",
+            "Card::default",
+        ),
+        (
+            "impl Card {\n    pub fn try_of(\n        a: u8,\n    ) -> Result<Self, Refused> {",
+            "Card::try_of",
+        ),
+        (
+            "impl Card {\n    fn long<V>(\n        child: V,\n    ) -> Self {",
+            "Card::long",
+        ),
+        (
+            "impl Card {\n    #[track_caller]\n    #[must_use]\n    pub fn new() -> Self {",
+            "",
+        ),
+        (
+            "impl Card {\n    pub fn child(mut self, a: u8) -> Self {",
+            "",
+        ),
+        ("impl Card {\n    pub fn color() -> Color {", ""),
+    ];
+    for (source, expected) in cases {
+        let mut untracked = Vec::new();
+        untracked_in(source, &mut untracked);
+        let found = untracked
+            .into_iter()
+            .map(|(of, name)| format!("{of}::{name}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         assert_eq!(found, expected, "{source}");
     }
 }

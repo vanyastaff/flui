@@ -1,12 +1,12 @@
-//! Paint and compositing pipeline benchmarks.
+//! Paint pipeline benchmarks.
 //!
-//! The question: how long `run_paint` and `run_compositing` take over flat and deep trees of 10,
+//! The question: how long `run_paint` takes over flat and deep trees of 10,
 //! 100 and 1,000 nodes, how long a frame takes when one or eight of N repaint boundaries are dirty
 //! or a nested boundary is, and what a property change (opacity alpha, transform matrix, rotated
 //! box turn, clip radius, clip path) costs on the update arm against the repaint arm over 1 to
 //! 10,000 leaves, to compare a change to paint before and after it.
 //!
-//! Setup runs layout (and layout+compositing for paint benches) so each timed iteration measures
+//! Setup runs layout, so each timed iteration measures
 //! only the phase under test.
 //!
 //! Run with:
@@ -27,33 +27,14 @@ use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_interaction::pointer::InteractionLane;
 use flui_interaction::pointer::PathClipTarget;
 use flui_objects::{
-    RenderClipPath, RenderClipRRect, RenderOpacity, RenderRotatedBox, RenderTransform,
+    PathClip, RRectClip, RenderClipPath, RenderClipRRect, RenderOpacity, RenderRotatedBox,
+    RenderTransform,
 };
-use flui_painting::paint::Path;
+use flui_painting::paint::{Clip, Path};
 use flui_painting::styling::{BorderRadius, BorderRadiusExt};
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{SceneHost, update_render_object};
-
-// ============================================================================
-// run_compositing — flat tree, N nodes
-// ============================================================================
-
-fn bench_flat_run_compositing(c: &mut Criterion) {
-    let mut group = c.benchmark_group("paint/compositing_flat");
-    for &n in &[10_usize, 100, 1_000] {
-        group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, &n| {
-            b.iter_batched(
-                || helpers::build_flat_compositing_ready(n),
-                |mut owner| {
-                    owner.layout_pass().into_compositing().run_compositing();
-                    black_box(owner)
-                },
-                criterion::BatchSize::SmallInput,
-            );
-        });
-    }
-    group.finish();
-}
 
 // ============================================================================
 // run_paint — flat tree, N nodes
@@ -67,13 +48,9 @@ fn bench_flat_run_paint(c: &mut Criterion) {
                 || helpers::build_flat_paint_ready(n),
                 |(mut owner, mut scene)| {
                     let (painted, _) = scene.apply(&mut owner, |owner, writer| {
-                        owner
-                            .layout_pass()
-                            .into_compositing()
-                            .into_paint()
-                            .run_paint(writer)
+                        owner.layout_pass().into_paint().run_paint(writer)
                     });
-                    painted.expect("run_paint must succeed on a freshly composited flat tree");
+                    painted.expect("run_paint must succeed on a laid-out flat tree");
                     black_box((owner, scene))
                 },
                 criterion::BatchSize::SmallInput,
@@ -95,13 +72,9 @@ fn bench_deep_run_paint(c: &mut Criterion) {
                 || helpers::build_deep_paint_ready(depth),
                 |(mut owner, mut scene)| {
                     let (painted, _) = scene.apply(&mut owner, |owner, writer| {
-                        owner
-                            .layout_pass()
-                            .into_compositing()
-                            .into_paint()
-                            .run_paint(writer)
+                        owner.layout_pass().into_paint().run_paint(writer)
                     });
-                    painted.expect("run_paint must succeed on a freshly composited deep chain");
+                    painted.expect("run_paint must succeed on a laid-out deep chain");
                     black_box((owner, scene))
                 },
                 criterion::BatchSize::SmallInput,
@@ -145,11 +118,7 @@ fn bench_single_dirty_boundary(c: &mut Criterion) {
                 },
                 |(mut owner, mut scene)| {
                     let (painted, _) = scene.apply(&mut owner, |owner, writer| {
-                        owner
-                            .layout_pass()
-                            .into_compositing()
-                            .into_paint()
-                            .run_paint(writer)
+                        owner.layout_pass().into_paint().run_paint(writer)
                     });
                     painted.expect("run_paint must succeed with one dirty boundary");
                     black_box((owner, scene))
@@ -180,11 +149,7 @@ fn bench_nested_caret(c: &mut Criterion) {
                 },
                 |(mut owner, mut scene)| {
                     let (painted, _) = scene.apply(&mut owner, |owner, writer| {
-                        owner
-                            .layout_pass()
-                            .into_compositing()
-                            .into_paint()
-                            .run_paint(writer)
+                        owner.layout_pass().into_paint().run_paint(writer)
                     });
                     painted.expect("run_paint must succeed with one dirty nested boundary");
                     black_box((owner, scene))
@@ -217,11 +182,7 @@ fn bench_eight_dirty_boundaries(c: &mut Criterion) {
                 },
                 |(mut owner, mut scene)| {
                     let (painted, _) = scene.apply(&mut owner, |owner, writer| {
-                        owner
-                            .layout_pass()
-                            .into_compositing()
-                            .into_paint()
-                            .run_paint(writer)
+                        owner.layout_pass().into_paint().run_paint(writer)
                     });
                     painted.expect("run_paint must succeed with eight dirty boundaries");
                     black_box((owner, scene))
@@ -278,11 +239,7 @@ fn bench_effect_change(
                         },
                         |(mut owner, mut scene)| {
                             let (painted, _) = scene.apply(&mut owner, |owner, writer| {
-                                owner
-                                    .layout_pass()
-                                    .into_compositing()
-                                    .into_paint()
-                                    .run_paint(writer)
+                                owner.layout_pass().into_paint().run_paint(writer)
                             });
                             painted.expect("run_paint must succeed after the effect change");
                             black_box((owner, scene))
@@ -306,11 +263,7 @@ fn bench_effect_change(
                         },
                         |(mut owner, mut scene)| {
                             let (painted, _) = scene.apply(&mut owner, |owner, writer| {
-                                owner
-                                    .layout_pass()
-                                    .into_compositing()
-                                    .into_paint()
-                                    .run_paint(writer)
+                                owner.layout_pass().into_paint().run_paint(writer)
                             });
                             painted.expect("run_paint must succeed after the effect change");
                             black_box((owner, scene))
@@ -335,8 +288,14 @@ fn bench_opacity_alpha_change(c: &mut Criterion) {
     bench_effect_change(
         c,
         "paint/opacity_alpha_change",
-        |layered, subtree| helpers::build_effect_tree(layered, subtree, RenderOpacity::new(0.5)),
-        |owner, id| update_render_object::<RenderOpacity>(owner, id, |o| o.set_opacity(0.25)),
+        |layered, subtree| {
+            helpers::build_effect_tree(layered, subtree, Mounted::new(RenderOpacity::new(0.5)))
+        },
+        |owner, id| {
+            update_render_object::<Mounted<RenderOpacity>>(owner, id, |o| {
+                o.update(&mut RenderOpacity::new(0.25))
+            });
+        },
     );
 }
 
@@ -407,12 +366,18 @@ fn bench_clip_rrect_radius_change(c: &mut Criterion) {
             helpers::build_effect_tree(
                 layered,
                 subtree,
-                RenderClipRRect::anti_alias().with_border_radius(BorderRadius::circular(8.0)),
+                Mounted::new(RenderClipRRect::of(
+                    RRectClip(BorderRadius::circular(8.0)),
+                    Clip::AntiAlias,
+                )),
             )
         },
         |owner, id| {
-            update_render_object::<RenderClipRRect>(owner, id, |r| {
-                r.set_border_radius(Some(BorderRadius::circular(2.0)))
+            update_render_object::<Mounted<RenderClipRRect>>(owner, id, |r| {
+                r.update(&mut RenderClipRRect::of(
+                    RRectClip(BorderRadius::circular(2.0)),
+                    Clip::AntiAlias,
+                ))
             });
         },
     );
@@ -524,11 +489,7 @@ fn bench_effect_change_in_lane(
                         |(mut owner, mut scene)| {
                             lane.enter(|| {
                                 let (painted, _) = scene.apply(&mut owner, |owner, writer| {
-                                    owner
-                                        .layout_pass()
-                                        .into_compositing()
-                                        .into_paint()
-                                        .run_paint(writer)
+                                    owner.layout_pass().into_paint().run_paint(writer)
                                 });
                                 painted.expect("run_paint must succeed after the effect change");
                             });
@@ -566,11 +527,7 @@ fn bench_effect_change_in_lane(
                         |(mut owner, mut scene)| {
                             lane.enter(|| {
                                 let (painted, _) = scene.apply(&mut owner, |owner, writer| {
-                                    owner
-                                        .layout_pass()
-                                        .into_compositing()
-                                        .into_paint()
-                                        .run_paint(writer)
+                                    owner.layout_pass().into_paint().run_paint(writer)
                                 });
                                 painted.expect("run_paint must succeed after the effect change");
                             });
@@ -596,20 +553,21 @@ fn bench_effect_change_in_lane(
 /// arm — see [`bench_effect_change_in_lane`] for why this producer needs its
 /// own driver. `target_a` seeds `RenderClipPath` at construction; `mutate`
 /// replaces it with `target_b`, reporting `COMPOSITED_LAYER_UPDATE |
-/// SEMANTICS` exactly like the rrect radius setter above (`RenderClip::
-/// set_path_clip_target`, `crates/flui-objects/src/proxy/clip.rs`).
+/// SEMANTICS` exactly like the rrect radius above.
 fn bench_clip_path_token_change(c: &mut Criterion) {
     bench_effect_change_in_lane(
         c,
         "paint/clip_path_token_change",
         |layered, subtree, target_a| {
-            let mut clip = RenderClipPath::anti_alias();
-            let _ = clip.set_path_clip_target(Some(target_a));
+            let clip = Mounted::new(RenderClipPath::of(PathClip::new(target_a), Clip::AntiAlias));
             helpers::build_effect_tree(layered, subtree, clip)
         },
         |owner, id, target_b| {
-            update_render_object::<RenderClipPath>(owner, id, |r| {
-                r.set_path_clip_target(Some(target_b))
+            update_render_object::<Mounted<RenderClipPath>>(owner, id, |r| {
+                r.update(&mut RenderClipPath::of(
+                    PathClip::new(target_b),
+                    Clip::AntiAlias,
+                ))
             });
         },
     );
@@ -617,7 +575,6 @@ fn bench_clip_path_token_change(c: &mut Criterion) {
 
 criterion_group!(
     benches,
-    bench_flat_run_compositing,
     bench_flat_run_paint,
     bench_deep_run_paint,
     bench_single_dirty_boundary,

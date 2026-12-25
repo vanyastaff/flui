@@ -5,8 +5,9 @@
 //! parameters name the window it asks, and it is asked through the conversation's one lease on
 //! that window ([`Leases`], ADR-0421 §1), opened in the conversation's role on the window's
 //! first call. What the call leaves (held input, a clock rate, a perf span, a recording, a
-//! subscription) is a hold of that lease, and goes when the lease ends. The app's own method
-//! (`window.list`) and the subscriptions to the app's events (`app.reloaded`) are answered here:
+//! subscription) is a hold of that lease, and goes when the lease ends. The app's own methods
+//! (`app.trail`, `window.list`) and the subscriptions to the app's events (`app.reloaded`) are
+//! answered here:
 //! an app subscription is a cursor on the service's log, held by the conversation
 //! ([`AppSubscriptions`]).
 //!
@@ -14,51 +15,62 @@
 //! until its answer comes or its deadline passes; the waker a poll registers is woken when the
 //! owner answers.
 
-// Every refusal here becomes the reply line itself, written once per request, so the error
-// object is returned by value: boxing it would add an allocation to each refusal to save a copy
-// of a few hundred bytes. The lint fires only where `ErrorObject` is over its size limit.
-#![cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "an error object is the reply, returned once per request"
-    )
-)]
-
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 use std::task::Waker;
 use std::time::Duration;
 
+use flui_foundation::CreationSite;
 use flui_protocol::method::{
-    Addressed, EventsSubscribe, EventsUnsubscribe, Method, SessionHolds, WindowList, WindowMethod,
+    Addressed, AppBuild, AppConfig, AppTrail, EventsSubscribe, EventsUnsubscribe, Method,
+    SessionHolds, WindowList, WindowMethod, WindowRenderedScreenshot, WindowScreenshot,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
     error::HandleKind, error::Retry, events::Event, events::EventFilter, events::EventName,
-    events::Subscription, method::METHODS, method::MethodRow, method::ServedBy,
-    session::ClientRole, session::Empty, session::Holds, session::WindowHolds, tree::WindowId,
-    window::Windows,
+    events::Subscription, events::SubscriptionNumber, method::METHODS, method::MethodRow,
+    method::ServedBy, session::ClientRole, session::Empty, session::Holds, session::WindowHolds,
+    tree::WindowId,
 };
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, QueuedCall, WindowLease, Withdrawal};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use web_time::Instant;
 
+use super::payload::{Answered, Payloads, capture};
 use super::process_events::{Cursor, ProcessEvents};
 use super::registry::{Lookup, Registry};
 use super::service::Shared;
 
-/// The methods the conversation answers itself, not through one window's lease: the app's
-/// windows, and what its leases hold, which it asks of each.
-const APPS_OWN: &[&str] = &[SessionHolds::NAME, WindowList::NAME];
+/// The methods the conversation answers itself, not through one window's lease: the app's build,
+/// the code of it that ran, which needs no turn of the windows' owner (ADR-0496), its windows, and
+/// what its leases hold, which it asks of each. `app.config` is one more, where the host handed
+/// the service a configuration.
+const APPS_OWN: &[&str] = &[
+    AppBuild::NAME,
+    AppTrail::NAME,
+    SessionHolds::NAME,
+    WindowList::NAME,
+];
 
 /// Whether the agent answers `method`: the app's own, or a window method this build's windows
-/// answer.
-pub(super) fn serves(method: &MethodRow) -> bool {
-    method.served_by == ServedBy::Agent
-        && (APPS_OWN.contains(&method.name) || crate::ui_runtime::window_answers(method.name))
+/// answer (`window.screenshot` only when the host draws pixels, ADR-0472 §4, and `app.config` only
+/// when it handed a configuration, ADR-0403 §6).
+pub(super) fn serves(shared: &Shared, method: &MethodRow) -> bool {
+    if method.served_by != ServedBy::Agent {
+        return false;
+    }
+    if method.name == WindowScreenshot::NAME {
+        return shared.serves_window_screenshot;
+    }
+    if method.name == AppTrail::NAME {
+        // A build that keeps no creation sites records nothing to answer.
+        return CreationSite::KEPT;
+    }
+    if method.name == AppConfig::NAME {
+        return shared.described.has_config();
+    }
+    APPS_OWN.contains(&method.name) || crate::ui_runtime::window_answers(method.name)
 }
 
 /// Whether a connection admitted as `role` may call `method`: the driver anything, an observer
@@ -73,10 +85,10 @@ pub(super) fn may_call(role: ClientRole, method: &MethodRow) -> bool {
 }
 
 /// The methods the agent answers a connection admitted as `role`, by wire name, in table order.
-pub(super) fn served(role: ClientRole) -> Vec<String> {
+pub(super) fn served(shared: &Shared, role: ClientRole) -> Vec<String> {
     METHODS
         .iter()
-        .filter(|method| serves(method) && may_call(role, method))
+        .filter(|method| serves(shared, method) && may_call(role, method))
         .map(|method| method.name.to_owned())
         .collect()
 }
@@ -114,18 +126,36 @@ pub(super) struct Running {
     pub(super) id: RequestId,
     pub(super) method: &'static MethodRow,
     pub(super) started: Instant,
-    /// When it answers `timeout`; `None` waits without a deadline.
+    /// When it is withdrawn; `None` waits without a deadline.
     pub(super) deadline: Option<Instant>,
     /// The window it was asked of: every line that window's lease stream holds when the answer
     /// comes goes out before the answer, so a recording's `end` row precedes the answer to the
     /// `recording.stop` that wrote it.
     pub(super) window: Option<WindowId>,
+    /// Whether the call may be sent again when its answer does not arrive ([`Method::repeats`]).
+    repeats: bool,
+    /// Whether its client withdrew it.
+    is_cancelled: bool,
     work: Work,
+    /// What it left queued with the windows' owner when it was withdrawn.
+    pub(super) left: Withdrawn,
+}
+
+/// The calls of a withdrawn request that wait in the inbox of the windows' owner.
+#[derive(Default)]
+pub(super) struct Withdrawn(Vec<QueuedCall>);
+
+impl Withdrawn {
+    /// Whether the owner has yet to pass over one of them. The request keeps its place in the
+    /// conversation until then, so a client that asks and withdraws in a loop fills no inbox.
+    pub(super) fn is_queued(&self) -> bool {
+        self.0.iter().any(QueuedCall::is_queued)
+    }
 }
 
 enum Work {
     /// Answered when it started.
-    Done(Option<Result<Value, ErrorObject>>),
+    Done(Option<Result<Answered, ErrorObject>>),
     /// A window method, waiting for the conversation's lease on the window and then for the
     /// window's answer.
     Window(Box<dyn WindowAnswer>),
@@ -133,70 +163,126 @@ enum Work {
     Holds(HoldsAsked),
 }
 
+/// Why a conversation waits for a request's answer no longer.
+#[derive(Clone, Copy)]
+enum Why {
+    /// Its budget ran out.
+    OutOfTime,
+    /// Its client withdrew it.
+    Cancelled,
+}
+
 impl Running {
-    /// Its answer, once the owner gave it or the deadline passed; `None` while it waits, with
-    /// `waker` registered to be woken when the owner answers.
+    /// Its client waits for it no longer: the next poll withdraws it, unless its answer has come.
+    pub(super) fn cancel(&mut self) {
+        self.is_cancelled = true;
+    }
+
+    /// Whether its client withdrew it.
+    pub(super) const fn is_cancelled(&self) -> bool {
+        self.is_cancelled
+    }
+
+    /// Its answer, once the owner gave it, or its withdrawal's, once its client withdrew it or its
+    /// deadline passed; `None` while it waits, with `waker` registered to be woken when the owner
+    /// answers.
     pub(super) fn poll(
         &mut self,
         leases: &mut Leases,
+        payloads: &mut Payloads,
         now: Instant,
         waker: &Waker,
-    ) -> Option<Result<Value, ErrorObject>> {
+    ) -> Option<Result<Answered, ErrorObject>> {
+        let why = if self.is_cancelled {
+            Some(Why::Cancelled)
+        } else if self.deadline.is_some_and(|deadline| now >= deadline) {
+            Some(Why::OutOfTime)
+        } else {
+            None
+        };
         let answered = match &mut self.work {
             Work::Done(outcome) => outcome.take(),
-            Work::Window(answer) => answer.poll(leases, waker),
-            Work::Holds(asked) => asked.poll(leases, waker),
+            // Its lease may have come meanwhile: nothing is sent that nobody waits for.
+            Work::Window(answer) if why.is_some() && !answer.is_sent() => None,
+            Work::Window(answer) => answer.poll(leases, payloads, waker),
+            Work::Holds(asked) => asked
+                .poll(leases, waker)
+                .map(|holds| holds.map(Answered::from)),
         };
         if answered.is_some() {
             return answered;
         }
-        if self.deadline.is_some_and(|deadline| now >= deadline) {
-            let sent = match &self.work {
-                // A read: the asks it sent are let go with it, and a lease it waited on stays
-                // the conversation's.
-                Work::Done(_) | Work::Holds(_) => true,
-                Work::Window(answer) => answer.is_sent(),
-            };
-            if !sent && let Some(window) = self.window {
-                // The open it waited on is let go with it: a refusal meant for this request is
-                // never handed to the next, which asks for the lease again.
-                leases.forget_opening(window);
+        let why = why?;
+        let was_taken = self.withdraw(leases);
+        Some(Err(let_go(why, was_taken, self.repeats)))
+    }
+
+    /// Withdraws what it asked of the windows; whether an owner had taken any of it.
+    pub(super) fn withdraw(&mut self, leases: &mut Leases) -> bool {
+        match std::mem::replace(&mut self.work, Work::Done(None)) {
+            Work::Done(_) => false,
+            // A lease it waited on stays the conversation's.
+            Work::Holds(asked) => {
+                let mut was_taken = !asked.answered.is_empty();
+                for ask in asked.asked.into_values() {
+                    match ask.withdraw() {
+                        Withdrawal::Taken => was_taken = true,
+                        Withdrawal::Unrun(queued) => self.left.0.push(queued),
+                    }
+                }
+                was_taken
             }
-            // Dropping the work drops its answers: the owner forgets a request it holds.
-            self.work = Work::Done(None);
-            return Some(Err(timed_out(self.method, sent)));
+            Work::Window(answer) => match answer.withdraw() {
+                Some(Withdrawal::Taken) => true,
+                Some(Withdrawal::Unrun(queued)) => {
+                    self.left.0.push(queued);
+                    false
+                }
+                // The lease it waited on is withdrawn with it: a refusal meant for this request is
+                // never handed to the next, which asks for the lease again.
+                None => {
+                    let opening = self
+                        .window
+                        .and_then(|window| leases.withdraw_opening(window));
+                    self.left.0.extend(opening);
+                    false
+                }
+            },
         }
-        None
     }
 }
 
-/// What a timeout answers. A request still waiting for its window's lease was never sent: it is
-/// not run, and is retried `soon`. One sent answers the `may_have_run` effect for a method that
-/// changes the app, which is still queued, and retry `soon` for one that only reads or only
-/// annotates.
+/// What a request that was withdrawn answers (ADR-0421 §4). One its window had not taken never
+/// runs, whatever it asks, and is retried `soon`. Of those the window had taken, a call that
+/// [repeats](Method::repeats) is retried `soon`, and any other answers the `may_have_run` effect
+/// with retry `never`, so a start is not made twice and a stop's report is not lost to a repeat
+/// that finds nothing to stop.
 ///
-/// An annotating method is answered as a read: it is still queued and runs at the owner's next
-/// drain, and a resend runs it once more, which shows what it showed. The window keeps only the
-/// last annotation it took (`overlay.show_build_status` replaces the report shown), and the
-/// conversation runs its requests in order, so the resend cannot put an older report over a
-/// newer one the client sends after it.
-fn timed_out(method: &MethodRow, sent: bool) -> ErrorObject {
-    if !sent {
-        ErrorObject::new(
-            ErrorCode::Timeout,
-            "the window did not open the connection's lease in time; the request was not sent",
-        )
-        .retry(Retry::Soon)
-    } else if method.effect.changes_app() {
-        ErrorObject::new(
-            ErrorCode::Timeout,
-            "the window did not answer in time; the request is still queued",
-        )
-        .retry(Retry::Never)
-        .effect(Effect::new(EffectKind::MayHaveRun))
+/// A build status repeats: the window keeps only the last report it took for the lease
+/// (`overlay.show_build_status` sets it), and the conversation runs its requests in order, so the
+/// resend cannot put an older report over a newer one the client sends after it.
+fn let_go(why: Why, was_taken: bool, repeats: bool) -> ErrorObject {
+    let message = match (why, was_taken) {
+        (Why::OutOfTime, false) => {
+            "the window did not take the request in time; it was withdrawn and never runs"
+        }
+        (Why::OutOfTime, true) => "the window did not answer in time",
+        (Why::Cancelled, false) => "withdrawn before the window took it; it never runs",
+        (Why::Cancelled, true) => "withdrawn after the window took it",
+    };
+    let error = ErrorObject::new(ErrorCode::Timeout, message);
+    if was_taken && !repeats {
+        error
+            .retry(Retry::Never)
+            .effect(Effect::new(EffectKind::MayHaveRun))
     } else {
-        ErrorObject::new(ErrorCode::Timeout, "the window did not answer in time").retry(Retry::Soon)
+        error.retry(Retry::Soon)
     }
+}
+
+/// The answer to a request its client withdrew before its turn came.
+pub(super) fn never_started() -> ErrorObject {
+    let_go(Why::Cancelled, false, true)
 }
 
 /// Start `admitted` at `now`, for a conversation admitted as `role`.
@@ -210,14 +296,26 @@ pub(super) fn start(
 ) -> Running {
     let Admitted { id, method, params } = admitted;
     let routed = match method.name {
-        WindowList::NAME => Routed::done(serve::<WindowList>(params, |_| {
-            Ok(Windows::new(shared.registry.list()))
+        AppTrail::NAME => Routed::done(serve::<AppTrail>(params, |asked| {
+            let trail = shared.registry.trail();
+            Ok(trail.map_or_default(|trail| crate::ui_runtime::read_trail(&trail, asked)))
         })),
+        AppBuild::NAME => Routed::done(serve::<AppBuild>(params, |_| Ok(shared.described.app()))),
+        AppConfig::NAME => Routed::done(serve::<AppConfig>(params, |_| {
+            shared
+                .described
+                .config()
+                .ok_or_else(|| not_supported(method))
+        })),
+        WindowList::NAME => {
+            Routed::done(serve::<WindowList>(params, |_| Ok(shared.registry.list())))
+        }
         SessionHolds::NAME => match parse::<SessionHolds>(params) {
             Ok(Empty {}) => Routed {
                 work: Work::Holds(HoldsAsked::new(app, leases)),
                 holds_for: Duration::ZERO,
                 window: None,
+                repeats: SessionHolds::repeats(&Empty {}),
             },
             Err(error) => Routed::done(Err(error)),
         },
@@ -246,7 +344,10 @@ pub(super) fn start(
         started: now,
         deadline,
         window: routed.window,
+        repeats: routed.repeats,
+        is_cancelled: false,
         work: routed.work,
+        left: Withdrawn::default(),
     }
 }
 
@@ -256,14 +357,18 @@ struct Routed {
     /// How long the window may hold it past the reply timeout.
     holds_for: Duration,
     window: Option<WindowId>,
+    /// Whether the call it asks repeats ([`Method::repeats`]); a request answered as it starts
+    /// never reaches its deadline.
+    repeats: bool,
 }
 
 impl Routed {
     fn done(outcome: Result<Value, ErrorObject>) -> Self {
         Self {
-            work: Work::Done(Some(outcome)),
+            work: Work::Done(Some(outcome.map(Answered::from))),
             holds_for: Duration::ZERO,
             window: None,
+            repeats: true,
         }
     }
 }
@@ -305,14 +410,38 @@ fn window_route(
     params: Value,
 ) -> Routed {
     macro_rules! routes {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             match method.name {
-                $($name => ask::<flui_protocol::method::$ty>(shared, role, leases, params),)+
+                WindowScreenshot::NAME => {
+                    ask_as_sent::<WindowScreenshot>(shared, role, leases, params, capture)
+                }
+                WindowRenderedScreenshot::NAME => {
+                    ask_as_sent::<WindowRenderedScreenshot>(shared, role, leases, params, capture)
+                }
+                $($name => ask_as_sent::<flui_protocol::method::$ty>(shared, role, leases, params, plain::<flui_protocol::method::$ty>),)+
                 _ => Routed::done(Err(not_supported(method))),
             }
         };
     }
     flui_protocol::for_each_window_method!(routes)
+}
+
+/// [`ask`] with the request's parameters as they came.
+fn ask_as_sent<M: WindowMethod>(
+    shared: &Shared,
+    role: ClientRole,
+    leases: &mut Leases,
+    params: Value,
+    finish: Finish<M>,
+) -> Routed
+where
+    M::Params: DeserializeOwned,
+    M::Output: Serialize,
+{
+    match parse::<M>(params) {
+        Ok(params) => ask::<M>(shared, role, leases, params, finish),
+        Err(error) => Routed::done(Err(error)),
+    }
 }
 
 /// Ask the window `params` address `M` through the conversation's lease on it: the work that
@@ -321,16 +450,13 @@ fn ask<M: WindowMethod>(
     shared: &Shared,
     role: ClientRole,
     leases: &mut Leases,
-    params: Value,
+    params: M::Params,
+    finish: Finish<M>,
 ) -> Routed
 where
     M::Params: DeserializeOwned,
     M::Output: Serialize,
 {
-    let params = match parse::<M>(params) {
-        Ok(params) => params,
-        Err(error) => return Routed::done(Err(error)),
-    };
     let window = match params.window() {
         Some(id) => window(&shared.registry, id),
         None => only_window(&shared.registry),
@@ -340,6 +466,7 @@ where
         Err(error) => return Routed::done(Err(error)),
     };
     let holds_for = params.holds_for();
+    let repeats = M::repeats(&params);
     if let Err(error) = leases.open(&window, role) {
         return Routed::done(Err(error));
     }
@@ -348,10 +475,11 @@ where
             window: window.id(),
             params: Some(params),
             answer: None,
-            _method: PhantomData,
+            finish,
         })),
         holds_for,
         window: Some(window.id()),
+        repeats,
     }
 }
 
@@ -360,9 +488,20 @@ trait WindowAnswer: Send {
     /// Whether the call went to the window: false while it waits for the lease.
     fn is_sent(&self) -> bool;
 
+    /// Withdraws the call; `None` when it was still waiting for the lease, and was never sent.
+    fn withdraw(self: Box<Self>) -> Option<Withdrawal>;
+
     /// The answer once the owner gave it, registering `waker` while it has not.
-    fn poll(&mut self, leases: &mut Leases, waker: &Waker) -> Option<Result<Value, ErrorObject>>;
+    fn poll(
+        &mut self,
+        leases: &mut Leases,
+        payloads: &mut Payloads,
+        waker: &Waker,
+    ) -> Option<Result<Answered, ErrorObject>>;
 }
+
+/// How a window method's output becomes the answer the conversation writes.
+type Finish<M> = fn(<M as Method>::Output, &mut Payloads) -> Result<Answered, ErrorObject>;
 
 /// A window method asked through the conversation's lease: its parameters until the lease is
 /// open, then its answer.
@@ -370,7 +509,8 @@ struct Leased<M: WindowMethod> {
     window: WindowId,
     params: Option<M::Params>,
     answer: Option<AgentAnswer<M::Output>>,
-    _method: PhantomData<fn() -> M>,
+    /// What its output becomes as the conversation writes it.
+    finish: Finish<M>,
 }
 
 impl<M: WindowMethod> WindowAnswer for Leased<M>
@@ -381,7 +521,16 @@ where
         self.answer.is_some()
     }
 
-    fn poll(&mut self, leases: &mut Leases, waker: &Waker) -> Option<Result<Value, ErrorObject>> {
+    fn withdraw(self: Box<Self>) -> Option<Withdrawal> {
+        self.answer.map(AgentAnswer::withdraw)
+    }
+
+    fn poll(
+        &mut self,
+        leases: &mut Leases,
+        payloads: &mut Payloads,
+        waker: &Waker,
+    ) -> Option<Result<Answered, ErrorObject>> {
         if self.answer.is_none() {
             let lease = match leases.ready(self.window, waker)? {
                 Ok(lease) => lease,
@@ -400,7 +549,7 @@ where
         // Registered before the answer is looked at, so one sent in between still wakes.
         answer.register(waker);
         let outcome = answer.try_take()?;
-        Some(outcome.and_then(encode::<M>))
+        Some(outcome.and_then(|output| (self.finish)(output, payloads)))
     }
 }
 
@@ -418,7 +567,7 @@ struct HoldsAsked {
     /// The answers taken, by window.
     answered: BTreeMap<WindowId, WindowHolds>,
     /// The conversation's subscriptions to the app's events, read as the request started.
-    app_subscriptions: Vec<u64>,
+    app_subscriptions: Vec<SubscriptionNumber>,
 }
 
 impl HoldsAsked {
@@ -522,6 +671,14 @@ where
     })
 }
 
+/// `M`'s output with nothing following it.
+fn plain<M: Method>(output: M::Output, _: &mut Payloads) -> Result<Answered, ErrorObject>
+where
+    M::Output: Serialize,
+{
+    encode::<M>(output).map(Answered::from)
+}
+
 /// Parse `M`'s parameters, run `body`, and write its output.
 fn serve<M: Method>(
     params: Value,
@@ -556,7 +713,7 @@ fn window_gone(id: WindowId) -> ErrorObject {
 
 /// The app's only window, for a locator that names none.
 fn only_window(registry: &Registry) -> Result<AgentWindow, ErrorObject> {
-    match registry.list().as_slice() {
+    match registry.list().windows.as_slice() {
         [only] => window(registry, *only),
         [] => Err(
             ErrorObject::new(ErrorCode::NotFound, "the app has no window open")
@@ -578,17 +735,16 @@ pub(super) struct Drained {
 }
 
 /// One conversation's subscriptions to the app's events (`app.reloaded`): a cursor each on the
-/// service's log, numbered by the conversation. They hold nothing in a window, and end with the
+/// service's log, numbered by the service. They hold nothing in a window, and end with the
 /// conversation.
 #[derive(Default)]
 pub(super) struct AppSubscriptions {
-    next: u64,
-    live: BTreeMap<u64, Cursor>,
+    live: BTreeMap<SubscriptionNumber, Cursor>,
 }
 
 impl AppSubscriptions {
     /// The numbers of the conversation's subscriptions to the app's events, in order.
-    fn numbers(&self) -> Vec<u64> {
+    fn numbers(&self) -> Vec<SubscriptionNumber> {
         self.live.keys().copied().collect()
     }
 
@@ -604,12 +760,19 @@ impl AppSubscriptions {
             )
             .retry(Retry::Soon));
         }
-        self.next += 1;
-        self.live.insert(self.next, shared.process_events.cursor());
-        encode::<EventsSubscribe>(Subscription::new(None, self.next))
+        let number = shared.app_subscriptions.next().map_err(|_| {
+            ErrorObject::new(
+                ErrorCode::Busy,
+                "the app has given every number a subscription to its events can have",
+            )
+            .retry(Retry::Never)
+        })?;
+        let number = SubscriptionNumber::new(number);
+        self.live.insert(number, shared.process_events.cursor());
+        encode::<EventsSubscribe>(Subscription::new(None, number))
     }
 
-    fn unsubscribe(&mut self, subscription: u64) -> Result<Value, ErrorObject> {
+    fn unsubscribe(&mut self, subscription: SubscriptionNumber) -> Result<Value, ErrorObject> {
         if self.live.remove(&subscription).is_some() {
             encode::<EventsUnsubscribe>(Empty::default())
         } else {
@@ -726,11 +889,18 @@ impl Leases {
         }
     }
 
-    /// Let go of the lease asked for on `window` while it is not delivered: its asker went, and
-    /// the owner takes back a lease nobody holds.
-    fn forget_opening(&mut self, window: WindowId) {
-        if matches!(self.0.get(&window), Some(Slot::Opening(_))) {
-            self.0.remove(&window);
+    /// Withdraw the ask for the lease on `window` while it is not delivered: the owner takes back
+    /// a lease nobody holds. What it still has in the owner's inbox.
+    fn withdraw_opening(&mut self, window: WindowId) -> Option<QueuedCall> {
+        match self.0.remove(&window)? {
+            Slot::Opening(answer) => match answer.withdraw() {
+                Withdrawal::Unrun(queued) => Some(queued),
+                Withdrawal::Taken => None,
+            },
+            open @ Slot::Open(_) => {
+                self.0.insert(window, open);
+                None
+            }
         }
     }
 
@@ -807,10 +977,12 @@ impl Leases {
 
 #[cfg(test)]
 mod tests {
+    use flui_protocol::error::{ErrorCode, Retry};
     use flui_protocol::method::{METHODS, MethodEffect};
-    use flui_protocol::session::ClientRole;
+    use flui_protocol::session::{AppDescription, ClientRole, Epoch};
 
-    use super::may_call;
+    use super::{AppSubscriptions, may_call};
+    use crate::agent::service::{Limits, Service, ServiceConfig};
 
     /// Over every method of the table, an observer may call exactly those that read or only
     /// annotate, and the driver every one. Fails if an observer is let act, or refused an
@@ -837,5 +1009,33 @@ mod tests {
                 .any(|method| method.effect == MethodEffect::Annotates),
             "the table holds an annotating method for the rule to cover"
         );
+    }
+
+    /// The last number a subscription to the app's events can have is given once, and the next
+    /// start is refused for good, never numbered past it or again from one.
+    #[test]
+    fn an_app_that_gave_every_subscription_number_refuses_the_next() {
+        let service = Service::new(ServiceConfig {
+            token: "0123456789abcdef0123456789abcdef".to_owned(),
+            epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+            app: AppDescription::new("numbers", "headless"),
+            limits: Limits::default(),
+            on_driver_gone: None,
+            records_native: false,
+            config: None,
+            serves_window_screenshot: false,
+        });
+        service
+            .shared
+            .app_subscriptions
+            .reserve_through(u64::from(u32::MAX) - 1);
+        let mut held = AppSubscriptions::default();
+        let last = held.subscribe(&service.shared).expect("the last number");
+        assert_eq!(last["subscription"], u32::MAX, "{last}");
+        let refused = held
+            .subscribe(&service.shared)
+            .expect_err("no number is left");
+        assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+        assert_eq!(refused.retry, Retry::Never, "{refused:?}");
     }
 }

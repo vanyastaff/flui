@@ -12,14 +12,16 @@ use flui_foundation::testing::CountingWaker;
 use flui_interaction::events::Code;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::PlatformInput;
+use flui_protocol::app::{AppConfigReading, DiagnosticsProfile, ExitPolicy, WindowDefaults};
+use flui_protocol::geometry::LogicalSize;
 use flui_protocol::native_recording::Line as NativeLine;
 use flui_protocol::{
     act::ActParams, events::ReloadEvent, geometry::LogicalPoint, input::ActionSequence,
     input::InputParams, input::InputSource, input::PointerAction, input::PointerButton,
-    input::PointerDevice, locator::Locator, locator::Target, overlay::BuildState,
+    input::PointerDevice, input::TapParams, locator::Locator, locator::Target, overlay::BuildState,
     overlay::BuildStatusParams, overlay::Diagnostic, overlay::Diagnostics,
     overlay::MAX_DIAGNOSTICS, overlay::SourceLocation, reload::CodeVersion, reload::ProcessOutcome,
-    reload::ViewsBehind, session::AppDescription, tree::WindowId, wire::ActionName,
+    reload::ViewsBehind, session::AppDescription, session::Epoch, tree::WindowId, wire::ActionName,
 };
 use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig, Session, Status};
 use flui_runtime::ui_runtime::{NativeForms, NativeLines};
@@ -30,7 +32,7 @@ use web_time::Instant;
 
 use crate::agent_wire::{
     Counter, Served, TOKEN, client_bytes_are_answered_or_refused_in_whole_lines, greeted,
-    greeted_as, hello_as, leased, line, service, shown, transmitted,
+    greeted_as, hello_as, leased, line, listed_window, service, shown, transmitted,
 };
 
 fn hello(token: &str) -> Vec<u8> {
@@ -93,46 +95,147 @@ fn a_conversation_answers_in_order_as_the_owner_drains_and_wakes_its_transport()
     );
 }
 
-/// A request the owner has not answered by its deadline answers `timeout`; an act still runs at
-/// the owner's next drain, and says it may have.
+/// An answer the transport took is a place given back: a conversation that holds one request at a
+/// time takes any number of them in turn.
 #[test]
-fn an_act_past_its_deadline_answers_timeout_and_still_runs() {
-    let limits = Limits {
-        reply_timeout: Duration::from_millis(100),
+fn a_call_takes_the_place_of_the_one_answered_before_it() {
+    let one_at_a_time = Limits {
+        queue: 1,
         ..Limits::default()
     };
-    let service = service(limits, None);
+    let service = service(one_at_a_time, None);
     let (mut host, _agent, presses) = shown(&service);
-    let waker = CountingWaker::new().shared().waker();
+    let waker = Waker::noop().clone();
     let now = Instant::now();
     let mut session = greeted(&service, now, &waker);
     leased(&mut session, &mut host, now, &waker);
+    for id in 1..=3 {
+        session.receive(&press_go(id), now);
+        let answered = exchange(&mut session, &mut host, now, &waker);
+        assert_eq!(
+            answer_of(&answered, id)["error"],
+            Value::Null,
+            "{answered:?}"
+        );
+    }
+    assert_eq!(presses.load(Ordering::SeqCst), 3);
+}
 
-    session.receive(&press_go(1), now);
+/// A host that draws no pixels says so before it is asked: its hello lists no `window.screenshot`,
+/// and a call of it is refused by name.
+#[test]
+fn a_host_without_pixels_lists_no_screenshot() {
+    let service = service(Limits::default(), None);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let mut session = service.accept(now).expect("a conversation");
+    session.receive(&hello(TOKEN), now);
     session.poll(now, &waker);
-    let deadline = now + Duration::from_millis(100);
-    assert_eq!(session.next_deadline(), Some(deadline));
-    session.poll(deadline, &waker);
-    let answer = transmitted(&mut session);
-    assert_eq!(answer.len(), 1, "{answer:?}");
-    assert_eq!(answer[0]["error"]["code"], "timeout", "{answer:?}");
-    assert_eq!(answer[0]["error"]["retry"], "never", "{answer:?}");
-    assert_eq!(
-        answer[0]["error"]["effect"]["kind"], "may_have_run",
-        "{answer:?}"
+    let greeting = transmitted(&mut session);
+    let methods = greeting[0]["hello"]["capabilities"]["methods"]
+        .as_array()
+        .expect("the hello lists the methods served");
+    assert!(methods.contains(&json!("window.snapshot")), "{methods:?}");
+    assert!(
+        !methods.contains(&json!("window.screenshot")),
+        "{methods:?}"
     );
 
-    let _ = host.pump(Duration::ZERO);
+    session.receive(
+        &line(&json!({ "id": 1, "method": "window.screenshot", "params": { "window": "w1" } })),
+        now,
+    );
+    let refused = until_answered(&mut session, 1, now, &waker);
     assert_eq!(
-        presses.load(Ordering::SeqCst),
-        1,
-        "the act ran at the next drain"
+        answer_of(&refused, 1)["error"]["code"],
+        "not_supported",
+        "{refused:?}"
     );
-    session.poll(deadline, &waker);
-    assert!(
-        transmitted(&mut session).is_empty(),
-        "a request is answered once"
+}
+
+/// Every service answers the description it stores by one rule, whichever way it came in: its
+/// texts cut to the bound at a character, and FLUI's version the service's own. Fails if
+/// `describe` stores what it is handed, or if a host's word for FLUI's version stands.
+#[test]
+fn a_description_is_bounded_and_versioned_however_it_was_stored() {
+    let long = "ы".repeat(AppDescription::MAX_TEXT);
+    let described = || {
+        AppDescription::new(&long, "headless")
+            .with_id(&long)
+            .with_flui("not this one")
+    };
+    let kept = "ы".repeat(AppDescription::MAX_TEXT / 2);
+    let config = |exit_policy| {
+        let window = WindowDefaults::new(&long, LogicalSize::new(800.0, 600.0));
+        AppConfigReading::new(window, DiagnosticsProfile::Development, exit_policy)
+    };
+    let service = Service::new(ServiceConfig {
+        records_native: false,
+        config: Some(config(ExitPolicy::OnLastWindowClosed)),
+        serves_window_screenshot: false,
+        token: TOKEN.to_owned(),
+        epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+        app: described(),
+        limits: Limits::default(),
+        on_driver_gone: None,
+    });
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    let policy = |id, session: &mut Session| {
+        session.receive(
+            &line(&json!({ "id": id, "method": "app.build", "params": {} })),
+            now,
+        );
+        let lines = until_answered(session, id, now, &waker);
+        let build = &answer_of(&lines, id)["result"];
+        assert_eq!(build["name"], json!(kept), "{build}");
+        assert_eq!(build["id"], json!(kept), "{build}");
+        assert_eq!(build["flui"], env!("CARGO_PKG_VERSION"), "{build}");
+        session.receive(
+            &line(&json!({ "id": id + 1, "method": "app.config", "params": {} })),
+            now,
+        );
+        let lines = until_answered(session, id + 1, now, &waker);
+        let config = &answer_of(&lines, id + 1)["result"];
+        assert_eq!(config["window"]["title"], json!(kept), "{config}");
+        config["exit_policy"].clone()
+    };
+    assert_eq!(policy(1, &mut session), "on_last_window_closed");
+
+    service.describe(described(), Some(config(ExitPolicy::ExplicitQuit)));
+    assert_eq!(
+        policy(3, &mut session),
+        "explicit_quit",
+        "a conversation already open is answered from the later description"
     );
+}
+
+/// A service handed no configuration has none to answer: its hello lists `app.build` without
+/// `app.config`, and a call of the latter is refused by its name.
+#[test]
+fn a_service_refuses_a_configuration_it_was_not_given() {
+    let service = service(Limits::default(), None);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let mut session = service.accept(now).expect("a conversation");
+    session.receive(&hello(TOKEN), now);
+    session.poll(now, &waker);
+    let greeting = transmitted(&mut session);
+    let methods = greeting[0]["hello"]["capabilities"]["methods"]
+        .as_array()
+        .expect("the hello lists the methods served");
+    assert!(methods.contains(&json!("app.build")), "{methods:?}");
+    assert!(!methods.contains(&json!("app.config")), "{methods:?}");
+
+    session.receive(
+        &line(&json!({ "id": 1, "method": "app.config", "params": {} })),
+        now,
+    );
+    let refused = until_answered(&mut session, 1, now, &waker);
+    let error = &answer_of(&refused, 1)["error"];
+    assert_eq!(error["code"], "not_supported", "{refused:?}");
+    assert!(error.to_string().contains("app.config"), "{error}");
 }
 
 /// A conversation that does not open with the right hello in time closes without a word.
@@ -189,6 +292,37 @@ fn the_service_takes_conversations_up_to_its_limit_and_none_once_stopped() {
     assert_eq!(service.accept(now).err(), Some(Refused::Stopped));
 }
 
+/// One development session attaches all its tools at once: `flui run` with its build reports and
+/// its reload outcomes, two `flui mcp` that read, one of which drives, `flui drive`, `flui perf`
+/// and `flui record`.
+#[test]
+fn the_tools_of_one_development_session_attach_at_once() {
+    let service = service(Limits::default(), None);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut attached = vec![greeted(&service, now, &waker)];
+    for tool in [
+        "build reports",
+        "reload outcomes",
+        "a model that reads",
+        "another model",
+        "flui drive",
+        "flui perf",
+        "flui record",
+    ] {
+        let mut session = service
+            .accept(now)
+            .unwrap_or_else(|refused| panic!("{tool} finds no place: {refused:?}"));
+        session.receive(&hello_as(TOKEN, Some("observer")), now);
+        session.poll(now, &waker);
+        assert_eq!(transmitted(&mut session).len(), 1, "{tool} is greeted");
+        attached.push(session);
+    }
+    for session in &attached {
+        assert_eq!(session.status(), Status::Open, "every one of them stays");
+    }
+}
+
 /// The hello's answer to a conversation refused at its hello, and where that leaves it.
 fn refused_hello(service: &Service, now: Instant, waker: &Waker, role: Option<&str>) -> Value {
     let mut session = service.accept(now).expect("a conversation");
@@ -232,6 +366,19 @@ fn one_driver_at_a_time_and_an_observer_never_changes_the_app() {
                 && !methods.contains(&json!("element.perform_action"))
         }),
         "an observer is told it reads and subscribes: {methods}"
+    );
+    assert_eq!(
+        welcome["hello"]["capabilities"]["events"],
+        json!([
+            "window.frame",
+            "window.closed",
+            "window.snapshot_changed",
+            "window.announcement_added",
+            "window.log_entry_added",
+            "input.entry_added",
+            "app.reloaded",
+        ]),
+        "the events a filter may name"
     );
     leased(&mut observer, &mut host, now, &waker);
     observer.receive(&press_go(1), now);
@@ -353,9 +500,9 @@ fn an_observer_reports_a_build_and_is_still_refused_an_act() {
     );
 }
 
-/// A build report the window has not answered by its deadline answers `timeout` with retry
-/// `soon`, as a read does, and no `may_have_run` effect: the window keeps only the last report,
-/// so the report still queued and a resend show the same.
+/// A build report the window has not answered by its deadline answers `timeout` with retry `soon`,
+/// as a read does, and no `may_have_run` effect: the window keeps only the last report, so a resend
+/// shows the same whether or not the first was shown.
 #[test]
 fn a_report_past_its_deadline_may_be_sent_again() {
     let limits = Limits {
@@ -392,6 +539,123 @@ fn a_report_past_its_deadline_may_be_sent_again() {
         "an annotation is resent, not read back: {answer:?}"
     );
     let _ = host.pump(Duration::ZERO);
+}
+
+/// The span `session`'s lease holds in `window`, read with `session.holds` as request `id`.
+fn holds_a_span(
+    session: &mut Session,
+    host: &mut HeadlessHost,
+    id: u64,
+    now: Instant,
+    waker: &Waker,
+) -> bool {
+    session.receive(
+        &line(&json!({ "id": id, "method": "session.holds", "params": {} })),
+        now,
+    );
+    let lines = exchange(session, host, now, waker);
+    let holds = &answer_of(&lines, id)["result"]["windows"];
+    assert_eq!(holds.as_array().map(Vec::len), Some(1), "{lines:?}");
+    holds[0]["span"]
+        .as_bool()
+        .unwrap_or_else(|| panic!("a lease's holds say whether a span runs: {lines:?}"))
+}
+
+/// `answer` is the one line that says a request the window had not taken is withdrawn: it changed
+/// nothing, and may be sent again.
+fn assert_withdrawn_unrun(answer: &[Value]) {
+    assert_eq!(answer.len(), 1, "{answer:?}");
+    let error = &answer[0]["error"];
+    assert_eq!(
+        (&error["code"], &error["retry"], error.get("effect")),
+        (&json!("timeout"), &json!("soon"), None),
+        "{answer:?}"
+    );
+}
+
+/// A `perf.start` the window has not taken by its deadline makes no span, so the client that asks
+/// again gets the one it wants, not the refusal of a second (ADR-0421 §4).
+#[test]
+fn a_start_past_its_deadline_is_made_when_it_is_asked_again() {
+    let limits = Limits {
+        reply_timeout: Duration::from_millis(100),
+        ..Limits::default()
+    };
+    let service = service(limits, None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    let window = listed_window(&mut session, &mut host, now, &waker);
+    leased(&mut session, &mut host, now, &waker);
+    let start =
+        |id| line(&json!({ "id": id, "method": "perf.start", "params": { "window": window } }));
+    session.receive(&start(1), now);
+    session.poll(now, &waker);
+    let deadline = session
+        .next_deadline()
+        .expect("a request sent to its window has a deadline");
+    session.poll(deadline, &waker);
+    assert_withdrawn_unrun(&transmitted(&mut session));
+    assert!(
+        !holds_a_span(&mut session, &mut host, 2, deadline, &waker),
+        "the withdrawn start never ran"
+    );
+
+    session.receive(&start(3), deadline);
+    let started = exchange(&mut session, &mut host, deadline, &waker);
+    assert!(
+        answer_of(&started, 3).get("result").is_some(),
+        "{started:?}"
+    );
+    assert!(holds_a_span(&mut session, &mut host, 4, deadline, &waker));
+}
+
+/// A `perf.stop` the window has not taken by its deadline ends no span, so the report is the
+/// client's when it asks again, not lost with the answer nobody read (ADR-0421 §4).
+#[test]
+fn a_stop_past_its_deadline_keeps_its_report() {
+    let limits = Limits {
+        reply_timeout: Duration::from_millis(100),
+        ..Limits::default()
+    };
+    let service = service(limits, None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    let window = listed_window(&mut session, &mut host, now, &waker);
+    session.receive(
+        &line(&json!({ "id": 1, "method": "perf.start", "params": { "window": window } })),
+        now,
+    );
+    let started = exchange(&mut session, &mut host, now, &waker);
+    assert!(
+        answer_of(&started, 1).get("result").is_some(),
+        "{started:?}"
+    );
+
+    let stop =
+        |id| line(&json!({ "id": id, "method": "perf.stop", "params": { "window": window } }));
+    session.receive(&stop(2), now);
+    session.poll(now, &waker);
+    let deadline = session
+        .next_deadline()
+        .expect("a request sent to its window has a deadline");
+    session.poll(deadline, &waker);
+    assert_withdrawn_unrun(&transmitted(&mut session));
+    assert!(
+        holds_a_span(&mut session, &mut host, 3, deadline, &waker),
+        "the withdrawn stop never ran"
+    );
+
+    session.receive(&stop(4), deadline);
+    let stopped = exchange(&mut session, &mut host, deadline, &waker);
+    assert!(
+        answer_of(&stopped, 4)["result"].is_object(),
+        "the report: {stopped:?}"
+    );
+    assert!(!holds_a_span(&mut session, &mut host, 5, deadline, &waker));
 }
 
 /// The driver's end runs the obligation, once, and an observer's does not; after it the app is
@@ -834,7 +1098,15 @@ fn a_recording_ends_with_its_window_or_runtime_and_goes_with_its_connection() {
             [first, opened] => (*first, *opened),
             _ => panic!("both windows are served: {listed:?}"),
         };
-        let _ = record(&mut gone, &mut host, Some(first), now, &waker);
+        // The rows and the header name a window as the platform does, the primary one first.
+        let names_its = |started: &[Value], place: usize| {
+            let result = &started[0]["result"];
+            assert_eq!(
+                result["recorded_as"], result["header"]["windows"][place]["window"],
+                "{started:?}"
+            );
+        };
+        names_its(&record(&mut gone, &mut host, Some(first), now, &waker), 0);
         assert!(host.input_taps().is_recording(), "{ending:?}");
         drop(gone);
         let _ = host.pump(Duration::ZERO);
@@ -845,6 +1117,7 @@ fn a_recording_ends_with_its_window_or_runtime_and_goes_with_its_connection() {
 
         let mut recorder = greeted_as(&service, now, &waker, Some("observer")).0;
         let mut lines = record(&mut recorder, &mut host, Some(opened), now, &waker);
+        names_its(&lines, 1);
         host.dispatch(key(Code::KeyA));
         match ending {
             Ending::WindowCloses => assert!(
@@ -975,7 +1248,10 @@ fn a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own() {
 fn native_service() -> Service {
     Service::new(ServiceConfig {
         records_native: true,
+        config: None,
+        serves_window_screenshot: false,
         token: TOKEN.to_owned(),
+        epoch: "0000001".parse::<Epoch>().expect("an epoch"),
         app: AppDescription::new("counter", "headless"),
         limits: Limits::default(),
         on_driver_gone: None,
@@ -1360,13 +1636,14 @@ fn a_native_recording_is_refused_without_the_input_or_a_journal() {
     }
 }
 
-/// What a client could write, a chunk at a time: a request line with any
-/// method, id and params, a line that is not JSON, a line with no newline yet,
-/// or bytes from nowhere.
+/// What a client could write, a chunk at a time: a request line with any method, id and params, a
+/// line that withdraws one, a line that is not JSON, a line with no newline yet, or bytes from
+/// nowhere.
 #[cfg(not(target_arch = "wasm32"))]
 fn client_chunk() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
     use proptest::prelude::*;
     let id = prop_oneof![
+        (0_u64..4).prop_map(|id| json!(id)),
         any::<u64>().prop_map(|id| json!(id)),
         "[a-z0-9]{0,8}".prop_map(|id| json!(id)),
         Just(json!(null)),
@@ -1388,6 +1665,7 @@ fn client_chunk() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
         "[ -~]{0,32}".prop_map(|text| json!({ "text": text })),
     ];
     prop_oneof![
+        id.clone().prop_map(|id| line(&json!({ "cancel": id }))),
         (id, method, params).prop_map(|(id, method, params)| {
             line(&json!({ "id": id, "method": method, "params": params }))
         }),
@@ -1453,7 +1731,8 @@ fn a_request_with_bytes_that_are_no_utf8_in_a_field_nobody_reads_is_answered_by_
 /// holds one.
 #[test]
 fn a_line_that_is_no_request_is_refused_by_the_id_its_object_names() {
-    const BROKEN: &str = "a request is a JSON object with an id, a method and its params";
+    const BROKEN: &str = "a request is a JSON object with an id, a method, its params, and the \
+                          epoch of the hello its handles came with where it names one";
     const NAMELESS: &str = "a request is a JSON object that carries an id: a number or a string";
     let no_utf8 = {
         let mut line = br#"{"id":6,"meparams":{"n"#.to_vec();
@@ -1767,6 +2046,160 @@ fn an_app_subscription_ends_by_its_number_and_an_unknown_number_is_unknown_handl
     );
 }
 
+/// A window's number names one hold for the window's life: a recording and a subscription never
+/// share one, and a stopped recording's is not given again. Fails if each kind counts its own,
+/// or a stop frees the number.
+#[test]
+fn a_windows_number_names_one_hold_for_the_windows_life() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    let window = listed_window(&mut session, &mut host, now, &waker);
+    let mut ask = |request: Value| {
+        session.receive(&line(&request), now);
+        let mut lines = Vec::new();
+        for _ in 0..4 {
+            session.poll(now, &waker);
+            let _ = host.pump(Duration::from_millis(16));
+            session.poll(now, &waker);
+            lines.extend(transmitted(&mut session));
+            if lines.iter().any(|line| line["id"] == 9) {
+                break;
+            }
+        }
+        let answer = answer_of(&lines, 9).clone();
+        assert!(answer.get("error").is_none(), "{request}: {answer}");
+        answer
+    };
+    let mut given = Vec::new();
+    for _ in 0..2 {
+        let recording = ask(json!({ "id": 9, "method": "recording.start", "params": {
+            "window": window, "layers": ["input"]
+        } }))["result"]["recording"]
+            .clone();
+        let subscription = ask(json!({ "id": 9, "method": "events.subscribe", "params": {
+            "events": [{ "event": "window.frame", "window": window }]
+        } }))["result"]["subscription"]
+            .clone();
+        for number in [&recording, &subscription] {
+            assert!(number.is_u64(), "a number: {number}");
+            assert!(
+                !given.contains(number),
+                "{number} names two holds: {given:?}"
+            );
+            given.push(number.clone());
+        }
+        ask(json!({ "id": 9, "method": "recording.stop", "params": {
+            "window": window, "recording": recording
+        } }));
+    }
+}
+
+/// A request that names another run of the app is refused before its method is looked up or its
+/// parameters read, and presses nothing: its handles are the other run's, whose numbers start
+/// over here. The same request that names this run, or none, is taken. Fails with the check
+/// taken out of `admit`: the press lands in the app that replaced the one it was meant for.
+#[test]
+fn a_request_meant_for_another_run_is_refused_before_its_method_is_looked_up() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let (mut session, hello) = greeted_as(&service, now, &waker, None);
+    assert_eq!(hello["hello"]["epoch"], "0000001", "{hello}");
+
+    let press = serde_json::from_slice::<Value>(&press_go(7)).expect("a request");
+    let meant_for = |epoch: &str, mut request: Value| {
+        request["epoch"] = json!(epoch);
+        request
+    };
+    let stray = [
+        meant_for("0000002", press.clone()),
+        meant_for("0000002", json!({ "id": 7, "method": "no.such.method" })),
+        meant_for(
+            "0000002",
+            json!({ "id": 7, "method": "events.unsubscribe", "params": { "unread": [] } }),
+        ),
+    ];
+    for request in stray {
+        session.receive(&line(&request), now);
+        session.poll(now, &waker);
+        let _ = host.pump(Duration::from_millis(16));
+        session.poll(now, &waker);
+        let lines = transmitted(&mut session);
+        let error = &answer_of(&lines, 7)["error"];
+        assert_eq!(error["code"], "stale", "{request}: {lines:?}");
+        assert_eq!(error["retry"], "never", "{lines:?}");
+        assert_eq!(error["kind"], "process", "{lines:?}");
+        assert_eq!(error["handle"], "0000002", "{lines:?}");
+    }
+    assert_eq!(presses.load(Ordering::SeqCst), 0, "a stray press landed");
+
+    for (pressed, request) in [meant_for("0000001", press.clone()), press]
+        .into_iter()
+        .enumerate()
+    {
+        session.receive(&line(&request), now);
+        for _ in 0..4 {
+            session.poll(now, &waker);
+            let _ = host.pump(Duration::from_millis(16));
+        }
+        session.poll(now, &waker);
+        let lines = transmitted(&mut session);
+        assert!(answer_of(&lines, 7).get("error").is_none(), "{lines:?}");
+        assert_eq!(presses.load(Ordering::SeqCst) as usize, pressed + 1);
+    }
+}
+
+/// The app's own subscriptions are numbered by the service, so a number names one of them for
+/// the app's life: another connection's is refused, and a number is not given again once its
+/// subscription ended. Fails if each conversation counts its own: both would hold number 1.
+#[test]
+fn an_app_subscriptions_number_names_one_subscription_for_the_services_life() {
+    let service = service(Limits::default(), None);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut first = greeted(&service, now, &waker);
+    let (mut second, _) = greeted_as(&service, now, &waker, Some("observer"));
+    let ask = |session: &mut Session, method: &str, params: Value| {
+        session.receive(
+            &line(&json!({ "id": 1, "method": method, "params": params })),
+            now,
+        );
+        session.poll(now, &waker);
+        answer_of(&transmitted(session), 1).clone()
+    };
+    let subscribe = |session: &mut Session| {
+        let answer = ask(
+            session,
+            "events.subscribe",
+            json!({ "events": [{ "event": "app.reloaded" }] }),
+        );
+        answer["result"]["subscription"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the subscription's number: {answer}"))
+    };
+    let (held, other) = (subscribe(&mut first), subscribe(&mut second));
+    assert_ne!(held, other, "two subscriptions share a number");
+
+    let refused = ask(
+        &mut second,
+        "events.unsubscribe",
+        json!({ "subscription": held }),
+    );
+    assert_eq!(refused["error"]["code"], "unknown_handle", "{refused}");
+    let ended = ask(
+        &mut first,
+        "events.unsubscribe",
+        json!({ "subscription": held }),
+    );
+    assert!(ended.get("error").is_none(), "{ended}");
+    let next = subscribe(&mut first);
+    assert!(![held, other].contains(&next), "{next} was given before");
+}
+
 /// A subscriber that does not read while more `app.reloaded` events are pushed than the service holds
 /// reads an `events.gap` counting the ones it lost, then the latest, in order, and none twice.
 #[test]
@@ -1812,4 +2245,135 @@ fn a_reload_subscriber_that_falls_behind_reads_a_gap_then_the_latest() {
         revisions, expected,
         "the latest, in order, after the ones it missed"
     );
+}
+
+/// The app's trail is the conversation's to read: it answers with the owner taking no turn, as
+/// while a handler hangs, and only what came after `since`.
+#[test]
+fn the_apps_trail_is_read_without_a_turn_of_the_owner() {
+    let service = service(Limits::default(), None);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let trail = |session: &mut Session, id: u64, params: Value| {
+        session.receive(
+            &line(&json!({ "id": id, "method": "app.trail", "params": params })),
+            now,
+        );
+        let answered = until_answered(session, id, now, &waker);
+        answer_of(&answered, id)["result"].clone()
+    };
+    let mut session = greeted(&service, now, &waker);
+    assert_eq!(
+        trail(&mut session, 1, json!({})),
+        json!({ "entries": [] }),
+        "no window has opened yet"
+    );
+
+    let (mut host, _agent, _presses) = shown(&service);
+    let window = listed_window(&mut session, &mut host, now, &waker);
+    leased(&mut session, &mut host, now, &waker);
+    session.receive(&press_go(2), now);
+    exchange(&mut session, &mut host, now, &waker);
+
+    let read = trail(&mut session, 3, json!({}));
+    let handler = &read["entries"][0];
+    assert_eq!(handler["kind"], "handler", "{read}");
+    assert_eq!(handler["window"], window, "{read}");
+    assert_eq!(read["marks_unseen"], "no_layer", "{read}");
+    let last = read["entries"].as_array().and_then(|all| all.last());
+    let last = &last.expect("entries")["id"];
+    let after = trail(&mut session, 4, json!({ "since": last }));
+    assert_eq!(after["entries"], json!([]), "{after}");
+    let of_it = trail(&mut session, 6, json!({ "window": window }));
+    assert_eq!(of_it["entries"], read["entries"], "{of_it}");
+    // What ran in no window may have led to a frame of any.
+    let other = window.replacen('w', "w1", 1);
+    let of_another = trail(&mut session, 7, json!({ "window": other }));
+    let entries = of_another["entries"].as_array().expect("entries");
+    assert!(
+        entries.iter().all(|entry| entry["window"].is_null()),
+        "{of_another}"
+    );
+    let one = trail(&mut session, 5, json!({ "max_entries": 0 }));
+    assert_eq!(one["entries"], json!([]), "{one}");
+    assert!(one["omitted"].as_u64() > Some(0), "{one}");
+}
+
+/// A frame's event says which input and which of the app's code led to it, and `app.trail` answers
+/// that code alone by the span the event names, whatever ran since.
+#[test]
+fn a_frames_event_names_the_input_and_the_code_that_led_to_it() {
+    let service = service(Limits::default(), None);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let (mut host, _agent, _presses) = shown(&service);
+    let (mut watcher, _) = greeted_as(&service, now, &waker, Some("observer"));
+    leased(&mut watcher, &mut host, now, &waker);
+    let subscribe = json!({
+        "id": 1,
+        "method": "events.subscribe",
+        "params": { "events": [{ "event": "window.frame" }] },
+    });
+    watcher.receive(&line(&subscribe), now);
+    exchange(&mut watcher, &mut host, now, &waker);
+    let mut driver = greeted(&service, now, &waker);
+    leased(&mut driver, &mut host, now, &waker);
+    // Each press goes through the pointer, and what its handler writes builds a frame.
+    let mut pressed = |driver: &mut Session, watcher: &mut Session, id: u64| {
+        let go = TapParams::new(Target::Locator(Locator::named("Go")));
+        driver.receive(
+            &line(&json!({ "id": id, "method": "element.tap", "params": go })),
+            now,
+        );
+        let mut frames = Vec::new();
+        for _ in 0..8 {
+            driver.poll(now, &waker);
+            let _ = host.pump(Duration::from_millis(16));
+            watcher.poll(now, &waker);
+            frames.extend(transmitted(watcher));
+        }
+        let mut told = frames.iter().map(|event| event["params"].clone());
+        told.find(|frame| frame["inputs"].is_object() && frame["trail"].is_object())
+            .unwrap_or_else(|| panic!("the press led to a frame: {frames:?}"))
+    };
+    let first = pressed(&mut driver, &mut watcher, 1);
+    let second = pressed(&mut driver, &mut watcher, 2);
+    // A move to the button, a press and a release; the pointer is there the second time.
+    let ends = |frame: &Value| {
+        (
+            frame["inputs"]["from"].as_u64(),
+            frame["inputs"]["to"].as_u64(),
+        )
+    };
+    assert_eq!(ends(&first), (Some(1), Some(3)), "{first}");
+    assert_eq!(ends(&second), (Some(4), Some(5)), "{second}");
+    assert_eq!(
+        second["trail"]["since"], first["trail"]["until"],
+        "{second}"
+    );
+
+    let read = |session: &mut Session, id: u64, params: &Value| {
+        session.receive(
+            &line(&json!({ "id": id, "method": "app.trail", "params": params })),
+            now,
+        );
+        let answered = until_answered(session, id, now, &waker);
+        answer_of(&answered, id)["result"].clone()
+    };
+    let of_the_first = read(&mut watcher, 9, &first["trail"]);
+    let handlers = |trail: &Value| {
+        let entries = trail["entries"].as_array().expect("entries").iter();
+        let handlers = entries.filter(|entry| entry["kind"] == "handler");
+        handlers
+            .map(|entry| entry["times"].as_u64().unwrap_or(1))
+            .sum::<u64>()
+    };
+    assert_eq!(handlers(&of_the_first), 1, "{of_the_first}");
+    assert!(of_the_first.get("omitted").is_none(), "{of_the_first}");
+    let of_both = read(
+        &mut watcher,
+        10,
+        &json!({ "since": first["trail"]["since"] }),
+    );
+    assert_eq!(handlers(&of_both), 2, "{of_both}");
 }

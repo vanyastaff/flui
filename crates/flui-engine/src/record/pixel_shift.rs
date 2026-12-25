@@ -35,8 +35,10 @@
 use crate::record::effects::{
     LinearGradientInstance, RadialGradientInstance, ShadowInstance, SweepGradientInstance,
 };
+use crate::record::ink::PixelBox;
 use crate::record::instancing::{
-    ArcInstance, CircleInstance, GlyphInstance, RectInstance, TextureInstance,
+    ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, RectInstance,
+    TextureInstance,
 };
 use crate::record::vertex::Vertex;
 
@@ -105,13 +107,35 @@ impl PixelShift {
         position[0] += self.dx;
         position[1] += self.dy;
     }
+
+    /// The longer of its two moves.
+    pub(crate) fn longest(self) -> f32 {
+        self.dx.abs().max(self.dy.abs())
+    }
 }
 
 /// IR that holds device positions and moves with its chunk.
 pub(crate) trait Shift: Copy {
+    /// Calls `visit` with each device position `self` holds, its x and y at
+    /// the front of the slice.
+    fn positions(&mut self, visit: impl FnMut(&mut [f32]));
+
     /// `self` drawn `by` further right and down.
     #[must_use]
-    fn shifted(self, by: PixelShift) -> Self;
+    fn shifted(mut self, by: PixelShift) -> Self {
+        self.positions(|position| by.apply(position));
+        self
+    }
+}
+
+/// How far the farthest position of `items` lies from the origin of the
+/// device along either axis, in pixels.
+pub(crate) fn farthest<T: Shift>(items: impl IntoIterator<Item = T>) -> f32 {
+    let mut far = 0.0_f32;
+    for mut item in items {
+        item.positions(|position| far = far.max(position[0].abs()).max(position[1].abs()));
+    }
+    far
 }
 
 /// The device rectangle `[x, y, w, h]` that a recording's glyphs on the
@@ -119,28 +143,65 @@ pub(crate) trait Shift: Copy {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GridExtent(pub(crate) [f32; 4]);
 
+/// Where a draw lands, in device pixels.
+impl Shift for [f32; 2] {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
+        visit(self);
+    }
+}
+
 impl Shift for GridExtent {
-    fn shifted(mut self, by: PixelShift) -> Self {
-        by.apply(&mut self.0);
-        self
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
+        visit(&mut self.0);
+    }
+}
+
+impl PixelBox {
+    /// The box `by` further right and down. An edge at infinity, of an empty
+    /// box or of one that holds everything, stays there.
+    pub(crate) fn shifted(self, by: PixelShift) -> Self {
+        let Self {
+            left,
+            top,
+            right,
+            bottom,
+        } = self;
+        Self {
+            left: left + by.dx,
+            top: top + by.dy,
+            right: right + by.dx,
+            bottom: bottom + by.dy,
+        }
+    }
+}
+
+impl Shift for crate::record::command_ir::ResidentMeshDraw {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
+        let Self { affine, color: _ } = self;
+        visit(&mut affine[4..]);
     }
 }
 
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
-/// Moves the placement of an instance in one of the two layouts: `bounds`
-/// when `transform` is the identity and `translate` is zero, `translate`
+/// The placement of an instance in one of the two layouts: `bounds` when
+/// `transform` is the identity and `translate` is zero, `translate`
 /// otherwise.
-fn place(bounds: &mut [f32; 4], transform: [f32; 4], translate: &mut [f32], by: PixelShift) {
+fn place(
+    bounds: &mut [f32; 4],
+    transform: [f32; 4],
+    translate: &mut [f32],
+    mut visit: impl FnMut(&mut [f32]),
+) {
     if transform == IDENTITY && translate[0] == 0.0 && translate[1] == 0.0 {
-        by.apply(bounds);
+        visit(bounds);
     } else {
-        by.apply(translate);
+        visit(translate);
     }
 }
 
 impl Shift for RectInstance {
-    fn shifted(mut self, by: PixelShift) -> Self {
+    fn positions(&mut self, visit: impl FnMut(&mut [f32])) {
         let Self {
             bounds,
             color: _,
@@ -150,14 +211,33 @@ impl Shift for RectInstance {
             clip_id: _,
             shape_flags: _,
             stroke_width: _,
-        } = &mut self;
-        place(bounds, *transform, transform_translate, by);
-        self
+        } = self;
+        place(bounds, *transform, transform_translate, visit);
+    }
+}
+
+impl Shift for EllipticalRectInstance {
+    fn positions(&mut self, visit: impl FnMut(&mut [f32])) {
+        let Self {
+            bounds,
+            color: _,
+            radii_x: _,
+            radii_y: _,
+            transform,
+            transform_translate,
+            clip_id: _,
+            shape_flags: _,
+            inner_insets: _,
+            inner_radii_x: _,
+            inner_radii_y: _,
+            stroke_width: _,
+        } = self;
+        place(bounds, *transform, transform_translate, visit);
     }
 }
 
 impl Shift for CircleInstance {
-    fn shifted(mut self, by: PixelShift) -> Self {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
         // The centre is always placed by the translation.
         let Self {
             center_radius: _,
@@ -166,14 +246,13 @@ impl Shift for CircleInstance {
             transform_translate,
             clip_id: _,
             _pad: _,
-        } = &mut self;
-        by.apply(transform_translate);
-        self
+        } = self;
+        visit(transform_translate);
     }
 }
 
 impl Shift for ArcInstance {
-    fn shifted(mut self, by: PixelShift) -> Self {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
         // The centre is always placed by the translation.
         let Self {
             center_radius: _,
@@ -183,14 +262,13 @@ impl Shift for ArcInstance {
             transform_translate,
             clip_id: _,
             padding: _,
-        } = &mut self;
-        by.apply(transform_translate);
-        self
+        } = self;
+        visit(transform_translate);
     }
 }
 
 impl Shift for ShadowInstance {
-    fn shifted(mut self, by: PixelShift) -> Self {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
         // `bounds` and `outer_center` are device-pixel coordinates; `inv_linear`,
         // `local_size`, `inner_size`, and `shadow_offset` are translation-invariant.
         let Self {
@@ -205,15 +283,14 @@ impl Shift for ShadowInstance {
             blur_and_spread: _,
             flags_and_depth: _,
             shadow_color: _,
-        } = &mut self;
-        by.apply(bounds);
-        by.apply(outer_center);
-        self
+        } = self;
+        visit(bounds);
+        visit(outer_center);
     }
 }
 
 impl Shift for LinearGradientInstance {
-    fn shifted(mut self, by: PixelShift) -> Self {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
         let Self {
             bounds: _,
             linear_parameter: _,
@@ -224,19 +301,19 @@ impl Shift for LinearGradientInstance {
             flags: _,
             transform: _,
             transform_translate,
-        } = &mut self;
-        by.apply(transform_translate);
-        self
+            corner_radii_y: _,
+        } = self;
+        visit(transform_translate);
     }
 }
 
 impl Shift for RadialGradientInstance {
-    fn shifted(mut self, by: PixelShift) -> Self {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
         let Self {
             bounds: _,
             center: _,
             radius: _,
-            tile_mode: _,
+            padding: _,
             corner_radii: _,
             stop_count: _,
             stop_offset: _,
@@ -245,14 +322,14 @@ impl Shift for RadialGradientInstance {
             transform: _,
             transform_translate,
             focal: _,
-        } = &mut self;
-        by.apply(transform_translate);
-        self
+            corner_radii_y: _,
+        } = self;
+        visit(transform_translate);
     }
 }
 
 impl Shift for SweepGradientInstance {
-    fn shifted(mut self, by: PixelShift) -> Self {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
         let Self {
             bounds: _,
             center: _,
@@ -264,14 +341,14 @@ impl Shift for SweepGradientInstance {
             flags: _,
             transform: _,
             transform_translate,
-        } = &mut self;
-        by.apply(transform_translate);
-        self
+            corner_radii_y: _,
+        } = self;
+        visit(transform_translate);
     }
 }
 
 impl Shift for GlyphInstance {
-    fn shifted(mut self, by: PixelShift) -> Self {
+    fn positions(&mut self, visit: impl FnMut(&mut [f32])) {
         // A uniform CTM records the device rectangle with no origin; any
         // other records raster-space rectangles under a device origin.
         let Self {
@@ -281,38 +358,36 @@ impl Shift for GlyphInstance {
             transform,
             origin,
             clip_id: _,
-        } = &mut self;
-        place(dst_rect, *transform, origin, by);
-        self
+        } = self;
+        place(dst_rect, *transform, origin, visit);
     }
 }
 
 impl Shift for TextureInstance {
-    fn shifted(mut self, by: PixelShift) -> Self {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
         let Self {
             origin_and_x,
             src_uv: _,
             tint: _,
             axis_y: _,
-            clip_and_mode: _,
-            original_image_uv: _,
-        } = &mut self;
-        by.apply(origin_and_x);
-        self
+            clip_and_read: _,
+            near: _,
+            far: _,
+        } = self;
+        visit(origin_and_x);
     }
 }
 
 impl Shift for Vertex {
-    fn shifted(mut self, by: PixelShift) -> Self {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
         // Tessellated with the transform baked in; `tex_coord` is a texture
         // coordinate.
         let Self {
             position,
             color: _,
             tex_coord: _,
-        } = &mut self;
-        by.apply(position);
-        self
+        } = self;
+        visit(position);
     }
 }
 
@@ -321,9 +396,9 @@ mod tests {
     use std::mem::offset_of;
 
     use super::{
-        ArcInstance, CircleInstance, GlyphInstance, IDENTITY, LinearGradientInstance, PixelOrigin,
-        RadialGradientInstance, RectInstance, ShadowInstance, Shift, SweepGradientInstance,
-        TextureInstance, Vertex,
+        ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, IDENTITY,
+        LinearGradientInstance, PixelOrigin, RadialGradientInstance, RectInstance, ShadowInstance,
+        Shift, SweepGradientInstance, TextureInstance, Vertex,
     };
 
     /// `T` with every word a distinct whole float.
@@ -381,7 +456,12 @@ mod tests {
             ..patterned()
         };
         type Row = (&'static str, Vec<(usize, f32)>, Vec<usize>);
-        let rows: [Row; 13] = [
+        let baked_elliptical_rect = EllipticalRectInstance {
+            transform: IDENTITY,
+            transform_translate: [0.0; 2],
+            ..patterned()
+        };
+        let rows: [Row; 15] = [
             (
                 "an affine rect",
                 moved(patterned::<RectInstance>()),
@@ -391,6 +471,16 @@ mod tests {
                 "a baked rect",
                 moved(baked_rect),
                 vec![offset_of!(RectInstance, bounds)],
+            ),
+            (
+                "an affine elliptical rect",
+                moved(patterned::<EllipticalRectInstance>()),
+                vec![offset_of!(EllipticalRectInstance, transform_translate)],
+            ),
+            (
+                "a baked elliptical rect",
+                moved(baked_elliptical_rect),
+                vec![offset_of!(EllipticalRectInstance, bounds)],
             ),
             (
                 "a circle",

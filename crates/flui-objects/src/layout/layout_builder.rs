@@ -65,7 +65,7 @@ pub struct RenderLayoutBuilder {
     /// Shared with the element registered under this node's `RenderId`.
     cell: Rc<LayoutConstraintsCell>,
     /// Tracked in `perform_layout` because `BoxHitTestContext` exposes no
-    /// child count — the same reason `RenderOpacity` carries this flag.
+    /// child count, the same reason `RenderVisibility` carries this flag.
     has_child: bool,
 }
 
@@ -115,6 +115,10 @@ impl flui_foundation::inspect::Inspect for RenderLayoutBuilder {
 impl RenderBox for RenderLayoutBuilder {
     type Arity = Single;
     type ParentData = BoxParentData;
+
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         let constraints = self.cell.constraints();

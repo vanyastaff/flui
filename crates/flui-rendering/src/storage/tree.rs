@@ -6,7 +6,8 @@
 use super::node_slab::{NodeSlab, TreeLease};
 use flui_foundation::{RenderId, SlotSet};
 
-use super::node::RenderNode;
+use super::node::{RemovedNode, RenderNode};
+#[cfg(any(test, feature = "testing"))]
 use crate::protocol::{BoxProtocol, RenderObject, SliverProtocol};
 
 // ============================================================================
@@ -49,9 +50,6 @@ pub struct RenderTree {
     /// slab, so collecting a window's regions starts from them instead of walking the tree.
     input_region_sources: SlotSet<RenderId>,
 
-    /// Root node ID (None if tree is empty).
-    root: Option<RenderId>,
-
     /// How many times the tree's nodes were opened for writing: each exclusive
     /// borrow of its slab ([`Self::slab_mut`]) counts one. The root a hit test
     /// starts from is the owner's, which counts its own changes. See
@@ -93,7 +91,6 @@ impl RenderTree {
         Self {
             nodes: NodeSlab::new(),
             input_region_sources: SlotSet::new(),
-            root: None,
             revision: 0,
         }
     }
@@ -104,7 +101,6 @@ impl RenderTree {
         Self {
             nodes: NodeSlab::with_capacity(capacity),
             input_region_sources: SlotSet::new(),
-            root: None,
             revision: 0,
         }
     }
@@ -139,24 +135,6 @@ impl RenderTree {
     /// a time as it reaches them. See [`TreeLease`].
     pub(crate) fn lease(&mut self) -> TreeLease<'_> {
         self.slab_mut().lease()
-    }
-
-    // ========================================================================
-    // Root Management
-    // ========================================================================
-
-    /// Returns the root node ID.
-    #[inline]
-    #[must_use]
-    pub fn root(&self) -> Option<RenderId> {
-        self.root
-    }
-
-    /// Sets the root node ID.
-    #[inline]
-    #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn set_root(&mut self, root: Option<RenderId>) {
-        self.root = root;
     }
 
     // ========================================================================
@@ -200,8 +178,7 @@ impl RenderTree {
         self.slab_mut().get_mut(id)
     }
 
-    /// Inserts `node` without a parent and returns its id; the caller links it and
-    /// sets the root.
+    /// Inserts `node` without a parent and returns its id; the caller links it.
     pub(crate) fn insert(&mut self, node: RenderNode) -> RenderId {
         self.insert_node(node)
     }
@@ -244,126 +221,46 @@ impl RenderTree {
         self.insert(RenderNode::new_sliver(render_object))
     }
 
-    /// Inserts a Box protocol render object as a child of the given parent.
+    /// Inserts `node` as the last child of `parent_id`, writing both directions
+    /// of the edge and the node's depth. `None` when `parent_id` is not in the
+    /// tree.
     ///
-    /// Returns the RenderId of the inserted child.
+    /// The parent may be of either protocol: a sliver child of a box parent is
+    /// the viewport's shape, and a box child of a sliver parent is laid out
+    /// through the bridge between the two.
+    pub(crate) fn insert_child(
+        &mut self,
+        parent_id: RenderId,
+        mut node: RenderNode,
+    ) -> Option<RenderId> {
+        node.links_mut()
+            .set_depth(child_depth(self.get(parent_id)?.depth()));
+        let child_id = self.insert_node(node);
+        self.slab_mut().set_parent(child_id, Some(parent_id));
+        if let Some(parent) = self.get_mut(parent_id) {
+            parent.add_child(child_id);
+        }
+        Some(child_id)
+    }
+
+    /// [`Self::insert_child`] of a Box protocol render object.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn insert_box_child(
         &mut self,
         parent_id: RenderId,
         render_object: Box<dyn RenderObject<BoxProtocol>>,
     ) -> Option<RenderId> {
-        let child_depth = child_depth(self.get(parent_id)?.depth());
-
-        // Protocol compatibility: Box children can go under both Box and
-        // Sliver parents. Under Sliver parents, the child should be
-        // wrapped in SliverToBoxAdapter at the widget layer — the render
-        // tree accepts it directly because the sliver layout bridge
-        // handles the cross-protocol dispatch.
-        let child_node = RenderNode::new_box_at_depth(render_object, child_depth);
-        let child_id = self.insert_node(child_node);
-        self.slab_mut().set_parent(child_id, Some(parent_id));
-
-        if let Some(parent) = self.get_mut(parent_id) {
-            parent.add_child(child_id);
-        }
-
-        Some(child_id)
+        self.insert_child(parent_id, RenderNode::new_box(render_object))
     }
 
-    /// Inserts a Sliver protocol render object as a child of the given parent.
-    ///
-    /// Sliver children under Box parents are the Viewport pattern — the
-    /// box parent drives sliver layout through the cross-protocol bridge.
+    /// [`Self::insert_child`] of a Sliver protocol render object.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn insert_sliver_child(
         &mut self,
         parent_id: RenderId,
         render_object: Box<dyn RenderObject<SliverProtocol>>,
     ) -> Option<RenderId> {
-        let child_depth = child_depth(self.get(parent_id)?.depth());
-
-        let child_node = RenderNode::new_sliver_at_depth(render_object, child_depth);
-        let child_id = self.insert_node(child_node);
-        self.slab_mut().set_parent(child_id, Some(parent_id));
-
-        if let Some(parent) = self.get_mut(parent_id) {
-            parent.add_child(child_id);
-        }
-
-        Some(child_id)
-    }
-
-    /// Adopts `child_id` under `parent_id`: sets the child's parent link AND
-    /// appends it to the parent's children list in one call, so the two
-    /// directions of a render-tree edge can never be written independently.
-    ///
-    /// The method asserts that the child has no parent yet and that adopting
-    /// will not introduce a cycle before wiring both links as one primitive.
-    ///
-    /// [`insert_box_child`](Self::insert_box_child) /
-    /// [`insert_sliver_child`](Self::insert_sliver_child) already bake the
-    /// parent link into construction (`RenderNode::new_*_with_parent`), so
-    /// they do not need this. This primitive is for the shape
-    /// `RenderBehavior::on_mount` needs instead: the `RenderObject` is
-    /// minted with [`insert`](Self::insert) — no parent yet, because the
-    /// element does not know its render parent until after the object
-    /// exists — and is adopted under its parent as a second step. Before
-    /// this primitive existed, every such call site wrote `set_parent` and
-    /// `add_child` as two independent statements, which made the
-    /// parent-link / child-link asymmetry representable (and, at the root
-    /// hop, real: see `RootRenderElement`'s `ElementBase::render_id`
-    /// history).
-    ///
-    /// Both ids must resolve for either link to be written: if either is
-    /// stale, this is a no-op on BOTH sides, never just one — a one-sided
-    /// write (child's parent set while the old parent's stale entry stays
-    /// resolvable, or vice versa) would recreate exactly the asymmetry this
-    /// primitive exists to prevent.
-    ///
-    /// # Panics (debug only)
-    ///
-    /// - if `parent_id == child_id` — a self-adoption would write a
-    ///   self-cycle that the ancestor walk below cannot see (it starts at
-    ///   the descendant's parent).
-    /// - if `child_id` already has a parent. Re-parenting through this
-    ///   primitive would leave the OLD parent's children list with a stale
-    ///   entry — the same asymmetry this primitive exists to prevent, just
-    ///   moved to the donor side. A call site that legitimately moves a
-    ///   child must [`drop_child`](Self::drop_child) it from its old parent
-    ///   first.
-    /// - if `parent_id` is a descendant of `child_id` — adopting would
-    ///   close a cycle (`child_id` would become its own indirect ancestor).
-    pub(crate) fn adopt_child(&mut self, parent_id: RenderId, child_id: RenderId) {
-        // Both must resolve BEFORE either link is written — a stale id on
-        // either side must leave both directions untouched.
-        if self.get(parent_id).is_none() || self.get(child_id).is_none() {
-            return;
-        }
-
-        debug_assert_ne!(
-            parent_id, child_id,
-            "adopt_child: a node cannot adopt itself — the ancestor walk below starts at the \
-             descendant's parent, so this degenerate self-cycle would slip past it"
-        );
-        debug_assert!(
-            self.parent(child_id).is_none(),
-            "adopt_child: {child_id:?} already has a parent — re-parenting through this \
-             primitive would leave the OLD parent's children list with a stale entry; drop it \
-             from its old parent first (see `drop_child`)"
-        );
-        debug_assert!(
-            !self.is_ancestor(child_id, parent_id),
-            "adopt_child: {parent_id:?} is already a descendant of {child_id:?} — adopting would \
-             close a cycle"
-        );
-
-        self.set_parent_link(child_id, Some(parent_id));
-        let parent_depth = self.get_mut(parent_id).map(|parent| {
-            parent.add_child(child_id);
-            parent.depth()
-        });
-        if let Some(parent_depth) = parent_depth {
-            self.redepth_subtree(child_id, child_depth(parent_depth));
-        }
+        self.insert_child(parent_id, RenderNode::new_sliver(render_object))
     }
 
     /// Appends `child_id` to `parent_id`'s child list and writes nothing
@@ -380,17 +277,16 @@ impl RenderTree {
     }
 
     /// Drops `child_id` from `parent_id`: removes it from the parent's
-    /// children list AND clears the child's parent link in one call — the
-    /// inverse of [`adopt_child`](Self::adopt_child).
+    /// children list AND clears the child's parent link in one call, so the
+    /// two directions of an edge are never written independently.
     ///
     /// The method asserts the child's current parent is `parent_id` before
     /// clearing the link and removing it from the child list as one
     /// primitive.
     ///
     /// Both ids must resolve for either link to be cleared: if either is
-    /// stale, this is a no-op on BOTH sides, for the same reason
-    /// `adopt_child` requires it — a one-sided clear is the asymmetry these
-    /// primitives exist to make unrepresentable.
+    /// stale, this is a no-op on BOTH sides. A one-sided clear is the
+    /// asymmetry the edge primitives exist to make unrepresentable.
     ///
     /// # Panics (debug only)
     ///
@@ -545,21 +441,17 @@ impl RenderTree {
     ///
     /// Removes a node WITHOUT cascading to descendants.
     ///
-    /// Returns the removed node, or None if it didn't exist. Descendants
+    /// Returns what is left of the node, or None if it didn't exist. Descendants
     /// are orphaned in the slab; use [`Self::remove_recursive`] for full
     /// cascade.
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn remove_shallow(&mut self, id: RenderId) -> Option<RenderNode> {
+    pub(crate) fn remove_shallow(&mut self, id: RenderId) -> Option<RemovedNode> {
         self.take_node(id, ParentEdge::Detach)
     }
 
     /// Takes one node out of the slab; `edge` says whether its parent's child
     /// list loses the id now or the caller compacts that list afterwards.
-    fn take_node(&mut self, id: RenderId, edge: ParentEdge) -> Option<RenderNode> {
-        if self.root == Some(id) {
-            self.root = None;
-        }
-
+    fn take_node(&mut self, id: RenderId, edge: ParentEdge) -> Option<RemovedNode> {
         if edge == ParentEdge::Detach
             && let Some(parent_id) = self.parent(id)
             && let Some(parent) = self.get_mut(parent_id)
@@ -590,7 +482,7 @@ impl RenderTree {
     }
 
     /// Takes the nodes of `subtree` out of the tree, children before their parent, and appends
-    /// them to `nodes` for the caller to drop after its own bookkeeping. Every id of the subtree
+    /// what is left of them to `nodes` for the caller to drop after its own bookkeeping. Every id of the subtree
     /// is stale when this returns, and no render object's destructor has run. Returns the
     /// subtree's buffers, emptied, for the next [`Self::collect_subtree`].
     ///
@@ -605,13 +497,9 @@ impl RenderTree {
         &mut self,
         subtree: SubtreeIds,
         root_edge: ParentEdge,
-        nodes: &mut Vec<RenderNode>,
+        nodes: &mut Vec<RemovedNode>,
     ) -> SubtreeBuffers {
-        let SubtreeIds {
-            mut order,
-            mut members,
-            stack,
-        } = subtree;
+        let SubtreeIds { mut members, stack } = subtree;
         // Iterative: the subtree comes collected up front (explicit-stack
         // pre-order with cycle protection), and is removed in REVERSE
         // collection order — in reversed pre-order every child comes
@@ -619,20 +507,15 @@ impl RenderTree {
         // child-first removal. Plain recursion here overflowed the
         // 1 MiB Windows main-thread stack on deep chains (the same
         // crash class the pipeline walks hit at ~1000 levels).
-        nodes.reserve(order.len());
-        if let Some((&root, descendants)) = order.split_first() {
+        nodes.reserve(members.len());
+        if let Some((&root, descendants)) = members.as_slice().split_first() {
             for &node_id in descendants.iter().rev() {
                 nodes.extend(self.take_node(node_id, ParentEdge::Compact));
             }
             nodes.extend(self.take_node(root, root_edge));
         }
-        order.clear();
         members.clear();
-        SubtreeBuffers {
-            order,
-            members,
-            stack,
-        }
+        SubtreeBuffers { members, stack }
     }
 
     /// Removes a node and all its descendants.
@@ -670,7 +553,6 @@ impl RenderTree {
     /// destructor runs.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn clear(&mut self) {
-        self.root = None;
         self.input_region_sources.clear();
         let nodes = self.slab_mut().take_all();
         drop(nodes);
@@ -762,27 +644,26 @@ impl RenderTree {
     /// # Complexity
     ///
     /// O(N) where N is the subtree node count. Single pass; each
-    /// node's `children()` slice is borrowed once. `visited` is an
-    /// `FxHashSet<RenderId>` — O(1) amortised lookup + insert per id.
+    /// node's `children()` slice is borrowed once, and `visited` is a
+    /// [`SlotSet`], O(1) per id with no hashing.
     #[must_use]
     pub fn collect_subtree_ids(&self, root_id: RenderId) -> Vec<RenderId> {
         self.collect_subtree(root_id, SubtreeBuffers::default())
-            .order
+            .members
+            .as_slice()
+            .to_vec()
     }
 
-    /// [`Self::collect_subtree_ids`], with the same ids as a set for a caller that also asks
-    /// membership of them, from one walk.
+    /// [`Self::collect_subtree_ids`], for a caller that also asks membership of the ids.
     ///
     /// The walk fills `buffers`, which a caller that removes subtrees often keeps between
     /// removals (the [`SubtreeBuffers`] that [`Self::take_subtree`] hands back), so a removal
     /// allocates nothing once they have grown to its subtree.
     pub(crate) fn collect_subtree(&self, root_id: RenderId, buffers: SubtreeBuffers) -> SubtreeIds {
         let SubtreeBuffers {
-            mut order,
             mut members,
             mut stack,
         } = buffers;
-        order.clear();
         members.clear();
         stack.clear();
         // A missing root collects nothing, as the other walks answer `None` for it (`depth()`);
@@ -791,27 +672,20 @@ impl RenderTree {
             stack.push(root_id);
         }
         while let Some(id) = stack.pop() {
-            // A stale id pushes no children, so it cannot loop and stays out
-            // of the set, which then holds exactly the ids of `order`.
+            // A stale id pushes no children, so it cannot loop and stays out of the set.
             let Some(node) = self.get(id) else {
                 continue;
             };
-            // Skip ids already visited — preserves uniqueness in `order`
-            // and breaks cycles. Without this, a parent/child cycle
-            // (A → B → A) re-pushes A onto stack forever.
+            // An id already visited is skipped, which breaks a cycle: without this, A → B → A
+            // pushes A onto the stack forever.
             if !members.insert(id) {
                 continue;
             }
-            order.push(id);
             // Reverse-push so the leftmost child pops first,
             // preserving pre-order with children-in-stored-order.
             stack.extend(node.children().iter().rev().copied());
         }
-        SubtreeIds {
-            order,
-            members,
-            stack,
-        }
+        SubtreeIds { members, stack }
     }
 
     /// Checks if `ancestor` is an ancestor of `descendant`.
@@ -843,64 +717,6 @@ impl RenderTree {
     /// Returns an iterator over (RenderId, &RenderNode) pairs.
     pub fn iter(&self) -> impl Iterator<Item = (RenderId, &RenderNode)> + '_ {
         self.nodes.iter()
-    }
-
-    // ========================================================================
-    // Depth-First Traversal
-    // ========================================================================
-
-    /// Visits all nodes in depth-first pre-order starting from root.
-    ///
-    /// The callback receives (RenderId, &RenderNode) for each node.
-    ///
-    /// # Implementation
-    ///
-    /// Uses an iterative loop with a `SmallVec<[RenderId; 32]>` work-stack
-    /// rather than a recursive `visit_depth_first_from`. Three wins:
-    /// - **No stack overflow** on pathological tree depths
-    ///   (recursion blew at ~5000 with default Rust stack; the
-    ///   iterative version is unbounded).
-    /// - **Inline 32-deep buffer** via `SmallVec` covers the typical
-    ///   widget tree depth (render trees measure ~20-40 deep in
-    ///   practice) without heap allocation.
-    ///   Deeper trees spill to heap automatically.
-    /// - **No per-node child clone.** The recursive path called
-    ///   `node.children().to_vec()` on every visit to dodge a borrow
-    ///   conflict; the iterative path borrows the slice in-place and
-    ///   pushes child ids onto the work-stack directly. The
-    ///   `RenderId` push is a `Copy` of two `usize`s -- no heap
-    ///   traffic -- and the `SmallVec` doubles its inline buffer to
-    ///   absorb the children without reallocating until depth 32+.
-    ///
-    /// Pre-order semantics preserved: children are pushed in
-    /// **reverse** order so the work-stack pops them in original
-    /// child-order.
-    ///
-    /// A prior version of this comment claimed `extend_from_slice`.
-    /// That was a copy-paste error from an earlier draft; reversing
-    /// in-place via `iter().rev()` is required for pre-order
-    /// pop-order and `extend_from_slice` would need a temporary
-    /// reversed allocation, defeating the no-alloc goal. The body
-    /// matches the doc now.
-    pub fn visit_depth_first<F>(&self, mut f: F)
-    where
-        F: FnMut(RenderId, &RenderNode),
-    {
-        let Some(root_id) = self.root else {
-            return;
-        };
-        let mut stack: smallvec::SmallVec<[RenderId; 32]> = smallvec::SmallVec::new();
-        stack.push(root_id);
-        while let Some(id) = stack.pop() {
-            if let Some(node) = self.get(id) {
-                f(id, node);
-                // Push children in reverse so pop() yields them
-                // in original child-order (pre-order traversal).
-                for &child_id in node.children().iter().rev() {
-                    stack.push(child_id);
-                }
-            }
-        }
     }
 }
 
@@ -936,29 +752,30 @@ pub(crate) enum ParentEdge {
 /// the next [`RenderTree::collect_subtree`] reuses their capacity.
 #[derive(Debug, Default)]
 pub(crate) struct SubtreeBuffers {
-    order: Vec<RenderId>,
-    members: rustc_hash::FxHashSet<RenderId>,
+    members: SlotSet<RenderId>,
     stack: Vec<RenderId>,
 }
 
+#[cfg(test)]
+impl SubtreeBuffers {
+    /// The ids both buffers have room for, 0 once they hold no memory.
+    pub(crate) fn capacity(&self) -> usize {
+        self.members.capacity() + self.stack.capacity()
+    }
+}
+
 /// The live ids of one subtree, as one walk of [`RenderTree::collect_subtree`] found them: in
-/// pre-order, each once, and the same ids as a set.
+/// pre-order, children in their stored order, each once.
 #[derive(Debug)]
 pub(crate) struct SubtreeIds {
-    order: Vec<RenderId>,
-    members: rustc_hash::FxHashSet<RenderId>,
+    members: SlotSet<RenderId>,
     /// The walk's work stack, empty once it ends, kept for the next walk.
     stack: Vec<RenderId>,
 }
 
 impl SubtreeIds {
-    /// The ids in pre-order, children in their stored order.
-    pub(crate) fn ids(&self) -> &[RenderId] {
-        &self.order
-    }
-
-    /// The same ids, for a membership question.
-    pub(crate) fn members(&self) -> &rustc_hash::FxHashSet<RenderId> {
+    /// The ids as a set, which [`SlotSet::as_slice`] lists in the walk's order.
+    pub(crate) fn members(&self) -> &SlotSet<RenderId> {
         &self.members
     }
 }
@@ -995,14 +812,16 @@ mod tests {
         let stranger = tree.insert_box(make_leaf());
 
         let lease = tree.lease();
-        assert!(lease.is_child_of(child, root));
-        assert!(
-            !lease.is_child_of(grandchild, root),
+        assert_eq!(lease.parent(child), Some(root));
+        assert_ne!(
+            lease.parent(grandchild),
+            Some(root),
             "a grandchild is not a child"
         );
-        assert!(!lease.is_child_of(stranger, root));
-        assert!(
-            !lease.is_child_of(root, child),
+        assert_ne!(lease.parent(stranger), Some(root));
+        assert_ne!(
+            lease.parent(root),
+            Some(child),
             "a parent is not its child's child"
         );
 
@@ -1012,8 +831,9 @@ mod tests {
             Some(EnterRefusal::InFlight),
             "a second enter is refused"
         );
-        assert!(
-            lease.is_child_of(grandchild, child),
+        assert_eq!(
+            lease.parent(grandchild),
+            Some(child),
             "headers read while the node is entered"
         );
         drop(entered);
@@ -1069,8 +889,8 @@ mod tests {
         let _ = tree.set_children(b, &[moved]);
 
         let lease = tree.lease();
-        assert!(lease.is_child_of(moved, b));
-        assert!(!lease.is_child_of(moved, a));
+        assert_eq!(lease.parent(moved), Some(b));
+        assert_ne!(lease.parent(moved), Some(a));
     }
 
     #[test]
@@ -1078,7 +898,7 @@ mod tests {
         let mut tree = RenderTree::new();
         let root = tree.insert_box(make_leaf());
         let child = tree.insert_box_child(root, make_leaf()).expect("child");
-        tree.remove_shallow(child).expect("removed");
+        drop(tree.remove_shallow(child).expect("removed"));
         let reused = tree
             .insert_box_child(root, make_leaf())
             .expect("reused slot");
@@ -1089,9 +909,9 @@ mod tests {
             Some(EnterRefusal::Missing),
             "the old id fails resolution"
         );
-        assert!(!lease.is_child_of(child, root));
+        assert_ne!(lease.parent(child), Some(root));
         assert!(lease.enter(reused).is_ok());
-        assert!(lease.is_child_of(reused, root));
+        assert_eq!(lease.parent(reused), Some(root));
     }
 
     #[test]
@@ -1113,7 +933,7 @@ mod tests {
             Some(EnterRefusal::Missing),
             "the last id names no node and claims nothing"
         );
-        assert!(!lease.is_child_of(last, parent));
+        assert_ne!(lease.parent(last), Some(parent));
         assert_eq!(
             lease.enter(last).err(),
             Some(EnterRefusal::Missing),
@@ -1228,19 +1048,15 @@ mod tests {
             }
 
             let subtree = tree.collect_subtree(root, SubtreeBuffers::default());
-            assert_eq!(subtree.ids(), [root, a, a1, b], "{shape:?}");
-            assert_eq!(
-                *subtree.members(),
-                [root, a, a1, b]
-                    .into_iter()
-                    .collect::<rustc_hash::FxHashSet<RenderId>>(),
-                "{shape:?}: the set holds the listed ids and no other",
-            );
+            assert_eq!(subtree.members().as_slice(), [root, a, a1, b], "{shape:?}");
+            for id in [root, a, a1, b] {
+                assert!(subtree.members().contains(id), "{shape:?}: {id:?}");
+            }
         }
     }
 
     // ========================================================================
-    // adopt_child / drop_child
+    // drop_child / set_children
     // ========================================================================
 
     /// Adopting a node's own ancestor would close a cycle and is rejected.
@@ -1249,14 +1065,14 @@ mod tests {
     // would otherwise report "did not panic as expected".
     #[cfg(debug_assertions)]
     #[should_panic(expected = "close a cycle")]
-    fn adopt_child_rejects_a_cycle() {
+    fn set_children_rejects_a_cycle() {
         let mut tree = RenderTree::new();
         let root = tree.insert_box(make_leaf());
         let child = tree.insert_box_child(root, make_leaf()).unwrap();
 
-        // `root` is already `child`'s ancestor; adopting `root` under
+        // `root` is already `child`'s ancestor; moving `root` under
         // `child` would close a cycle.
-        tree.adopt_child(child, root);
+        let _ = tree.set_children(child, &[root]);
     }
 
     /// Re-adopting a subtree whose deepest leaf sits at the last representable
@@ -1280,7 +1096,7 @@ mod tests {
         }
 
         tree.drop_child(root, top);
-        tree.adopt_child(root, top);
+        let _ = tree.set_children(root, &[top]);
 
         assert_eq!(tree.depth(top), Some(1));
         assert_eq!(tree.depth(leaf), Some(u16::MAX));

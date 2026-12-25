@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::trail::Trail;
 
 use super::*;
 use crate::testing::ScriptedSink;
@@ -117,7 +118,11 @@ fn no_application() -> ReloadOutcome<'static> {
 fn a_hook_panicking_in_code_reloaded_is_dropped_alone() {
     let (failing, failed) = hook(PanicIn::CodeReloaded, false);
     let (serving, served) = hook(PanicIn::Nowhere, false);
-    let mut host = DevAgentHost::attach(AgentWindowSource::dev_agent(), [failing, serving]);
+    let mut host = DevAgentHost::attach(
+        AgentWindowSource::dev_agent(),
+        Trail::new(),
+        [failing, serving],
+    );
     host.code_reloaded(&no_application());
     assert_eq!(
         failed.counts(),
@@ -159,7 +164,7 @@ fn hook(panic_in: PanicIn, panic_on_drop: bool) -> (Box<dyn DevAgentHook>, Arc<R
 fn host(panic_in: PanicIn, panic_on_drop: bool) -> (DevAgentHost, Arc<Record>) {
     let (hook, record) = hook(panic_in, panic_on_drop);
     (
-        DevAgentHost::attach(AgentWindowSource::dev_agent(), [hook]),
+        DevAgentHost::attach(AgentWindowSource::dev_agent(), Trail::new(), [hook]),
         record,
     )
 }
@@ -309,7 +314,11 @@ fn one_hooks_panic_leaves_the_others_served_in_order() {
     let (ui_runtime, mut sink) = ui_runtime();
     let (failing, failed) = hook(PanicIn::WindowOpened, false);
     let (serving, served) = hook(PanicIn::Nowhere, false);
-    let mut host = DevAgentHost::attach(AgentWindowSource::dev_agent(), [failing, serving]);
+    let mut host = DevAgentHost::attach(
+        AgentWindowSource::dev_agent(),
+        Trail::new(),
+        [failing, serving],
+    );
     host.publish(&ui_runtime, ui_runtime.presentation_id());
     assert_eq!(
         failed.counts(),
@@ -342,7 +351,7 @@ fn a_published_window_is_read_until_the_host_detaches() {
     assert_eq!(record.counts(), (1, 0, 1, 0));
     let window = record.windows.lock()[0].clone();
     assert_eq!(
-        window.id().get(),
+        window.id().as_u64(),
         ui_runtime.presentation_id().as_u64(),
         "the handle is the presentation's"
     );
@@ -367,7 +376,11 @@ fn a_published_window_is_read_until_the_host_detaches() {
 
 fn nothing_is_vended_while_no_hook_serves() {
     let (ui_runtime, mut sink) = ui_runtime();
-    let mut host = DevAgentHost::attach(AgentWindowSource::dev_agent(), std::iter::empty());
+    let mut host = DevAgentHost::attach(
+        AgentWindowSource::dev_agent(),
+        Trail::new(),
+        std::iter::empty(),
+    );
     assert!(!host.is_serving());
     assert!(
         host.vend(&ui_runtime, ui_runtime.presentation_id())

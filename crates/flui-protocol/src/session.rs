@@ -1,12 +1,18 @@
 //! The session around the calls: the `hello` that opens a connection, launching or attaching
 //! to an app, what the target can do, and its windows (ADR-0238 §2, §5).
 
+use crate::events::SubscriptionNumber;
 use crate::geometry::{LogicalInsets, LogicalPoint, LogicalSize};
 use crate::input::{InputPath, InputPolicy, PointerDevice};
 use crate::method::MethodEffect;
+use crate::record::RecordingNumber;
 use crate::tree::WindowId;
 use crate::version::ProtocolVersion;
 use crate::window::CaptureSource;
+
+mod run;
+
+pub use run::{Epoch, EpochUnavailable, ParseEpochError, Qualified, ReadQualifiedError, RunMark};
 
 /// Parameters of a method that takes none: `{}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -142,6 +148,30 @@ pub struct AppDescription {
     pub pid: Option<u32>,
     /// The target it runs on, such as `windows`, `android` or `headless`.
     pub target: String,
+    /// The identifier it declares, such as `com.example.notes`, where it declares one.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
+    /// The architecture it was built for, such as `x86_64` or `aarch64`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub arch: Option<String>,
+    /// Whether the crate that hosts its agent was built with debug assertions.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub debug_assertions: Option<bool>,
+    /// The version of FLUI it was built with: the agent's service fills it.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub flui: Option<String>,
 }
 
 impl AppDescription {
@@ -152,6 +182,10 @@ impl AppDescription {
             name: name.into(),
             pid: None,
             target: target.into(),
+            id: None,
+            arch: None,
+            debug_assertions: None,
+            flui: None,
         }
     }
 
@@ -161,6 +195,61 @@ impl AppDescription {
         self.pid = Some(pid);
         self
     }
+
+    /// The most bytes a text of a description, or of the configuration beside it, has in an
+    /// answer.
+    pub const MAX_TEXT: usize = 256;
+
+    /// This description with each text cut to [`Self::MAX_TEXT`] bytes, at a character.
+    #[must_use]
+    pub fn bounded(self) -> Self {
+        let Self {
+            name,
+            pid,
+            target,
+            id,
+            arch,
+            debug_assertions,
+            flui,
+        } = self;
+        Self {
+            name: cut_text(name),
+            pid,
+            target: cut_text(target),
+            id: id.map(cut_text),
+            arch: arch.map(cut_text),
+            debug_assertions,
+            flui: flui.map(cut_text),
+        }
+    }
+
+    /// Built with FLUI `version`.
+    #[must_use]
+    pub fn with_flui(mut self, version: impl Into<String>) -> Self {
+        self.flui = Some(version.into());
+        self
+    }
+
+    /// Declaring the identifier `id`.
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Built for `arch`, with debug assertions when `debug_assertions`.
+    #[must_use]
+    pub fn with_build(mut self, arch: impl Into<String>, debug_assertions: bool) -> Self {
+        self.arch = Some(arch.into());
+        self.debug_assertions = Some(debug_assertions);
+        self
+    }
+}
+
+/// `text` within [`AppDescription::MAX_TEXT`], cut at a character.
+pub(crate) fn cut_text(mut text: String) -> String {
+    text.truncate(text.floor_char_boundary(AppDescription::MAX_TEXT));
+    text
 }
 
 /// What an app answers a hello with.
@@ -171,6 +260,9 @@ impl AppDescription {
 pub struct HelloReply {
     /// The schema the app speaks on this connection.
     pub protocol: ProtocolVersion,
+    /// The run of the app this connection reached: a request that carries another is refused
+    /// `stale`.
+    pub epoch: Epoch,
     /// The app.
     #[cfg_attr(
         feature = "serde",
@@ -186,11 +278,13 @@ pub struct HelloReply {
 }
 
 impl HelloReply {
-    /// A reply in `protocol`, naming neither the app nor what it can do.
+    /// A reply in `protocol` from run `epoch` of the app, naming neither the app nor what it can
+    /// do.
     #[must_use]
-    pub const fn new(protocol: ProtocolVersion) -> Self {
+    pub const fn new(protocol: ProtocolVersion, epoch: Epoch) -> Self {
         Self {
             protocol,
+            epoch,
             app: None,
             capabilities: None,
         }
@@ -267,6 +361,13 @@ pub struct Capabilities {
     pub isolation: Option<Isolation>,
     /// The methods it answers, by wire name.
     pub methods: Vec<String>,
+    /// The events a subscription it answers can select and a wait can hold out for, by wire name;
+    /// `app.reloaded` is a subscription's alone. None when it answers no `events.subscribe`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub events: Vec<String>,
     /// The layers `recording.start` records; none when it does not record.
     #[cfg_attr(
         feature = "serde",
@@ -448,12 +549,6 @@ pub struct Placement {
     pub visible: bool,
     /// Whether it has keyboard focus.
     pub focused: bool,
-    /// The platform whose conventions its widgets follow, where the app says.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
-    pub platform: Option<Platform>,
     /// The safe-area insets the platform reserves on its surface (a notch, a status bar, a home
     /// indicator), whether or not other system UI covers them, where the app says.
     #[cfg_attr(
@@ -464,7 +559,7 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// `window`'s surface of `size` at `scale`: untitled, its position, platform and safe area
+    /// `window`'s surface of `size` at `scale`: untitled, its position and safe area
     /// unknown, neither shown nor focused.
     #[must_use]
     pub const fn new(window: WindowId, size: LogicalSize, scale: f64) -> Self {
@@ -476,7 +571,6 @@ impl Placement {
             position: None,
             visible: false,
             focused: false,
-            platform: None,
             safe_area: None,
         }
     }
@@ -492,13 +586,6 @@ impl Placement {
     #[must_use]
     pub const fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
-        self
-    }
-
-    /// Following `platform`'s conventions.
-    #[must_use]
-    pub const fn platform(mut self, platform: Platform) -> Self {
-        self.platform = Some(platform);
         self
     }
 
@@ -520,13 +607,16 @@ pub struct Holds {
     /// window the connection never called, and one that closed, has none.
     pub windows: Vec<WindowHolds>,
     /// The connection's subscriptions to the app's events, no window's, by ascending number.
-    pub app_subscriptions: Vec<u64>,
+    pub app_subscriptions: Vec<SubscriptionNumber>,
 }
 
 impl Holds {
     /// `windows`' holds, and the subscriptions to the app's events numbered `app_subscriptions`.
     #[must_use]
-    pub const fn new(windows: Vec<WindowHolds>, app_subscriptions: Vec<u64>) -> Self {
+    pub const fn new(
+        windows: Vec<WindowHolds>,
+        app_subscriptions: Vec<SubscriptionNumber>,
+    ) -> Self {
         Self {
             windows,
             app_subscriptions,
@@ -566,9 +656,9 @@ pub struct WindowHolds {
     pub span: bool,
     /// The window's numbers of the lease's recordings, including one that ended by itself and
     /// that `recording.stop` has not named yet.
-    pub recordings: Vec<u64>,
+    pub recordings: Vec<RecordingNumber>,
     /// The window's numbers of the lease's event subscriptions.
-    pub subscriptions: Vec<u64>,
+    pub subscriptions: Vec<SubscriptionNumber>,
     /// Whether the build status the window draws was set by this lease.
     pub build_status: bool,
 }

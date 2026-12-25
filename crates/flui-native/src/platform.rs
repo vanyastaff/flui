@@ -375,10 +375,10 @@ pub trait Platform: sealed::Sealed + 'static {
 
     /// The application delivered `values`, which [`preferences`](Self::preferences)
     /// returned, to its runtimes. Call on the owner thread once the delivery
-    /// is accepted. A host that counts a change as delivered only then (macOS,
-    /// Android) reads a change it handed out and never heard confirmed again
-    /// in the next owner turn; the rest ignore the call. A confirmation of a
-    /// read older than one already confirmed is ignored.
+    /// is accepted. A host that counts a change as delivered only then (Windows,
+    /// macOS, Android, the Web) reads a change it handed out and never heard confirmed
+    /// again in the next owner turn; the rest ignore the call. A confirmation of
+    /// a read older than one already confirmed is ignored.
     fn preferences_delivered(&self, values: &flui_platform::SystemPreferences);
 
     // ==================== Display Management ====================
@@ -450,9 +450,10 @@ pub trait Platform: sealed::Sealed + 'static {
     /// placement can be fitted by its outer size.
     ///
     /// Zero is exact for a platform whose windows have no non-client area
-    /// (headless, mobile, web). Win32 answers zero, an under-estimate, since it
-    /// does not measure the frame before a window exists; X11 answers the
-    /// frame it has measured so far and AppKit the one its window style gives.
+    /// (headless, mobile, web). Win32 and AppKit measure the frame of a
+    /// window style. An X11 window's frame is its window manager's, so X11
+    /// answers the one it last measured around a window: zero before the
+    /// first, an under-estimate.
     fn window_frame_inset(
         &self,
         scale_factor: flui_foundation::geometry::DevicePixelRatio,
@@ -496,7 +497,19 @@ pub trait Platform: sealed::Sealed + 'static {
     /// scheme, host and port) on the web, whose own address is how a page
     /// is opened; `None` on every other platform.
     fn page_origin(&self) -> Option<String>;
+
+    /// Whether the desktop reaches the application through this process
+    /// ([`OwnerPlatform::answers_the_desktop`](crate::OwnerPlatform::answers_the_desktop)).
+    fn answers_the_desktop(&self) -> bool;
+
+    /// Bring windows to the front with the right a service of the desktop gave
+    /// ([`OwnerPlatform::keep_way_back`](crate::OwnerPlatform::keep_way_back)).
+    fn keep_way_back(&self, way_back: flui_platform::capability::WayBack);
 }
+
+// A platform stays on the thread that made it: another thread reaches it through its
+// `PlatformProxy`.
+static_assertions::assert_not_impl_any!(dyn Platform: Send, Sync);
 
 /// The platform of host `H`: every [`Platform`] method answered by the
 /// position of `H`'s table that holds it.
@@ -545,14 +558,7 @@ impl<H: Host> HostPlatform<H> {
     ///
     /// # Errors
     /// What `owner` reports.
-    #[cfg(any(
-        windows,
-        target_os = "macos",
-        target_os = "ios",
-        target_arch = "wasm32",
-        wayland_host,
-        x11_host
-    ))]
+    #[cfg(any(windows, apple_host, target_arch = "wasm32", linux_host))]
     pub(crate) fn try_from_parts<E>(
         window_shared: impl FnOnce(WindowPositions<WindowRefOf<H>>) -> WindowShared<H>,
         owner: impl FnOnce(&Rc<WindowShared<H>>) -> Result<H::Loop, E>,
@@ -723,5 +729,13 @@ impl<H: Host> Platform for HostPlatform<H> {
 
     fn page_origin(&self) -> Option<String> {
         self.owner.page_origin()
+    }
+
+    fn answers_the_desktop(&self) -> bool {
+        self.owner.answers_the_desktop()
+    }
+
+    fn keep_way_back(&self, way_back: flui_platform::capability::WayBack) {
+        self.owner.keep_way_back(way_back);
     }
 }

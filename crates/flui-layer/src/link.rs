@@ -46,6 +46,11 @@ impl LayerLink {
         }
     }
 
+    /// The link whose raw identity is `id`; `None` for 0, which no link has.
+    pub(crate) fn from_id(id: u64) -> Option<Self> {
+        NonZeroU64::new(id).map(|id| Self { id })
+    }
+
     /// The raw identity, for diagnostics.
     #[inline]
     #[must_use]

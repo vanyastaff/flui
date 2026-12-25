@@ -812,6 +812,31 @@ fn a_deadline_unanswered_for_ten_ms_is_abandoned_after_a_move_to_an_8_ms_display
     );
 }
 
+/// A window that is to be shown without its first picture is asked for the
+/// frame that shows it once, as that is due: while its frames do not come, the
+/// wakes that follow are other windows', each of which would ask for it again.
+///
+/// Red-check: answer a driver's deadline with no word of its runtime's.
+fn a_reveal_whose_frame_does_not_come_is_asked_for_once() {
+    let rig = boot();
+    let deadlines = wake_deadlines();
+    let (win, _frame) = open_paced_window(&rig, None, &deadlines);
+    let first_frame = web_time::Instant::now()
+        .checked_sub(super::super::first_reveal::FirstReveal::FALLBACK)
+        .expect("the clock is past a second");
+    assert!(!deadlines.first_reveal.after_frame(false, first_frame));
+    dispatch_platform_ui_runtime(
+        win.dispatcher,
+        RuntimeTask::TestCallback(Box::new(|runtime| {
+            runtime.scheduler().withhold_frames();
+        })),
+    )
+    .expect("an idle installed runtime");
+    let due = frame_deadline().expect("the reveal is due");
+    assert!(due <= web_time::Instant::now());
+    assert_eq!(frame_deadline(), None);
+}
+
 #[test]
 fn display_pacing_contract() {
     crate::table_test::run_table(
@@ -824,6 +849,10 @@ fn display_pacing_contract() {
             (
                 "fallback_wake_returns_to_60_hz_when_the_period_becomes_unknown",
                 fallback_wake_returns_to_60_hz_when_the_period_becomes_unknown as fn(),
+            ),
+            (
+                "a_reveal_whose_frame_does_not_come_is_asked_for_once",
+                a_reveal_whose_frame_does_not_come_is_asked_for_once as fn(),
             ),
             (
                 "secondary_window_paces_by_its_own_display",
@@ -858,7 +887,7 @@ fn hint_is_reapplied_when_the_native_window_is_replaced_after_resume() {
     // is gone, and the host sends the current one again.
     let _ = dispatch_platform_ui_runtime(
         win.dispatcher,
-        RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
+        RuntimeTask::Event(RuntimeEvent::SurfaceRestored),
     );
     assert_eq!(win.native.frame_rate_hints(), [High, High]);
 
@@ -866,7 +895,7 @@ fn hint_is_reapplied_when_the_native_window_is_replaced_after_resume() {
         .frame_rate_demand_changed(win.dispatcher.address, FrameRateDemand::Idle);
     let _ = dispatch_platform_ui_runtime(
         win.dispatcher,
-        RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
+        RuntimeTask::Event(RuntimeEvent::SurfaceRestored),
     );
     assert_eq!(
         win.native.frame_rate_hints(),

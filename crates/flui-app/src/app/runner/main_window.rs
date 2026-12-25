@@ -17,14 +17,13 @@ use crate::app::{
     application::WindowErrorObserver,
     application::{DesktopRun, StartupWindow},
     application_control::{AppHandle, AppWindowError, Ingress, contain},
-    hot_reload::LoopReload,
+    hot_reload::{DevReload, LoopReload},
 };
 use flui_engine::RasterPlacement;
 use flui_foundation::panic::catch;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_native::{HostWindow, PendingWindow, PlatformProxy, WindowOpen};
 use flui_view::View;
-use flui_view::dev_reload::Unapplied;
 use std::{
     cell::RefCell,
     future::Future,
@@ -737,8 +736,6 @@ pub(super) fn shutdown_main_window() {
     // serves go, so its driver sees the connection end rather than each
     // window answer `gone`.
     super::terminal::contain_terminal("development agents' release", || drop(dev_agent));
-    #[cfg(native_journal)]
-    super::native_journal::end();
     if let Some(ingress) = ingress {
         ingress.close();
     }
@@ -812,12 +809,19 @@ impl Drop for LoopTeardown {
             watchdog.reached(step);
             log.borrow_mut().push(step);
         };
+        // The journal is the loop's own, begun before its platform. An owner's installation, which
+        // comes after, shuts down what an earlier loop left of its main window, and no more.
+        let end_main_window = || {
+            shutdown_main_window();
+            #[cfg(native_journal)]
+            super::native_journal::end();
+        };
         if std::thread::panicking() {
-            contain(shutdown_main_window);
+            contain(end_main_window);
             record(TeardownStep::MainWindow);
             contain(|| teardown_platform_ui_runtime_logged(&mut record));
         } else {
-            shutdown_main_window();
+            end_main_window();
             record(TeardownStep::MainWindow);
             teardown_platform_ui_runtime_logged(&mut record);
         }
@@ -845,7 +849,12 @@ where
     let app_id = application.config.application_identity.app_id().cloned();
     // The capabilities' providers name the application by the id its windows
     // carry (ADR-0351).
-    APP_RUNTIME.with(|slot| slot.borrow().host_bridge().name_application(app_id.clone()));
+    APP_RUNTIME.with(|slot| {
+        let state = slot.borrow();
+        let bridge = state.host_bridge();
+        bridge.name_application(app_id.clone());
+        bridge.title_application(application.config.application_identity.display_name());
+    });
     // Held for the main window's first frame; a launch the running instance
     // takes drops it, so only the instance that runs registers.
     #[cfg(windows)]
@@ -856,6 +865,11 @@ where
         );
         APP_RUNTIME.with(|slot| slot.borrow_mut().pending_registration = pending);
     }
+    let draws_scenes = application
+        .config
+        .dev_reload
+        .as_ref()
+        .is_some_and(DevReload::draws_scenes);
     let started = start_or_forward(
         application,
         move || {
@@ -869,7 +883,7 @@ where
             #[cfg(not(native_journal))]
             let backend = None;
             let journal = super::journal_start::JournalStart::begin(backend);
-            let placement = super::raster_host::desktop_placement(host);
+            let placement = super::raster_host::desktop_placement(host, draws_scenes);
             let started = start_host(host, app_id.as_ref(), one_instance)?;
             if started.is_some() {
                 journal.release_to_loop();
@@ -902,8 +916,15 @@ fn start_host(
         host_executor(host, single.is_some())?.unwrap_or_else(flui_native::NativeExecutor::own);
     #[cfg(feature = "single-instance")]
     if let Some(app_id) = single {
+        // One a driver started for itself is no person's launch, which the running instance would take.
+        let is_driven = crate::app::agent::is_a_drivers_process(|key| host.launch_value(key));
+        let when_running = if is_driven {
+            flui_native::WhenRunning::RunBeside
+        } else {
+            flui_native::WhenRunning::HandOn
+        };
         return match host
-            .start_single(executor, app_id)
+            .start_single(executor, app_id, when_running)
             .map_err(LaunchError::from_platform)?
         {
             flui_native::HostStart::Started(platform) => Ok(Some(platform)),
@@ -1054,7 +1075,7 @@ impl StartedLoop {
 /// teardown step that ends to `teardown_log`, on unwind too. Its windows
 /// render with what `renderers` builds, on an executor the owner turns
 /// inline, as in every test and on the headless host (ADR-0305 §10). The run reads time from
-/// `clock`.
+/// `clock`, and its text shapes without the host's fonts.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn start_loop<V, F>(
     application: DesktopRun<V, F>,
@@ -1068,6 +1089,7 @@ where
     F: FnMut(&AppHandle) -> V + 'static,
 {
     let installed_clock = super::run_clock::install(clock);
+    APP_RUNTIME.with(|slot| slot.borrow().leave_out_host_fonts());
     let started = start_or_forward(
         application,
         || platform().map(|platform| Some((platform, RasterPlacement::Inline))),
@@ -1166,7 +1188,7 @@ where
                     &ended,
                     super::journals_native(),
                 );
-                super::keep_native_journal(served);
+                super::keep_native_journal(served.is_some());
                 // The loop takes the hooks and owns them until it ends
                 // (`shutdown_main_window`), across a development restart too.
                 super::dev_agents::start(&application.config);
@@ -1188,6 +1210,7 @@ where
                     slot.borrow_mut().desktop_loop = Some(DesktopLoop {
                         reload,
                         disconnect: ended,
+                        served,
                         fatal: recorded,
                         kept: None,
                         restart_turn_asked: false,
@@ -1254,6 +1277,8 @@ pub(in crate::app) struct DesktopLoop {
     /// What the driver agent's disconnect quits; each composed application
     /// arms it with its own ingress.
     disconnect: Arc<Disconnect>,
+    /// What the driver agent answers of the application, when the launch asked for one.
+    pub(super) served: Option<crate::app::agent::AppAccount>,
     /// The loop's terminal launch failure, which the exit returns.
     fatal: Rc<RefCell<Option<LaunchError>>>,
     /// The main window a restart kept open, from the retirement of the
@@ -1263,10 +1288,10 @@ pub(in crate::app) struct DesktopLoop {
     /// A restart was due while a UI runtime was checked out, and the owner's
     /// next turn was asked for once; cleared when a restart runs.
     pub(super) restart_turn_asked: bool,
-    /// The restart that composed and what it left unapplied, while its
+    /// The restart that composed and what it composed, while its
     /// install into the kept window still commits: the restart is reported
     /// once that install settles, and the next one waits for it.
-    pub(super) restarting: Option<(crate::app::hot_reload::DueRestart, Unapplied)>,
+    pub(super) restarting: Option<(crate::app::hot_reload::DueRestart, super::restart::Composed)>,
     /// The loop's window table (ADR-0446): every UI runtime's widgets and the
     /// launch callbacks open windows through it. Kept across a development
     /// restart and dropped with the loop, which ends every record.
@@ -1331,7 +1356,14 @@ where
     });
     // A kept window is the main window already: nothing is opened at start.
     let opens_at_start = !keeps_window && startup == StartupWindow::Open;
-    let ingress = Ingress::new(proxy, opens_at_start);
+    // The loop's raster host is made before the application and kept, so
+    // its reports are the ones every window of this application places.
+    let (device_reports, programs) = APP_RUNTIME.with(|slot| {
+        let host = &slot.borrow().raster_host;
+        (host.device_reports(), host.programs())
+    });
+    programs.install_configured(&config.fragment_programs);
+    let ingress = Ingress::new(proxy, opens_at_start, device_reports, programs);
     let handle = ingress.handle();
     APP_RUNTIME.with(|slot| {
         let mut runtime = slot.borrow_mut();
@@ -1546,7 +1578,11 @@ mod tests {
     ) -> AppHandle {
         let proxy = owner.proxy();
         install_owner_platform(owner);
-        let ingress = Ingress::new(proxy, false);
+        let (device_reports, programs) = APP_RUNTIME.with(|slot| {
+            let host = &slot.borrow().raster_host;
+            (host.device_reports(), host.programs())
+        });
+        let ingress = Ingress::new(proxy, false, device_reports, programs);
         let handle = ingress.handle();
         APP_RUNTIME.with(|slot| {
             let mut runtime = slot.borrow_mut();
@@ -2269,6 +2305,10 @@ mod tests {
         }
         struct Counting(Arc<Counts>);
         impl flui_view::dev_reload::DevReloadHook for Counting {
+            fn draws_scenes(&self) -> bool {
+                false
+            }
+
             fn attach(&mut self, _wake: flui_view::dev_reload::ReloadWake) {
                 self.0.attaches.fetch_add(1, Ordering::SeqCst);
             }
@@ -2402,6 +2442,29 @@ mod tests {
             !super::super::dev_agents::is_serving(),
             "the loop's end released its hooks"
         );
+    }
+
+    /// The journal begun before the platform holds the whole run: installing the owner, which
+    /// shuts down what an earlier loop left of its main window, leaves it open, so the driver
+    /// agent is told that the loop journals; the loop's end ends it.
+    #[cfg(native_journal)]
+    #[test]
+    fn a_loops_journal_outlives_its_owners_installation_and_ends_with_the_loop() {
+        let _owner = OwnerHostClearGuard::arm();
+        let teardown = LoopTeardown::default();
+        super::super::journal_start::JournalStart::begin(Some(
+            flui_native::CurrentHost::Headless.backend(),
+        ))
+        .release_to_loop();
+        Box::new(HeadlessPlatform::new())
+            .run_raising(crate::app::runner::app_handler(|owner| {
+                install_owner_platform(owner);
+                Ok(())
+            }))
+            .expect("the headless platform runs");
+        assert!(super::super::journals_native(), "open past the install");
+        drop(teardown);
+        assert!(!super::super::journals_native(), "ended with the loop");
     }
 
     /// The run's storage directory reaches the UI runtimes the host builds:

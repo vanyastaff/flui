@@ -4,42 +4,29 @@ use std::{num::NonZeroU64, sync::Arc};
 
 use crate::{
     paint::{Image, TileMode},
-    styling::Color,
+    styling::{Color, ColorRamp},
 };
 use flui_foundation::{AtomicIdMint, geometry::Offset};
 
 static FRAGMENT_PROGRAM_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
-/// Interpolation color space for multi-stop gradients.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "every shader backend encodes each gradient interpolation space"
-)]
-pub enum GradientColorSpace {
-    /// Gamma-encoded sRGB interpolation (legacy CSS / Skia default).
-    #[default]
-    Srgb,
-    /// Physically linear sRGB light interpolation (premultiplied alpha).
-    LinearSrgb,
-    /// Perceptually uniform Oklab interpolation (CSS Color 4, premultiplied alpha).
-    Oklab,
-}
-
 /// A shader (or gradient) to use when filling a shape.
+///
+/// A gradient's colours, their places and how they blend are its [`ColorRamp`]. The paint's
+/// alpha scales a gradient's, an image's and a fragment program's colours
+/// ([`Paint::color`](crate::paint::Paint::color)); a solid shader supplies its
+/// whole colour, its alpha included.
 ///
 /// # Examples
 ///
 /// ```
-/// use flui_painting::{paint::Shader, styling::Color};
+/// use flui_painting::{paint::{Shader, TileMode}, styling::Color};
 ///
 /// let shader = Shader::linear_gradient(
 ///     flui_foundation::geometry::Offset::ZERO,
 ///     flui_foundation::geometry::Offset::new(100.0, 100.0),
-///     vec![Color::RED, Color::BLUE],
-///     None,
-///     flui_painting::paint::TileMode::Clamp,
+///     [Color::RED, Color::BLUE],
+///     TileMode::Clamp,
 /// );
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -52,10 +39,8 @@ pub enum Shader {
         from: Offset<f64>,
         /// The ending point of the gradient.
         to: Offset<f64>,
-        /// The colors in the gradient.
-        colors: Vec<Color>,
-        /// Optional color stops (0.0 to 1.0).
-        stops: Option<Vec<f64>>,
+        /// The colours from `from` to `to`.
+        ramp: ColorRamp,
         /// How to tile the gradient.
         tile_mode: TileMode,
     },
@@ -66,10 +51,8 @@ pub enum Shader {
         center: Offset<f64>,
         /// The radius of the gradient.
         radius: f64,
-        /// The colors in the gradient.
-        colors: Vec<Color>,
-        /// Optional color stops (0.0 to 1.0).
-        stops: Option<Vec<f64>>,
+        /// The colours from the focal circle, or the center, out to `radius`.
+        ramp: ColorRamp,
         /// How to tile the gradient.
         tile_mode: TileMode,
         /// Optional focal point.
@@ -82,15 +65,17 @@ pub enum Shader {
     SweepGradient {
         /// The center of the gradient.
         center: Offset<f64>,
-        /// The colors in the gradient.
-        colors: Vec<Color>,
-        /// Optional color stops (0.0 to 1.0).
-        stops: Option<Vec<f64>>,
+        /// The colours from `start_angle` to `end_angle`.
+        ramp: ColorRamp,
         /// How to tile the gradient.
         tile_mode: TileMode,
-        /// The starting angle in radians.
+        /// The angle the gradient starts at, in radians clockwise from the
+        /// positive x axis (y points down).
         start_angle: f64,
-        /// The ending angle in radians.
+        /// The angle the gradient ends at, in radians. Below `start_angle`
+        /// the gradient runs the other way, counterclockwise from
+        /// `start_angle`. A span longer than a full turn spreads the colours
+        /// over that span, so the one turn drawn shows only its start.
         end_angle: f64,
     },
 
@@ -103,14 +88,6 @@ pub enum Shader {
     /// An image shader.
     Image(ImageShader),
 
-    /// A gradient evaluated in an explicit perceptual or linear color space.
-    InColorSpace {
-        /// Underlying linear, radial, or sweep gradient.
-        shader: Box<Shader>,
-        /// Interpolation space for stop blending.
-        color_space: GradientColorSpace,
-    },
-
     /// A validated user-supplied WGSL fragment shader with typed uniform data.
     Fragment(FragmentShader),
 }
@@ -122,15 +99,13 @@ impl Shader {
     pub fn linear_gradient(
         from: Offset<f64>,
         to: Offset<f64>,
-        colors: Vec<Color>,
-        stops: Option<Vec<f64>>,
+        ramp: impl Into<ColorRamp>,
         tile_mode: TileMode,
     ) -> Self {
         Shader::LinearGradient {
             from,
             to,
-            colors,
-            stops,
+            ramp: ramp.into(),
             tile_mode,
         }
     }
@@ -141,8 +116,7 @@ impl Shader {
     pub fn radial_gradient(
         center: Offset<f64>,
         radius: f64,
-        colors: Vec<Color>,
-        stops: Option<Vec<f64>>,
+        ramp: impl Into<ColorRamp>,
         tile_mode: TileMode,
         focal: Option<Offset<f64>>,
         focal_radius: Option<f64>,
@@ -150,8 +124,7 @@ impl Shader {
         Shader::RadialGradient {
             center,
             radius,
-            colors,
-            stops,
+            ramp: ramp.into(),
             tile_mode,
             focal,
             focal_radius,
@@ -163,16 +136,14 @@ impl Shader {
     #[must_use]
     pub fn sweep_gradient(
         center: Offset<f64>,
-        colors: Vec<Color>,
-        stops: Option<Vec<f64>>,
+        ramp: impl Into<ColorRamp>,
         tile_mode: TileMode,
         start_angle: f64,
         end_angle: f64,
     ) -> Self {
         Shader::SweepGradient {
             center,
-            colors,
-            stops,
+            ramp: ramp.into(),
             tile_mode,
             start_angle,
             end_angle,
@@ -193,131 +164,36 @@ impl Shader {
         Shader::Image(shader)
     }
 
-    /// Creates a simple linear gradient with default settings.
-    ///
-    /// This is a convenience method that creates a linear gradient with:
-    /// - No color stops (colors evenly distributed)
-    /// - TileMode::Clamp (no repeating)
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use flui_foundation::geometry::Offset;
-    /// use flui_painting::{paint::Shader, styling::Color};
-    ///
-    /// let shader = Shader::simple_linear(
-    ///     Offset::ZERO,
-    ///     Offset::new(100.0, 0.0),
-    ///     vec![Color::RED, Color::BLUE],
-    /// );
-    /// ```
+    /// Creates a linear gradient whose end colours go on beyond `from` and `to`.
     #[inline]
     #[must_use]
-    pub fn simple_linear(from: Offset<f64>, to: Offset<f64>, colors: Vec<Color>) -> Self {
-        Self::linear_gradient(from, to, colors, None, TileMode::Clamp)
+    pub fn simple_linear(from: Offset<f64>, to: Offset<f64>, ramp: impl Into<ColorRamp>) -> Self {
+        Self::linear_gradient(from, to, ramp, TileMode::Clamp)
     }
 
-    /// Creates a simple radial gradient with default settings.
-    ///
-    /// This is a convenience method that creates a radial gradient with:
-    /// - No color stops (colors evenly distributed)
-    /// - No focal point
-    /// - TileMode::Clamp (no repeating)
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use flui_foundation::geometry::Offset;
-    /// use flui_painting::{paint::Shader, styling::Color};
-    ///
-    /// let shader = Shader::simple_radial(
-    ///     Offset::new(50.0, 50.0),
-    ///     25.0,
-    ///     vec![Color::RED, Color::BLUE],
-    /// );
-    /// ```
+    /// Creates a radial gradient from `center`, whose last colour goes on beyond `radius`.
     #[inline]
     #[must_use]
-    pub fn simple_radial(center: Offset<f64>, radius: f64, colors: Vec<Color>) -> Self {
-        Self::radial_gradient(center, radius, colors, None, TileMode::Clamp, None, None)
+    pub fn simple_radial(center: Offset<f64>, radius: f64, ramp: impl Into<ColorRamp>) -> Self {
+        Self::radial_gradient(center, radius, ramp, TileMode::Clamp, None, None)
     }
 
-    /// Creates a simple sweep (conic) gradient with default settings.
-    ///
-    /// This is a convenience method that creates a full 360° sweep gradient
-    /// with:
-    /// - No color stops (colors evenly distributed)
-    /// - Full rotation (0 to 2π radians)
-    /// - TileMode::Clamp (no repeating)
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use flui_foundation::geometry::Offset;
-    /// use flui_painting::{paint::Shader, styling::Color};
-    ///
-    /// let shader = Shader::simple_sweep(
-    ///     Offset::new(50.0, 50.0),
-    ///     vec![Color::RED, Color::GREEN, Color::BLUE],
-    /// );
-    /// ```
+    /// Creates a sweep (conic) gradient of one turn around `center`.
     #[inline]
     #[must_use]
-    pub fn simple_sweep(center: Offset<f64>, colors: Vec<Color>) -> Self {
-        Self::sweep_gradient(
-            center,
-            colors,
-            None,
-            TileMode::Clamp,
-            0.0,
-            std::f64::consts::TAU,
-        )
+    pub fn simple_sweep(center: Offset<f64>, ramp: impl Into<ColorRamp>) -> Self {
+        Self::sweep_gradient(center, ramp, TileMode::Clamp, 0.0, std::f64::consts::TAU)
     }
 
-    /// Returns the number of colors in this shader.
+    /// The colours along a gradient; `None` for a shader that is none.
     #[inline]
     #[must_use]
-    pub fn color_count(&self) -> usize {
+    pub fn ramp(&self) -> Option<&ColorRamp> {
         match self {
-            Shader::LinearGradient { colors, .. }
-            | Shader::RadialGradient { colors, .. }
-            | Shader::SweepGradient { colors, .. } => colors.len(),
-            Shader::Solid { .. } => 1,
-            Shader::Image(_) | Shader::Fragment(_) => 0,
-            Shader::InColorSpace { shader, .. } => shader.color_count(),
-        }
-    }
-
-    /// Evaluate a gradient's color stops in `color_space` (`Srgb`, `LinearSrgb`, or `Oklab`).
-    #[must_use]
-    pub fn with_color_space(self, color_space: GradientColorSpace) -> Self {
-        let base = match self {
-            Shader::InColorSpace { shader, .. } => *shader,
-            other => other,
-        };
-        if color_space == GradientColorSpace::Srgb {
-            return base;
-        }
-        match base {
-            Shader::LinearGradient { .. }
-            | Shader::RadialGradient { .. }
-            | Shader::SweepGradient { .. } => Shader::InColorSpace {
-                shader: Box::new(base),
-                color_space,
-            },
-            other => other,
-        }
-    }
-
-    /// Unwrap an optional [`Shader::InColorSpace`] wrapper into `(inner_shader, color_space)`.
-    #[must_use]
-    pub fn unwrap_color_space(&self) -> (&Self, GradientColorSpace) {
-        match self {
-            Shader::InColorSpace {
-                shader,
-                color_space,
-            } => (shader.as_ref(), *color_space),
-            other => (other, GradientColorSpace::Srgb),
+            Shader::LinearGradient { ramp, .. }
+            | Shader::RadialGradient { ramp, .. }
+            | Shader::SweepGradient { ramp, .. } => Some(ramp),
+            Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => None,
         }
     }
 
@@ -420,8 +296,75 @@ impl ImageShader {
 /// Maximum uniform block size (in bytes) accepted by [`FragmentProgram`].
 pub const MAX_FRAGMENT_UNIFORM_BYTES: usize = 4096;
 
-/// Admission error returned when constructing a [`FragmentProgram`] or [`FragmentShader`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Number of [`ImageShader`] texture slots bound for every [`FragmentProgram`] draw.
+pub const MAX_FRAGMENT_IMAGE_SLOTS: usize = 4;
+
+/// Validated image slot index (`0..4`) on a [`FragmentShader`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ImageSlot(u8);
+
+impl ImageSlot {
+    /// First image slot (`0`).
+    pub const SLOT_0: Self = Self(0);
+    /// Second image slot (`1`).
+    pub const SLOT_1: Self = Self(1);
+    /// Third image slot (`2`).
+    pub const SLOT_2: Self = Self(2);
+    /// Fourth image slot (`3`).
+    pub const SLOT_3: Self = Self(3);
+
+    /// Validates `slot` against `0..MAX_FRAGMENT_IMAGE_SLOTS`.
+    ///
+    /// # Errors
+    /// Returns [`FragmentShaderError::InvalidImageSlot`] when `slot >= 4`.
+    #[inline]
+    pub const fn try_new(slot: usize) -> Result<Self, FragmentShaderError> {
+        if slot < MAX_FRAGMENT_IMAGE_SLOTS {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "validated below MAX_FRAGMENT_IMAGE_SLOTS (4)"
+            )]
+            Ok(Self(slot as u8))
+        } else {
+            Err(FragmentShaderError::InvalidImageSlot { slot })
+        }
+    }
+
+    /// Zero-based slot index (`0..4`).
+    #[inline]
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl TryFrom<usize> for ImageSlot {
+    type Error = FragmentShaderError;
+
+    #[inline]
+    fn try_from(slot: usize) -> Result<Self, Self::Error> {
+        Self::try_new(slot)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for ImageSlot {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(self.0)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ImageSlot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = u8::deserialize(deserializer)?;
+        Self::try_new(usize::from(raw)).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Admission error returned when constructing a [`FragmentProgram`], [`FragmentShader`],
+/// or [`super::ImageFilter::Program`].
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum FragmentShaderError {
     /// Source is empty or missing `fn flui_fragment(`.
@@ -453,9 +396,35 @@ pub enum FragmentShaderError {
         /// Provided byte count.
         provided: usize,
     },
-    /// Supplied uniform slice contains non-finite `f32` values.
+    /// Uniform write offset is misaligned or extends past the program's declared uniform bytes.
+    #[error(
+        "fragment uniform write of {size} bytes at offset {byte_offset} is outside {uniform_bytes} declared bytes"
+    )]
+    UniformOffsetOutOfBounds {
+        /// Requested byte offset.
+        byte_offset: usize,
+        /// Write size in bytes (4 for `f32`, 16 for `vec4<f32>`).
+        size: usize,
+        /// Declared uniform byte size of the program.
+        uniform_bytes: usize,
+    },
+    /// Supplied uniform slice or value contains non-finite `f32` values.
     #[error("fragment uniform buffer contains non-finite f32 values")]
     NonFiniteUniform,
+    /// Requested image slot index is outside `0..4`.
+    #[error("fragment shader image slot {slot} is outside 0..{MAX_FRAGMENT_IMAGE_SLOTS}")]
+    InvalidImageSlot {
+        /// Out-of-range slot index.
+        slot: usize,
+    },
+    /// Program filter reach is non-finite, negative, or exceeds `256.0`.
+    #[error("program filter reach ({x}, {y}) must be finite and within 0..=256")]
+    InvalidReach {
+        /// Horizontal reach in node units.
+        x: f64,
+        /// Vertical reach in node units.
+        y: f64,
+    },
     /// Source references a reserved engine host symbol or `@` attribute.
     #[error("fragment program uses a reserved host identifier (`{ident}`)")]
     ReservedHostIdentifier {
@@ -473,6 +442,13 @@ pub enum FragmentShaderError {
     IdExhausted,
 }
 
+impl From<core::convert::Infallible> for FragmentShaderError {
+    #[inline]
+    fn from(never: core::convert::Infallible) -> Self {
+        match never {}
+    }
+}
+
 #[derive(Debug)]
 struct FragmentProgramInner {
     id: NonZeroU64,
@@ -485,8 +461,10 @@ struct FragmentProgramInner {
 ///
 /// User WGSL code defines `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`
 /// returning straight RGBA (`0.0..=1.0`), and reads custom uniforms from
-/// `flui_uniform(index: u32) -> vec4<f32>`. The engine wraps the function with
-/// rounded-box analytic coverage and `@group(2)` clip evaluation, validates it
+/// `flui_uniform(index: u32) -> vec4<f32>`. `uv` is `0.0` to `1.0` over the box of
+/// what is filled; over a mesh of `Canvas::draw_vertices` it is the texture
+/// coordinate in that box, past the ends where the coordinate is. The engine wraps the function with
+/// rounded-box analytic coverage and the coverage of its clip, validates it
 /// through `naga`, and caches compiled GPU pipelines by `id()`.
 #[derive(Clone)]
 pub struct FragmentProgram {
@@ -601,12 +579,13 @@ impl FragmentProgram {
         self.inner.uniform_bytes
     }
 
-    /// Instantiate a [`FragmentShader`] with zero-initialized uniforms.
+    /// Instantiate a [`FragmentShader`] with zero-initialized uniforms and empty image slots.
     #[must_use]
     pub fn shader(&self) -> FragmentShader {
         FragmentShader {
             program: self.clone(),
             uniforms: vec![0_u8; self.inner.uniform_bytes],
+            images: None,
         }
     }
 }
@@ -686,6 +665,11 @@ fn scan_wgsl_tokens(source: &str) -> Result<(), FragmentShaderError> {
                     ident: ident.to_owned(),
                 });
             }
+            if prev_ident_was_fn && matches!(ident, "flui_uniform" | "flui_image" | "flui_input") {
+                return Err(FragmentShaderError::ReservedHostIdentifier {
+                    ident: ident.to_owned(),
+                });
+            }
             if prev_ident_was_fn && ident == "flui_fragment" {
                 saw_flui_fragment_fn = true;
             }
@@ -709,33 +693,98 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "final_clip_mask"
             | "final_clip_consumer"
             | "finalClipCoverage"
-            | "CLIP_KIND_MASK"
-            | "CLIP_HARD_BIT"
             | "sdRoundedBox"
             | "sdRoundedSuperellipse"
             | "sdRoundedBoxNormal"
+            | "sdRoundedSuperellipseNormal"
+            | "ellipseQuadrantField"
+            | "ellipseNearestPoint"
+            | "ellipseNormal"
+            | "ellipticalCorner"
+            | "ellipticalRoundedBoxField"
+            | "concentricBand"
+            | "RECT_FLAG_ALIASED"
+            | "RECT_FLAG_SUPERELLIPSE"
             | "sdfToAlpha"
+            | "ScreenDerivatives"
+            | "screenDerivatives"
+            | "normalPixel"
+            | "edgeCoverage"
+            | "spanInPixel"
+            | "CIRCLE_CORNER_CUT"
+            | "SQUIRCLE_CORNER_CUT"
+            | "UNIT_DISC_AREA"
+            | "SubpixelShape"
+            | "subpixelShape"
+            | "subpixelCoverage"
+            | "roundedBoxArea"
+            | "bandCoverage"
+            | "ovalCoverage"
+            | "ellipticalRoundedBoxCoverage"
+            | "ClipShape"
+            | "CLIP_SUPERELLIPSE"
+            | "CLIP_HARD"
+            | "CLIP_MODE_SHIFT"
+            | "readsClipMask"
+            | "clipMaskAlpha"
             | "clipAlpha"
-            | "ClipTableEntry"
-            | "ClipTableUniform"
-            | "clip_table"
             | "clipAlphaFromTable"
+            | "clipShapeCoverage"
+            | "isInMiddle"
+            | "placeInShape"
+            | "LineCut"
+            | "cutByLine"
             | "ShadedFragment"
             | "premultipliedSource"
             | "GRADIENT_MESH_BIT"
+            | "GRADIENT_MODE_SHIFT"
+            | "gradientBlendMode"
             | "gradientStopCount"
             | "gradientEdgeCoverage"
             | "Viewport"
             | "viewport"
             | "CustomFragmentHost"
             | "FragmentProgramHost"
+            | "FragmentProgramSlot"
             | "flui_host"
+            | "flui_slot_tex_0"
+            | "flui_slot_tex_1"
+            | "flui_slot_tex_2"
+            | "flui_slot_tex_3"
+            | "flui_slot_sampler_0"
+            | "flui_slot_sampler_1"
+            | "flui_slot_sampler_2"
+            | "flui_slot_sampler_3"
+            | "flui_input_tex"
+            | "flui_input_sampler"
+            | "flui_input_pos"
+            | "flui_input_load"
+            | "flui_sample_slot"
+            | "tileTexel"
+            | "bilinearSampleTexture"
+            | "bicubicSampleTexture"
+            | "sampleTiledTextureLevel"
+            | "mitchell_weights"
+            | "magnifies_for_cubic"
+            | "MITCHELL_B"
+            | "MITCHELL_C"
+            | "clamp_premultiplied"
             | "VertexOutput"
+            | "FilterVertexOutput"
             | "buildHostVertexOutput"
+            | "programUv"
+            | "withVertexColor"
+            | "blendVertexColor"
             | "vs_main"
             | "vs_mesh"
+            | "vs_textured_mesh"
+            | "vs_filter"
             | "shadeFragment"
             | "fs_main"
+            | "fs_screen"
+            | "fs_filter"
+            | "IsolatedFill"
+            | "fs_isolated"
     )
 }
 
@@ -745,9 +794,29 @@ fn validate_user_wgsl_naga(source: &str) -> Result<(), FragmentShaderError> {
 
     const HOST_VALIDATION_PREFIX: &str = "\
 struct FragmentProgramHost { user_vec4s: array<vec4<f32>, 256>, }
-@group(1) @binding(0) var<uniform> flui_host: FragmentProgramHost;
+@group(2) @binding(0) var<uniform> flui_host: FragmentProgramHost;
+@group(1) @binding(1) var flui_slot_tex_0: texture_2d<f32>;
+@group(1) @binding(2) var flui_slot_sampler_0: sampler;
+@group(1) @binding(3) var flui_slot_tex_1: texture_2d<f32>;
+@group(1) @binding(4) var flui_slot_sampler_1: sampler;
+@group(1) @binding(5) var flui_slot_tex_2: texture_2d<f32>;
+@group(1) @binding(6) var flui_slot_sampler_2: sampler;
+@group(1) @binding(7) var flui_slot_tex_3: texture_2d<f32>;
+@group(1) @binding(8) var flui_slot_sampler_3: sampler;
+@group(1) @binding(9) var flui_input_tex: texture_2d<f32>;
+@group(1) @binding(10) var flui_input_sampler: sampler;
 fn flui_uniform(index: u32) -> vec4<f32> {
     return flui_host.user_vec4s[min(index, 255u)];
+}
+fn flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    if (slot == 0u) { return textureSampleLevel(flui_slot_tex_0, flui_slot_sampler_0, uv, 0.0); }
+    if (slot == 1u) { return textureSampleLevel(flui_slot_tex_1, flui_slot_sampler_1, uv, 0.0); }
+    if (slot == 2u) { return textureSampleLevel(flui_slot_tex_2, flui_slot_sampler_2, uv, 0.0); }
+    if (slot == 3u) { return textureSampleLevel(flui_slot_tex_3, flui_slot_sampler_3, uv, 0.0); }
+    return vec4<f32>(0.0);
+}
+fn flui_input(offset: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(flui_input_tex, flui_input_sampler, offset, 0.0);
 }
 ";
     const HOST_VALIDATION_SUFFIX: &str = "
@@ -763,8 +832,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             reason: err.emit_to_string(&wrapped),
         })?;
 
-    // Allow-list module-scope declarations: only the single host uniform and the
-    // single host fragment entry point may exist; no overrides or extra globals.
+    // Allow-list module-scope declarations: only the host uniform, host slot
+    // textures/samplers, host input texture/sampler, and the single host
+    // fragment entry point may exist; no overrides or extra globals.
     if module.entry_points.len() != 1 || module.entry_points[0].name != "fs_main" {
         return Err(FragmentShaderError::ForbiddenStageAttribute);
     }
@@ -772,7 +842,23 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         return Err(FragmentShaderError::ForbiddenStageAttribute);
     }
     for (_, global) in module.global_variables.iter() {
-        if global.name.as_deref() != Some("flui_host") {
+        let allowed = matches!(
+            global.name.as_deref(),
+            Some(
+                "flui_host"
+                    | "flui_slot_tex_0"
+                    | "flui_slot_tex_1"
+                    | "flui_slot_tex_2"
+                    | "flui_slot_tex_3"
+                    | "flui_slot_sampler_0"
+                    | "flui_slot_sampler_1"
+                    | "flui_slot_sampler_2"
+                    | "flui_slot_sampler_3"
+                    | "flui_input_tex"
+                    | "flui_input_sampler"
+            )
+        );
+        if !allowed {
             return Err(FragmentShaderError::ReservedHostIdentifier {
                 ident: global.name.clone().unwrap_or_else(|| "var".to_owned()),
             });
@@ -782,7 +868,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let mut found_entry = false;
     for (_, func) in module.functions.iter() {
         let name = func.name.as_deref().unwrap_or("");
-        if name == "flui_uniform" {
+        if matches!(name, "flui_uniform" | "flui_image" | "flui_input") {
             continue;
         }
         if name == "flui_fragment" {
@@ -887,12 +973,61 @@ fn block_has_return(block: &naga::Block) -> bool {
     })
 }
 
-/// Bound instance of a [`FragmentProgram`] with typed uniform payload bytes.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+static EMPTY_IMAGE_SLOTS: [Option<ImageShader>; MAX_FRAGMENT_IMAGE_SLOTS] =
+    [None, None, None, None];
+
+/// Bound instance of a [`FragmentProgram`] with typed uniform payload bytes
+/// and up to four [`ImageShader`] slots (ADR-0467 §1).
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct FragmentShader {
     program: FragmentProgram,
     uniforms: Vec<u8>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    images: Option<Box<[Option<ImageShader>; MAX_FRAGMENT_IMAGE_SLOTS]>>,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for FragmentShader {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Repr {
+            program: FragmentProgram,
+            uniforms: Vec<u8>,
+            #[serde(default)]
+            images: Option<Box<[Option<ImageShader>; MAX_FRAGMENT_IMAGE_SLOTS]>>,
+        }
+        let repr = Repr::deserialize(deserializer)?;
+        let mut shader =
+            Self::try_new(repr.program, repr.uniforms).map_err(serde::de::Error::custom)?;
+        if let Some(images) = repr.images {
+            for (idx, slot) in images.into_iter().enumerate() {
+                if let Some(img) = slot {
+                    if !img
+                        .transform
+                        .as_ref()
+                        .is_none_or(|rows| rows.iter().flatten().all(|value| value.is_finite()))
+                    {
+                        return Err(serde::de::Error::custom(
+                            FragmentShaderError::NonFiniteUniform,
+                        ));
+                    }
+                    shader = shader
+                        .try_image(idx, img)
+                        .map_err(serde::de::Error::custom)?;
+                }
+            }
+        }
+        Ok(shader)
+    }
+}
+
+impl PartialEq for FragmentShader {
+    fn eq(&self, other: &Self) -> bool {
+        self.program == other.program
+            && self.uniforms == other.uniforms
+            && self.images() == other.images()
+    }
 }
 
 impl FragmentShader {
@@ -919,35 +1054,104 @@ impl FragmentShader {
         {
             return Err(FragmentShaderError::NonFiniteUniform);
         }
-        Ok(Self { program, uniforms })
+        Ok(Self {
+            program,
+            uniforms,
+            images: None,
+        })
     }
 
     /// Write one finite `f32` scalar at 4-byte-aligned `byte_offset` (`byte_offset + 4 <= uniform_bytes`).
-    #[must_use]
-    pub fn with_f32(mut self, byte_offset: usize, value: f32) -> Self {
-        if value.is_finite()
-            && byte_offset.is_multiple_of(4)
-            && let Some(end) = byte_offset.checked_add(4)
-            && let Some(slot) = self.uniforms.get_mut(byte_offset..end)
-        {
-            slot.copy_from_slice(&value.to_ne_bytes());
+    ///
+    /// # Errors
+    /// Returns [`FragmentShaderError::NonFiniteUniform`] for a non-finite `value`,
+    /// or [`FragmentShaderError::UniformOffsetOutOfBounds`] for a misaligned or
+    /// out-of-range offset.
+    pub fn try_f32(mut self, byte_offset: usize, value: f32) -> Result<Self, FragmentShaderError> {
+        if !value.is_finite() {
+            return Err(FragmentShaderError::NonFiniteUniform);
         }
-        self
+        if !byte_offset.is_multiple_of(4) {
+            return Err(FragmentShaderError::UniformOffsetOutOfBounds {
+                byte_offset,
+                size: 4,
+                uniform_bytes: self.uniforms.len(),
+            });
+        }
+        let Some(end) = byte_offset.checked_add(4) else {
+            return Err(FragmentShaderError::UniformOffsetOutOfBounds {
+                byte_offset,
+                size: 4,
+                uniform_bytes: self.uniforms.len(),
+            });
+        };
+        let Some(slot) = self.uniforms.get_mut(byte_offset..end) else {
+            return Err(FragmentShaderError::UniformOffsetOutOfBounds {
+                byte_offset,
+                size: 4,
+                uniform_bytes: self.uniforms.len(),
+            });
+        };
+        slot.copy_from_slice(&value.to_ne_bytes());
+        Ok(self)
     }
 
     /// Write a finite `vec4<f32>` at `vec4_index * 16` (`(vec4_index + 1) * 16 <= uniform_bytes`).
-    #[must_use]
-    pub fn with_vec4(mut self, vec4_index: usize, values: [f32; 4]) -> Self {
-        if values.iter().all(|v| v.is_finite())
-            && let Some(base) = vec4_index.checked_mul(16)
-            && let Some(end) = base.checked_add(16)
-            && let Some(slot) = self.uniforms.get_mut(base..end)
-        {
-            for (chunk, v) in slot.as_chunks_mut::<4>().0.iter_mut().zip(values) {
-                *chunk = v.to_ne_bytes();
-            }
+    ///
+    /// # Errors
+    /// Returns [`FragmentShaderError::NonFiniteUniform`] if any component is non-finite,
+    /// or [`FragmentShaderError::UniformOffsetOutOfBounds`] if `vec4_index` exceeds the
+    /// program's declared uniform size.
+    pub fn try_vec4(
+        mut self,
+        vec4_index: usize,
+        values: [f32; 4],
+    ) -> Result<Self, FragmentShaderError> {
+        if !values.iter().all(|v| v.is_finite()) {
+            return Err(FragmentShaderError::NonFiniteUniform);
         }
-        self
+        let Some(base) = vec4_index.checked_mul(16) else {
+            return Err(FragmentShaderError::UniformOffsetOutOfBounds {
+                byte_offset: usize::MAX,
+                size: 16,
+                uniform_bytes: self.uniforms.len(),
+            });
+        };
+        let Some(end) = base.checked_add(16) else {
+            return Err(FragmentShaderError::UniformOffsetOutOfBounds {
+                byte_offset: base,
+                size: 16,
+                uniform_bytes: self.uniforms.len(),
+            });
+        };
+        let Some(slot) = self.uniforms.get_mut(base..end) else {
+            return Err(FragmentShaderError::UniformOffsetOutOfBounds {
+                byte_offset: base,
+                size: 16,
+                uniform_bytes: self.uniforms.len(),
+            });
+        };
+        for (chunk, v) in slot.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+            *chunk = v.to_ne_bytes();
+        }
+        Ok(self)
+    }
+
+    /// Bind an [`ImageShader`] to `slot` (`0..4`), sampled in WGSL via `flui_image(slot, uv)`.
+    ///
+    /// # Errors
+    /// Returns [`FragmentShaderError::InvalidImageSlot`] when `slot` is past 3.
+    pub fn try_image(
+        mut self,
+        slot: impl TryInto<ImageSlot, Error: Into<FragmentShaderError>>,
+        image: ImageShader,
+    ) -> Result<Self, FragmentShaderError> {
+        let slot = slot.try_into().map_err(Into::into)?;
+        let slots = self
+            .images
+            .get_or_insert_with(|| Box::new([None, None, None, None]));
+        slots[slot.index()] = Some(image);
+        Ok(self)
     }
 
     /// Borrow the underlying [`FragmentProgram`].
@@ -962,5 +1166,36 @@ impl FragmentShader {
     #[must_use]
     pub fn uniform_bytes(&self) -> &[u8] {
         &self.uniforms
+    }
+
+    /// Borrow the four image shader slots.
+    #[inline]
+    #[must_use]
+    pub fn images(&self) -> &[Option<ImageShader>; MAX_FRAGMENT_IMAGE_SLOTS] {
+        self.images.as_deref().unwrap_or(&EMPTY_IMAGE_SLOTS)
+    }
+
+    /// Borrow the image shader bound to `slot`, if any.
+    #[inline]
+    #[must_use]
+    pub fn image(&self, slot: ImageSlot) -> Option<&ImageShader> {
+        self.images()[slot.index()].as_ref()
+    }
+
+    /// Whether every uniform float and every bound slot's transform is finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.uniforms
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&b| f32::from_ne_bytes(b).is_finite())
+            && self.images().iter().all(|slot| {
+                slot.as_ref().is_none_or(|img| {
+                    img.transform
+                        .as_ref()
+                        .is_none_or(|rows| rows.iter().flatten().all(|value| value.is_finite()))
+                })
+            })
     }
 }

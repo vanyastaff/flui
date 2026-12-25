@@ -45,7 +45,8 @@ use flui_system::grant::{Grant, GrantCapability, GrantError, GrantKind, GrantRes
 use flui_system::jump_list::{
     JumpList, JumpListCapability, JumpListError, JumpListTask, MalformedTask,
 };
-use flui_system::os::OsCapability;
+use flui_system::os::{Architecture, OsCapability};
+use flui_system::secrets::SecretCapability;
 use flui_system::share::{MalformedShare, ShareCapability, ShareError, ShareRequest};
 use flui_system::shortcuts::{
     GlobalShortcutCapability, MalformedShortcut, ShortcutError, ShortcutEvent,
@@ -201,6 +202,10 @@ fn each_service_is_provided_or_refused_for_a_lasting_reason(subject: Subject) {
             "{provided:?}"
         );
     }
+    // The hosts of this suite name no application, and a desktop tells its
+    // secrets from another's by its id.
+    let secrets = bench.handle::<SecretCapability>().is_some();
+    assert_eq!(secrets, matches!(subject, Subject::Scripted));
     bench.verify();
 }
 
@@ -365,11 +370,16 @@ fn the_os_names_itself_and_the_users_home(subject: Subject) {
         return;
     }
     let mut bench = Bench::new(subject);
-    if let Some(os) = bench.handle::<OsCapability>() {
-        let info = os.info();
-        assert_ne!(info.name, "");
-        assert!(info.version.major > 0, "{info:?}");
-    }
+    let os = bench.handle::<OsCapability>();
+    let info = os.expect("every desktop says what it is").info();
+    assert_ne!(info.name, "");
+    assert_ne!(info.architecture, Architecture::Other);
+    // A Linux distribution may state no version.
+    assert!(
+        info.version
+            .map_or(cfg!(target_os = "linux"), |version| version.major > 0),
+        "{info:?}"
+    );
     let Some(dirs) = bench.handle::<UserDirCapability>() else {
         return;
     };

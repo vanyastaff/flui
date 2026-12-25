@@ -12,7 +12,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{NSScreen, NSWindow, NSWindowDelegate, NSWindowStyleMask};
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSRect};
 
-use super::MacOSWindow;
+use super::{MacOSWindow, attention};
 use crate::owner::apple::macos::HostDisplays;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use crate::window::apple::geometry::mode::{ANIMATION_LIMIT, HeldCommand};
@@ -89,6 +89,8 @@ define_class!(
         fn window_will_miniaturize(&self, _notification: &NSNotification) {
             Self::notice(self, "windowWillMiniaturize:", |window| {
                 window.record_normal();
+                // A window in the Dock owes no attention.
+                attention::put_away(&window.attention, window.main, window.id);
                 window.handle_transition_started();
                 // A window in the Dock holds no pointer, and its snapshot
                 // says so.
@@ -418,6 +420,8 @@ impl MacOSWindow {
 
     /// Handle focus gained event
     fn handle_focus_gained(&self) {
+        // The application came forward: an `Activate` owes no attention.
+        self.attention.borrow_mut().settle();
         self.text_key_window_changed();
         self.publish_state();
         // Key-window status is what VoiceOver treats as view focus; the
@@ -501,22 +505,17 @@ impl MacOSWindow {
         // before anyone hears of the close.
         failure.contain(|| self.let_pointer_go());
 
-        // Untrack from the platform's window map here, on the owner thread the
-        // delegate notification runs on: the map holds the window strongly, so
-        // removing the entry lets the window drop (and so release its NSWindow
-        // and detach its bridge) as soon as the application drops its last
-        // handle; without it, every closed window stays pinned for the process
-        // lifetime.
-        //
-        // Removal precedes `dispatch_close()` so the closing window is already
-        // untracked when user close callbacks run. This ordering is safe here
-        // because the macOS map is private with no content readers: the early
-        // removal is observable only as the intended lifetime change. The
-        // removed entry drops at the end of this statement's scope, and the
+        // The loop holds the window strongly: until the window leaves, its
+        // NSWindow and its bridge outlive the application's last handle. It
+        // leaves before the close is dispatched, so what a close callback
+        // runs finds it gone: it owns no window opened from now on, and the
+        // loop does not count it among those that keep it running. The
         // delegate holds the window meanwhile.
-        let prev = self.windows_map.borrow_mut().remove(&self.native_key());
-        drop(prev);
-
+        drop(self.registry.remove(self.id));
+        // A closed window owes no attention.
+        attention::put_away(&self.attention, self.main, self.id);
+        self.dock.ask(self.main, None);
+        self.screen_on.let_go();
         failure.contain(|| {
             self.delivery.dispatch_close();
             tracing::debug!("Window closed");

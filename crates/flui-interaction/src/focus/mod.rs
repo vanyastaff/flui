@@ -18,6 +18,7 @@ pub use focus_scope::{
     NodeContext, ReadingOrderPolicy, RectProvider, ResolvedStep, TraversalDirection,
     TraversalEdgeBehavior, TraversalEntry,
 };
+pub(crate) use key_ledger::is_modifier;
 pub use manager::{
     FocusChangeCallback, FocusManager, GlobalKeyRegistration, GlobalKeyRegistrationError,
 };

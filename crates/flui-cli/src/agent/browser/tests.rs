@@ -10,8 +10,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use flui_protocol::endpoint::PolledStream;
-use flui_protocol::framing::LineReader;
-use flui_protocol::launch::{ENDPOINT_EXTRA, PAGE_LAUNCH_GLOBAL, TOKEN_EXTRA};
+use flui_protocol::framing::{BlobId, Frame, FrameReader, MAX_PAYLOAD};
+use flui_protocol::launch::PAGE_LAUNCH_GLOBAL;
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::Stream as _;
 
@@ -21,6 +21,11 @@ use super::*;
 use crate::agent::listener::polled;
 use crate::agent::{Endpoint, Session};
 use crate::testing::until_ready;
+
+/// The origin of the app whose page a tab of the test's own shows.
+fn app_origin() -> PageOrigin {
+    PageOrigin::of("http://127.0.0.1:8080/").expect("an http URL has an origin")
+}
 
 /// How long a test waits for a line or an end.
 const WAIT: Duration = Duration::from_secs(20);
@@ -174,21 +179,13 @@ fn a_late_release_that_never_answers_is_given_up() {
 }
 
 #[test]
-fn the_page_scripts_install_the_launch_and_report_by_connection() {
-    let preload = preload(&[(ENDPOINT_EXTRA, "__flui_agent"), (TOKEN_EXTRA, "a\"b")]);
+fn the_page_scripts_connect_to_the_app_and_report_by_connection() {
+    let connect = connect_function(&app_origin());
+    assert!(connect.contains("page.version !== 1"), "{connect}");
     assert!(
-        preload.contains(&format!("globalThis[\"{PAGE_LAUNCH_GLOBAL}\"]")),
-        "{preload}"
+        connect.contains(r#"location.origin !== "http://127.0.0.1:8080""#),
+        "another site is not connected to: {connect}"
     );
-    assert!(
-        preload.contains(r#""flui.agent.token":"a\"b""#),
-        "values are JSON: {preload}"
-    );
-    assert!(
-        preload.contains("globalThis.parent !== globalThis"),
-        "a frame is given no launch: {preload}"
-    );
-    assert!(connect_function().contains("page.version !== 1"));
 
     assert_eq!(
         read_report(r#"["7","{\"id\":1}"]"#),
@@ -207,7 +204,7 @@ fn the_endpoint_admits_the_current_user() {
     let (_dir, address) = crate::agent::private_endpoint("relay-acl").expect("an endpoint");
     let listener = crate::agent::listener::bind(&address).expect("binds private endpoint");
     let _client =
-        Stream::connect(crate::agent::client::name(&address).expect("a name")).expect("admitted");
+        Stream::connect(flui_driver::local_name(&address).expect("a name")).expect("admitted");
     drop(listener);
     #[cfg(windows)]
     {
@@ -267,6 +264,8 @@ struct Page {
     events_held: Option<mpsc::Receiver<()>>,
     /// Events the tab reports next.
     events: VecDeque<LinkEvent>,
+    /// How many waits for the tab's events ended with none: one for each turn of the relay.
+    turns: usize,
     /// Set: the browser went.
     gone: bool,
 }
@@ -310,7 +309,7 @@ impl BrowserLink for Tab {
             page.abandoned.extend(ids);
             return Ok(None);
         }
-        assert_eq!(function, connect_function());
+        assert_eq!(function, connect_function(&app_origin()));
         assert_eq!(args[0], PAGE_EXPORT);
         if page.connect_timeouts > 0 {
             page.connect_timeouts -= 1;
@@ -400,6 +399,7 @@ impl BrowserLink for Tab {
         if let Some(event) = page.events.pop_front() {
             return Ok(Some(event));
         }
+        page.turns += 1;
         drop(page);
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         Ok(None)
@@ -408,7 +408,7 @@ impl BrowserLink for Tab {
 
 /// A session's endpoint and the relay serving it for `link`.
 fn relayed(link: Box<dyn BrowserLink>) -> (tempfile::TempDir, Session, Relay) {
-    relayed_by(|endpoint| Relay::start(link, endpoint, PAGE_EXPORT.to_owned()))
+    relayed_by(|endpoint| Relay::start(link, endpoint, PAGE_EXPORT.to_owned(), &app_origin()))
 }
 
 /// [`relayed`], pausing `abandon_backoff` after the first unanswered try of an abandon.
@@ -416,7 +416,15 @@ fn relayed_with_backoff(
     link: Box<dyn BrowserLink>,
     abandon_backoff: Duration,
 ) -> (tempfile::TempDir, Session, Relay) {
-    relayed_by(|endpoint| Relay::serve(link, endpoint, PAGE_EXPORT.to_owned(), abandon_backoff))
+    relayed_by(|endpoint| {
+        Relay::serve(
+            link,
+            endpoint,
+            PAGE_EXPORT.to_owned(),
+            &app_origin(),
+            abandon_backoff,
+        )
+    })
 }
 
 /// A session's endpoint and the relay `start` serves it with.
@@ -437,7 +445,7 @@ fn relayed_by(
 /// timeout, so the stream is polled.
 struct Client {
     stream: PolledStream<Stream>,
-    reader: LineReader,
+    reader: FrameReader,
 }
 
 impl Client {
@@ -446,11 +454,11 @@ impl Client {
             panic!("a relayed session serves a local endpoint");
         };
         let stream =
-            Stream::connect(crate::agent::client::name(endpoint).expect("the endpoint is a name"))
+            Stream::connect(flui_driver::local_name(endpoint).expect("the endpoint is a name"))
                 .expect("the relay accepts");
         Self {
             stream: polled(stream).expect("non-blocking"),
-            reader: LineReader::new(1 << 20),
+            reader: FrameReader::new(1 << 20, MAX_PAYLOAD),
         }
     }
 
@@ -486,10 +494,18 @@ impl Client {
 
     /// The next line; `None` once the relay closed the connection.
     fn next(&mut self) -> Option<String> {
+        match self.next_frame()? {
+            Frame::Line(line) => Some(String::from_utf8(line).expect("UTF-8")),
+            payload @ Frame::Payload { .. } => panic!("a line comes next, not {payload:?}"),
+        }
+    }
+
+    /// The next frame; `None` once the relay closed the connection.
+    fn next_frame(&mut self) -> Option<Frame> {
         let mut chunk = [0_u8; 4096];
         loop {
-            if let Some(line) = self.reader.next_line().expect("a line within bounds") {
-                return Some(String::from_utf8(line).expect("UTF-8"));
+            if let Some(frame) = self.reader.next_frame().expect("a frame within bounds") {
+                return Some(frame);
             }
             match until_ready(WAIT, "line or end", || (&self.stream).read(&mut chunk)) {
                 Ok(0) | Err(_) => return None,
@@ -1203,6 +1219,72 @@ fn a_line_refused_by_a_broken_connection_closes_it() {
     assert_eq!(page(&state).closed, [id]);
 }
 
+/// A payload the page hands over as base64 reaches the client as the app's own bytes, in its
+/// place between the lines: the client reads one protocol, whatever carried it. The payload is
+/// longer than any line and holds every byte, a newline among them.
+#[test]
+fn a_payload_reaches_the_client_as_the_frame_it_is() {
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
+    let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
+    let (mut client, id) = carried(&state, &session);
+    let bytes: Vec<u8> = (0..2 << 20).map(|n: u32| n.to_le_bytes()[0]).collect();
+    let sent = [
+        Frame::Line(br#"{"id":1,"result":{}}"#.to_vec()),
+        Frame::Payload {
+            id: BlobId::new(1),
+            bytes,
+        },
+        Frame::Line(br#"{"id":2,"result":{}}"#.to_vec()),
+    ];
+    for frame in &sent {
+        let report = serde_json::json!([id, frame.clone().into_page_message()]).to_string();
+        page(&state).events.push_back(LinkEvent::Report(report));
+    }
+    for frame in sent {
+        let come = client.next_frame().expect("a frame");
+        assert!(come == frame, "a frame came apart on its way");
+    }
+}
+
+/// A payload reaches a client that reads in a few turns of the relay, whatever a socket holds at
+/// once. Fails if a turn writes one buffer and then waits: this payload is over a hundred
+/// of a Linux socket, and thousands of a macOS one or of a Windows pipe.
+#[test]
+fn a_payload_crosses_the_relay_in_a_few_turns() {
+    const PAYLOAD: usize = 32 << 20;
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
+    let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
+    let (client, id) = carried(&state, &session);
+    let payload = Frame::Payload {
+        id: BlobId::new(1),
+        bytes: vec![7; PAYLOAD],
+    };
+    let report = serde_json::json!([id, payload.clone().into_page_message()]).to_string();
+    let before = {
+        let mut page = page(&state);
+        page.events.push_back(LinkEvent::Report(report));
+        page.turns
+    };
+    let sent = payload.into_runs().concat();
+    let mut come = vec![0_u8; sent.len()];
+    let mut read = 0;
+    let deadline = Instant::now() + WAIT;
+    while read < come.len() {
+        match (&client.stream).read(&mut come[read..]) {
+            Ok(0) => panic!("the relay closed the client"),
+            Ok(more) => read += more,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "the payload did not come");
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("the relay closed the client: {error}"),
+        }
+    }
+    assert!(come == sent, "the payload came apart on its way");
+    let turns = page(&state).turns - before;
+    assert!(turns < 60, "{turns} turns");
+}
+
 /// A line the page reports after its own end is not the client's: it is dropped, even past what
 /// the relay keeps for a client, and the client reads what came before the end. Fails if such a
 /// line counts against the bound, which lets go of the client with the page's last line
@@ -1302,8 +1384,8 @@ fn is_closed(link: &mut dyn BrowserLink, remote: &Remote) -> bool {
 /// the page ends during its connect call is never recorded. IDs that are no number keep the
 /// reports of these connections from reaching any client of the relay that takes the link
 /// next.
-fn the_relay_functions_run_in_the_page(link: &mut dyn BrowserLink) {
-    let connect = connect_function();
+fn the_relay_functions_run_in_the_page(link: &mut dyn BrowserLink, origin: &PageOrigin) {
+    let connect = connect_function(origin);
     let by = || Instant::now() + WAIT;
     let deadline = by();
     let made_before = loop {
@@ -1382,6 +1464,87 @@ fn the_relay_functions_run_in_the_page(link: &mut dyn BrowserLink) {
     {}
 }
 
+/// Another site's page, with an export of the app's name that would take a client's lines.
+const OTHER_PAGE: &str = r"<!doctype html>
+<html><body><script>
+  globalThis.__flui_agent = { version: 1, connect() { return { send() {}, close() {} }; } };
+</script></body></html>
+";
+
+/// Throws while the tab does not show a page with an export at the origin it is given.
+const SHOWS_FUNCTION: &str = "(origin, name) => { \
+    if (location.origin !== origin || globalThis[name] === undefined) { \
+    throw new Error(`the tab is at ${location.href}`); } }";
+
+/// Waits until the tab shows the page at `url`, with its export.
+fn shows(link: &mut dyn BrowserLink, url: &str) {
+    let by = || Instant::now() + WAIT;
+    let origin = PageOrigin::of(url).expect("a page's URL");
+    let deadline = by();
+    // A call made while one document replaces the other goes with the one it reached.
+    while let Err(error) = link.call(SHOWS_FUNCTION, &[origin.as_str(), PAGE_EXPORT], by()) {
+        assert!(Instant::now() < deadline, "{url} was not shown: {error}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Sends the tab to `url` as a link of its page would, and waits for the page there.
+fn follows_a_link(link: &mut dyn BrowserLink, url: &str) {
+    link.call(
+        "(url) => { location.href = url; }",
+        &[url],
+        Instant::now() + WAIT,
+    )
+    .expect("the page follows the link");
+    shows(link, url);
+}
+
+/// A tab that left the app for the page at `elsewhere` finds neither the app's launch nor a
+/// connection there, and is given both again back at `app`.
+fn another_site_is_given_nothing(link: &mut dyn BrowserLink, app: &str, elsewhere: &str) {
+    let by = || Instant::now() + WAIT;
+    let origin = PageOrigin::of(app).expect("the app's URL");
+    shows(link, app);
+    follows_a_link(link, elsewhere);
+    link.call(
+        "(launch) => { if (launch in globalThis) { throw new Error('the launch is here'); } }",
+        &[PAGE_LAUNCH_GLOBAL],
+        by(),
+    )
+    .expect("another site is given no launch");
+    assert_eq!(
+        link.call(&connect_function(&origin), &[PAGE_EXPORT, "stray"], by()),
+        Ok(None),
+        "another site's export is not connected to"
+    );
+    follows_a_link(link, app);
+
+    // Going back loads the app anew, launch and all: a document brought back as it was left would
+    // show the relay no navigation.
+    link.call("() => { globalThis.left = true; }", &[], by())
+        .expect("the app's page is marked");
+    follows_a_link(link, elsewhere);
+    // The document goes while the call is answered, so its answer says nothing.
+    let _ = link.call("() => { history.back(); }", &[], by());
+    shows(link, app);
+    link.call(
+        "() => { if (globalThis.left) { throw new Error('the page was kept'); } }",
+        &[],
+        by(),
+    )
+    .expect("the app's page was loaded again");
+}
+
+/// Half a surrogate pair in what a page logs, which no JSON reader takes for a string, does not end
+/// the link.
+fn a_page_logs_half_a_character(link: &mut dyn BrowserLink) {
+    let by = || Instant::now() + WAIT;
+    link.call("() => { console.log('\\ud83d'); }", &[], by())
+        .expect("the page logs it");
+    link.call("() => {}", &[], by())
+        .expect("the link goes on after it");
+}
+
 /// The browser `variable` names, or the first of `commands` on `PATH`.
 fn installed_browser(variable: &str, commands: &[&str]) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(variable).filter(|path| !path.is_empty()) {
@@ -1415,27 +1578,40 @@ fn start_browser(executable: &Path, dialect: Dialect) -> (LaunchedBrowser, Box<d
     }
 }
 
-fn drives_a_page(executable: &Path, dialect: Dialect) {
-    let site = tempfile::tempdir().expect("a site directory");
-    std::fs::write(site.path().join("index.html"), APP_PAGE).expect("the page is written");
-    let server = crate::serve::DevServer::start(
-        site.path().to_path_buf(),
+/// The site in `directory`, at an origin of its own.
+fn serving(directory: &Path) -> crate::serve::DevServer {
+    crate::serve::DevServer::start(
+        directory.to_path_buf(),
         0,
         crate::build::web_page::BaseHref::root(),
     )
-    .expect("the dev server starts");
-    let (browser, mut link) = start_browser(executable, dialect);
+    .expect("the dev server starts")
+}
+
+fn drives_a_page(executable: &Path, dialect: Dialect) {
+    let site = tempfile::tempdir().expect("a site directory");
+    std::fs::write(site.path().join("index.html"), APP_PAGE).expect("the page is written");
+    let server = serving(site.path());
+    let other = tempfile::tempdir().expect("another site's directory");
+    std::fs::write(other.path().join("index.html"), OTHER_PAGE).expect("the page is written");
+    let elsewhere = serving(other.path());
+    let (mut browser, mut link) = start_browser(executable, dialect);
 
     let project = tempfile::tempdir().expect("a project directory");
     let session = Session::create_relayed(project.path(), None, Some(project.path()), PAGE_EXPORT)
         .expect("a relayed session");
-    link.open(&preload(&session.page_launch()), &server.url())
+    let launch = session.next_run();
+    let origin = PageOrigin::of(&server.url()).expect("the dev server's origin");
+    link.open(&preload(&origin, &launch.values()), &server.url())
         .expect("the page opens");
-    the_relay_functions_run_in_the_page(&mut *link);
+    another_site_is_given_nothing(&mut *link, &server.url(), &elsewhere.url());
+    a_page_logs_half_a_character(&mut *link);
+    the_relay_functions_run_in_the_page(&mut *link, &origin);
     let Endpoint::Local(endpoint) = &session.credentials().endpoint else {
         panic!("a relayed session serves a local endpoint");
     };
-    let _relay = Relay::start(link, endpoint, PAGE_EXPORT.to_owned()).expect("the relay starts");
+    let relay =
+        Relay::start(link, endpoint, PAGE_EXPORT.to_owned(), &origin).expect("the relay starts");
     let token = session.credentials().token.clone();
 
     let mut client = Client::connect(&session);
@@ -1456,6 +1632,16 @@ fn drives_a_page(executable: &Path, dialect: Dialect) {
         Some(format!("after:{token}")),
         "the reloaded page was given its launch again"
     );
+
+    // The relay held the pipes: a piped browser goes with them, as it does when the command dies.
+    drop(relay);
+    if cfg!(unix) && dialect == Dialect::Cdp {
+        let deadline = Instant::now() + WAIT;
+        while !browser.has_ended() {
+            assert!(Instant::now() < deadline, "the browser outlived its pipes");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 
     let profile = browser.profile().to_path_buf();
     drop(browser);

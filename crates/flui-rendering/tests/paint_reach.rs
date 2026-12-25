@@ -15,13 +15,15 @@ use std::sync::{
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect, Size};
 use flui_foundation::{Leaf, RenderId, Variable};
 use flui_layer::LayerLink;
-use flui_layer::{Layer, LayerTree};
+use flui_layer::{Entry, LayerTree};
 use flui_objects::{
-    RenderAnnotatedRegion, RenderBackdropFilter, RenderClipRect, RenderFollowerLayer,
+    RectClip, RenderAnnotatedRegion, RenderBackdropFilter, RenderClipRect, RenderFollowerLayer,
     RenderLeaderLayer, RenderOpacity, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
 };
-use flui_painting::paint::{Clip, ImageFilter, Paint, Shader};
+use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Shader};
 use flui_painting::styling::Color;
+use flui_painting::{Canvas, DrawOp};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -29,21 +31,26 @@ use flui_rendering::{
     parent_data::BoxParentData,
     pipeline::PipelineOwner,
     testing::{
-        RenderLabelRegistry, SceneHost, TreeNode, box_node, inspect, tree, update_render_object,
+        DrawList, RenderLabelRegistry, SceneHost, TreeNode, box_node, inspect, tree,
+        update_render_object,
     },
     traits::{PaintEffects, PaintTransform, RenderBox},
 };
 
-const STRIPS: usize = 5;
-const STRIP_LABELS: [&str; STRIPS] = ["strip0", "strip1", "strip2", "strip3", "strip4"];
-const STRIP_HEIGHT: f64 = 20.0;
+pub(crate) const STRIPS: usize = 5;
+pub(crate) const STRIP_LABELS: [&str; 8] = [
+    "strip0", "strip1", "strip2", "strip3", "strip4", "strip5", "strip6", "strip7",
+];
+/// Labels for what a test wraps each strip in.
+pub(crate) const ROW_LABELS: [&str; STRIPS] = ["row0", "row1", "row2", "row3", "row4"];
+pub(crate) const STRIP_HEIGHT: f64 = 20.0;
 
-/// What [`pictures`] answers for a picture that fills its canvas.
+/// What [`Stage::drawn`] answers for a fill of the whole canvas.
 const FLOOD: Rect<f64> = Rect::from_ltrb(0.0, 0.0, f64::INFINITY, f64::INFINITY);
 
 /// Where a [`Window`] paints its children relative to its clip.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Shape {
+pub(crate) enum Shape {
     /// Every child inside the clip.
     Plain,
     /// The clip is a rounded rect.
@@ -62,20 +69,20 @@ enum Shape {
 
 /// Clips its children to its 100 x 50 box and paints child `i` at `i * pitch - scroll`.
 #[derive(Debug)]
-struct Window {
-    scroll: f64,
-    clip: Clip,
-    shape: Shape,
-    pitch: f64,
+pub(crate) struct Window {
+    pub(crate) scroll: f64,
+    pub(crate) clip: Clip,
+    pub(crate) shape: Shape,
+    pub(crate) pitch: f64,
     /// The least height asked of the last child.
-    stretch: f64,
+    pub(crate) stretch: f64,
     /// How far above the window's top a child painted twice is painted to show: the
     /// distance its ink lies below its box.
-    lift: f64,
+    pub(crate) lift: f64,
 }
 
 impl Window {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             scroll: 0.0,
             clip: Clip::HardEdge,
@@ -86,7 +93,7 @@ impl Window {
         }
     }
 
-    fn shaped(shape: Shape) -> Self {
+    pub(crate) fn shaped(shape: Shape) -> Self {
         Self {
             shape,
             ..Self::new()
@@ -188,22 +195,26 @@ impl RenderBox for Window {
 /// A 100 x 20 strip that counts its paints and draws `rise` px above its box, and as much
 /// higher as its constraints made it taller than 20.
 #[derive(Debug)]
-struct Strip {
-    paints: Arc<AtomicUsize>,
-    rise: f64,
+pub(crate) struct Strip {
+    pub(crate) paints: Arc<AtomicUsize>,
+    pub(crate) rise: f64,
     /// Whether it draws where the content starts, not at its own origin: it sets the
     /// canvas transform to the identity first.
-    unplaced: bool,
+    pub(crate) unplaced: bool,
     /// How far below its box it draws.
-    sunk: f64,
+    pub(crate) sunk: f64,
     /// Whether the paint reads its paint anchor.
-    anchored: bool,
+    pub(crate) anchored: bool,
     /// Whether the paint fills the whole canvas instead of its rect.
-    flood: bool,
-    /// Whether the strip rises by 30 px for each unit of the pixel ratio above 1.
-    by_ratio: bool,
+    pub(crate) flood: bool,
+    /// Whether it clips what it draws to its own box.
+    pub(crate) clipped: bool,
     /// Whether the paint panics.
-    panics: bool,
+    pub(crate) fails: bool,
+    /// Whether the strip rises by 30 px for each unit of the pixel ratio above 1.
+    pub(crate) by_ratio: bool,
+    /// The rise it states the bound of its drawing by, right or wrong.
+    pub(crate) stated: Option<f64>,
 }
 
 impl flui_foundation::inspect::Inspect for Strip {
@@ -227,7 +238,7 @@ impl RenderBox for Strip {
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
         self.paints.fetch_add(1, Ordering::Relaxed);
-        assert!(!self.panics, "the fixture's paint panics");
+        assert!(!self.fails, "this strip cannot paint");
         if self.anchored {
             let _ = ctx.paint_anchor();
         }
@@ -240,14 +251,24 @@ impl RenderBox for Strip {
         } else {
             self.rise
         } + (ctx.size().height - STRIP_HEIGHT);
-        if self.flood {
-            ctx.canvas().draw_paint(&paint);
+        let risen =
+            |rise: f64| Rect::from_ltrb(0.0, self.sunk - rise, 100.0, self.sunk + STRIP_HEIGHT);
+        let draw = |canvas: &mut Canvas, paint: &Paint| {
+            if self.clipped {
+                canvas.clip_rect(Rect::from_ltrb(0.0, 0.0, 100.0, STRIP_HEIGHT));
+            }
+            if self.flood {
+                canvas.draw_paint(paint);
+            } else {
+                canvas.draw_rect(risen(rise), paint);
+            }
+        };
+        if let Some(stated) = self.stated {
+            // A blend mode whose ink a debug build does not judge, so that a wrong bound stands.
+            let paint = paint.with_blend_mode(BlendMode::Src);
+            ctx.draw_within(risen(stated), |canvas| draw(canvas, &paint));
         } else {
-            let sunk = self.sunk;
-            ctx.canvas().draw_rect(
-                Rect::from_ltrb(0.0, sunk - rise, 100.0, sunk + STRIP_HEIGHT),
-                &paint,
-            );
+            draw(ctx.canvas(), &paint);
         }
     }
 
@@ -258,13 +279,13 @@ impl RenderBox for Strip {
 
 /// The strips of one stage, each with the count of its paints.
 #[derive(Default)]
-struct Strips {
+pub(crate) struct Strips {
     paints: Vec<Arc<AtomicUsize>>,
 }
 
 impl Strips {
     /// The next strip, labelled by its number.
-    fn next(&mut self) -> TreeNode {
+    pub(crate) fn next(&mut self) -> TreeNode {
         let count = Arc::new(AtomicUsize::new(0));
         let label = STRIP_LABELS[self.paints.len()];
         self.paints.push(Arc::clone(&count));
@@ -275,28 +296,30 @@ impl Strips {
             unplaced: false,
             anchored: false,
             flood: false,
+            clipped: false,
+            fails: false,
             by_ratio: false,
-            panics: false,
+            stated: None,
         })
         .label(label)
     }
 }
 
 /// A mounted window over strips and the scene it paints into.
-struct Stage {
-    owner: PipelineOwner,
+pub(crate) struct Stage {
+    pub(crate) owner: PipelineOwner,
     scene: SceneHost,
-    window: RenderId,
-    strips: Vec<RenderId>,
-    paints: Vec<Arc<AtomicUsize>>,
-    labels: RenderLabelRegistry,
+    pub(crate) window: RenderId,
+    pub(crate) strips: Vec<RenderId>,
+    pub(crate) paints: Vec<Arc<AtomicUsize>>,
+    pub(crate) labels: RenderLabelRegistry,
     /// How often the owner asked its host for a frame.
     wakes: Arc<AtomicUsize>,
 }
 
 impl Stage {
     /// Mounts `window` over [`STRIPS`] strips, strip `i` given by `strip(i, node)`.
-    fn mount(window: Window, strip: impl Fn(usize, TreeNode) -> TreeNode) -> Self {
+    pub(crate) fn mount(window: Window, strip: impl Fn(usize, TreeNode) -> TreeNode) -> Self {
         let mut strips = Strips::default();
         let mut root = box_node(window).label("window");
         for i in 0..STRIPS {
@@ -305,8 +328,18 @@ impl Stage {
         Self::of(root, strips)
     }
 
+    /// Mounts `window` over [`STRIPS`] rows that hold no strip, row `i` given by `row(i)` and
+    /// labelled by [`ROW_LABELS`].
+    pub(crate) fn of_rows(window: Window, row: impl Fn(usize) -> TreeNode) -> Self {
+        let mut root = box_node(window).label("window");
+        for (i, label) in ROW_LABELS.into_iter().enumerate() {
+            root = root.child(row(i).label(label));
+        }
+        Self::of(root, Strips::default())
+    }
+
     /// Mounts `root`, whose window is labelled `window`, over the strips `strips` handed out.
-    fn of(root: TreeNode, strips: Strips) -> Self {
+    pub(crate) fn of(root: TreeNode, strips: Strips) -> Self {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let wakes = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&wakes);
@@ -331,49 +364,94 @@ impl Stage {
         }
     }
 
-    fn plain(window: Window) -> Self {
+    pub(crate) fn plain(window: Window) -> Self {
         Self::mount(window, |_, strip| strip)
     }
 
     /// Runs a frame and returns its layer tree.
-    fn tree(&mut self) -> LayerTree {
+    pub(crate) fn tree(&mut self) -> LayerTree {
         self.scene
             .run_frame(&mut self.owner)
             .expect("the frame succeeds")
             .expect("the frame paints")
     }
 
-    /// Runs a frame and returns the bounds of the scene's pictures, in paint order.
-    fn frame(&mut self) -> Vec<Rect<f64>> {
-        pictures(&self.tree())
+    /// Runs a frame and returns what it drew: see [`Self::drawn`].
+    pub(crate) fn frame(&mut self) -> Vec<Rect<f64>> {
+        let _ = self.tree();
+        self.drawn()
+    }
+
+    /// Where every rect the scene holds stands in the window, in logical pixels and in paint
+    /// order, and [`FLOOD`] for a fill of the whole canvas.
+    pub(crate) fn drawn(&self) -> Vec<Rect<f64>> {
+        let ratio = 1.0 / self.owner.device_pixel_ratio().get();
+        let logical = Matrix4::scaling(ratio, ratio, 1.0);
+        self.draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Rect { rect, .. } => {
+                    Some(logical.transform_rect(&command.transform.transform_rect(rect)))
+                }
+                DrawOp::Paint { .. } => Some(FLOOD),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every draw command the scene holds, in paint order.
+    pub(crate) fn draw_list(&self) -> DrawList {
+        DrawList::of_scene(Some(self.scene.version()), |_| true)
+    }
+
+    /// How many nodes the scene holds.
+    pub(crate) fn scene_nodes(&self) -> usize {
+        self.scene.version().len()
+    }
+
+    /// The painter and the ordinal of each chunk, and of each effect (`true`), of the frame's own
+    /// content, in paint order.
+    pub(crate) fn entries(&self) -> Vec<(RenderId, u32, bool)> {
+        let frame = self.owner.scene_frame_node().expect("a frame was painted");
+        let node = self.scene.version().node(frame);
+        node.expect("the scene holds the frame")
+            .content()
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Chunk { chunk, .. } => Some((chunk.owner(), chunk.ordinal(), false)),
+                Entry::Effect { owner, ordinal, .. } => Some((*owner, *ordinal, true)),
+                Entry::Slot { .. } => None,
+            })
+            .collect()
     }
 
     fn wakes(&self) -> usize {
         self.wakes.load(Ordering::Relaxed)
     }
 
-    fn paints(&self) -> Vec<usize> {
+    pub(crate) fn paints(&self) -> Vec<usize> {
         self.paints
             .iter()
             .map(|count| count.load(Ordering::Relaxed))
             .collect()
     }
 
-    fn update_window(&mut self, update: impl FnOnce(&mut Window)) {
+    pub(crate) fn update_window(&mut self, update: impl FnOnce(&mut Window)) {
         update_render_object::<Window>(&mut self.owner, self.window, |window| {
             update(window);
             RenderUpdateImpact::PAINT
         });
     }
 
-    fn set_sunk(&mut self, strip: usize, sunk: f64) {
+    pub(crate) fn set_sunk(&mut self, strip: usize, sunk: f64) {
         update_render_object::<Strip>(&mut self.owner, self.strips[strip], |strip| {
             strip.sunk = sunk;
             RenderUpdateImpact::PAINT
         });
     }
 
-    fn set_rise(&mut self, strip: usize, rise: f64) {
+    pub(crate) fn set_rise(&mut self, strip: usize, rise: f64) {
         update_render_object::<Strip>(&mut self.owner, self.strips[strip], |strip| {
             strip.rise = rise;
             RenderUpdateImpact::PAINT
@@ -381,27 +459,8 @@ impl Stage {
     }
 }
 
-/// The bounds of every picture under `tree`'s root, in paint order.
-fn pictures(tree: &LayerTree) -> Vec<Rect<f64>> {
-    fn walk(tree: &LayerTree, id: flui_foundation::LayerId, out: &mut Vec<Rect<f64>>) {
-        let node = tree
-            .get(id)
-            .expect("every id in this walk came from the tree");
-        if let Layer::Picture(picture) = node.layer() {
-            // A picture without bounds fills its canvas: `FLOOD` stands for it.
-            out.push(picture.picture().bounds().unwrap_or(FLOOD));
-        }
-        for &child in node.children() {
-            walk(tree, child, out);
-        }
-    }
-    let mut out = Vec::new();
-    walk(tree, tree.root(), &mut out);
-    out
-}
-
 /// The bounds of strip `i` painted under `scroll`.
-fn strip_at(i: u32, scroll: f64) -> Rect<f64> {
+pub(crate) fn strip_at(i: u32, scroll: f64) -> Rect<f64> {
     let top = f64::from(i) * STRIP_HEIGHT - scroll;
     Rect::from_ltrb(0.0, top, 100.0, top + STRIP_HEIGHT)
 }
@@ -462,8 +521,9 @@ pub(crate) fn a_scroll_brings_in_what_was_left_out_and_leaves_out_what_it_hides(
     );
 }
 
-/// A hidden strip that owes a paint is painted, since its reach may have changed: one that
-/// now reaches into the clip joins the scene, and one that still does not is taken out again.
+/// A hidden strip that owes a paint is measured, since its reach may have changed: one that
+/// now reaches into the clip is painted and joins the scene, and one that still does not
+/// stays out of it.
 pub(crate) fn a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reaches_the_clip() {
     let mut stage = Stage::plain(Window::new());
     let _ = stage.frame();
@@ -480,7 +540,11 @@ pub(crate) fn a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reache
         ],
         "strip 3 now draws from y = 30, inside the clip",
     );
-    assert_eq!(stage.paints()[3], 2);
+    assert_eq!(
+        stage.paints()[3],
+        3,
+        "its box is still below the clip, so it was measured and then painted"
+    );
 
     stage.set_rise(3, 5.0);
     assert_eq!(
@@ -488,17 +552,13 @@ pub(crate) fn a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reache
         vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)],
         "drawing from y = 55, strip 3 is below the clip again and leaves the scene",
     );
-    assert_eq!(
-        stage.paints()[3],
-        3,
-        "it was painted to learn that, then left out"
-    );
+    assert_eq!(stage.paints()[3], 4, "it was measured to learn that");
 
     stage.owner.mark_needs_paint(stage.window);
     let _ = stage.frame();
     assert_eq!(
         stage.paints()[3],
-        3,
+        4,
         "and its new reach is the one the next paint reads",
     );
 }
@@ -506,7 +566,7 @@ pub(crate) fn a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reache
 /// Wraps the last strip in a repaint boundary.
 fn last_in_a_boundary(i: usize, strip: TreeNode) -> TreeNode {
     if i == STRIPS - 1 {
-        box_node(RenderRepaintBoundary::new()).child(strip)
+        box_node(Mounted::new(RenderRepaintBoundary)).child(strip)
     } else {
         strip
     }
@@ -515,7 +575,7 @@ fn last_in_a_boundary(i: usize, strip: TreeNode) -> TreeNode {
 /// Wraps the third strip, the one the window's clip cuts in half, in a repaint boundary.
 fn cut_in_a_boundary(i: usize, strip: TreeNode) -> TreeNode {
     if i == 2 {
-        box_node(RenderRepaintBoundary::new()).child(strip)
+        box_node(Mounted::new(RenderRepaintBoundary)).child(strip)
     } else {
         strip
     }
@@ -523,10 +583,10 @@ fn cut_in_a_boundary(i: usize, strip: TreeNode) -> TreeNode {
 
 /// A pitch that puts every strip but the first farther below the clip than a repaint
 /// boundary keeps its layer: 250 px, a viewport's default cache extent.
-const FAR: f64 = 400.0;
+pub(crate) const FAR: f64 = 400.0;
 
 /// A window whose strips stand [`FAR`] apart.
-fn far() -> Window {
+pub(crate) fn far() -> Window {
     Window {
         pitch: FAR,
         ..Window::new()
@@ -561,12 +621,12 @@ pub(crate) fn a_hidden_repaint_boundary_is_left_out_with_its_layer() {
         "only the root's layer: {:?}",
         inspect::layer_structure_with_depth(&tree),
     );
-    assert_eq!(pictures(&tree), vec![far_at(0, 0.0)]);
+    assert_eq!(stage.drawn(), vec![far_at(0, 0.0)]);
 
     stage.update_window(|window| window.scroll = 4.0 * FAR);
     let tree = stage.tree();
     assert_eq!(layers_of(&tree, "Offset"), 2, "the boundary is in view");
-    let scrolled = pictures(&tree);
+    let scrolled = stage.drawn();
     assert_eq!(
         scrolled,
         vec![strip_at(0, 0.0)],
@@ -588,7 +648,7 @@ pub(crate) fn a_hidden_repaint_boundary_is_left_out_with_its_layer() {
         1,
         "scrolled back, it is left out again"
     );
-    assert_eq!(pictures(&tree), vec![far_at(0, 0.0)]);
+    assert_eq!(stage.drawn(), vec![far_at(0, 0.0)]);
 }
 
 /// A change inside a repaint boundary that was left out is painted by the window above it,
@@ -617,7 +677,7 @@ pub(crate) fn a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent
     );
     let mut first = Stage::mount(far(), last_in_a_boundary);
     first.set_rise(4, 1580.0);
-    assert_eq!(pictures(&tree), first.frame());
+    assert_eq!(stage.drawn(), first.frame());
 }
 
 /// A repaint boundary painted twice in one content, hidden at one place and shown at the
@@ -632,8 +692,9 @@ pub(crate) fn a_boundary_left_out_at_one_place_is_placed_at_another() {
             "{shape:?}: the boundary is placed where it shows: {:?}",
             inspect::layer_structure_with_depth(&tree),
         );
+        let shown = stage.drawn();
         assert_eq!(
-            pictures(&tree),
+            shown,
             vec![
                 strip_at(0, 0.0),
                 strip_at(1, 0.0),
@@ -643,25 +704,16 @@ pub(crate) fn a_boundary_left_out_at_one_place_is_placed_at_another() {
             "{shape:?}",
         );
         stage.owner.mark_needs_paint(stage.window);
-        assert_eq!(
-            pictures(&stage.tree()),
-            pictures(&tree),
-            "{shape:?}, repainted"
-        );
+        assert_eq!(stage.frame(), shown, "{shape:?}, repainted");
 
         // A change inside it, painted by the frame that places it twice, shows: the serve
         // at the hidden place spent the strip's paint flag, so the serve that places it
         // keeps none of its old chunks.
         stage.set_rise(STRIPS - 1, 5.0);
         stage.owner.mark_needs_paint(stage.window);
-        let tree = stage.tree();
         let mut first = Stage::mount(Window::shaped(shape), last_in_a_boundary);
         first.set_rise(STRIPS - 1, 5.0);
-        assert_eq!(
-            pictures(&tree),
-            pictures(&first.tree()),
-            "{shape:?}, changed inside"
-        );
+        assert_eq!(stage.frame(), first.frame(), "{shape:?}, changed inside");
     }
 }
 
@@ -671,9 +723,9 @@ pub(crate) fn a_boundary_left_out_at_one_place_is_placed_at_another() {
 pub(crate) fn a_row_whose_boundary_moved_its_ink_is_walked_again() {
     let row = |i: usize, strip: TreeNode| {
         if i == 0 {
-            box_node(RenderOpacity::new(1.0)).child(
-                box_node(RenderRepaintBoundary::new())
-                    .child(box_node(RenderRepaintBoundary::new()).child(strip)),
+            box_node(Mounted::new(RenderOpacity::new(1.0))).child(
+                box_node(Mounted::new(RenderRepaintBoundary))
+                    .child(box_node(Mounted::new(RenderRepaintBoundary)).child(strip)),
             )
         } else {
             strip
@@ -700,7 +752,7 @@ pub(crate) fn a_row_whose_boundary_moved_its_ink_is_walked_again() {
     );
     first.set_sunk(0, 1000.0);
     let expected = first.tree();
-    assert_eq!(pictures(&tree), pictures(&expected));
+    assert_eq!(stage.drawn(), first.drawn());
     assert_eq!(
         inspect::layer_structure_with_depth(&tree),
         inspect::layer_structure_with_depth(&expected),
@@ -724,8 +776,7 @@ pub(crate) fn a_boundary_whose_ink_leaves_the_clip_is_left_out_by_the_next_frame
     let tree = stage.tree();
     let mut first = Stage::mount(Window::new(), cut_in_a_boundary);
     first.set_sunk(2, 400.0);
-    let expected = first.tree();
-    assert_eq!(pictures(&tree), pictures(&expected));
+    assert_eq!(stage.drawn(), first.frame());
     assert_eq!(
         layers_of(&tree, "Offset"),
         1,
@@ -738,7 +789,7 @@ pub(crate) fn a_boundary_whose_ink_leaves_the_clip_is_left_out_by_the_next_frame
     let tree = stage.tree();
     assert_eq!(layers_of(&tree, "Offset"), 2);
     let mut first = Stage::mount(Window::new(), cut_in_a_boundary);
-    assert_eq!(pictures(&tree), first.frame());
+    assert_eq!(stage.drawn(), first.frame());
 }
 
 /// A window that repaints in the frame a boundary under it changes places the boundary by
@@ -763,27 +814,16 @@ pub(crate) fn a_boundary_that_changes_with_its_parent_is_placed_by_its_new_reach
         );
         first.set_sunk(2, sunk);
         let expected = first.tree();
-        assert_eq!(
-            pictures(&tree),
-            pictures(&expected),
-            "scroll {scroll}, sunk {sunk}",
-        );
+        assert_eq!(stage.drawn(), first.drawn(), "scroll {scroll}, sunk {sunk}");
         assert_eq!(
             layers_of(&tree, "Offset"),
             layers_of(&expected, "Offset"),
             "scroll {scroll}, sunk {sunk}",
         );
         // A frame the change asked for, if any, keeps that scene.
-        if let Some(settled) = stage
-            .scene
-            .run_frame(&mut stage.owner)
-            .expect("the frame succeeds")
-        {
-            assert_eq!(
-                pictures(&settled),
-                pictures(&expected),
-                "scroll {scroll}, sunk {sunk}",
-            );
+        let settled = stage.scene.run_frame(&mut stage.owner);
+        if settled.expect("the frame succeeds").is_some() {
+            assert_eq!(stage.drawn(), first.drawn(), "scroll {scroll}, sunk {sunk}");
         }
     }
 }
@@ -817,7 +857,7 @@ pub(crate) fn a_clip_that_does_not_bound_the_children_hides_none_of_them() {
 pub(crate) fn a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view() {
     let mut stage = Stage::mount(Window::new(), |i, strip| {
         if i == 4 {
-            box_node(RenderOpacity::new(0.5))
+            box_node(Mounted::new(RenderOpacity::new(0.5)))
                 .label("opacity")
                 .child(strip)
         } else {
@@ -831,7 +871,9 @@ pub(crate) fn a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_vie
         .labels
         .get("opacity")
         .expect("the opacity is labelled");
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.25))
+    });
     assert_eq!(
         stage.frame(),
         shown,
@@ -853,11 +895,13 @@ pub(crate) fn a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_vie
         "in view, strip 4 is painted under the opacity it was last given",
     );
     assert_eq!(
-        pictures(&tree),
+        stage.drawn(),
         vec![strip_at(2, 45.0), strip_at(3, 45.0), strip_at(4, 45.0)],
     );
 
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.75));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.75))
+    });
     let tree = stage
         .scene
         .run_frame(&mut stage.owner)
@@ -874,7 +918,7 @@ pub(crate) fn a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_vie
 }
 
 /// How many layers of `kind` the tree holds.
-fn layers_of(tree: &LayerTree, kind: &str) -> usize {
+pub(crate) fn layers_of(tree: &LayerTree, kind: &str) -> usize {
     inspect::layer_structure_with_depth(tree)
         .iter()
         .filter(|(_, layer)| *layer == kind)
@@ -949,7 +993,7 @@ fn a_layer_update_below_a_hidden_child_is_served(route: Route) {
         let strip = strips.next();
         window = window.child(if i == 4 {
             box_node(Tight::default()).child(
-                box_node(RenderOpacity::new(0.5))
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
                     .label("opacity")
                     .child(strip),
             )
@@ -957,7 +1001,10 @@ fn a_layer_update_below_a_hidden_child_is_served(route: Route) {
             strip
         });
     }
-    let mut stage = Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips);
+    let mut stage = Stage::of(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+        strips,
+    );
     let shown = vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
     assert_eq!(stage.frame(), shown);
     assert_eq!(stage.paints(), [1, 1, 1, 1, 1]);
@@ -968,8 +1015,8 @@ fn a_layer_update_below_a_hidden_child_is_served(route: Route) {
         .expect("the opacity is labelled");
     for (alpha, paints) in [(0.25, 2), (0.75, 3)] {
         let wakes = stage.wakes();
-        update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| {
-            let impact = o.set_opacity(alpha);
+        update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+            let impact = o.update(&mut RenderOpacity::new(alpha));
             if route == Route::Update {
                 impact
             } else {
@@ -1040,8 +1087,10 @@ fn nested_with(outer: Window, inner: Window, strip: impl Fn(usize, TreeNode) -> 
         unplaced: false,
         anchored: false,
         flood: false,
+        clipped: false,
+        fails: false,
         by_ratio: false,
-        panics: false,
+        stated: None,
     }));
     Stage::of(root, strips)
 }
@@ -1053,7 +1102,7 @@ pub(crate) fn a_clipped_subtree_reaches_as_far_as_its_clip() {
     let mut stage = nested(Window::new(), Window::new());
     let tree = stage.tree();
     assert_eq!(
-        pictures(&tree),
+        stage.drawn(),
         vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)],
         "the inner window is in view, so its visible strips are in the scene",
     );
@@ -1064,7 +1113,7 @@ pub(crate) fn a_clipped_subtree_reaches_as_far_as_its_clip() {
     // 0..40; its clip hides them, so the whole window is left out with its clip layer.
     stage.update_window(|window| window.scroll = 60.0);
     let tree = stage.tree();
-    assert_eq!(pictures(&tree), vec![strip_at(0, 0.0)]);
+    assert_eq!(stage.drawn(), vec![strip_at(0, 0.0)]);
     assert_eq!(
         layers_of(&tree, "ClipRect"),
         1,
@@ -1079,7 +1128,7 @@ pub(crate) fn a_clipped_subtree_reaches_as_far_as_its_clip() {
 pub(crate) fn a_hidden_row_that_holds_a_repaint_boundary_is_left_out_whole() {
     let first_in_a_boundary = |i: usize, strip: TreeNode| {
         if i == 0 {
-            box_node(RenderRepaintBoundary::new()).child(strip)
+            box_node(Mounted::new(RenderRepaintBoundary)).child(strip)
         } else {
             strip
         }
@@ -1096,7 +1145,7 @@ pub(crate) fn a_hidden_row_that_holds_a_repaint_boundary_is_left_out_whole() {
     // boundary keeps its layer.
     stage.update_window(|window| window.scroll = 700.0);
     let tree = stage.tree();
-    assert_eq!(pictures(&tree), Vec::<Rect<f64>>::new());
+    assert_eq!(stage.drawn(), Vec::<Rect<f64>>::new());
     assert_eq!(
         layers_of(&tree, "Offset"),
         1,
@@ -1134,7 +1183,7 @@ pub(crate) fn a_hidden_row_that_holds_a_repaint_boundary_is_left_out_whole() {
         "scrolled back, the boundary is placed again"
     );
     assert_eq!(
-        pictures(&tree),
+        stage.drawn(),
         vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)],
     );
 }
@@ -1291,8 +1340,8 @@ pub(crate) fn a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_chi
 pub(crate) fn a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it() {
     let mut stage = Stage::mount(far(), |i, strip| {
         if i == 4 {
-            box_node(RenderOpacity::new(0.5))
-                .child(box_node(RenderRepaintBoundary::new()).child(strip))
+            box_node(Mounted::new(RenderOpacity::new(0.5)))
+                .child(box_node(Mounted::new(RenderRepaintBoundary)).child(strip))
         } else {
             strip
         }
@@ -1345,19 +1394,50 @@ pub(crate) fn a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it() {
     );
 }
 
+/// A strip that fills a clip of its own reaches its box and no farther, so the window's clip
+/// leaves it out as it leaves out one that draws a rect there, painted before or measured.
+///
+/// Fails against a reach that asks the list no clip: a fill then reaches everywhere, and the
+/// strip stays in every frame.
+pub(crate) fn a_strip_that_fills_a_clip_of_its_own_is_left_out() {
+    let mut stage = Stage::plain(Window::new());
+    let fills = |stage: &mut Stage, index: usize| {
+        update_render_object::<Strip>(&mut stage.owner, stage.strips[index], |strip| {
+            strip.flood = true;
+            strip.clipped = true;
+            RenderUpdateImpact::PAINT
+        });
+    };
+    let shown = [strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
+    fills(&mut stage, 3);
+    assert_eq!(stage.frame(), shown, "first painted out of the window");
+    fills(&mut stage, 1);
+    assert_eq!(
+        stage.frame(),
+        [shown[0], FLOOD, shown[2]],
+        "in the window it stands in its place"
+    );
+    stage.update_window(|window| window.scroll = 45.0);
+    assert_eq!(
+        stage.frame(),
+        [strip_at(2, 45.0), FLOOD, strip_at(4, 45.0)],
+        "scrolled, one strip that fills its clip leaves and the other comes"
+    );
+}
+
 /// A child painted twice in one content, left out where it is hidden and shown where it is
 /// not, keeps the layer of its own effect at the place it shows.
 pub(crate) fn a_child_left_out_at_one_place_is_painted_with_its_effect_at_another() {
     let mut stage = Stage::mount(Window::shaped(Shape::LastTwice), |i, strip| {
         if i == 4 {
-            box_node(RenderOpacity::new(0.5)).child(strip)
+            box_node(Mounted::new(RenderOpacity::new(0.5))).child(strip)
         } else {
             strip
         }
     });
     let tree = stage.tree();
     assert_eq!(
-        pictures(&tree),
+        stage.drawn(),
         vec![
             strip_at(0, 0.0),
             strip_at(1, 0.0),
@@ -1377,11 +1457,15 @@ pub(crate) fn a_child_left_out_at_one_place_is_painted_with_its_effect_at_anothe
 
 /// The place a child is left out at gives back the effect entries it took there, whichever
 /// of its two paints that was: an update of the effect then patches the one layer that shows
-/// and paints nothing. The child's ink lies too far from its box for its reach to be kept,
-/// so it is painted at both places to learn that a clip hides one.
+/// and paints nothing. The child's ink lies too far from its box for its reach to be kept: the
+/// first place is measured, and from there on only a paint answers for the child, one at the
+/// place that shows and one taken out again where a clip hides it.
 pub(crate) fn an_effect_update_is_served_for_a_child_also_left_out_elsewhere() {
     const FAR: f64 = 5_000_000.0;
-    for shape in [Shape::LastTwice, Shape::LastTwiceHiddenLast] {
+    for (shape, paints) in [
+        (Shape::LastTwice, 1 + 1),
+        (Shape::LastTwiceHiddenLast, 1 + 2),
+    ] {
         let mut strips = Strips::default();
         let mut window = box_node(Window {
             lift: FAR,
@@ -1391,14 +1475,17 @@ pub(crate) fn an_effect_update_is_served_for_a_child_also_left_out_elsewhere() {
         for i in 0..STRIPS {
             let strip = strips.next();
             window = window.child(if i == 4 {
-                box_node(RenderOpacity::new(0.5))
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
                     .label("opacity")
                     .child(strip)
             } else {
                 strip
             });
         }
-        let mut stage = Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips);
+        let mut stage = Stage::of(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+            strips,
+        );
         update_render_object::<Strip>(&mut stage.owner, stage.strips[4], |strip| {
             strip.sunk = FAR;
             RenderUpdateImpact::PAINT
@@ -1406,13 +1493,18 @@ pub(crate) fn an_effect_update_is_served_for_a_child_also_left_out_elsewhere() {
         let shown = stage.frame();
         assert_eq!(shown.last(), Some(&strip_at(0, 0.0)), "{shape:?}");
         let painted = stage.paints();
-        assert_eq!(painted[4], 2, "{shape:?}: painted at both places");
+        assert_eq!(
+            painted[4], paints,
+            "{shape:?}: measured at its first place, and painted where no measure answered",
+        );
 
         let opacity = stage
             .labels
             .get("opacity")
             .expect("the opacity is labelled");
-        update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
+        update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+            o.update(&mut RenderOpacity::new(0.25))
+        });
         let tree = stage.tree();
         assert_eq!(
             inspect::opacity_alphas(&tree)
@@ -1422,7 +1514,7 @@ pub(crate) fn an_effect_update_is_served_for_a_child_also_left_out_elsewhere() {
             [25.0],
             "{shape:?}"
         );
-        assert_eq!(pictures(&tree), shown, "{shape:?}");
+        assert_eq!(stage.drawn(), shown, "{shape:?}");
         assert_eq!(
             stage.paints(),
             painted,
@@ -1458,7 +1550,11 @@ pub(crate) fn a_child_that_replaces_the_canvas_transform_is_never_left_out() {
         vec![at_the_top],
         "moved further below, it still draws at the top; the others left the clip",
     );
-    assert_eq!(stage.paints()[4], 2, "it is painted where it is put now");
+    assert_eq!(
+        stage.paints()[4],
+        3,
+        "measured once in vain, it is painted at each place it is put"
+    );
 }
 
 /// A reach is the extent of ink recorded at one pixel ratio: at another every recording is
@@ -1520,9 +1616,9 @@ struct Tight {
     inked: bool,
     /// How far up a transform scope around the children moves them, when it opens one.
     lift: Option<f64>,
-    /// The factor a transform scope around the children scales them by, when it opens one
-    /// and `lift` opens none.
-    shrink: Option<f64>,
+    /// The map of a transform scope around the children, when it opens one and `lift` opens
+    /// none.
+    mapped: Option<Matrix4>,
     /// How far right a transform effect of its own moves it, when it has one.
     moved: Option<f64>,
 }
@@ -1569,11 +1665,8 @@ impl RenderBox for Tight {
                 PaintTransform::at_rest(Matrix4::translation(0.0, -lift, 0.0)),
                 children,
             ),
-            None => match self.shrink {
-                Some(by) => ctx.with_transform(
-                    PaintTransform::at_rest(Matrix4::scaling(by, by, 1.0)),
-                    children,
-                ),
+            None => match self.mapped {
+                Some(map) => ctx.with_transform(PaintTransform::at_rest(map), children),
                 None => children(ctx),
             },
         }
@@ -1611,27 +1704,35 @@ pub(crate) fn a_hidden_child_stays_under_a_scope_that_pins_or_moves_it() {
         ),
         (
             "a leader",
-            || box_node(RenderLeaderLayer::new(LayerLink::new())),
+            || box_node(Mounted::new(RenderLeaderLayer::new(LayerLink::new()))),
             Some("Leader"),
         ),
         (
             "a follower",
-            || box_node(RenderFollowerLayer::new(LayerLink::new())),
+            || box_node(Mounted::new(RenderFollowerLayer::new(LayerLink::new()))),
             Some("Follower"),
         ),
         (
             "an annotated region",
-            || box_node(RenderAnnotatedRegion::new(Arc::new(7_u32))),
+            || box_node(Mounted::new(RenderAnnotatedRegion::new(Arc::new(7_u32)))),
             Some("AnnotatedRegion"),
         ),
         (
             "a shader mask",
-            || box_node(RenderShaderMask::new(Shader::solid(Color::rgb(0, 0, 255)))),
+            || {
+                box_node(Mounted::new(RenderShaderMask::new(Shader::solid(
+                    Color::rgb(0, 0, 255),
+                ))))
+            },
             Some("ShaderMask"),
         ),
         (
             "a backdrop filter",
-            || box_node(RenderBackdropFilter::new(ImageFilter::blur(2.0))),
+            || {
+                box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
+                    FilterLength::new(2.0),
+                ))))
+            },
             Some("BackdropFilter"),
         ),
     ];
@@ -1640,7 +1741,7 @@ pub(crate) fn a_hidden_child_stays_under_a_scope_that_pins_or_moves_it() {
             if i == 4 { wrap().child(strip) } else { strip }
         });
         let tree = stage.tree();
-        let strips = pictures(&tree).len();
+        let strips = stage.drawn().len();
         match layer {
             None => assert_eq!(strips, 3, "{name} leaves strip 4 out"),
             Some(kind) => {
@@ -1651,8 +1752,8 @@ pub(crate) fn a_hidden_child_stays_under_a_scope_that_pins_or_moves_it() {
     }
 }
 
-/// A hidden child that a layout made taller, with no mark for paint of its own, is painted
-/// to learn where it reaches now.
+/// A hidden child that a layout made taller, with no mark for paint of its own, is measured
+/// to learn where it reaches now, and painted when that shows.
 pub(crate) fn a_hidden_child_a_layout_grew_is_painted_again() {
     let mut stage = Stage::plain(Window::new());
     let shown = vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
@@ -1675,9 +1776,68 @@ pub(crate) fn a_hidden_child_a_layout_grew_is_painted_again() {
     );
     assert_eq!(
         stage.paints(),
-        [2, 2, 2, 1, 2],
-        "strip 3 was laid out as before and is skipped",
+        [2, 2, 2, 1, 3],
+        "strip 3 was laid out as before and is skipped, strip 4 is measured and then painted",
     );
+}
+
+/// A refused patch is a paint of its boundary, so a boundary below it is
+/// placed by the reach it has after the pass (ADR-0490 §2). `mover` opens the
+/// cull over `outer`, whose own patch, served alone, keeps the reach its record
+/// had while the ink of the boundary inside it grew into the clip.
+pub(crate) fn a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has() {
+    let mount = |moved: Option<f64>, rise: f64, alpha: f64| {
+        let mut strips = Strips::default();
+        let shown = strips.next();
+        let inner = box_node(Mounted::new(RenderRepaintBoundary)).child(strips.next());
+        let outer = box_node(Mounted::new(RenderRepaintBoundary)).child(
+            box_node(Mounted::new(RenderOpacity::new(alpha)))
+                .label("fade")
+                .child(inner),
+        );
+        let mover = box_node(Tight {
+            moved,
+            ..Tight::default()
+        })
+        .label("mover")
+        .child(outer);
+        let window = box_node(Window {
+            pitch: 1000.0,
+            ..Window::new()
+        })
+        .label("window")
+        .child(shown)
+        .child(mover);
+        let mut stage = Stage::of(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+            strips,
+        );
+        if rise > 0.0 {
+            stage.set_rise(1, rise);
+        }
+        stage
+    };
+    // The ink grows in the pass that patches and refuses, or a frame earlier.
+    for earlier in [true, false] {
+        let mut stage = mount(Some(0.0), 0.0, 0.5);
+        let _ = stage.frame();
+        stage.set_rise(1, 1000.0);
+        if earlier {
+            let _ = stage.frame();
+        }
+        let fade = stage.labels.get("fade").expect("the opacity is labelled");
+        update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, fade, |o| {
+            o.update(&mut RenderOpacity::new(0.25))
+        });
+        let mover = stage.labels.get("mover").expect("the mover is labelled");
+        update_render_object::<Tight>(&mut stage.owner, mover, |tight| {
+            tight.moved = None;
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+        });
+        let drawn = stage.frame();
+        let mut first = mount(None, 1000.0, 0.25);
+        assert_eq!(drawn, first.frame(), "earlier: {earlier}");
+    }
 }
 
 /// When a [`Faulty`] fails its layout.
@@ -1766,8 +1926,10 @@ fn loose_strip() -> TreeNode {
         unplaced: false,
         anchored: false,
         flood: false,
+        clipped: false,
+        fails: false,
         by_ratio: false,
-        panics: false,
+        stated: None,
     })
 }
 
@@ -1780,7 +1942,10 @@ fn frame_after_failures(stage: &mut Stage) -> (Vec<Rect<f64>>, usize, bool) {
     loop {
         let wakes = stage.wakes();
         match stage.scene.run_frame(&mut stage.owner) {
-            Ok(tree) => return (pictures(&tree.expect("the frame paints")), failed, woke),
+            Ok(tree) => {
+                assert!(tree.is_some(), "the frame paints");
+                return (stage.drawn(), failed, woke);
+            }
             Err(_) => failed += 1,
         }
         woke = stage.wakes() > wakes;
@@ -1853,10 +2018,11 @@ pub(crate) fn a_layout_that_fails_below_a_hidden_child_still_owes_its_paint() {
     );
 }
 
-/// A hidden group stays in the scene while something under it draws nothing for a reason no
-/// reach holds: a zero opacity, a layout it was not given. The reach a child had before it
-/// lost its layout is not read for it.
-pub(crate) fn a_hidden_group_stays_while_a_child_of_it_is_transparent_or_not_laid_out() {
+/// A hidden group stays in the scene while something under it draws nothing because it was not
+/// laid out: where it would draw is not known, and the reach a child had before it lost its
+/// layout is not read for it. One that draws nothing because it is transparent hides the group
+/// no less, until it is seen again.
+pub(crate) fn a_hidden_group_stays_while_a_child_of_it_is_not_laid_out() {
     let shown = vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
     let with_group = vec![
         strip_at(0, 0.0),
@@ -1865,18 +2031,37 @@ pub(crate) fn a_hidden_group_stays_while_a_child_of_it_is_transparent_or_not_lai
         strip_at(4, 0.0),
     ];
 
-    for (alpha, expected) in [(0.5, &shown), (0.0, &with_group)] {
+    for alpha in [0.5, 0.0] {
         let mut stage = Stage::mount(Window::new(), |i, strip| {
             if i == 4 {
                 box_node(Tight::default()).child(
-                    box_node(Faulty::sound())
-                        .child(box_node(RenderOpacity::new(alpha)).child(strip)),
+                    box_node(Faulty::sound()).child(
+                        box_node(Mounted::new(RenderOpacity::new(alpha)))
+                            .label("opacity")
+                            .child(strip),
+                    ),
                 )
             } else {
                 strip
             }
         });
-        assert_eq!(&stage.frame(), expected, "under an opacity of {alpha}");
+        assert_eq!(stage.frame(), shown, "under an opacity of {alpha}");
+        stage.set_rise(4, 60.0);
+        let risen = Rect::from_ltrb(0.0, 20.0, 100.0, 100.0);
+        // The group is one child of the window: its own strip comes with what rose.
+        let seen = [&shown[..], &[strip_at(4, 0.0), risen]].concat();
+        if alpha > 0.0 {
+            assert_eq!(stage.frame(), seen);
+        }
+        let opacity = stage.labels.get("opacity").expect("it is labelled");
+        update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+            o.update(&mut RenderOpacity::new(0.25))
+        });
+        assert_eq!(
+            stage.frame(),
+            seen,
+            "seen again after an opacity of {alpha}"
+        );
     }
 
     let mut stage = Stage::mount(Window::new(), |i, strip| {
@@ -1920,7 +2105,9 @@ pub(crate) fn a_parent_under_no_clip_seals_no_run_for_a_child() {
         .child(box_node(Tight::default()))
     };
     let mut open = Stage::of(framed().label("window"), Strips::default());
-    assert_eq!(open.frame(), vec![Rect::from_ltrb(0.0, 0.0, 100.0, 40.0)]);
+    let pictures = |stage: &mut Stage| layers_of(&stage.tree(), "Picture");
+    assert_eq!(pictures(&mut open), 1);
+    assert_eq!(open.drawn(), [strip_at(0, 0.0), strip_at(1, 0.0)]);
 
     let mut strips = Strips::default();
     let clipped = box_node(Window::new())
@@ -1929,8 +2116,13 @@ pub(crate) fn a_parent_under_no_clip_seals_no_run_for_a_child() {
         .child(strips.next());
     let mut clipped = Stage::of(clipped, strips);
     assert_eq!(
-        clipped.frame(),
-        vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(1, 0.0)],
+        pictures(&mut clipped),
+        2 + 1,
+        "the parent's and the strip's"
+    );
+    assert_eq!(
+        clipped.drawn(),
+        [strip_at(0, 0.0), strip_at(1, 0.0), strip_at(1, 0.0)],
     );
 }
 
@@ -1957,25 +2149,29 @@ pub(crate) fn a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again
             .label("window")
             .child(mover)
             .child(strips.next());
-        Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips)
+        Stage::of(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+            strips,
+        )
     };
-    let cut = mount(None).frame();
-    let whole = mount(Some(5.0)).frame();
+    let scene = |stage: &mut Stage| (layers_of(&stage.tree(), "Picture"), stage.drawn());
+    let cut = scene(&mut mount(None));
+    let whole = scene(&mut mount(Some(5.0)));
     assert_eq!(
-        (cut.len(), whole.len()),
+        (cut.0, whole.0),
         (3, 2),
         "premise: under the clip the parent's two runs are two pictures, under the transform one",
     );
 
     let mut stage = mount(None);
-    assert_eq!(stage.frame(), cut);
+    assert_eq!(scene(&mut stage), cut);
     let mover = stage.labels.get("mover").expect("the mover is labelled");
-    for (moved, scene) in [(Some(5.0), &whole), (None, &cut), (Some(5.0), &whole)] {
+    for (moved, first) in [(Some(5.0), &whole), (None, &cut), (Some(5.0), &whole)] {
         update_render_object::<Tight>(&mut stage.owner, mover, |tight| {
             tight.moved = moved;
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
         });
-        assert_eq!(&stage.frame(), scene, "moved by {moved:?}");
+        assert_eq!(&scene(&mut stage), first, "moved by {moved:?}");
     }
 }
 
@@ -1993,25 +2189,31 @@ pub(crate) fn a_clip_that_is_an_effect_leaves_no_child_out() {
         window = window.child(strips.next());
     }
     let narrow = Rect::from_ltrb(0.0, 0.0, 100.0, 30.0);
-    let root = box_node(RenderRepaintBoundary::new()).child(
-        box_node(RenderClipRect::hard_edge().with_clip_shape(narrow))
-            .label("clip")
-            .child(window),
+    let root = box_node(Mounted::new(RenderRepaintBoundary)).child(
+        box_node(Mounted::new(RenderClipRect::of(
+            RectClip(Some(narrow)),
+            Clip::HardEdge,
+        )))
+        .label("clip")
+        .child(window),
     );
     let mut stage = Stage::of(root, strips);
     let every: Vec<Rect<f64>> = (0..5).map(|i| strip_at(i, 0.0)).collect();
     let tree = stage.tree();
-    assert_eq!(pictures(&tree), every, "every strip is in the scene");
+    assert_eq!(stage.drawn(), every, "every strip is in the scene");
     assert_eq!(inspect::clip_rects(&tree).first(), Some(&narrow));
     assert_eq!(stage.paints(), [1, 1, 1, 1, 1]);
 
     let clip = stage.labels.get("clip").expect("the clip is labelled");
-    update_render_object::<RenderClipRect>(&mut stage.owner, clip, |clip| {
-        clip.set_clip_shape(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0)))
+    update_render_object::<Mounted<RenderClipRect>>(&mut stage.owner, clip, |clip| {
+        clip.update(&mut RenderClipRect::of(
+            RectClip(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0))),
+            Clip::HardEdge,
+        ))
     });
     let wide = Rect::from_ltrb(0.0, 0.0, 100.0, 100.0);
     let tree = stage.tree();
-    assert_eq!(pictures(&tree), every);
+    assert_eq!(stage.drawn(), every);
     assert_eq!(
         inspect::clip_rects(&tree).first(),
         Some(&wide),
@@ -2024,10 +2226,10 @@ pub(crate) fn a_clip_that_is_an_effect_leaves_no_child_out() {
     );
 }
 
-/// A paint pass that fails forgets every reach, not only those of the children it reached:
+/// A paint pass that unwinds forgets every reach, not only those of the children it reached:
 /// it cleared their paint flags and took a layer request no commit applied, and the pass
 /// after it has to walk to them again.
-pub(crate) fn a_paint_that_fails_forgets_every_reach() {
+pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
     let mut strips = Strips::default();
     let mut window = box_node(Window {
         scroll: 45.0,
@@ -2038,7 +2240,7 @@ pub(crate) fn a_paint_that_fails_forgets_every_reach() {
         let strip = strips.next();
         window = window.child(if i == 0 {
             box_node(Tight::default()).child(
-                box_node(RenderOpacity::new(0.5))
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
                     .label("opacity")
                     .child(strip),
             )
@@ -2046,7 +2248,10 @@ pub(crate) fn a_paint_that_fails_forgets_every_reach() {
             strip
         });
     }
-    let mut stage = Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips);
+    let mut stage = Stage::of(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+        strips,
+    );
     let shown = vec![strip_at(2, 45.0), strip_at(3, 45.0), strip_at(4, 45.0)];
     assert_eq!(stage.frame(), shown);
     assert_eq!(stage.paints(), [1, 1, 1, 1, 1]);
@@ -2055,34 +2260,33 @@ pub(crate) fn a_paint_that_fails_forgets_every_reach() {
         .labels
         .get("opacity")
         .expect("the opacity is labelled");
-    let panics = |stage: &mut Stage, panics: bool| {
-        update_render_object::<Strip>(&mut stage.owner, stage.strips[3], |strip| {
-            strip.panics = panics;
-            RenderUpdateImpact::PAINT
-        });
-    };
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
-    panics(&mut stage, true);
-    assert!(
-        stage.scene.run_frame(&mut stage.owner).is_err(),
-        "strip 3 panics in its paint",
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.25))
+    });
+    update_render_object::<Strip>(&mut stage.owner, stage.strips[3], |_| {
+        RenderUpdateImpact::PAINT
+    });
+    flui_rendering::testing::unwind::unwinds_under(
+        flui_rendering::testing::unwind::PATCH_STAGED,
+        || stage.scene.run_frame(&mut stage.owner),
     );
     assert_eq!(
         stage.paints(),
-        [2, 1, 2, 2, 1],
-        "the pass painted the hidden strip 0 for its opacity, and stopped at strip 3",
+        [2, 1, 2, 2, 2],
+        "the pass painted the hidden strip 0 for its opacity and the shown strips, then unwound",
     );
 
-    panics(&mut stage, false);
     let (pictures, _, _) = frame_after_failures(&mut stage);
     assert_eq!(pictures, shown);
     assert_eq!(
         stage.paints(),
-        [3, 2, 3, 3, 2],
+        [3, 2, 3, 3, 3],
         "the retry walked every strip, the hidden ones included",
     );
 
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.75));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.75))
+    });
     assert_eq!(stage.frame(), shown);
     assert_eq!(
         stage.paints()[0],
@@ -2091,15 +2295,16 @@ pub(crate) fn a_paint_that_fails_forgets_every_reach() {
     );
 }
 
-/// Ink 3 px past a clip's edge shares no device pixel with it, and is left out; under a
-/// transform scope that shrinks by 4 a device pixel is 4 px wide there, and the same ink
-/// stays. Under a transform that is the parent's effect no measure holds, since a
-/// composited-layer update replaces it without a paint, and every strip with ink stays.
+/// Ink a pixel or more past a clip's edge shares no device pixel with it, and is left out. Under
+/// a transform scope a device pixel is as wide as the transform shrinks, or farther across where
+/// it turns or shears, and ink that near stays. Under a transform that is the parent's effect no
+/// measure holds, since a composited-layer update replaces it without a paint, and every strip
+/// with ink stays.
 pub(crate) fn a_clip_under_a_transform_hides_by_the_device_pixel_there() {
-    let mount = |above: Tight| {
+    let mount = |above: Tight, scroll: f64| {
         let mut strips = Strips::default();
         let mut window = box_node(Window {
-            scroll: 17.0,
+            scroll,
             ..Window::new()
         })
         .label("window");
@@ -2108,35 +2313,66 @@ pub(crate) fn a_clip_under_a_transform_hides_by_the_device_pixel_there() {
         }
         Stage::of(box_node(above).child(window), strips).frame()
     };
-    let in_view = vec![strip_at(0, 17.0), strip_at(1, 17.0)];
-    assert_eq!(
-        mount(Tight::default()),
-        in_view,
-        "premise: under the 100 x 20 clip, strip 2 starts 3 px below it and is left out",
-    );
-    let with_the_next: Vec<Rect<f64>> = (0..3).map(|i| strip_at(i, 17.0)).collect();
-    assert_eq!(
-        mount(Tight {
-            shrink: Some(0.25),
+    let shear = Matrix4::skew_2d(0.0, std::f64::consts::FRAC_PI_4);
+    for (scroll, map, strips, why) in [
+        (
+            17.0,
+            Matrix4::IDENTITY,
+            2,
+            "under the 100 x 20 clip, strip 2 starts 3 px below it and is left out",
+        ),
+        (
+            17.0,
+            Matrix4::scaling(0.25, 0.25, 1.0),
+            3,
+            "shrunk by 4, strip 2 is within a device pixel of the clip, and strip 3 is not",
+        ),
+        (
+            17.0,
+            Matrix4::scaling(4.0, 4.0, 1.0),
+            2,
+            "a transform that enlarges leaves the edge a logical pixel",
+        ),
+        (
+            18.8,
+            Matrix4::IDENTITY,
+            2,
+            "strip 2 starts 1.2 px below the clip",
+        ),
+        (
+            18.8,
+            Matrix4::rotation_z(std::f64::consts::FRAC_PI_4),
+            3,
+            "a device pixel turned by 45° is 1.4 px across",
+        ),
+        (18.2, shear, 3, "a device pixel is sheared to 2 px down"),
+    ] {
+        let above = Tight {
+            mapped: Some(map),
             ..Tight::default()
-        }),
-        with_the_next,
-        "shrunk by 4, strip 2 is within a device pixel of the clip, and strip 3 is not",
-    );
-    assert_eq!(
-        mount(Tight {
-            shrink: Some(4.0),
-            ..Tight::default()
-        }),
-        in_view,
-        "a transform that enlarges leaves the edge a logical pixel",
-    );
+        };
+        let expected: Vec<_> = (0..strips)
+            .map(|i| map.transform_rect(&strip_at(i, scroll)))
+            .collect();
+        let drawn = mount(above, scroll);
+        // The scene composes a strip's place out of the maps above it, one after another.
+        let near = |(a, b): (&Rect<f64>, &Rect<f64>)| {
+            a.min.distance(b.min) < 1e-9 && a.max.distance(b.max) < 1e-9
+        };
+        assert!(
+            drawn.len() == expected.len() && drawn.iter().zip(&expected).all(near),
+            "{why}: {drawn:?}, not {expected:?}"
+        );
+    }
     let every: Vec<Rect<f64>> = (0..5).map(|i| strip_at(i, 17.0)).collect();
     assert_eq!(
-        mount(Tight {
-            moved: Some(0.0),
-            ..Tight::default()
-        }),
+        mount(
+            Tight {
+                moved: Some(0.0),
+                ..Tight::default()
+            },
+            17.0
+        ),
         every,
         "under an effect transform every strip stays",
     );

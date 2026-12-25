@@ -97,7 +97,9 @@ impl DragAndDrop {
     /// entered at `at`: it takes the drop as a drag released over it would,
     /// and the source hears the action it was dropped with. Returns that
     /// action; `None` when nothing is held, `target` names no receiver, or the
-    /// receiver declined, in which case the transfer stays held.
+    /// receiver declined, in which case the transfer stays held. `None` too
+    /// when the receiver asked for data it did not get: the transfer has then
+    /// ended cancelled, and a cut leaves its item where it was.
     pub fn paste(&self, target: LocalPayloadTarget, at: DragPoint) -> Option<TransferActions> {
         self.handle.paste(self.presentation, target, at)
     }

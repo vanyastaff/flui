@@ -42,8 +42,8 @@
 
 - `PaintCx::with_backdrop_filter` takes an optional `BackdropGroupKey`; pass
   `None` to keep reading the live backdrop. `PaintClip` gains an
-  `RSuperellipse` variant, and the clip border-radius setters are available
-  on every `RoundedClipGeometry` shape.
+  `RSuperellipse` variant, which `RenderClipRSuperellipse` answers for its
+  border radius.
 
 - `RenderImage` and the `Image` widget take an `ImagePlacement` from
   `flui-painting` instead of `ImageFit`/`ImageAlignment`, which are removed.

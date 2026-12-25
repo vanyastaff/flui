@@ -1,6 +1,6 @@
 //! Canvas state stack: save/restore and the save_layer family.
 //!
-//! A saved state is the transform and
+//! A saved state is the transform, the box its clips leave open and
 //! whether the save opened a layer (so `restore` emits the matching
 //! `RestoreLayer`). `restore()` on an empty save stack is a silent no-op
 //! in release builds.
@@ -9,15 +9,17 @@ use crate::{paint::BlendMode, styling::Color};
 use flui_foundation::geometry::{Matrix4, Rect};
 
 use super::Canvas;
-use crate::display_list::{DrawOp, Paint};
+use crate::display_list::{ClipBox, DrawOp, Paint, TransformRefusal};
 
 /// Saved canvas state (for save/restore).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct CanvasState {
     /// Saved transform matrix.
     pub(crate) transform: Matrix4,
-    /// Saved finiteness of `transform`.
-    pub(crate) ctm_finite: bool,
+    /// Saved refusal `transform` imposes, restored with it.
+    pub(crate) transform_refusal: Option<TransformRefusal>,
+    /// Saved clip box, restored with it.
+    pub(crate) clip: ClipBox,
     /// Whether this save created a layer (for save_layer).
     pub(crate) is_layer: bool,
 }
@@ -34,7 +36,8 @@ impl Canvas {
     pub fn save(&mut self) {
         self.save_stack.push(CanvasState {
             transform: self.transform,
-            ctm_finite: self.ctm_finite,
+            transform_refusal: self.transform_refusal,
+            clip: self.clip,
             is_layer: false,
         });
         // The backend needs the scope marker too, not just this stack: a clip
@@ -49,9 +52,13 @@ impl Canvas {
     /// composites the layer back using the paint specified when the
     /// layer was created.
     ///
-    /// If there is no saved state, this is a silent no-op.
+    /// If there is no saved state, or none made in the drawing under way
+    /// ([`Self::draw_within`]), this is a silent no-op.
     #[inline]
     pub fn restore(&mut self) {
+        if self.save_stack.len() <= self.saves_kept() {
+            return;
+        }
         if let Some(state) = self.save_stack.pop() {
             // Exactly one closing command per opening one: `save_layer`
             // recorded a `SaveLayer` and is closed by `RestoreLayer`, which
@@ -64,7 +71,8 @@ impl Canvas {
             }
 
             self.transform = state.transform;
-            self.ctm_finite = state.ctm_finite;
+            self.transform_refusal = state.transform_refusal;
+            self.clip = state.clip;
         }
     }
 
@@ -82,10 +90,11 @@ impl Canvas {
     /// # Arguments
     ///
     /// * `count` - Target save count (must be >= 1 and <= current save
-    ///   count)
+    ///   count). As [`Self::restore`], it reaches no save made before the
+    ///   drawing under way ([`Self::draw_within`]).
     pub fn restore_to_count(&mut self, count: usize) {
-        let count = count.max(1); // Cannot go below 1
-        while self.save_count() > count {
+        let kept = count.saturating_sub(1).max(self.saves_kept());
+        while self.save_stack.len() > kept {
             self.restore();
         }
     }
@@ -132,7 +141,8 @@ impl Canvas {
     pub fn save_layer(&mut self, bounds: Option<Rect<f64>>, paint: &Paint) {
         self.save_stack.push(CanvasState {
             transform: self.transform,
-            ctm_finite: self.ctm_finite,
+            transform_refusal: self.transform_refusal,
+            clip: self.clip,
             is_layer: true,
         });
 

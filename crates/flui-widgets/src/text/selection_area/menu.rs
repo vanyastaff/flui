@@ -261,8 +261,8 @@ impl SelectionModel {
 /// under it, clear of the end's handle, while there is no room above: see
 /// [`crate::text::toolbar`]. Choosing an item takes it away.
 pub(super) fn toolbar(model: &Rc<SelectionModel>) -> Option<BoxedView> {
-    let start = model.end_line(HandleSide::Start)?;
-    let end = model.end_line(HandleSide::End)?;
+    let start = model.shown_end_line(HandleSide::Start)?;
+    let end = model.shown_end_line(HandleSide::End)?;
     let overlay = model.handles.overlay.borrow().clone()?;
     let pipeline = model.pipeline.borrow().clone()?;
     let anchors = ToolbarAnchors::in_overlay(&overlay, &pipeline, start, end)?;

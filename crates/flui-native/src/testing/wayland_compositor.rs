@@ -7,7 +7,8 @@
 //! touchpad's pinch, swipe and hold on a gestures global of the version a test
 //! picks, touches on a seat that offers them, a pen on a tablet it offers
 //! (sent only while the client holds the pen's tablet, as wlroots does), a
-//! connection it closes in the middle of a request.
+//! screen whose refreshes it says the times of, a connection it closes in the
+//! middle of a request.
 //!
 //! It runs on a thread of its own. A test connects the host to
 //! [`ScriptedCompositor::socket`] (`WaylandPlatform::try_new_at`), plays it
@@ -27,7 +28,13 @@
 //! - `wl_surface.invalid_scale`: a buffer scale below one;
 //! - `wl_surface.invalid_size`: a buffer whose sides its buffer scale does
 //!   not divide, with no viewport destination to size the surface;
-//! - `wl_pointer.role`: a cursor set on a surface that is a toplevel.
+//! - `wl_pointer.role`: a cursor set on a surface that is a toplevel;
+//! - `xdg_toplevel_icon_v1.invalid_buffer`: an icon's buffer that is no
+//!   square;
+//! - `xdg_toplevel_icon_v1.immutable`: a buffer added to an icon a toplevel
+//!   was given;
+//! - `xdg_toplevel_icon_v1.no_buffer`: a buffer destroyed before the icon
+//!   it was added to.
 //!
 //! It draws nothing; a committed buffer is held until the next one replaces
 //! it, and then released.
@@ -36,6 +43,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -47,6 +55,12 @@ use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_man
 };
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_v1::{
     self, WpFractionalScaleV1,
+};
+use wayland_protocols::wp::idle_inhibit::zv1::server::zwp_idle_inhibit_manager_v1::{
+    self, ZwpIdleInhibitManagerV1,
+};
+use wayland_protocols::wp::idle_inhibit::zv1::server::zwp_idle_inhibitor_v1::{
+    self, ZwpIdleInhibitorV1,
 };
 use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gesture_hold_v1::{
     self, ZwpPointerGestureHoldV1,
@@ -60,18 +74,36 @@ use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gesture_sw
 use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gestures_v1::{
     self, ZwpPointerGesturesV1,
 };
+use wayland_protocols::wp::presentation_time::server::wp_presentation::WpPresentation;
+use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::WpPresentationFeedback;
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_manager_v2::{self, ZwpTabletManagerV2};
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_seat_v2::{self, ZwpTabletSeatV2};
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_tool_v2::{self, ZwpTabletToolV2};
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_v2::{self, ZwpTabletV2};
 use wayland_protocols::wp::viewporter::server::wp_viewport::{self, WpViewport};
 use wayland_protocols::wp::viewporter::server::wp_viewporter::{self, WpViewporter};
+use wayland_protocols::xdg::activation::v1::server::xdg_activation_token_v1::{
+    self, XdgActivationTokenV1,
+};
+use wayland_protocols::xdg::activation::v1::server::xdg_activation_v1::{self, XdgActivationV1};
+use wayland_protocols::xdg::decoration::zv1::server::zxdg_decoration_manager_v1::{
+    self, ZxdgDecorationManagerV1,
+};
+use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::{
+    self, ZxdgToplevelDecorationV1,
+};
 use wayland_protocols::xdg::foreign::zv2::server::zxdg_exported_v2::{self, ZxdgExportedV2};
 use wayland_protocols::xdg::foreign::zv2::server::zxdg_exporter_v2::{self, ZxdgExporterV2};
 use wayland_protocols::xdg::shell::server::xdg_positioner::{self, XdgPositioner};
 use wayland_protocols::xdg::shell::server::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::server::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols::xdg::toplevel_icon::v1::server::xdg_toplevel_icon_manager_v1::{
+    self, XdgToplevelIconManagerV1,
+};
+use wayland_protocols::xdg::toplevel_icon::v1::server::xdg_toplevel_icon_v1::{
+    self, XdgToplevelIconV1,
+};
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason, GlobalId};
 use wayland_server::protocol::wl_buffer::{self, WlBuffer};
 use wayland_server::protocol::wl_callback::WlCallback;
@@ -89,6 +121,11 @@ use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
     Resource,
 };
+
+mod screen;
+
+use screen::{Commit, Screen};
+pub use screen::{Refreshes, Shown};
 
 /// A state a toplevel configure names (`xdg_toplevel.state`). The kit's own
 /// type, so a test names no type of the Wayland protocol crate (ADR-0089).
@@ -189,7 +226,12 @@ pub struct Offer {
     withhold_frame_callbacks: bool,
     hang_up: Option<HangUp>,
     exporter: bool,
+    frames: bool,
+    activation: bool,
     tablet: bool,
+    icon_sizes: Option<Vec<i32>>,
+    idle_inhibit: bool,
+    refreshes: Option<Refreshes>,
 }
 
 impl Default for Offer {
@@ -207,7 +249,12 @@ impl Default for Offer {
             withhold_frame_callbacks: false,
             hang_up: None,
             exporter: false,
+            frames: false,
+            activation: false,
             tablet: false,
+            icon_sizes: None,
+            idle_inhibit: false,
+            refreshes: None,
         }
     }
 }
@@ -293,6 +340,16 @@ impl Offer {
         self
     }
 
+    /// Show the toplevel on a screen that refreshes, and offer `wp_presentation`, which says
+    /// when: a commit's frame callback is answered as the screen takes it, a commit that
+    /// another replaced before that is never seen, and [`Heard::shown`] lists those that were.
+    /// Without it every callback is answered at once.
+    #[must_use]
+    pub fn refreshes(mut self, refreshes: Refreshes) -> Self {
+        self.refreshes = Some(refreshes);
+        self
+    }
+
     /// Close the client's connection at `moment`, with no error.
     #[must_use]
     pub fn hang_up(mut self, moment: HangUp) -> Self {
@@ -306,6 +363,39 @@ impl Offer {
     #[must_use]
     pub fn exporter(mut self) -> Self {
         self.exporter = true;
+        self
+    }
+
+    /// Offer `zxdg_decoration_manager_v1` (`xdg-decoration`): a toplevel gets the
+    /// frame it asks for, and [`AskedToplevel::framed`] says which.
+    #[must_use]
+    pub fn frames(mut self) -> Self {
+        self.frames = true;
+        self
+    }
+
+    /// Offer `xdg_activation_v1`: every token is granted, and
+    /// [`Heard::activations`] says what each one handed back named.
+    #[must_use]
+    pub fn activation(mut self) -> Self {
+        self.activation = true;
+        self
+    }
+
+    /// Offer `xdg_toplevel_icon_manager_v1`, which prefers icons of these
+    /// `sizes`, in logical pixels, or none in particular;
+    /// [`Heard::icon`] is what a toplevel shows.
+    #[must_use]
+    pub fn toplevel_icons(mut self, sizes: impl IntoIterator<Item = i32>) -> Self {
+        self.icon_sizes = Some(sizes.into_iter().collect());
+        self
+    }
+
+    /// Offer `zwp_idle_inhibit_manager_v1`: [`Heard::inhibitors`] counts what
+    /// keeps the toplevel's output from idling.
+    #[must_use]
+    pub fn idle_inhibit(mut self) -> Self {
+        self.idle_inhibit = true;
         self
     }
 
@@ -547,6 +637,43 @@ pub struct CursorImage {
     pub destination: Option<(i32, i32)>,
 }
 
+/// One picture of the icon a toplevel was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct IconPicture {
+    /// The buffer's side, in pixels.
+    pub side: i32,
+    /// The scale it is drawn for.
+    pub scale: i32,
+    /// Its first pixel, as `wl_shm`'s `argb8888` has it: premultiplied, the
+    /// alpha in the top byte.
+    pub first_pixel: u32,
+}
+
+/// What the client asked of a toplevel it made.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AskedToplevel {
+    /// Its last title.
+    pub title: Option<String>,
+    /// Its application id.
+    pub app_id: Option<String>,
+    /// Its last smallest size, zero on an axis with none.
+    pub min_size: (i32, i32),
+    /// Its last largest size, zero on an axis with none.
+    pub max_size: (i32, i32),
+    /// Whether it last asked to be maximized.
+    pub maximized: bool,
+    /// Whether it last asked to be fullscreen.
+    pub fullscreen: bool,
+    /// The place in the offer of the output it last asked to be fullscreen on;
+    /// `None` where it left the choice to the compositor.
+    pub fullscreen_on: Option<usize>,
+    /// Whether it last asked the compositor to draw its frame; `None` where it
+    /// asked nothing.
+    pub framed: Option<bool>,
+}
+
 /// What the compositor heard from its client.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -559,6 +686,10 @@ pub struct Heard {
     pub disconnects: u32,
     /// The protocol errors the compositor posted.
     pub errors: Vec<PostedError>,
+    /// How many toplevels the client made.
+    pub toplevels: u32,
+    /// What it asked of the last one; `None` while it has destroyed that one.
+    pub toplevel: Option<AskedToplevel>,
     /// The serials of the configures sent, in order.
     pub configures: Vec<u32>,
     /// The serials the client acknowledged, in order.
@@ -593,9 +724,26 @@ pub struct Heard {
     pub holds: u32,
     /// How many toplevels the client exported (`xdg-foreign`).
     pub exports: u32,
+    /// How many toplevels named another open one as their parent
+    /// (`xdg_toplevel.set_parent`), one that was mapped then.
+    pub owned: u32,
     /// The handles of the exports the client has not destroyed yet, oldest
     /// first.
     pub exported: Vec<String>,
+    /// Each token the client handed back with a surface to activate, in
+    /// order: whether it named the input the request comes from. One that
+    /// named none asks for the user's attention.
+    pub activations: Vec<bool>,
+    /// Those handed back that this compositor gave to another client.
+    pub given_tokens: Vec<String>,
+    /// The pictures of the icon the toplevel's last commit left it with, in
+    /// the order they were added; none while it shows its desktop entry's.
+    pub icon: Vec<IconPicture>,
+    /// How many idle inhibitors the toplevel's surface has.
+    pub inhibitors: u32,
+    /// The toplevel's buffers a screen that refreshes showed, in order
+    /// ([`Offer::refreshes`]).
+    pub shown: Vec<Shown>,
 }
 
 /// What the test thread and the compositor's thread share.
@@ -712,10 +860,10 @@ fn serve(
         return;
     };
     let mut state = Compositor::new(offer, &display.handle(), Arc::clone(shared));
-    let Ok(timeout) = rustix::time::Timespec::try_from(TURN) else {
-        return;
-    };
     loop {
+        let Ok(timeout) = rustix::time::Timespec::try_from(state.waits()) else {
+            return;
+        };
         let (accept, requests, woken) = {
             let mut fds = [
                 PollFd::new(listening, PollFlags::IN),
@@ -757,6 +905,7 @@ fn serve(
                 Err(TryRecvError::Empty) => break,
             }
         }
+        state.refresh();
         state.hang_up_if_asked();
         let _ = display.flush_clients();
     }
@@ -815,12 +964,13 @@ struct SurfaceState {
     pending_destination: Pending<Option<(i32, i32)>>,
     destination: Option<(i32, i32)>,
     frames: Vec<WlCallback>,
+    feedbacks: Vec<WpPresentationFeedback>,
 }
 
 impl SurfaceState {
     /// The buffer the surface shows, as a cursor shows it.
     fn cursor_image(&self) -> Option<CursorImage> {
-        let size = self.buffer.as_ref()?.data::<BufferSize>()?;
+        let size = self.buffer.as_ref()?.data::<ShmBuffer>()?.size;
         Some(CursorImage {
             size: (size.width, size.height),
             scale: self.scale,
@@ -832,6 +982,8 @@ impl SurfaceState {
 /// The client's last toplevel.
 struct ShellWindow {
     surface: WlSurface,
+    /// The icon the next commit gives it.
+    pending_icon: Pending<Vec<IconPicture>>,
     xdg: XdgSurface,
     xdg_toplevel: XdgToplevel,
     /// Whether its first configure was sent.
@@ -857,6 +1009,33 @@ struct OutputSlot {
 struct BufferSize {
     width: i32,
     height: i32,
+}
+
+/// The user data of a `wl_buffer`: its size and where its pixels are.
+struct ShmBuffer {
+    size: BufferSize,
+    offset: u64,
+    memory: Arc<OwnedFd>,
+}
+
+impl ShmBuffer {
+    /// The buffer's first four bytes, zero where the client shared fewer.
+    fn first_pixel(&self) -> u32 {
+        let mut pixel = [0_u8; 4];
+        match rustix::io::pread(&self.memory, &mut pixel, self.offset) {
+            Ok(4) => u32::from_le_bytes(pixel),
+            _ => 0,
+        }
+    }
+}
+
+/// An icon a client is making, or made and has not destroyed.
+struct ClientIcon {
+    icon: XdgToplevelIconV1,
+    buffers: Vec<WlBuffer>,
+    pictures: Vec<IconPicture>,
+    /// A toplevel was given it: it takes no other buffer.
+    assigned: bool,
 }
 
 /// A pen the compositor told a client: the tool, the tablet it is on, and
@@ -888,6 +1067,8 @@ struct Compositor {
     /// Each pen told a client, with the tablet it is on and its tablet seat.
     pens: Vec<HeldPen>,
     withheld: Vec<WlCallback>,
+    screen: Option<Screen>,
+    icons: Vec<ClientIcon>,
     /// Each surface's fractional-scale object.
     fractional: Vec<(WlSurface, WpFractionalScaleV1)>,
 }
@@ -912,8 +1093,23 @@ impl Compositor {
         if offer.tablet {
             display.create_global::<Self, ZwpTabletManagerV2, ()>(1, ());
         }
+        if offer.icon_sizes.is_some() {
+            display.create_global::<Self, XdgToplevelIconManagerV1, ()>(1, ());
+        }
+        if offer.idle_inhibit {
+            display.create_global::<Self, ZwpIdleInhibitManagerV1, ()>(1, ());
+        }
+        if offer.activation {
+            display.create_global::<Self, XdgActivationV1, ()>(1, ());
+        }
+        if offer.frames {
+            display.create_global::<Self, ZxdgDecorationManagerV1, ()>(1, ());
+        }
         if offer.exporter {
             display.create_global::<Self, ZxdgExporterV2, ()>(1, ());
+        }
+        if offer.refreshes.is_some() {
+            display.create_global::<Self, WpPresentation, ()>(1, ());
         }
         let outputs = offer
             .outputs
@@ -944,6 +1140,8 @@ impl Compositor {
             holds: Vec::new(),
             pens: Vec::new(),
             withheld: Vec::new(),
+            screen: offer.refreshes.map(Screen::new),
+            icons: Vec::new(),
             fractional: Vec::new(),
         }
     }
@@ -955,6 +1153,29 @@ impl Compositor {
 
     fn time(&self) -> u32 {
         u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX)
+    }
+
+    /// How long to wait for something to read: until the screen's next refresh at most.
+    fn waits(&self) -> Duration {
+        self.screen.as_ref().map_or(TURN, |screen| {
+            TURN.min((screen.next()).saturating_duration_since(Instant::now()))
+        })
+    }
+
+    /// Carry out what the screen has to do by now.
+    fn refresh(&mut self) {
+        let time = self.time();
+        if let Some(screen) = &mut self.screen {
+            screen.turn(Instant::now(), time, |shown| {
+                self.shared.note(|heard| heard.shown.push(shown));
+            });
+        }
+    }
+
+    fn icon_mut(&mut self, icon: &XdgToplevelIconV1) -> Option<&mut ClientIcon> {
+        self.icons
+            .iter_mut()
+            .find(|held| held.icon.id() == icon.id())
     }
 
     fn surface_mut(&mut self, surface: &WlSurface) -> Option<&mut SurfaceState> {
@@ -1291,6 +1512,13 @@ impl Compositor {
         display.post_error(resource, code, message);
     }
 
+    /// Whether `toplevel` is the last one the client made.
+    fn is_last_toplevel(&self, toplevel: &XdgToplevel) -> bool {
+        self.toplevel
+            .as_ref()
+            .is_some_and(|held| held.xdg_toplevel.id() == toplevel.id())
+    }
+
     /// Apply what `surface` holds pending, as its commit does.
     fn commit(&mut self, surface: &WlSurface, display: &DisplayHandle) {
         let withhold = self.withhold;
@@ -1316,8 +1544,9 @@ impl Compositor {
         let size = held
             .buffer
             .as_ref()
-            .and_then(|buffer| buffer.data::<BufferSize>().copied());
+            .and_then(|buffer| Some(buffer.data::<ShmBuffer>()?.size));
         let frames = std::mem::take(&mut held.frames);
+        let feedbacks = std::mem::take(&mut held.feedbacks);
         if let Some(old) = replaced
             && held.buffer.as_ref().is_none_or(|now| now.id() != old.id())
             && old.is_alive()
@@ -1359,10 +1588,12 @@ impl Compositor {
             return;
         }
         let asked = u32::try_from(frames.len()).unwrap_or(u32::MAX);
+        let mut answered = frames;
         if withhold {
-            self.withheld.extend(frames);
-        } else {
-            for callback in frames {
+            self.withheld.append(&mut answered);
+        }
+        if role != Role::Toplevel || self.screen.is_none() {
+            for callback in answered.drain(..) {
                 callback.done(time);
             }
         }
@@ -1378,10 +1609,18 @@ impl Compositor {
                     .filter(|toplevel| toplevel.surface.id() == surface.id())
                     .is_some_and(|toplevel| std::mem::take(&mut toplevel.uncommitted))
                     && !new_buffer;
+                let icon = self
+                    .toplevel
+                    .as_mut()
+                    .filter(|toplevel| toplevel.surface.id() == surface.id())
+                    .and_then(|toplevel| toplevel.pending_icon.take());
                 self.shared.note(|heard| {
                     heard.frame_callbacks = heard.frame_callbacks.saturating_add(asked);
                     if withhold {
                         heard.withheld = heard.withheld.saturating_add(asked);
+                    }
+                    if let Some(icon) = icon {
+                        heard.icon = icon;
                     }
                     if configure_without_frame {
                         heard.configures_without_frame =
@@ -1392,6 +1631,13 @@ impl Compositor {
                         heard.buffer = size.map(|size| (size.width, size.height));
                     }
                 });
+                if let Some(screen) = &mut self.screen {
+                    screen.commit(Commit {
+                        frame: self.shared.heard.lock().frames,
+                        callbacks: answered,
+                        feedbacks,
+                    });
+                }
                 if new_buffer && self.offer.hang_up == Some(HangUp::OnFirstFrame) {
                     self.offer.hang_up = None;
                     self.hang_up_now = true;
@@ -1455,6 +1701,7 @@ impl Dispatch<WlCompositor, ()> for Compositor {
                     pending_destination: Pending::Unchanged,
                     destination: None,
                     frames: Vec::new(),
+                    feedbacks: Vec::new(),
                 });
             }
             wl_compositor::Request::CreateRegion { id } => {
@@ -1567,42 +1814,347 @@ impl Dispatch<WlShm, ()> for Compositor {
         _: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if let wl_shm::Request::CreatePool { id, .. } = request {
-            // The pool's memory is never read: the compositor draws nothing.
-            data_init.init(id, ());
+        if let wl_shm::Request::CreatePool { id, fd, .. } = request {
+            data_init.init(id, Arc::new(fd));
         }
     }
 }
 
-impl Dispatch<WlShmPool, ()> for Compositor {
+impl Dispatch<WlShmPool, Arc<OwnedFd>> for Compositor {
     fn request(
         _: &mut Self,
         _: &Client,
         _: &WlShmPool,
         request: wl_shm_pool::Request,
-        (): &(),
+        memory: &Arc<OwnedFd>,
         _: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
         if let wl_shm_pool::Request::CreateBuffer {
-            id, width, height, ..
+            id,
+            offset,
+            width,
+            height,
+            ..
         } = request
         {
-            data_init.init(id, BufferSize { width, height });
+            data_init.init(
+                id,
+                ShmBuffer {
+                    size: BufferSize { width, height },
+                    offset: u64::try_from(offset).unwrap_or_default(),
+                    memory: Arc::clone(memory),
+                },
+            );
         }
     }
 }
 
-impl Dispatch<WlBuffer, BufferSize> for Compositor {
+impl Dispatch<WlBuffer, ShmBuffer> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        buffer: &WlBuffer,
+        request: wl_buffer::Request,
+        _: &ShmBuffer,
+        display: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        if matches!(request, wl_buffer::Request::Destroy)
+            && let Some(held) = state
+                .icons
+                .iter()
+                .find(|held| held.buffers.iter().any(|kept| kept.id() == buffer.id()))
+        {
+            state.post(
+                display,
+                &held.icon,
+                xdg_toplevel_icon_v1::Error::NoBuffer as u32,
+                "an icon's buffer was destroyed before the icon".to_owned(),
+            );
+        }
+    }
+}
+
+impl GlobalDispatch<XdgToplevelIconManagerV1, ()> for Compositor {
+    fn bind(
+        state: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<XdgToplevelIconManagerV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let manager = data_init.init(resource, ());
+        for size in state.offer.icon_sizes.iter().flatten() {
+            manager.icon_size(*size);
+        }
+        manager.done();
+    }
+}
+
+impl Dispatch<XdgToplevelIconManagerV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &XdgToplevelIconManagerV1,
+        request: xdg_toplevel_icon_manager_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_toplevel_icon_manager_v1::Request::CreateIcon { id } => {
+                let icon = data_init.init(id, ());
+                state.icons.push(ClientIcon {
+                    icon,
+                    buffers: Vec::new(),
+                    pictures: Vec::new(),
+                    assigned: false,
+                });
+            }
+            xdg_toplevel_icon_manager_v1::Request::SetIcon { toplevel, icon } => {
+                let mut pictures = Vec::new();
+                if let Some(held) = icon.and_then(|icon| state.icon_mut(&icon)) {
+                    held.assigned = true;
+                    pictures.clone_from(&held.pictures);
+                }
+                if let Some(window) = &mut state.toplevel
+                    && window.xdg_toplevel.id() == toplevel.id()
+                {
+                    window.pending_icon = Pending::Set(pictures);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<XdgToplevelIconV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        icon: &XdgToplevelIconV1,
+        request: xdg_toplevel_icon_v1::Request,
+        (): &(),
+        display: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let xdg_toplevel_icon_v1::Request::AddBuffer { buffer, scale } = request else {
+            return;
+        };
+        let square = buffer
+            .data::<ShmBuffer>()
+            .filter(|data| data.size.width == data.size.height);
+        let refusal = match (state.icon_mut(icon), square) {
+            (Some(held), _) if held.assigned => (
+                xdg_toplevel_icon_v1::Error::Immutable,
+                "a buffer added to an icon a toplevel was given",
+            ),
+            (Some(held), Some(data)) => {
+                held.pictures.push(IconPicture {
+                    side: data.size.width,
+                    scale,
+                    first_pixel: data.first_pixel(),
+                });
+                held.buffers.push(buffer);
+                return;
+            }
+            (Some(_), None) => (
+                xdg_toplevel_icon_v1::Error::InvalidBuffer,
+                "an icon's buffer is a square in shared memory",
+            ),
+            (None, _) => return,
+        };
+        let (error, message) = refusal;
+        state.post(display, icon, error as u32, message.to_owned());
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, icon: &XdgToplevelIconV1, (): &()) {
+        state.icons.retain(|held| held.icon.id() != icon.id());
+    }
+}
+
+impl GlobalDispatch<ZwpIdleInhibitManagerV1, ()> for Compositor {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<ZwpIdleInhibitManagerV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZwpIdleInhibitManagerV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &ZwpIdleInhibitManagerV1,
+        request: zwp_idle_inhibit_manager_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwp_idle_inhibit_manager_v1::Request::CreateInhibitor { id, surface } = request {
+            let of_the_toplevel = state
+                .toplevel
+                .as_ref()
+                .is_some_and(|toplevel| toplevel.surface.id() == surface.id());
+            data_init.init(id, of_the_toplevel);
+            if of_the_toplevel {
+                state.shared.note(|heard| heard.inhibitors += 1);
+            }
+        }
+    }
+}
+
+/// The inhibitor's data says whether it is on the toplevel's surface.
+impl Dispatch<ZwpIdleInhibitorV1, bool> for Compositor {
     fn request(
         _: &mut Self,
         _: &Client,
-        _: &WlBuffer,
-        _: wl_buffer::Request,
-        _: &BufferSize,
+        _: &ZwpIdleInhibitorV1,
+        _: zwp_idle_inhibitor_v1::Request,
+        _: &bool,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+        // Its one request destroys it.
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &ZwpIdleInhibitorV1, of_the_toplevel: &bool) {
+        if *of_the_toplevel {
+            state.shared.note(|heard| heard.inhibitors -= 1);
+        }
+    }
+}
+
+impl GlobalDispatch<XdgActivationV1, ()> for Compositor {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<XdgActivationV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+/// The token of a request that named the input it comes from, and of one that
+/// named none.
+const TOKENS: [(bool, &str); 2] = [(true, "from an input"), (false, "from nothing")];
+
+impl Dispatch<XdgActivationV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &XdgActivationV1,
+        request: xdg_activation_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_activation_v1::Request::GetActivationToken { id } => {
+                data_init.init(id, AtomicBool::new(false));
+            }
+            xdg_activation_v1::Request::Activate { token, .. } => {
+                if let Some((named, _)) = TOKENS.iter().find(|(_, granted)| *granted == token) {
+                    state.shared.note(|heard| heard.activations.push(*named));
+                } else {
+                    state.shared.note(|heard| heard.given_tokens.push(token));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<XdgActivationTokenV1, AtomicBool> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        token: &XdgActivationTokenV1,
+        request: xdg_activation_token_v1::Request,
+        names_input: &AtomicBool,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_activation_token_v1::Request::SetSerial { .. } => {
+                names_input.store(true, Ordering::Relaxed);
+            }
+            xdg_activation_token_v1::Request::Commit => {
+                let named = names_input.load(Ordering::Relaxed);
+                for (_, granted) in TOKENS.iter().filter(|(names, _)| *names == named) {
+                    token.done((*granted).to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl GlobalDispatch<ZxdgDecorationManagerV1, ()> for Compositor {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<ZxdgDecorationManagerV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZxdgDecorationManagerV1, ()> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZxdgDecorationManagerV1,
+        request: zxdg_decoration_manager_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zxdg_decoration_manager_v1::Request::GetToplevelDecoration { id, toplevel } = request
+        {
+            data_init.init(id, toplevel);
+        }
+    }
+}
+
+impl Dispatch<ZxdgToplevelDecorationV1, XdgToplevel> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        decoration: &ZxdgToplevelDecorationV1,
+        request: zxdg_toplevel_decoration_v1::Request,
+        toplevel: &XdgToplevel,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let zxdg_toplevel_decoration_v1::Request::SetMode { mode } = request else {
+            return;
+        };
+        let Ok(mode) = mode.into_result() else {
+            return;
+        };
+        decoration.configure(mode);
+        if !state.is_last_toplevel(toplevel) {
+            return;
+        }
+        state.shared.note(|heard| {
+            if let Some(asked) = &mut heard.toplevel {
+                asked.framed = Some(mode == zxdg_toplevel_decoration_v1::Mode::ServerSide);
+            }
+        });
     }
 }
 
@@ -1785,17 +2337,28 @@ impl GlobalDispatch<XdgWmBase, ()> for Compositor {
 
 impl Dispatch<XdgWmBase, ()> for Compositor {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         _: &Client,
-        _: &XdgWmBase,
+        wm_base: &XdgWmBase,
         request: xdg_wm_base::Request,
         (): &(),
-        _: &DisplayHandle,
+        display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
             xdg_wm_base::Request::GetXdgSurface { id, surface } => {
+                let has_buffer = state.surface_mut(&surface).is_some_and(|held| {
+                    held.buffer.is_some() || matches!(held.pending_buffer, Pending::Set(Some(_)))
+                });
                 data_init.init(id, surface);
+                if has_buffer {
+                    state.post(
+                        display,
+                        wm_base,
+                        xdg_wm_base::Error::InvalidSurfaceState as u32,
+                        "a surface with a buffer was made an xdg_surface".to_owned(),
+                    );
+                }
             }
             xdg_wm_base::Request::CreatePositioner { id } => {
                 data_init.init(id, ());
@@ -1830,12 +2393,18 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
     ) {
         match request {
             xdg_surface::Request::GetToplevel { id } => {
-                let toplevel = data_init.init(id, ());
+                let toplevel = data_init.init(id, surface.clone());
+                state.shared.note(|heard| {
+                    heard.toplevels = heard.toplevels.saturating_add(1);
+                    heard.toplevel = Some(AskedToplevel::default());
+                    heard.icon.clear();
+                });
                 if let Some(held) = state.surface_mut(surface) {
                     held.role = Role::Toplevel;
                 }
                 state.toplevel = Some(ShellWindow {
                     surface: surface.clone(),
+                    pending_icon: Pending::Unchanged,
                     xdg: xdg.clone(),
                     xdg_toplevel: toplevel,
                     first_sent: false,
@@ -1880,25 +2449,62 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
     }
 }
 
-impl Dispatch<XdgToplevel, ()> for Compositor {
+impl Dispatch<XdgToplevel, WlSurface> for Compositor {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         _: &Client,
-        _: &XdgToplevel,
-        _: xdg_toplevel::Request,
-        (): &(),
+        toplevel: &XdgToplevel,
+        request: xdg_toplevel::Request,
+        _: &WlSurface,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+        // The strict reading of a compositor: a toplevel that is not mapped is
+        // nobody's parent.
+        if let xdg_toplevel::Request::SetParent {
+            parent: Some(parent),
+        } = &request
+            && parent.is_alive()
+            && parent.id() != toplevel.id()
+            && let Some(surface) = parent.data::<WlSurface>()
+            && state
+                .surface_mut(surface)
+                .is_some_and(|held| held.buffer.is_some())
+        {
+            state.shared.note(|heard| heard.owned += 1);
+        }
+        if !state.is_last_toplevel(toplevel) {
+            return;
+        }
+        state.shared.note(|heard| {
+            let Some(asked) = &mut heard.toplevel else {
+                return;
+            };
+            match request {
+                xdg_toplevel::Request::SetTitle { title } => asked.title = Some(title),
+                xdg_toplevel::Request::SetAppId { app_id } => asked.app_id = Some(app_id),
+                xdg_toplevel::Request::SetMinSize { width, height } => {
+                    asked.min_size = (width, height);
+                }
+                xdg_toplevel::Request::SetMaximized => asked.maximized = true,
+                xdg_toplevel::Request::UnsetMaximized => asked.maximized = false,
+                xdg_toplevel::Request::SetMaxSize { width, height } => {
+                    asked.max_size = (width, height);
+                }
+                xdg_toplevel::Request::SetFullscreen { output } => {
+                    asked.fullscreen = true;
+                    asked.fullscreen_on = output.and_then(|output| output.data::<usize>().copied());
+                }
+                xdg_toplevel::Request::UnsetFullscreen => asked.fullscreen = false,
+                _ => {}
+            }
+        });
     }
 
-    fn destroyed(state: &mut Self, _: ClientId, toplevel: &XdgToplevel, (): &()) {
-        if state
-            .toplevel
-            .as_ref()
-            .is_some_and(|held| held.xdg_toplevel.id() == toplevel.id())
-        {
+    fn destroyed(state: &mut Self, _: ClientId, toplevel: &XdgToplevel, _: &WlSurface) {
+        if state.is_last_toplevel(toplevel) {
             state.toplevel = None;
+            state.shared.note(|heard| heard.toplevel = None);
         }
     }
 }

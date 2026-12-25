@@ -1,7 +1,7 @@
 use std::any::Any;
 
 use flui::geometry::{Point, Rect, Size};
-use flui::painting::paint::Paint;
+use flui::painting::paint::{Paint, Path};
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
@@ -57,6 +57,31 @@ impl CustomPainter for Disc {
     }
 }
 
+/// The path data of a heart, drawn in a box of 24 by 24.
+const HEART: &str = "M12 21L4 13A5 5 0 0 1 12 7a5 5 0 0 1 8 6z";
+
+/// Fills an outline drawn in a box of 24 by 24, scaled to its canvas.
+#[derive(Debug, PartialEq)]
+struct Icon {
+    outline: Path,
+    color: Color,
+}
+
+impl CustomPainter for Icon {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let size = ctx.size();
+        let canvas = ctx.canvas();
+        canvas.save();
+        canvas.scale(size.width / 24.0, size.height / 24.0);
+        canvas.draw_path(&self.outline, &Paint::fill(self.color));
+        canvas.restore();
+    }
+
+    fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
+        (old_delegate as &dyn Any).downcast_ref::<Self>() != Some(self)
+    }
+}
+
 /// A box 48 by 48 with a margin of 16 on each side, the child the painters draw around.
 fn child() -> Padding {
     Padding::all(16.0).child(stage::subject())
@@ -105,6 +130,23 @@ pub(super) const PAGE: Page = Page {
                         stage::left(paint.child(child()))
                     },
                 )
+            },
+        },
+        Story {
+            name: "An icon read from its SVG path data, at three sizes",
+            build: || {
+                stage::cases(96.0, &[("16", 16.0), ("32", 32.0), ("64", 64.0)], |side| {
+                    let outline =
+                        Path::try_from_svg(HEART).expect("BUG: the page's own path data is valid");
+                    stage::left(
+                        CustomPaint::new()
+                            .size(Size::new(side, side))
+                            .painter(Icon {
+                                outline,
+                                color: swatch::OTHER,
+                            }),
+                    )
+                })
             },
         },
     ],

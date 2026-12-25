@@ -14,15 +14,22 @@
 use std::collections::VecDeque;
 
 use flui_interaction::events::PointerEventExt;
-use flui_platform::input::keyboard::{KeyEvent, KeyState};
+use flui_platform::input::keyboard::{ImeComposition, Key, KeyEvent, KeyPress, KeyState};
 use flui_platform::input::pointer::{ButtonChange, PointerEvent, PointerKind};
 use flui_platform::{EventTime, ImeEvent, PlatformInput};
 use flui_protocol::{
-    events::Event, events::InputEvent, geometry::LogicalPoint, input::DeviceClass,
-    input::InputKind, input::Journal, input::JournalEntry, input::JournalParams,
+    act::JournalSpan,
+    events::{Event, InputEvent},
+    geometry::LogicalPoint,
+    input::{
+        DeviceClass, InputKind, Journal, JournalEntry, JournalParams,
+        counting::{CountedKey, KeyCount, text_units},
+    },
 };
+use flui_semantics::InputCounts;
 
 use super::UiRuntime;
+use crate::input_lowering::key_name;
 use crate::presentation::PresentationState;
 
 /// The most entries a window's journal holds.
@@ -34,15 +41,35 @@ pub(crate) struct InputJournal {
     entries: VecDeque<JournalEntry>,
     /// The sequence number the last entry took; 0 before the first.
     last: u64,
+    /// The input the platform delivered, held or not: an agent's own is not counted.
+    counts: InputCounts,
+    /// How much text the platform had written into the window's fields when the journal began.
+    written_before: u64,
 }
 
 impl InputJournal {
+    /// A journal that begins now, in a window whose fields the platform wrote `written` of text
+    /// into itself ([`WrittenText`](flui_interaction::text_input::WrittenText)).
+    pub(super) fn since(written: u64) -> Self {
+        Self {
+            written_before: written,
+            ..Self::default()
+        }
+    }
+
     /// Journals `step` as the next entry.
     fn note(&mut self, step: Step, injected: bool) -> JournalEntry {
         self.last = self
             .last
             .checked_add(1)
             .expect("BUG: a window journals fewer than 2^64 inputs");
+        if !injected {
+            match step.counted {
+                Counted::Nothing => {}
+                Counted::Input => self.counts.count(step.kind),
+                Counted::Text(units) => self.counts.count_text(units),
+            }
+        }
         let mut entry = JournalEntry::new(self.last, step.device, step.kind, step.time_us)
             .with_injected(injected);
         if let Some(at) = step.at {
@@ -55,29 +82,63 @@ impl InputJournal {
         entry
     }
 
+    /// What the platform delivered since the journal began, with `written`, the text it wrote into
+    /// the window's fields itself.
+    fn counts(&self, written: u64) -> InputCounts {
+        let mut counts = self.counts;
+        counts.count_text(written.saturating_sub(self.written_before));
+        counts
+    }
+
     /// The entries after `since`, at most `max_entries`, oldest first, with how many after
     /// `since` it no longer holds.
-    fn read(&self, since: Option<u64>, max_entries: Option<u32>) -> Journal {
+    fn read(&self, since: Option<u64>, max_entries: Option<u32>, written: u64) -> Journal {
         let since = since.unwrap_or(0);
-        let first_held = self
-            .entries
-            .front()
-            .map_or(self.last.saturating_add(1), |entry| entry.seq);
+        let first_held = self.first_held();
         let dropped = first_held.saturating_sub(since.saturating_add(1));
         let max = max_entries.map_or(usize::MAX, |max| usize::try_from(max).unwrap_or(usize::MAX));
         // Sequence numbers are consecutive, so the first entry after `since` is found by its
         // offset from the first one held.
         let skip = usize::try_from(since.saturating_add(1).saturating_sub(first_held))
             .unwrap_or(usize::MAX);
+        let counts = self.counts(written);
         Journal::new(
             self.entries.iter().skip(skip).take(max).cloned().collect(),
             dropped,
         )
+        .so_far(self.last, counts.iter().collect(), counts.typed())
     }
 
     /// The sequence number the last entry took; 0 before the first.
     pub(super) const fn last_seq(&self) -> u64 {
         self.last
+    }
+
+    /// The sequence number of the oldest entry held; the next one's while none is.
+    fn first_held(&self) -> u64 {
+        let next = self.last.saturating_add(1);
+        self.entries.front().map_or(next, |entry| entry.seq)
+    }
+
+    /// Whether an entry after `since` may have moved the keyboard focus, besides an agent's in
+    /// `own`; one no longer held may.
+    fn may_have_moved_focus_since(&self, since: u64, own: Option<JournalSpan>) -> bool {
+        let moves_focus = |entry: &JournalEntry| {
+            !matches!(
+                entry.kind,
+                InputKind::PointerMove | InputKind::Scroll | InputKind::Gesture
+            )
+        };
+        let is_own = |entry: &JournalEntry| {
+            entry.injected && own.is_some_and(|own| (own.from..=own.to).contains(&entry.seq))
+        };
+        self.first_held() > since.saturating_add(1)
+            || self
+                .entries
+                .iter()
+                .rev()
+                .take_while(|entry| entry.seq > since)
+                .any(|entry| moves_focus(entry) && !is_own(entry))
     }
 }
 
@@ -87,7 +148,49 @@ struct Step {
     device: DeviceClass,
     kind: InputKind,
     at: Option<LogicalPoint>,
+    counted: Counted,
     time_us: u64,
+}
+
+/// What a step the platform delivered adds to the window's counts.
+///
+/// The counts are how an act through the operating system learns that all of it arrived, so they
+/// say the same of one act on every platform: a text counts by its length, whether keys typed it,
+/// an input method committed it or the platform wrote it into the field, and the keys that typed it
+/// are not counted beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Counted {
+    /// A step that some platforms add to the same act and others do not.
+    Nothing,
+    /// One input of its kind.
+    Input,
+    /// A text of so many UTF-16 code units.
+    Text(u64),
+}
+
+impl Counted {
+    /// What `key` adds, by the rule a driver expects by ([`KeyCount`]); nothing for a repeat and
+    /// for a key an input method composes with.
+    fn key(key: &KeyEvent) -> Self {
+        let repeats = matches!(key.state, KeyState::Down(KeyPress::AutoRepeat));
+        if repeats || key.composition != ImeComposition::Inactive {
+            return Self::Nothing;
+        }
+        let is_shortcut = key.modifiers.is_command();
+        let pressed = match &key.key {
+            Key::Character(text) => CountedKey::Types(text.as_str()),
+            named => CountedKey::Named(key_name(named)),
+        };
+        let count = match key.state {
+            KeyState::Down(_) => KeyCount::of_press(pressed, is_shortcut),
+            KeyState::Up => KeyCount::of_release(pressed, is_shortcut),
+        };
+        match count {
+            KeyCount::Key => Self::Input,
+            KeyCount::Text(units) => Self::Text(units),
+            _ => Self::Nothing,
+        }
+    }
 }
 
 impl Step {
@@ -96,8 +199,13 @@ impl Step {
             device,
             kind,
             at: None,
+            counted: Counted::Input,
             time_us: time.as_nanos() / 1_000,
         }
+    }
+
+    fn counting(self, counted: Counted) -> Self {
+        Self { counted, ..self }
     }
 }
 
@@ -111,8 +219,11 @@ fn steps_of(input: &PlatformInput, now: impl Fn() -> EventTime) -> Vec<Step> {
             .filter_map(|event| pointer_step(event, &now))
             .collect(),
         PlatformInput::Keyboard(key) => vec![key_step(key)],
-        PlatformInput::Ime(ImeEvent::Commit(_)) => {
-            vec![Step::new(DeviceClass::Ime, InputKind::Text, now())]
+        PlatformInput::Ime(ImeEvent::Commit(text)) => {
+            vec![
+                Step::new(DeviceClass::Ime, InputKind::Text, now())
+                    .counting(Counted::Text(text_units(text))),
+            ]
         }
         PlatformInput::Ime(ImeEvent::Preedit { .. }) => {
             vec![Step::new(DeviceClass::Ime, InputKind::Composition, now())]
@@ -128,7 +239,7 @@ fn key_step(key: &KeyEvent) -> Step {
         KeyState::Down(_) => InputKind::KeyDown,
         KeyState::Up => InputKind::KeyUp,
     };
-    Step::new(DeviceClass::Keyboard, kind, key.time)
+    Step::new(DeviceClass::Keyboard, kind, key.time).counting(Counted::key(key))
 }
 
 fn pointer_step(event: &PointerEvent, now: &impl Fn() -> EventTime) -> Option<Step> {
@@ -165,40 +276,42 @@ fn pointer_step(event: &PointerEvent, now: &impl Fn() -> EventTime) -> Option<St
 
 impl UiRuntime {
     /// Journals `input`, routed to `state`, once an agent has been handed the window, and sends
-    /// each entry to the window's subscribers.
+    /// each entry to the window's subscribers. Answers how far the journal had come before.
     pub(super) fn journal_input(
         &self,
         state: &PresentationState,
         input: &PlatformInput,
         injected: bool,
-    ) {
-        let entries = {
+    ) -> u64 {
+        let (before, entries) = {
             let mut slot = state.dev_agent.borrow_mut();
             let Some(slot) = slot.as_mut() else {
-                return;
+                return 0;
             };
+            let before = slot.journal.last_seq();
             let steps = steps_of(input, || {
                 self.event_time_at(flui_foundation::MonotonicClock::now(&self.clock))
             });
-            steps
+            let entries = steps
                 .into_iter()
                 .map(|step| slot.journal.note(step, injected))
-                .collect::<Vec<JournalEntry>>()
+                .collect::<Vec<JournalEntry>>();
+            (before, entries)
         };
         let window = super::agent::window_of(state.id());
         for entry in entries {
             state.emit_agent_event(Event::InputEntryAdded(InputEvent::new(window, entry)));
         }
+        before
     }
 }
 
 /// What `input.journal` answers for `state`.
 pub(super) fn read(state: &PresentationState, params: &JournalParams) -> Journal {
-    state
-        .dev_agent
-        .borrow()
-        .as_ref()
-        .map_or_default(|slot| slot.journal.read(params.since, params.max_entries))
+    state.dev_agent.borrow().as_ref().map_or_default(|slot| {
+        let written = state.written.so_far();
+        slot.journal.read(params.since, params.max_entries, written)
+    })
 }
 
 /// The sequence number of `state`'s last journal entry; 0 before the first.
@@ -208,4 +321,31 @@ pub(super) fn last_seq(state: &PresentationState) -> u64 {
         .borrow()
         .as_ref()
         .map_or(0, |slot| slot.journal.last_seq())
+}
+
+/// Whether `state`'s window took input after the entry `since` that may move the keyboard focus:
+/// anything but a pointer that moved or scrolled, and an agent's entries in `own`. Entries the
+/// journal no longer holds count.
+pub(super) fn may_have_moved_focus_since(
+    state: &PresentationState,
+    since: u64,
+    own: Option<JournalSpan>,
+) -> bool {
+    state
+        .dev_agent
+        .borrow()
+        .as_ref()
+        .is_some_and(|slot| slot.journal.may_have_moved_focus_since(since, own))
+}
+
+/// How many inputs of each kind the platform delivered to `state`, and how much text, since an agent
+/// was first handed the window.
+pub(super) fn counts(state: &PresentationState) -> InputCounts {
+    state
+        .dev_agent
+        .borrow()
+        .as_ref()
+        .map_or(InputCounts::NONE, |slot| {
+            slot.journal.counts(state.written.so_far())
+        })
 }

@@ -1,0 +1,10 @@
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`;
+# counts, not timings.
+
+[path_heavy_frame]
+draws = 187
+multisample_passes = 0
+render_passes = 7
+sample_downgrades = 0
+texture_copies = 1
+texture_creations = 0

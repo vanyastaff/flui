@@ -47,7 +47,8 @@ serde = ["dep:serde", "flui-painting/serde"]
 flui-rendering = { workspace = true, features = ["testing"] }
 # Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
 flui-objects = { path = ".", features = ["testing"] }
-flui-painting = { workspace = true }
+# An icon drawn from a listed family stands where one of that family does: `harness/icon.rs`.
+flui-painting = { workspace = true, features = ["material-icons"] }
 insta = { workspace = true }
 serde_json = { workspace = true }
 static_assertions = { workspace = true }

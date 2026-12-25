@@ -163,7 +163,7 @@ impl WidgetsBinding {
 |---|---|---|
 | `ElementMounted` | `ElementTree::insert` create path (next to the `flui::reconcile` Mount emission); `mount_root*` with `parent: None`. The retake early-return never reaches it. | every fresh mint, from any build pass |
 | `ElementMoved` | both GlobalKey retake paths (next to their `Reparent` emissions); the keyed-reorder branches that rewrite slot metadata | GlobalKey reparents and every keyed slot change |
-| `ElementRebuilt` | `build_scope`'s drain loop, after the element is put back and the outcome is known `Ok`, before the child reconcile — a parent's event precedes its children's mutations | every completed build from every `build_scope` call |
+| `ElementRebuilt` | `BuildOwner::note_built`, called for an element popped from the queue and for one a first build reaches, after the element is put back and the outcome is known `Ok`, before its children are mounted or matched: a parent's event precedes its children's mutations | every completed build from every `build_scope` call |
 | `ElementUnmounted` | `ElementTree::remove` (eager branch) and `ElementTree::remove_finalized`, after `Element::unmount` | inline reconcile removals, `finalize_tree` drains, lazy-sliver eviction, root detach |
 
 **Invariant (the test oracle):** `ElementUnmounted` fires exactly once per `Element::unmount`,

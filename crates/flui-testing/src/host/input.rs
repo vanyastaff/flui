@@ -122,6 +122,15 @@ impl HeadlessHost {
         self.primary.accessibility.detach();
     }
 
+    /// Whether a debug build compares what each semantics pass kept of the last tree with a walk
+    /// of the whole one, which it does until told otherwise. A test that counts what a frame costs
+    /// turns it off.
+    pub fn set_semantics_full_walk_check(&self, checks: bool) {
+        if let Some(pipeline) = self.ui_runtime().widgets().pipeline_owner() {
+            pipeline.with_mut(|owner| owner.set_semantics_full_walk_check(checks));
+        }
+    }
+
     /// Whether the window's pipeline holds a semantics tree: assistive
     /// technology or a development agent asked for one, and a
     /// [`pump`](Self::pump) has run since. It stops once nothing asks and

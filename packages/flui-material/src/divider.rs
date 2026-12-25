@@ -13,6 +13,7 @@
 //! round the band's outer corners: a border whose sides share one colour is
 //! painted as one rounded ring.
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::{
     Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, Color,
@@ -64,7 +65,7 @@ const DEFAULT_END_INDENT: f64 = 0.0;
 ///   helper; a natural, additive follow-up once a caller list-builds
 ///   `ListTile`s.
 /// - **`PopupMenuDivider`** — a distinct Flutter type, out of this scope.
-#[derive(Clone, Debug, Default, StatelessView)]
+#[derive(Clone, Debug, StatelessView)]
 pub struct Divider {
     height: Option<f64>,
     thickness: Option<f64>,
@@ -72,14 +73,32 @@ pub struct Divider {
     end_indent: Option<f64>,
     color: Option<Color>,
     radius: Option<BorderRadius>,
+    #[view(site)]
+    site: CreationSite,
+}
+
+impl Default for Divider {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Divider {
     /// A `Divider` with every property falling through to
     /// `_DividerDefaultsM3` (see [`Divider`]'s docs' token table).
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            height: None,
+            thickness: None,
+            indent: None,
+            end_indent: None,
+            color: None,
+            radius: None,
+            site: CreationSite::here(),
+        }
     }
 
     /// Overrides the divider's total height (the line is vertically centered
@@ -170,7 +189,7 @@ impl StatelessView for Divider {
 ///
 /// let _divider = VerticalDivider::new().indent(8.0);
 /// ```
-#[derive(Clone, Debug, Default, StatelessView)]
+#[derive(Clone, Debug, StatelessView)]
 pub struct VerticalDivider {
     width: Option<f64>,
     thickness: Option<f64>,
@@ -178,14 +197,32 @@ pub struct VerticalDivider {
     end_indent: Option<f64>,
     color: Option<Color>,
     radius: Option<BorderRadius>,
+    #[view(site)]
+    site: CreationSite,
+}
+
+impl Default for VerticalDivider {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl VerticalDivider {
     /// A `VerticalDivider` with every property falling through to
     /// `_DividerDefaultsM3` (see [`Divider`]'s docs' token table).
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            width: None,
+            thickness: None,
+            indent: None,
+            end_indent: None,
+            color: None,
+            radius: None,
+            site: CreationSite::here(),
+        }
     }
 
     /// Overrides the divider's total width (the line is horizontally

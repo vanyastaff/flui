@@ -110,6 +110,7 @@ impl From<FramePresented> for ShownFrame {
 /// let frame = HostInput::Frame {
 ///     vsync: EventTime::from_nanos(16_666_667),
 ///     target_present: None,
+///     interval: None,
 ///     presented: None,
 /// };
 /// assert!(matches!(frame, HostInput::Frame { .. }));
@@ -127,13 +128,14 @@ pub enum HostInput {
     Frame {
         /// When the frame's vsync happened.
         vsync: EventTime,
-        /// When the platform says the frame will be shown, if it says (ADR-0347): idle work
-        /// runs only until then.
+        /// When the platform says the frame will be shown, if it says (ADR-0347).
         target_present: Option<EventTime>,
+        /// The time to the window's next frame, where its host shows one for more than a
+        /// refresh ([`FrameRequest::interval`](flui_platform::FrameRequest::interval)).
+        interval: Option<RefreshPeriod>,
         /// The platform's report that an earlier frame of the presentation reached the screen,
-        /// naming that frame, on the same timeline as the input before it: the presentation's
-        /// frame clock keeps the newest, and a frame whose request names no `target_present`
-        /// bounds its idle work by the next refresh the report places.
+        /// naming that frame, on the same timeline as the input before it. The frame telemetry and
+        /// a recording keep it; no step of the frame reads either time (ADR-0368).
         presented: Option<ShownFrame>,
     },
     /// An assistive-technology action request, resolved by the

@@ -8,23 +8,35 @@
 //! dangled outright.
 
 use flui_objects::RenderColoredBox;
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{SceneHost, raw_tree};
 
 use crate::common::BoxedRenderObject;
 
 pub(crate) fn removing_a_subtree_evicts_its_dirty_entries() {
-    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let parent = owner.insert(Box::new(RenderColoredBox::red(10.0, 10.0)) as BoxedRenderObject);
-    let child = owner
-        .insert_child_render_object(parent, Box::new(RenderColoredBox::blue(10.0, 10.0)))
-        .expect("child insert");
-    owner.set_root_id(Some(parent));
+    use flui_foundation::geometry::Size;
+    use flui_objects::{RenderPadding, RenderRepaintBoundary};
+    use flui_rendering::constraints::BoxConstraints;
 
-    // insert already queued both; pile on explicit marks too.
-    owner.mark_needs_layout(child);
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let parent = owner.set_root_render_object(Box::new(RenderPadding::all(1.0)));
+    let child = owner
+        .insert_child_render_object(
+            parent,
+            Box::new(Mounted::new(RenderRepaintBoundary)) as BoxedRenderObject,
+        )
+        .expect("child insert");
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(10.0, 10.0))));
+    SceneHost::new()
+        .run_frame(&mut owner)
+        .expect("the first frame");
+    // The child is queued itself, so an eviction of the removed root's entries
+    // alone would leave one behind.
+    owner.mark_needs_layout(parent);
     owner.mark_needs_paint(child);
-    assert!(owner.has_dirty_nodes());
+    assert_eq!(owner.queued_for_layout(), [parent]);
+    assert_eq!(owner.queued_for_paint(), [child]);
 
     let removed = owner.remove_render_object(parent);
     assert_eq!(removed, 2, "parent + child must both be removed");
@@ -304,7 +316,6 @@ pub(crate) fn a_clear_whose_destructor_panics_leaves_every_old_id_stale() {
 
     let mut tree = RenderTree::new();
     let root = raw_tree::insert_box(&mut tree, Box::new(RenderPadding::all(1.0)));
-    raw_tree::set_root(&mut tree, Some(root));
     let child =
         raw_tree::insert_box_child(&mut tree, root, panics_when_dropped("child destructor"))
             .expect("the child attaches");
@@ -318,7 +329,6 @@ pub(crate) fn a_clear_whose_destructor_panics_leaves_every_old_id_stale() {
     );
     flui_foundation::panic::discard_payload(payload);
 
-    assert_eq!(tree.root(), None, "the root is reset before the drop");
     assert!(tree.is_empty(), "every node left the tree before the drop");
     let fresh = raw_tree::insert_box(&mut tree, Box::new(RenderColoredBox::red(1.0, 1.0)));
     assert_ne!(fresh, root, "a fresh node never takes an old id");
@@ -389,4 +399,223 @@ pub(crate) fn a_destructor_that_panics_during_removal_still_commits_the_owner() 
         owner.queued_for_layout().contains(&parent),
         "the parent's relayout is queued"
     );
+}
+
+/// One point of a removal at which code the owner does not own runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hook {
+    ParentData,
+    Detach,
+    Wake,
+    Event,
+    Destructor,
+}
+
+/// Which hooks of a removal ran, in order, and which of them panic.
+#[derive(Debug)]
+struct HookLog {
+    failing: Vec<Hook>,
+    ran: std::cell::RefCell<Vec<(Hook, &'static str)>>,
+}
+
+impl HookLog {
+    fn run(&self, hook: Hook, node: &'static str) {
+        self.ran.borrow_mut().push((hook, node));
+        if self.failing.contains(&hook) {
+            std::panic::panic_any(hook);
+        }
+    }
+}
+
+/// A box that lays its children out loose and reports its lifecycle hooks to
+/// a [`HookLog`].
+#[derive(Debug)]
+struct HookedBox {
+    name: &'static str,
+    hooks: std::rc::Rc<HookLog>,
+}
+
+impl flui_foundation::inspect::Inspect for HookedBox {
+    fn kind(&self) -> &'static str {
+        "HookedBox"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for HookedBox {
+    type Arity = flui_foundation::Variable;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        let loose = ctx.constraints().loosen();
+        for index in 0..ctx.child_count() {
+            let _ = ctx.layout_child(index, loose)?;
+        }
+        Ok(ctx.constraints().biggest())
+    }
+
+    fn detach(&mut self) {
+        self.hooks.run(Hook::Detach, self.name);
+    }
+
+    fn is_repaint_boundary(&self) -> bool {
+        true
+    }
+}
+
+impl Drop for HookedBox {
+    fn drop(&mut self) {
+        self.hooks.run(Hook::Destructor, self.name);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct HookedParentData(std::rc::Rc<HookLog>);
+
+impl flui_rendering::parent_data::ParentData for HookedParentData {
+    fn detach(&mut self) {
+        self.0.run(Hook::ParentData, "outer");
+    }
+}
+
+/// A subscriber that panics at the event a removal reports itself with.
+struct FailsOnEvent;
+
+impl tracing::Subscriber for FailsOnEvent {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().ends_with("tree_edit")
+    }
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::DEBUG)
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        std::panic::panic_any(Hook::Event);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A removal runs every hook it owes whichever of them panics, takes the whole
+/// subtree out of the tree and the queues, marks the parent it left, and
+/// raises the first of the panics once that is done.
+#[test]
+fn a_removal_finishes_past_every_hook_that_panics() {
+    use flui_foundation::geometry::Size;
+    use flui_rendering::constraints::BoxConstraints;
+    use flui_rendering::pipeline::PipelineCell;
+
+    let every = vec![
+        Hook::ParentData,
+        Hook::Detach,
+        Hook::Wake,
+        Hook::Event,
+        Hook::Destructor,
+    ];
+    let mut rows: Vec<(Vec<Hook>, Hook)> = every.iter().map(|&hook| (vec![hook], hook)).collect();
+    rows.push((vec![Hook::Detach, Hook::Wake], Hook::Detach));
+    rows.push((every, Hook::ParentData));
+
+    for (failing, first) in rows {
+        for through_cell in [false, true] {
+            let row = format!("{failing:?}, through a cell: {through_cell}");
+            let hooks = std::rc::Rc::new(HookLog {
+                failing: failing.clone(),
+                ran: std::cell::RefCell::default(),
+            });
+            let hooked = |name| -> BoxedRenderObject {
+                Box::new(HookedBox {
+                    name,
+                    hooks: std::rc::Rc::clone(&hooks),
+                })
+            };
+            let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+            let root =
+                owner.set_root_render_object(Box::new(flui_objects::RenderPadding::all(1.0)));
+            let outer = owner
+                .insert_child_render_object(root, hooked("outer"))
+                .expect("a child of the root");
+            let inner = owner
+                .insert_child_render_object(outer, hooked("inner"))
+                .expect("a child of the outer box");
+            owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(40.0, 40.0))));
+            SceneHost::new()
+                .run_frame(&mut owner)
+                .expect("the frame before the removal");
+            let installed = owner.update_parent_data(outer, |data| {
+                data.set(Box::new(HookedParentData(std::rc::Rc::clone(&hooks))));
+                flui_rendering::RenderUpdateImpact::NONE
+            });
+            assert!(installed.is_some(), "{row}: the outer box is live");
+            owner.mark_needs_paint(inner);
+            assert_eq!(owner.queued_for_paint(), [inner], "{row}");
+            let wake_fails = failing.contains(&Hook::Wake);
+            owner.set_on_need_visual_update(move || {
+                if wake_fails {
+                    std::panic::panic_any(Hook::Wake);
+                }
+            });
+
+            let cell = PipelineCell::new(owner);
+            let remove = || {
+                if through_cell {
+                    cell.remove_render_object(outer)
+                } else {
+                    cell.with_mut(|owner| owner.remove_render_object(outer))
+                }
+            };
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if !failing.contains(&Hook::Event) {
+                    return remove();
+                }
+                // A second dispatcher keeps the event's interest from being cached against
+                // another thread's empty default.
+                let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+                tracing::subscriber::with_default(FailsOnEvent, || {
+                    tracing::callsite::rebuild_interest_cache();
+                    remove()
+                })
+            }))
+            .expect_err("the panic goes on");
+
+            assert_eq!(
+                payload.downcast_ref::<Hook>(),
+                Some(&first),
+                "{row}: the first panic is the one raised"
+            );
+            assert_eq!(
+                *hooks.ran.borrow(),
+                [
+                    (Hook::ParentData, "outer"),
+                    (Hook::Detach, "outer"),
+                    (Hook::Detach, "inner"),
+                    (Hook::Destructor, "inner"),
+                    (Hook::Destructor, "outer"),
+                ],
+                "{row}: every hook ran once"
+            );
+            cell.with_mut(|owner| {
+                owner.set_on_need_visual_update(|| {});
+                assert_eq!(owner.render_tree().len(), 1, "{row}: only the root is left");
+                assert!(owner.render_tree().children(root).is_empty(), "{row}");
+                assert_eq!(owner.queued_for_layout(), [root], "{row}");
+                assert_eq!(
+                    owner.queued_for_paint(),
+                    [],
+                    "{row}: no entry of a removed node"
+                );
+                SceneHost::new()
+                    .run_frame(owner)
+                    .unwrap_or_else(|error| panic!("{row}: the next frame runs: {error}"));
+            });
+        }
+    }
 }

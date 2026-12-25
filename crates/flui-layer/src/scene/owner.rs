@@ -9,6 +9,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use flui_foundation::geometry::Offset;
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdMint, RenderId, SurfaceGeneration};
 use flui_painting::DisplayList;
 use smallvec::SmallVec;
@@ -84,6 +85,16 @@ pub enum SceneOp {
     },
 }
 
+impl SceneOp {
+    /// The content a publish holds; no other op has one.
+    fn into_content(self) -> Option<Arc<BoundaryContent>> {
+        match self {
+            Self::Publish { content, .. } => Some(content),
+            Self::Place { .. } | Self::Retire { .. } => None,
+        }
+    }
+}
+
 /// Why a patch was refused; the version is as it was before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -148,6 +159,7 @@ pub struct ScenePublication {
 struct ApplyCost {
     table: TableCost,
     depth_updates: u64,
+    slot_reads: u64,
     footprint: FootprintCost,
 }
 
@@ -160,8 +172,11 @@ pub struct SceneOwner {
     current: SceneVersion,
     slots: Slots,
     ops: Vec<SceneOp>,
-    /// Contents a painter gave up through [`SceneWriter::discard`], held
-    /// until the next patch opens.
+    /// The background the buffered patch gives its version, when it differs
+    /// from the current version's ([`SceneWriter::set_background`]).
+    background: Option<super::SceneBackground>,
+    /// Contents a painter gave up through [`SceneWriter::discard`], held until the
+    /// owner hands back what it releases or, with no patch applied, the next one opens.
     discarded: Vec<Arc<BoundaryContent>>,
     scratch: Scratch,
     /// The surface the last patch was applied for.
@@ -235,13 +250,19 @@ impl SceneOwner {
     fn with_mint(mint: IdMint<NonZeroU64>) -> Self {
         let lineage = fresh_lineage();
         let mut slots = Slots::default();
-        let current = Self::root_version(lineage, &mint, &mut slots);
+        let current = Self::root_version(
+            lineage,
+            &mint,
+            &mut slots,
+            super::SceneBackground::default(),
+        );
         Self {
             lineage,
             mint,
             current,
             slots,
             ops: Vec::new(),
+            background: None,
             discarded: Vec::new(),
             scratch: Scratch::default(),
             surface: None,
@@ -268,6 +289,7 @@ impl SceneOwner {
         lineage: Lineage,
         mint: &IdMint<NonZeroU64>,
         slots: &mut Slots,
+        background: super::SceneBackground,
     ) -> SceneVersion {
         let root = slots.mint();
         slots.state[root.slot() as usize] = SlotState::Live;
@@ -291,6 +313,7 @@ impl SceneOwner {
             filtered: Table::default(),
             tracked: Table::default(),
             retired_total: 0,
+            background,
         })
     }
 
@@ -307,17 +330,25 @@ impl SceneOwner {
     }
 
     /// Opens a patch: clears the operation buffer, spends the ids minted for
-    /// a patch that was never applied, and drops what the last painter
-    /// discarded.
+    /// a patch that was never applied, and drops what its painter discarded.
     ///
-    /// The contents dropped here hold annotations, whose `Drop` is user code:
-    /// call it while holding no borrow that code may need, as a frame driver
-    /// does before it lends the writer to a pipeline.
+    /// The contents dropped here hold values whose `Drop` is user code, an
+    /// annotation's among them: call it while holding no borrow that code may
+    /// need, as a frame driver does before it lends the writer to a pipeline.
     pub fn writer(&mut self) -> SceneWriter<'_> {
         self.slots.release_unused();
         // A patch buffered and never applied drops after the ledger settles.
-        self.ops.clear();
-        self.discarded.clear();
+        // Each content is let go of alone, so one whose destructor panics keeps
+        // no other from its own: the first failure goes on once all are gone.
+        let mut failed = FirstPanic::new();
+        for op in self.ops.drain(..) {
+            failed.retire(op);
+        }
+        for content in self.discarded.drain(..) {
+            failed.retire(content);
+        }
+        self.background = None;
+        failed.resume();
         SceneWriter { owner: self }
     }
 
@@ -367,8 +398,9 @@ impl SceneOwner {
     }
 
     /// Hands back `contents` with the retiring versions no other holder reads
-    /// any more.
-    fn released(&mut self, contents: Contents) -> ReleasedContents {
+    /// any more and what painters discarded.
+    fn released(&mut self, mut contents: Contents) -> ReleasedContents {
+        contents.extend(self.discarded.drain(..));
         let mut versions = SmallVec::new();
         let mut at = 0;
         while at < self.retiring.len() {
@@ -466,6 +498,7 @@ impl SceneOwner {
     /// buffered patch's, to be dropped once the owner is released.
     pub fn renew(&mut self, reason: ResyncReason) -> ReleasedContents {
         let ops = std::mem::take(&mut self.ops);
+        self.background = None;
         self.lineage = fresh_lineage();
         // The sequence runs on, so a version number, which inspection handles
         // name a scene by, is never issued twice by one owner; only a spent
@@ -475,19 +508,19 @@ impl SceneOwner {
         }
         // The lineage tells the old ids apart, so the slots start empty.
         self.slots = Slots::default();
+        // The renewed version keeps the background: it is the window's, not
+        // the lineage's, and a frame that publishes the renewal clears to it.
+        let background = self.current.background();
         let replaced = std::mem::replace(
             &mut self.current,
-            Self::root_version(self.lineage, &self.mint, &mut self.slots),
+            Self::root_version(self.lineage, &self.mint, &mut self.slots, background),
         );
         self.full = FullReason::Resync(reason);
         self.surface = None;
         self.patch_damage = DamageRegion::Full(FullReason::Resync(reason));
         self.acked = None;
         let mut contents = self.pending.clear();
-        contents.extend(ops.into_iter().filter_map(|op| match op {
-            SceneOp::Publish { content, .. } => Some(content),
-            SceneOp::Place { .. } | SceneOp::Retire { .. } => None,
-        }));
+        contents.extend(ops.into_iter().filter_map(SceneOp::into_content));
         contents.extend(self.discarded.drain(..));
         let mut versions: SmallVec<[SceneVersion; RETIRING + 1]> =
             self.retiring.drain(..).collect();
@@ -565,6 +598,32 @@ impl SceneOwner {
         self.cost.footprint.filter_input_reads
     }
 
+    /// Slots every apply so far read to attach and detach the children of
+    /// republished contents: each such content's own, old and new, and none of
+    /// a content whose effects alone changed.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn slot_reads(&self) -> u64 {
+        self.cost.slot_reads
+    }
+
+    /// Effects and slots every apply so far read to bring the stored bounds up
+    /// to date: those of each content folded whole, and the slots beside a
+    /// child whose change its parent took alone.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn bounds_reads(&self) -> u64 {
+        self.cost.footprint.bounds_reads
+    }
+
+    /// Chains to the surface every apply so far read for the boundaries it
+    /// placed: one in either version for a run of them in one parent.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn placed_chains(&self) -> u64 {
+        self.cost.footprint.placed_chains
+    }
+
     /// The last applied patch's damage against the version before it: the
     /// footprint of its operations, closed over what filters read
     /// (ADR-0304 §4). The pending log folds it into a publication.
@@ -594,15 +653,17 @@ impl SceneOwner {
 
     /// Applies the operations the writer buffered, all or nothing, and
     /// returns the new version's id with what the owner let go of: the
-    /// version it replaced and the contents a fold of the pending log
-    /// released. A caller holding the owner borrowed hands those to an
-    /// `Outbox`, so no destructor runs under the borrow.
+    /// version it replaced, the contents a fold of the pending log released
+    /// and those of the patch that no version holds (published, then retired
+    /// or published over). A caller holding the owner borrowed hands those to
+    /// an `Outbox`, so no destructor runs under the borrow.
     ///
     /// # Errors
     ///
     /// A [`SceneError`] naming the first operation the patch cannot apply;
     /// the version is unchanged, and the ids and content versions minted for
-    /// the patch stay spent.
+    /// the patch stay spent. What the refused operations published goes with
+    /// what the owner releases next.
     pub fn apply(&mut self, surface: SurfaceKey) -> Result<Applied, SceneError> {
         #[cfg(feature = "testing")]
         let planted = self.planted.take();
@@ -632,11 +693,13 @@ impl SceneOwner {
         let (built, seq) = match built {
             Ok(built) => built,
             Err(error) => {
+                self.background = None;
                 self.slots.release_unused();
-                // The refused contents drop (an annotation's `Drop` is user
-                // code) once the owner's state is settled; the buffer keeps
-                // its allocation for the next patch.
-                ops.clear();
+                // The refused contents hold a caller's values, whose `Drop` is
+                // user code: they go with what the owner releases next, not
+                // here, where the caller holds the owner borrowed.
+                self.discarded
+                    .extend(ops.drain(..).filter_map(SceneOp::into_content));
                 self.ops = ops;
                 return Err(error);
             }
@@ -645,12 +708,19 @@ impl SceneOwner {
             mut next,
             cost,
             depth_updates,
+            slot_reads,
             damage,
             footprint,
             replaced: replaced_contents,
         } = built;
         let id = SceneVersionId::new(self.lineage, seq);
         next.id = id;
+        // The retained image holds the old background under every pixel the
+        // content leaves uncovered, so a new one owes the whole frame.
+        let background = self.background.take();
+        if let Some(background) = background {
+            next.background = background;
+        }
         let retired = self.scratch.retired.as_slice();
         // The count alone tells a raster cache that nodes retired; it finds
         // which ones among the nodes it keeps that the version no longer
@@ -678,11 +748,13 @@ impl SceneOwner {
         self.cost.table.copies += cost.copies;
         self.cost.table.created += cost.created;
         self.cost.depth_updates += depth_updates;
+        self.cost.slot_reads += slot_reads;
         self.cost.footprint.add(footprint);
         // A patch applied for another surface than the last one: its pixels
         // are not the ones the damage is relative to.
         self.patch_damage = match self.surface {
             Some(last) if last != surface => DamageRegion::Full(FullReason::SurfaceChanged),
+            _ if background.is_some() => DamageRegion::Full(FullReason::BackgroundChanged),
             _ => damage,
         };
         self.surface = Some(surface);
@@ -698,7 +770,13 @@ impl SceneOwner {
         // the owner is free.
         let evicted = (self.retiring.len() == RETIRING).then(|| self.retiring.remove(0));
         self.retiring.push(replaced);
-        ops.clear();
+        // A content the patch published and then replaced or retired is in no
+        // version: the buffer alone holds it, and it goes with the rest.
+        self.discarded.extend(
+            ops.drain(..)
+                .filter_map(SceneOp::into_content)
+                .filter(|content| Arc::strong_count(content) == 1),
+        );
         self.ops = ops;
         let mut released = self.released(folded);
         released.versions.extend(evicted);
@@ -742,7 +820,16 @@ impl SceneWriter<'_> {
     /// that changes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.owner.ops.is_empty()
+        self.owner.ops.is_empty() && self.owner.background.is_none()
+    }
+
+    /// Gives the patch's version `background` (ADR-0469 §1). A background the
+    /// current version already has buffers nothing; another one makes the
+    /// patch non-empty and its damage full
+    /// ([`FullReason::BackgroundChanged`]).
+    pub fn set_background(&mut self, background: super::SceneBackground) {
+        self.owner.background =
+            (background != self.owner.current.background()).then_some(background);
     }
 
     /// Buffers `op`. Its ids are checked against the owner's lineage when the
@@ -754,30 +841,33 @@ impl SceneWriter<'_> {
     /// `content`'s stream with the effects at the given entries replaced by
     /// new layers, the stream shared: how a composited-layer update
     /// republishes a boundary without repainting it. It costs the content's
-    /// effects, not its chunks, and is written into a content the owner
-    /// reclaimed when it holds one ([`SceneOwner::restock`]).
+    /// effects and the few siblings beside one that now draws otherwise, not its
+    /// chunks, and is written into a content the owner reclaimed when it holds
+    /// one ([`SceneOwner::restock`]).
     ///
     /// # Errors
     ///
     /// The first index that names no effect, or names one a second time;
-    /// nothing is published. The owner keeps the layers it was handed and
-    /// drops them when the next patch opens, as it does what
-    /// [`Self::discard`] hands it: an annotation's `Drop` is user code.
+    /// nothing is published. The owner keeps the layers it was handed, as it does
+    /// what [`Self::discard`] hands it: an annotation's `Drop` is user code.
     pub fn with_effects(
         &mut self,
         content: &BoundaryContent,
         replaced: impl IntoIterator<Item = (EntryIndex, Effect)>,
     ) -> Result<Arc<BoundaryContent>, EntryIndex> {
         let owner = &mut *self.owner;
-        // A spare that kept only layer room, so the copy reuses its vector
-        // and no stream a repaint's builder would write into is let go: of
-        // the newest few, one with room for the layers, else the newest,
-        // whose vector grows. Only when none is held, one that kept a stream.
+        // A spare that kept only layer room, so the copy reuses its vectors and
+        // no stream a repaint's builder would write into is let go: of the
+        // newest few, the tightest that fits, so a small boundary leaves a large
+        // one the room it needs next; else the newest, whose vectors grow. Only
+        // when none is held, one that kept a stream.
         let held = owner.spare_layers.len();
-        let roomy = (held.saturating_sub(LAYER_SPARES_READ)..held)
+        let fitting = (held.saturating_sub(LAYER_SPARES_READ)..held)
             .rev()
-            .find(|&at| owner.spare_layers[at].layer_room() >= content.layer_count());
-        let spare = match roomy.or_else(|| held.checked_sub(1)) {
+            .filter_map(|at| Some((at, owner.spare_layers[at].room_beyond(content)?)))
+            .min_by_key(|&(_, left)| left)
+            .map(|(at, _)| at);
+        let spare = match fitting.or_else(|| held.checked_sub(1)) {
             Some(at) => Some(owner.spare_layers.swap_remove(at)),
             None => owner.spare_streams.pop(),
         };
@@ -787,7 +877,7 @@ impl SceneWriter<'_> {
         match content.effects_into(target, replaced) {
             Ok(()) => Ok(fresh),
             // The layers it was handed are user values: they drop with the
-            // painter's other discarded contents, when the next patch opens.
+            // painter's other discarded contents.
             Err(index) => {
                 owner.discarded.push(fresh);
                 Err(index)
@@ -812,11 +902,10 @@ impl SceneWriter<'_> {
     }
 
     /// The `ordinal`th run `owner` painted, recorded as `version`, holding
-    /// the commands taken out of `commands`: [`Chunk::new`] written into a
-    /// chunk the owner reclaimed when it holds one ([`SceneOwner::restock`]).
-    /// `commands` is left holding that chunk's emptied buffer, room for the
-    /// next recording ([`Canvas::record_into`](flui_painting::Canvas::record_into)),
-    /// or empty.
+    /// the commands taken out of `commands` ([`DisplayList::refill`]): [`Chunk::new`] written
+    /// into a chunk the owner reclaimed when it holds one ([`SceneOwner::restock`]).
+    /// `commands` is left empty with room for the next recording
+    /// ([`Canvas::record_into`](flui_painting::Canvas::record_into)).
     pub fn chunk(
         &mut self,
         owner: RenderId,
@@ -830,37 +919,45 @@ impl SceneWriter<'_> {
             held.refill(owner, ordinal, version, commands);
             return spare;
         }
-        Arc::new(Chunk::new(
-            owner,
-            ordinal,
-            version,
-            std::mem::take(commands),
-        ))
+        let mut held = DisplayList::new();
+        held.refill(commands);
+        Arc::new(Chunk::new(owner, ordinal, version, held))
     }
 
     /// Drops what `builder` took since `mark` ([`ContentBuilder::truncate`]):
-    /// the paint of a subtree a clip hides all of (ADR-0411). Each chunk it
+    /// the paint of a subtree a clip hides all of (ADR-0490). Each chunk it
     /// drops that nothing else holds is emptied and kept for the next runs
     /// ([`Self::chunk`]), as a released content's are, so a paint that learns
-    /// its subtree is hidden records the next one into the same buffers.
+    /// its subtree is hidden records the next one into the same buffers. One
+    /// whose drop can run a caller's code ([`DisplayList::holds_callers_value`])
+    /// is discarded ([`Self::discard`]).
     pub fn truncate(&mut self, builder: &mut ContentBuilder, mark: ContentMark) {
-        let spare = &mut self.owner.spare_chunks;
+        let SceneOwner {
+            spare_chunks: spare,
+            discarded,
+            ..
+        } = &mut *self.owner;
         builder.truncate_handing(mark, |mut chunk| {
-            if spare.len() < SPARE_CHUNKS
-                && let Some(held) = Arc::get_mut(&mut chunk)
-                && held.room() <= KEPT_CHUNK_ROOM
-            {
+            let Some(held) = Arc::get_mut(&mut chunk) else {
+                return;
+            };
+            if held.commands().holds_callers_value() {
+                let mut content = BoundaryContent::builder();
+                content.chunk(chunk);
+                discarded.push(content.finish_shared());
+            } else if spare.len() < SPARE_CHUNKS && held.room() <= KEPT_CHUNK_ROOM {
                 held.empty();
                 spare.push(chunk);
             }
         });
     }
 
-    /// Hands the owner a content the painter recorded for a patch that was
-    /// never applied and now gives up. The owner drops it when the next
-    /// patch opens ([`SceneOwner::writer`]) or the owner renews, outside the
-    /// painter's borrows: its annotations are user values whose `Drop` is
-    /// user code.
+    /// Hands the owner a content the painter recorded and gives up: one of a
+    /// patch that was never applied, or what a walk of a hidden subtree read.
+    /// Its annotations and its recordings are user values whose `Drop` is user
+    /// code, so the owner drops it outside the painter's borrows: with what the
+    /// next apply or completion releases ([`ReleasedContents`]), and where no
+    /// patch is applied, when the next one opens ([`SceneOwner::writer`]).
     pub fn discard(&mut self, content: Arc<BoundaryContent>) {
         self.owner.discarded.push(content);
     }

@@ -28,6 +28,12 @@
 //!   and [`headless`]: each platform's loop, its wakes and what it owns of the
 //!   thread, each on the targets its host runs on (headless everywhere);
 //!   `redraw_poll`, the redraw decision around one native poll,
+//!   `frame_asked`, since when a desktop window wants its next frame, `frame_hold`,
+//!   how long that waits for its present to be taken, `frame_turns`, which refreshes are
+//!   its own and which show what its renderer draws alone, `counted_room`, how the two
+//!   share a swap chain, `frame_lead`, how long before
+//!   its refresh it starts, `frame_pace`, for how many refreshes each is shown,
+//!   `frame_times`, how long each took,
 //!   `wake_deadline`, the rules by which a loop arms and delivers the
 //!   application's turn and wake deadlines, and `modal_pace`, when a
 //!   Windows modal loop asks for frames, each pure and checked on every host. A loop
@@ -71,43 +77,42 @@ pub(crate) mod android;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod animation_frame;
 pub(crate) mod app_delivery;
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) mod apple;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 pub(crate) mod background;
 pub(crate) mod call_point;
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    test
-))]
+#[cfg(any(x11_host, test))]
+pub(crate) mod chain_presents;
+#[cfg(any(windows, test))]
+pub(crate) mod counted_room;
+#[cfg(any(windows, linux_host, apple_host, target_os = "android", test))]
 pub(crate) mod file_uri;
+#[cfg(any(lead_host, test))]
+pub(crate) mod frame_asked;
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32", test))]
 pub(crate) mod frame_demand;
+#[cfg(any(lead_host, test))]
+pub(crate) mod frame_hold;
+#[cfg(any(lead_host, test))]
+pub(crate) mod frame_lead;
+#[cfg(any(lead_host, test))]
+pub(crate) mod frame_pace;
+#[cfg(any(lead_host, test))]
+pub(crate) mod frame_times;
 pub mod frame_timing;
+#[cfg(any(windows, linux_host, test))]
+pub(crate) mod frame_turns;
 pub(crate) mod headless;
-#[cfg(any(windows, x11_host, wayland_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) mod launch_arguments;
 pub(crate) mod layout_callback;
-#[cfg(any(wayland_host, x11_host, test))]
+#[cfg(any(linux_host, test))]
 pub(crate) mod linux;
 #[cfg(any(test, windows))]
 pub(crate) mod modal_pace;
 pub(crate) mod notices;
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 pub(crate) mod opened;
 // The rules by which the Win32 loop and its windows reach a window's context
 // across threads: pure, so `test` compiles them on every host. Beside the
@@ -121,32 +126,21 @@ pub(crate) mod panic_boundary;
 #[cfg(any(test, target_os = "android"))]
 pub(crate) mod redraw_poll;
 pub(crate) mod signal;
-#[cfg(any(windows, x11_host, wayland_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) mod single_instance;
 #[cfg(any(windows, test))]
 pub(crate) mod slot;
 #[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod timed_frame;
 pub(crate) mod wake_deadline;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    linux_host
-))]
+#[cfg(any(apple_host, target_os = "android", target_arch = "wasm32", linux_host))]
 pub(crate) mod watch;
 pub(crate) mod window_delivery;
+#[cfg(any(windows, linux_host, target_os = "macos", test))]
+pub(crate) mod window_roster;
 // Every native host keeps a source; the headless host keeps none, so a Linux
 // build without a Linux host has no loop to keep one.
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_arch = "wasm32",
-    linux_host
-))]
+#[cfg(native_loop)]
 pub(crate) mod sources;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod web;
@@ -160,6 +154,7 @@ use std::sync::Arc;
 use std::thread::ThreadId;
 
 use flui_foundation::{ClaimHandle, ClaimOutcome};
+use flui_platform::capability::WayBack;
 use flui_platform::text::store::TextStoreHost;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
@@ -184,7 +179,7 @@ pub(crate) trait OpenWindows {
 /// Owner-thread platform capability. See the module docs for the full
 /// contract.
 ///
-/// `tests/ui/owner_platform_is_not_send.rs` pins the `Send` refusal diagnostic, and
+/// It is neither `Send` nor `Sync`, which an assertion in this file holds, and
 /// `tests/ui_pass/` compiles the valid owner-local and thread-safe residual callers
 /// (`tests/compiler_guards.rs`).
 pub struct OwnerPlatform {
@@ -392,6 +387,22 @@ impl OwnerPlatform {
     #[must_use]
     pub fn page_origin(&self) -> Option<String> {
         self.platform.page_origin()
+    }
+
+    /// Whether the desktop reaches the application through this process, or
+    /// starts one that it reaches. Only a Linux desktop may not: it calls the
+    /// application's name on the session bus, which this process does not own
+    /// when it runs beside another instance or could not claim it.
+    #[must_use]
+    pub fn answers_the_desktop(&self) -> bool {
+        self.platform.answers_the_desktop()
+    }
+
+    /// Bring windows to the front with what `way_back` holds: where the user chose
+    /// something of the application's outside its windows, the desktop gave a right
+    /// to come forward, which the next window activated or shown spends.
+    pub fn keep_way_back(&self, way_back: WayBack) {
+        self.platform.keep_way_back(way_back);
     }
 
     /// Where the application `app` keeps its data on this platform.

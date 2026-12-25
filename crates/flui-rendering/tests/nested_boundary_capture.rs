@@ -17,6 +17,7 @@ use flui_objects::{
     RenderColoredBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer, RenderOpacity,
     RenderPaintAnchor, RenderRepaintBoundary, RenderSizedBox,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext, PaintAnchor, PaintContext},
@@ -57,7 +58,7 @@ fn describe(layer: &Layer) -> String {
 
 /// The layer tree as a preorder list of `(depth, description)`: the structure, the order of
 /// siblings and the properties in one comparable value.
-fn fingerprint(t: &LayerTree) -> Vec<(usize, String)> {
+pub(crate) fn fingerprint(t: &LayerTree) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut stack = vec![(t.root(), 0usize)];
     while let Some((id, depth)) = stack.pop() {
@@ -144,20 +145,22 @@ fn nested() -> Nested {
     let (owner, registry) = mount(
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).label("outer").child(
-                    box_node(RenderFlex::row())
-                        .child(leaf())
-                        .child(
-                            box_node(RenderRepaintBoundary::new())
-                                .label("inner")
-                                .child(box_node(inner_tally.clone())),
-                        )
-                        .child(leaf())
-                        .child(box_node(outer_tally.clone())),
-                ),
+                box_node(Mounted::new(RenderRepaintBoundary))
+                    .label("outer")
+                    .child(
+                        box_node(RenderFlex::row())
+                            .child(leaf())
+                            .child(
+                                box_node(Mounted::new(RenderRepaintBoundary))
+                                    .label("inner")
+                                    .child(box_node(inner_tally.clone())),
+                            )
+                            .child(leaf())
+                            .child(box_node(outer_tally.clone())),
+                    ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("other")
                     .child(leaf()),
             ),
@@ -271,19 +274,19 @@ fn a_nested_boundary_holding_a_follower_is_retained() {
     let (mut owner, registry) = mount(
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(RenderFlex::row())
                         .child(box_node(outer_tally.clone()))
                         .child(
-                            box_node(RenderRepaintBoundary::new()).child(
-                                box_node(RenderFollowerLayer::new(link))
+                            box_node(Mounted::new(RenderRepaintBoundary)).child(
+                                box_node(Mounted::new(RenderFollowerLayer::new(link)))
                                     .child(box_node(inner_tally.clone())),
                             ),
                         ),
                 ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("other")
                     .child(leaf()),
             ),
@@ -319,13 +322,16 @@ fn a_boundary_holding_a_leader_is_retained() {
         box_node(RenderFlex::row())
             .child(box_node(RenderSizedBox::fixed(lead_width, 10.0)).label("lead"))
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("leading")
-                    .child(box_node(RenderLeaderLayer::new(link)).child(box_node(tally.clone()))),
+                    .child(
+                        box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                            .child(box_node(tally.clone())),
+                    ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
-                    .child(box_node(RenderFollowerLayer::new(link)).child(leaf())),
+                box_node(Mounted::new(RenderRepaintBoundary))
+                    .child(box_node(Mounted::new(RenderFollowerLayer::new(link))).child(leaf())),
             )
     };
     let follower_transform = |t: &LayerTree| {
@@ -388,10 +394,12 @@ fn a_boundary_painted_alone_reads_the_anchor_its_parent_gave_it() {
     let tally = PaintTally::new();
     let (mut owner, registry) = mount(
         box_node(RenderFlex::row())
+            // The anchor is not where the content starts.
+            .child(leaf())
             .child(
-                box_node(RenderPaintAnchor::new()).child(
+                box_node(Mounted::new(RenderPaintAnchor)).child(
                     box_node(RenderFlex::row()).child(leaf()).child(
-                        box_node(RenderRepaintBoundary::new())
+                        box_node(Mounted::new(RenderRepaintBoundary))
                             .label("inner")
                             .child(box_node(tally.clone())),
                     ),
@@ -403,9 +411,10 @@ fn a_boundary_painted_alone_reads_the_anchor_its_parent_gave_it() {
     let mut scene = SceneHost::new();
     let _ = frame(&mut scene, &mut owner);
     let first_anchor = tally.anchor().expect("the tally sits under an anchor");
-    assert!(
-        first_anchor.offset.dx > 0.0,
-        "precondition: the tally is away from the anchor's origin"
+    assert_eq!(
+        first_anchor.offset,
+        flui_foundation::geometry::Offset::new(10.0, 0.0),
+        "one leaf stands between the anchor and the tally"
     );
     let paints = tally.paints();
 
@@ -423,11 +432,11 @@ fn an_anchor_outside_the_region_is_rebased_at_each_slot() {
     let (mut owner, registry) = mount(
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderPaintAnchor::new()).child(
+                box_node(Mounted::new(RenderPaintAnchor)).child(
                     box_node(RenderFlex::row()).child(leaf()).child(
-                        box_node(RenderRepaintBoundary::new()).child(
+                        box_node(Mounted::new(RenderRepaintBoundary)).child(
                             box_node(RenderFlex::row()).child(leaf()).child(
-                                box_node(RenderRepaintBoundary::new())
+                                box_node(Mounted::new(RenderRepaintBoundary))
                                     .label("inner")
                                     .child(box_node(tally.clone())),
                             ),
@@ -461,17 +470,19 @@ fn an_anchor_outside_the_region_is_rebased_at_each_slot() {
 fn a_boundary_under_a_moved_clean_boundary_reads_the_moved_anchor() {
     let tally = PaintTally::new();
     let (mut owner, registry) = mount(
-        box_node(RenderPaintAnchor::new()).child(
+        box_node(Mounted::new(RenderPaintAnchor)).child(
             box_node(RenderFlex::row())
                 .child(box_node(RenderSizedBox::fixed(10.0, 10.0)).label("lead"))
                 .child(
-                    box_node(RenderRepaintBoundary::new()).label("moved").child(
-                        box_node(RenderFlex::row()).child(leaf()).child(
-                            box_node(RenderRepaintBoundary::new())
-                                .label("inner")
-                                .child(box_node(tally.clone())),
+                    box_node(Mounted::new(RenderRepaintBoundary))
+                        .label("moved")
+                        .child(
+                            box_node(RenderFlex::row()).child(leaf()).child(
+                                box_node(Mounted::new(RenderRepaintBoundary))
+                                    .label("inner")
+                                    .child(box_node(tally.clone())),
+                            ),
                         ),
-                    ),
                 ),
         ),
     );
@@ -500,10 +511,10 @@ fn a_boundary_under_a_moved_clean_boundary_reads_the_moved_anchor() {
 // ---------------------------------------------------------------------------
 
 /// A small deterministic generator, so a failing seed reproduces.
-struct Lcg(u64);
+pub(crate) struct Lcg(pub(crate) u64);
 
 impl Lcg {
-    fn next(&mut self, bound: usize) -> usize {
+    pub(crate) fn next(&mut self, bound: usize) -> usize {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -537,7 +548,7 @@ fn generate(seed: u64, alphas: &[f64]) -> Spec {
                 0 => {
                     let label = format!("b{}", self.boundaries);
                     self.boundaries += 1;
-                    box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderRepaintBoundary))
                         .label(leak(label))
                         .child(self.node(depth - 1))
                 }
@@ -545,7 +556,7 @@ fn generate(seed: u64, alphas: &[f64]) -> Spec {
                     let k = self.opacities;
                     self.opacities += 1;
                     let alpha = self.alphas.get(k).copied().unwrap_or(0.5);
-                    box_node(RenderOpacity::new(alpha))
+                    box_node(Mounted::new(RenderOpacity::new(alpha)))
                         .label(leak(format!("o{k}")))
                         .child(self.node(depth - 1))
                 }
@@ -572,7 +583,7 @@ fn generate(seed: u64, alphas: &[f64]) -> Spec {
     // Odd seeds put the whole tree under a root boundary, so the root's own capture is exercised.
     let root_is_boundary = seed % 2 == 1;
     let root = if root_is_boundary {
-        box_node(RenderRepaintBoundary::new())
+        box_node(Mounted::new(RenderRepaintBoundary))
             .label("root")
             .child(row)
     } else {
@@ -615,9 +626,11 @@ fn retained_frames_match_a_full_repaint_over_random_trees_and_marks() {
             if opacities > 0 && step % 2 == 1 {
                 let k = rng.next(opacities);
                 alphas[k] = if alphas[k] > 0.4 { 0.3 } else { 0.7 };
-                update_render_object::<RenderOpacity>(&mut owner, id(format!("o{k}")), |o| {
-                    o.set_opacity(alphas[k])
-                });
+                update_render_object::<Mounted<RenderOpacity>>(
+                    &mut owner,
+                    id(format!("o{k}")),
+                    |o| o.update(&mut RenderOpacity::new(alphas[k])),
+                );
             }
             let retained = frame(&mut scene, &mut owner);
 
@@ -662,11 +675,11 @@ fn leak(label: String) -> &'static str {
 fn rooted() -> (PipelineOwner, RenderId, PaintTally, PaintTally) {
     let (root_tally, inner_tally) = (PaintTally::new(), PaintTally::new());
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderFlex::row())
                 .child(box_node(root_tally.clone()))
                 .child(
-                    box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderRepaintBoundary))
                         .label("inner")
                         .child(box_node(inner_tally.clone())),
                 ),
@@ -700,8 +713,8 @@ fn a_root_boundary_is_replayed_when_only_a_nested_boundary_repaints() {
 fn a_layer_update_under_the_root_boundary_patches_the_retained_root() {
     let tally = PaintTally::new();
     let build = |alpha: f64| {
-        box_node(RenderRepaintBoundary::new()).child(
-            box_node(RenderOpacity::new(alpha))
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
+            box_node(Mounted::new(RenderOpacity::new(alpha)))
                 .label("opacity")
                 .child(box_node(tally.clone())),
         )
@@ -712,7 +725,9 @@ fn a_layer_update_under_the_root_boundary_patches_the_retained_root() {
     let _ = frame(&mut scene, &mut owner);
     let painted = tally.paints();
 
-    update_render_object::<RenderOpacity>(&mut owner, opacity, |o| o.set_opacity(0.25));
+    update_render_object::<Mounted<RenderOpacity>>(&mut owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.25))
+    });
     let patched = frame(&mut scene, &mut owner);
 
     assert_eq!(

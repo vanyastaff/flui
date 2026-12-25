@@ -1,6 +1,7 @@
 //! [`AlignTransition`] — moves its child's alignment from an
 //! [`Animation<Alignment>`].
 
+use flui_foundation::CreationSite;
 use flui_view::LifecycleContext;
 use std::rc::Rc;
 
@@ -33,16 +34,20 @@ pub struct AlignTransition {
     width_factor: Option<f64>,
     height_factor: Option<f64>,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AlignTransition {
     /// An alignment transition driven by `alignment`, placing `child`.
+    #[track_caller]
     pub fn new(alignment: Rc<dyn Animation<Alignment>>, child: impl IntoView) -> Self {
         Self {
             alignment,
             width_factor: None,
             height_factor: None,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

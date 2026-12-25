@@ -34,10 +34,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{Vsync, VsyncRegistrationError};
-use flui_foundation::RenderId;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::{Offset, RRect, Rect, Size};
+use flui_foundation::{ElementId, RenderId};
 use flui_interaction::events::{
     PointerButtons, PointerEvent, PointerKind, make_cancel_event_for_id, make_down_event_for_id,
     make_down_event_for_id_with_button, make_move_event_for_id, make_up_event_for_id,
@@ -48,13 +48,14 @@ use flui_objects::{
     RenderAnimatedInset, RenderAnimatedOpacity, RenderAnimatedSize, RenderClipOval, RenderClipPath,
     RenderClipRRect, RenderClipRect, RenderConstraintsTransformBox, RenderContainer,
     RenderFittedBox, RenderGrid, RenderImage, RenderIndexedStack, RenderOpacity, RenderParagraph,
-    RenderPhysicalModel, RenderPhysicalShape, RenderSliverOpacity, RenderStack, RenderWrap,
+    RenderPhysicalModel, RenderPhysicalShape, RenderStack, RenderWrap,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
 use flui_platform::EventTime;
 use flui_rendering::constraints::{BoxConstraints, SliverGeometry};
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::storage::IntrinsicDimension;
 use flui_rendering::testing::inspect;
@@ -62,7 +63,6 @@ use flui_view::BoxedView;
 use flui_view::InheritedView;
 use flui_view::View;
 use flui_view::ViewExt;
-use flui_view::element::InheritedElementAccess;
 
 use flui_widgets::{Align, ConstrainedBox, UnconstrainedBox};
 
@@ -680,7 +680,7 @@ impl LaidOut {
     pub fn invoke_semantics_action(
         &self,
         request: crate::a11y::ActionRequest,
-    ) -> Result<(), crate::a11y::InvokeActionError> {
+    ) -> Result<flui_semantics::ActionOutcome, crate::a11y::InvokeActionError> {
         let pipeline = self.pipeline_owner();
         let host = self.host.ui_runtime();
         let presentation = host.primary_window().presentation_id();
@@ -833,18 +833,16 @@ impl LaidOut {
     /// refused rather than guessed.
     pub fn inherited_dependent_count<V: InheritedView>(&mut self) -> usize {
         let expected = TypeId::of::<V>();
-        let counts: Vec<usize> = self.host.with_tree_under_test(|tree, under_test| {
+        let providers: Vec<ElementId> = self.host.with_tree_under_test(|tree, under_test| {
             tree.iter_nodes()
                 .filter(|(id, node)| node.element().view_type_id() == expected && under_test(*id))
-                .filter_map(|(_id, node)| {
-                    node.element()
-                        .as_inherited()
-                        .map(InheritedElementAccess::dependent_count)
-                })
+                .map(|(id, _node)| id)
                 .collect()
         });
-        match counts.as_slice() {
-            [only] => *only,
+        match providers.as_slice() {
+            [only] => self
+                .host
+                .with_build_owner(|owner| owner.inherited_dependents(*only).len()),
             [] => panic!(
                 "no mounted inherited element of type {} — a zero here would \
                  be indistinguishable from a real 'nothing depends on it'",
@@ -1140,8 +1138,9 @@ impl LaidOut {
     /// Every node the last frame drew, with the geometry and opacity the window shows it at
     /// (ADR-0321 §1): what [`crate::motion::MotionRun`] samples each frame.
     pub(crate) fn presented_nodes(&self) -> Vec<flui_rendering::pipeline::PresentedNode> {
-        self.pipeline_owner
-            .with(flui_rendering::pipeline::PipelineOwner::presented_nodes)
+        let shown = self.host.ui_runtime().shown_at();
+        let at = shown.unwrap_or(flui_layer::TrackTime::REST);
+        self.pipeline_owner.with(|owner| owner.presented_nodes(at))
     }
 
     /// Virtual time since this harness mounted.
@@ -1187,16 +1186,18 @@ impl LaidOut {
 
     /// The committed opacity of a [`RenderOpacity`] node (e.g. the one a
     /// `FadeTransition` builds) or a [`RenderAnimatedOpacity`] node (the one
-    /// `AnimatedOpacity` builds). Both read the accepted normalized value
-    /// used by painting. Panics if `id` is neither.
+    /// `AnimatedOpacity` builds): the accepted normalized value of the node. While a motion
+    /// track draws the second it is the value the track rests at;
+    /// [`Frame::opacities`](crate::frame::Frame::opacities) reads what is shown. Panics if `id`
+    /// is neither.
     pub fn opacity(&self, id: RenderId) -> f64 {
         self.pipeline_owner.with(|owner| {
             let node = owner
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
-            if let Some(render) = node.downcast_render_object::<RenderOpacity>() {
-                return render.opacity();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderOpacity>>() {
+                return render.configuration().opacity();
             }
             if let Some(render) = node.downcast_render_object::<RenderAnimatedOpacity>() {
                 return render.opacity();
@@ -1208,18 +1209,17 @@ impl LaidOut {
     /// The opacity component of the [`RenderOpacity`] node's `paint_effects`
     /// — `None` when the node paints via a fast-path passthrough (opacity
     /// `1.0`, no `OpacityLayer` needed) or when it is fully transparent
-    /// without `always_needs_compositing` (opacity `0.0`, subtree skipped,
-    /// also no layer needed); `Some(alpha)` otherwise. This is the exact
-    /// quantity the pipeline reads through `&dyn RenderObject<BoxProtocol>`
-    /// to decide whether to allocate a compositing layer. Panics if `id` is
-    /// not a `RenderOpacity`.
+    /// (opacity `0.0`, subtree skipped, also no layer needed); `Some(alpha)`
+    /// otherwise. This is the exact quantity the pipeline reads through
+    /// `&dyn RenderObject<BoxProtocol>` to decide whether to push an opacity
+    /// layer. Panics if `id` is not a `RenderOpacity`.
     pub fn opacity_paint_alpha(&self, id: RenderId) -> Option<f64> {
         self.pipeline_owner.with(|owner| {
             let node = owner
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
-            node.downcast_render_object::<RenderOpacity>()
+            node.downcast_render_object::<Mounted<RenderOpacity>>()
                 .expect("render node should be a RenderOpacity");
             node.paint_effects()
                 .opacity
@@ -1230,56 +1230,14 @@ impl LaidOut {
     /// Whether the [`RenderOpacity`] node at `id` suppresses painting its
     /// child entirely (a fully transparent opacity paints nothing). Panics if `id` is not a `RenderOpacity`.
     pub fn opacity_skip_paint(&self, id: RenderId) -> bool {
-        use flui_rendering::traits::RenderBox;
-
         self.pipeline_owner.with(|owner| {
             let node = owner
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
-            let render = node
-                .downcast_render_object::<RenderOpacity>()
+            node.downcast_render_object::<Mounted<RenderOpacity>>()
                 .expect("render node should be a RenderOpacity");
-            render.skip_paint()
-        })
-    }
-
-    /// The opacity component of the [`RenderSliverOpacity`] node's
-    /// `paint_effects` — the sliver-protocol analog of
-    /// [`opacity_paint_alpha`](Self::opacity_paint_alpha) (same fast-path
-    /// rule: `None` at full opacity or full transparency without
-    /// `always_needs_compositing`, `Some(alpha)` for a genuine partial
-    /// blend). Panics if `id` is not a `RenderSliverOpacity`.
-    pub fn sliver_opacity_paint_alpha(&self, id: RenderId) -> Option<f64> {
-        self.pipeline_owner.with(|owner| {
-            let node = owner
-                .render_tree()
-                .get(id)
-                .expect("render node should exist");
-            node.downcast_render_object::<RenderSliverOpacity>()
-                .expect("render node should be a RenderSliverOpacity");
-            node.paint_effects()
-                .opacity
-                .map(flui_rendering::traits::PaintOpacity::alpha)
-        })
-    }
-
-    /// Whether the [`RenderSliverOpacity`] node at `id` suppresses painting
-    /// its child entirely — the sliver-protocol analog of
-    /// [`opacity_skip_paint`](Self::opacity_skip_paint). Panics if `id` is
-    /// not a `RenderSliverOpacity`.
-    pub fn sliver_opacity_skip_paint(&self, id: RenderId) -> bool {
-        use flui_rendering::traits::RenderSliver;
-
-        self.pipeline_owner.with(|owner| {
-            let node = owner
-                .render_tree()
-                .get(id)
-                .expect("render node should exist");
-            let render = node
-                .downcast_render_object::<RenderSliverOpacity>()
-                .expect("render node should be a RenderSliverOpacity");
-            render.skip_paint()
+            node.skip_paint()
         })
     }
 
@@ -1297,17 +1255,17 @@ impl LaidOut {
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
-            if let Some(render) = node.downcast_render_object::<RenderClipRect>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderClipRect>>() {
+                return render.configuration().clip_behavior();
             }
-            if let Some(render) = node.downcast_render_object::<RenderClipRRect>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderClipRRect>>() {
+                return render.configuration().clip_behavior();
             }
-            if let Some(render) = node.downcast_render_object::<RenderClipOval>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderClipOval>>() {
+                return render.configuration().clip_behavior();
             }
-            if let Some(render) = node.downcast_render_object::<RenderClipPath>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderClipPath>>() {
+                return render.configuration().clip_behavior();
             }
             if let Some(render) = node.downcast_render_object::<RenderFittedBox>() {
                 return render.clip_behavior();
@@ -1372,14 +1330,15 @@ impl LaidOut {
     }
 
     /// The installed [`BorderRadius`] of a `RenderClipRRect` node. Panics if
-    /// `id` is not a `RenderClipRRect`, or it carries no border radius.
+    /// `id` is not a `RenderClipRRect`.
     pub fn clip_rrect_border_radius(&self, id: RenderId) -> BorderRadius {
         self.pipeline_owner.with(|owner| {
             owner
-                .render_object::<RenderClipRRect>(id)
+                .render_object::<Mounted<RenderClipRRect>>(id)
                 .expect("render node should be a RenderClipRRect")
-                .border_radius()
-                .expect("RenderClipRRect should carry a border radius")
+                .configuration()
+                .shape()
+                .0
         })
     }
 
@@ -1740,6 +1699,13 @@ impl LaidOut {
     /// [`HeadlessHost::leave_unshown`](crate::host::HeadlessHost::leave_unshown).
     pub fn leave_unshown(&mut self, frames: u32, how: crate::host::UnshownFrame) {
         self.host.ui_runtime_mut().leave_unshown(frames, how);
+    }
+
+    /// Drop every frame while `fails` is set; see
+    /// [`HeadlessHost::fail_frames_while`](crate::host::HeadlessHost::fail_frames_while).
+    pub fn fail_frames_while(&self, fails: Rc<std::cell::Cell<bool>>) {
+        let host = self.host.ui_runtime();
+        host.fail_frames_while(host.primary_window(), fails);
     }
 
     /// The kinds of every layer the most recent pumped frame composited, in

@@ -3,7 +3,7 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
-shows!(Nested, Outlet, Router);
+shows!(Outlet, Router);
 
 /// The locations of the stories' Router: a home and a nested settings flow.
 #[derive(Routable, Clone, Debug, PartialEq)]

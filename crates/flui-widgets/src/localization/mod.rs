@@ -14,7 +14,7 @@ pub use directionality::Directionality;
 pub(crate) use directionality::axis_direction_from_axis_reverse_and_directionality;
 pub(crate) use directionality::{resolve_alignment, resolve_horizontal_axis_direction};
 pub use global_widgets_localizations::{
-    GlobalWidgetsLocalizations, GlobalWidgetsLocalizationsDelegate, RTL_LANGUAGES,
+    GlobalWidgetsLocalizations, GlobalWidgetsLocalizationsDelegate,
 };
 pub use locale_resolution::basic_locale_list_resolution;
 pub use localizations::{

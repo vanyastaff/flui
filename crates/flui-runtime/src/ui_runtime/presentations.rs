@@ -185,6 +185,10 @@ impl UiRuntime {
         let presentation_id = presentation.id();
         let snapshot = self.preferences.borrow().clone();
         let unknown = flui_platform::SystemPreferences::default();
+        let application_locales = self.application_locales.borrow().clone();
+        presentation
+            .media_query
+            .update(|data| data.application_locales = application_locales);
         presentation.set_motion_override(self.motion_override.get());
         presentation.set_error_view_builder(self.error_view_builder.get());
         // A window installed covered owes its surface as one covered later does, in this
@@ -211,6 +215,14 @@ impl UiRuntime {
         self.seed_presentation_lifecycle(&presentation);
         self.presentations.install(presentation);
         presentation_id
+    }
+
+    /// What presentation `id`'s next frame clears to: its window's colour, transparent where the
+    /// window system draws a backdrop behind it (ADR-0469 §1). `None` when the presentation is not
+    /// hosted here.
+    #[must_use]
+    pub fn scene_background(&self, id: PresentationId) -> Option<flui_layer::SceneBackground> {
+        Some(self.presentations.get(id)?.scene_background())
     }
 
     /// The handle widgets start drag sessions with (ADR-0211). Weak: it does
@@ -360,7 +372,7 @@ impl UiRuntime {
         &self,
         id: PresentationId,
         request: flui_semantics::SemanticsActionRequest,
-    ) -> Result<(), flui_semantics::SemanticsActionError> {
+    ) -> Result<flui_semantics::ActionOutcome, flui_semantics::SemanticsActionError> {
         self.presentations.get(id).map_or(
             Err(flui_semantics::SemanticsActionError::PresentationClosed),
             |presentation| presentation.dispatch_semantics_action(request),

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-02)
 - **Date:** 2026-12-02
+- **Revised:** 2026-12-23 (§2: a `Text` is one element and builds no `RichText`; the rule stands)
 - **Related:** [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
   §2 (the ladder a rule climbs; this one takes the compiler, a lint level and a test of the
   owning crate),
@@ -128,7 +129,7 @@ never uses a name it shows. `Page::shows` is a `Shows`, which `shows!` alone bui
 cannot name what it shows without importing it. The catalog a page belongs to is said once, by
 the module its file is under.
 
-A view the guide tells an application not to build itself (`RichText`, which `Text` builds)
+A view the guide tells an application not to build itself (`RichText`, for which it writes `Text`)
 has its page like any other: the page is the one application that builds it, and its summary
 names the view an application writes in its place.
 

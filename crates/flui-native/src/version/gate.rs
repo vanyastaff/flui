@@ -197,10 +197,10 @@ mod read_build {
 
 /// The Apple operating-system versions: iOS's ([`AppleVersion`]) and macOS's
 /// ([`MacOSVersion`]), the same three components over separate floors.
-#[cfg(any(target_os = "ios", target_os = "macos", test))]
+#[cfg(any(apple_host, test))]
 #[forbid(unsafe_code)]
 pub(crate) mod apple {
-    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    #[cfg(apple_host)]
     use objc2_foundation::NSProcessInfo;
 
     #[cfg(any(target_os = "ios", test))]
@@ -236,7 +236,7 @@ pub(crate) mod apple {
         /// The version the process runs on: `NSProcessInfo.operatingSystemVersion`. The
         /// platform reads it when it is built and keeps the value; a feature newer than the
         /// deployment target is then gated on a proof from [`since`](Self::since).
-        #[cfg(any(target_os = "ios", target_os = "macos"))]
+        #[cfg(apple_host)]
         pub(crate) fn read() -> Self {
             let version = NSProcessInfo::processInfo().operatingSystemVersion();
             let component = |value: isize| i64::try_from(value).unwrap_or(0);
@@ -307,11 +307,23 @@ pub(crate) mod apple {
             Self(AppleVersion::new(major, minor, patch))
         }
 
-        /// The version the process runs on, which the platform reads once and
-        /// keeps.
-        #[cfg(target_os = "macos")]
-        pub(crate) fn read() -> Self {
-            Self(AppleVersion::read())
+        /// The version the process runs on, from the one Foundation reported
+        /// (`AppleVersion::read`). It is the only way a report becomes a version, so no reader
+        /// of the system's version skips the rule below.
+        ///
+        /// `10.16` is no release. macOS 11 to 15 report it to a process in
+        /// version-compatibility mode (`SYSTEM_VERSION_COMPAT=1` in its environment, or a binary
+        /// linked against an SDK older than macOS 11), below the arm64 floor although the system
+        /// is above it: it reads as unknown, which starts the platform and opens no gate. The
+        /// `16` macOS 26 reports to a binary built against an earlier SDK is kept: it is ordered
+        /// above every release before 26 and below 26, so a gate answers as on the system itself
+        /// or stays closed.
+        pub(crate) fn from_reported(reported: AppleVersion) -> Self {
+            if reported.major == 10 && reported.minor >= 16 {
+                Self(AppleVersion::UNKNOWN)
+            } else {
+                Self(reported)
+            }
         }
 
         /// The version's position in the order of [`OsVersion::ordinal`], for a
@@ -783,9 +795,8 @@ mod tests {
     };
     use super::testing::row;
 
-    /// The markers declared here; the NDK's, the display link's and the Windows display query's
-    /// are checked beside them (`owner::android::ndk`, `display::apple::link_rate`,
-    /// `display::windows::sample`).
+    /// The markers declared here; the NDK's and the displays' are checked beside them
+    /// (`owner::android::ndk`, `display::apple`, `display::android`, `display::windows::sample`).
     #[test]
     fn os_version_gate_table() {
         let api = AndroidApi::from_level;
@@ -982,11 +993,11 @@ mod tests {
             "build 10240",
         ));
         failures.extend(case(
-            AppleVersion::new(12, 5, 7),
+            AppleVersion::new(14, 8, 1),
             AppleVersion::UNKNOWN,
             Environment::iOS,
-            "12.5.7",
-            "13.0.0",
+            "14.8.1",
+            "15.0.0",
         ));
         failures.extend(case(
             MacOSVersion::new(10, 12, 6),
@@ -996,6 +1007,30 @@ mod tests {
             // 10.13 on x86_64, 11.0 on arm64.
             &MacOSVersion::FLOOR_RELEASE.to_string(),
         ));
+        // macOS 11 to 15 report 10.16 to a process in version-compatibility mode. It names no
+        // release, so it reads as unknown and starts; every other report is kept, the 16 of
+        // macOS 26 and a minor of 16 under another major included.
+        for (reported, read) in [
+            (AppleVersion::new(10, 16, 0), MacOSVersion::UNKNOWN),
+            (AppleVersion::new(10, 16, 3), MacOSVersion::UNKNOWN),
+            (AppleVersion::new(10, 12, 6), MacOSVersion::new(10, 12, 6)),
+            (AppleVersion::new(11, 0, 0), MacOSVersion::new(11, 0, 0)),
+            (AppleVersion::new(11, 16, 0), MacOSVersion::new(11, 16, 0)),
+            (AppleVersion::new(16, 0, 0), MacOSVersion::new(16, 0, 0)),
+            (AppleVersion::new(26, 1, 0), MacOSVersion::new(26, 1, 0)),
+        ] {
+            let version = MacOSVersion::from_reported(reported);
+            if version != read {
+                failures.push(format!("macOS reported {reported:?}: read as {version}"));
+            }
+            // 10.12.6 is below the floor of both architectures.
+            let starts = read != MacOSVersion::new(10, 12, 6);
+            if refuse_below_floor(version).is_ok() != starts {
+                failures.push(format!(
+                    "macOS reported {reported:?}: starts must be {starts}"
+                ));
+            }
+        }
         failures.extend(case(
             AndroidApi::from_level(22),
             AndroidApi::UNKNOWN,

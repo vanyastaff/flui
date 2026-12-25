@@ -10,9 +10,17 @@
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Point, Rect, Size};
-use flui_rendering::constraints::BoxConstraints;
+use flui_objects::{
+    RenderColoredBox, RenderConstrainedBox, RenderContainer, RenderFlex, RenderSingleChildViewport,
+    RenderTable,
+};
+use flui_painting::styling::{BoxDecoration, Color};
+use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::testing::frame::subtree;
-use flui_rendering::testing::{Probe, RenderGeometry, RenderTester};
+use flui_rendering::testing::{
+    FrameRun, Probe, RenderGeometry, RenderTester, TreeNode, box_node, seam,
+};
+use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 
 use super::configuration::{BuildTree, ROWS, constraints};
 
@@ -227,4 +235,199 @@ fn a_hit_names_only_boxes_under_the_point() {
             "{kind} is listed as answering past its box ({reason}) and no longer does"
         );
     }
+}
+
+/// How far above the row [`page`] holds its spacer is, and how tall the window over both.
+const ABOVE: f64 = 500.0;
+const WINDOW: Size = Size::new(400.0, 300.0);
+
+/// `tree` as a row [`ABOVE`] px down a scrolled page, laid out under `constraints`, with the
+/// writer that scrolls it.
+fn page(
+    tree: TreeNode,
+    constraints: BoxConstraints,
+    scroll: f64,
+) -> (FrameRun, ScrollOffsetWriter) {
+    let (position, writer) = ScrollPosition::with_writer(scroll);
+    let column = box_node(RenderFlex::column())
+        .child(box_node(RenderColoredBox::red(10.0, ABOVE)))
+        .child(box_node(RenderConstrainedBox::new(constraints)).child(tree))
+        .child(box_node(RenderColoredBox::red(10.0, ABOVE)));
+    let viewport = RenderSingleChildViewport::with_offset(AxisDirection::TopToBottom, position);
+    let run = RenderTester::mount(box_node(viewport).child(column))
+        .with_size(WINDOW)
+        .run_frame();
+    (run, writer)
+}
+
+/// Whether a repaint boundary lies below the page of `run`, which its viewport is not.
+fn holds_a_boundary(run: &FrameRun) -> bool {
+    let owner = run.owner();
+    let root = owner.root_id().expect("BUG: a mounted run has a root");
+    subtree(owner, root).into_iter().any(|id| {
+        id != root
+            && owner
+                .render_tree()
+                .get(id)
+                .is_some_and(flui_rendering::storage::RenderNode::is_repaint_boundary)
+    })
+}
+
+/// The types whose row is drawn wherever it is, each with what of it only a paint answers for.
+/// A row that holds a repaint boundary is another: its content is served to be bounded.
+const PAINTED_OUT_OF_VIEW: &[(&str, &str)] = &[
+    (
+        "RenderAnimatedBackdropBlur",
+        "it filters what others drew, past any ink of its own",
+    ),
+    (
+        "RenderAnimatedTransform",
+        "a paint keeps no box of what it draws under a matrix",
+    ),
+    (
+        "RenderSkeleton",
+        "its band is laid over the anchor, which a paint alone reads",
+    ),
+    (
+        "RenderShimmerMask",
+        "a mask stays in the scene whatever it covers",
+    ),
+    (
+        "RenderFittedBox",
+        "a paint keeps no box of what it draws under a matrix",
+    ),
+    (
+        "RenderShaderMask",
+        "a mask stays in the scene whatever it covers",
+    ),
+    (
+        "RenderBackdropFilter",
+        "it filters what others drew, past any ink of its own",
+    ),
+    (
+        "RenderAnnotatedRegion",
+        "the scene is asked for its value where nothing of it shows",
+    ),
+    (
+        "RenderLeaderLayer",
+        "a follower stands by it wherever it is",
+    ),
+    (
+        "RenderRotatedBox",
+        "a paint keeps no box of what it draws under a matrix",
+    ),
+];
+
+/// A row that owes its first paint while its page's window hides it draws what the row draws there
+/// once it was painted in view: how far a hidden subtree reaches is learned without drawing it
+/// (ADR-0490 §4), and the rows around the window's edge come and go by it. One a measure alone
+/// answered for shows once a scroll brings it in.
+///
+/// Fails if a type records other ink when it is measured than when it is painted, or if one
+/// that is not listed is drawn though the window hides it.
+#[test]
+fn a_row_measured_out_of_view_shows_where_a_painted_one_does() {
+    // The row's box meets the window from 200 on.
+    const IN_VIEW: f64 = 350.0;
+    const OFFSETS: [f64; 7] = [199.5, 198.5, 197.0, 194.0, 188.0, 170.0, 0.0];
+    let mut failures = Vec::new();
+    let mut drawn = Vec::new();
+    let nodes_drawn = |run: &FrameRun| run.owner().counters().nodes_painted;
+    for (name, tree, constraints) in cases() {
+        let (mut painted, writer) = page(tree(), constraints, IN_VIEW);
+        let in_view = seam::paint(painted.owner());
+        // What a frame of the page draws where the row draws nothing.
+        let (empty, _) = page(box_node(RenderColoredBox::red(0.0, 0.0)), constraints, 0.0);
+        for offset in OFFSETS {
+            writer.set_pixels(offset, OffsetWriteCause::Programmatic);
+            writer.notify();
+            painted.pump();
+            let (mut measured, scroll) = page(tree(), constraints, offset);
+            let [after, first] = [&painted, &measured].map(|run| seam::paint(run.owner()));
+            if after != first {
+                failures.push(format!(
+                    "{name} under {constraints:?} at {offset}, painted in view before:\n{after}\n\
+                     and first painted there:\n{first}"
+                ));
+            }
+            if offset == 0.0
+                && nodes_drawn(&measured) > nodes_drawn(&empty)
+                && !holds_a_boundary(&measured)
+            {
+                drawn.push(name);
+            }
+            scroll.set_pixels(IN_VIEW, OffsetWriteCause::Programmatic);
+            scroll.notify();
+            measured.pump();
+            let after = seam::paint(measured.owner());
+            if after != in_view {
+                failures.push(format!(
+                    "{name} under {constraints:?}, first painted at {offset} and scrolled in:\n\
+                     {after}\nand first painted in view:\n{in_view}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    drawn.dedup();
+    let listed = PAINTED_OUT_OF_VIEW
+        .iter()
+        .map(|(kind, _)| *kind)
+        .collect::<Vec<_>>();
+    assert_eq!(drawn, listed, "the types drawn out of view");
+}
+
+/// The types that draw on a canvas to learn how far they reach out of view, each with why it
+/// states no bound. The others, as their rows configure them, bound all they draw or draw nothing
+/// of their own: a `RenderImage` row holds no image, a `RenderTable` one no border.
+const DRAWN_TO_BE_MEASURED: &[(&str, &str)] = &[
+    ("RenderErrorBox", "it stands in for a view that failed"),
+    ("RenderCustomPaint", "the painter of its row states none"),
+    ("RenderTexture", "it draws one command, whose box is known"),
+    (
+        "RenderScene3dView",
+        "it draws one command, whose box is known",
+    ),
+    ("RenderIcon", "it draws one glyph"),
+    ("RenderEditable", "a field draws in many parts"),
+    (
+        "RenderSkeleton",
+        "its band is laid over the anchor, which a paint alone reads",
+    ),
+    ("RenderPhysicalModel", "its shadow leaves the box"),
+    ("RenderPhysicalShape", "its shadow leaves the box"),
+];
+
+/// A type out of view that states how far it draws is not drawn: no canvas is lent for it.
+///
+/// Fails if a type that bounds its drawing stops, which no picture shows.
+#[test]
+fn a_type_that_bounds_all_it_draws_is_lent_no_canvas_out_of_view() {
+    // The table's rows leave these undecorated.
+    let decorated: [(&str, BuildTree); 2] = [
+        ("RenderTable, a row of it striped", || {
+            let red = BoxDecoration::with_color(Color::RED);
+            box_node(RenderTable::new(1).with_row_decorations(vec![Some(red)]))
+                .child(box_node(RenderColoredBox::red(20.0, 20.0)))
+        }),
+        ("RenderContainer, decorated", || {
+            let red = BoxDecoration::with_color(Color::RED);
+            box_node(RenderContainer::new().with_decoration(red))
+                .child(box_node(RenderColoredBox::red(20.0, 20.0)))
+        }),
+    ];
+    let decorated = decorated.map(|(name, tree)| (name, tree, BoxConstraints::loose(WINDOW)));
+    let mut drawn = Vec::new();
+    for (name, tree, constraints) in cases().chain(decorated) {
+        let (hidden, _) = page(tree(), constraints, 0.0);
+        if hidden.owner().counters().canvases_measured > 0 {
+            drawn.push(name);
+        }
+    }
+    drawn.dedup();
+    let listed = DRAWN_TO_BE_MEASURED
+        .iter()
+        .map(|(kind, _)| *kind)
+        .collect::<Vec<_>>();
+    assert_eq!(drawn, listed, "the types drawn to be measured");
 }

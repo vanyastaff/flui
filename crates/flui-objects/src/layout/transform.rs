@@ -21,8 +21,8 @@ use flui_rendering::{
 ///
 /// # Performance
 ///
-/// Transform creates a compositing layer when `needs_compositing` is true,
-/// which has some performance cost but enables hardware acceleration.
+/// A translation at rest moves its child without a layer; any other matrix, and a translation
+/// in motion, is a layer, so a new matrix replays the child instead of painting it again.
 ///
 /// # Example
 ///
@@ -59,8 +59,6 @@ pub struct RenderTransform {
     origin: Option<Offset>,
     /// Whether we have a child.
     has_child: bool,
-    /// Whether to use compositing layers.
-    needs_compositing: bool,
     /// Whether hit-testing goes through the transform.
     ///
     /// `true` by default. With `false` the child is hit where it was LAID
@@ -72,7 +70,7 @@ pub struct RenderTransform {
     /// Whether a run or a gesture is changing the matrix; `AtRest` until
     /// [`set_motion`](Self::set_motion) says otherwise (ADR-0425 §2).
     motion: Motion,
-    /// The track the translation follows over the matrix, `None` for a matrix stated alone
+    /// The track that moves the child over the matrix, `None` for a matrix stated alone
     /// (ADR-0439 §2). Shared with the layer each paint states.
     track: Option<Arc<TransformTrack>>,
 }
@@ -87,7 +85,6 @@ impl RenderTransform {
             alignment: None,
             origin: None,
             has_child: false,
-            needs_compositing: true,
             transform_hit_tests: true,
             motion: Motion::AtRest,
             track: None,
@@ -217,7 +214,7 @@ impl RenderTransform {
         // both before and after) lands only on that layer, so the frame can
         // rebuild it and replay the enclosing repaint boundary's retained
         // output instead of repainting the subtree — the same
-        // `markNeedsCompositedLayerUpdate` shape `RenderOpacity::set_opacity`
+        // `markNeedsCompositedLayerUpdate` shape a change of `RenderOpacity`
         // already uses. Crossing INTO or OUT OF the range (a translation at
         // rest ↔ anything else, or singular ↔ non-singular) is structural: the
         // layer itself appears or disappears, which a patch cannot express,
@@ -227,7 +224,7 @@ impl RenderTransform {
         } else {
             flui_rendering::RenderUpdateImpact::PAINT
         };
-        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// States whether a run or a gesture is changing the matrix; `AtRest` when never called
@@ -268,7 +265,7 @@ impl RenderTransform {
         } else {
             flui_rendering::RenderUpdateImpact::PAINT
         };
-        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// Updates the explicit pivot without replacing layout state.
@@ -283,7 +280,7 @@ impl RenderTransform {
         } else {
             flui_rendering::RenderUpdateImpact::PAINT
         };
-        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// Sets the alignment for the transform origin.
@@ -313,18 +310,6 @@ impl RenderTransform {
         self
     }
 
-    /// Sets whether this transform needs compositing.
-    ///
-    /// When true, a transform layer is created for hardware acceleration.
-    /// When false, the transform is applied directly to the canvas.
-    pub fn set_needs_compositing(&mut self, value: bool) -> flui_rendering::RenderUpdateImpact {
-        if self.needs_compositing == value {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.needs_compositing = value;
-        flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
-    }
-
     /// Returns the alignment, or `None` when the pivot has no alignment term.
     pub fn alignment(&self) -> Option<Alignment> {
         self.alignment
@@ -335,20 +320,20 @@ impl RenderTransform {
         self.origin
     }
 
-    /// The track the translation follows over the matrix, `None` for a matrix stated alone.
+    /// The track that moves the child over the matrix, `None` for a matrix stated alone.
     #[must_use]
     pub fn track(&self) -> Option<&TransformTrack> {
         self.track.as_deref()
     }
 
-    /// States the whole motion of a translation over the matrix, in the parent's space, or
-    /// takes it back with `None` (ADR-0439 §2).
+    /// States a whole motion over the matrix, in the node's own space, or takes it back with
+    /// `None` (ADR-0439 §2).
     ///
     /// The node paints one transform layer that carries the track: the raster side samples
     /// it at each of its ticks with no frame from this tree, and a hit test reads the same
     /// track at the time it asks about, so the child is hit where it is drawn. Coordinate
     /// queries read the track at rest. A track that replaces a moving one keeps its value
-    /// and velocity when it is made by [`TransformTrack::try_retarget`].
+    /// and velocity when its parts are made by [`MotionTrack::try_retarget`](flui_layer::MotionTrack::try_retarget).
     pub fn set_track(
         &mut self,
         track: Option<TransformTrack>,
@@ -364,15 +349,14 @@ impl RenderTransform {
         } else {
             flui_rendering::RenderUpdateImpact::PAINT
         };
-        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
-    /// The translation the track adds at `at`, the identity without a track.
+    /// The matrix the track puts over the node's own at `at`, the identity without a track.
     fn tracked_at(&self, at: TrackTime) -> Matrix4 {
-        self.track.as_deref().map_or(Matrix4::IDENTITY, |track| {
-            let offset = track.offset_at(at);
-            Matrix4::translation(offset.dx, offset.dy, 0.0)
-        })
+        self.track
+            .as_deref()
+            .map_or(Matrix4::IDENTITY, |track| track.matrix_at(at))
     }
 
     /// Computes the effective pivot offset for the transform from the laid-out
@@ -420,8 +404,7 @@ impl flui_foundation::inspect::Inspect for RenderTransform {
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("transform", &self.transform);
         if let Some(track) = &self.track {
-            out.field("track_rest", &track.rest())
-                .unit(flui_foundation::inspect::Unit::LogicalPx);
+            out.field("track_rest", &track.matrix_at(TrackTime::REST));
         }
         if let Some(alignment) = &self.alignment {
             out.field("alignment", alignment)
@@ -482,7 +465,7 @@ impl RenderBox for RenderTransform {
     }
 
     fn skip_paint(&self) -> bool {
-        // If the matrix is singular the children would be compressed to a
+        // If the plane map is singular the children would be compressed to a
         // line or single point, so paint nothing (`det == 0 || !det.is_finite()`).
         // Painting such a subtree records draw commands and composites layers for output that cannot occupy
         // a single pixel.
@@ -612,12 +595,13 @@ impl RenderBox for RenderTransform {
     }
 }
 
-/// Whether a subtree painted through `matrix` cannot occupy a pixel: a zero
-/// determinant compresses it to a line or a point, and a non-finite one
-/// leaves no geometry. `RenderTransform` and `RenderContainer` skip painting
-/// it.
+/// Whether a subtree painted through `matrix` cannot occupy a pixel: the map it makes of the
+/// plane ([`Matrix4::flattened`]) has a zero determinant, which compresses the subtree to a line
+/// or a point, or a non-finite one, which leaves no geometry. A scale of depth alone, a zero one
+/// included, hides nothing, since a layer is drawn on the plane (ADR-0437).
+/// `RenderTransform` and `RenderContainer` skip painting it.
 pub(crate) fn matrix_collapses(matrix: &Matrix4) -> bool {
-    let determinant = matrix.determinant();
+    let determinant = matrix.flattened().determinant();
     determinant == 0.0 || !determinant.is_finite()
 }
 

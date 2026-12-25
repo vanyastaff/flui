@@ -51,7 +51,9 @@ const MAX_OWNERS: usize = 128;
 /// The window level of an ordinary app window (`kCGNormalWindowLevel`).
 const NORMAL_LEVEL: i64 = 0;
 
-/// The Mac's accessibility API on the Simulator's window: see the [module docs](self).
+/// The Mac's accessibility API on the Simulator's window, read as [the module](super) says: the
+/// windows on screen of the device's title, asked through their owners, each element given the
+/// client's deadline.
 #[derive(Debug, Default)]
 pub struct MacAccessibility {
     _private: (),
@@ -242,11 +244,8 @@ impl WindowTree for ScreenRead {
                 .as_deref()
                 .and_then(ax::string))
         };
-        Ok(WindowFacts {
-            role: text("AXRole")?.unwrap_or_default(),
-            subrole: text("AXSubrole")?,
-            frame,
-        })
+        let role = text("AXRole")?;
+        tree::window_facts(Ok(role), text("AXSubrole"), Ok(frame))
     }
 
     fn identity(&mut self, window: &TimedElement) -> Result<Vec<Option<String>>> {
@@ -330,4 +329,117 @@ fn titled_windows(title: &str) -> Result<Vec<CFRetained<AXUIElement>>> {
         }
     }
     Ok(found)
+}
+
+/// Every window on screen titled `title`, recorded from the window element down by
+/// `testing::record_tree`, within `testing::RECORD_MAX_NODES` elements and
+/// `testing::RECORD_MAX_DEPTH` levels each, each attribute the read asks
+/// (`ScreenSource::element`'s, and `AXDocument`) asked as the read asks it. A call that fails is
+/// recorded as the element's failure, and the recording goes on.
+#[cfg(feature = "testing")]
+pub(crate) fn record_windows(title: &str) -> Result<Vec<crate::testing::RecordedElement>> {
+    if !ax::trusted() {
+        return Err(untrusted());
+    }
+    let mut read = ScreenRead::default();
+    let mut recorded = Vec::new();
+    for window in titled_windows(title)? {
+        let window = TimedElement::new(window);
+        recorded.push(crate::testing::record_tree(
+            &mut read,
+            &window,
+            crate::testing::RECORD_MAX_NODES,
+        )?);
+    }
+    Ok(recorded)
+}
+
+#[cfg(feature = "testing")]
+impl crate::testing::RecordSource for ScreenRead {
+    type Element = TimedElement;
+
+    fn read(&mut self, element: &TimedElement) -> Result<crate::testing::RecordedElement> {
+        record_element(self, element)
+    }
+
+    fn child_at(
+        &mut self,
+        parent: &TimedElement,
+        index: usize,
+    ) -> std::result::Result<Option<TimedElement>, ProviderError> {
+        self.child(parent, index)
+    }
+
+    fn refusal(&mut self) -> Option<Error> {
+        (!ax::trusted()).then(untrusted)
+    }
+}
+
+/// `element`'s attributes, its children and its depth left out.
+#[cfg(feature = "testing")]
+fn record_element(
+    read: &mut ScreenRead,
+    element: &TimedElement,
+) -> Result<crate::testing::RecordedElement> {
+    let mut failures: Vec<String> = Vec::new();
+    let mut fail = |name: &str, error: ProviderError| {
+        if !ax::trusted() {
+            return Err(untrusted());
+        }
+        failures.push(format!("{name}: {error:?}"));
+        Ok(())
+    };
+    let mut value = |name: &'static str| -> Result<Option<CFRetained<CFType>>> {
+        match ax::attribute(read.ask(element), name) {
+            Ok(value) => Ok(value),
+            Err(error) => fail(name, error).map(|()| None),
+        }
+    };
+    let text = |value: Option<CFRetained<CFType>>| value.as_deref().and_then(ax::string);
+    let flag = |value: Option<CFRetained<CFType>>| value.as_deref().and_then(ax::boolean);
+    let role = text(value("AXRole")?).unwrap_or_default();
+    let subrole = text(value("AXSubrole")?);
+    let description = text(value("AXDescription")?);
+    let title = text(value("AXTitle")?);
+    let shown = value("AXValue")?
+        .as_deref()
+        .and_then(|value| ax::string(value).or_else(|| ax::number_text(value)));
+    let help = text(value("AXHelp")?);
+    // As the window's identity reads them (`identity`): one unit past the limit, so a replay
+    // tells a longer text; the walk's own cut is the replay's to make.
+    let identity = |value: Option<CFRetained<CFType>>| {
+        value
+            .as_deref()
+            .and_then(|value| ax::string_within(value, IDENTITY_TEXT_LIMIT + 1))
+    };
+    let identifier = identity(value("AXIdentifier")?);
+    let document = identity(value("AXDocument")?);
+    let enabled = flag(value("AXEnabled")?);
+    let focused = flag(value("AXFocused")?).unwrap_or(false);
+    let selected = flag(value("AXSelected")?);
+    let frame = match ax::frame(read.ask(element)) {
+        Ok(frame) => frame.map(|(x, y, width, height)| [x, y, width, height]),
+        Err(error) => fail("AXPosition/AXSize", error).map(|()| None)?,
+    };
+    let mut recorded = crate::testing::RecordedElement {
+        depth: 0,
+        role,
+        subrole,
+        title,
+        description,
+        value: shown,
+        help,
+        identifier,
+        document,
+        frame,
+        enabled,
+        focused,
+        selected,
+        child_count: 0,
+        children_unread: false,
+        failures: Vec::new(),
+        children: Vec::new(),
+    };
+    recorded.failures = failures;
+    Ok(recorded)
 }

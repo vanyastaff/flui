@@ -1,122 +1,93 @@
-//! `RenderVisibility` — single-child proxy that keeps its child laid out
-//! while suppressing its paint.
+//! `RenderVisibility`: keeps its child laid out while suppressing its paint.
 //!
-//! The render object behind `Visibility`'s `maintain_size` branch. Paint is
-//! skipped while hidden; layout is pure pass-through, which is the entire
-//! point: a hidden child keeps occupying exactly the space it would occupy
-//! visible.
-//!
-//! A visibility gate emits no opacity layer. Hidden children also stay out
-//! of the semantics walk unless `maintain_semantics` explicitly retains them.
-//! Layout, paint, accessibility and pointer participation are independent.
+//! The render object behind `Visibility`'s `maintain_size` branch: a hidden child keeps the
+//! space it would occupy visible. It pushes no opacity layer. Layout, paint, accessibility and
+//! pointer participation are independent.
 
-use flui_foundation::Single;
-
-use flui_rendering::{RenderUpdateImpact, parent_data::BoxParentData, traits::RenderBox};
+use flui_foundation::inspect::{Fields, Inspect};
+use flui_rendering::{
+    RenderUpdateImpact,
+    layout::{Hooks, Render, RenderConfig, Through},
+};
 
 /// A render object that lays its child out normally but paints it only while
 /// `visible`.
 ///
-/// Hit-testing is left alone: whether a hidden child still receives pointer
-/// events is `Visibility::maintain_interactivity`'s business, composed one
-/// level up through `IgnorePointer`.
-#[derive(Debug, Clone)]
+/// A hidden child is out of the accessibility tree too, unless
+/// [`with_maintain_semantics`](Self::with_maintain_semantics) keeps it there. Hit-testing is left
+/// alone: whether a hidden child still receives pointer events is
+/// `Visibility::maintain_interactivity`'s business, composed one level up through
+/// `IgnorePointer`.
+#[derive(Debug, RenderConfig)]
 pub struct RenderVisibility {
+    #[affects(by = Gate::change)]
+    gate: Gate,
+}
+
+/// Whether the child is painted, and whether assistive technology keeps it while it is not. The
+/// two decide together what a change of either marks.
+#[derive(Debug, Clone, Copy)]
+struct Gate {
     visible: bool,
     maintain_semantics: bool,
-    has_child: bool,
+}
+
+impl Gate {
+    /// Whether the child is presented to assistive technology and to the input regions.
+    const fn presents(self) -> bool {
+        self.visible || self.maintain_semantics
+    }
+
+    /// What going from `shown` to `next` marks: each answer that differs, once.
+    fn change(shown: &Self, next: &Self) -> RenderUpdateImpact {
+        let mut impact = RenderUpdateImpact::NONE;
+        if shown.visible != next.visible {
+            impact |= RenderUpdateImpact::PAINT;
+        }
+        if shown.presents() != next.presents() {
+            impact |= RenderUpdateImpact::SEMANTICS;
+        }
+        impact
+    }
 }
 
 impl RenderVisibility {
-    /// Creates a visibility gate with the given flag.
+    /// A child painted while `visible`.
     #[must_use]
     pub const fn new(visible: bool) -> Self {
         Self {
-            visible,
-            maintain_semantics: false,
-            has_child: false,
+            gate: Gate {
+                visible,
+                maintain_semantics: false,
+            },
         }
     }
 
-    /// Returns whether the child is currently painted.
+    /// Whether a hidden child stays in the accessibility tree. Off by default.
     #[must_use]
-    #[inline]
-    pub const fn visible(&self) -> bool {
-        self.visible
-    }
-
-    /// Updates paint visibility and invalidates semantics when the child
-    /// enters or leaves the accessibility tree. Layout is unaffected.
-    pub fn set_visible(&mut self, visible: bool) -> RenderUpdateImpact {
-        if self.visible == visible {
-            return RenderUpdateImpact::NONE;
-        }
-        self.visible = visible;
-        if self.maintain_semantics {
-            RenderUpdateImpact::PAINT
-        } else {
-            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
-        }
-    }
-
-    /// Keeps hidden children in the accessibility tree when enabled.
-    /// Only a change to effective child visitation invalidates semantics.
-    pub fn set_maintain_semantics(&mut self, maintain_semantics: bool) -> RenderUpdateImpact {
-        if self.maintain_semantics == maintain_semantics {
-            return RenderUpdateImpact::NONE;
-        }
-        self.maintain_semantics = maintain_semantics;
-        if self.visible {
-            RenderUpdateImpact::NONE
-        } else {
-            RenderUpdateImpact::SEMANTICS
-        }
+    pub const fn with_maintain_semantics(mut self, maintain: bool) -> Self {
+        self.gate.maintain_semantics = maintain;
+        self
     }
 }
 
-impl Default for RenderVisibility {
-    /// Defaults to visible, matching `Visibility`'s own `visible: true`.
-    fn default() -> Self {
-        Self::new(true)
-    }
-}
-
-impl flui_foundation::inspect::Inspect for RenderVisibility {
+impl Inspect for RenderVisibility {
     fn kind(&self) -> &'static str {
         "RenderVisibility"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect(&self, out: &mut Fields<'_>) {
         // No default on `visible`: the hidden state is the one worth seeing.
-        out.field("visible", &self.visible);
-        out.field("maintain_semantics", &self.maintain_semantics)
+        out.field("visible", &self.gate.visible);
+        out.field("maintain_semantics", &self.gate.maintain_semantics)
             .default(&false);
     }
 }
 
-impl RenderBox for RenderVisibility {
-    type Arity = Single;
-    type ParentData = BoxParentData;
+impl Render for RenderVisibility {
+    type Children = Through;
 
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    fn skip_paint(&self) -> bool {
-        !self.visible
-    }
-
-    fn visits_child_for_semantics(
-        &self,
-        _child_slot: usize,
-        _size: flui_foundation::geometry::Size,
-    ) -> bool {
-        self.visible || self.maintain_semantics
-    }
-
-    flui_rendering::forward_single_child_box_hit_test!();
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .skip_paint(|node| !node.gate.visible)
+        .visits(|shown, _slot| shown.node.gate.presents());
 }
-
-// ===========================================================================
-// Tests
-// ===========================================================================

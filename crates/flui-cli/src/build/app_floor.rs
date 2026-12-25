@@ -4,7 +4,7 @@
 //!
 //! ```toml
 //! [platforms.ios]
-//! min = "15.0"
+//! min = "16.4"
 //!
 //! [platforms.android]
 //! min = 26
@@ -307,6 +307,13 @@ impl AppFloors {
             .max(platform_floor::ANDROID_MIN_SDK)
     }
 
+    /// The Windows build the application runs on or above.
+    pub(crate) fn windows_build(&self) -> u32 {
+        self.windows
+            .unwrap_or(platform_floor::WINDOWS_BUILD)
+            .max(platform_floor::WINDOWS_BUILD)
+    }
+
     /// The iOS release the bundle and the binary state.
     pub(crate) fn ios(&self) -> AppleRelease {
         let floor = AppleRelease::from_parts(platform_floor::IOS);
@@ -392,7 +399,12 @@ mod tests {
             ),
             (
                 "[ios]\nmin = \"12.4\"",
-                "flui.toml: [platforms.ios] min = \"12.4\" is below FLUI's floor for ios, 13.0; \
+                "flui.toml: [platforms.ios] min = \"12.4\" is below FLUI's floor for ios, 15.0; \
+                 raise it, or remove the table to use FLUI's floor",
+            ),
+            (
+                "[ios]\nmin = \"14.8\"",
+                "flui.toml: [platforms.ios] min = \"14.8\" is below FLUI's floor for ios, 15.0; \
                  raise it, or remove the table to use FLUI's floor",
             ),
             (
@@ -452,6 +464,19 @@ mod tests {
         {
             failures.push(format!("a min at the targetSdk {target} must be accepted"));
         }
+        // A `min` equal to FLUI's floor states the floor, and each table is accepted alone, so
+        // that one refusal names its environment. macOS takes the lower of its two floors.
+        let floor = AppFloors::default();
+        for at_the_floor in [
+            format!("[windows]\nmin = {}", super::platform_floor::WINDOWS_BUILD),
+            format!("[macos]\nmin = \"{}\"", floor.macos("x86_64-apple-darwin")),
+            format!("[ios]\nmin = \"{}\"", floor.ios()),
+            format!("[android]\nmin = {}", floor.android_api()),
+        ] {
+            if let Err(error) = floors(&at_the_floor) {
+                failures.push(format!("{at_the_floor:?} is FLUI's floor: {error}"));
+            }
+        }
 
         let raised = floors(
             "[windows]\nmin = 19041\n[macos]\nmin = \"12.0\"\n[ios]\nmin = \"15.4.1\"\n\
@@ -472,7 +497,7 @@ mod tests {
                 inherited.android_api().to_string(),
                 "23",
             ),
-            ("ios inherited", inherited.ios().to_string(), "13.0"),
+            ("ios inherited", inherited.ios().to_string(), "15.0"),
             (
                 "macos arm64",
                 inherited.macos("aarch64-apple-darwin").to_string(),
@@ -503,21 +528,21 @@ mod tests {
     /// value goes to the build only when `flui.toml` states one.
     #[test]
     fn cargo_env_carries_the_deployment_target_and_the_app_floor() {
-        let raised = floors("[ios]\nmin = \"15.0\"\n[windows]\nmin = 19041").expect("raised");
+        let raised = floors("[ios]\nmin = \"16.4\"\n[windows]\nmin = 19041").expect("raised");
         let inherited = AppFloors::default();
         let cases = [
             (
                 &raised,
                 "aarch64-apple-ios",
                 vec![
-                    ("IPHONEOS_DEPLOYMENT_TARGET", "15.0"),
-                    ("FLUI_APP_MIN_IOS", "15.0"),
+                    ("IPHONEOS_DEPLOYMENT_TARGET", "16.4"),
+                    ("FLUI_APP_MIN_IOS", "16.4"),
                 ],
             ),
             (
                 &inherited,
                 "aarch64-apple-ios-sim",
-                vec![("IPHONEOS_DEPLOYMENT_TARGET", "13.0")],
+                vec![("IPHONEOS_DEPLOYMENT_TARGET", "15.0")],
             ),
             (
                 &inherited,

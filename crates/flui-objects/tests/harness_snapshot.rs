@@ -35,7 +35,7 @@ fn colored_box_snapshot() {
 /// and a background fill color.
 ///
 /// The snapshot must show:
-/// - a `DrawShadow` (or equivalent shadow command) before the fill/border,
+/// - a `DrawBoxShadow` before the fill/border,
 /// - a border command (`DrawDRRect` or `DrawRRect` stroke) and/or a fill `DrawRect`,
 /// - all in a sensible order consistent with CSS-style painting (shadow-behind-fill).
 ///
@@ -47,6 +47,7 @@ fn decorated_box_snapshot() {
     use flui_painting::styling::{
         Border, BorderSide, BorderStyle, BoxDecoration, BoxShadow, Color,
     };
+    use flui_rendering::layout::Mounted;
 
     let decoration = BoxDecoration::<f64>::new()
         .set_color(Some(Color::WHITE))
@@ -62,7 +63,7 @@ fn decorated_box_snapshot() {
             0.0,
         )]));
 
-    let run = RenderTester::mount(box_node(RenderDecoratedBox::new(decoration)))
+    let run = RenderTester::mount(box_node(Mounted::new(RenderDecoratedBox::new(decoration))))
         .with_size(Size::new(80.0, 60.0))
         .run_frame();
 

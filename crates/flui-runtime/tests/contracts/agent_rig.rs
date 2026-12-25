@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
+use flui_foundation::trail::Trail;
 use flui_foundation::{ManualClock, MonotonicClock};
 use flui_protocol::input::{Journal, JournalParams};
 use flui_protocol::method;
@@ -93,7 +94,7 @@ impl Rig {
         .expect("runtime");
         runtime.attach_root_widget(view).expect("mount");
         let window = runtime
-            .dev_agent_window(runtime.presentation_id())
+            .dev_agent_window(runtime.presentation_id(), &Trail::new())
             .expect("the runtime hosts its primary presentation");
         let mut asked = window
             .lease(ClientRole::Driver)
@@ -203,13 +204,6 @@ impl Rig {
 
 impl Rig {
     /// A lease on `window`, one of the rig's runtime's, in `role`, delivered by one drain.
-    #[cfg_attr(
-        target_pointer_width = "64",
-        expect(
-            clippy::result_large_err,
-            reason = "the window's own error object is the answer, returned once per lease"
-        )
-    )]
     pub(crate) fn lease_on(
         &mut self,
         window: &AgentWindow,

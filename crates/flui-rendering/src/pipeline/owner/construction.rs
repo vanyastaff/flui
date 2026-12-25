@@ -49,7 +49,7 @@ impl PipelineOwner {
             text_measurers: crate::pipeline::NodeRecord::default(),
             ratio_readers: crate::pipeline::NodeRecord::default(),
             text_sizing: flui_painting::TextSizing::default(),
-            text,
+            text: crate::pipeline::text_context::PipelineText::new(text),
             relocation_owner_seal: std::rc::Rc::new(super::relocation::RelocationOwnerSeal),
             render_tree: RenderTree::new(),
             transform_paths: super::buffer_pool::BufferPool::default(),
@@ -58,6 +58,8 @@ impl PipelineOwner {
             notifier,
             scheduler,
             layout_poison: super::poison::LayoutPoison::default(),
+            paint_poison: super::paint_poison::PaintPoison::default(),
+            paint_panics: super::paint_panic::PaintPanicQueue::default(),
             baseline_reads: super::baseline_reads::BaselineReads::default(),
             layout_buffers: super::subtree_arena::LayoutBuffers::default(),
             root_constraints: None,
@@ -83,7 +85,7 @@ impl PipelineOwner {
             scene_frame: None,
             staged_scene: None,
             paint_scratch: None,
-            orphaned_nodes: Vec::new(),
+            orphans: Vec::new(),
             subtree_buffers: crate::storage::SubtreeBuffers::default(),
             removed_nodes: Vec::new(),
             removal_batch: super::tree_edit::RemovalBatch::default(),
@@ -126,7 +128,7 @@ impl PipelineOwner {
     // Full-frame orchestrator
     // ========================================================================
 
-    /// Runs a full frame on the owner in place: layout, compositing bits,
+    /// Runs a full frame on the owner in place: layout,
     /// paint and semantics, each through its [`FramePass`](super::FramePass).
     /// Returns whether the frame painted: buffered a patch in `writer`, which
     /// the caller applies and reports with
@@ -155,12 +157,12 @@ impl PipelineOwner {
         self.drain_pending_dirty();
 
         let mut layout = self.layout_pass();
-        layout.run_layout().map_err(|error| layout.in_tree(error))?;
+        let laid_out = layout.run_layout().map_err(|error| layout.in_tree(error));
+        // The page this frame shows has taken its texts by now, and one it took away gave its back.
+        layout.text.trim();
+        laid_out?;
 
-        let mut compositing = layout.into_compositing();
-        compositing.run_compositing();
-
-        let mut paint = compositing.into_paint();
+        let mut paint = layout.into_paint();
         paint
             .run_paint(writer)
             .map_err(|error| paint.in_tree(error))?;
@@ -194,7 +196,12 @@ impl PipelineOwner {
     ) -> Result<(), flui_foundation::TreeError<crate::error::RenderError>> {
         self.drain_pending_dirty();
         let mut layout = self.layout_pass();
-        layout.run_layout().map_err(|error| layout.in_tree(error))
+        let laid_out = layout.run_layout().map_err(|error| layout.in_tree(error));
+        // A frame ends with a layout that fails, before the pass that lets go of the texts nothing holds.
+        if laid_out.is_err() {
+            layout.text.trim();
+        }
+        laid_out
     }
 
     /// The text context this pipeline was built with.

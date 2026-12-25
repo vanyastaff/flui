@@ -78,6 +78,7 @@ pub mod delegates;
 pub mod error;
 pub mod input_regions;
 pub mod inspect;
+pub mod layout;
 pub mod parent_data;
 pub mod pipeline;
 pub mod protocol;
@@ -107,14 +108,12 @@ pub use context::{
     BoxHitTestContext, BoxLayoutContext, FragmentRecorder, HitTestContext, LayoutContext,
     PaintContext, PaintFragment, SliverHitTestContext, SliverLayoutContext,
 };
-pub use error::{PoisonPhase, RenderError, RenderResult, SemanticsError};
+pub use error::{RenderError, RenderResult, SemanticsError, error_fill};
 pub use parent_data::ParentData;
 pub use pipeline::{
-    LayoutPremise, PipelineCell, PipelineOwner, TextContextHandle, TextContextMut, TextSource,
+    LayoutPremise, PaintPanic, PaintPanicSite, PipelineCell, PipelineOwner, TakenPaintPanics,
+    TextContextHandle, TextContextMut, TextSource,
 };
-pub use protocol::{
-    BoxChildSize, BoxProtocol, ChildLayout, HitTestContextApi, LayoutContextApi, Protocol,
-    SliverProtocol,
-};
+pub use protocol::{BoxChildSize, BoxProtocol, ChildLayout, Protocol, SliverProtocol};
 pub use traits::RenderObject;
 pub use update::RenderUpdateImpact;

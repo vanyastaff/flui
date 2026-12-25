@@ -257,7 +257,11 @@ impl<R: Routable> RouterShared<R> {
         level: Option<(RunKey, &dyn RunPlacement<R>)>,
         prepared: &mut PreparedPages,
     ) {
-        let desired = Self::desired_in(entries, level.map(|(run, _)| run), usize::from(level.is_some()));
+        let desired = Self::desired_in(
+            entries,
+            level.map(|(run, _)| run),
+            usize::from(level.is_some()),
+        );
         let current = self.shown_on(navigator);
         let common = current
             .iter()

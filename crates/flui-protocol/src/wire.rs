@@ -153,6 +153,9 @@ vocabulary! {
         /// Open the element's context menu, as a secondary click or a long press would:
         /// AccessKit's `ShowContextMenu`, which a FLUI node offers for its long press.
         ShowContextMenu => "show_context_menu",
+        /// Do one of the element's commands, named in `command`. An element lists those it offers as its
+        /// `commands`, not this among its actions.
+        Command => "command",
     }
 }
 
@@ -223,13 +226,20 @@ impl schemars::JsonSchema for Checked {
     }
 }
 
-impl fmt::Display for Checked {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl Checked {
+    /// The state as an outline names it.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
             Self::True => "checked",
             Self::False => "unchecked",
             Self::Mixed => "mixed",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Checked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.word())
     }
 }
 
@@ -254,6 +264,7 @@ mod tests {
                 "collapse",
                 "scroll_into_view",
                 "show_context_menu",
+                "command",
             ],
         );
     }

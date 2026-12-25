@@ -13,7 +13,7 @@ use flui_layer::{
     EntryIndex, ImageFilterLayer, OpacityLayer, Placement, SceneNodeId, SceneOp, SceneOwner,
     SceneWriter, SurfaceKey, TransformLayer,
 };
-use flui_painting::paint::{Clip, ImageFilter};
+use flui_painting::paint::{Clip, FilterLength, ImageFilter};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
@@ -305,13 +305,17 @@ pub(crate) fn an_effect_update_equals_a_content_built_afresh(run: &mut Run) {
             layers: vec![
                 Effect::from(OpacityLayer::new(1.0)),
                 translate(5.0, 5.0),
-                Effect::from(ImageFilterLayer::new(ImageFilter::blur(2.0))),
+                Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                    2.0,
+                )))),
             ],
             replaced: vec![
                 (0, Effect::from(OpacityLayer::new(0.5))),
                 (
                     2,
-                    Effect::from(ImageFilterLayer::new(ImageFilter::blur(6.0))),
+                    Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                        6.0,
+                    )))),
                 ),
             ],
         },

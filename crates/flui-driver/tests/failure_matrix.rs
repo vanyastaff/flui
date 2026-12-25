@@ -14,10 +14,12 @@ use flui_driver::protocol::tree::ReadQuery;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::testing::ScriptedLane;
 use flui_driver::{
-    Awaited, Driver, Error, InputPath, InputPolicy, Isolation, Launch, Locator, TextMatch, expect,
+    Awaited, Driver, Error, InputPath, InputPolicy, Isolation, Launch, Locator, TextMatch,
 };
 
 use crate::fixtures::{Counter, Gallery, Probe};
+use crate::waits::shows;
+use flui_testing::scenario::matcher::{self, gone, name};
 
 /// The fixture apps every row runs on.
 #[derive(Debug, Clone, Copy)]
@@ -205,7 +207,7 @@ fn an_accepted_action_times_out(app: App) {
         matches!(
             error,
             Error::Timeout {
-                awaited: Awaited::Agent,
+                awaited: Awaited::App,
                 ..
             }
         ),
@@ -221,11 +223,11 @@ fn an_accepted_action_times_out(app: App) {
         Retry::Never,
         "an acting call is never retried as it stands"
     );
-    // The action stays queued and runs: the next read shows it, and it ran once.
-    expect(window.locate(count()))
-        .to_have_name("Count: 1")
-        .expect("the queued tap ran");
-    window
+    // The window had taken it, so it runs: the next read shows it, and it ran once.
+    shows(&mut driver, count(), name("Count: 1"));
+    driver
+        .main_window()
+        .expect("a window")
         .wait_until(
             flui_driver::protocol::wait::Condition::Frames(10),
             Duration::from_secs(1),
@@ -256,9 +258,7 @@ fn app_code_panics_during_a_request(app: App) {
         .locate(Locator::identifier("increment"))
         .tap()
         .expect("the next request is answered");
-    expect(window.locate(count()))
-        .to_have_name("Count: 1")
-        .expect("and acts");
+    shows(&mut driver, count(), name("Count: 1"));
 }
 
 fn a_callback_replaces_what_was_tapped(app: App) {
@@ -270,12 +270,8 @@ fn a_callback_replaces_what_was_tapped(app: App) {
         .tap()
         .expect("the tap whose callback replaces its target");
     assert_eq!(outcome.effect.kind, EffectKind::Ran, "{app:?}");
-    expect(window.locate(named("Replaced")))
-        .to_have_count(1)
-        .expect("the replacement is read");
-    expect(window.locate(named("Replace me")))
-        .to_be_gone()
-        .expect("what was tapped is gone");
+    shows(&mut driver, named("Replaced"), matcher::count(1));
+    shows(&mut driver, named("Replace me"), gone());
 }
 
 fn a_handle_outlives_its_element(app: App) {
@@ -291,10 +287,8 @@ fn a_handle_outlives_its_element(app: App) {
         .element(old)
         .tap()
         .expect("the button replaces itself");
-    expect(window.locate(named("Replaced")))
-        .to_have_count(1)
-        .expect("a new element stands where it was");
-    let stale = window.element(old).tap();
+    shows(&mut driver, named("Replaced"), matcher::count(1));
+    let stale = driver.main_window().expect("a window").element(old).tap();
     assert!(
         matches!(
             stale,

@@ -27,8 +27,8 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::SubtreeAnchor;
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::BoxedView;
@@ -76,6 +76,8 @@ pub struct MenuAnchor {
     commands: Rc<[GestureCommand]>,
     style: Option<Rc<MenuStyle>>,
     offset: Offset<f64>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl MenuAnchor {
@@ -83,6 +85,7 @@ impl MenuAnchor {
     /// The builder runs in the anchor's `build`, each time a menu opens or
     /// closes among others, and gets the handle that opens the menu.
     #[must_use]
+    #[track_caller]
     pub fn new<F, V>(builder: F) -> Self
     where
         F: Fn(MenuHandle, &dyn BuildContext) -> V + 'static,
@@ -93,6 +96,7 @@ impl MenuAnchor {
             commands: Rc::from([]),
             style: None,
             offset: Offset::ZERO,
+            site: CreationSite::here(),
         }
     }
 

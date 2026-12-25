@@ -157,6 +157,6 @@ impl RenderBox for RenderColoredBox {
         // node's origin. Size comes from RenderState via `ctx.size()`.
         let rect = Rect::from_origin_size(Point::ZERO, ctx.size());
         let color = Color::from_rgba_f32_array(self.color);
-        ctx.canvas().draw_rect(rect, &Paint::fill(color));
+        ctx.draw_within(rect, |canvas| canvas.draw_rect(rect, &Paint::fill(color)));
     }
 }

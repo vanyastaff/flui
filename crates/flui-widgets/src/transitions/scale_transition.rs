@@ -4,8 +4,8 @@ use flui_view::LifecycleContext;
 use std::rc::Rc;
 
 use flui_animation::{Animation, ProxyAnimation};
-use flui_foundation::TextDirection;
-use flui_objects::TransformMotion;
+use flui_foundation::{CreationSite, TextDirection};
+use flui_objects::{TransformMotion, ValueTrack};
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
 
@@ -22,15 +22,23 @@ use super::transform_view::AnimatedTransformView;
 #[derive(Clone, StatefulView)]
 pub struct ScaleTransition {
     scale: std::rc::Rc<dyn Animation<f64>>,
+    /// The whole motion the raster side draws in place of `scale` (ADR-0439 §2); set by a
+    /// widget that lowers its run to a track.
+    track: Option<ValueTrack>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl ScaleTransition {
     /// A scale driven by `scale`, with no child yet.
+    #[track_caller]
     pub fn new(scale: std::rc::Rc<dyn Animation<f64>>) -> Self {
         Self {
             scale,
+            track: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -45,6 +53,13 @@ impl ScaleTransition {
     /// transition and keeps its own child slot.
     pub(crate) fn child_slot(mut self, child: Child) -> Self {
         self.child = child;
+        self
+    }
+
+    /// States the whole motion as a track the raster side draws, for a widget that holds
+    /// `scale` at its run's target (`RenderAnimatedTransform::set_track`).
+    pub(crate) fn track(mut self, track: Option<ValueTrack>) -> Self {
+        self.track = track;
         self
     }
 }
@@ -73,7 +88,7 @@ impl ViewState<ScaleTransition> for ScaleTransitionState {
             },
             transform_hit_tests: true,
             text_direction: TextDirection::Ltr,
-            track: None,
+            track: view.track,
             child: view.child.clone(),
         }
     }

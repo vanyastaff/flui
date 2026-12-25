@@ -7,6 +7,8 @@
 - **Amended by:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   (§1: resolution takes the retained scene and the follower's node and entry, and finds the common
   ancestor by stored depth; the rule and the cases that resolve to `None` are unchanged)
+- **Revised:** 2026-12-23: §1 a chain is the product of the maps its layers make of the plane, as the
+  renderer draws them, and not of their 4x4 matrices
 
 ## Context and problem statement
 
@@ -64,8 +66,9 @@ and the anchor point is what a follower is attached to.
 keeps the same rule over a hand-built tree as its oracle.
 With `L` the product of the leader's chain from the common ancestor (exclusive) down to
 the leader, and `F` the same for the follower's parent, the result is
-`F⁻¹ · L · translate(FollowerLayer::linked_offset(leader_size))`. A chain layer contributes its
-matrix (`Transform`), its own resolved transform (a nested `Follower`), or its
+`F⁻¹ · L · translate(FollowerLayer::linked_offset(leader_size))`. A chain layer contributes the map its
+matrix makes of the plane (`Transform`, by `Matrix4::flattened`, as the renderer draws it, ADR-0437),
+its own resolved transform (a nested `Follower`), or its
 `Layer::local_translation`. `None` means nothing is painted or hit there: unlinked with
 `show_when_unlinked == false`, a singular or non-finite transform on either chain, a hidden nested
 follower, more than `MAX_FOLLOWER_NESTING` followers on the chains (a debug build warns once per

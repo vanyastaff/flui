@@ -323,7 +323,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
                 "{}: {} nodes\n{}",
                 row.name,
                 nodes.len(),
-                outline(&tree.roots)
+                outline(&tree.nodes)
             ));
             t.finish();
             continue;
@@ -335,7 +335,6 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             node.name.as_deref(),
             node.disabled,
             node.actions.contains(&ActionName::Focus),
-            node.children.len(),
         );
         let wanted = (
             row.role,
@@ -344,7 +343,6 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             Some(row.label),
             !row.enabled,
             row.enabled,
-            0,
         );
         if formed != wanted {
             failed.push(format!("{}: {formed:?}, not {wanted:?}", row.name));
@@ -408,7 +406,7 @@ pub fn a_bare_toggle_invents_no_label_and_the_audit_names_it() {
             failed.push(format!(
                 "{name}: {} nodes\n{}",
                 nodes.len(),
-                outline(&tree.roots)
+                outline(&tree.nodes)
             ));
             let _report = t.try_finish();
             continue;

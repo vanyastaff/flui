@@ -3,6 +3,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Radius};
 use flui_sdk::painting::paint::Clip;
 use flui_sdk::painting::styling::{BorderRadius, Color};
@@ -15,13 +16,13 @@ use flui_sdk::widgets::{
     KeylineSnap, Positioned, Stack, WidgetState, WidgetStateProperty,
 };
 
-use crate::event_callback::{ValueCallback, value_callback};
 use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
 use crate::theme_data::ThemeData;
+use flui_sdk::view::handler::{ValueCallback, value_callback};
 use flui_sdk::widgets::__private::node::Description;
 
 /// M3's extra-large corner, the cards' radius.
@@ -83,6 +84,8 @@ pub struct CarouselView {
     shape: Option<MaterialShape>,
     overlay_color: Option<WidgetStateProperty<Option<Color>>>,
     padding: Option<EdgeInsets>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for CarouselView {
@@ -99,6 +102,7 @@ impl fmt::Debug for CarouselView {
 
 impl CarouselView {
     /// `count` items; `builder` builds an item's content, which the view puts on its card.
+    #[track_caller]
     pub fn builder<F, V>(count: usize, builder: F) -> Self
     where
         F: Fn(&dyn BuildContext, &CarouselItemScope, usize) -> V + 'static,
@@ -120,6 +124,7 @@ impl CarouselView {
             shape: None,
             overlay_color: None,
             padding: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -162,6 +167,7 @@ impl CarouselView {
     /// Calls `callback` with the index of the card tapped or activated; with it every card is
     /// a button.
     #[must_use]
+    #[track_caller]
     pub fn on_tap<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, usize) -> R + 'static,

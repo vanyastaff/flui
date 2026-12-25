@@ -13,8 +13,8 @@ use flui_foundation::geometry::{Matrix4, Point, RRect, Rect};
 use flui_foundation::{LayerId, RenderId};
 use flui_layer::LayerTree;
 use flui_painting::paint::PaintStyle;
-use flui_painting::paint::{ClipOp, Paint};
-use flui_painting::{DisplayList, DrawCommand, DrawOp};
+use flui_painting::paint::{BlendMode, ClipOp, Paint, Shader};
+use flui_painting::{BoxShadowSide, DisplayList, DrawCommand, DrawOp, GlyphFill};
 use flui_painting::{paint::Clip, styling::Color};
 
 /// The stable single-line text of one [`DrawCommand`].
@@ -57,10 +57,18 @@ fn summarize_paint(paint: &Paint) -> String {
     // deviation keeps existing snapshots untouched while making a paint that
     // opted out visible to any test reading these lines.
     let aliased = if paint.anti_alias { "" } else { " aliased" };
-    if matches!(paint.style, PaintStyle::Stroke) {
-        format!("{style} {color} stroke={}{aliased}", f(paint.stroke_width))
+    let shared = if paint.shares_edges {
+        " shares_edges"
     } else {
-        format!("{style} {color}{aliased}")
+        ""
+    };
+    if matches!(paint.style, PaintStyle::Stroke) {
+        format!(
+            "{style} {color} stroke={}{aliased}{shared}",
+            f(paint.stroke_width)
+        )
+    } else {
+        format!("{style} {color}{aliased}{shared}")
     }
 }
 
@@ -72,6 +80,29 @@ fn fmt_rect(r: Rect<f64>) -> String {
         f(r.top()),
         f(r.width()),
         f(r.height()),
+    )
+}
+
+/// Format what a paragraph is filled with: a colour as its hex, a gradient as its kind, its
+/// colours and the box of the text it is laid over.
+fn fmt_fill(fill: &GlyphFill) -> String {
+    let placed = match fill {
+        GlyphFill::Color(color) => return hex_color(*color),
+        GlyphFill::Gradient(placed) => placed,
+    };
+    let shader = placed.shader();
+    let kind = match shader {
+        Shader::LinearGradient { .. } => "linear",
+        Shader::RadialGradient { .. } => "radial",
+        Shader::SweepGradient { .. } => "sweep",
+        _ => "gradient",
+    };
+    let stops = shader.ramp().map_or(&[][..], |ramp| ramp.stops());
+    let colors: Vec<String> = stops.iter().map(|stop| hex_color(stop.color)).collect();
+    format!(
+        "{kind}[{}] over {}",
+        colors.join(" "),
+        fmt_rect(placed.bounds())
     )
 }
 
@@ -341,21 +372,29 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
 
-        DrawOp::Vertices { mesh, paint } => DrawCommandSummary {
-            line: format!(
-                "DrawVertices verts={} {}",
-                cmd.payload(*mesh).vertices.len(),
-                summarize_paint(paint),
-            ),
-        },
+        DrawOp::Vertices {
+            mesh,
+            blend_mode,
+            paint,
+        } => {
+            let mesh = cmd.payload(*mesh);
+            DrawCommandSummary {
+                line: format!(
+                    "DrawVertices mode={:?} blend={blend_mode:?} verts={} {}",
+                    mesh.mode,
+                    mesh.vertices.len(),
+                    summarize_paint(paint),
+                ),
+            }
+        }
 
         // ── Text ─────────────────────────────────────────────────────────────
         DrawOp::Paragraph {
             paragraph,
             offset,
-            color,
+            fill,
         } => {
-            // The text, the root colour, and what reached the shaper per span.
+            // The text, what it is filled with, and what reached the shaper per span.
             // Glyph geometry is deliberately absent, but the shaped styles are
             // NOT optional detail: a regression that recolours, re-weights, or
             // resizes a span moves no other field in this summary, so
@@ -367,7 +406,7 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
                     f(offset.dx),
                     f(offset.dy),
                     paragraph.text(),
-                    hex_color(*color),
+                    fmt_fill(fill),
                     paragraph.line_count(),
                     runs.join(", "),
                 ),
@@ -445,20 +484,23 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
 
-        DrawOp::InsetShadow {
+        DrawOp::BoxShadow {
             silhouette,
+            side,
             offset,
             sigma,
-            spread,
             color,
         } => DrawCommandSummary {
             line: format!(
-                "DrawInsetShadow rrect={} offset=({},{}) sigma={} spread={} color={}",
+                "DrawBoxShadow side={} rrect={} offset=({},{}) sigma={} color={}",
+                match side {
+                    BoxShadowSide::Outer => "outer".to_owned(),
+                    BoxShadowSide::Inset { spread } => format!("inset spread={}", f(*spread)),
+                },
                 fmt_rrect(cmd.payload(*silhouette)),
                 f(offset.dx),
                 f(offset.dy),
                 f(f64::from(sigma.get())),
-                f(*spread),
                 hex_color(*color),
             ),
         },
@@ -605,7 +647,15 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
         }
         Layer::Opacity(o) => {
             out.push_str(&indent);
-            let _ = writeln!(out, "Opacity alpha={}", f(o.alpha()));
+            let composite = o.composite();
+            let _ = write!(out, "Opacity alpha={}", f(composite.alpha()));
+            if composite.blend() != BlendMode::SrcOver {
+                let _ = write!(out, " blend={:?}", composite.blend());
+            }
+            if composite.is_isolated() {
+                out.push_str(" isolated");
+            }
+            out.push('\n');
         }
         Layer::ColorFilter(_) => {
             out.push_str(&indent);

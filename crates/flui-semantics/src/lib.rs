@@ -24,7 +24,7 @@
 //!   actions it requests into handler invocations.
 //! - [`SemanticsAction`] and [`ActionCall`]: the AccessKit-aligned action
 //!   vocabulary, and one action fused with exactly its payload.
-//! - [`TreeSnapshot`] and [`WaitFacts`]: the in-process read of the published
+//! - [`Watch`] and [`Placement`]: the in-process read of the published
 //!   tree for ADR-0080 agents.
 //! - [`platform`]: the contract a platform accessibility adapter implements.
 //!
@@ -50,6 +50,7 @@ mod action_subject;
 mod agent;
 mod announce;
 mod applicability;
+pub mod arguments;
 mod assistive_focus;
 mod attributes;
 mod audit;
@@ -63,11 +64,13 @@ mod numeric_range;
 mod owner;
 pub mod platform;
 mod properties;
+mod reach;
 mod reading_order;
 mod regions;
 mod relation;
 mod role;
 mod route_change;
+mod stamped;
 mod states;
 mod text_content;
 mod tree;
@@ -76,12 +79,14 @@ pub use accesskit_translation::{
     semantics_action_for, semantics_action_request_for, tree_to_update,
 };
 pub use action::{
-    ActionCall, ActionDecodeError, AssistiveFocusHandler, CustomActionId, Reveal, ScrollUnit,
-    SemanticsAction, SemanticsActionHandler, SemanticsActionRequest, TextSelection, UnroutedAction,
+    ActionCall, ActionDecodeError, ActionOutcome, AssistiveFocusHandler, CustomActionId, Reveal,
+    ScrollUnit, SemanticsAction, SemanticsActionHandler, SemanticsActionRequest, TextSelection,
+    UnroutedAction,
 };
 pub use agent::{
-    ActionabilityReading, Evaluation, EventSet, Placement, TreeSnapshot, WaitFacts,
-    WireActionError, WireLocateError, WireReadError, counts_frames, element_id_of,
+    ActionabilityReading, EventSet, FocusReading, InputCounts, Placement, ScrollRange, WaitFacts,
+    Watch, WireActionError, WireLocateError, WireReadError, awaits_input, counts_frames,
+    element_id_of,
 };
 pub use announce::{AnnounceError, Announcements, Announcer};
 pub use applicability::RoleAttribute;

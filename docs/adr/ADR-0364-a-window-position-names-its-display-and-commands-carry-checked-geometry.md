@@ -24,7 +24,7 @@ A window's place had no fixed meaning on a desktop of mixed scales.
 | Where | What it said | What it did |
 |---|---|---|
 | `WindowState::outer`, `WindowCommand::SetPosition` | "global logical pixels" | Win32 divided the physical corner by the *window's* scale and multiplied a command by it, so a window on a 2x monitor right of a 1x one read x 960 at physical 1920, and one `SetPosition` landed on different monitors depending on which monitor the window was on |
-| `WindowOptions::position`, `normal_geometry` | logical pixels of `WindowOptions::display`, from its usable area | one type, `WindowGeometry`, carried two spaces depending on where it was stored |
+| `WindowOptions::position` and its rectangle to return to | logical pixels of `WindowOptions::display`, from its usable area | one type, `WindowGeometry`, carried two spaces depending on where it was stored |
 | `DisplayDescription::bounds` | device pixels, logical on Wayland | macOS published points times each screen's own scale, so two screens could overlap in that "device" space; placement read it as logical by dividing by each display's scale |
 | `WindowCommand::SetSize`, `WindowOptions::size`, `SetPosition` | raw `Size<f64>`, `Point<f64>` | a second pass checked what the snapshot's types already hold, and a host received unchecked numbers from an admitted command |
 
@@ -72,8 +72,8 @@ top-left corner of a window, in the logical pixels of `display`, from that displ
 corner.
 
 - `WindowGeometry` holds `Option<WindowPosition>`; `WindowState::outer`,
-  `WindowState::normal_geometry`, `WindowOptions::position`, the position of
-  `WindowOptions::normal_geometry`, `WindowCommand::SetPosition` and
+  `NormalGeometry::outer` (what `WindowState::normal_geometry` names), `WindowOptions::position`,
+  `WindowCommand::SetPosition` and
   `ResolvedPlacement::position()` are that type; a resolved placement's display is the one
   `ResolvedPlacement::display` names, which its position is built on.
 - A snapshot's outer position is measured on the window's display, the one holding the largest
@@ -131,11 +131,27 @@ only what the types do not say (an area, the limits' order); `WindowOption::Posi
 sampled rectangle's sides as the exact `f64` difference of its edges: an inverted one is refused,
 never saturated.
 
+A window has one place, the one it has in normal mode, and everything that carries it says so with
+its content extent:
+
+- `WindowOptions::size` and `position` are the window's in normal mode whatever `mode` it opens in.
+  A window that opens maximized or fullscreen returns to them, and the host adds the frame of its
+  own windows. An outer rectangle to return to is not an option: a caller cannot know the frame
+  before a window exists, and one that guessed zero opened a window smaller by the frame.
+- `WindowState::normal_geometry` is a `NormalGeometry`: the outer rectangle and the content extent
+  the window returns to, measured together. The frame of a maximized window has no borders and a
+  fullscreen one has no frame, so the content cannot be derived from the snapshot's own sizes.
+- `WindowPlacement::from_state` stores that extent, so a window closed maximized or fullscreen
+  keeps its size through any number of runs. Held on Win32, AppKit, Wayland and X11 by
+  `a_window_opens_where_the_last_run_left_it`.
+
 ### §4 The wire carries the display
 
 The native recording writes a position as `{ display, at }`, the display by its label, and a
 display as `origin`, `extent` and `usable`; `RecordedWindowState::into_parts` resolves each label
 to the replay's id. Protocol 0.25 is a break (`BREAKING`).
+`normal_content_size` stands beside `normal_geometry` from protocol 0.59; a recording without it
+reads the rectangle as all content.
 
 ### Consequences
 

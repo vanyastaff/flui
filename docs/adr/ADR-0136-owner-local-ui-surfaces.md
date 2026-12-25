@@ -142,8 +142,8 @@ state the gates and the kinds of value that cross.
   CI's `api-contracts` job, each with its `--self-test`; `cargo deny` (CI's `deps` job, over
   `deny.toml`) holds the crate bans; xtask's `send_positions_list_entry_names_one_of_the_kinds_that_cross`
   refuses a `crosses` kind ADR-0323 §2 does not name.
-- `tests/thread_boundary_ui.rs` (`async_driver_stays_on_its_thread`): an `AsyncDriver` handed
-  to `std::thread::spawn` does not compile.
+- `crates/flui-scheduler/src/async_driver.rs` asserts that an `AsyncDriver` is neither `Send` nor
+  `Sync` (`assert_not_impl_any!`).
 - `crates/flui-testing/tests/async_driver.rs` (`owner_local_task_matrix`):
   `owner_local_future_completes_after_a_worker_wake`,
   `late_completion_after_ui_runtime_drop_drops_captures_on_the_owner`,

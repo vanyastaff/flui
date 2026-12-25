@@ -72,5 +72,3 @@
   `Unsupported` with `NoWindow`, as the UIKit and headless windows do.
 - `flui-app`: looking a window up by its presentation read the window's state under the borrow of
   the window queues, where a handler run from that read could not register another window.
-- `flui-app`: a restored placement whose frame is measured as no extent keeps the configured
-  bounds a maximized window returns to, and says so, where they were dropped silently.

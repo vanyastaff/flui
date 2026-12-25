@@ -49,13 +49,12 @@ fn planted() -> (UiRuntime, LeasedWindow, ScriptedSink) {
     (ui_runtime, window, sink)
 }
 
-/// The first button with no name under `nodes`, in tree order.
-fn unnamed_button(nodes: &[flui_protocol::tree::Node]) -> Option<flui_protocol::tree::ElementId> {
-    nodes.iter().find_map(|node| {
-        (node.role == flui_protocol::wire::Role::Button && node.name.is_none())
-            .then_some(node.id)
-            .or_else(|| unnamed_button(&node.children))
-    })
+/// The first button of `tree` with no name, in tree order.
+fn unnamed_button(tree: &flui_protocol::tree::Tree) -> Option<flui_protocol::tree::ElementId> {
+    tree.nodes
+        .iter()
+        .find(|node| node.role == flui_protocol::wire::Role::Button && node.name.is_none())
+        .map(|node| node.id)
 }
 
 /// The report of `rules` over `window`.
@@ -96,10 +95,10 @@ fn an_audit_finds_each_planted_violation_on_its_element() {
     let tree = read(&ui_runtime, &window);
     let faint = find(&tree, "Faint").id;
     let named = find(&tree, "Named").id;
-    let unnamed = unnamed_button(&tree.roots).unwrap_or_else(|| {
+    let unnamed = unnamed_button(&tree).unwrap_or_else(|| {
         panic!(
             "no unnamed button in\n{}",
-            flui_protocol::tree::outline(&tree.roots)
+            flui_protocol::tree::outline(&tree.nodes)
         )
     });
 

@@ -25,6 +25,6 @@
 - **`flui-engine`**: the crate-private glyph atlas is generic over its rasterizer
   (`GlyphAtlas<R: GlyphRasterizer = SharedFontSystem>`); the default keeps the cosmic-text path,
   and every production site names it. The atlas no longer uploads a bitmap wgpu would reject: an
-  image whose data does not match its size is not placed, and a grow skips a re-rasterized glyph
-  whose size or content changed and drops it from the cache, so its next use asks again (both
-  warned). The cosmic-text path never produces either, so its output is unchanged.
+  image whose data does not match its size is not placed, and a page that grows copies the texels
+  it holds, so it rasterizes no glyph again. The cosmic-text path never produces such an image, so
+  its output is unchanged.

@@ -1,0 +1,5 @@
+error[E0451]: field `values` of struct `ColorMatrix` is private
+ --> tests/compile_fail/a_color_matrix_literal.rs:7:34
+  |
+7 |     let _literal = ColorMatrix { values: [0.0; 20] };
+  |                                  ^^^^^^ private field

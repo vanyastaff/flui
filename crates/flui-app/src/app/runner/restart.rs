@@ -18,6 +18,7 @@ use flui_view::dev_reload::{CodeVersion, RestartFailure, Unapplied};
 use super::host::APP_RUNTIME;
 use super::main_window::{KeptMain, compose};
 use crate::app::LaunchError;
+use crate::app::agent::LaterAccount;
 use crate::app::application_control::contain;
 use crate::app::hot_reload::CodeReload;
 use crate::app::hot_reload::hand_over::EntryFailure;
@@ -32,6 +33,13 @@ enum Failure {
     Entry(EntryFailure),
     Launch(LaunchError),
     ComposePanicked,
+}
+
+/// What a restart composed, until the install of its main window settles.
+pub(super) struct Composed {
+    unapplied: Unapplied,
+    /// The application the loop's agent answers for from then on, where the loop serves one.
+    account: Option<LaterAccount>,
 }
 
 impl Failure {
@@ -106,12 +114,12 @@ pub(super) fn restart_if_due() {
         ),
     }
     match restart(&reload) {
-        Ok(unapplied) => {
+        Ok(composed) => {
             // A composition runs only on a started loop (`compose`), so the
             // loop is there to hold the outcome until it settles.
             APP_RUNTIME.with(|slot| {
                 if let Some(desktop) = slot.borrow_mut().desktop_loop.as_mut() {
-                    desktop.restarting = Some((due, unapplied));
+                    desktop.restarting = Some((due, composed));
                 }
             });
             settle_restart(&reload);
@@ -140,7 +148,7 @@ fn settle_restart(reload: &CodeReload) -> bool {
     let Some(outcome) = super::main_window::take_kept_install_outcome() else {
         return false;
     };
-    let Some((due, unapplied)) = APP_RUNTIME.with(|slot| {
+    let Some((due, composed)) = APP_RUNTIME.with(|slot| {
         slot.borrow_mut()
             .desktop_loop
             .as_mut()
@@ -149,7 +157,13 @@ fn settle_restart(reload: &CodeReload) -> bool {
         return true;
     };
     match outcome {
-        Ok(()) => reload.restarted(due, unapplied),
+        Ok(()) => {
+            // Before the report: a client that hears of the restart reads the later application.
+            if let Some(account) = composed.account {
+                account.take_over();
+            }
+            reload.restarted(due, composed.unapplied);
+        }
         Err(error) => {
             // The install closed the window it was given: no window is kept,
             // and the next restart opens one anew.
@@ -181,7 +195,7 @@ fn request_exit_question() {
 /// over (§4 steps 1 to 3), and say what of it the loop did not apply. A
 /// failure after step 1 leaves the loop with its
 /// kept windows and no application.
-fn restart(reload: &CodeReload) -> Result<Unapplied, Failure> {
+fn restart(reload: &CodeReload) -> Result<Composed, Failure> {
     // The loop holds the kept window from here: whatever fails after this,
     // it stays open for the next restart.
     keep(retire_application());
@@ -204,6 +218,13 @@ fn restart(reload: &CodeReload) -> Result<Unapplied, Failure> {
     let displaced = super::host::current_open_routing()
         .and_then(|routing| routing.replace_open_files(opening.on_open_files.take()));
     contain(|| drop((displaced, opening)));
+    // Read before the composition takes the configuration apart.
+    let account = APP_RUNTIME
+        .with(|slot| {
+            let runtime = slot.borrow();
+            runtime.desktop_loop.as_ref()?.served.clone()
+        })
+        .map(|served| served.later(&handed.config));
     let capabilities = std::mem::take(&mut handed.capabilities);
     let composed = catch(|| {
         // A plugin's `register` is user code: it runs with no borrow held.
@@ -218,7 +239,7 @@ fn restart(reload: &CodeReload) -> Result<Unapplied, Failure> {
             // With no window kept (an earlier restart failed installing
             // into it), the main window opens as at a start.
             super::main_window::open_main_window_after_restart();
-            return Ok(unapplied);
+            return Ok(Composed { unapplied, account });
         }
         Ok(Err(error)) => Failure::Launch(error),
         Err(payload) => {

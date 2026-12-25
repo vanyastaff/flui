@@ -17,7 +17,7 @@ pub use scroll_position::{
     DimensionChangePolicy, OffsetWriteCause, ScrollOffsetWriter, ScrollPosition,
     ScrollPositionLayout, ScrollPositionSnapshot,
 };
-pub use viewport::{CacheExtentStyle, RenderAbstractViewport, RevealedOffset, SliverPaintOrder};
+pub use viewport::{CacheExtentStyle, SliverPaintOrder};
 pub use viewport_offset::{
     FixedViewportLayout, FixedViewportOffset, ScrollDirection, ViewportLayout, ViewportOffset,
 };

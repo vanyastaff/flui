@@ -19,14 +19,18 @@ use flui_platform::capability::{CompletionSource, ProviderContext, Resolver, Win
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 use zbus::{OwnedVariant, Variant};
 
-use super::request::{self, Response};
+use super::request::{self, Method, Response};
 use super::{Interface, Portal, PortalError, with_parent};
 use crate::autostart::{
     AutostartBackend, AutostartCapability, AutostartError, AutostartRequest, AutostartResult,
     AutostartState,
 };
 
-const BACKGROUND: Interface = Interface::new("org.freedesktop.portal.Background", 1);
+/// A desktop's policy may have the user asked.
+const REQUEST_BACKGROUND: Method = Method::asking_the_user(
+    Interface::new("org.freedesktop.portal.Background", 1),
+    "RequestBackground",
+);
 
 /// The longest first item of a command line the portal takes, in
 /// characters.
@@ -75,15 +79,7 @@ impl AutostartBackend for PortalAutostart {
                 let body = (parent.as_str().to_owned(), options);
                 let result = async {
                     let desktop = bus.desktop().await?;
-                    request::call(
-                        &desktop,
-                        BACKGROUND,
-                        "RequestBackground",
-                        &token,
-                        &body,
-                        None,
-                    )
-                    .await
+                    request::call(&desktop, REQUEST_BACKGROUND, &token, &body, None).await
                 }
                 .await;
                 // The window's export lasts until the request ended.

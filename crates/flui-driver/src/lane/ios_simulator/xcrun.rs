@@ -68,10 +68,17 @@ pub enum XcrunCommand {
         /// The app's bundle identifier.
         bundle: String,
     },
-    /// `xcrun simctl io <udid> screenshot --type=png <path>`.
+    /// `xcrun simctl io <udid> enumerate`: the displays, connected and not.
+    Displays {
+        /// The simulator.
+        udid: Udid,
+    },
+    /// `xcrun simctl io <udid> screenshot --type=png [--display=<display>] <path>`.
     Screenshot {
         /// The simulator.
         udid: Udid,
+        /// The display captured; `None` leaves the choice to `simctl`.
+        display: Option<u32>,
         /// Where the PNG is written.
         path: PathBuf,
     },
@@ -100,10 +107,18 @@ impl XcrunCommand {
             Self::Terminate { udid, bundle } => {
                 words(&["simctl", "terminate", udid.as_str(), bundle])
             }
+            Self::Displays { udid } => words(&["simctl", "io", udid.as_str(), "enumerate"]),
             Self::Screenshot { udid, .. } => {
                 words(&["simctl", "io", udid.as_str(), "screenshot", "--type=png"])
             }
         };
+        if let Self::Screenshot {
+            display: Some(display),
+            ..
+        } = self
+        {
+            args.push(format!("--display={display}").into());
+        }
         if let Self::Install { app: path, .. } | Self::Screenshot { path, .. } = self {
             args.push(path_argument(path));
         }
@@ -240,13 +255,18 @@ pub trait Xcrun: Send {
         timeout: Duration,
     ) -> Result<XcrunReply>;
 
-    /// The PNG bytes of the screen of the simulator `udid`, at most
+    /// The PNG bytes of the simulator `udid`'s `display`, the one `simctl` chooses for `None`, at most
     /// [`MAX_SCREENSHOT_BYTES`].
     ///
     /// # Errors
     ///
     /// As [`Self::run`]; [`Error::Lane`] when the capture fails or its file is past the bound.
-    fn screenshot(&mut self, udid: &Udid, timeout: Duration) -> Result<Vec<u8>>;
+    fn screenshot(
+        &mut self,
+        udid: &Udid,
+        display: Option<u32>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>>;
 }
 
 /// A lane failure the lane can still be run past.
@@ -388,7 +408,7 @@ impl Xcrun for HostXcrun {
         let finished =
             tool::run(process, limit, timeout, "xcrun").map_err(|failure| match failure {
                 tool::Failure::Start(error) => self.started(&error),
-                tool::Failure::Io(error) => Error::Io(error),
+                tool::Failure::Kept(error) | tool::Failure::Io(error) => Error::Io(error),
                 tool::Failure::Timeout => Error::Timeout {
                     awaited: crate::error::Awaited::Host,
                     effect: Some(Effect::new(EffectKind::MayHaveRun).detail(format!(
@@ -416,7 +436,12 @@ impl Xcrun for HostXcrun {
     }
 
     #[cfg(unix)]
-    fn screenshot(&mut self, udid: &Udid, timeout: Duration) -> Result<Vec<u8>> {
+    fn screenshot(
+        &mut self,
+        udid: &Udid,
+        display: Option<u32>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
         use std::io::Read as _;
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -428,6 +453,7 @@ impl Xcrun for HostXcrun {
         let path = dir.path().join("screen.png");
         let command = XcrunCommand::Screenshot {
             udid: udid.clone(),
+            display,
             path: path.clone(),
         };
         let reply = self.run(&command, tool::MAX_STDERR, timeout)?;
@@ -456,7 +482,12 @@ impl Xcrun for HostXcrun {
     }
 
     #[cfg(not(unix))]
-    fn screenshot(&mut self, udid: &Udid, _timeout: Duration) -> Result<Vec<u8>> {
+    fn screenshot(
+        &mut self,
+        udid: &Udid,
+        _display: Option<u32>,
+        _timeout: Duration,
+    ) -> Result<Vec<u8>> {
         Err(unavailable(format!(
             "the screen of simulator {udid} is captured on a Mac, where the Simulator runs"
         )))

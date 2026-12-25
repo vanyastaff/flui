@@ -8,7 +8,7 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use flui_foundation::{BuildPhase, ChangeNotifier};
+use flui_foundation::{BuildPhase, ChangeNotifier, CreationSite};
 use flui_scheduler::{AsyncDriver, FrameTiming, PostFrameHandle, TaskToken};
 use flui_view::__runtime::{UrlOwnerRegistration, UrlOwnerSlot};
 use flui_view::element::ElementKind;
@@ -121,6 +121,7 @@ pub struct Router<R: Routable> {
     transitions: Option<RouteTransitionsBuilder>,
     transition_duration: Option<Duration>,
     on_unknown: Option<UnknownHook>,
+    site: CreationSite,
 }
 
 impl<R: Routable> Drop for Router<R> {
@@ -141,6 +142,7 @@ impl<R: Routable> Clone for Router<R> {
             transitions: self.transitions.clone(),
             transition_duration: self.transition_duration,
             on_unknown: self.on_unknown.clone(),
+            site: self.site,
         }
     }
 }
@@ -174,6 +176,7 @@ impl<R: Routable> fmt::Debug for Router<R> {
 impl<R: Routable> Router<R> {
     /// A router opening on `initial` alone; `page` builds each route's page.
     #[must_use]
+    #[track_caller]
     pub fn new(initial: R, page: impl Fn(&R, &dyn BuildContext) -> BoxedView + 'static) -> Self {
         Self {
             initial: vec![initial],
@@ -181,6 +184,7 @@ impl<R: Routable> Router<R> {
             transitions: None,
             transition_duration: None,
             on_unknown: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -191,6 +195,7 @@ impl<R: Routable> Router<R> {
     /// # Errors
     ///
     /// The [`RouteParseError`] `location` produced; no router is built.
+    #[track_caller]
     pub fn from_location(
         location: &str,
         page: impl Fn(&R, &dyn BuildContext) -> BoxedView + 'static,
@@ -207,6 +212,7 @@ impl<R: Routable> Router<R> {
             transitions: None,
             transition_duration: None,
             on_unknown: None,
+            site: CreationSite::here(),
         })
     }
 
@@ -226,6 +232,7 @@ impl<R: Routable> Router<R> {
     /// # Errors
     ///
     /// [`RouterError::EmptyStack`] for an empty `stack`; no router is built.
+    #[track_caller]
     pub fn from_stack(
         stack: Vec<R>,
         page: impl Fn(&R, &dyn BuildContext) -> BoxedView + 'static,
@@ -240,6 +247,7 @@ impl<R: Routable> Router<R> {
             transitions: None,
             transition_duration: None,
             on_unknown: None,
+            site: CreationSite::here(),
         })
     }
 
@@ -370,6 +378,10 @@ impl<R: Routable> View for Router<R> {
 
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

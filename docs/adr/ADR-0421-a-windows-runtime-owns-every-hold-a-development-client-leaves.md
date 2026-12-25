@@ -2,19 +2,32 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation), 2026-12-24 (§5: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`; §7, the adapter: a wait goes over a connection of its own and holds up no call after it; §10: a client that asks is told that a call goes on, and why no call is answered with a task), 2026-12-25 (§3: one trait whose handler is handed `Held` of its row's kind, and what of a handler the compiler does not hold; §8, a filter: a wait is refused as a subscription is, and `window.announcement_added` is emitted)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
+  [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3's sentence on an action that times out;
+  [ADR-0176](ADR-0176-presentation-animation-playback.md)'s on a mutating request that does;
   [ADR-0238](ADR-0238-flui-driver-protocol.md) §5 and §9;
   [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §5's first sentence;
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) §4 and §8, and the
   clauses of §9 and §11 on input leases and recordings;
   [ADR-0395](ADR-0395-a-rebuild-is-shown-over-the-app-it-will-replace.md) §2's sentence on the
   latest report and §4;
+  [ADR-0401](ADR-0401-flui-run-serves-its-reload-at-an-endpoint-the-session-file-names.md) §2's
+  sentence on the reload of a client that goes;
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   §1's drain list on leases and recordings;
   [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md) §3's
   core set and `app.launch`'s tier, §5's filter that selects nothing, and §7's last sentence;
   [ADR-0410](ADR-0410-the-agents-device-owns-the-scroll-or-trackpad-gesture-under-way.md) where
   it lets a window give more than one lease that holds input
+- **Superseded-by:** [ADR-0486](ADR-0486-a-tool-answers-a-model-in-lines-of-elements-and-an-image-in-window-points-within-a-budget.md)
+  for §10 only (what a tool that holds elements answers with, the size of a screenshot's image, and
+  the hints `destructiveHint` and `openWorldHint`);
+  [ADR-0502](ADR-0502-a-handle-a-front-end-shows-carries-a-mark-of-its-run.md) for §5 only (the count
+  of an app's runs, `RunTag`, and what was made of it: a handle's qualifier, a hold's too, an
+  outline's first line, `Handles`, `parse_call` and the record of each tag's epoch; and that a
+  request of `flui_driver`'s own connections names no epoch), and for the rule of §4 and §7 on what
+  is sent again (an act too, where another run of the app refused it unlooked at)
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md) (the protocol and its front ends);
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) (the conversation, the
   driver's seat, held input, recordings);
@@ -111,8 +124,7 @@ The targets, each held by a test of "Confirmation":
 | Lines a front end holds between its socket and its sink | 1, the line in the sink's hands: a sink that blocks stops the reading, and the app closes the conversation at its bound of 1024 | `a_blocked_sink_stops_the_reading_until_the_app_closes_at_its_bound` |
 | Dead entries a conversation keeps for windows that closed | 0 after its next open or `session.holds` once the closed window's stream is read out; until then its lease is kept for those lines and asked nothing | `a_conversation_drops_the_lease_of_a_closed_window` |
 | A recording's or a subscription's number | below 2^32, so exact in a JSON reader that holds a double | `a_hold_number_is_minted_below_two_to_the_thirty_two` |
-| Characters a qualifier adds to every handle a front end prints, an outline's included | at most 4, the run's tag of 1 to 3 and a `/`; the run's epoch once, in the outline's or snapshot's first line | `a_qualified_handle_is_at_most_four_characters_longer` |
-| Runs one `flui run` session tells apart by tag | 46 655 (`1` to `zzz`), the next refused | `a_run_tag_counts_from_one_to_zzz_and_is_refused_past_it` |
+| Characters a mark adds to every handle a front end prints, an outline's included | 5, an `@` and four of the run's epoch (ADR-0502) | `a_handle_names_its_run_in_five_characters_and_reads_back` |
 | Tools listed with no flag | 13 | `the_core_set_is_the_thirteen_tools_mcp_lists_by_default` |
 
 ## Considered options
@@ -485,8 +497,8 @@ vocabulary! {
 
 pub trait Method: sealed::Sealed + 'static {
     // NAME, SERVED_BY, EFFECT, TIER as they are
-    type Params: Handles;
-    type Output: Handles;
+    type Params;
+    type Output;
     const LEAVES: Leaves;
     const NEEDS: Option<Authority>;
     /// `held` is the caller's lease as `session.holds` reads it, `None` for one that holds
@@ -506,13 +518,13 @@ A row of the table gains two words after its effect, `leaves nothing`, `plays <H
 `touches <Hold>` or `makes <Hold>`, and `needs <Authority>` where it needs one. The macro
 writes `change` for a row that leaves nothing or plays (`Passes`); a row that touches
 implements `Touching::touch`, whose return type `Touch` has `Passes`, `Sets` and `Releases`
-and no `Makes`; a row that makes implements `Making::change`. A row not declared to make a
+and no `Makes`; a row that makes implements `Making::made`. A row not declared to make a
 hold cannot say that a call made one. Where the code spells a row otherwise, its spelling is
 in parentheses.
 
 | Row | Leaves | `change` |
 |---|---|---|
-| `input.inject`, `input.perform_actions` (`input.perform`) | makes `input` | `Passes` when the sequence leaves the pointers and keys `held` lists as it found them, else `Makes` |
+| `input.inject`, `input.perform_actions` (`input.perform`) | makes `input` | `Passes` when the sequence, read tick by tick as it plays, leaves the pointers, keys and gesture `held` lists as it found them, else `Makes`: any pointer's cancel takes the gesture back, and a gesture step of a second source while another's is under way makes |
 | `input.release_actions` (`input.release`) | touches `input` | `Sets`, to none: a repeat finds nothing held and says so |
 | the gestures that play input: `element.tap`, `double_tap`, `long_press`, `drag_to`, `fling`, `swipe`, `pinch`, `press_keys`, `type_text`, `scroll_until_visible` | plays `input` | `Passes`: a gesture that stops part of the way lets go at once of what it pressed, and what the lease held before it stays held (`ui_runtime/agent_input.rs:28`) |
 | `clock.set` (`motion.set`) | touches `clock` | `Sets` with a rate, the presentation's own rate setting none; `Passes` with a step or neither |
@@ -528,13 +540,19 @@ in parentheses.
 call's fact, so a read of the clock is not treated as a hold.
 
 The runtime's dispatch of an `Agent` row is generated from the same words, as ADR-0395 §1 did
-for an annotating row. A row that leaves nothing is served through `Serve`, whose context
-reaches no lease. A row that plays, touches or makes `K` is served through a trait whose
-handler is handed `Held<'_, K>`: the caller's hold of kind `K` and no other, and for `overlay`
-the window's one status, which a write takes for the caller (§1). `Held` commits the table
-when it drops (§2). So a method declared to leave nothing that would keep state does not build,
-nor one that would keep it outside its lease, nor a write that would miss the frame. The
-compiler holds the declaration, `change`'s type and the handler's reach. That a handler leaves
+for an annotating row. The handler of a row that names `K` is handed `Held<'_, K>`: the caller's
+hold of kind `K` and no other, and for `overlay` the window's one status, which a write takes for
+the caller (§1). A row that leaves nothing is handed `Held<'_, Nothing>`, which has no operation.
+Only the module that runs the rows makes a `Held`. The kind is an associated type of the handler's trait, and the dispatch compiles only where it is
+the kind the row's words name, so there is one trait and not one for each word. An operation of
+`Held` writes the lease table and lets it go before it returns (§2), and a queue of input takes
+its lease only as the value `Held<'_, Input>` gives, so an act held for its target carries that
+value or sends no input. So a handler that would write another kind of hold than its row names does
+not build, nor one of a row that leaves nothing that would write the table or queue input. The
+compiler holds the declaration, `change`'s type and the handler's reach into the lease table and the
+input queue. An act that waits for its target is kept beside the table, whatever its row names, and is
+answered when its lease ends. A handler reads the presentation as before, and what else of it a
+handler writes is a reader's to see. That a handler leaves
 what its `change` says is a table test (Confirmation), run from an empty lease and from one
 that holds every kind: a `Driver` row such as `input.perform_actions` composes the agent's rows
 in `flui-driver` and has no handler the runtime generates.
@@ -542,14 +560,18 @@ in `flui-driver` and has no handler the runtime generates.
 ### §4. One rule for a request the client stops waiting for
 
 `Method::repeats` is the rule, and five places read it: the server's timeout answer,
-`flui-driver`'s connection, `flui-testing`'s in-process connection
-(`scenario/headless.rs:567`), a front end's redial over a broken connection, and the trace's
-test generator, which leaves out a call that repeats and writes every other
-(`trace/codegen.rs:166`).
+`flui-driver`'s connection, `flui-testing`'s in-process connection (`Headless::call` in
+`scenario/headless.rs`), a front end's redial over a broken connection, and the trace's test
+generator (`Run::statement` in `trace/codegen.rs`), which leaves out a call that repeats unless it
+says whether something held, which the test asserts, and writes every other the trace shows
+succeeded (ADR-0241 §7). A recorded call whose parameters its row no longer reads is left out when
+the row leaves nothing, checks nothing and does not change the app; any other is written as a
+gesture when it is one, and marked `// not generated:` when it is not, never sent to fail on its
+parameters.
 
 - **Withdrawal.** A request the conversation stops waiting for, because its budget
-  (`reply_timeout` plus what the window may hold it for) ran out or a `cancel` named it, is
-  withdrawn by one atomic step on the request's `Claim`, which the owner's taking of the
+  (`reply_timeout` plus what the window may hold it for) ran out, a `cancel` named it or its client
+  went, is withdrawn by one atomic step on the request's `Claim`, which the owner's taking of the
   command races. When the owner had not taken it, it never runs, whatever its row, and the
   answer is `timeout` with no `effect` and retry `soon`: nothing reached the app. When the
   owner had taken it, a wait and a held act are let go, as today, and any other call runs to
@@ -563,10 +585,19 @@ test generator, which leaves out a call that repeats and writes every other
 - **Cancel.** A client line `{"cancel": <id>}` (`flui_protocol::envelope::Cancel { cancel:
   RequestId }`) is read ahead of the queue and withdraws the request it names, answered as
   above, so a client gets one answer for each id; an id already answered or not held is
-  ignored. `flui mcp` sends it for `notifications/cancelled` and sends that request no MCP
-  response, as the revision asks. A drive session sends a client's `cancel` under the id it
-  forwarded that client's request with, and ignores one naming another client's id. `flui
-  drive` sends it on Ctrl-C, waits up to one second for the answer and exits 130.
+  ignored. `flui_driver::Interrupt` is what a caller on another thread raises to have a `Driver`
+  send it (`Driver::interruptible`); the call waits up to one second more for the answer, and
+  every later one is refused unsent. A `Driver` whose own budget for a call ends sends it too,
+  without waiting: an app that was stopped reads both lines when it goes on, and does not run what
+  nobody waits for.
+- **Its senders.** `flui mcp` withdraws the call of a `notifications/cancelled` and sends that
+  request no MCP response, as the revision asks. A drive session sends a client's `cancel` under
+  the id it forwarded that client's request with, ignores one naming another client's id, and
+  withdraws the call under way of a client that went. `flui drive` withdraws on Ctrl-C, says what
+  came of the call and exits 130; an answer that crossed the Ctrl-C is printed, with the same exit
+  code, for as long as half a second where its reader does not read. A reload asked of `flui run` is a build and not a command in an inbox: one its loop had not
+  taken is not made, and one it had is answered `may_have_run` within half a second while it goes
+  on.
 - **Redial.** A call whose connection broke before its answer is sent again on a new
   connection only when it repeats. The lease it was asked through has ended, so what it made
   is gone; the caller is told the connection was replaced (§7) and asks again itself.
@@ -594,11 +625,15 @@ preferred path, `synthetic` by default on every target. Each result names the pa
 its `effect`, and `require` refuses a fallback. OS input is opt-in and never takes a
 developer's desktop unasked: it is announced before the first event (devices and estimated
 duration); any input the lane did not inject aborts the run, releases everything and ends it
-`cannot_verify` (`interrupted_by_user`); a lane that cannot tell the user's input from its own
+`cannot_verify` (`interrupted_by_user`), and while a screen reader says that it runs, an injected
+key counts as the lane's when the lane has sent that same key, which NVDA takes and sends on as its
+own, or is the one NVDA presses to keep a lone modifier from acting; a lane that cannot tell the
+user's input from its own
 refuses OS input on a shared desktop; the session and report name an isolation mode (Windows
 Sandbox or a second session, Xvfb or a separate seat, an emulator, the Simulator, headless
 Chrome) or `shared`. For `os` input, `ran` means the app's input journal observed the event;
-otherwise the effect is `may_have_run`. No call is sent again unless it repeats. Input is a
+otherwise the effect is `may_have_run`. No call is sent again unless it repeats, or another run of the
+app than the one it was meant for refused it unlooked at (ADR-0502 §3). Input is a
 typed per-device action sequence in BiDi `input.performActions` form (pointer: mouse, touch or
 pen; wheel; keys; text; IME; trackpad). A gesture is the agent's row on the synthetic and
 semantic paths, held by the window until its target is actionable (ADR-0400 §2); on the `os`
@@ -614,130 +649,61 @@ replaced (§7) and when the lane is dropped, and not when that process is killed
 // flui_protocol::session
 /// One run of an app's agent service, or of a `flui run`'s run endpoint, drawn at random and
 /// compared for equality only. Printed as seven characters of lower-case Crockford base 32
-/// (`k7f2m9a`).
+/// (`3k7f2m9`).
 pub struct Epoch(NonZeroU32);
-
-/// The count of an app's runs under the supervisor that started it, `1` to `zzz` (46 655),
-/// printed in lower-case base 36: the qualifier of every handle a front end prints.
-pub struct RunTag(NonZeroU16);
-impl RunTag {
-    pub const FIRST: RunTag;
-    /// The tag of the next run; `RunTagExhausted` past `zzz`, never a wrap.
-    pub fn next(self) -> Result<RunTag, RunTagExhausted>;
+impl Epoch {
+    /// The epoch the host's `draw` gives; a zero is drawn again. A host makes its epochs here:
+    /// a constant would tell no run from another.
+    pub fn try_new<E>(
+        draw: impl FnMut() -> Result<u32, E>,
+    ) -> Result<Self, EpochUnavailable<E>>;
 }
 
-pub struct HelloReply { /* … */ pub epoch: Epoch, pub run_tag: RunTag }
+pub struct HelloReply { /* … */ pub epoch: Epoch }
 
-/// A handle as a front end shows it to a caller that outlives its connection: `2/w1/e12`,
-/// the run's tag and a `/`, at most four characters before the handle.
-pub struct Qualified<H> { pub tag: RunTag, pub handle: H }
-
-// flui_protocol::launch
-/// The launch value that carries the app's `RunTag`, read as `ENDPOINT_ENV` and `TOKEN_ENV`
-/// are (ADR-0288 §7).
-pub const RUN_TAG_ENV: &str = "FLUI_AGENT_RUN_TAG";
-pub const RUN_TAG_EXTRA: &str = "flui.agent.run_tag";
-
-// flui_protocol::method
-/// Where a wire type holds a handle, as a walk over its JSON form. Derived for every type a
-/// row's parameters or output reach, and required of both by the table's macro, so a type
-/// that gains a handle field gains its place in the walk. A window or an element is a string,
-/// a recording or a subscription a number (`RecordingNumber`, `SubscriptionNumber`,
-/// transparent on the wire).
-pub trait Handles {
-    fn each_handle(json: &mut Value, visit: &mut dyn FnMut(HandleKind, &mut Value));
+// flui_protocol::envelope
+pub struct Request<P> { /* … */ pub epoch: Option<Epoch> }
+impl<P> Request<P> {
+    /// Whether run `run` may answer the request: `stale` for one that names another run. The
+    /// one form of the check, for the app's service and `flui run`'s endpoint alike.
+    pub fn check_run(&self, run: Epoch) -> Result<(), ErrorObject>;
 }
-/// The untyped entry, written by the table's macro: the parameters parsed into the row's type,
-/// with its `repeats` and its handles' tag. `invalid_argument` when they do not parse.
-pub fn parse_call(method: &str, params: Value) -> Result<ParsedCall, ErrorObject>;
 
 // flui_runtime::agent
-/// Where a host draws its service's epoch.
-pub trait EpochSource { fn draw(&mut self) -> Result<u32, EpochUnavailable>; }
-/// A service's epoch, built only from a source, so no host names a constant.
-pub struct ServiceEpoch(Epoch);
-impl ServiceEpoch {
-    pub fn try_new(source: &mut dyn EpochSource) -> Result<Self, EpochUnavailable>;
-}
-pub struct ServiceConfig { /* … */ pub epoch: ServiceEpoch, pub run_tag: RunTag }
+pub struct ServiceConfig { /* … */ pub epoch: Epoch }
 ```
 
-- **The source is the host's.** A native host passes the operating system's (`getrandom`); the
-  browser host the page's `crypto.getRandomValues`, through `getrandom`'s `wasm_js` backend,
-  which `flui-app`'s wasm32 target gains; a headless host a sequence from the seed its
-  configuration names, so a headless run stays deterministic and each service one host builds
-  takes the next value. A draw of zero is drawn again. A source that fails, or draws zero four
-  times, is `EpochUnavailable`: the host starts no agent service and traces the error, since a
-  service whose run cannot be told from another would let a handle name the wrong node.
-- **The tag is the supervisor's count.** `flui run` counts the app processes it starts for one
-  session from `RunTag::FIRST` and hands each the next tag under `RUN_TAG_ENV`, beside the
-  endpoint and the token it already sets (`crates/flui-cli/src/agent/mod.rs:374`), or as the
-  extra or page property `RUN_TAG_EXTRA` where the platform's launch reads those. Past `zzz`
-  the next start is refused with `RunTagExhausted`, and `flui run` says that a new session
-  counts again from `1`; `flui-protocol` does not link `flui-foundation`, whose `MintedId` is
-  sealed, so `RunTag::next` is the protocol's own form of `IdMint::next` and `IdExhausted`. An
-  app started otherwise (by a person, a test or `app.launch`) finds no value and is tag `1`. A
-  value that does not parse as a tag (empty, zero, upper case, longer than three characters)
-  leaves the agent inert, as a token too short to accept does: the host starts no agent
-  service and traces the error, since a guessed tag could name another run's handles.
-- **The app checks.** Every hello reply names the epoch and the tag. A request line may carry
+- **The source is the host's.** A native host passes the operating system's (`getrandom`), as
+  `flui run` does for its endpoint; the browser host the page's `crypto.getRandomValues`,
+  through `getrandom`'s `wasm_js` backend, which `flui-app`'s wasm32 target turns on; a headless
+  host the count of the services its process has made, so a headless run stays deterministic and
+  no two of its services are one run. A draw of zero is drawn again. A source that fails, or
+  draws zero four times, is `EpochUnavailable`: the host starts no agent service and traces the
+  error, since a service whose run cannot be told from another would let a handle name the
+  wrong node.
+- **The app checks.** Every hello reply names the epoch. A request line may carry
   `epoch` beside `id`, `method` and `params`. A request whose epoch is not the service's is
-  answered `stale`, retry `never`, with a handle of kind `process`, before its parameters are
-  read: no handle and no journal cursor in it is looked up. No request carries the tag: it
-  names a run to a person or a model, and the epoch names it to the app.
-- **A front end qualifies every handle.** `flui drive` and `flui mcp` print every handle
-  qualified by its run's tag (a window, an element, a recording, a subscription; a number as
-  `2/7`) and accept none unqualified. `Handles::each_handle` is the one walk that does both:
-  over a call's parameters it strips each qualifier and collects its tag, and over an answer it
-  adds the connection's, a snapshot's nodes and `session.holds`' numbers included.
-  `tree::outline` takes the tag and the epoch: its first line names both once
-  (`run 2, epoch k7f2m9a`), and each later line names its element as the caller passes it back.
-  A snapshot a front end prints opens with the same line. The untyped entries,
-  `flui drive call --params` and the adapter's dispatch by tool name, go through `parse_call`,
-  so the walk, `change` and `repeats` read the row's typed value, and parameters that do not
-  parse are refused before anything is sent. `flui-driver`'s `Call` carries the `repeats` it
-  was built with beside its effect. A journal is read through its window's handle, so a cursor
-  is checked with it.
-- **A call's run is the one its handles' tag names**, and the connection's when they name none.
-  A call whose handles name two tags is refused `invalid_argument` by the front end. A front
-  end answers a call whose tag is not its connection's run's `stale`, retry `never`, without
-  sending it: the call in hand when a redial found another app, and every later call that
-  names a handle of the run before. A request carries the epoch of the hello that named the
-  run its front end means, so the app's check above refuses one that reaches another run.
-- **`flui mcp` keeps the epoch each tag stands for**, for the life of its process: the tag a
-  hello names is recorded with that hello's epoch, and a call whose tag stands for another
-  epoch than its connection's is refused `stale`, unsent. A hello whose tag the record holds
-  with another epoch (an app attached in place of another, both tag `1`, or the first app of a
-  second `flui run` session) is given the least tag the record does not hold, which the adapter
-  prints and accepts for that run in place of the app's: the earlier run's handles stay
-  refused, and the later run's do not collide with them. In that case alone the adapter and
-  `flui drive` print one run's handles under different tags, and each refuses the other's. The
-  record holds one entry for each tag at most; a hello that finds every tag taken closes its
-  connection with `RunTagExhausted`, and the adapter reaches no app until it is restarted.
-- **`flui drive` checks the tag alone.** A command keeps no state, and a drive session lives for
-  one run (§7): each compares a handle's tag with the tag of the hello it read, and sends that
-  hello's epoch. Two runs of one tag (apps started outside `flui run`, each tag `1`, or the
-  first apps of two `flui run` sessions one after the other) are told apart by neither: a
-  command reads only the hello of the app it reaches, so its request carries the later run's
-  epoch, the app takes it, and a handle the earlier run printed names whatever the later run
-  numbered so. What catches a replacement is a front end that read the earlier run's hello:
-  `flui mcp`, by its record and the epoch its request carries (Consequences).
+  answered `stale`, retry `never`, with a handle of kind `process`, before its method is looked
+  up and its parameters are read: no handle and no journal cursor in it is looked up.
+- **What a front end shows of a run, and reads back**, is
+  [ADR-0502](ADR-0502-a-handle-a-front-end-shows-carries-a-mark-of-its-run.md)'s: every window and
+  element carries a mark cut from the epoch, a call goes to the run its handles are of or nowhere,
+  and every request of a `flui_driver` connection names the epoch of the hello it read.
 - **The run endpoint** (ADR-0401 §2) names an epoch of its own, drawn by `flui run` once for its
-  process from the operating system's source, and tag `1`, since it is one run of its own. None
-  of its rows takes or answers a handle, so neither qualifies anything there; a front end keeps
-  the last epoch and tag each of its connections' hellos named, and only the app's qualify a
-  handle.
+  process from the operating system's source. None of its rows takes or answers a handle, so
+  nothing is marked there.
 - A handle of the same run stays the app's (ADR-0238 §4): an element or a window named by one
   connection is valid on the next and for another client, which is what lets one command use
   the handle another printed. A lease is not part of a window's or an element's handle.
-- The service mints a recording's and a subscription's number, one mint for each kind and the
-  service's life (`AtomicIdMint`, since conversations run on several threads), below 2^32; past
-  it the mint answers `IdExhausted` and the start is refused `busy`, retry `never`. A number
-  names one hold in that run and is found only through the lease that holds it: from any other
-  it is `unknown_handle`, as it is today for a recording.
+- A window mints the numbers of its recordings and subscriptions, one mint for both and the
+  window's life, and a row that ends one names the window beside the number (§1), so the pair
+  names one hold in that run. The service mints the numbers of the subscriptions to the app's
+  own events (`AtomicIdMint`, since conversations run on several threads), which name no window.
+  Both stay below 2^32 (`RecordingNumber`, `SubscriptionNumber`); past it the start is refused
+  `busy`, retry `never`. A hold is found only through the lease that holds it: from any other it
+  is `unknown_handle`.
 - `flui_driver::Device` does not dial again: a connection is one conversation with one run,
-  so the handles a Rust test holds cannot outlive their run, and neither they nor its requests
-  carry a tag or an epoch.
+  so the handles a Rust test holds cannot outlive their run, and carry no mark.
 - A match of two epochs by chance has probability 2^-32 for each replaced run, and then only a
   handle whose number also names something live is taken.
 
@@ -789,30 +755,48 @@ it and keeps no list of its own.
 
 ### §7. A front end whose caller outlives its connection
 
-**`flui mcp`.** The adapter holds at most three connections: an observer connection to the
-app, opened by the first call; a driver connection, opened by the first call that
-`ClientRole::may_call` refuses an observer, and never under `--read-only`; and one to the run
-endpoint (ADR-0401 §4). A call goes through the observer connection when an observer may make
-it and through the driver connection otherwise, so a model that only reads, records or
+**`flui mcp`.** The adapter keeps at most two connections: an observer connection to the
+app, opened by the first call; and a driver connection, opened by the first call that
+`ClientRole::may_call` refuses an observer, and never under `--read-only`. One to the run
+endpoint (ADR-0401 §4) and one for a wait are opened for the call and closed after it. A call goes through the
+observer connection when an observer may make it and through the driver connection otherwise, so a
+model that only reads, records or
 measures leaves the driver's seat to a person. A role is never changed on a connection. The
-adapter sends one call at a time, the next after the last one's answer, so a read on one
-connection follows an act on the other. Its state is the sockets, the output directory, the
-last epoch and tag of each connection, and the record of the epoch each tag stands for (§5).
+adapter makes the calls in the order they came, on a thread that makes nothing but calls, the next after the last
+one's answer, so a read on one connection follows an act on the other; whatever is no call is
+answered while one is made. A connection that reaches another run than the one before it closes
+the kept ones, so both are to one app. Its state is the sockets, the output directory and the
+epoch of the run it last reached (§5).
+
+- **A wait holds up no other call.** A conversation is answered one request at a time, so a wait over a
+  kept connection would hold every call until it ends, among them the one that brings about what it waits
+  for. A row of the group `wait` reads and leaves nothing: it goes over an observer connection of its
+  own, on a thread of its own, once every call before it was answered, and those after it are made as
+  soon as it is asked for. The two go over two connections, which nothing orders in the app: what
+  happens once and leaves no state behind, an event or a state shorter than a frame, can be missed by a
+  wait asked for just before the act that makes it. At most three are under way: a page's relay takes
+  eight clients, `flui run` and the adapter keep two each, and one is left to a person. One past them is
+  made when one ends, and lets those behind it by. Where no connection more is to be had and one is kept,
+  the wait goes over that one, and is then a call like the others: over the one that reads, or, the one
+  case where a call an observer may make goes over the driver's, over the one that acts while it is
+  open. A wait never opens a driver connection. One whose
+  app goes under it is made once more in the run that follows, unless it names a handle.
 
 - A call on a broken connection dials again within its connect wait. A driver hello refused
   `not_driver`, retry `soon`, is dialed again until that wait ends, since the seat may still be
   held by the adapter's own earlier conversation, which a relay ends a little after the socket.
-  The call is sent again when it repeats (§4); otherwise its failure is returned.
+  The call is sent again when it repeats, or when another run refused it unlooked at (§4); otherwise
+  its failure is returned.
 - The first result returned on a connection that replaced one that broke opens with a text
   block and carries `_meta["dev.flui/connection"] = "replaced"`: the app released everything
   the earlier connection held (the kinds of `Hold`, listed from the vocabulary); when the
   adapter has a lane, the lane let go what it pressed before the result was returned (§4); and,
   where `session_holds` is listed, that it says what this one holds. When the epoch changed too
-  it says that the app was replaced and every earlier reference is refused. The text names only
+  it says that the app was replaced and every handle of the run before is refused. The text names only
   listed tools. The statement needs no record of what was held: §2 makes it true of every
   lease that ended, and the lane is the adapter's own.
 - A client that restarts the server is not told. What tells it is the app: a hold's number
-  from another conversation is `unknown_handle`, a reference of another run is `stale`, and
+  from another conversation is `unknown_handle`, a handle of another run is `stale` by its mark, and
   `session_holds`, listed whenever a tool that can leave a hold is (§9), says what is held.
 - **Idle.** A connection that has had no call for `--idle-timeout` (5 minutes by default,
   `never` to keep it) is asked `session.holds`, and closed when nothing is held and no input is
@@ -821,7 +805,35 @@ last epoch and tag of each connection, and the record of the epoch each tag stan
   calls. The timer stops while a call is outstanding on any connection and starts again at its
   answer; a call that arrives while the check or the close is under way waits for it and then
   dials. A close by this rule ended a lease that held nothing, so the next result says nothing
-  of it.
+  of it, unless another run of the app answers: that one is said to have replaced the first.
+- **Traces.** Under `--traces <dir>` the adapter holds one connection, the driver's unless
+  `--read-only`, and makes every call over it one at a time, a wait among them, so a trace
+  ([ADR-0241](ADR-0241-driver-trace-format.md)) has a model's reads and acts in the order they were
+  made, and the test written from it finds by a locator what the model named by a handle
+  ([ADR-0497](ADR-0497-the-app-writes-a-locator-for-an-element-and-a-trace-holds-one-beside-the-handle-an-act-is-aimed-at.md)).
+  A trace is of one application from its first command on, so each connection has its own,
+  `<dir>/mcp-<n>.flui-trace`, named by a text block that opens the result of the call that made the
+  connection, or the next result where that call was cancelled. The idle rule, which would go on in
+  another, does not apply; between two calls the adapter takes what the app sends of the input it
+  records, since a connection keeps a bounded number of its rows. That recording is left out of what
+  `session_holds` says: no call of the model's left it.
+- **A trace that fails.** A call whose connection cannot start its trace is refused, saying that it
+  was not sent: the person asked for all of them. An app that goes meanwhile is dialed again, as
+  one that is not there yet. A trace that fails later, on a full disk, ends there: the person and the
+  model are told at once, and the calls go on without it.
+- **The end.** Once the client closed the input, the calls it asked for go on being answered while
+  each answer comes, and is read, within 1.5 seconds of the one before. One that takes longer is
+  withdrawn (§4) and those behind it are not made; a trace is ended with its last call, and the
+  server ends when the calls have, 2 seconds later at the most. A client that is gone, and a word to
+  the process to end (Ctrl-C, on Unix `SIGTERM`, on Linux the end of the terminal), withdraw at once.
+  The transport's client closes the input, waits and then kills the process, for a time of its own
+  choosing, so a server that is quick to end is one whose traces are whole. Its connections end with
+  it: a client that went without a word keeps no seat.
+- **A client that does not read.** What the server writes waits for its client on a thread of its own,
+  so an answer nobody takes holds up neither the server's end nor its trace's. It is not kept without
+  end either: with two answers unread the next call waits, and with 64 the next message. The end of the
+  input right behind the last message taken is heard all the same. Behind messages that wait it is
+  not, and such a server ends when its process is told to, or once its client's process is gone.
 
 A client other than the adapter keeps what it holds while it stays connected: the app cannot
 tell a silent client from an absent one, and a process that is gone closes its socket. A
@@ -836,25 +848,38 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   `change(params, None)` is `Passes`. A call that would set, make or release one is not sent:
   the command exits 2 with `not_supported`, capability `drive_session`, saying that the hold
   would end with the command. `flui drive call <method>
-  --params <json>` is held to the same function through `parse_call`.
-- `flui drive session start` runs in the foreground and takes, for its life, an exclusive lock
-  on `flui-drive.lock` beside the session file, which the operating system frees when the
-  process ends (`flock` on Unix, `LockFileEx` on Windows); a second start finds it held and
-  exits 1. Under the lock it holds one driver connection, binds a private endpoint as the run
-  endpoint is bound (ADR-0401 §2) and writes `flui-drive.json` by a rename: its endpoint, its
-  token, and the epoch and tag of the app it drives. The holder of the lock is the file's one
-  writer and its one remover while it lives: it removes the file, then lets the lock go, when
-  its app connection ends (the app went or was replaced), on `flui drive session stop` and on
-  Ctrl-C, and its leases end with its connection. It serves one request at a time for at most 8
-  clients that present its token, forwards each under an id of its own, and answers the app's
-  answers unchanged. `flui run` alone writes the session file.
-- A command that finds `flui-drive.json` tries the lock without waiting. When it gets it, the
-  session that wrote the file is dead: the command removes the file under the lock and runs as
-  outside a session. When it does not, the session lives, however long it is busy: the command
-  calls through it, every row included, under the lease set it holds, and waits for its turn.
-  An endpoint that refuses the connection while its lock is held (a session starting or ending)
-  is `busy`, retry `soon`, exit 1. No command removes the file of a session that holds
-  its lock.
+  --params <json>` is held to the same function, over parameters read as the row's type.
+- `flui drive session start` runs in the foreground and holds, for its life, an exclusive lock
+  on `flui-agent.drive.lock` (the session file's name, so that two session files in one directory
+  have a session each), which the operating system frees when the process ends (`flock` on Unix,
+  `LockFileEx` on Windows); a second start finds it held and exits 1. Under the lock it removes what
+  a killed session left, opens one driver connection, binds a private endpoint as the run
+  endpoint is bound (ADR-0401 §2) and writes `flui-agent.drive.json` by a rename: its endpoint, its
+  token and the endpoint of the app it drives. The epoch of that app is in the hello it
+  answers with, which is the app's with what its driver composes added. It is the file's one
+  writer and its one remover: it removes the file, then lets the lock go, when its app connection
+  ends (the app went or was replaced), on `session.close`, which is `flui drive session close` and,
+  by its other name, `stop`, and on Ctrl-C. A `session.close` is answered once the session's
+  connection is closed; the app ends its leases, and frees the driver's seat, as it reads that.
+  It serves one request at a time for at most 8 clients that present its token, forwards each under
+  an id of its own, and answers the app's answers unchanged. A request whose client went before its
+  turn is not forwarded, nor is one whose turn has not come when the session ends: its client is
+  answered `shutting_down`, with no effect. The call under way then is withdrawn (§4). `flui run`
+  alone writes the session file.
+- A command tries the lock shared, without waiting. When it gets it, no session lives, whatever file
+  lies there, and the command runs as outside one. When it does not, the file names the session, and
+  a command waits up to 2 s for one that is starting to write it; past that it is `busy`, retry
+  `soon`, exit 1. A session over the app the session file names is called through however long it is
+  busy: the command waits for its turn, under the lease set the session holds. A session over another
+  app is one an earlier `flui run` in the project left behind: `session.close` ends it, and every
+  other command goes to the app itself. A row the run serves (`app.reload`, `app.process`) goes to
+  the run without a look for a session, since it is what tells why a starting session's app does not
+  come. Every other row goes through a session but those whose hold is `recording` or
+  `subscription`: their events come to the session's connection, where nobody reads them, so the
+  command refuses them in a session as outside one, naming what does the work instead, and the
+  session refuses them of any other client.
+- A command that drives, and a session as it starts, asks again for half a second for a seat that is
+  `not_driver`: the app frees the last command's a moment after that command ended.
 - A sequence that leaves a contact down outside a session is refused before it is sent, so no
   press is turned into a press and a cancel.
 
@@ -871,37 +896,43 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   window's opening or close from `window.list`, a reload from its report. A model that must
   wait for one calls `wait.until`, a request the window holds to its timeout, and its client
   can withdraw it (§4).
-- **A recording is a file.** The adapter is the recording's reader: its connection's sink
-  appends each `recording.row` and `recording.native_line` to
-  `<output-dir>/recording-<epoch>-<number>.jsonl`, which the reading thread opens new
-  (`create_new`) the first time it routes a line that names the recording, the start's answer
-  or a row, so no row precedes its file, and the rows of a start whose answer was withdrawn
-  reach their file too. `recording_stop` answers the summary and a `resource_link` to the file.
-  No row enters the model's context. The name is a function of the run's epoch and the
-  recording's number, so two runs or two adapters sharing a directory never write one file,
-  whatever tag the handle printed, and a stop answered `unknown_handle` after a redial still
+- **A recording is a file.** The adapter is the recording's reader: its connection's sink appends
+  each `recording.row` and `recording.native_line` to
+  `<output-dir>/recording-<epoch>-<window>-<number>.jsonl`, which the reading thread opens new
+  (`create_new`) the first time it routes a line that names the recording, the start's answer or a
+  row, so no row precedes its file, and the rows of a start whose answer was withdrawn reach their
+  file too. `recording_stop` answers the summary and a `resource_link` to the file. No row enters
+  the model's context. The name is a function of the run's epoch, the window and the number that
+  window gave the recording, so two windows, runs or adapters sharing a directory never write one
+  file, and a stop answered `unknown_handle` after a redial still
   links the rows written before the connection went; the sink keeps an open file only for each
-  recording of its connection, closed at the stop's answer or the connection's end. A file that exists already is not opened, and the stop's
-  answer counts the recording's rows lost. A recording keeps no text for a model: the tool's
-  schema has no `keep_text` and a call that names it is refused `invalid_argument`, unless the
-  person started the server with `--keep-text`.
+  recording of its connection, closed at the stop's answer or the connection's end. A file that
+  exists already is not opened, and the stop's answer counts the recording's rows lost. A recording
+  keeps no text for a model: the tool's schema has no `keep_text` and a call that names it is
+  refused `invalid_argument`, unless the person started the server with `--keep-text`.
 - **The connection's sink.** `flui mcp`, `flui record`, `flui perf record` and `flui run`'s two
   reporters read through `flui-driver`'s connection, and `crates/flui-cli/src/agent/client.rs`
-  is deleted (§12). The connection takes its sink by value (`impl FnMut(Line) + Send`) and runs
-  it on the reading thread, contained, for each line that answers no request (an event, a
-  recording's row), before it reads the next line: a sink that blocks stops the reading, and
-  the app closes the conversation at its bound (§4). An answer goes to its request's slot, so a
-  caller waiting for a stop is answered however many rows arrive before it. A sink that panics
-  loses the line it held, counted in the connection's `lost_lines`, and the next line reaches
-  it. The adapter's sink is the file append above; `flui record`'s writes the row to its
-  output; a `Device` built with none keeps `Events`, the ring of 1024 that drops the oldest and
-  counts it. The front end keeps no line of its own.
-- **A filter is refused when it can select nothing.** `events.subscribe` with a filter for an
-  event sent unasked (`events.gap`, `recording.row`, `recording.native_line`) is
-  `invalid_argument`, and for an event this build emits nowhere (`window.opened`,
-  `window.announcement_added`) `not_supported`, naming the event as the capability. The
-  vocabulary states which is sent unasked, and the runtime's list of what it emits is the one
-  a hello's capabilities name.
+  is deleted (§12). The connection takes its sink by value (`impl FnMut(Event) + Send`) and runs
+  it on the reading thread, contained, for each event the app sends (a frame, a recording's
+  row), before it reads the next line: a sink that blocks stops the reading, and the app closes
+  the conversation at its bound (§4). An answer goes to its request's slot, so a caller waiting
+  for a stop is answered however many rows arrive before it. A sink that panics loses the event
+  it held, counted with the events dropped (`Driver::take_events`), and the next reaches it. A line
+  the connection cannot read may have been an event, so it ends a conversation with a sink. The
+  adapter's sink is the file append above; `flui record`'s writes the row to its output, holding
+  at most 16 MiB of those that come before the command has read the header; a `Device` built with none
+  keeps `Events`, the ring of 1024 that drops the oldest and counts it.
+- **A filter is refused when it can select nothing,** by a subscription and by a wait whose
+  condition names it, however deep. An event sent unasked (`events.gap`, `recording.row`,
+  `recording.native_line`), `app.reloaded` asked of a window and an event of another window are
+  `invalid_argument`; an event this build emits nowhere (`window.opened`) is `not_supported`,
+  naming the event as the capability. The vocabulary states which is sent unasked
+  (`EventName::is_sent_unasked`), and the runtime's list of what it emits is the one a hello's
+  capabilities name (`Capabilities::events`).
+- **`window.announcement_added` is emitted** for each message after the frame whose update sent
+  it, once, with the entry `window.announcements` has. What was said before the window was first
+  handed to an agent is the journal's alone. A subscription to it keeps the semantics collected,
+  as one to `window.snapshot_changed` does.
 
 ### §9. What a model may cause is what the person granted at start
 
@@ -912,9 +943,10 @@ pub struct Grant {
     pub only: Vec<String>,           // --tools
     pub except: Vec<String>,         // --exclude-tools
     pub authorities: Vec<Authority>, // --allow os,launch,attach
-    pub keep_text: bool,             // --keep-text
+    pub keep_text: bool,             // --keep-text, of a recording a model asks for (§8)
     pub read_only: bool,             // --read-only: no driver connection
     pub idle_timeout: Option<Duration>, // --idle-timeout, 5 minutes; `never` is None
+    pub traces: Option<TraceOptions>, // --traces; --keep-text is of them too, and --keep-captures
 }
 ```
 
@@ -956,18 +988,21 @@ the full outline and none are options. The adapter mints no handle and holds non
 keeps is in §7.
 
 - **Tools.** One tool for each listed row, named `group_member` (ADR-0403 §7), with the
-  parameters' schema and an output schema that is the row's output or the error object.
+  parameters' schema and an output schema that is the row's output or the error object, except where the
+  output holds elements ([ADR-0486](ADR-0486-a-tool-answers-a-model-in-lines-of-elements-and-an-image-in-window-points-within-a-budget.md) §1).
 - **Hints.** All four are written on every tool, each from the row:
 
   | Hint | True when |
   |---|---|
   | `readOnlyHint` | the effect is `read_only` and the row leaves nothing |
-  | `destructiveHint` | the effect is `destructive` |
+  | `destructiveHint` | the call may change the app (ADR-0486 §3) |
   | `idempotentHint` | the effect does not change the app and the row leaves nothing or plays a hold |
-  | `openWorldHint` | the row needs an authority or is the supervisor's, or the server has a lane and the row's hold is `input` |
+  | `openWorldHint` | the call may change the app (ADR-0486 §3) |
 
-- **Results.** A method's output is the result's `structuredContent` and its serialized form a
-  text block; a screenshot adds image content; a recording's rows are a `resource_link` (§8).
+- **Results.** Elements are the lines of their outline, within a budget (ADR-0486 §1). Any other
+  output is the result's `structuredContent` and its serialized form a
+  text block; a screenshot adds image content whose pixels are the window's points (ADR-0486 §2); a
+  recording's rows are a `resource_link` (§8).
   A method's error is a result with `isError: true` and the error object. An unknown or
   unlisted tool and a malformed request are JSON-RPC errors.
 - **Cancellation.** `notifications/cancelled` names a request the adapter is serving: the
@@ -975,14 +1010,21 @@ keeps is in §7.
 - **Revisions.** The adapter serves both eras on stdio (`basic/versioning`, "Backward
   Compatibility"). A request that carries the per-request `_meta` is served under 2026-07-28,
   and `server/discover` is answered. An `initialize` request selects a handshake revision
-  (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05) for the life of the process. A version the
+  (2025-11-25, 2025-06-18, 2024-11-05) for the life of the process: the one it asks for, or else
+  the newest before it, which its client knows as well. 2025-03-26 is answered 2024-11-05: it
+  alone requires a server to take several messages as one array. A per-request version the
   adapter does not serve is answered `UnsupportedProtocolVersionError` (-32022) with the
   supported ones. The tools, their hints and their results are the same in both eras, and the
   adapter's state in neither is an MCP session: what a call leaves is the app's, under the
   adapter's lease, named by an explicit number and by `session.holds`, as "Stateful Tools" asks.
+- **A call that takes long.** A client that gives a call a `progressToken` is told every two seconds
+  that the call goes on, or which call it is behind (`notifications/progress`, its number the
+  seconds since it was asked for): some clients end a call they hear nothing of. No
+  such line is written while the client left another unread, so none pile up.
 - **Not used.** The Tasks extension, `input_required` and `subscriptions/listen`: no tool
   outlives its request, and each would be state of the adapter that a redial has to account
-  for.
+  for. A task would also answer a wait at once, and a model waits in order to go on only when it is
+  over; what a long call must not do is hold up the others, and §7 sees to that.
 
 ### §11. The questions the driver spec's CLI and MCP task asks
 
@@ -990,14 +1032,14 @@ keeps is in §7.
 |---|---|---|
 | 1 | Who owns what a call leaves; what orders a release against a queued call and two holders | The window's runtime, under the caller's lease (§1). The end is a command behind the lease's own calls and ahead of the next driver's open; an open is admitted only when delivered; a window has one driver lease, so the clock and input have one holder; the build status is the window's one value, cleared by the end of the lease that set it; holds are read, not restored, and a write reaches the frame in its turn (§1, §2) |
 | 2 | What a row says; which timeouts are retried and which calls sent again | `leaves` and `needs` as columns and `change` as a function of the parameters and the lease's holds, whose declaration and reach the compiler checks and whose effect a table test checks; `clock.set` stays one row (§3). One predicate, `repeats`, true only for a call that changes nothing and passes or sets, with ADR-0238 §5, ADR-0288 §4 and ADR-0395 §4 restated; a request the client stops waiting for is withdrawn, and runs only when the owner had taken it (§4) |
-| 3 | A front end that redials | It says the connection was replaced and that everything it held was released, which §2 makes true with no record of holds; `session.holds` answers what is held now; a reference carries its run's tag and the hello names the tag and the epoch; a request of another run is `stale`; `flui mcp` sends no call naming a handle of a replaced app, and `flui drive` none of an app `flui run` replaced, whose tag differs (§5, §6, §7) |
+| 3 | A front end that redials | It says the connection was replaced and that everything it held was released, which §2 makes true with no record of holds; `session.holds` answers what is held now; a handle a front end shows carries a mark of its run and the hello names the epoch; a request of another run is `stale`; neither front end sends a call naming a handle of a replaced app (§5, §6, §7; ADR-0502) |
 | 4 | A front end that connects for each command | It sends a holding row only when the call passes; anything else needs `flui drive session`, whose file is written and removed only under its lock; a read connects as an observer and leaves the seat alone (§7) |
-| 5 | Events and recordings over MCP | Journals read with `since` and a recording as a linked file named for its run and number; no `subscriptions/listen`, no resources, no prompts, so nothing is listened to across a redial or an `events.gap`; a filter that can select nothing is refused; the connection hands each line to its sink and keeps none (§8) |
+| 5 | Events and recordings over MCP | Journals read with `since` and a recording as a linked file named for its run, its window and its number; no `subscriptions/listen`, no resources, no prompts, so nothing is listened to across a redial or an `events.gap`; a filter that can select nothing is refused; the connection hands each line to its sink and keeps none (§8) |
 | 6 | What a model may cause | `app.launch` and `session.attach` need an authority and are off with no flag, a lane's rows and the `os` path need `os`, checked at the driver's seam; `app.reload` is in `control`; a recording keeps no text without `--keep-text`; a model that only reads takes no driver's seat (§7, §8, §9) |
 | 7 | Hints | Each from the row's effect, `leaves` and `needs`; all four always written (§10) |
 | 8 | Revisions | Both eras on stdio; another version is answered with the supported ones (§10) |
 | 9 | Observers' recordings, and who counts | At most 6 of a runtime's 8, counted by the runtime from its lease tables, since a lease states its role; observers hold at most 7 of a window's 8 leases (§1) |
-| 10 | The schema | This record breaks the protocol. ADR-0403's respelling shipped alone as 0.43, so each section of this record ships in the version that builds it, under that version's own `BREAKING` entry (§1 as 0.45; §6, which adds a row and its types and breaks nothing, as 0.46 with no entry): `HelloReply.epoch` and `HelloReply.run_tag` are required fields, a request line may carry `epoch`, the launch contract gains `FLUI_AGENT_RUN_TAG` and its extra `flui.agent.run_tag` (§5), a client may send a `cancel` line, a subscription's filters name one window, `recording.stop` and `events.unsubscribe` name their window, `session.holds` is a row, `Hold` and `Authority` are new unions, `leaves` and `needs` are new fields of each method in the schema, and `app.launch`'s and `window.log`'s tiers change, which the golden schema records (`tests/wire_schema.rs` writes each method's `tier`). No value joins an existing closed union: no error code and no handle kind is added, a request withdrawn unrun is a `timeout` with no `effect`, and the hold numbers stay JSON numbers. A later kind of hold is a value added to `Hold`, weighed by ADR-0342 in the record that brings it |
+| 10 | The schema | This record breaks the protocol. ADR-0403's respelling shipped alone as 0.43, so each section of this record ships in the version that builds it, under that version's own `BREAKING` entry (§1 as 0.45; §6, which adds a row and its types and breaks nothing, as 0.46 with no entry; §3's `leaves` and `needs` and the `Hold` and `Authority` unions they name, which break nothing, as 0.48 with no entry; §5's epoch and numbers as 0.56, with a count of the runs that ADR-0502 took out again; §4's `cancel` line, which breaks nothing, as 0.64 with no entry): `HelloReply.epoch` is a required field, a request line may carry `epoch` (§5), a client may send a `cancel` line, a subscription's filters name one window, `recording.stop` and `events.unsubscribe` name their window, `session.holds` is a row, `Hold` and `Authority` are new unions, `leaves` and `needs` are new fields of each method in the schema, and `app.launch`'s and `window.log`'s tiers change, which the golden schema records (`tests/wire_schema.rs` writes each method's `tier`). No value joins an existing closed union: no error code and no handle kind is added, a request withdrawn unrun is a `timeout` with no `effect`, and the hold numbers stay JSON numbers, now a `uint32` of at least 1 in the schema. A later kind of hold is a value added to `Hold`, weighed by ADR-0342 in the record that brings it |
 
 ### §12. What this record replaces
 
@@ -1007,6 +1049,8 @@ every user listed with it.
 
 **Records superseded.**
 
+- ADR-0095 §3's sentence that an action that times out stays queued and runs at the next drain, and
+  ADR-0176's that a mutating request that times out remains queued (§4).
 - ADR-0238 §5 whole, with the sentences ADR-0395 and ADR-0400 superseded in it, restated in §4
   here; and §9 whole (§10).
 - ADR-0239 §5's first sentence, "The connection owns what it pressed" (§1, §2).
@@ -1020,16 +1064,15 @@ every user listed with it.
   stand, and so does §3, which §2 here follows for the owner's wake.
 - ADR-0395 §2's sentence that the window draws the latest report, and §4 whole (§1, §4). Of
   the three tests its Confirmation names for §4, `a_timed_out_call_is_resent_only_when_it_leaves_the_app_as_it_was`
-  and `a_call_whose_connection_broke_goes_again_only_when_it_leaves_the_app_as_it_was` go
-  (below), and `a_report_past_its_deadline_may_be_sent_again` stays; so does
-  `codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own`, whose
+  and `a_call_whose_connection_broke_goes_again_only_when_it_leaves_the_app_as_it_was` are
+  renamed for `repeats` (below), and `a_report_past_its_deadline_may_be_sent_again` stays; so
+  does `codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own`, whose
   generator reads `repeats`.
+- ADR-0401 §2's sentence that a client that goes leaves its reload to run (§4).
 - ADR-0402 §1's "leases counted and released" and "the recordings swept" in the drain's list,
   which read "a lease's open and end" (§2).
 - ADR-0403 §3's core set and `app.launch`'s tier; §5's decision that a filter for an event
-  nothing emits is accepted and selects nothing, which
-  `a_filter_for_an_event_nothing_emits_is_accepted_and_selects_nothing` holds; §7's last sentence
-  (§8, §9, §10).
+  nothing emits is accepted and selects nothing; §7's last sentence (§8, §9, §10).
 - ADR-0410, wherever it lets a window give more than one lease that holds input (§1): the
   sentence "A window gives out any number of leases (`AgentWindow::input_lease`)"; the problem
   statement's "whichever lease it plays through" and "another lease's cancel" (`:37`, `:41–42`);
@@ -1068,7 +1111,7 @@ agent_input,agent_perf,agent_record,agent_serve,agent_side,commands}.rs` (`comma
 `src/connection/in_process.rs`; the comment at `flui-protocol`'s `src/input.rs:257`. The tests
 that ask a window directly ask through a `WindowLease`: `flui-runtime`'s
 `src/dev_agent/tests.rs`, `src/ui_runtime/tests/{agent_act_read,agent_admission,agent_audit,
-agent_events,agent_inspect,agent_locate,agent_perf,agent_placement,agent_semantics,agent_wait,
+agent_events,agent_inspect,agent_locate,agent_perf,agent_environment,agent_semantics,agent_wait,
 build_overlay,frame_clock_segment_gate,hot_reload_recovery,pump_transaction}.rs` and
 `tests/contracts/{agent_act,agent_gesture_composition,agent_gesture_unwinding,agent_gestures,
 agent_input,agent_log,agent_rig,announce,input_lowering,settledness}.rs`, and `flui-testing`'s
@@ -1080,13 +1123,11 @@ plays its other lease after the first has ended. The comments of
 tab_bar_view}.rs` are rewritten, and `flui-sdk`'s `tests/surface.rs` gains `WindowLease`.
 
 **Tests whose expectation changes** (§4, §9). `flui-driver`'s
-`a_timed_out_call_is_resent_only_when_it_leaves_the_app_as_it_was`
-(`src/connection/mod.rs:204`) becomes `a_timed_out_call_is_resent_only_when_it_repeats`: it
-pins `changes_app` alone, which retries a start into a second hold and a stop into a lost
-report. `flui-cli`'s `a_call_whose_connection_broke_goes_again_only_when_it_leaves_the_app_as_it_was`
-and `a_broken_call_goes_again_only_when_it_leaves_the_app_as_it_was` (`src/agent/mcp.rs:642`,
-`:664`) go with their file, and `flui-driver`'s `a_broken_call_goes_again_only_when_it_repeats`
-holds the rule in the adapter. `flui-protocol`'s
+`a_timed_out_call_is_resent_only_when_it_leaves_the_app_as_it_was` (`src/connection/mod.rs`)
+becomes `a_timed_out_call_is_resent_only_when_it_repeats`: it pinned `changes_app` alone, which
+retries a start into a second hold and a stop into a lost report. The adapter holds the same rule
+in `flui-driver`'s `a_read_goes_again_on_the_connection_that_replaces_a_broken_one` and
+`an_act_that_may_have_run_is_not_made_again` (`tests/mcp.rs`). `flui-protocol`'s
 `the_core_set_is_the_thirteen_tools_mcp_lists_by_default` lists `window.log` for `app.launch`.
 `flui-cli`'s `tests/cli_agent.rs` (`an_agent_reloads_the_app_through_the_run_that_started_it`,
 `mcp_without_a_running_app_says_how_to_start_one`,
@@ -1134,7 +1175,7 @@ and TP18 of `docs/plans/specs/testing-platform/tasks.md`.
   for every call that leaves nothing or plays a hold, and its "handles stay valid across
   commands" holds while the app runs: a handle of an app `flui run` replaced is `stale`.
 - FD17's Changes gain `--allow`, `--read-only`, `--keep-text` and `--idle-timeout` on `flui
-  mcp`, and `flui drive session start|stop` with its `flui-drive.json` and `flui-drive.lock`.
+  mcp`, and `flui drive session start|stop` with its `flui-agent.drive.json` and `flui-agent.drive.lock`.
   Its Done-when reads: the coverage tests show every method has a typed subcommand and is
   reachable as an MCP tool under some tier and grant, but the rows whose `leaves` names
   `subscription`, which the test derives from `LEAVES` over the table, not from a list of
@@ -1157,24 +1198,14 @@ and TP18 of `docs/plans/specs/testing-platform/tasks.md`.
   background retry of a subscription and the recording sweep are deleted.
 - Good, because a retried start no longer makes a second recording, a stop no longer loses its
   report, a request a client gave up on runs only when the owner had already taken it, and a
-  reference from a replaced app is refused where it was taken for another node, but in the
-  case the tag cannot tell apart (below).
+  reference from a replaced app is refused where it was taken for another node.
 - Good, because a model's default list reaches one app and starts nothing, and a model that
   only reads leaves the driver's seat free.
 - Bad, because every command of the inbox takes a place, on the signal-write and accessibility
   paths too: one compare-and-swap.
 - Bad, because a lease is asked for and answered before the first call to a window.
-- Bad, because every handle a model or a shell reads is two to four characters longer (two for
-  a session's first 35 runs), an outline's lines included, an outline or a snapshot names the
-  epoch once more in its first line, and the Rust front end and the other two spell a handle
-  differently.
-- Bad, because `flui drive` checks a handle's tag alone, so two runs of one tag are not told
-  apart there: two apps started outside `flui run` (each tag `1`), or the first apps of two
-  `flui run` sessions one after the other. A command reads only the hello of the app it
-  reaches, so its request carries that app's epoch and the app's check passes; a handle the
-  earlier run printed names whatever the later run numbered so. `flui mcp` catches it, by its
-  record of the epoch each tag stands for and the epoch its request carries (§5), and under one
-  `flui run` session the tags differ.
+- Bad, because every handle a model or a shell reads is five characters longer (ADR-0502), and the
+  Rust front end and the other two spell a handle differently.
 - Bad, because a command that sets a clock rate or starts a span needs a second process, and a
   drive session leaves a lock file beside the session file.
 - Bad, because a model cannot follow an event as it happens: it polls a journal or waits.
@@ -1216,29 +1247,33 @@ names one that exists.
 | Recordings and leases are counted from the lease tables | `observers_hold_six_of_a_runtimes_recordings_and_a_driver_finds_a_place` |
 | A window's subscription is one hold of one lease | `a_subscription_is_one_hold_of_one_lease`: a filter naming another window is refused, one naming none is resolved once, a window at its bound refuses the caller and is not asked again, a number another lease of the window holds is `unknown_handle`, and an app's subscription counts against `Limits::subscriptions`; `an_app_subscription_ends_by_its_number_and_an_unknown_number_is_unknown_handle` |
 | A recording's rows reach its lease's stream whatever became of its start's answer, and its summary is its tap's | `a_recording_whose_start_was_withdrawn_still_writes_to_its_stream_and_is_listed`; `a_stop_names_its_window_and_answers_the_taps_summary` |
-| A row declared to leave nothing keeps no state, and a hold is made only by a row declared to make | the compiler (the handler of a row that leaves nothing reaches no lease; `Touch` has no `Makes`; a holding handler writes through `Held`, which commits); `flui-protocol`'s `every_row_states_what_it_leaves`, over `for_each_method!` |
-| A handler leaves what its `change` says | `every_holding_row_leaves_what_its_change_says`, the `session.holds` delta of each row for each change it can return, from an empty lease and from one that holds every kind (a sequence that lifts a held key included), a failure part of the way included: in `flui-runtime` for the agent's rows and in `flui-driver` for a `Driver` row |
-| A request is withdrawn when its client stops waiting, and runs only when the owner had taken it | `flui-runtime`'s `a_withdrawn_request_the_owner_had_not_taken_never_runs`, a tap and a `clock.set` release among them, answered with no `effect`; `a_withdrawn_request_the_owner_had_taken_runs_and_says_it_may_have`; `withdrawn_requests_count_against_the_queue_until_the_owner_takes_them`, a cancel and resend loop that never holds more than `Limits::queue` commands; `a_cancelled_wait_frees_the_conversation_for_the_next_request` |
-| A call is sent again only when it repeats, at each of the five readers | `flui-protocol`'s `a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets`, over the table with parameters of each change; `flui-runtime`'s `a_start_past_its_deadline_is_not_retried` and `a_stop_past_its_deadline_keeps_its_report`; `flui-driver`'s `a_timed_out_call_is_resent_only_when_it_repeats` and `a_broken_call_goes_again_only_when_it_repeats`; `flui-testing`'s `an_in_process_timeout_answers_by_repeats`; `flui-driver`'s `codegen_writes_a_call_that_does_not_repeat`, a `recording.start` written and a read left out; ADR-0395's `a_report_past_its_deadline_may_be_sent_again` and `codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own`, which exist and stay |
-| A client's cancel reaches the request it names | `flui-driver`'s `an_mcp_cancellation_withdraws_its_request_and_sends_no_response`; `flui-cli`'s `ctrl_c_withdraws_the_commands_request_and_exits_130`; `a_drive_session_forwards_a_cancel_only_for_its_clients_own_request` |
-| A request of another run is refused, and no call naming a handle of a replaced app is sent where its tag or the adapter's record tells the runs apart | `flui-runtime`'s `a_request_of_another_epoch_is_refused_before_its_parameters_are_read`; `flui-driver`'s `a_call_is_not_sent_into_an_app_that_replaced_the_one_it_was_made_for` and `a_handle_of_a_replaced_run_is_refused_on_every_later_call`, the replacing app of the same tag and of another; `an_adapter_gives_a_run_that_reuses_a_tag_a_tag_of_its_own`, whose handles are taken while the earlier run's stay refused; `flui-cli`'s `a_handle_one_command_printed_is_refused_once_the_app_is_replaced`, under one `flui run` session; the compiler (`Method::Params: Handles`) |
-| Each host draws its epoch from its own source, and no host names a constant | the compiler (`ServiceEpoch` has no other constructor); `two_services_name_different_epochs` on a native host, on wasm32 under `wasm-check` and on a headless host, which also builds one twice from one seed and gets the same; `a_zero_draw_is_drawn_again_and_a_failed_source_serves_no_agent` |
-| A run's tag is the supervisor's count, never wraps, and a malformed one serves no agent | `flui-protocol`'s `a_run_tag_counts_from_one_to_zzz_and_is_refused_past_it`, which prints and parses `1`, `z`, `10` and `zzz`, refuses an empty, zero, upper-case and four-character tag, and gets `RunTagExhausted` from `zzz`'s `next`; `flui-cli`'s `each_process_a_run_starts_carries_the_next_run_tag`, over two restarts; `an_app_started_without_a_run_tag_is_tag_one_and_a_malformed_one_serves_no_agent`, on a native host and on a headless host |
-| Every handle is walked, qualified and parsed | `flui-protocol`'s `every_handle_field_is_walked`, over the table's parameter and output types, the hold numbers and `session.holds` included; `a_qualified_handle_is_at_most_four_characters_longer`, over every handle kind's qualified form at tag `1` and at tag `zzz`, an outline's line included, and an outline's and a snapshot's first line naming the tag and the epoch once; `parse_call_refuses_parameters_that_do_not_parse_before_anything_is_sent` |
-| A hold's number is never reused in a run, and stays below 2^32 | `a_recordings_number_names_one_recording_for_the_services_life`; `a_hold_number_is_minted_below_two_to_the_thirty_two`, a mint started at its end |
+| A row declared to leave nothing keeps no state, and a hold is made only by a row declared to make | the compiler (a handler is handed `Held` of the kind its row names, and no other kind has its operations; `Touch` has no `Makes`); `flui-protocol`'s `every_row_states_what_it_leaves`, over `for_each_method!` |
+| A handler leaves what its `change` says | `every_holding_row_leaves_what_its_change_says`, the `session.holds` delta of each row for each change it can return, from an empty lease and from one that holds every kind (a sequence that lifts a held key included), a refused call included of each kind whose handler can refuse one: in `flui-runtime` for the agent's rows and in `flui-driver` for a `Driver` row; `flui-runtime`'s `an_act_stopped_mid_play_lets_go_of_what_it_pressed` and `an_act_cut_short_keeps_what_its_lease_held_before_it`, a failure part of the way |
+| A request is withdrawn when its client stops waiting, and runs only when the owner had taken it | `flui-runtime`'s `a_withdrawn_request_the_owner_had_not_taken_never_runs`, a tap and a `clock.set` release among them, answered with no `effect`; `a_withdrawn_request_the_owner_had_taken_runs_and_says_it_may_have`; `a_request_whose_client_went_before_the_owner_took_it_never_runs`; `a_request_withdrawn_before_its_turn_is_answered_at_once`; `withdrawn_requests_count_against_the_queue_until_the_owner_takes_them`, a cancel and resend loop that never holds more than `Limits::queue` commands; `a_cancelled_wait_frees_the_conversation_for_the_next_request` |
+| A call is sent again only when it repeats, at each of the five readers, or when another run refused it unlooked at (ADR-0502 §3) | `flui-protocol`'s `a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets`, over the table with parameters of each change; `flui-runtime`'s `a_start_past_its_deadline_is_made_when_it_is_asked_again` and `a_stop_past_its_deadline_keeps_its_report`; `flui-driver`'s `a_timed_out_call_is_resent_only_when_it_repeats` and `a_call_the_agent_leaves_unanswered_is_asked_again_only_when_it_repeats`, through each of the driver's paths; the MCP adapter's `a_read_goes_again_on_the_connection_that_replaces_a_broken_one` and `an_act_that_may_have_run_is_not_made_again`; `flui-testing`'s `an_in_process_timeout_answers_by_repeats`; `flui-driver`'s `codegen_writes_a_call_that_does_not_repeat`, a `recording.start` written and a read left out, and `codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols`; ADR-0395's `a_report_past_its_deadline_may_be_sent_again` and `codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own`, which exist and stay |
+| A client's cancel reaches the request it names, and its caller waits a moment at most | `flui-runtime`'s `a_cancel_that_comes_too_late_changes_nothing`; `flui-driver`'s `an_interrupt_withdraws_the_call_under_way_and_refuses_the_ones_after_it`, `a_call_over_a_page_is_withdrawn`, `a_wait_in_this_process_ends_as_its_caller_stops`, `a_budget_that_ends_withdraws_the_call`, `a_cancelled_request_is_not_answered` and `a_call_cancelled_while_no_app_answers_is_never_made`; `flui-cli`'s `ctrl_c_withdraws_the_commands_request_and_exits_130`, `an_answer_that_crosses_ctrl_c_is_printed_and_exits_130`, `a_command_told_to_stop_does_not_wait_for_its_reader`, `a_drive_session_forwards_a_cancel_only_for_its_clients_own_request`, `a_drive_session_withdraws_the_call_of_a_client_that_went`, `an_interrupted_drive_session_does_not_wait_for_a_call_that_goes_on` and `a_reload_nobody_waits_for_is_made_only_when_the_loop_had_taken_it` |
+| A wait holds up no call after it, and is asked for after those before it | `flui-driver`'s `a_wait_holds_up_no_call_after_it`, `a_wait_is_asked_for_in_its_turn`, `a_wait_too_many_lets_the_others_by`, `a_wait_an_app_has_no_room_for_is_a_call_like_the_others`, `a_wait_goes_over_the_connection_that_acts_where_it_is_the_only_one`, `a_wait_that_lost_the_connection_that_acts_takes_no_seat`, `a_wait_made_anew_is_made_before_the_calls_after_it`, `a_wait_outlives_a_restart_of_the_app`, `a_wait_that_finds_another_run_leaves_no_connection_to_the_one_before`, `a_wait_does_not_make_the_other_connections_idle`, `a_wait_does_not_keep_the_server` and `a_trace_holds_a_wait_where_it_was_made`; `a_wait_reads_and_leaves_nothing`, over the table |
+| A client hears that a call goes on, no faster than it reads | `flui-driver`'s `a_client_is_told_that_a_call_goes_on` and `a_client_that_left_is_not_told_that_a_wait_goes_on` |
+| A server whose client leaves, or that is told to end, ends its traces whole | `flui-driver`'s `a_client_that_leaves_during_a_long_call_leaves_a_whole_trace`, its three ways of leaving, `a_client_that_reads_no_more_leaves_a_whole_trace`, `each_answer_to_a_client_that_left_is_waited_for_anew` and `a_call_that_does_not_end_does_not_keep_the_server`; `flui-cli`'s `a_server_told_to_end_ends_its_trace` and `a_server_whose_client_reads_nothing_ends_as_it_is_told` |
+| What a client does not read is bounded | `flui-driver`'s `a_client_is_read_no_further_than_it_reads`, 200 requests written and none of the answers read, and `a_call_waits_for_the_answers_before_it_to_be_read` |
+| A request of another run is refused, and no call naming a handle of a replaced app is sent | `flui-protocol`'s `a_run_answers_only_requests_meant_for_it_or_for_none`; `flui-runtime`'s `a_request_meant_for_another_run_is_refused_before_its_method_is_looked_up`; `flui-cli`'s `a_request_meant_for_another_flui_run_reaches_nothing`, on the run endpoint; the tests ADR-0502 names, for `flui mcp` and `flui drive` |
+| Each host draws its epoch from its own source, a new one for each serving | a reader, for the source a host passes (the compiler holds only that an `Epoch` comes from a source or from its text); `flui-protocol`'s `a_zero_is_drawn_again_and_a_source_that_gives_no_run_gives_no_epoch`; `flui-app`'s `each_run_names_an_epoch_of_its_own`, `an_agent_attached_again_is_another_run` and `an_app_with_no_source_of_random_numbers_serves_no_agent` on a native host; `flui-testing`'s `each_headless_service_is_a_run_of_its_own`; the page's source is run in no test (`docs/gaps.md`) |
+| A hold's number is never reused in a run, and stays below 2^32 | `a_windows_number_names_one_hold_for_the_windows_life`; `an_app_subscriptions_number_names_one_subscription_for_the_services_life`; `a_hold_number_is_minted_below_two_to_the_thirty_two` and `an_app_that_gave_every_subscription_number_refuses_the_next`, each mint started at its end |
 | `session.holds` answers the lease's record | `session_holds_lists_what_each_lease_holds`, after one call of every holding row |
-| A redial is said once, from no record, and names only listed tools; an idle connection lets go only what holds nothing | `flui-driver`'s `a_replaced_connection_is_said_on_the_next_result_and_only_there`; `a_redial_releases_what_the_lane_pressed_before_it_says_so`; `session_holds_is_listed_with_every_tier_that_can_leave_a_hold`, over each tier alone, the notice included; `a_redial_waits_out_its_own_earlier_conversation`; `an_idle_connection_closes_only_when_it_holds_nothing`; `a_call_that_arrives_as_the_idle_close_runs_dials_after_it` |
-| The adapter reads as an observer and takes the seat only to act | `flui-driver`'s `an_adapter_that_only_reads_takes_no_drivers_seat`; `a_read_only_grant_opens_no_driver_and_lists_what_an_observer_may_call`; `tools_and_exclude_tools_filter_the_list_by_name` |
+| A redial is said once, from no record, and names only listed tools; an idle connection lets go only what holds nothing | `flui-driver`'s `a_read_goes_again_on_the_connection_that_replaces_a_broken_one`, whose second result says nothing; `a_cancelled_call_does_not_swallow_what_was_lost`; `a_replaced_app_is_said_once`; `session_holds_is_listed_with_every_tier_that_can_leave_a_hold`, over each tier alone; `a_seat_that_is_taken_is_waited_for`; `an_idle_connection_that_holds_nothing_is_closed` and `an_idle_connection_that_holds_something_is_kept`; `a_long_call_does_not_make_the_other_connection_idle`; one thread that both closes and calls (`mcp::calls`), so a call that arrives as the idle close runs dials after it; `the_server_ends_soon_after_its_input` |
+| The adapter reads as an observer and takes the seat only to act | `flui-driver`'s `a_read_observes_and_an_act_drives`; `the_grant_decides_what_is_listed`; `a_grant_that_names_what_it_does_not_give_is_refused` |
 | A command reads as an observer, and outside a session sends no call that changes a hold | `flui-cli`'s `a_command_reads_as_an_observer_and_acts_as_the_driver`; `a_command_that_would_change_a_hold_is_refused_outside_a_drive_session`, over the table, `flui drive call` included; `a_drive_session_keeps_a_hold_between_two_commands` |
-| A drive session's file has one writer and remover, its lock's holder, and the session serves its clients one at a time | `a_drive_session_file_is_removed_only_under_its_lock`: a session busy in a long wait keeps its file, a killed session's file is removed by the next command, a second start is refused while the first lives; `a_drive_session_ends_with_its_app`; `a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time`, a ninth and a wrong token refused |
-| No tool streams, and a recording is a file named for its run and opened before its first row | `flui-driver`'s `no_tool_subscribes_and_a_recording_is_a_linked_file`; `a_recordings_file_is_named_for_its_run_and_number`; `a_recordings_first_row_finds_its_file_open`; `a_recording_keeps_no_text_for_a_model_without_the_flag` |
+| A drive session's file has one writer and remover, its lock's holder, and the session serves its clients one at a time | `a_drive_session_keeps_its_file_for_as_long_as_it_lives`: a session busy in a long wait keeps its file, the file of a killed one is read by nobody, a second start is refused while the first lives; `a_drive_session_ends_with_its_app`; `a_command_waits_for_the_session_that_is_starting`; `a_session_over_the_app_of_an_earlier_run_takes_no_call_for_a_later_one`; `a_command_waits_for_its_turn_past_the_time_an_app_may_take`; `an_interrupted_drive_session_makes_no_call_that_waited`; `a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time`, a ninth and a wrong token refused |
+| No tool streams, and a recording is a file named for its run and opened before its first row | `flui-driver`'s `no_tool_subscribes_and_a_recording_is_a_linked_file`; `a_recordings_file_is_named_for_its_run_window_and_number`; `a_recordings_first_row_finds_its_file_open`; `a_recording_keeps_no_text_for_a_model_without_the_flag` |
 | A front end keeps no line, a stop is answered under a flood of rows, and a sink's panic costs one line | `flui-driver`'s `a_blocked_sink_stops_the_reading_until_the_app_closes_at_its_bound`; `a_stop_is_answered_with_sixty_five_rows_unread`; `a_sink_that_panics_loses_one_line_and_reads_the_next` |
-| A filter that can select nothing is refused | `flui-runtime`'s `a_filter_for_an_event_sent_unasked_or_never_emitted_is_refused`, which changes ADR-0403 §5's decision: accepting such a filter let a wait end at its timeout |
+| A filter that can select nothing is refused | `flui-runtime`'s `a_filter_that_can_select_nothing_is_refused`, over every name of the vocabulary; it changes ADR-0403 §5's decision: accepting such a filter let a wait end at its timeout |
+| `window.announcement_added` is emitted once for each message, and never for one said before an agent came | `flui-runtime`'s `an_announcement_reaches_a_subscription_and_a_wait`, `an_announcement_made_before_the_agent_came_is_not_told`, `an_announcement_reaches_a_subscriber_that_holds_no_window` |
+| A hello names the events a filter may name | `flui-runtime`'s `one_driver_at_a_time_and_an_observer_never_changes_the_app` |
 | With no flag nothing reaches the host, and a lane's row needs `os` | `flui-driver`'s `without_a_grant_no_row_reaches_the_host`, over the table; `the_os_path_is_refused_without_a_lane_on_every_row_that_plays_input`; the `const` assertion in the table's macro |
 | The core set | `flui-protocol`'s `the_core_set_is_the_thirteen_tools_mcp_lists_by_default`, which exists, with `window.log` for `app.launch`: the old list let a model start a process by default |
-| Every tool writes four hints from its row | `flui-driver`'s `every_tool_writes_all_four_hints_from_its_row` |
-| The list is one for every connection, in table order, within its budget | `the_tool_list_is_the_same_on_every_connection_and_in_table_order`; the spec's token-size test of the listed schemas and of a snapshot's qualified outline |
-| Both eras are served | `a_stdio_client_of_either_era_lists_and_calls`; `an_unsupported_revision_is_answered_with_the_supported_ones`. Whether `rmcp` serves both on one process is established by the first; its `ServerHandler` has `initialize` and `discover`, and if it does not the adapter answers the handshake itself |
+| Every tool writes four hints from its row | `flui-driver`'s `every_tool_is_described_by_its_method` and `the_hints_say_what_a_call_leaves` |
+| The list is one for every connection, in table order, within its budget | `Grant::listed`, a function of the grant and the table alone; `with_no_flag_the_core_methods_are_the_tools`, which holds the size of the core descriptions and parameters; the spec's token-size test of a snapshot's outline |
+| Both eras are served | `flui-driver`'s `a_handshake_chooses_a_revision` and `a_request_may_name_its_revision_itself`, which also gets the supported revisions for one it does not serve |
 | The break is published (§11, question 10) | `flui-protocol`'s `the_wire_schema_is_the_one_its_version_published`, which exists, over the golden schema of each version that brings a section of this record, and each version's `BREAKING` entry |
 
 ## Pros and cons of the options
@@ -1436,10 +1471,18 @@ what it leaves, and the hints are computed from it.
   the eras); `basic/transports/stdio` ("Backward Compatibility"); `basic/patterns/subscriptions`;
   `basic/utilities/cancellation` (`notifications/cancelled`); `schema` (`ToolAnnotations` and
   its defaults).
-- `rmcp` 3.12.1: `ServerHandler` has `initialize`, `discover`, `list_tools` and `call_tool`;
+- `rmcp` 3.12.1, which the adapter does not use (it is async over tokio, and the adapter is blocking
+  code on a few threads): `ServerHandler` has `initialize`, `discover`,
+  `list_tools` and `call_tool`;
   its README states 2026-07-28 with compatibility to 2025-11-25 and earlier.
 - The Dart and Flutter MCP server's `README.md`: `launch_app` is off by default, and tools are
   enabled by name or category.
+- Long calls in the clients and servers of 2026-12: Claude Code moves a call of its main conversation
+  to the background after two minutes and goes on calling, and ends one with neither answer nor
+  progress after 30 minutes over stdio (code.claude.com, "MCP"); Cursor's editor counts the time a
+  call may be silent anew at each progress notification, and its command line ends one after 60 s
+  whatever it hears (forum.cursor.com, topic 160548); Chrome DevTools MCP queues calls for each page,
+  so those on two pages overlap.
 - Revisit §8 when a client in use reads `subscriptions/listen` and an app event has a resource
   form; §10's "Not used" when a call outlasts what clients wait for a tool even with `cancel`;
   §5's width if a front end ever serves several runs at once.

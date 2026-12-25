@@ -49,11 +49,11 @@ parent can hand a clean boundary new constraints.
 
    Inserting and removing go through `&mut NodeSlab` only, never during a lease. `remove` commits
    in this order, and nothing after the first write can fail: (a) check that the slot is
-   `Occupied` and peek the ledger's step; (b) move the node out, leaving
-   `Vacant { next_free: head }` or `Retired`; (c) clear the header and, when the step exists,
-   commit it and link the free-list head; (d) the caller drops the node after its own
+   `Occupied` and peek the ledger's step; (b) take out the render object and the parent data
+   (`RemovedNode`), leaving `Vacant { next_free: head }` or `Retired`; (c) clear the header and,
+   when the step exists, commit it and link the free-list head; (d) the caller drops what (b) took after its own
    bookkeeping. `RenderTree::take_subtree` takes a whole subtree out this way, children first,
-   and `PipelineOwner::remove_render_object` drops those nodes only after it has cleared the root
+   and `PipelineOwner::remove_render_object` drops what it took only after it has cleared the root
    and invalidated the former parent; `clear` resets the root and takes every node out before the
    first drop. A `Drop` that panics therefore runs against a removal that is already complete,
    with every old id stale, and a caller that catches the panic sees a consistent tree and owner.

@@ -1,7 +1,7 @@
 ### Changed
 
-- **`flui-scheduler`**: frames are labelled with the display's refresh period through
-  `UpdateScheduler::set_display_period(Duration)` (read back with `display_period`); the `frame`
+- **`flui-scheduler`**: frames are labelled with the time from one to the next through
+  `UpdateScheduler::set_frame_interval(Duration)` (read back with `frame_interval`); the `frame`
   span carries it as `period_us`, as before.
 
 ### Removed

@@ -273,6 +273,8 @@ pub(crate) mod ime {
         publications: IdMint<NonZeroU64>,
         /// The last publication that replaced the view's text.
         text_base: Option<Publication>,
+        /// The last publication that gave the view a field.
+        field_base: Option<Publication>,
         /// The last report replayed or dropped.
         seen: Option<ReportId>,
         /// The composition the store holds as far as the owner has seen it:
@@ -321,6 +323,9 @@ pub(crate) mod ime {
                         .next()
                         .expect("BUG: a view publishes fewer than 2^64 snapshots"),
                 );
+                if change == Change::Focus {
+                    state.field_base = Some(publication);
+                }
                 if change.replaces_text() {
                     state.text_base = Some(publication);
                 }
@@ -356,6 +361,14 @@ pub(crate) mod ime {
                 }
                 Err(_) => Replayed::Refused,
             }
+        }
+
+        /// Whether the field the view edited at `base` is still the one it was
+        /// last given: no focus change came since, whatever became of its text.
+        /// `None` is a view that took no snapshot yet.
+        #[must_use]
+        pub fn serves_same_field(&self, base: Option<Publication>) -> bool {
+            base >= self.0.lock().field_base
         }
 
         /// Whether a context-menu edit command stamped with `base` is still
@@ -920,13 +933,14 @@ mod input {
     use jni::{JValue, jni_sig, jni_str};
 
     use super::ime::{
-        Change, CharacterBounds, EditorInfo, EditorReport, ImeEdit, Install, Ledger, Mirror,
-        Replayed, Snapshot, character_bounds, cursor_anchor, starts_handwriting,
+        Change, EditorInfo, EditorReport, ImeEdit, Install, Ledger, Mirror, Replayed, Snapshot,
+        character_bounds, cursor_anchor, starts_handwriting,
     };
     use crate::owner::android::EditorState;
     use crate::owner::panic_boundary::contain_owner_callback;
     use crate::owner::signal::OwnerSignal;
-    use crate::text::host_queue::{HostQueue, MirrorHostOp};
+    use crate::text::host_queue::HostQueue;
+    use crate::text::mirror_host::{self, MirrorHost, MirrorHostOp, ServedField};
     use crate::text::{TextInput, WindowTextInput};
     use crate::version::gate::Since;
     use crate::version::gate::android::{AndroidApi, StylusHandwriting};
@@ -936,16 +950,11 @@ mod input {
     use crate::owner::android::{ActivityRef, ActivityWindow, ActivityWindowId};
 
     /// The key presses an input method's editor action arrives as: Enter
-    /// pressed and released at `uptime_ms`, whatever the action. The field
+    /// pressed and released at `time`, whatever the action. The field
     /// acts on Enter by the action its status names (a Next field moves the
     /// focus on), as it does on every host.
-    fn editor_action_keys(uptime_ms: i64) -> [flui_platform::PlatformInput; 2] {
+    fn editor_action_keys(time: flui_platform::EventTime) -> [flui_platform::PlatformInput; 2] {
         use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
-        let time = flui_platform::EventTime::from_nanos(
-            u64::try_from(uptime_ms)
-                .unwrap_or(0)
-                .saturating_mul(1_000_000),
-        );
         [KeyState::Down(KeyPress::First), KeyState::Up].map(|state| {
             flui_platform::PlatformInput::Keyboard(KeyEvent::new(
                 state,
@@ -1030,16 +1039,20 @@ mod input {
             })
         }
 
-        fn editor_action(&self, _action: i32, uptime_ms: i64) -> InputMethodReply {
+        /// The action is for the field the view edits now, on the Java main
+        /// thread: one whose focus moved on before the owner's turn would
+        /// submit another field, so it is dropped.
+        fn editor_action(&self, _action: i32, time: flui_platform::EventTime) -> InputMethodReply {
+            let base = self.mirror.lock().current_base();
             InputMethodReply {
                 composing: None,
                 work: Box::new(move |window: &dyn ActivityWindow| {
-                    if let Some(input) = input_of(window) {
-                        input.editor_action();
+                    if !input_of(window).is_some_and(|input| input.editor_action(base)) {
+                        return;
                     }
                     // The action arrives as Enter, which a field answers as it
                     // answers a keyboard's.
-                    for key_input in editor_action_keys(uptime_ms) {
+                    for key_input in editor_action_keys(time) {
                         window.delivery().dispatch_input(key_input);
                     }
                 }),
@@ -1343,12 +1356,7 @@ mod input {
         /// The window closed: detach the focused field, if any, for good.
         pub(crate) fn retire(&self) {
             self.retired.set(true);
-            self.queue.clear();
-            self.detach();
-        }
-
-        fn focused(&self) -> Option<Rc<dyn TextStore>> {
-            self.focused.borrow().clone()
+            mirror_host::retire(self);
         }
 
         fn status(&self, store: &dyn TextStore) -> (i32, i32, bool) {
@@ -1362,23 +1370,7 @@ mod input {
 
         /// Run the requests queued while the host was inside a store call.
         fn drain(&self) {
-            while let Some(op) = self.queue.next() {
-                self.run(op);
-            }
-        }
-
-        fn run(&self, op: MirrorHostOp) {
-            match op {
-                MirrorHostOp::Focus(store) => self.refocus(store),
-                MirrorHostOp::Complete(store) => {
-                    let focused = self
-                        .focused()
-                        .is_some_and(|focused| Rc::ptr_eq(&focused, &store));
-                    if !focused || self.end_composition(&store) == CompositionEnd::Abandoned {
-                        crate::text::refusal::commit_in_place(&*store);
-                    }
-                }
-            }
+            mirror_host::drain_now(self);
         }
 
         /// One input method edit the view reported: replayed into the focused
@@ -1390,18 +1382,10 @@ mod input {
             };
             let publisher = self.publisher.clone();
             let status = self.status(&*store);
-            let this = self.this.clone();
-            let edited = Rc::clone(&store);
+            let edited = ServedField::new(&self.this, &store);
             let grant = LockGrant::read_write(move |session| {
                 let outcome = publisher.replay(&edit, session);
-                // Focus may have moved to another field while the grant waited: its
-                // snapshot is the one the view mirrors now, and a restart on this
-                // store would overwrite it.
-                let still_focused = this
-                    .upgrade()
-                    .and_then(|input| input.focused())
-                    .is_some_and(|current| Rc::ptr_eq(&current, &edited));
-                if outcome.restarts_the_view() && still_focused {
+                if outcome.restarts_the_view() && edited.host().is_some() {
                     // The store refused a step: the input method's text no longer
                     // matches the store's.
                     publisher.publish(&*session, Change::Resync, status);
@@ -1424,46 +1408,56 @@ mod input {
             };
             let publisher = self.publisher.clone();
             let status = self.status(&*store);
-            let grant = move |session: &dyn TextStoreRead| {
-                publisher.publish(session, change, status);
-            };
             let _entered = self.queue.enter();
             let sync = {
-                let grant = grant.clone();
-                store.request_lock(LockGrant::read(grant), LockTiming::Sync)
+                let publisher = publisher.clone();
+                let publish = move |session: &dyn TextStoreRead| {
+                    publisher.publish(session, change, status);
+                };
+                store.request_lock(LockGrant::read(publish), LockTiming::Sync)
             };
             if sync.is_err() {
-                let _ = store.request_lock(LockGrant::read(grant), LockTiming::Async);
+                let field = ServedField::new(&self.this, &store);
+                let publish = move |session: &dyn TextStoreRead| {
+                    if field.host().is_some() {
+                        publisher.publish(session, change, status);
+                    }
+                };
+                let _ = store.request_lock(LockGrant::read(publish), LockTiming::Async);
             }
         }
+    }
 
-        fn detach(&self) {
-            let previous = self.focused.borrow_mut().take();
-            let Some(store) = previous else {
-                return;
-            };
+    impl MirrorHost for AndroidTextInput {
+        fn queue(&self) -> &HostQueue<MirrorHostOp> {
+            &self.queue
+        }
+
+        fn is_retired(&self) -> bool {
+            self.retired.get()
+        }
+
+        /// The Java view exists once its activity made it.
+        fn is_ready(&self) -> bool {
+            self.view.is_ready()
+        }
+
+        fn focused(&self) -> Option<Rc<dyn TextStore>> {
+            self.focused.borrow().clone()
+        }
+
+        fn leave(&self) {
+            let left = self.focused.borrow_mut().take();
             self.view.set_composing(false);
             self.cursor_mode.set(0);
-            contain_owner_callback(|| store.set_observer(None));
             self.view.post(|env, view| {
                 env.call_method(view, jni_str!("blurEditor"), jni_sig!("()V"), &[])
                     .map(drop)
             });
+            drop(left);
         }
 
-        fn refocus(&self, store: Option<Rc<dyn TextStore>>) {
-            let same = match (&store, &self.focused()) {
-                (Some(next), Some(current)) => Rc::ptr_eq(next, current),
-                (None, None) => true,
-                _ => false,
-            };
-            if same || self.retired.get() {
-                return;
-            }
-            self.detach();
-            let Some(store) = store else {
-                return;
-            };
+        fn serve(&self, store: Rc<dyn TextStore>) {
             *self.focused.borrow_mut() = Some(Rc::clone(&store));
             let observer: Rc<dyn TextStoreObserver> = Rc::new(MirrorObserver {
                 input: self.this.clone(),
@@ -1476,26 +1470,21 @@ mod input {
         /// and publish the result, which ends the input method's own (the view
         /// restarts it when it was composing).
         fn end_composition(&self, store: &Rc<dyn TextStore>) -> CompositionEnd {
-            let publisher = self.publisher.clone();
             let status = self.status(&**store);
-            let grant = LockGrant::read_write(move |session: &mut dyn TextStoreEdit| {
-                if session.composition().is_some() {
-                    let _ = session.set_composition(None);
-                }
-                publisher.view.set_composing(false);
-                publisher.publish(&*session, Change::Text, status);
-            });
-            let outcome = {
-                let _entered = self.queue.enter();
-                store.request_lock(grant, LockTiming::Async)
-            };
-            match outcome {
+            let asked =
+                mirror_host::commit_and_tell(&self.this, store, move |input, session, _| {
+                    input.publisher.view.set_composing(false);
+                    input.publisher.publish(session, Change::Text, status);
+                });
+            match asked {
                 Ok(LockOutcome::Granted) => CompositionEnd::Committed,
                 Ok(LockOutcome::Deferred) => CompositionEnd::Deferred,
                 Err(_) => CompositionEnd::Abandoned,
             }
         }
+    }
 
+    impl AndroidTextInput {
         /// Execute a context-menu edit command (`Cut`/`Copy`/`Paste`/`SelectAll`)
         /// on the focused store if `base` is still current, letting the store's
         /// own rules (protected/concealed, ADR-0337 cut semantics) and observer
@@ -1520,6 +1509,12 @@ mod input {
             self.drain();
         }
 
+        /// The focused field, while it is the one the view edited at `base`.
+        fn field_of(&self, base: Option<super::ime::Publication>) -> Option<Rc<dyn TextStore>> {
+            self.focused()
+                .filter(|_| self.publisher.ledger.serves_same_field(base))
+        }
+
         /// The input method performs its editor action (`performEditorAction`):
         /// the action acts on the text the input method shows, so a composition
         /// still open in the focused store is committed first. An input method
@@ -1527,23 +1522,28 @@ mod input {
         /// Keyboard's Done does); the field would otherwise take the action's
         /// Enter for the input method's own and ignore it. The commit is queued
         /// like an edit, so the key that follows lands after it.
-        fn editor_action(&self) {
-            let Some(store) = self.focused() else {
-                return;
+        ///
+        /// Whether that key is still for the field the action was made in, the
+        /// one the view edited at `base`: focus may have moved on since, or
+        /// moves as the commit runs.
+        fn editor_action(&self, base: Option<super::ime::Publication>) -> bool {
+            let Some(store) = self.field_of(base) else {
+                return false;
             };
-            let publisher = self.publisher.clone();
             let status = self.status(&*store);
-            let grant = LockGrant::read_write(move |session: &mut dyn TextStoreEdit| {
-                if session.composition().is_none() {
-                    return;
-                }
-                let _ = session.set_composition(None);
-                publisher.view.set_composing(false);
-                publisher.publish(&*session, Change::Text, status);
-            });
             {
                 let _entered = self.queue.enter();
-                if let Err(error) = store.request_lock(grant, LockTiming::Async) {
+                let asked = mirror_host::commit_and_tell(
+                    &self.this,
+                    &store,
+                    move |input, session, composed| {
+                        if composed {
+                            input.publisher.view.set_composing(false);
+                            input.publisher.publish(session, Change::Text, status);
+                        }
+                    },
+                );
+                if let Err(error) = asked {
                     tracing::debug!(
                         ?error,
                         "the focused store refused the editor action's commit"
@@ -1551,6 +1551,7 @@ mod input {
                 }
             }
             self.drain();
+            self.field_of(base).is_some()
         }
 
         /// `requestCursorUpdates(mode)`.
@@ -1567,25 +1568,17 @@ mod input {
             let Some(store) = self.focused() else {
                 return;
             };
-            type Found = Option<([f32; 7], Option<CharacterBounds>)>;
-            let found: Rc<RefCell<Found>> = Rc::default();
-            let out = Rc::clone(&found);
             let scale = self.view.scale().get();
-            let grant = LockGrant::read(move |session| {
-                let caret = session.rect_for_range(session.selection().range());
-                if let Ok(caret) = caret {
-                    let anchor = cursor_anchor(caret.bounds, session.document_bounds().ok(), scale);
-                    *out.borrow_mut() =
-                        anchor.map(|anchor| (anchor, character_bounds(session, scale)));
-                }
-            });
-            {
+            let found = {
                 let _entered = self.queue.enter();
-                if store.request_lock(grant, LockTiming::Sync).is_err() {
-                    return;
-                }
-            }
-            let Some((anchor, characters)) = found.take() else {
+                store.read_now(move |session| {
+                    let caret = session.rect_for_range(session.selection().range()).ok()?;
+                    let anchor =
+                        cursor_anchor(caret.bounds, session.document_bounds().ok(), scale)?;
+                    Some((anchor, character_bounds(session, scale)))
+                })
+            };
+            let Ok(Some((anchor, characters))) = found else {
                 return;
             };
             self.view.post(move |env, view| {
@@ -1631,12 +1624,10 @@ mod input {
         /// handwriting; `None` when no field is focused or laid out.
         fn field_bounds(&self) -> Option<Bounds<f64>> {
             let store = self.focused()?;
-            let found: Rc<Cell<Option<Bounds<f64>>>> = Rc::default();
-            let out = Rc::clone(&found);
-            let grant = LockGrant::read(move |session| out.set(session.document_bounds().ok()));
             let _entered = self.queue.enter();
-            let _granted = store.request_lock(grant, LockTiming::Sync).ok()?;
-            found.get()
+            store
+                .read_now(|session| session.document_bounds().ok())
+                .ok()?
         }
 
         /// Hand the stylus stroke that just began to the input method.
@@ -1653,43 +1644,14 @@ mod input {
 
     impl TextStoreHost for AndroidTextInput {
         fn focus_store(&self, store: Option<Rc<dyn TextStore>>) {
-            if let Some(op) = self.queue.defer(MirrorHostOp::Focus(store)) {
-                self.run(op);
-                self.drain();
-            }
+            mirror_host::focus(self, store);
         }
 
         fn complete_composition(
             &self,
             store: &Rc<dyn TextStore>,
         ) -> Result<CompositionEnd, TextStoreHostError> {
-            // Retired with its window for good; a view not ready yet may be.
-            if self.retired.get() {
-                return Err(flui_platform::Unsupported::new(
-                    flui_platform::UnsupportedReason::NoWindow,
-                )
-                .into());
-            }
-            if !self.view.is_ready() {
-                return Err(flui_platform::Unsupported::new(
-                    flui_platform::UnsupportedReason::Unavailable,
-                )
-                .into());
-            }
-            let focused = self.queue.focus_after_queue(|| self.focused());
-            if !focused.is_some_and(|focused| Rc::ptr_eq(&focused, store)) {
-                return Err(TextStoreHostError::NotFocused);
-            }
-            if self
-                .queue
-                .defer(MirrorHostOp::Complete(Rc::clone(store)))
-                .is_none()
-            {
-                return Ok(CompositionEnd::Deferred);
-            }
-            let end = self.end_composition(store);
-            self.drain();
-            Ok(end)
+            mirror_host::complete(self, store)
         }
 
         /// Android shows the keyboard when a field takes focus, but not
@@ -1699,8 +1661,7 @@ mod input {
             if self.retired.get() {
                 return;
             }
-            let focused = self.queue.focus_after_queue(|| self.focused());
-            if !focused.is_some_and(|focused| Rc::ptr_eq(&focused, store)) {
+            if !mirror_host::serves_after_queue(self, store) {
                 return;
             }
             self.view.post(|env, view| {
@@ -2353,7 +2314,7 @@ pub(crate) mod sizing {
         #[test]
         fn android_context_menu_wire_codes_and_staleness() {
             use crate::text::android::ime;
-            use flui_platform::text::store::{EditCommand, LockGrant, LockTiming, TextStore};
+            use flui_platform::text::store::{EditCommand, TextStore};
             use flui_testing::text_store_kit::InMemoryTextStore;
 
             assert_eq!(ime::edit_command_from_wire(1), Some(EditCommand::Cut));
@@ -2369,18 +2330,12 @@ pub(crate) mod sizing {
 
             let store = InMemoryTextStore::new("hello");
             let publish = |change: ime::Change| -> ime::Snapshot {
-                let out = std::rc::Rc::new(std::cell::RefCell::new(None));
-                let out_slot = std::rc::Rc::clone(&out);
-                let ledger_ref = std::rc::Rc::clone(&ledger);
+                let ledger = std::rc::Rc::clone(&ledger);
                 let status = ime::EditorInfo::of(store.status());
-                let _ = store.request_lock(
-                    LockGrant::read(move |session| {
-                        *out_slot.borrow_mut() = Some(ledger_ref.publish(session, change, status));
-                    }),
-                    LockTiming::Sync,
-                );
-                let result = out.borrow_mut().take();
-                result.expect("publish snapshot")
+                let store: &dyn TextStore = &*store;
+                store
+                    .read_now(move |session| ledger.publish(session, change, status))
+                    .expect("a free store reads at once")
             };
             let first = publish(ime::Change::Focus);
             let install = mirror.install(&first);

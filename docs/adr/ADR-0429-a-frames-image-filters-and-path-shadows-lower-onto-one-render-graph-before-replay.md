@@ -1,12 +1,17 @@
 # ADR-0429: A frame's image filters and path shadows lower onto one render graph before replay
 
 - **Status:** Accepted (2026-12-10)
+- **Revised:** 2026-12-20: §1 and §3 state `replay::ReplayResources` on `FramePainter` beside
+  `GpuResources` as the owner of `FrameGraph` (ADR-0458 §3 M12)
+- **Superseded-by:**
+  - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
+  - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
 - **Date:** 2026-12-10
 - **Supersedes:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
   §3 for the order of the schedule and for where a 2D filter builds its graph;
   [ADR-0428](ADR-0428-a-paths-drop-shadow-is-its-silhouette-blurred-by-a-render-graph-chain.md)
   §2 for the graph a path shadow's passes join and for the tile, now a transient
-- **Related:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+- **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (no pipeline is built on a warm frame; the lowering builds none)
 - **Sources:** Yuriy O'Donnell, *FrameGraph: Extensible Rendering Architecture in Frostbite*
   (GDC 2017); Hans-Kristian Arntzen, [*Render graphs and Vulkan, a deep
@@ -24,7 +29,7 @@
 
 ADR-0414 gave `flui-engine` a `RenderGraph` that culls, folds clears, synthesizes `StoreOp` and
 aliases transients. Its users each built a graph of their own: every blur ran a two-pass or Kawase
-graph inside `apply_blur`, every path shadow a three-pass graph, and the other filter stages
+graph of its own, every path shadow a three-pass graph, and the other filter stages
 (dilation, erosion, colour matrix, LUT, resample) took textures from the layer pool by hand. A
 graph that sees one blur cannot alias that blur's intermediates with the next stage's, so a chain
 of input, blur, dilation and colour matrix held three textures of its size at its peak (the input,
@@ -64,7 +69,8 @@ for the MSAA and depth passes still off the graph.
 
 ### §1 Lowering
 
-`FrameGraph` (`graph/frame.rs`), owned by `GpuResources`, lowers `draw_order` once per submit,
+`FrameGraph` (`graph/frame.rs`), owned by `replay::ReplayResources` on `FramePainter` beside
+`GpuResources` (ADR-0458 §3 M12), lowers `draw_order` once per submit,
 before replay. `FrameGraphBuilder::items` walks every `DrawItem` with no wildcard arm, carrying a
 `LowerContext { origin, size, attachment, backing }`: the frame's imported attachment at the root
 (`FrameAttachment`, whose `backing` is the size of the target texture a backdrop can copy from,
@@ -75,16 +81,16 @@ the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `Adva
 
 | Stage | Passes declared | Last pass |
 |---|---|---|
-| Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`blur_target_sizes` for a blur, two for a morphology, one for a matrix, LUT or resample) | `Composite` reading the last target, writing the context's attachment |
+| Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`pass_target_sizes`: a blur's passes and a morphology's, one for a matrix, LUT or resample) | `Composite` reading the last target, writing the context's attachment |
 | Path shadow | the `R8Unorm` mask (`Render2d`), the blur across (`Filter`, `R8Unorm`), the blur down (`Filter`, frame format) | `Composite` reading the tile, writing the context's attachment |
 | Layer (`OpacityLayer`) | the content cut to the layer's bounds (`Render2d`, clears), one `Filter` pass per `LayerFilter` (`ColorMatrix`, `Mode`, gamma) | `Composite` reading the last texture, writing the context's attachment |
 | Advanced shape | the foreground cut to the shape's bounds (`Render2d`, clears) | `Composite` reading it, writing the context's attachment |
-| Backdrop | the group snapshot (`Copy` of the attachment, by the group's first read in the attachment), the copy of the rect it samples (`Copy` of the snapshot or the attachment), one `Filter` pass per blur target or the resample's output | `Composite` reading the last target, writing the context's attachment |
+| Backdrop | the group snapshot (`Copy` of the attachment, by the group's first read in the attachment), the copy of the rect it samples (`Copy` of the snapshot or the attachment), one `Filter` pass per target of each step of its chain (`pass_target_sizes`, ADR-0468) | `Composite` reading the last target, writing the context's attachment |
 
 A stage that writes its context keeps its nested inputs live and orders them before their reader.
 A filter whose frame is empty or above `max_texture_dimension_2d`, and a layer or advanced shape
 whose bounds miss the attachment, declare nothing, since replay refuses or skips them before it
-reads a stage. A backdrop's sizes and its capture point come from `BackdropGeometry::plan`, which
+reads a stage. A backdrop's sizes and its capture point come from `backdrop::Geometry::plan`, which
 the lowering and `replay_backdrop` both call; a read the plan skips or refuses declares nothing.
 Group snapshots are keyed by group and region pass and scoped to the attachment being lowered, as
 replay scopes them: a group inside a layer captures the layer's content afresh.
@@ -110,10 +116,12 @@ impl FrameGraph {
 
 ### §2 Schedule
 
-Edges are built from each texture's last earlier writer and readers, so they all point forward,
-and the compiled schedule is the declaration order with dead passes removed. Liveness intervals
-and first-fit aliasing (exact descriptor) run in that order, which is the order replay encodes.
-The one cycle left, a pass that reads a texture it writes, is still `CompileError::CycleDetected`.
+Edges (`RAW` and `WAW`) are built from each texture's last earlier writer, so they all point
+forward, and the compiled schedule is the declaration order with dead passes removed. Liveness
+intervals and first-fit aliasing (exact descriptor) run in that order, which is the order replay
+encodes. A pass that reads a transient texture with no earlier writer is rejected with
+`CompileError::UnwrittenTransient`, and the one cycle left, a pass that reads a texture it
+writes, is `CompileError::CycleDetected`.
 A `PassKind::Copy` pass writes its texture by `copy_texture_to_texture`; the compiler gives it a
 load and a store like any write, and replay clears the copy's target first only where the copy
 leaves texels unwritten (a resample's transparent halo). A group snapshot no later read copies
@@ -126,23 +134,24 @@ and `replay_backdrop` read their plan by `StageId` and encode each pass into
 `FrameGraph::target`, whose `ops` come from the compiler. The encoders (`apply_blur`,
 `apply_morphology`, `apply_color_matrix`, `apply_lut`, `apply_resample`, `apply_mode`,
 `apply_gamma`) take a source view and `PassTarget`s and acquire nothing. A path shadow whose
-replayed frame differs from the lowered one is a `BUG:` assertion. `release_frame_graph` returns
-the slots to the pool once the frame's replay returns, on every exit.
+replayed frame differs from the lowered one is a `BUG:` assertion. `ReplayResources` returns the
+frame graph's slots (`release_frame_graph`) to `GpuResources`' texture pool once the frame's replay
+returns, on every exit.
 
 ### Consequences
 
-- Good, because a chain of input, Gaussian blur, dilation and colour matrix declares six textures
-  of one size and binds two (17 672 of 53 016 bytes at 47 by 47 texels), against three live on the
-  pool path; a second such chain in the frame binds nothing more.
+- Good, because a chain of input, Gaussian blur, dilation and colour matrix declares five textures
+  of one size and one of the rows the blur's second pass reads (ADR-0506 §3), and binds two and
+  that one (26 928 of 58 140 bytes at 51 by 51 texels); a second such chain in the frame binds
+  nothing more.
 - Good, because a layer's content and filter chain ping-pong in two slots however long the chain
   (`a_layer_filter_chain_binds_two_textures_of_its_size`), and a layer over a backdrop blur and an
-  image filter binds 55 688 of 101 848 declared bytes, where the pool path held 66 504 at its peak
-  (the filter's slots, the layer's content, the backdrop's copy and its blur targets).
+  image filter binds 54 400 of 96 016 declared bytes, where the pool path held 64 804 at its peak.
 - Good, because no offscreen stage chooses a load or a store: every transient's first write clears
   and a write nothing reads later is discarded.
 - Neutral, because `PassKind::Copy` is back on the graph for a backdrop's snapshot and copy.
 - Bad, because packing matches exact descriptors: chains of different sizes in one frame share no
-  slot (a frame of two chains and a filtered path shadow binds 214 234 of 376 578 bytes).
+  slot (a frame of two chains and a filtered path shadow binds 123 474 of 238 422 bytes).
 - Bad, because clip masks, SSAA tiles, the backdrop copy of an advanced blend and the 3D scenes
   still take pool textures or graphs of their own ([gaps](../gaps.md)).
 
@@ -159,7 +168,7 @@ the slots to the pool once the frame's replay returns, on every exit.
 - `painter::tests::frame_graph::backdrop_reads_lower_onto_one_aliased_graph`: a group's first read
   captures one snapshot by a copy of the attachment, both reads copy from it and bind the same
   slots, and a read inside a layer captures the layer's content.
-- `painter::tests::frame_graph::whole_frame_aliasing_binds_a_third_of_a_chains_declared_bytes`,
+- `painter::tests::frame_graph::whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes`,
   `a_layer_filter_chain_binds_two_textures_of_its_size` and
   `a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path`: the numbers above.
 - `painter::tests::frame_graph::an_intermediate_is_stored_only_for_a_later_reader`, and the same

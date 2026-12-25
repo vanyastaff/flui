@@ -33,6 +33,7 @@ use crate::{
     owner::web::WebLoop,
     owner::window_delivery::WindowDelivery,
     text::WindowTextInput,
+    window::screen_on::ScreenOn,
     window::state::{ReportedFacts, Sample, SampledGeometry, WindowStateCell},
 };
 use flui_platform::{
@@ -51,7 +52,9 @@ use crate::owner::web::{
 
 mod history;
 mod root;
+mod screen;
 
+use crate::window::cursor_png;
 use crate::window::keyboard::page::{
     layout_bottom, overlaid_keyboard, viewport_keyboard, virtual_keyboard,
 };
@@ -87,6 +90,7 @@ pub struct WebWindow {
     cursor_image: RefCell<Option<(CursorImage, String)>>,
     /// Single-entry browser history and `popstate` bridge for system Back.
     system_navigation: Rc<history::WebSystemNavigation>,
+    screen_on: ScreenOn<screen::LitScreen>,
 }
 
 /// What the layout, focus and visibility observers need to republish the
@@ -216,6 +220,8 @@ fn sample_state(
             },
             // A page has no levels among the desktop's windows.
             level: WindowLevel::Normal,
+            // No material: the page draws nothing behind the canvas.
+            backdrop: false,
         }
         .onto(state)
     })
@@ -588,6 +594,7 @@ impl WebWindow {
             snapshot: Arc::new(WindowStateCell::open(initial)),
             cursor_image: RefCell::new(None),
             system_navigation,
+            screen_on: ScreenOn::default(),
         })
     }
 
@@ -1055,6 +1062,7 @@ impl WebWindow {
             failure.contain(retire);
         }
         failure.contain(|| self.system_navigation.retire());
+        failure.contain(|| self.screen_on.let_go());
         failure.contain(|| drop(registration));
         // Every listener is gone and the text input and accessibility took
         // their elements out: the root goes, or the page canvas's hosts.
@@ -1339,9 +1347,8 @@ impl crate::host_window::HostWindow for WebWindow {
     }
 }
 
-/// What every browser window honours, known before one exists
-/// (`Platform::window_capabilities`).
-pub(crate) const fn window_capabilities() -> WindowCapabilities {
+/// What a window honours in every browser.
+const fn window_capabilities() -> WindowCapabilities {
     let mut capabilities = WindowCapabilities::NONE.into_parts();
     capabilities.sets_title = flui_platform::WindowCapability::Native;
     capabilities.enters_fullscreen = flui_platform::WindowCapability::Native;
@@ -1362,6 +1369,10 @@ pub(crate) const fn window_capabilities() -> WindowCapabilities {
     capabilities.confines_cursor = flui_platform::WindowCapability::Absent(
         flui_platform::CapabilityAbsence::NOT_ON_THIS_PLATFORM,
     );
+    // `page_capabilities` says where the browser keeps a screen on.
+    capabilities.keeps_screen_on = flui_platform::WindowCapability::Absent(
+        flui_platform::CapabilityAbsence::NOT_ON_THIS_DEVICE,
+    );
     // A page is not stacked among the desktop's windows, and the browser
     // window, not the page, is what the user resizes.
     capabilities.keeps_on_top = flui_platform::WindowCapability::Absent(
@@ -1379,8 +1390,10 @@ pub(crate) const fn window_capabilities() -> WindowCapabilities {
     capabilities.into_capabilities()
 }
 
-/// What this page's window honours: [`window_capabilities`], with the
-/// keyboard reported natively where the browser has `navigator.virtualKeyboard`.
+/// What this page's window honours, known before it exists
+/// (`Platform::window_capabilities`): [`window_capabilities`], with the
+/// keyboard reported natively where the browser has `navigator.virtualKeyboard`,
+/// and a screen kept on where it has `navigator.wakeLock`.
 fn page_capabilities() -> WindowCapabilities {
     let mut capabilities = window_capabilities().into_parts();
     if web_sys::window()
@@ -1388,6 +1401,9 @@ fn page_capabilities() -> WindowCapabilities {
         .is_some()
     {
         capabilities.reports_keyboard_inset = flui_platform::WindowCapability::Native;
+    }
+    if screen::has_wake_locks() {
+        capabilities.keeps_screen_on = flui_platform::WindowCapability::Native;
     }
     capabilities.into_capabilities()
 }
@@ -1416,7 +1432,7 @@ impl host::Window<WebLoop> for WebWindow {
         // Refused for what a command is refused for; a canvas takes no limits.
         let content = options.geometry()?.content;
 
-        let id = owner.window_ids.borrow_mut().next()?;
+        let id = owner.window_ids.next()?;
         let window = Self::try_new(
             id,
             &options.title,
@@ -1469,7 +1485,7 @@ impl host::Window<WebLoop> for WebWindow {
     }
 
     fn capabilities(_: &WebLoop, _: &WindowPositions<CanvasRef>) -> WindowCapabilities {
-        window_capabilities()
+        page_capabilities()
     }
 
     fn frame_inset(
@@ -1604,8 +1620,15 @@ impl PlatformWindow for WebWindow {
                 return asked;
             }
             WindowCommand::SetCursorGrab(CursorGrab::None) => release_pointer_lock(&self.canvas),
-            // A page has one level.
-            WindowCommand::SetLevel(WindowLevel::Normal) => {}
+            // A page has one level, asks for its user through no API and is
+            // drawn by a browser that shares what it shows.
+            WindowCommand::SetLevel(WindowLevel::Normal)
+            | WindowCommand::RequestAttention(None)
+            | WindowCommand::ExcludeFromCapture(false) => {}
+            WindowCommand::KeepScreenOn(on) => {
+                self.screen_on
+                    .keep(on, || Ok::<_, ApplyError>(screen::LitScreen::ask()))?;
+            }
             // Every other command is refused by `admit` through a capability
             // this backend leaves `Unavailable`.
             other => return Err(crate::window::state::not_carried_out(&other)),
@@ -1694,43 +1717,27 @@ impl PlatformWindow for WebWindow {
     }
 }
 
-/// `image` as a CSS `cursor` value: its pixels drawn into a canvas of their
-/// own, read back as a PNG data URL, at the image's hotspot, with the arrow
-/// for a browser that shows no image. A CSS cursor is measured in CSS pixels,
-/// so the image shows one pixel per CSS pixel whatever the page's scale.
+/// `image` as a CSS `cursor` value: a PNG data URL at the image's hotspot, with the arrow for a
+/// browser that shows no image. A CSS cursor is measured in CSS pixels, so the image shows one
+/// pixel per CSS pixel whatever the page's scale.
 ///
 /// # Errors
-/// [`CursorError::Platform`] when the page makes no canvas or 2D context, or
-/// refuses the pixels or their encoding.
+/// [`CursorError::Platform`] when the page has no window to encode through.
 fn image_cursor(image: &CursorImage) -> Result<String, CursorError> {
-    let failed = |error: JsValue| CursorError::failed(format!("{error:?}"));
-    let document = web_sys::window()
-        .and_then(|window| window.document())
-        .ok_or_else(|| CursorError::failed("the page has no document".to_owned()))?;
-    let canvas: web_sys::HtmlCanvasElement = document
-        .create_element("canvas")
-        .map_err(failed)?
-        .dyn_into()
-        .map_err(|element| failed(element.into()))?;
-    canvas.set_width(u32::from(image.width()));
-    canvas.set_height(u32::from(image.height()));
-    let context: web_sys::CanvasRenderingContext2d = canvas
-        .get_context("2d")
-        .map_err(failed)?
-        .ok_or_else(|| CursorError::failed("the cursor's canvas has no 2D context".to_owned()))?
-        .dyn_into()
-        .map_err(|context| failed(context.into()))?;
-    // Straight-alpha RGBA rows from the top, which is what `ImageData` holds.
-    let pixels = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-        wasm_bindgen::Clamped(image.rgba()),
-        u32::from(image.width()),
-        u32::from(image.height()),
-    )
-    .map_err(failed)?;
-    context.put_image_data(&pixels, 0.0, 0.0).map_err(failed)?;
-    let url = canvas.to_data_url().map_err(failed)?;
+    let page = web_sys::window()
+        .ok_or_else(|| CursorError::failed("the page has no window".to_owned()))?;
+    // `btoa` takes each byte as the character of its value.
+    let bytes: String = cursor_png::encode(image)
+        .into_iter()
+        .map(char::from)
+        .collect();
+    let encoded = page
+        .btoa(&bytes)
+        .map_err(|error| CursorError::failed(format!("{error:?}")))?;
     let (x, y) = image.hotspot();
-    Ok(format!("url(\"{url}\") {x} {y}, auto"))
+    Ok(format!(
+        "url(\"data:image/png;base64,{encoded}\") {x} {y}, auto"
+    ))
 }
 
 /// Let the page's pointer lock go when `canvas` holds it; a lock another

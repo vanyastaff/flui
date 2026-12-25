@@ -170,7 +170,11 @@ impl<R: Routable> RouterHandle<R> {
         self.dismiss_popups(&navigator);
         self.mounted()?;
         let entries = self.shared.entries();
-        let below = entries.0.len().checked_sub(2).map(|index| &entries.0[index]);
+        let below = entries
+            .0
+            .len()
+            .checked_sub(2)
+            .map(|index| &entries.0[index]);
         let mut started = StartedRuns::new();
         let runs = self.shared.runs_for(&route, below, &mut started);
         let entry = RouterEntry {

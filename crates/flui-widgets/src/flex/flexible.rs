@@ -11,6 +11,7 @@
 //! [`Column`]: crate::Column
 //! [`Flex`]: crate::Flex
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Offset;
 use flui_rendering::parent_data::{FlexFit, FlexParentData};
 use flui_view::{BoxedView, IntoView, ParentDataView, ViewExt, impl_parent_data_view};
@@ -30,15 +31,18 @@ pub struct Flexible {
     flex: i32,
     fit: FlexFit,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl Flexible {
     /// A flexible child with `flex == 1` and a [loose](FlexFit::Loose) fit.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             flex: 1,
             fit: FlexFit::Loose,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -93,7 +97,7 @@ impl ParentDataView for Flexible {
     }
 }
 
-impl_parent_data_view!(Flexible);
+impl_parent_data_view!(Flexible, site = site);
 
 /// A [`Flexible`] that forces its child to fill its share of the main axis
 /// (a [`FlexFit::Tight`] fit).
@@ -103,14 +107,17 @@ impl_parent_data_view!(Flexible);
 pub struct Expanded {
     flex: i32,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl Expanded {
     /// An expanded child with `flex == 1`.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             flex: 1,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -156,4 +163,4 @@ impl ParentDataView for Expanded {
     }
 }
 
-impl_parent_data_view!(Expanded);
+impl_parent_data_view!(Expanded, site = site);

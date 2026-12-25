@@ -12,11 +12,13 @@
 //! - [`AnimatedView`] - Views that automatically rebuild when animations change
 //! - [`InheritedView`] - Views that provide data to descendants
 //! - [`RenderView`] - Views that create RenderObjects
+//! - [`ConfiguredView`] - Views that say what their render object is configured with
 //! - [`ProxyView`] - Single-child wrapper Views
 //! - [`ParentDataView`] - Views that configure parent data on RenderObjects
 //! - [`ErrorView`] - View displayed when build fails
 
 mod animated;
+mod configured;
 pub mod equal;
 mod error;
 mod inherited;
@@ -33,13 +35,12 @@ mod stateless;
 mod view;
 
 pub use animated::AnimatedView;
+pub use configured::ConfiguredView;
 pub use error::{ErrorView, ErrorViewBuilder, FrameworkError};
 // The containment substitute-view factory: `ErrorView`'s own
-// concept, so it lives beside `ErrorView::build_error_view` rather than in
-// `tree::element_tree`. Crate-internal — `ElementTree::mount_or_substitute`
-// / `update_or_substitute` and the lazy-sliver item builder are its only
-// callers.
-pub(crate) use error::recovery_view_for;
+// concept, so it lives beside `ErrorView` rather than in `tree::element_tree`.
+// Crate-internal: every seam that puts an error view in the tree gets it here.
+pub(crate) use error::{FailureSubstitute, NoErrorViewAbove, recovery_view_for};
 // Each derive is exported beside the trait it serves, under the trait's name:
 // importing `StatelessView` brings the trait and `#[derive(StatelessView)]`
 // together, as `Clone` or `serde::Serialize` do.

@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use flui_foundation::geometry::{DevicePixelRatio, Point, Size};
 use flui_foundation::{DragSessionId, UiRuntimeId};
 use flui_platform::transfer::data::{
-    DataTransferOffer, DragTransport, DropFeedback, Mime, RepresentationDescriptor,
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
     TransferPayload, TransferRequest,
 };
@@ -55,19 +55,22 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowExW, GUITHREADINFO, GetGUIThreadInfo, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG,
-    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, SMTO_NORMAL,
-    SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendMessageW, SetWindowPos, TranslateMessage,
-    WM_DPICHANGED, WM_MOUSEMOVE, WM_NULL, WindowFromPoint,
+    MsgWaitForMultipleObjects, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT,
+    SMTO_NORMAL, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendMessageW, SetCursorPos,
+    SetWindowPos, TranslateMessage, WM_DPICHANGED, WM_MOUSEMOVE, WM_NULL, WindowFromPoint,
 };
 use windows_core::HRESULT;
 
-use super::OleTransfer;
+use super::foreign::testing::{Conduct, SourceThread, TEXT};
+use super::{OleTransfer, START_DRAG};
 use crate::WindowsPlatform;
 use crate::drag::offers::{PathStyle, TransferUri};
 use crate::host_window::HostWindow;
 use crate::hosts::windows::Windows;
 use crate::owner::windows::com_state::ComState;
 use crate::owner::windows::control::OwnerPost;
+use crate::owner::windows::control::wake::OwnerWake;
+use crate::owner::windows::deadline_wait::wait_running_messages;
 use crate::owner::windows::{HostDrag, WindowsLoop};
 use crate::platform::Platform as _;
 use crate::window::windows::WindowsWindow;
@@ -470,6 +473,27 @@ fn answering(
     }
 }
 
+/// Accept every hover for a copy and take each drop with what `read` reads of its
+/// offer, inside its event.
+fn taking(
+    transfer: &Rc<dyn DragTransport>,
+    mut read: impl FnMut(&DataTransferOffer) + 'static,
+) -> impl FnMut(&DragDropEvent) + 'static {
+    let mut accept = answering(transfer, Some(TransferActions::COPY));
+    let (transfer, mut entered) = (Rc::clone(transfer), None);
+    move |event| {
+        accept(event);
+        match event {
+            DragDropEvent::Entered { offer, .. } => entered = Some(offer.clone()),
+            DragDropEvent::Dropped { id, .. } => {
+                read(entered.as_ref().expect("a drop comes after its entry"));
+                transfer.conclude_drop(*id, DropConclusion::Taken);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn key() -> DragSessionKey {
     DragSessionKey::new(
         ProcessNonce::from_raw(NonZeroU64::new(0xF1A1).expect("non-zero")),
@@ -736,16 +760,25 @@ fn a_window_that_outlives_its_platform_revokes_its_drop_target_inside_com() {
 }
 
 /// A drag over a window reaches it as an offer naming the session, the OS
-/// is answered from the feedback the window cached, and after the drop each
+/// is answered from the feedback the window cached, and as it drops each
 /// representation is fetched from the source's data object.
 fn a_drag_over_a_window_is_offered_answered_and_fetched() {
     let platform = WindowsPlatform::try_new().expect("platform");
     let transfer = crate::testing::data_transfer(&platform);
-    let target = open(
-        &platform,
-        "flui drop target",
-        answering(&transfer, Some(TransferActions::COPY)),
-    );
+    let custom_format = TransferFormat::Custom { mime: custom() };
+    let formats = [
+        TransferFormat::Text,
+        TransferFormat::Html,
+        TransferFormat::UriList,
+        custom_format,
+    ];
+    let read = Rc::new(RefCell::new(Vec::new()));
+    let (reader, served) = (Rc::clone(&transfer), Rc::clone(&read));
+    let reads = taking(&transfer, move |offer| {
+        let answers = formats.iter().map(|format| fetch(&reader, offer, format));
+        served.borrow_mut().extend(answers);
+    });
+    let target = open(&platform, "flui drop target", reads);
     let ended = Rc::new(Cell::new(None));
     let data = data_object(request(&ended));
     let ole = target.ole.clone();
@@ -769,17 +802,18 @@ fn a_drag_over_a_window_is_offered_answered_and_fetched() {
     );
     let offer = target.offer.borrow().clone().expect("an offer");
     assert_eq!(DragSessionKey::from_offer(&offer), Some(key()));
-    let text = fetch(&transfer, &offer, &TransferFormat::Text);
+    let read = read.borrow();
+    let [text, html, files, bytes] = &read[..] else {
+        panic!("the target read {} formats", read.len());
+    };
     assert!(
-        matches!(&text, Ok(TransferPayload::Text(text)) if text == "dragged \u{2713}"),
+        matches!(text, Ok(TransferPayload::Text(text)) if text == "dragged \u{2713}"),
         "{text:?}"
     );
-    let html = fetch(&transfer, &offer, &TransferFormat::Html);
     assert!(
-        matches!(&html, Ok(TransferPayload::Html(html)) if html == "<b>dragged</b>"),
+        matches!(html, Ok(TransferPayload::Html(html)) if html == "<b>dragged</b>"),
         "{html:?}"
     );
-    let files = fetch(&transfer, &offer, &TransferFormat::UriList);
     assert!(
         files
             .as_ref()
@@ -788,17 +822,11 @@ fn a_drag_over_a_window_is_offered_answered_and_fetched() {
             == Some(vec![TransferUri::Path(path())]),
         "{files:?}"
     );
-    let bytes = fetch(
-        &transfer,
-        &offer,
-        &TransferFormat::Custom { mime: custom() },
-    );
     assert!(
-        matches!(&bytes, Ok(TransferPayload::Custom { mime, bytes })
+        matches!(bytes, Ok(TransferPayload::Custom { mime, bytes })
             if *mime == custom() && **bytes == b"\x00raw\xff"[..]),
         "{bytes:?}"
     );
-    transfer.conclude_drop(offer.id());
     let stale = fetch(&transfer, &offer, &TransferFormat::Text);
     assert!(
         matches!(stale, Err(TransferError::StaleOffer(_))),
@@ -1033,7 +1061,7 @@ fn hold_mouse_buttons(buttons: u32) {
     let mut keys = [0_u8; 256];
     // SAFETY: `keys` is a live array of the 256 entries both calls take.
     unsafe { GetKeyboardState(&mut keys) }.expect("this thread's key state");
-    for codes in crate::input::keys::MOUSE_BUTTONS {
+    for codes in crate::input::windows::keys::MOUSE_BUTTONS {
         keys[usize::from(codes.virtual_key)] = if buttons & codes.key_state_bit == 0 {
             0
         } else {
@@ -1396,6 +1424,25 @@ fn on_the_input_desktop() -> bool {
     read.is_ok() && takes_input.as_bool()
 }
 
+/// Whether the calling thread is on the desktop that takes the user's input, which
+/// `what` needs: said on the error stream where it is not, and a failure where the
+/// run requires it.
+fn takes_the_users_input(what: &str) -> bool {
+    let takes = on_the_input_desktop();
+    if !takes {
+        assert!(
+            std::env::var_os("FLUI_REQUIRE_INPUT_DESKTOP").is_none_or(|required| required != "1"),
+            "{what} needs the desktop that takes the user's input, which this test does not \
+             run on (FLUI_REQUIRE_INPUT_DESKTOP=1)"
+        );
+        eprintln!(
+            "CANNOT_VERIFY {what}: this is not the desktop that takes the user's input \
+             (FLUI_TEST_VISIBLE_DESKTOP=1 runs it there)"
+        );
+    }
+    takes
+}
+
 /// A drag dropped into a window of this process goes through OLE's own
 /// loop: the window is entered, answers, gets the drop and fetches the data,
 /// and the source hears the action.
@@ -1408,27 +1455,18 @@ fn on_the_input_desktop() -> bool {
 /// pointer; on its test desktop the loop entered only a window covering the
 /// whole screen.
 fn a_drag_into_a_window_of_this_process_drops_through_the_loop() {
-    if !on_the_input_desktop() {
-        assert!(
-            std::env::var_os("FLUI_REQUIRE_INPUT_DESKTOP").is_none_or(|required| required != "1"),
-            "a drag into a window of this process needs the desktop that takes the user's \
-             input, which this test does not run on (FLUI_REQUIRE_INPUT_DESKTOP=1)"
-        );
-        eprintln!(
-            "CANNOT_VERIFY a drag into a window of this process: where DoDragDrop looks for \
-             the window under the pointer is not the test's to set off the desktop that takes \
-             the user's input (FLUI_TEST_VISIBLE_DESKTOP=1 runs it there)"
-        );
+    if !takes_the_users_input("where DoDragDrop looks for the window under the pointer") {
         return;
     }
     let transport = OleTransfer::new();
     let platform = platform_over(&transport);
     let transfer = crate::testing::data_transfer(&platform);
-    let target = open(
-        &platform,
-        "flui drop target",
-        answering(&transfer, Some(TransferActions::COPY)),
-    );
+    let text = Rc::new(RefCell::new(None));
+    let (reader, read) = (Rc::clone(&transfer), Rc::clone(&text));
+    let reads = taking(&transfer, move |offer| {
+        *read.borrow_mut() = Some(fetch(&reader, offer, &TransferFormat::Text));
+    });
+    let target = open(&platform, "flui drop target", reads);
     let at = raise(target.hwnd);
     let seen = Rc::clone(&target.seen);
     let hwnd = target.hwnd;
@@ -1478,9 +1516,9 @@ fn a_drag_into_a_window_of_this_process_drops_through_the_loop() {
     );
     let offer = target.offer.borrow().clone().expect("an offer");
     assert_eq!(DragSessionKey::from_offer(&offer), Some(key()));
-    let text = fetch(&transfer, &offer, &TransferFormat::Text);
+    let text = text.borrow();
     assert!(
-        matches!(&text, Ok(TransferPayload::Text(text)) if text == "dragged \u{2713}"),
+        matches!(&*text, Some(Ok(TransferPayload::Text(text))) if text == "dragged \u{2713}"),
         "{text:?}"
     );
 }
@@ -1553,11 +1591,11 @@ fn a_provider_whose_capture_panics_on_drop_is_contained() {
     let ole = target.ole.clone();
     let at = screen_point(target.hwnd);
     assert_eq!(enter(&ole, &data, at, BOTH), DROPEFFECT_COPY);
-    assert_eq!(drop_on(&ole, &data, at, BOTH), DROPEFFECT_COPY);
     drop(data);
     let offer = target.offer.borrow().clone().expect("an offer");
-    // The concluded offer holds the last reference.
-    transfer.conclude_drop(offer.id());
+    // The concluded offer holds the last reference. It never does inside `Drop`, whose caller
+    // holds the object until the drop is concluded.
+    transfer.conclude_drop(offer.id(), DropConclusion::Taken);
 
     let at = raise(target.hwnd);
     let _poke = Poke::new(Arc::new(AtomicBool::new(true)), at);
@@ -1796,9 +1834,245 @@ fn a_drag_source_reads_only_its_own_windows_contacts() {
     );
 }
 
-/// A dropped offer stays open past its window's close, for the owner to
-/// conclude: the window's going releases nothing, and the owner's conclusion
-/// afterwards releases the drag's data object, with the provider it holds.
+/// A drop of an object another thread serves asks for its data from inside
+/// its event. OLE is answered only once the target is done with it, since its source
+/// may take the data back from then on, and with nothing done where the target went
+/// without the data. The application's windows keep drawing meanwhile: this source
+/// serves nothing until the second one has.
+fn a_drop_waits_for_the_data_another_thread_serves() {
+    for (conclusion, expected) in [
+        (DropConclusion::Taken, DROPEFFECT_COPY),
+        (DropConclusion::Failed, DROPEFFECT_NONE),
+    ] {
+        let (answered, _) =
+            drop_served_once_a_window_draws(ReadFrom::Drop, Conduct::default(), Some(conclusion));
+        assert_eq!(answered, expected);
+    }
+}
+
+/// A drop comes while its source is still inside a fetch the target asked for
+/// as the drag entered, and answers nothing else before it is done: the
+/// windows keep drawing all the same. A source that says then that it serves past its
+/// drag lets the drop return before the target has the data.
+fn a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing() {
+    for (outlives_drop, concludes) in [(false, Some(DropConclusion::Taken)), (true, None)] {
+        let (answered, asked) = drop_served_once_a_window_draws(
+            ReadFrom::Entry,
+            Conduct {
+                outlives_drop,
+                ..Conduct::default()
+            },
+            concludes,
+        );
+        assert_eq!(answered, DROPEFFECT_COPY);
+        assert_eq!(
+            asked.iter().any(|entry| entry == "started"),
+            outlives_drop,
+            "{asked:?}"
+        );
+    }
+}
+
+/// A session accepted while a drop waits for its target starts once the drop has
+/// returned: OLE's loop inside the wait would keep the drop's source for as long as the
+/// user drags.
+/// Red-check: run the session whatever the owner waits for, and it ended before
+/// the drop returned.
+fn a_session_accepted_while_a_drop_waits_starts_after_it() {
+    let transport = OleTransfer::new();
+    let platform = platform_over(&transport);
+    let transfer: Rc<dyn DragTransport> = Rc::<OleTransfer>::clone(&transport);
+    let target = open(
+        &platform,
+        "flui drop target",
+        answering(&transfer, Some(TransferActions::COPY)),
+    );
+    let dragging = open(&platform, "flui drag source", |_| {});
+    let drag = dragging.host.drag_source().expect("it starts OS drags");
+    let ended = Rc::new(Cell::new(None));
+    let app = crate::owner::app_delivery::testing::AppLog::new();
+    app.answer_deadline(Some(web_time::Instant::now()));
+    let _run = crate::owner::app_delivery::testing::bind(Rc::clone(&platform.owner().app), app);
+    let _ = pump_until(|| false, Duration::from_millis(50));
+
+    let data = data_object(request(&Rc::default()));
+    let at = screen_point(target.hwnd);
+    assert_eq!(enter(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
+    // Frames run in the drop's wait: the first asks for the session, and the
+    // target is done a few later, once the wait had the session's start.
+    let offer = target.offer.borrow().clone().expect("an offer").id();
+    let (ends, frames) = (Rc::clone(&transfer), Cell::new(0));
+    let session = Cell::new(Some(request(&ended)));
+    dragging.handler.react_to_frame(move |_| {
+        frames.set(frames.get() + 1);
+        if let Some(session) = session.take() {
+            hold_mouse_buttons(MK_LBUTTON.0);
+            assert_eq!(drag.start(session), Ok(()));
+            hold_mouse_buttons(0);
+        }
+        if frames.get() == 5 {
+            ends.conclude_drop(offer, DropConclusion::Taken);
+        }
+    });
+    assert_eq!(drop_on(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
+    assert!(
+        transport.owner.pending.borrow().is_some(),
+        "it has not started"
+    );
+    let mut start = MSG::default();
+    // SAFETY: `start` is a live local the call fills; the message stays queued.
+    let posted = unsafe {
+        PeekMessageW(
+            &raw mut start,
+            Some(owner_window(&transport)),
+            START_DRAG,
+            START_DRAG,
+            PM_NOREMOVE,
+        )
+    };
+    assert!(posted.as_bool(), "and starts next");
+}
+
+/// The user's input stays in the queue while a drop waits, for the loop the drop
+/// returns to: a press taken there could start a move or a menu, whose loop would
+/// keep the drop's source.
+/// Red-check: take every message in `wait_running_messages`.
+fn the_users_input_waits_for_the_drop_to_return() {
+    if !takes_the_users_input("the user's input while a drop waits") {
+        return;
+    }
+    let platform = WindowsPlatform::try_new().expect("platform");
+    let window = open(&platform, "flui input", |_| {});
+    let at = raise(window.hwnd);
+    let _ = pump_until(|| false, Duration::from_millis(100));
+    let moves = || {
+        window
+            .handler
+            .inputs()
+            .iter()
+            .filter(|input| matches!(input, PlatformInput::Pointer(_)))
+            .count()
+    };
+    let before = moves();
+    // SAFETY: a call without pointers.
+    unsafe { SetCursorPos(at.x + 9, at.y + 9) }.expect("the pointer moves");
+    let never = OwnerWake::try_new().expect("an event");
+    let until = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < until {
+        let _ = wait_running_messages(never.handle(), Duration::from_millis(20));
+    }
+    assert_eq!(moves(), before, "the wait took the pointer's move");
+    assert!(
+        pump_until(|| moves() > before, Duration::from_secs(5)),
+        "the move is lost"
+    );
+}
+
+/// When a case's target asks for the data of the drag over it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadFrom {
+    /// As the drag enters, and the source is inside the fetch as it drops.
+    Entry,
+    /// As the drag drops.
+    Drop,
+}
+
+/// Drop an object of a source of `conduct`, held inside its fetch until a
+/// second window draws, on a window whose target reads it `from`: what the drop answers
+/// and what the source was asked by then. The target is done with the drop, for good or
+/// not as `concludes` says, in the frame that finds its data read; with `None`, only once
+/// the drop has returned.
+fn drop_served_once_a_window_draws(
+    from: ReadFrom,
+    conduct: Conduct,
+    concludes: Option<DropConclusion>,
+) -> (DROPEFFECT, Vec<String>) {
+    let transport = OleTransfer::new();
+    let platform = platform_over(&transport);
+    let transfer: Rc<dyn DragTransport> = Rc::<OleTransfer>::clone(&transport);
+    let thread = SourceThread::start(Conduct {
+        held: true,
+        ..conduct
+    });
+    let asked: Rc<Cell<Option<TransferRequest>>> = Rc::default();
+    let (reader, kept) = (Rc::clone(&transfer), Rc::clone(&asked));
+    let mut accept = answering(&transfer, Some(TransferActions::COPY));
+    let target = open(&platform, "flui drop target", move |event| {
+        accept(event);
+        let id = match (from, event) {
+            (ReadFrom::Entry, DragDropEvent::Entered { offer, .. }) => offer.id(),
+            (ReadFrom::Drop, DragDropEvent::Dropped { id, .. }) => *id,
+            _ => return,
+        };
+        let limits = TransferLimits::default();
+        kept.set(Some(reader.request(id, RepresentationIndex(0), limits)));
+    });
+    let second = open(&platform, "flui second window", |_| {});
+    // The platform is not run: its delivery is bound to a handler that asks
+    // for a deadline due at every instant, as a running application's would.
+    let app = crate::owner::app_delivery::testing::AppLog::new();
+    app.answer_deadline(Some(web_time::Instant::now()));
+    let _run = crate::owner::app_delivery::testing::bind(Rc::clone(&platform.owner().app), app);
+    let _ = pump_until(|| false, Duration::from_millis(50));
+
+    let data = thread.proxy();
+    let at = screen_point(target.hwnd);
+    assert_eq!(enter(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
+    if from == ReadFrom::Entry {
+        thread.source.wait_for("fetched");
+    }
+    let offer = target.offer.borrow().clone().expect("an offer").id();
+    let read: Rc<Cell<Option<_>>> = Rc::default();
+    let found = Rc::clone(&read);
+    let finish = Rc::new(move |conclusion| {
+        let Some(mut request) = asked.take() else {
+            return;
+        };
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match std::pin::pin!(&mut request).poll(&mut context) {
+            std::task::Poll::Ready(answer) => {
+                found.set(Some(answer));
+                transfer.conclude_drop(offer, conclusion);
+            }
+            std::task::Poll::Pending => asked.set(Some(request)),
+        }
+    });
+    // From here only the drop's wait dispatches this thread's messages.
+    let (source, finishes) = (Arc::clone(&thread.source), Rc::clone(&finish));
+    second.handler.react_to_frame(move |_| {
+        source.release();
+        if let Some(conclusion) = concludes {
+            finishes(conclusion);
+        }
+    });
+    let answered = drop_on(&target.ole, &data, at, BOTH);
+    let told = thread.source.log();
+    // An offer whose source serves past its drag is settled before its target has read.
+    let done = || {
+        finish(DropConclusion::Taken);
+        let answer = read.take();
+        let has_read = answer.is_some();
+        read.set(answer);
+        has_read && transport.is_settled(offer)
+    };
+    assert!(
+        pump_until(done, Duration::from_secs(5)),
+        "the target never has its data"
+    );
+    let text = read.take().expect("the target read its data");
+    assert!(
+        matches!(&text, Ok(TransferPayload::Text(text)) if text == TEXT),
+        "{text:?}"
+    );
+    (answered, told)
+}
+
+/// A drop whose target is not done with it in the time a request has returns to its
+/// source as one that did nothing: the source takes its data back, and a move that
+/// may yet fail deletes nothing. The offer stays open past that and past its
+/// window's close, for the owner to conclude: the window's going releases nothing,
+/// and the owner's conclusion afterwards releases the drag's data object, with the
+/// provider it holds.
 fn a_drop_concluded_after_its_window_closed_releases_the_data_object() {
     let platform = WindowsPlatform::try_new().expect("platform");
     let transfer = crate::testing::data_transfer(&platform);
@@ -1820,7 +2094,7 @@ fn a_drop_concluded_after_its_window_closed_releases_the_data_object() {
     let ole = target.ole.clone();
     let at = screen_point(target.hwnd);
     assert_eq!(enter(&ole, &data, at, BOTH), DROPEFFECT_COPY);
-    assert_eq!(drop_on(&ole, &data, at, BOTH), DROPEFFECT_COPY);
+    assert_eq!(drop_on(&ole, &data, at, BOTH), DROPEFFECT_NONE);
     drop((data, ole));
     let offer = target.offer.borrow().clone().expect("an offer");
     target.host.close_now();
@@ -1829,7 +2103,7 @@ fn a_drop_concluded_after_its_window_closed_releases_the_data_object() {
         !released.get(),
         "the window's close released an offer its owner has not concluded"
     );
-    transfer.conclude_drop(offer.id());
+    transfer.conclude_drop(offer.id(), DropConclusion::Taken);
     assert!(
         released.get(),
         "the concluded offer kept the drag's data object"
@@ -2229,6 +2503,22 @@ fn ole_drag_and_drop_on_real_windows() {
             (
                 "the_drag_objects_are_bound_to_their_apartment",
                 the_drag_objects_are_bound_to_their_apartment,
+            ),
+            (
+                "a_drop_waits_for_the_data_another_thread_serves",
+                a_drop_waits_for_the_data_another_thread_serves,
+            ),
+            (
+                "a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing",
+                a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing,
+            ),
+            (
+                "a_session_accepted_while_a_drop_waits_starts_after_it",
+                a_session_accepted_while_a_drop_waits_starts_after_it,
+            ),
+            (
+                "the_users_input_waits_for_the_drop_to_return",
+                the_users_input_waits_for_the_drop_to_return,
             ),
             (
                 "a_drop_concluded_after_its_window_closed_releases_the_data_object",

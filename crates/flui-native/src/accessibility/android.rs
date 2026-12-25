@@ -30,9 +30,10 @@
 //! `FluiView` reports whether any accessibility service is enabled
 //! (`AccessibilityManager.isEnabled()`, asked as its accessibility-state
 //! listener fires, as the view enters the window and as the bridge arrives),
-//! which reaches [`ViewAccessibility::services_changed`]. While one is, a
-//! service's first question through the node provider starts the tree; when
-//! none is, the adapter drops its tree and the composition root, told on the
+//! which reaches [`ViewAccessibility::services_changed`]. As one is
+//! reported, the composition root is told and builds the whole tree, so a
+//! service's first question through the node provider finds it; when none
+//! is, the adapter drops its tree and the composition root, told on the
 //! main thread with nothing borrowed, stops building it, so a publish posts
 //! nothing. A question while none is enabled (Assist structure, the autofill
 //! framework's compatibility mode, a hover posted before the report) is
@@ -268,7 +269,7 @@ impl ViewAccessibility for NodeProvider {
         }
     }
 
-    /// TalkBack explores by touch only once it asked for the tree; the hover
+    /// TalkBack explores by touch only while a service is reported; the hover
     /// is applied on the Java main thread, after what was posted before it.
     fn explore(self: Arc<Self>, view: &Arc<JavaView>, action: i32, x: f32, y: f32) -> bool {
         if !self.shared.is_active() {
@@ -287,7 +288,7 @@ pub struct AndroidAccessibility {
     shared: Arc<BridgeShared>,
     provider: Arc<NodeProvider>,
     view: Arc<JavaView>,
-    /// Set by `detach`: a later publish only retains.
+    /// Set by `detach`: a later publish reaches no view.
     detached: AtomicBool,
 }
 
@@ -330,17 +331,18 @@ impl crate::host::WindowAccessibility for AndroidAccessibility {
 }
 
 impl PlatformAccessibility for AndroidAccessibility {
-    fn publish(&self, update: TreeUpdate) {
-        // Retained when self-contained; one published from inside the
-        // activation is its answer and goes no further (`BridgeShared::publish`).
-        let Some(update) = self.shared.publish(update) else {
+    fn publish(&self, update: &TreeUpdate) {
+        // One published from inside the activation is its answer and goes no
+        // further (`BridgeShared::publish`).
+        let Some(handed) = self.shared.publish(update) else {
             return;
         };
-        // An inactive adapter drops what it is handed, so nothing is posted;
-        // the activation reads the retained update instead.
+        // An inactive adapter drops what it is handed, so nothing is copied
+        // for it or posted.
         if self.detached.load(Ordering::Acquire) || !self.shared.is_active() {
             return;
         }
+        let update = handed.take();
         let provider = Arc::clone(&self.provider);
         self.view.post(move |env, view| {
             provider.apply(env, view, update);

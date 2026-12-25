@@ -86,7 +86,12 @@ fn stack_element(harness: &mut Harness, overlay_element: ElementId) -> ElementId
 fn layer_elements(harness: &mut Harness) -> Vec<ElementId> {
     let root = harness.root();
     let stack = stack_element(harness, root);
-    harness.children_of(stack)
+    // Each stands in a scope that says whether an opaque one covers it.
+    let scopes = harness.children_of(stack);
+    scopes
+        .into_iter()
+        .map(|scope| harness.only_child(scope))
+        .collect()
 }
 
 fn layer_count(harness: &mut Harness) -> usize {
@@ -197,7 +202,8 @@ pub(crate) fn overlay_opaque_top_entry_drops_lower_entries_entirely() {
 
 /// An overlay element that mounts while an older one still serves the same
 /// handle takes the handle over when the older one leaves: its entries are
-/// built and an insertion after the hand-over reaches it.
+/// built in the frame the older one leaves, and an insertion after the
+/// hand-over reaches it.
 ///
 /// A global key moved out of the tree keeps the old element alive until the
 /// end of the frame, after the new element mounted, which is the order a
@@ -228,12 +234,9 @@ pub(crate) fn overlay_mounted_beside_a_leaving_one_takes_its_handle_over() {
     wrapped.set(false);
     toggle.notify_listeners();
     harness.tick();
-    // The old element leaves at the end of that frame and hands the handle
-    // over; the new one builds the entries in the next.
-    harness.tick();
     assert!(
         entry.is_mounted(),
-        "the new element builds the handle's entries once the old one leaves"
+        "the new element builds the handle's entries in the frame the old one leaves"
     );
     assert!(
         first.get() >= 2,
@@ -292,7 +295,6 @@ pub(crate) fn overlay_waiters_take_the_handle_over_and_withdraw_on_leaving() {
     for shown_now in [[true, true, false], [false, true, false]] {
         shown.set(shown_now);
         toggle.notify_listeners();
-        harness.tick();
         harness.tick();
     }
     assert!(handle.is_mounted(), "the second overlay serves the handle");

@@ -1,13 +1,19 @@
 //! `TextPainter` layout and measurement: `layout`, the cached metrics it
 //! produces, and the size / baseline / overflow queries over them.
 
+use std::sync::OnceLock;
+
 use smallvec::SmallVec;
 
 use crate::typography::{InlineSpan, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
-use super::{Dropped, LayoutMetrics, LayoutSlot, TextBaseline, TextLayoutCache, TextPainter};
+use super::constraints::ShapedBox;
+use super::decor::SpanDecor;
+use super::probe::NextShaping;
+use super::{LayoutMetrics, TextBaseline, TextConstraints, TextLayoutCache, TextPainter};
+use crate::parley_text::{Dropped, GlyphFills, Purpose};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
 impl TextPainter {
@@ -17,8 +23,9 @@ impl TextPainter {
         text_ctx.fonts().key()
     }
 
-    /// Computes the text layout within the given width constraints,
-    /// measuring through `text_ctx`.
+    /// Computes the text layout within the given width constraints, in a box of any height
+    /// ([`TextMeasurement::layout`](super::TextMeasurement::layout) takes one), measuring
+    /// through `text_ctx`.
     ///
     /// A cached layout is kept while the constraints and `text_ctx`'s
     /// collection and generation are unchanged; a context over another
@@ -33,166 +40,85 @@ impl TextPainter {
         max_width: f64,
     ) -> Result<(), super::TextMeasurementError> {
         super::TextMeasurement::new(text_ctx, &super::TextSizing::fixed())
-            .layout(self, min_width, max_width)
+            .layout(self, TextConstraints::of_width(min_width, max_width))
     }
 
     pub(super) fn commit_layout(
         &mut self,
         text_ctx: &mut TextContext,
         resolved: ResolvedText,
-        min_width: f64,
-        max_width: f64,
-        shape_widths: (f32, Option<f32>),
+        constraints: TextConstraints,
+        shaped: ShapedBox,
         sizing: super::TextSizing,
     ) -> Result<(), TextLayoutError> {
         let fonts = Self::font_key(text_ctx);
-        let before = match self.layout_cache.take_dropped() {
-            Some(Dropped::Shaping(layout)) => Some(layout),
-            Some(Dropped::Buffers(layout)) => {
-                text_ctx.recycle(layout);
-                None
+        let before = match self.layout_cache.take() {
+            // Another box alone: its shaping is broken into lines again.
+            Some(cache) if cache.fonts.matches(&fonts) && cache.sizing.matches(&sizing) => {
+                // A label's lines are those a measurement left, where one asked for them.
+                let measured = cache
+                    .layout
+                    .is_label()
+                    .then(|| self.next_shaping.take_measured(&fonts, &sizing))
+                    .flatten();
+                let layout = measured.map_or(cache.layout, |probe| probe.layout);
+                Some(Dropped::Shaping(layout))
             }
-            None => None,
+            _ => self.next_shaping.take(&fonts, &sizing),
         };
+        self.next_shaping = NextShaping::default();
 
-        // One layout measures and paints: the paragraph the display list
-        // carries is built from the layout the metrics are read from.
-        let (layout, result) = text_ctx.relayout_measured(
-            &self.paragraph_spec(
-                &resolved,
-                shape_widths.0,
-                shape_widths.1,
-                LineOverflow::Enforce,
-            ),
-            before,
-        )?;
-        let metrics = Self::metrics_from(&result, min_width);
-        let root = self
-            .text
-            .as_ref()
-            .and_then(InlineSpan::style)
-            .and_then(crate::text_layout::paint_color);
-        // A fresh layout: its run colours are those of the text it shaped,
-        // and `set_text` keeps them current while the layout is cached.
-        let paragraph = layout.painted(root);
-        let decor =
-            super::decor::SpanDecor::of(resolved.spans.iter().map(|(_, style)| style.as_ref()));
+        let spec = self.paragraph_spec(&resolved, shaped);
+        let layout = text_ctx.relayout(&spec, before, Purpose::Commit)?;
+        let metrics = Self::metrics_from(&layout.metrics(), constraints.min_width);
+        let fills = self.text.as_ref().map_or_default(GlyphFills::of);
+        let decor = SpanDecor::of(
+            resolved.spans.iter().map(|(_, style)| style.as_ref()),
+            self.ellipsis_style(resolved.default_style.as_ref()),
+        );
 
-        // The intrinsic widths come from the same shaping unless an ellipsis
-        // replaced the text it shaped.
-        let (min_intrinsic_width, max_intrinsic_width) = match layout.authored_content_widths() {
-            Some(widths) => self.floored_at_ellipsis(text_ctx, &resolved, widths)?,
-            None => self.intrinsic_widths(text_ctx, &resolved)?,
-        };
-
-        self.layout_cache = LayoutSlot::Current(TextLayoutCache {
+        self.layout_cache = Some(TextLayoutCache {
             fonts,
-            sizing,
+            sizing: sizing.0,
             answers: super::sizing::leased(resolved.answers),
-            min_width,
-            max_width,
+            constraints,
             size: metrics.size,
-            alphabetic_baseline: metrics.alphabetic_baseline,
-            ideographic_baseline: metrics.ideographic_baseline,
-            did_exceed_max_lines: metrics.did_exceed_max_lines,
-            paragraph,
+            paragraph: OnceLock::new(),
             layout,
+            fills,
             decor,
-            min_intrinsic_width,
-            max_intrinsic_width,
         });
         text_ctx.keep_spans(resolved.spans);
         Ok(())
     }
 
-    /// The colour each span `text` is shaped from paints with, in shaping
-    /// order: what a layout of `text` holds as its run colours
-    /// (`crate::parley_text::span_paint_color` over the spans
-    /// [`collect_authored_spans`] gives, the root's style the default).
-    pub(super) fn span_paint_colors(text: &InlineSpan) -> SpanColors {
-        Self::paint_colors_of(text, &authored_styles(text))
-    }
-
-    /// [`Self::span_paint_colors`] over `styles`, the styles
-    /// [`authored_styles`] gives for `text`.
-    pub(super) fn paint_colors_of(
-        text: &InlineSpan,
-        styles: &[Option<crate::typography::TextStyle>],
-    ) -> SpanColors {
-        let root = text.style();
-        styles
-            .iter()
-            .map(|style| crate::parley_text::span_paint_color(style.as_ref(), root))
-            .collect::<SpanColors>()
-    }
-
-    /// Whether span colours `colors` over a root colour `root` paint alike
-    /// with `other` over `other_root`, compared relative to each root: a
-    /// span painted in its root's colour counts as `None`, as the paragraph
-    /// command paints it. Two texts that paint alike paint one cached
-    /// paragraph alike.
-    pub(super) fn paint_alike(
-        colors: &[Option<crate::styling::Color>],
-        root: Option<crate::styling::Color>,
-        other: &[Option<crate::styling::Color>],
-        other_root: Option<crate::styling::Color>,
-    ) -> bool {
-        let relative = |root: Option<crate::styling::Color>| {
-            move |color: &Option<crate::styling::Color>| color.filter(|color| Some(*color) != root)
-        };
-        colors
-            .iter()
-            .map(relative(root))
-            .eq(other.iter().map(relative(other_root)))
-    }
-
-    /// Shapes resolved typography on Parley through `text_ctx`, with the
-    /// layout's metrics read once from its lines. Every span
-    /// carries its merged style; the root's style, scaled as a span's is, is
+    /// The paragraph resolved typography is laid out from in the box `shaped`.
+    ///
+    /// Every span carries its merged style; the root's style, scaled as a span's is, is
     /// the paragraph default, so a paragraph with no run (empty text)
     /// measures the line its style would, family and line height included.
     ///
-    /// [`LineOverflow::Enforce`] applies `max_lines` and the ellipsis
-    /// (committed layout, dry size, height probes), so a dry probe measures
-    /// what `layout` paints. [`LineOverflow::IgnoreForWidthIntrinsic`]
-    /// shapes without line-count truncation so a zero-width wrap cannot erase
-    /// visible content under `max_lines` (#1085). Callers that need the
-    /// ellipsis as a width floor apply [`Self::ellipsis_width_floor`] on top.
-    pub(super) fn parley_paragraph(
-        &self,
-        text_ctx: &mut TextContext,
-        text: &ResolvedText,
-        min_width: f32,
-        max_width: Option<f32>,
-        line_overflow: LineOverflow,
-    ) -> Result<(crate::parley_text::ParagraphLayout, TextLayoutResult), TextLayoutError> {
-        text_ctx.shape_measured(&self.paragraph_spec(text, min_width, max_width, line_overflow))
-    }
-
-    /// What [`Self::parley_paragraph`] shapes.
-    fn paragraph_spec<'a>(
+    /// `max_lines` and the ellipsis cut it, so a dry probe measures what `layout`
+    /// paints; its content widths are the whole text's all the same (#1085).
+    pub(super) fn paragraph_spec<'a>(
         &'a self,
         text: &'a ResolvedText,
-        min_width: f32,
-        max_width: Option<f32>,
-        line_overflow: LineOverflow,
+        shaped: ShapedBox,
     ) -> crate::parley_text::ParagraphSpec<'a> {
-        let (max_lines, ellipsis) = match line_overflow {
-            LineOverflow::Enforce => (self.max_lines.map(|n| n as usize), self.ellipsis.as_deref()),
-            LineOverflow::IgnoreForWidthIntrinsic => (None, None),
-        };
         crate::parley_text::ParagraphSpec {
             font_weight_adjustment: self.font_weight_adjustment,
             spans: &text.spans,
             default_style: text.default_style.as_ref(),
             font_size: text.font_size,
-            max_width,
-            min_width,
+            max_width: shaped.max_width,
+            min_width: shaped.min_width,
             text_align: self.text_align,
             line_height: None,
             direction: self.text_direction.unwrap_or(TextDirection::Ltr),
-            max_lines,
-            ellipsis,
+            max_lines: self.max_lines.map(|lines| lines as usize),
+            wrap: self.wrap,
+            overflow: self.overflow,
+            max_height: shaped.max_height,
         }
     }
 
@@ -204,85 +130,7 @@ impl TextPainter {
             alphabetic_baseline: result.alphabetic_baseline,
             // Shaper-derived (descent edge of the first line).
             ideographic_baseline: result.ideographic_baseline,
-            did_exceed_max_lines: result.truncated,
         }
-    }
-
-    /// `(min, max)` intrinsic widths: the widest unbreakable run and the
-    /// single-line width, both without `max_lines` truncation (#1085) and
-    /// both floored at the ellipsis width when truncation can leave only the
-    /// ellipsis.
-    pub(super) fn intrinsic_widths(
-        &self,
-        text_ctx: &mut TextContext,
-        text: &ResolvedText,
-    ) -> Result<(f64, f64), TextLayoutError> {
-        let widths = self
-            .parley_paragraph(
-                text_ctx,
-                text,
-                0.0,
-                None,
-                LineOverflow::IgnoreForWidthIntrinsic,
-            )?
-            .0
-            .content_widths();
-        self.floored_at_ellipsis(text_ctx, text, widths)
-    }
-
-    /// `(min, max)` content widths floored at the ellipsis width when
-    /// truncation can leave only the ellipsis.
-    fn floored_at_ellipsis(
-        &self,
-        text_ctx: &mut TextContext,
-        text: &ResolvedText,
-        (min, max): (f64, f64),
-    ) -> Result<(f64, f64), TextLayoutError> {
-        let floor = self.ellipsis_width_floor(text_ctx, text)?;
-        Ok((min.max(floor), max.max(floor)))
-    }
-
-    /// Shaped width of the configured ellipsis when `max_lines` can truncate.
-    ///
-    /// Truncating layouts may commit an ellipsis-only buffer once the text
-    /// prefix is exhausted, so width intrinsics must not report a value
-    /// narrower than that ellipsis even when line-count truncation is skipped
-    /// for the main probe (#1085 follow-up).
-    fn ellipsis_width_floor(
-        &self,
-        text_ctx: &mut TextContext,
-        text: &ResolvedText,
-    ) -> Result<f64, TextLayoutError> {
-        let Some(ellipsis) = self.ellipsis.as_deref().filter(|e| !e.is_empty()) else {
-            return Ok(0.0);
-        };
-        if self.max_lines.is_none() {
-            return Ok(0.0);
-        }
-
-        // The one paragraph truncation keeps whatever the width is the
-        // ellipsis alone, and `ellipsize` styles it as the first run: shaped
-        // the same way, over the root as the paragraph default, the floor is
-        // that paragraph's width, however the runs' styles differ from the
-        // root's.
-        let first = text.spans.first().and_then(|(_, style)| style.clone());
-        let spans = vec![(ellipsis.to_string(), first)];
-        Ok(text_ctx
-            .shape_measured(&crate::parley_text::ParagraphSpec {
-                font_weight_adjustment: self.font_weight_adjustment,
-                spans: &spans,
-                default_style: text.default_style.as_ref(),
-                font_size: text.font_size,
-                max_width: None,
-                min_width: 0.0,
-                text_align: crate::typography::TextAlign::Start,
-                line_height: None,
-                direction: self.text_direction.unwrap_or(TextDirection::Ltr),
-                max_lines: None,
-                ellipsis: None,
-            })?
-            .1
-            .width)
     }
 
     // ===== Metrics =====
@@ -299,7 +147,7 @@ impl TextPainter {
     )]
     pub fn size(&self) -> Size<f64> {
         self.layout_cache
-            .current()
+            .as_ref()
             .expect("layout() must be called before accessing size")
             .size
     }
@@ -327,18 +175,45 @@ impl TextPainter {
         reason = "documented precondition: `layout()` must be called first"
     )]
     pub fn compute_distance_to_actual_baseline(&self, baseline: TextBaseline) -> f64 {
-        let cache = self
+        let metrics = self
             .layout_cache
-            .current()
-            .expect("layout() must be called before accessing baseline");
+            .as_ref()
+            .expect("layout() must be called before accessing baseline")
+            .layout
+            .metrics();
 
         match baseline {
-            TextBaseline::Alphabetic => cache.alphabetic_baseline,
-            TextBaseline::Ideographic => cache.ideographic_baseline,
+            TextBaseline::Alphabetic => metrics.alphabetic_baseline,
+            TextBaseline::Ideographic => metrics.ideographic_baseline,
         }
     }
 
-    /// Returns whether the text exceeded the maximum number of lines.
+    /// How much lower a text of one style has to stand for its first glyph to be where a line of the face
+    /// that draws it has it: nothing where the first family of the text draws it, less than
+    /// nothing where that one sits lower.
+    ///
+    /// Characters of several faces share the baseline of the first family's line, as words do. A
+    /// symbol that is shown alone, such as an icon, has no neighbour to line up with, and is
+    /// centred by its own face.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](Self::layout) has not been called.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "documented precondition: `layout()` must be called first"
+    )]
+    pub fn first_glyph_drop(&self) -> f64 {
+        let cache = self
+            .layout_cache
+            .as_ref()
+            .expect("layout() must be called before accessing first_glyph_drop");
+        f64::from(cache.layout.first_glyph_drop())
+    }
+
+    /// Whether some of the text is not shown: lines past the most it keeps, or what
+    /// an ellipsis stands for ([`hidden_text`](Self::hidden_text)).
     ///
     /// # Panics
     ///
@@ -350,27 +225,50 @@ impl TextPainter {
     )]
     pub fn did_exceed_max_lines(&self) -> bool {
         self.layout_cache
-            .current()
+            .as_ref()
             .expect("layout() must be called before accessing did_exceed_max_lines")
-            .did_exceed_max_lines
+            .layout
+            .metrics()
+            .truncated
+    }
+
+    /// Whether some of the text stands outside a box of `size` whose top left corner is the
+    /// text's own: a line wider or higher than the box, or the background of a span behind the
+    /// white space a line ends with. What an ellipsis stands for is not laid out, so a text it
+    /// cuts to the box stands in it.
+    ///
+    /// Whoever gives a [`TextOverflow`](crate::typography::TextOverflow) other than `Visible`
+    /// clips such a text to its box.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](Self::layout) has not been called.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "documented precondition: `layout()` must be called first"
+    )]
+    pub fn overflows(&self, size: Size<f64>) -> bool {
+        let cache = self
+            .layout_cache
+            .as_ref()
+            .expect("layout() must be called before accessing overflows");
+        let painted = cache.decor.as_deref().is_some_and(SpanDecor::fills);
+        !cache.layout.stands_in(size, painted)
     }
 
     // ===== Intrinsic dimensions =====
     //
-    // Transient measurements that do NOT touch `layout_cache`, so a
+    // Transient measurements: they leave the committed layout alone, so a
     // parent may probe intrinsics without disturbing the painter's
-    // committed layout. Width intrinsics reshape without max_lines
-    // truncation, then floor at the ellipsis width when truncation can
-    // leave only the ellipsis; height / dry probes keep full overflow.
+    // layout. The widths are the whole text's, whatever `max_lines` keeps,
+    // the least with room for an ellipsis; height and dry probes are cut as a layout is.
     // Returns 0 when no text is set.
 
     /// The width the text wants with no line wrapping — its single-line
     /// width.
     ///
-    /// Skips `max_lines` truncation so the probe measures shaped content
-    /// (#1085). When an ellipsis is configured with `max_lines`, the result
-    /// is floored at the ellipsis width so intrinsic sizing cannot under-
-    /// allocate a truncating layout.
+    /// The whole text's, whatever `max_lines` keeps (#1085).
     ///
     /// Returns the precomputed value from the layout cache when it was
     /// measured against `text_ctx`'s fonts (O(1) after `layout()`).
@@ -386,11 +284,9 @@ impl TextPainter {
     /// width of its widest unbreakable run, found by wrapping at every
     /// opportunity.
     ///
-    /// Skips `max_lines` truncation so a zero-width wrap probe cannot
-    /// erase visible text (#1085). When an ellipsis is configured with
-    /// `max_lines`, the result is floored at the ellipsis width — truncating
-    /// layouts may commit an ellipsis-only buffer once the prefix is
-    /// exhausted.
+    /// The whole text's, whatever `max_lines` keeps (#1085). Where an ellipsis may
+    /// stand for some of the text the width has room for it, or for the text on one
+    /// line where that is narrower.
     ///
     /// Returns the precomputed value from the layout cache when it was
     /// measured against `text_ctx`'s fonts (O(1) after `layout()`).
@@ -414,7 +310,7 @@ impl TextPainter {
     }
 
     /// The size the text would take under the given width constraints,
-    /// without committing to `layout_cache` (a dry layout). Returns `Size::ZERO` when no text
+    /// without committing to one (a dry layout). Returns `Size::ZERO` when no text
     /// is set.
     pub fn dry_size(
         &self,
@@ -423,12 +319,11 @@ impl TextPainter {
         max_width: f64,
     ) -> Result<Size<f64>, super::TextMeasurementError> {
         super::TextMeasurement::new(text_ctx, &super::TextSizing::fixed())
-            .dry_size(self, min_width, max_width)
+            .dry_size(self, TextConstraints::of_width(min_width, max_width))
     }
 
     /// Where the first baseline of the given kind would sit after a dry
-    /// layout under the width constraints, without touching
-    /// `layout_cache`.
+    /// layout under the width constraints, leaving the committed layout alone.
     pub fn dry_baseline(
         &self,
         text_ctx: &mut TextContext,
@@ -436,18 +331,16 @@ impl TextPainter {
         max_width: f64,
         baseline: TextBaseline,
     ) -> Result<Option<f64>, super::TextMeasurementError> {
-        super::TextMeasurement::new(text_ctx, &super::TextSizing::fixed())
-            .dry_baseline(self, min_width, max_width, baseline)
+        super::TextMeasurement::new(text_ctx, &super::TextSizing::fixed()).dry_baseline(
+            self,
+            TextConstraints::of_width(min_width, max_width),
+            baseline,
+        )
     }
 }
 
-/// Each shaped span's text and merged style, in shaping order; one span,
-/// the common paragraph, sits inline.
+/// Each shaped span's text and merged style, in shaping order.
 pub(super) use crate::text_layout::AuthoredSpans;
-
-/// The spans [`AuthoredSpans`] takes room for when it leaves its inline
-/// span, the room a `Vec`'s first push takes.
-const FIRST_SPILL: usize = 4;
 
 /// Owned typography shared by a measurement's committed and transient shapes.
 /// It never replaces the painter's authored span tree or crosses measurements.
@@ -456,29 +349,6 @@ pub(super) struct ResolvedText {
     pub(super) default_style: Option<TextStyle>,
     pub(super) font_size: f32,
     pub(super) answers: super::sizing::ResolvedSizes,
-}
-
-pub(super) fn shaping_widths(
-    min_width: f64,
-    max_width: f64,
-) -> Result<(f32, Option<f32>), TextLayoutError> {
-    let min_width = crate::text_layout::error::width(min_width)?;
-    let max_width = if max_width == f64::INFINITY {
-        None
-    } else {
-        Some(crate::text_layout::error::width(max_width)?)
-    };
-    Ok((min_width, max_width))
-}
-
-/// Whether line-count / ellipsis truncation runs during a metrics probe.
-///
-/// Width intrinsics deliberately skip truncation (#1085); layout and dry
-/// probes keep it so paint and measurement agree.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum LineOverflow {
-    Enforce,
-    IgnoreForWidthIntrinsic,
 }
 
 /// Flattens an [`InlineSpan`] tree into per-run `(text, merged style)`
@@ -511,11 +381,6 @@ pub(super) fn collect_authored_spans(span: &InlineSpan, spare: AuthoredSpans) ->
             kept_text.push_str(text);
             kept_style.clone_from(style);
         } else {
-            // Leaving the inline span, take room for `FIRST_SPILL` spans, so
-            // past it the spans grow to 4, 8, 16 and on as a `Vec`'s do.
-            if out.len() == out.inline_size() {
-                out.reserve_exact(FIRST_SPILL - out.len());
-            }
             out.push((text.to_owned(), style.clone()));
         }
         collected += 1;
@@ -535,10 +400,6 @@ pub(super) fn authored_styles(span: &InlineSpan) -> SpanStyles {
 
 /// The merged styles of a paragraph's shaped spans, in shaping order.
 pub(super) type SpanStyles = SmallVec<[Option<TextStyle>; 1]>;
-
-/// The colour each of a paragraph's shaped spans paints with, in shaping
-/// order; up to two sit inline.
-pub(super) type SpanColors = SmallVec<[Option<crate::styling::Color>; 2]>;
 
 /// Visits each shaped span of `span` in document order with its text and
 /// its style merged over its ancestors'; a placeholder is visited as
@@ -593,24 +454,6 @@ mod tests {
 
     fn texts(spans: &AuthoredSpans) -> Vec<&str> {
         spans.iter().map(|(text, _)| text.as_str()).collect()
-    }
-
-    /// One span sits inline; leaving it takes room for four, as a `Vec`'s
-    /// first push does, and past four the room doubles.
-    #[test]
-    fn authored_spans_keep_one_inline_and_then_grow_as_a_vec_does() {
-        for (spans, room) in [(1, 1), (2, 4), (4, 4), (5, 8)] {
-            let mut root = TextSpan::new("a");
-            for _ in 1..spans {
-                root = root.with_child(TextSpan::new(" b"));
-            }
-            let collected = collect_authored_spans(&InlineSpan::from(root), AuthoredSpans::new());
-            assert_eq!(
-                (collected.len(), collected.spilled(), collected.capacity()),
-                (spans, spans > 1, room),
-                "{spans} spans"
-            );
-        }
     }
 
     /// Spans collected into spare ones are the spans a fresh collection gives,
@@ -669,10 +512,15 @@ mod tests {
         );
         let long: InlineSpan = TextSpan::new("a".repeat(limit + 1)).into();
         ctx.keep_spans(collect_authored_spans(&long, AuthoredSpans::new()));
-        assert!(
-            ctx.spare_spans().is_empty(),
-            "a long text's room is not kept"
-        );
+        let kept = ctx.spare_spans();
+        assert!(kept.is_empty(), "a long text's room is not kept");
+        assert_eq!(kept.capacity(), 4, "the room of its spans is");
+        let mut many = TextSpan::new("a".repeat(limit));
+        for _ in 0..8 {
+            many = many.with_child(TextSpan::new("b"));
+        }
+        ctx.keep_spans(collect_authored_spans(&many.into(), AuthoredSpans::new()));
+        assert_eq!(ctx.spare_spans().capacity(), 4, "of a few, not of many");
     }
 
     /// A reclaim drops the spare spans with the rest of the scratch buffers.
@@ -681,7 +529,7 @@ mod tests {
         let mut ctx = TextContext::new(&FontCollection::new());
         ctx.keep_spans(collect_authored_spans(&three_spans(), AuthoredSpans::new()));
         ctx.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
-        assert!(ctx.spare_spans().is_empty());
+        assert!(ctx.spare_spans().is_empty(), "a reclaim keeps none");
     }
 
     /// A dry size is at least the minimum width it is asked at, as a layout's.

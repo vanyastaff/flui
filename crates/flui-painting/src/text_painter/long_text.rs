@@ -1,0 +1,565 @@
+//! [`LongTextPainter`]: lays a text of many paragraphs out in blocks of them, so
+//! that an edit lays out the blocks it touches and a viewport paints the ones it
+//! shows (ADR-0492).
+//!
+//! - `cut`: where a text may be cut, and how it is.
+//! - `blocks`: the blocks with their layouts, and where each lies in the text.
+//! - `query`: caret, selection, hit-test, line and word queries.
+//! - `paint`: the blocks in view, drawn as one paragraph is.
+
+mod blocks;
+mod cut;
+mod paint;
+mod query;
+
+use flui_foundation::geometry::Size;
+use flui_foundation::{TextDirection, TextEdit};
+
+pub use query::LineLayouts;
+
+use blocks::{Block, Blocks};
+
+use super::constraints::shaping_widths;
+use super::measurement::prepare;
+use super::sizing::{Policy, leased};
+use super::{
+    Invalidation, TextBaseline, TextMeasurement, TextMeasurementError, TextPainter,
+    TextResolvedSize, TextSizing,
+};
+use crate::parley_text::{Dropped, ParagraphLayout, ParagraphSpec};
+use crate::text_layout::{FontsKey, TextContext, TextLayoutError};
+use crate::typography::{InlineSpan, TextAlign, TextOverflow, TextSpan, TextStyle};
+
+/// Lays out and paints a text of one style that may be long and is edited: what
+/// a field of many lines holds.
+///
+/// It answers what a [`TextPainter`] answers over the same text and paints the
+/// same glyphs, and what it costs differs. The text is cut into blocks, each a
+/// few whole paragraphs in one layout. [`set_text`](Self::set_text) finds the one
+/// stretch that differs and the next [`layout`](Self::layout) lays out the
+/// blocks it touches, whatever the length of the text; the others keep
+/// their layouts and what was painted of them. [`paint`](Self::paint) records
+/// the blocks in view.
+///
+/// Every block is laid out, in view or not, so the height, a caret and a line are
+/// exact everywhere in the text.
+///
+/// One thing may differ: a character of no script (a digit, a space, a mark) that
+/// begins a paragraph after one in another script is shaped in the script of its
+/// own block, where a font has glyphs for it by script (ADR-0492 §1).
+///
+/// A text it does not serve is a [`TextPainter`]'s: spans of several styles,
+/// placeholders, a line limit, an ellipsis.
+#[derive(Debug)]
+pub struct LongTextPainter {
+    text: String,
+    style: TextStyle,
+    text_align: TextAlign,
+    text_direction: TextDirection,
+    /// An authored authority replaces presentation inheritance, including fixed.
+    text_sizing: Option<TextSizing>,
+    font_weight_adjustment: i32,
+    blocks: Blocks,
+    laid: Laid,
+    /// A layout an edit dropped, whose buffers the next layout builds into.
+    spare: Option<ParagraphLayout>,
+}
+
+/// What the blocks' layouts are good for.
+#[derive(Debug, Default)]
+enum Laid {
+    /// Nothing: what shapes them has changed, or a layout ended half way.
+    #[default]
+    No,
+    /// The blocks that have one were laid out as said; an edit has left others
+    /// without, so no query may read them.
+    InPart(LaidAs),
+    /// Every block has one, and the text is this large.
+    Whole(LaidAs, Size<f64>),
+}
+
+/// What the blocks were laid out with, the same for all.
+#[derive(Debug)]
+struct LaidAs {
+    /// The collection the layouts were shaped on and its generation.
+    fonts: FontsKey,
+    sizing: Policy,
+    resolved: Resolved,
+    /// The width their lines are broken at.
+    max_width: Option<f32>,
+}
+
+impl LaidAs {
+    fn stands_for(&self, fonts: &FontsKey, sizing: &TextSizing) -> bool {
+        self.fonts.matches(fonts) && self.sizing.matches(sizing)
+    }
+}
+
+/// The text's style under one sizing authority.
+#[derive(Debug)]
+struct Resolved {
+    /// The style a block is shaped with, in the colour it was resolved in: a recolour leaves it
+    /// and every block as they are, and the blocks are painted in the painter's own.
+    style: Option<TextStyle>,
+    font_size: f32,
+    /// Live resolved answers remain authoritative after warm-cache eviction.
+    answers: Box<[TextResolvedSize]>,
+}
+
+/// The widths a block is laid out at: the least its box is wide, and the most
+/// its lines are.
+type Widths = (f32, Option<f32>);
+
+impl LongTextPainter {
+    /// A painter of `text` in `style`, whose paragraphs read in `direction`.
+    #[must_use]
+    pub fn new(text: impl Into<String>, style: TextStyle, direction: TextDirection) -> Self {
+        let text = text.into();
+        Self {
+            blocks: Blocks::of(&text),
+            text,
+            style,
+            text_align: TextAlign::Start,
+            text_direction: direction,
+            text_sizing: None,
+            font_weight_adjustment: 0,
+            laid: Laid::No,
+            spare: None,
+        }
+    }
+
+    // ===== Getters =====
+
+    /// The text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The text's style, as it was authored.
+    #[must_use]
+    pub fn style(&self) -> &TextStyle {
+        &self.style
+    }
+
+    /// The text alignment.
+    #[must_use]
+    pub fn text_align(&self) -> TextAlign {
+        self.text_align
+    }
+
+    /// The base direction of every paragraph.
+    #[must_use]
+    pub fn text_direction(&self) -> TextDirection {
+        self.text_direction
+    }
+
+    /// The authored authority override; absent values inherit at measurement.
+    #[must_use]
+    pub fn text_sizing(&self) -> Option<&TextSizing> {
+        self.text_sizing.as_ref()
+    }
+
+    /// The signed adjustment used to resolve authored weights for shaping.
+    #[must_use]
+    pub const fn font_weight_adjustment(&self) -> i32 {
+        self.font_weight_adjustment
+    }
+
+    /// Whether [`layout`](Self::layout) has run since the text or a setting last
+    /// changed: whether the queries, which panic without it, may be asked.
+    #[must_use]
+    pub fn has_layout(&self) -> bool {
+        matches!(self.laid, Laid::Whole(..))
+    }
+
+    // ===== Setters =====
+
+    /// Sets the text. A change is a [`Layout`](Invalidation::Layout) of the
+    /// blocks it touches: the painter has no layout until the next
+    /// [`layout`](Self::layout), and that one keeps the others.
+    pub fn set_text(&mut self, text: &str) -> Invalidation {
+        let Some(edit) = TextEdit::between(&self.text, text) else {
+            return Invalidation::None;
+        };
+        // The blocks are read and laid out from again only once they are cut to
+        // the new text: there is no layout until then.
+        let laid = std::mem::take(&mut self.laid);
+        let inserted = edit.removed.start..edit.removed.start + edit.inserted;
+        self.text
+            .replace_range(edit.removed.clone(), &text[inserted]);
+        if let Some(dropped) = self.blocks.edit(&self.text, &edit) {
+            self.spare = Some(dropped);
+        }
+        self.laid = match laid {
+            Laid::Whole(with, _) | Laid::InPart(with) => Laid::InPart(with),
+            Laid::No => Laid::No,
+        };
+        Invalidation::Layout
+    }
+
+    /// Sets the style of the whole text and reports what that invalidates: a
+    /// colour, a background, a shadow or a decoration is painted over the
+    /// layouts there are, and anything else lays every block out.
+    pub fn set_style(&mut self, style: TextStyle) -> Invalidation {
+        if self.style == style {
+            return Invalidation::None;
+        }
+        let shapes_alike = self.style.layout_affecting_eq(&style);
+        self.style = style;
+        if shapes_alike {
+            self.blocks.repaint();
+            return Invalidation::Paint;
+        }
+        self.laid = Laid::No;
+        Invalidation::Layout
+    }
+
+    /// Sets the text alignment.
+    pub fn set_text_align(&mut self, align: TextAlign) -> Invalidation {
+        if self.text_align == align {
+            return Invalidation::None;
+        }
+        self.text_align = align;
+        self.laid = Laid::No;
+        Invalidation::Layout
+    }
+
+    /// Sets the base direction of every paragraph.
+    pub fn set_text_direction(&mut self, direction: TextDirection) -> Invalidation {
+        if self.text_direction == direction {
+            return Invalidation::None;
+        }
+        self.text_direction = direction;
+        self.laid = Laid::No;
+        Invalidation::Layout
+    }
+
+    /// Replaces the inherited numeric sizing, or restores inheritance with `None`.
+    pub fn set_text_sizing(&mut self, sizing: Option<TextSizing>) -> Invalidation {
+        let changed = self.text_sizing != sizing;
+        // Same-capture attempt views change ownership, not glyph geometry.
+        self.text_sizing = sizing;
+        if !changed {
+            return Invalidation::None;
+        }
+        self.laid = Laid::No;
+        Invalidation::Layout
+    }
+
+    /// Changes the resolved weight policy.
+    pub fn set_font_weight_adjustment(&mut self, adjustment: i32) -> Invalidation {
+        if self.font_weight_adjustment == adjustment {
+            return Invalidation::None;
+        }
+        self.font_weight_adjustment = adjustment;
+        self.laid = Laid::No;
+        Invalidation::Layout
+    }
+
+    // ===== Layout =====
+
+    /// Lays the text out within the given width constraints.
+    ///
+    /// A block keeps its layout while its text, the settings and `measurement`'s
+    /// fonts and sizing are the ones it was laid out with. At another width the
+    /// lines it moves are added up from its shaping, and broken again where sums do
+    /// not tell them (ADR-0491).
+    ///
+    /// A failed layout leaves the painter without one, and the next lays every
+    /// block out.
+    pub fn layout(
+        &mut self,
+        measurement: &mut TextMeasurement<'_>,
+        min_width: f64,
+        max_width: f64,
+    ) -> Result<(), TextMeasurementError> {
+        measurement.context.note_lent();
+        let sizing = measurement.sizing.selected(self.text_sizing.as_ref());
+        let fonts = TextPainter::font_key(measurement.context);
+        // Taken for the time of the layout: where it ends early, by an error or a
+        // panic, the blocks are in no state to be read.
+        let laid_as = match std::mem::take(&mut self.laid) {
+            Laid::Whole(with, _) | Laid::InPart(with) => Some(with),
+            Laid::No => None,
+        }
+        .filter(|with| with.stands_for(&fonts, &sizing));
+        let kept = laid_as.is_some();
+        let (least, most) = shaping_widths(min_width, max_width)?;
+        let mut laid_as = if let Some(with) = laid_as {
+            sizing.retain_resolved(&with.resolved.answers);
+            with
+        } else {
+            let resolved = self.resolve(measurement.context, &sizing)?;
+            LaidAs {
+                fonts,
+                sizing: sizing.0,
+                resolved,
+                max_width: most,
+            }
+        };
+
+        let context = &mut *measurement.context;
+        let mut shaper = Shaper {
+            text: &self.text,
+            resolved: &laid_as.resolved,
+            text_align: self.text_align,
+            text_direction: self.text_direction,
+            font_weight_adjustment: self.font_weight_adjustment,
+            span: [(String::new(), None)],
+            room: self.spare.take(),
+        };
+        let last = self.blocks.all().len() - 1;
+        // The widest line, over every block, is how wide the box is that aligns
+        // them all, and it is known once each has its lines. They are laid out in
+        // the box that the lines measured last ask for, which is the right one
+        // unless the widest is new or gone.
+        let same_lines = laid_as.max_width == most;
+        let guess = self.widest(least);
+        for (index, block) in self.blocks.all_mut().iter_mut().enumerate() {
+            if !kept && let Some(stale) = block.laid.take() {
+                shaper.room = Some(stale.layout);
+            }
+            if same_lines && block.laid.is_some() {
+                continue;
+            }
+            shaper.bring(context, block, (guess, most), index == last)?;
+        }
+        let box_width = self.widest(least);
+        // A block that is in this box already stays as it is, and so do all whose
+        // lines no box places.
+        let placed = self
+            .blocks
+            .all()
+            .iter()
+            .find_map(|block| block.laid.as_ref())
+            .is_some_and(|laid| laid.layout.is_placed_in_box());
+        if placed {
+            for (index, block) in self.blocks.all_mut().iter_mut().enumerate() {
+                shaper.bring(context, block, (box_width, most), index == last)?;
+                block.place_read_lines();
+            }
+        }
+        self.blocks.place();
+
+        laid_as.max_width = most;
+        let size = Size::new(
+            f64::from(box_width).max(min_width),
+            self.blocks.all()[last].bottom(),
+        );
+        self.laid = Laid::Whole(laid_as, size);
+        Ok(())
+    }
+
+    /// The width of a box at least `least` wide that holds every line laid out.
+    fn widest(&self, least: f32) -> f32 {
+        self.blocks
+            .all()
+            .iter()
+            .map(Block::reach)
+            .fold(least, f32::max)
+    }
+
+    /// The text's style and size under `sizing`.
+    fn resolve(
+        &self,
+        context: &mut TextContext,
+        sizing: &TextSizing,
+    ) -> Result<Resolved, TextMeasurementError> {
+        let root = InlineSpan::from(TextSpan::styled("", self.style.clone()));
+        let resolved = prepare(&root, sizing, context.spare_spans())?;
+        context.keep_spans(resolved.spans);
+        Ok(Resolved {
+            style: resolved.default_style,
+            font_size: resolved.font_size,
+            answers: leased(resolved.answers),
+        })
+    }
+
+    // ===== Measurement that commits nothing =====
+
+    /// Asks `visit` for each of `blocks`, measured as a layout at `widths` would:
+    /// from its layout where it has one that such a layout would keep, and from one
+    /// made for the question otherwise.
+    fn measure_blocks(
+        &self,
+        measurement: &mut TextMeasurement<'_>,
+        widths: Option<Widths>,
+        blocks: std::ops::Range<usize>,
+        mut visit: impl FnMut(&ParagraphLayout),
+    ) -> Result<(), TextMeasurementError> {
+        measurement.context.note_lent();
+        let sizing = measurement.sizing.selected(self.text_sizing.as_ref());
+        let fonts = TextPainter::font_key(measurement.context);
+        let kept = match &self.laid {
+            Laid::Whole(with, _) | Laid::InPart(with) => {
+                Some(with).filter(|with| with.stands_for(&fonts, &sizing))
+            }
+            Laid::No => None,
+        };
+        let fresh;
+        let resolved = if let Some(with) = kept {
+            sizing.retain_resolved(&with.resolved.answers);
+            &with.resolved
+        } else {
+            fresh = self.resolve(measurement.context, &sizing)?;
+            &fresh
+        };
+        // Content widths are the same whatever width the lines were broken at.
+        let reads = kept.is_some_and(|with| widths.is_none_or(|(_, most)| with.max_width == most));
+        let widths = widths.unwrap_or((0.0, None));
+        let mut shaper = Shaper {
+            text: &self.text,
+            resolved,
+            text_align: self.text_align,
+            text_direction: self.text_direction,
+            font_weight_adjustment: self.font_weight_adjustment,
+            span: [(String::new(), None)],
+            room: None,
+        };
+        let last = self.blocks.all().len() - 1;
+        for index in blocks {
+            let block = &self.blocks.all()[index];
+            if let Some(laid) = block.laid.as_ref().filter(|_| reads) {
+                visit(&laid.layout);
+                continue;
+            }
+            let mut layout = shaper.lay_out(measurement.context, block, widths, None)?;
+            layout.leave_last_line_out(index != last);
+            visit(&layout);
+            shaper.room = Some(layout);
+        }
+        Ok(())
+    }
+
+    /// The narrowest and the widest width the text takes: its widest unbreakable
+    /// run, and its widest paragraph on one line.
+    pub fn intrinsic_widths(
+        &self,
+        measurement: &mut TextMeasurement<'_>,
+    ) -> Result<(f64, f64), TextMeasurementError> {
+        let (mut min, mut max) = (0.0_f64, 0.0_f64);
+        self.measure_blocks(measurement, None, 0..self.blocks.all().len(), |layout| {
+            let (narrow, wide) = layout.content_widths();
+            (min, max) = (min.max(narrow), max.max(wide));
+        })?;
+        Ok((min, max))
+    }
+
+    /// The size a [`layout`](Self::layout) at these constraints would give, with
+    /// the one there is left as it is.
+    pub fn dry_size(
+        &self,
+        measurement: &mut TextMeasurement<'_>,
+        min_width: f64,
+        max_width: f64,
+    ) -> Result<Size<f64>, TextMeasurementError> {
+        let widths = shaping_widths(min_width, max_width)?;
+        let (mut reach, mut heights) = (widths.0, 0.0);
+        self.measure_blocks(
+            measurement,
+            Some(widths),
+            0..self.blocks.all().len(),
+            |layout| {
+                reach = reach.max(layout.reach());
+                heights += layout.metrics().height;
+            },
+        )?;
+        Ok(Size::new(f64::from(reach).max(min_width), heights))
+    }
+
+    /// The first baseline a [`layout`](Self::layout) at these constraints would
+    /// give, with the one there is left as it is.
+    pub fn dry_baseline(
+        &self,
+        measurement: &mut TextMeasurement<'_>,
+        min_width: f64,
+        max_width: f64,
+        baseline: TextBaseline,
+    ) -> Result<f64, TextMeasurementError> {
+        let widths = shaping_widths(min_width, max_width)?;
+        let mut first = 0.0;
+        self.measure_blocks(measurement, Some(widths), 0..1, |layout| {
+            first = first_baseline(layout, baseline);
+        })?;
+        Ok(first)
+    }
+}
+
+/// Where `layout`'s first line has its `baseline`.
+fn first_baseline(layout: &ParagraphLayout, baseline: TextBaseline) -> f64 {
+    let metrics = layout.metrics();
+    match baseline {
+        TextBaseline::Alphabetic => metrics.alphabetic_baseline,
+        TextBaseline::Ideographic => metrics.ideographic_baseline,
+    }
+}
+
+/// Lays blocks of one text out, all as the same settings say.
+struct Shaper<'a> {
+    text: &'a str,
+    resolved: &'a Resolved,
+    text_align: TextAlign,
+    text_direction: TextDirection,
+    font_weight_adjustment: i32,
+    /// The one span a block is shaped from, whose room every block's text takes
+    /// in turn.
+    span: [(String, Option<TextStyle>); 1],
+    /// A layout nothing reads any more, whose buffers the next block is shaped into.
+    room: Option<ParagraphLayout>,
+}
+
+impl Shaper<'_> {
+    /// Lays `block`, the text's `last` or not, out at `widths`: anew where it has
+    /// no layout, and otherwise only where they move its lines.
+    fn bring(
+        &mut self,
+        context: &mut TextContext,
+        block: &mut Block,
+        widths: Widths,
+        last: bool,
+    ) -> Result<(), TextLayoutError> {
+        if block.move_to_widths(widths, last) {
+            return Ok(());
+        }
+        let before = block.laid.take().map(|laid| laid.layout);
+        let layout = self.lay_out(context, block, widths, before)?;
+        block.take(layout, last);
+        Ok(())
+    }
+
+    /// `block`'s text laid out at `(least, most)`, from `before` where that is its
+    /// layout at other widths. Every line is in it.
+    fn lay_out(
+        &mut self,
+        context: &mut TextContext,
+        block: &Block,
+        (min_width, max_width): Widths,
+        before: Option<ParagraphLayout>,
+    ) -> Result<ParagraphLayout, TextLayoutError> {
+        let text = &mut self.span[0].0;
+        text.clear();
+        text.push_str(&self.text[block.text()]);
+        context.relayout_unshared(
+            &ParagraphSpec {
+                spans: &self.span,
+                default_style: self.resolved.style.as_ref(),
+                font_size: self.resolved.font_size,
+                font_weight_adjustment: self.font_weight_adjustment,
+                max_width,
+                min_width,
+                text_align: self.text_align,
+                line_height: None,
+                direction: self.text_direction,
+                max_lines: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
+            },
+            before.map(Dropped::Shaping).or_else(|| {
+                let room = self.room.take()?;
+                Some(Dropped::Buffers(room.into_buffers()))
+            }),
+        )
+    }
+}

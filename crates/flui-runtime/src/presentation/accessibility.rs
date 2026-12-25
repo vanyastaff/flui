@@ -13,7 +13,9 @@ use flui_interaction::pointer::{TapRegionMember, TapRegionScopeMark};
 use flui_platform::PlatformWindow;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_semantics::platform::PlatformAccessibility;
-use flui_semantics::{SemanticsAction, SemanticsActionError, SemanticsActionRequest};
+use flui_semantics::{
+    ActionOutcome, SemanticsAction, SemanticsActionError, SemanticsActionRequest,
+};
 use smallvec::SmallVec;
 
 use super::{PresentationLifecycle, PresentationState};
@@ -63,7 +65,7 @@ impl PresentationState {
             owner.set_semantics_update_callback(Rc::new(
                 move |update: &flui_semantics::TreeUpdate| {
                     if let Some(bridge) = publish_bridge.upgrade() {
-                        bridge.publish(update.clone());
+                        bridge.publish(update);
                     }
                 },
             ));
@@ -188,7 +190,9 @@ impl PresentationState {
     ///    render ancestry of the resolved node in both directions. No region stops it.
     /// 4. A presentation a region's callback closed refuses the action: the resolved handler
     ///    is dropped and runs nothing.
-    /// 5. The handler runs, with the pipeline free.
+    /// 5. The handler runs, with the pipeline free, and its answer, whether what was asked for is
+    ///    so, is the door's. One that does not take the arguments of the call did nothing, and
+    ///    refuses it with [`SemanticsActionError::WrongArguments`].
     ///
     /// The first panic of the regions' callbacks and the handler resumes after the handler
     /// ran, so a region that panics changes neither who is told nor whether the handler runs.
@@ -203,7 +207,7 @@ impl PresentationState {
     pub(crate) fn dispatch_semantics_action(
         &self,
         request: SemanticsActionRequest,
-    ) -> Result<(), SemanticsActionError> {
+    ) -> Result<ActionOutcome, SemanticsActionError> {
         if self.refuses_actions() {
             return Err(SemanticsActionError::PresentationClosed);
         }
@@ -217,6 +221,8 @@ impl PresentationState {
              drain_commands runs only at a frame boundary, so nothing should still hold it \
              checked out here"
         );
+        self.semantics_actions
+            .set(self.semantics_actions.get().saturating_add(1));
         let mut first = if activation.is_activation() {
             self.tell_tap_regions(activation, invocation.render_object())
         } else {
@@ -233,9 +239,10 @@ impl PresentationState {
             reason = "ADR-0424 §6: the one door that invokes a resolved action, after the tap \
                       regions heard it"
         )]
-        let _: Option<()> = first.contain(|| invocation.invoke());
+        let did = first.contain(|| invocation.invoke());
         first.resume();
-        Ok(())
+        // A panic of the handler is on its way up by now.
+        Ok(did.unwrap_or(Ok(ActionOutcome::NotPerformed))?)
     }
 
     /// Whether this presentation has begun closing, so that an action reaches no handler.

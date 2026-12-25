@@ -184,9 +184,11 @@ pub(crate) fn draw_label(
             line_height: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: flui_painting::typography::TextOverflow::Visible,
+            max_height: None,
         })?
-        .to_shaped(None);
+        .to_shaped();
     canvas.draw_paragraph(&Arc::new(paragraph), at, color);
     Ok(())
 }
@@ -228,8 +230,12 @@ mod tests {
                 DrawOp::Paragraph {
                     paragraph,
                     offset,
-                    color,
-                } => (paragraph.text().to_owned(), *offset, *color),
+                    fill,
+                } => (
+                    paragraph.text().to_owned(),
+                    *offset,
+                    fill.color().expect("the readout is of one colour"),
+                ),
                 other => {
                     panic!("the readout records only paragraphs after the background: {other:?}")
                 }
@@ -332,10 +338,12 @@ mod tests {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("the reference paragraph fixture has valid layout inputs")
-            .to_shaped(None)
+            .to_shaped()
         };
         let mut given = TextContext::new(&FontCollection::new());
         let mut other = TextContext::new(&FontCollection::new());

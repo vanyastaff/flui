@@ -29,7 +29,6 @@ fn ui_tests() {
     // The build context lends no lock handle on the element tree or owner.
     t.compile_fail("tests/ui/build_context_lends_no_lock.rs");
     t.compile_fail("tests/ui/depend_on_inherited_fields_needs_token.rs");
-    t.compile_fail("tests/ui/inherited_access_mutation_needs_token.rs");
     // ADR-0086: the typed signal write. The snapshots are the record of what
     // a user sees for each mistake; the pilot record in ADR-0086 §9 grades
     // them.

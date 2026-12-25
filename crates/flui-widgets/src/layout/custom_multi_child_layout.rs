@@ -4,6 +4,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderCustomMultiChildLayoutBox;
 use flui_rendering::delegates::MultiChildLayoutDelegate;
 use flui_rendering::parent_data::MultiChildLayoutParentData;
@@ -18,14 +19,17 @@ use crate::support::generic_render_view_element;
 pub struct LayoutId {
     id: String,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl LayoutId {
     /// Marks `child` with a layout identifier.
+    #[track_caller]
     pub fn new(id: impl Into<String>, child: impl IntoView) -> Self {
         Self {
             id: id.into(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -67,7 +71,7 @@ impl ParentDataView for LayoutId {
     }
 }
 
-impl_parent_data_view!(LayoutId);
+impl_parent_data_view!(LayoutId, site = site);
 
 /// A widget that sizes and positions multiple children using a layout delegate.
 ///
@@ -77,14 +81,17 @@ impl_parent_data_view!(LayoutId);
 pub struct CustomMultiChildLayout<C = Vec<BoxedView>> {
     delegate: Rc<dyn MultiChildLayoutDelegate>,
     children: C,
+    site: CreationSite,
 }
 
 impl<C> CustomMultiChildLayout<C> {
     /// Creates a custom multi-child layout.
+    #[track_caller]
     pub fn new(delegate: impl MultiChildLayoutDelegate + 'static, children: C) -> Self {
         Self {
             delegate: Rc::new(delegate),
             children,
+            site: CreationSite::here(),
         }
     }
 }
@@ -129,4 +136,4 @@ where
     }
 }
 
-generic_render_view_element!(CustomMultiChildLayout);
+generic_render_view_element!(CustomMultiChildLayout, site = site);

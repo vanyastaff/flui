@@ -55,6 +55,87 @@ mod runner_restart;
 #[path = "runner_close.rs"]
 mod runner_close;
 
+// The same kit, with a window that is covered, minimized or suspended.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "runner_unseen.rs"]
+mod runner_unseen;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn runner_unseen() {
+    run_table(
+        "runner_unseen",
+        &[
+            (
+                "runner_unseen::a_timer_goes_on_in_a_window_nobody_sees",
+                runner_unseen::a_timer_goes_on_in_a_window_nobody_sees as fn(),
+            ),
+            (
+                "runner_unseen::a_timer_goes_on_in_a_window_whose_frames_do_not_come",
+                runner_unseen::a_timer_goes_on_in_a_window_whose_frames_do_not_come as fn(),
+            ),
+            (
+                "runner_unseen::a_woken_task_runs_in_a_window_whose_frames_do_not_come",
+                runner_unseen::a_woken_task_runs_in_a_window_whose_frames_do_not_come as fn(),
+            ),
+            (
+                "runner_unseen::work_queued_behind_a_frame_that_does_not_come_is_done",
+                runner_unseen::work_queued_behind_a_frame_that_does_not_come_is_done as fn(),
+            ),
+            (
+                "runner_unseen::a_late_frame_serves_its_own_work",
+                runner_unseen::a_late_frame_serves_its_own_work as fn(),
+            ),
+            (
+                "runner_unseen::a_window_seen_again_waits_for_its_first_frame",
+                runner_unseen::a_window_seen_again_waits_for_its_first_frame as fn(),
+            ),
+            (
+                "runner_unseen::a_change_made_without_frames_is_drawn_once_they_come",
+                runner_unseen::a_change_made_without_frames_is_drawn_once_they_come as fn(),
+            ),
+            (
+                "runner_unseen::a_turn_inside_a_runtime_without_word_of_its_frames_is_given_again",
+                runner_unseen::a_turn_inside_a_runtime_without_word_of_its_frames_is_given_again
+                    as fn(),
+            ),
+            (
+                "runner_unseen::a_task_woken_from_a_thread_runs_in_a_covered_window",
+                runner_unseen::a_task_woken_from_a_thread_runs_in_a_covered_window as fn(),
+            ),
+            (
+                "runner_unseen::work_queued_before_the_window_is_covered_is_done",
+                runner_unseen::work_queued_before_the_window_is_covered_is_done as fn(),
+            ),
+            (
+                "runner_unseen::a_turn_inside_the_runtimes_own_code_is_given_again_after_it",
+                runner_unseen::a_turn_inside_the_runtimes_own_code_is_given_again_after_it
+                    as fn(),
+            ),
+            (
+                "runner_unseen::a_restless_task_is_paced_in_a_covered_window",
+                runner_unseen::a_restless_task_is_paced_in_a_covered_window as fn(),
+            ),
+            (
+                "runner_unseen::an_idle_covered_window_asks_for_no_turns",
+                runner_unseen::an_idle_covered_window_asks_for_no_turns as fn(),
+            ),
+            (
+                "runner_unseen::a_change_made_unseen_is_drawn_when_the_window_is_seen",
+                runner_unseen::a_change_made_unseen_is_drawn_when_the_window_is_seen as fn(),
+            ),
+        ],
+    );
+}
+
 // The same kit, with a main and a secondary window that take keyboard input.
 #[cfg(all(
     not(target_os = "android"),
@@ -173,6 +254,22 @@ fn native_linux() {
                 "native_linux::an_idle_window_draws_no_frame_and_sleeps",
                 native_linux::an_idle_window_draws_no_frame_and_sleeps as fn(),
             ),
+            (
+                "native_linux::a_timer_goes_on_in_a_suspended_wayland_window",
+                native_linux::a_timer_goes_on_in_a_suspended_wayland_window as fn(),
+            ),
+            (
+                "native_linux::a_wayland_window_hidden_and_shown_draws_again",
+                native_linux::a_wayland_window_hidden_and_shown_draws_again as fn(),
+            ),
+            (
+                "native_linux::a_drivers_process_runs_beside_the_running_instance",
+                native_linux::a_drivers_process_runs_beside_the_running_instance as fn(),
+            ),
+            (
+                "native_linux::a_threads_sleeps_are_read_from_its_status",
+                native_linux::a_threads_sleeps_are_read_from_its_status as fn(),
+            ),
         ],
     );
 }
@@ -238,6 +335,10 @@ fn runner_windows() {
                 runner_windows::on_ready_opens_a_window_through_windows as fn(),
             ),
             (
+                "runner_windows::every_window_opens_with_the_applications_icon",
+                runner_windows::every_window_opens_with_the_applications_icon as fn(),
+            ),
+            (
                 "runner_windows::dropping_the_open_window_closes_it",
                 runner_windows::dropping_the_open_window_closes_it as fn(),
             ),
@@ -256,6 +357,10 @@ fn runner_windows() {
             (
                 "runner_windows::a_root_that_panics_while_mounting_fails_as_panicked",
                 runner_windows::a_root_that_panics_while_mounting_fails_as_panicked as fn(),
+            ),
+            (
+                "runner_windows::a_window_whose_first_frame_paint_panics_fails_its_open",
+                runner_windows::a_window_whose_first_frame_paint_panics_fails_its_open as fn(),
             ),
             (
                 "runner_windows::dropping_an_opening_window_leaves_no_window",
@@ -325,6 +430,22 @@ fn runner_open() {
             (
                 "runner_open::an_undeclared_scheme_opens_nothing",
                 runner_open::an_undeclared_scheme_opens_nothing as fn(),
+            ),
+            (
+                "runner_open::a_service_opens_the_applications_own_links",
+                runner_open::a_service_opens_the_applications_own_links as fn(),
+            ),
+            (
+                "runner_open::an_application_no_link_reaches_has_none_of_its_own",
+                runner_open::an_application_no_link_reaches_has_none_of_its_own as fn(),
+            ),
+            (
+                "runner_open::a_link_past_the_bound_is_refused",
+                runner_open::a_link_past_the_bound_is_refused as fn(),
+            ),
+            (
+                "runner_open::a_plugin_opens_links_no_widget_asked_for",
+                runner_open::a_plugin_opens_links_no_widget_asked_for as fn(),
             ),
             (
                 "runner_open::opened_files_reach_on_open_files",
@@ -419,6 +540,93 @@ fn runner_open() {
                 "runner_open::a_panic_in_the_navigation_of_a_link_that_reopens_the_main_window_is_contained_by_its_runtime",
                 runner_open::a_panic_in_the_navigation_of_a_link_that_reopens_the_main_window_is_contained_by_its_runtime
                     as fn(),
+            ),
+        ],
+    );
+}
+
+// A whole application through a `Tester`, on the virtual clock of its run.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "app_run.rs"]
+mod app_run;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn app_run() {
+    run_table(
+        "app_run",
+        &[
+            (
+                "app_run::app_run_waits_in_virtual_time",
+                app_run::app_run_waits_in_virtual_time as fn(),
+            ),
+            (
+                "app_run::an_animation_has_a_frame_at_each_refresh",
+                app_run::an_animation_has_a_frame_at_each_refresh as fn(),
+            ),
+            (
+                "app_run::a_window_opened_later_has_a_tester_of_its_own",
+                app_run::a_window_opened_later_has_a_tester_of_its_own as fn(),
+            ),
+            (
+                "app_run::a_window_nobody_opens_is_not_waited_for_long",
+                app_run::a_window_nobody_opens_is_not_waited_for_long as fn(),
+            ),
+            (
+                "app_run::a_window_the_user_closes_ends_the_application",
+                app_run::a_window_the_user_closes_ends_the_application as fn(),
+            ),
+            (
+                "app_run::an_application_that_quits_ends_the_test_clean",
+                app_run::an_application_that_quits_ends_the_test_clean as fn(),
+            ),
+            (
+                "app_run::a_panic_after_the_last_step_fails_the_end",
+                app_run::a_panic_after_the_last_step_fails_the_end as fn(),
+            ),
+            (
+                "app_run::a_panic_the_application_survives_fails_its_step",
+                app_run::a_panic_the_application_survives_fails_its_step as fn(),
+            ),
+            (
+                "app_run::an_application_that_does_not_start_says_why",
+                app_run::an_application_that_does_not_start_says_why as fn(),
+            ),
+            (
+                "app_run::an_application_that_quits_under_the_end_ends_the_test_clean",
+                app_run::an_application_that_quits_under_the_end_ends_the_test_clean as fn(),
+            ),
+            (
+                "app_run::a_failure_names_the_window_it_happened_in",
+                app_run::a_failure_names_the_window_it_happened_in as fn(),
+            ),
+            (
+                "app_run::a_timer_rings_in_a_resting_window_and_in_a_covered_one",
+                app_run::a_timer_rings_in_a_resting_window_and_in_a_covered_one as fn(),
+            ),
+            (
+                "app_run::a_panic_that_ends_the_run_is_what_the_next_step_says",
+                app_run::a_panic_that_ends_the_run_is_what_the_next_step_says as fn(),
+            ),
+            (
+                "app_run::a_panic_that_ended_a_run_is_told_of_that_run",
+                app_run::a_panic_that_ended_a_run_is_told_of_that_run as fn(),
+            ),
+            (
+                "app_run::the_applications_own_handler_still_hears_its_failures",
+                app_run::the_applications_own_handler_still_hears_its_failures as fn(),
+            ),
+            (
+                "app_run::a_run_ends_with_its_last_connection",
+                app_run::a_run_ends_with_its_last_connection as fn(),
             ),
         ],
     );

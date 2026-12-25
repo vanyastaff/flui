@@ -299,7 +299,7 @@ pub struct FrameSnapshot {
 }
 
 /// How long one presentation's segment spent building, laying out and
-/// painting (paint includes compositing and freezing the scene).
+/// painting (paint includes freezing the scene).
 ///
 /// The fourth stage, [`FramePhase::Composite`] — submitting, rasterizing and
 /// presenting — is the span from the segment's end to
@@ -312,7 +312,7 @@ pub struct FramePhaseDurations {
     pub build: Duration,
     /// Laying out the render tree.
     pub layout: Duration,
-    /// Painting, compositing and freezing the scene.
+    /// Painting and freezing the scene.
     pub paint: Duration,
 }
 

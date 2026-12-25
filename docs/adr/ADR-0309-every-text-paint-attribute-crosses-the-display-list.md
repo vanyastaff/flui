@@ -8,12 +8,19 @@
   `Paragraph` op on the wire" only (a paragraph also crosses as the shadows it casts)
 - **Superseded-by:** [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md) for
   the Consequences clause "decorations stay out of the vocabulary" only: a style accepts a
-  decoration and paints it
+  decoration and paints it; and
+  [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
+  for §2's clause on the background and the shadow of an ellipsis; and
+  [ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)
+  for what §1 paints the glyphs with: a fill, where it was a `color` alone
 - **Related:** [ADR-0066](ADR-0066-display-list-command-representation.md) (the closed `DrawOp`
   vocabulary), [ADR-0087](ADR-0087-raster-contract-and-cpu-backend.md) (the raster contract a new op
   joins), [ADR-0149](ADR-0149-interpolation-contracts.md) (`TextStyle` interpolation),
   [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md) (the
   command representation the new op follows)
+- **Revised:** 2026-12-23: §4 is the rule of a box decoration's shadow too, whose blur radius was
+  an elevation until `DrawOp::BoxShadow` took a `BlurSigma`; the clamps it gives the engine are for
+  text. 2026-12-24: §1 names what a style paints, not how it holds it.
 
 ## Context and problem statement
 
@@ -63,9 +70,9 @@ the same way?
 Chosen option: 3, because it paints what applications already write, and every site that matches
 a paragraph op has to classify a shadow before it compiles.
 
-§1. **One paint vocabulary.** A `TextStyle` paints with `color` (the glyphs), `background_color`
-(the span's line boxes) and `shadows: Option<SharedSlice<Shadow>>` (`None` inherits, an empty list
-clears). `foreground`, `background` and `TextShadow` are removed. The paint fields are read in one
+§1. **One paint vocabulary.** A `TextStyle` paints with a fill (the glyphs, ADR-0509), a background
+colour (the span's line boxes) and shadows (unset inherits, an empty list paints
+none). `foreground`, `background` and `TextShadow` are removed. The paint fields are read in one
 exhaustive destructure, `SpanPaint::of`, the twin of `TextStyle::layout_affecting_eq`: a new field
 does not compile until both classify it.
 
@@ -92,12 +99,12 @@ selection a render object paints before the paragraph stays beneath it.
 - its damage is the paragraph's box and ink at `offset`, grown by `3σ`.
 
 §4. **Blur bounds.** `BlurSigma` is a finite, non-negative sigma in logical pixels, at most
-`BlurSigma::MAX` (128). `from_blur_radius` converts a shadow's blur radius as Flutter does
-(`r · 0.57735 + 0.5` for `r > 0`, else 0), clamps a finite radius past the maximum and refuses a
-non-finite one; a refused shadow, or one whose offset sum is not finite, is not recorded. The
-engine converts sigma to device pixels with the transform's largest scale, clamps it to the
-renderer's maximum, draws it sharp when its square is not a normal float, and never turns it into
-a recording error.
+`BlurSigma::MAX` (128), of a text or a box shadow. `from_blur_radius`, the one conversion of a
+shadow's blur radius, takes it as Flutter does (`r · 0.57735 + 0.5` for `r > 0`, else 0), clamps a
+finite radius past the maximum and refuses a non-finite one; a refused shadow, or one whose offset
+sum is not finite, is not recorded. For text the engine converts sigma to device pixels with the
+transform's largest scale, clamps it to the renderer's maximum, draws it sharp when its square is
+not a normal float, and never turns it into a recording error.
 
 §5. **Icon opacity** multiplies the icon colour's alpha.
 
@@ -109,8 +116,8 @@ a recording error.
   colour as the text colour keep their meaning.
 - Good, because a blurred shadow uses the engine's existing blur layer, so the raster contract
   gains one op and no new filter.
-- Bad, because `foreground`, `background` and `TextShadow` go: callers move to `color`,
-  `background_color` and `Shadow`.
+- Bad, because `foreground`, `background` and `TextShadow` go: callers move to the fill,
+  the background colour and `Shadow`.
 - Bad, because a blurred shadow costs a layer per shadow per paragraph; text shadows are rare and
   short, and a cost model is the scene's (ADR-0304), not this op's.
 - Neutral, because decorations stay out of the vocabulary: no style field accepts one, so nothing
@@ -120,7 +127,7 @@ a recording error.
 
 - `flui-painting` rows `span_shadows_and_backgrounds_reach_the_display_list` (a span differing only
   in paint, a coloured span, the shadowed span first),
-  `an_ellipsis_takes_its_spans_shadow_and_background`,
+  `the_ellipsis_is_painted_as_the_root_is`,
   `a_shadow_only_change_repaints_without_relayout`,
   `refused_shadows_are_dropped_and_the_rest_painted`,
   `blur_sigma_converts_and_bounds_a_blur_radius` and the damage row

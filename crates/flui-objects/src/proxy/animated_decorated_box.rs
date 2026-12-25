@@ -23,6 +23,7 @@ use flui_rendering::{
 };
 
 use crate::animation_sample::AnimationSample;
+use crate::decoration_paint::paint_decoration;
 use crate::decoration_position::DecorationPosition;
 
 /// Paints an animated [`BoxDecoration`] before or after its child.
@@ -67,8 +68,7 @@ impl RenderAnimatedDecoratedBox {
 
     fn paint_decoration(ctx: &mut PaintContext<'_, Single>, decoration: &BoxDecoration) {
         let rect = Rect::from_origin_size(Point::ZERO, ctx.size());
-        let ratio = ctx.device_pixel_ratio();
-        decoration.paint(ctx.canvas(), rect, ratio, DecorationPaintOptions::default());
+        paint_decoration(ctx, decoration, rect, DecorationPaintOptions::default());
     }
 }
 
@@ -100,6 +100,10 @@ impl flui_foundation::inspect::Inspect for RenderAnimatedDecoratedBox {
 impl RenderBox for RenderAnimatedDecoratedBox {
     type Arity = Single;
     type ParentData = BoxParentData;
+
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn perform_layout(
         &mut self,

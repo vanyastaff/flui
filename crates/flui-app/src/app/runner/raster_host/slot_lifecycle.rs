@@ -8,10 +8,11 @@ use std::sync::Arc;
 use super::bounded_wait::{PIPELINE_CACHE_LOAD_BOUND, wait_within};
 use super::shared_host::resume_unless_unwinding;
 #[cfg(not(target_arch = "wasm32"))]
-use super::thread_link::{DetachWait, ThreadLink};
+use super::thread_link::{Leaving, ThreadLink};
 use super::{
-    Executor, HostSlot, Placed, RasterFactory, RasterHost, Redraws, RestorePace, WindowHandles,
-    damage_mode, in_flight_limit, refused, send_refusal,
+    CarriedSlot, DeviceReports, Executor, HostPrograms, HostSlot, Placed, RasterFactory,
+    RasterHost, Redraws, RestorePace, WindowHandles, damage_mode, in_flight_limit, refused,
+    send_refusal,
 };
 
 use flui_engine::{
@@ -24,7 +25,7 @@ use flui_engine::{
 use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
 use flui_layer::RasterBase;
-use flui_platform::{DisplayColor, PlatformWindow, RedrawRequester, SurfaceTarget};
+use flui_platform::{DisplayColor, PlatformWindow, SurfaceTarget};
 
 impl RasterHost {
     /// A host whose executor will be placed on `factory`'s backend, turned
@@ -33,14 +34,37 @@ impl RasterHost {
         Self {
             factory,
             placement,
+            memory_budget: None,
             placed: None,
+            device_reports: DeviceReports::default(),
+            programs: HostPrograms::default(),
+            deferred_panic: FirstPanic::new(),
             carried: rustc_hash::FxHashMap::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            detaching: Vec::new(),
+            leaving: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             death_wake: None,
             #[cfg(not(target_arch = "wasm32"))]
             link: Rc::default(),
+            snapshot_deliveries: Vec::new(),
+            snapshot_redraws: Vec::new(),
+        }
+    }
+
+    /// Set the explicit GPU memory budget for this host's executor, now and
+    /// whenever a fresh executor is placed (ADR-0461 §3).
+    pub(crate) fn set_memory_budget(&mut self, budget: Option<u64>) {
+        if self.memory_budget == budget {
+            return;
+        }
+        self.memory_budget = budget;
+        if let Some(placed) = self.placed.as_mut() {
+            if let Err(error) = placed.sender.send(RasterCommand::SetMemoryBudget(budget)) {
+                tracing::warn!(%error, "raster host: a memory budget update was refused");
+            }
+            let mut caught = FirstPanic::new();
+            let _turned = caught.contain(|| placed.turn_executor());
+            resume_unless_unwinding(caught);
         }
     }
 
@@ -65,43 +89,52 @@ impl RasterHost {
         textures: Option<flui_layer::TextureRegistry>,
         display: Option<DisplayColor>,
     ) -> Result<(), EngineError> {
+        self.programs.seed_once(&config.fragment_programs);
         let surface_target = self.surface_target(window);
         // Every window's requester is listed: the raster thread's wake asks
         // for frames through it, and so does a device request's answer on
         // every placement (ADR-0305 §8).
         let redraw = Some(window.redraw_requester());
-        self.attach_target(surface_target, redraw, address, config, textures, display)
-    }
-
-    /// Give the window whose surfaces are made over `surface_target` a slot,
-    /// as [`attach`](Self::attach) does.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "the web attaches on a context it awaited, with attach_bootstrapped"
-        )
-    )]
-    pub(super) fn attach_target(
-        &mut self,
-        surface_target: Arc<dyn SurfaceTarget>,
-        redraw: Option<Arc<dyn RedrawRequester>>,
-        address: PresentationAddress,
-        config: &crate::app::AppConfig,
-        textures: Option<flui_layer::TextureRegistry>,
-        display: Option<DisplayColor>,
-    ) -> Result<(), EngineError> {
-        let slot_config = SlotConfig::new()
-            .surface_color(config.surface_color)
-            .display_color(display)
-            .frame_latency(config.frame_latency);
+        if let Some(budget) = config.memory_budget {
+            self.set_memory_budget(Some(budget));
+        }
         self.attach_on(
             WindowHandles {
                 surface_target,
                 redraw,
             },
             address,
-            slot_config,
+            slot_config(window, SurfaceRequest::of(config), display),
+            textures,
+            display,
+            None,
+        )
+    }
+
+    /// Give the window whose surfaces are made over `surface_target` a slot,
+    /// as [`attach`](Self::attach) does for a window without a material: a
+    /// test's window that is only a surface target.
+    #[cfg(test)]
+    pub(super) fn attach_target(
+        &mut self,
+        surface_target: Arc<dyn SurfaceTarget>,
+        redraw: Option<Arc<dyn flui_platform::RedrawRequester>>,
+        address: PresentationAddress,
+        config: &crate::app::AppConfig,
+        textures: Option<flui_layer::TextureRegistry>,
+        display: Option<DisplayColor>,
+    ) -> Result<(), EngineError> {
+        self.programs.seed_once(&config.fragment_programs);
+        if let Some(budget) = config.memory_budget {
+            self.set_memory_budget(Some(budget));
+        }
+        self.attach_on(
+            WindowHandles {
+                surface_target,
+                redraw,
+            },
+            address,
+            surface_config(SurfaceRequest::of(config), display),
             textures,
             display,
             None,
@@ -138,7 +171,7 @@ impl RasterHost {
         let attached = self.attach_on(
             WindowHandles {
                 surface_target,
-                redraw: None,
+                redraw: Some(window.redraw_requester()),
             },
             address,
             slot_config,
@@ -177,11 +210,20 @@ impl RasterHost {
         } = window;
         // The target's word, read before anything is placed or attached: it
         // is the platform's code.
-        let limit = in_flight_limit(self.placement, surface_target.frame_pacing());
+        let pacing = surface_target.frame_pacing();
+        let limit = in_flight_limit(self.placement, pacing);
         let target = if let Some(placed) = self.placed.as_ref() {
             SlotTarget::Window(placed.surfaces.create(Arc::clone(&surface_target))?)
         } else {
             let (placed, first) = self.place(Arc::clone(&surface_target), bootstrap)?;
+            if let Some(bytes) = self.memory_budget {
+                placed
+                    .sender
+                    .send(RasterCommand::SetMemoryBudget(Some(bytes)))
+                    .map_err(|error| refused(send_refusal(&error)))?;
+            }
+            self.device_reports
+                .place(placed.sender.device_report_reader());
             self.placed = Some(placed);
             first
         };
@@ -189,7 +231,12 @@ impl RasterHost {
             .placed
             .as_mut()
             .expect("BUG: the executor was placed above");
+        let mut caught = FirstPanic::new();
+        let _sent = Self::sync_programs(placed, &self.programs, None, &mut caught);
+        let swap_mode = slot_config.swap_mode;
+        let frame_latency = slot_config.frame_latency;
         let slot = placed.sender.mint_slot()?;
+        let initial_debug_overlays = slot_config.debug_overlays;
         placed
             .sender
             .send(RasterCommand::Attach {
@@ -202,25 +249,21 @@ impl RasterHost {
         // The turn runs code that is not ours; whatever stops the slot from
         // attaching (a refusal, a panic) detaches it before it is answered,
         // so no executor slot outlives its window unnamed.
-        let mut caught = FirstPanic::new();
         let _turned = caught.contain(|| placed.turn_executor());
         // A raster thread attaches on its own turn: the owner waits for its
         // answer, so a window the thread refuses is refused here as it is
-        // inline. A thread that dies or does not answer within the deadline
+        // inline. A thread that dies or gets nothing done meanwhile
         // (wedged, ADR-0305 §9) leaves the executor dead. The window is not
         // refused: its surface may still be in the thread's hands or in its
         // lifecycle queue, which lives as long as the host, and the native
         // window must outlive it. The answer decides, not a second read of
-        // the record, which a thread that answers just after the deadline
+        // the record, which a thread that answers just after the wait gave up
         // changes.
         #[cfg(not(target_arch = "wasm32"))]
         let unanswered = match &placed.executor {
             Executor::Threaded(handle) => {
-                match handle.await_attach(
-                    &placed.sender,
-                    slot,
-                    flui_engine::executor::DETACH_DEADLINE,
-                ) {
+                match handle.await_attach(&placed.sender, slot, flui_engine::executor::WEDGED_AFTER)
+                {
                     Ok(()) => false,
                     Err(failure) => {
                         let _logged = caught.contain(|| {
@@ -262,7 +305,10 @@ impl RasterHost {
             caught.resume();
             return Err(error);
         }
-        let carried = self.carried.remove(&address).unwrap_or_default();
+        let CarriedSlot {
+            textures: carried,
+            ticks: ticks_before,
+        } = self.carried.remove(&address).unwrap_or_default();
         let mut base = RasterBase::default();
         base.set_mode(damage_mode());
         #[cfg(not(target_arch = "wasm32"))]
@@ -275,7 +321,12 @@ impl RasterHost {
                 base,
                 textures,
                 carried,
+                ticks_before,
                 display,
+                text_stripes: None,
+                debug_overlays: initial_debug_overlays,
+                swap_mode,
+                frame_latency,
                 visibility: SlotVisibility::Shown,
                 wanted: None,
                 stale_panic: None,
@@ -284,9 +335,15 @@ impl RasterHost {
                 panic: caught,
                 redraw,
                 in_flight_limit: limit,
+                pacing,
                 pending: Vec::with_capacity(self.placement.depth().get()),
                 painters: placed.sender.device().painter_epoch,
                 last_counters: None,
+                last_fault: None,
+                present_grant: None,
+                snapshot_tickets: flui_foundation::IdMint::new(),
+                pending_snapshots: Vec::new(),
+                kept_image: super::snapshot::KeptImageFrame::default(),
             },
         );
         placed.redraws.follow(&placed.slots);
@@ -315,42 +372,43 @@ impl RasterHost {
         first: Arc<dyn SurfaceTarget>,
         bootstrap: Option<flui_engine::GpuInit>,
     ) -> Result<(Placed, SlotTarget), EngineError> {
-        let (backend, surfaces, target): (Box<dyn RasterBackend + Send>, _, _) = match &self.factory
-        {
-            RasterFactory::Gpu => {
-                let bootstrap = match bootstrap {
-                    Some(bootstrap) => bootstrap,
-                    None => Self::bootstrap_now(first)?,
-                };
-                let surface = bootstrap.first_surface.ok_or_else(|| {
-                    refused("the GPU context answered without the first window's surface")
-                })?;
-                (
-                    Box::new(bootstrap.context),
-                    bootstrap.factory,
-                    SlotTarget::Window(surface),
-                )
-            }
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
-            ))]
-            RasterFactory::StandIn(renderers) => {
-                let surfaces = flui_engine::testing::noop_surface_factory(Arc::new(
-                    flui_engine::testing::FakeDisplay,
-                ));
-                let target = SlotTarget::Window(surfaces.create(first)?);
-                (Box::new(renderers.backend()), surfaces, target)
-            }
-            #[cfg(all(test, feature = "testing"))]
-            RasterFactory::Scripted(slots) => {
-                let surfaces = flui_engine::testing::noop_surface_factory(Arc::new(
-                    flui_engine::testing::FakeDisplay,
-                ));
-                let target = SlotTarget::Window(surfaces.create(first)?);
-                (Box::new(slots.clone()), surfaces, target)
-            }
-        };
+        let (mut backend, surfaces, target): (Box<dyn RasterBackend + Send>, _, _) =
+            match &self.factory {
+                RasterFactory::Gpu => {
+                    let bootstrap = match bootstrap {
+                        Some(bootstrap) => bootstrap,
+                        None => Self::bootstrap_now(first)?,
+                    };
+                    let surface = bootstrap.first_surface.ok_or_else(|| {
+                        refused("the GPU context answered without the first window's surface")
+                    })?;
+                    (
+                        Box::new(bootstrap.context),
+                        bootstrap.factory,
+                        SlotTarget::Window(surface),
+                    )
+                }
+                #[cfg(all(
+                    feature = "testing",
+                    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+                ))]
+                RasterFactory::StandIn(renderers) => {
+                    let surfaces = flui_engine::testing::noop_surface_factory(Arc::new(
+                        flui_engine::testing::FakeDisplay,
+                    ));
+                    let target = SlotTarget::Window(surfaces.create(first)?);
+                    (Box::new(renderers.backend()), surfaces, target)
+                }
+                #[cfg(all(test, feature = "testing"))]
+                RasterFactory::Scripted(slots) => {
+                    let surfaces = flui_engine::testing::noop_surface_factory(Arc::new(
+                        flui_engine::testing::FakeDisplay,
+                    ));
+                    let target = SlotTarget::Window(surfaces.create(first)?);
+                    (Box::new(slots.clone()), surfaces, target)
+                }
+            };
+        self.programs.seed_backend(&mut *backend);
         let redraws = Redraws::default();
         let (executor, sender) = match self.placement {
             RasterPlacement::Inline => {
@@ -404,9 +462,10 @@ impl RasterHost {
 
     /// The application's GPU context over `first`, the first window,
     /// bootstrapped on the owner thread, which waits for it, its pipeline
-    /// cache loaded from the host's storage before any window attaches, so
-    /// a driver without a disk cache of its own does not compile every
-    /// pipeline again at each launch.
+    /// cache loaded from the host's storage before any window attaches: a
+    /// driver without a disk cache of its own would compile every pipeline
+    /// again at each launch, and the shader compiler of Direct3D 12 every
+    /// shader.
     #[cfg(not(target_arch = "wasm32"))]
     #[expect(
         unsafe_code,
@@ -489,7 +548,11 @@ impl RasterHost {
                         executor.backend().kept_textures(slot.slot)
                     });
                 kept.merge(std::mem::take(&mut slot.carried));
-                self.carried.insert(*address, kept);
+                let carried = CarriedSlot {
+                    textures: kept,
+                    ticks: slot.track_ticks(&placed.sender),
+                };
+                self.carried.insert(*address, carried);
             }
         }
         for address in addresses {
@@ -497,6 +560,8 @@ impl RasterHost {
         }
         #[cfg(not(target_arch = "wasm32"))]
         drop(std::mem::take(&mut *self.link.borrow_mut()));
+        self.device_reports.clear();
+        self.programs.clear_synced();
         let retired = self.placed.take();
         caught.contain(|| drop(retired));
         resume_unless_unwinding(caught);
@@ -545,6 +610,13 @@ impl RasterHost {
         let Some(mut slot) = placed.slots.remove(&address) else {
             return;
         };
+        // On Detach, the executor releases the slot record unread, so the
+        // owner refuses every unanswered snapshot ticket `SlotGone` here
+        // (ADR-0472 §1).
+        slot.refuse_all_snapshots(
+            flui_engine::executor::SnapshotRefusal::SlotGone,
+            &mut self.snapshot_deliveries,
+        );
         if let Some(payload) = std::mem::replace(&mut slot.panic, FirstPanic::new()).into_payload()
         {
             // A window that closed before it reported its frame's panic (a
@@ -579,20 +651,14 @@ impl RasterHost {
             }
         }
         placed.redraws.follow(&placed.slots);
-        #[cfg(not(target_arch = "wasm32"))]
-        let _forgotten = self.link.borrow_mut().slots.remove(&address);
         // A raster thread takes the slot down on its own turn; the window's
         // surface is given back once it did, which the shared host waits for
         // with its borrow released (ADR-0305 §9).
         #[cfg(not(target_arch = "wasm32"))]
-        if let Executor::Threaded(handle) = &placed.executor {
-            self.detaching.push(DetachWait {
-                handle: Rc::clone(handle),
-                sender: placed.sender.clone(),
-                slot: slot.slot,
-                redraws: placed.redraws.clone(),
-                target: Arc::clone(&slot.surface_target),
-            });
+        {
+            let mut link = self.link.borrow_mut();
+            self.leaving.extend(link.wait_for(address, Leaving::Slot));
+            let _forgotten = link.slots.remove(&address);
         }
         let _turned = caught.contain(|| placed.turn_executor());
     }
@@ -607,27 +673,95 @@ impl RasterHost {
         let Some(placed) = self.placed.as_mut() else {
             return;
         };
-        if let Err(error) = placed.sender.send(RasterCommand::Trim(level)) {
-            tracing::warn!(%error, "raster host: a memory trim was refused");
+        let _sent = Self::sync_programs(placed, &self.programs, None, caught);
+        let sent_trim = match placed.sender.send(RasterCommand::Trim(level)) {
+            Err(RasterSendError::Full(command)) if placed.executor.inline().is_some() => {
+                let _turned = caught.contain(|| placed.turn_executor());
+                placed.sender.send(*command)
+            }
+            other => other,
+        };
+        if let Err(error) = sent_trim {
+            let _logged = caught.contain(move || {
+                tracing::warn!(%error, "raster host: a memory trim was refused");
+            });
         }
         let _turned = caught.contain(|| placed.turn_executor());
     }
 
     /// Release `address`'s slot and its GPU target.
     pub(crate) fn detach(&mut self, address: PresentationAddress) {
-        // A window that closes before its next slot is attached draws nothing.
-        drop(self.carried.remove(&address));
         let mut caught = FirstPanic::new();
-        self.detach_held(address, &mut caught);
+        self.detach_closed(address, &mut caught);
         // Reached from a window's `Drop`, which may run during an unwind.
         resume_unless_unwinding(caught);
     }
 
-    /// Trim the GPU memory behind every slot.
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        let mut caught = FirstPanic::new();
-        self.reclaim_held(level, &mut caught);
-        // Reached from a window's `Drop`, which may run during an unwind.
-        resume_unless_unwinding(caught);
+    /// Release the slot of the closed window at `address`, and what an earlier
+    /// one left for a next that will not come.
+    pub(super) fn detach_closed(&mut self, address: PresentationAddress, caught: &mut FirstPanic) {
+        drop(self.carried.remove(&address));
+        self.detach_held(address, caught);
     }
+}
+
+/// What an application asks of every window's surface: the part of its
+/// [`AppConfig`](crate::app::AppConfig) a window slot is configured from, kept
+/// whole by a runner that attaches after the configuration is gone (the
+/// web's, whose device arrives later).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SurfaceRequest {
+    pub(crate) color: flui_engine::SurfaceColor,
+    pub(crate) latency: flui_engine::FrameLatency,
+    pub(crate) swap_mode: flui_engine::SwapMode,
+    pub(crate) debug_overlays: flui_engine::DebugOverlays,
+    pub(crate) memory_budget: Option<u64>,
+}
+
+impl SurfaceRequest {
+    /// What `config` asks of every window's surface and of the GPU memory
+    /// ceiling.
+    pub(crate) fn of(config: &crate::app::AppConfig) -> Self {
+        Self {
+            color: config.surface_color,
+            latency: config.frame_latency,
+            swap_mode: config.swap_mode,
+            debug_overlays: config.debug_overlays,
+            memory_budget: config.memory_budget,
+        }
+    }
+}
+
+/// The slot configuration of `window` for an application asking `request`
+/// of its surface, on a display reporting `display`: every runner's window
+/// slot, the web's included, is configured here.
+pub(crate) fn slot_config(
+    window: &dyn PlatformWindow,
+    request: SurfaceRequest,
+    display: Option<DisplayColor>,
+) -> SlotConfig {
+    surface_config(request, display).may_show_material(may_show_material(window))
+}
+
+/// What a slot asks of its surface for an application asking `request` on a
+/// display reporting `display`.
+fn surface_config(request: SurfaceRequest, display: Option<DisplayColor>) -> SlotConfig {
+    SlotConfig::new()
+        .surface_color(request.color)
+        .display_color(display)
+        .frame_latency(request.latency)
+        .swap_mode(request.swap_mode)
+        .debug_overlays(request.debug_overlays)
+}
+
+/// Whether `window` can draw a material behind its content: its material
+/// capability is available here, as [`WindowState::backdrop`] can then be
+/// true. Its slot then asks the surface for premultiplied alpha, once at
+/// attach, since DX12 cannot change it on a held swapchain (ADR-0469 §3).
+/// A window whose material is absent, for this platform, this device or this
+/// host, keeps an opaque surface.
+///
+/// [`WindowState::backdrop`]: flui_platform::WindowState::backdrop
+fn may_show_material(window: &dyn PlatformWindow) -> bool {
+    window.state().capabilities.material().is_available()
 }

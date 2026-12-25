@@ -11,24 +11,18 @@ use flui_painting::SystemFallback;
 
 #[cfg(any(target_os = "android", test))]
 mod android;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 mod apple;
-#[cfg(all(
-    unix,
-    not(any(target_os = "android", target_os = "macos", target_os = "ios"))
-))]
+#[cfg(all(unix, not(any(target_os = "android", apple_host))))]
 mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 
 #[cfg(target_os = "android")]
 use android::system_fallback as host_answer;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 use apple::system_fallback as host_answer;
-#[cfg(all(
-    unix,
-    not(any(target_os = "android", target_os = "macos", target_os = "ios"))
-))]
+#[cfg(all(unix, not(any(target_os = "android", apple_host))))]
 use linux::system_fallback as host_answer;
 #[cfg(target_os = "windows")]
 use windows::system_fallback as host_answer;
@@ -56,7 +50,7 @@ pub fn system_fallback(locale: &str) -> SystemFallback {
 /// by `family`, since a collection file (`.ttc`, `.otc`) needs an index the
 /// platform may not give. None for a nameless face and for the last-resort
 /// face, which draws every character as a box.
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 fn face_by_file(path: Option<std::path::PathBuf>, family: &str) -> Option<flui_painting::FaceRef> {
     use flui_painting::FaceRef;
 

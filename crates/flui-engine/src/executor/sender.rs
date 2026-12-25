@@ -3,88 +3,62 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use flui_foundation::{SurfaceGeneration, geometry::DeviceSize, panic::FirstPanic};
+use flui_foundation::{
+    SurfaceGeneration,
+    geometry::{DeviceRect, DeviceSize},
+    panic::FirstPanic,
+};
 use web_time::Instant;
 
 use super::{
-    DeviceHealth, SlotId, SurfaceEvent,
+    SlotId, SurfaceEvent,
     command::{
-        ExecutorFailure, ExecutorHealth, FrameOutcome, GpuFrameTime, RasterCommand,
+        ExecutorFailure, ExecutorHealth, FrameOutcome, GpuFrameTime, LateFrameFault, RasterCommand,
         RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotTarget,
     },
     inbox::{SlotFailure, SlotInbox, SlotPhase, SlotStatus},
     shared::{Lifecycle, SharedState},
     slot::SlotMint,
+    snapshot::{SnapshotOutcome, SnapshotTicket},
 };
 use crate::{
     PendingSurface,
     error::{Error, Result},
 };
 
-/// The `RetryDevice` commands an executor served (ADR-0305 §8), as its owner
-/// reads them in one read: a retry the owner sent past `served` is still on
-/// its way, and one served without the device it carried being adopted
-/// (its adoption panicked) left the device given up.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct DeviceRetryStats {
-    /// Every retry served, adopted or not.
-    pub served: u64,
-    /// The retries served whose device was not adopted.
-    pub unadopted: u64,
+pub use crate::device::request::{DeviceRetryStats, DeviceSnapshot, PainterEpoch};
+
+/// Reads the report of the device an executor draws on, from any thread
+/// ([`RasterSender::device_report_reader`]).
+///
+/// The executor reads its backend's report again each time the device's
+/// health moves: at its first turn, when the device is lost, and when a
+/// rebuilt or adopted device is installed.
+#[derive(Clone)]
+pub struct DeviceReportReader {
+    shared: Arc<SharedState>,
 }
 
-/// How many times an executor let go of the painter its slots share: a
-/// device rebuilt, or a render that panicked and dropped the painter it
-/// unwound in (ADR-0305 §7). An owner that reads another count than the one
-/// it read before its window's last frame owes that window a full repaint:
-/// the recordings and caches the window's last scene was drawn from are
-/// gone, so a version held for a retry is not republished (ADR-0304 §7).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PainterEpoch(u64);
-
-impl PainterEpoch {
-    /// Total number of painter resets recorded so far.
+impl DeviceReportReader {
+    /// The device the executor draws on, as its last turn that moved the
+    /// device's health read it. `None` before the executor's first turn,
+    /// while the device is lost, for a backend with no GPU device of its
+    /// own, and once the executor stopped.
     #[must_use]
-    pub const fn count(self) -> u64 {
-        self.0
-    }
-
-    /// The count after one more reset. It saturates rather than wraps, at a
-    /// count no executor reaches.
-    #[must_use]
-    pub(crate) fn next(self) -> Self {
-        Self(self.0.saturating_add(1))
+    pub fn current(&self) -> Option<crate::device::DeviceReport> {
+        if self.shared.health() != ExecutorHealth::Running {
+            return None;
+        }
+        self.shared.device().report.clone()
     }
 }
 
-impl std::fmt::Display for PainterEpoch {
+impl std::fmt::Debug for DeviceReportReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+        f.debug_struct("DeviceReportReader")
+            .field("health", &self.shared.health())
+            .finish_non_exhaustive()
     }
-}
-
-/// The context's device as the executor last published it, read under one lock
-/// by [`RasterSender::device`]. The executor writes `health`, `retry_at` and
-/// `retries` together, so those three are of one turn.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct DeviceSnapshot {
-    /// Where the device stands.
-    pub health: DeviceHealth,
-    /// When the executor must next turn for the lost device: the owner runs
-    /// a turn then. That is the next rebuild, or the deadline of the request
-    /// under way, whose answer wakes the owner sooner. `None` while the
-    /// device renders or its rebuild is given up.
-    pub retry_at: Option<Instant>,
-    /// The `RetryDevice` commands the executor has served (ADR-0305 §8). A
-    /// retry counted here is one whose adoption `health` already shows.
-    pub retries: DeviceRetryStats,
-    /// How many times the executor let its painter go (ADR-0305 §7, §8). A
-    /// window whose last frame was drawn before the count moved repaints in
-    /// full ([`PainterEpoch`]). It moves when the painter is let go, which is
-    /// before the turn publishes the health that reset left.
-    pub painter_epoch: PainterEpoch,
 }
 
 /// One slot as the owner knows it.
@@ -210,6 +184,10 @@ impl RasterSender {
             RasterCommand::Detach { slot } => self.detach(slot),
             RasterCommand::Frame { slot, snapshot } => self.frame(slot, snapshot),
             RasterCommand::Configure { slot, change } => self.configure(slot, change),
+            RasterCommand::SetMemoryBudget(budget) => {
+                self.shared.ask_memory_budget(budget);
+                Ok(SendOutcome::Accepted)
+            }
             RasterCommand::Trim(level) => {
                 self.shared.ask_trim(level);
                 Ok(SendOutcome::Accepted)
@@ -218,11 +196,84 @@ impl RasterSender {
                 .shared
                 .send_lifecycle(Lifecycle::RetryDevice(device))
                 .map(|()| SendOutcome::Accepted),
+            RasterCommand::RegisterFragmentProgram { draws } => self
+                .shared
+                .send_lifecycle(Lifecycle::RegisterFragmentProgram(draws))
+                .map(|()| SendOutcome::Accepted),
+            RasterCommand::UnregisterFragmentProgram { program } => self
+                .shared
+                .send_lifecycle(Lifecycle::UnregisterFragmentProgram(program))
+                .map(|()| SendOutcome::Accepted),
+            RasterCommand::Snapshot {
+                slot,
+                ticket,
+                region,
+            } => self
+                .snapshot_lifecycle(slot, ticket, region)
+                .map(|()| SendOutcome::Accepted),
         };
         if sent.is_ok() {
             self.shared.ring();
         }
         sent
+    }
+
+    /// Request a standalone copy of `slot`'s retained working image under
+    /// `ticket` (ADR-0472 §1, §2).
+    ///
+    /// Routes through the slot's bounded lifecycle queue (never the coalescing
+    /// frame inbox) so a full queue hands the request back as
+    /// [`RasterSendError::Full`] instead of silently replacing an earlier
+    /// ticket.
+    ///
+    /// # Errors
+    /// [`RasterSendError::Full`] when the lifecycle queue is full;
+    /// [`RasterSendError::StaleSlot`] when `slot` is not attached or is
+    /// detaching; [`RasterSendError::Gone`] once the executor stopped.
+    pub fn snapshot(
+        &self,
+        slot: SlotId,
+        ticket: SnapshotTicket,
+        region: Option<DeviceRect>,
+    ) -> Result<(), RasterSendError> {
+        self.send(RasterCommand::Snapshot {
+            slot,
+            ticket,
+            region,
+        })
+        .map(|_| ())
+    }
+
+    /// Move `slot`'s undrained snapshot answers, oldest first, into `into`,
+    /// and return how many moved (ADR-0472 §1).
+    pub fn drain_snapshots(&self, slot: SlotId, into: &mut Vec<SnapshotOutcome>) -> usize {
+        let Some(inbox) = self.inbox(slot) else {
+            return 0;
+        };
+        inbox.lock().snapshots.drain_into(into)
+    }
+
+    /// Queue `draws` for pre-compilation and retention on the backend before
+    /// subsequent slot attaches and frames (ADR-0456 §1).
+    ///
+    /// # Errors
+    /// As [`send`](Self::send) for [`RasterCommand::RegisterFragmentProgram`].
+    pub fn register_fragment_program(
+        &self,
+        draws: crate::ProgramDraws,
+    ) -> std::result::Result<SendOutcome, RasterSendError> {
+        self.send(RasterCommand::RegisterFragmentProgram { draws })
+    }
+
+    /// Queue unregistration of `program` on the backend (ADR-0456 §1).
+    ///
+    /// # Errors
+    /// As [`send`](Self::send) for [`RasterCommand::UnregisterFragmentProgram`].
+    pub fn unregister_fragment_program(
+        &self,
+        program: flui_painting::paint::FragmentProgram,
+    ) -> std::result::Result<SendOutcome, RasterSendError> {
+        self.send(RasterCommand::UnregisterFragmentProgram { program })
     }
 
     /// The context's device as the executor's last turn left it, read under
@@ -237,6 +288,15 @@ impl RasterSender {
     #[must_use]
     pub fn take_device_failure(&self) -> Option<Error> {
         self.shared.device().failure.take()
+    }
+
+    /// What reads the device's report from any thread, for as long as this
+    /// executor runs ([`DeviceReportReader`]).
+    #[must_use]
+    pub fn device_report_reader(&self) -> DeviceReportReader {
+        DeviceReportReader {
+            shared: Arc::clone(&self.shared),
+        }
     }
 
     /// Why the raster thread stopped serving, or a turn of it failed, once:
@@ -281,6 +341,29 @@ impl RasterSender {
         let mut state = inbox.lock();
         let drained = state.gpu_times.len();
         into.extend(state.gpu_times.drain(..));
+        drained
+    }
+
+    /// Whether an asynchronous GPU error scope reported a late fault since the
+    /// executor last drained its slots' scope events (browser WebGPU,
+    /// ADR-0460 §1): an inline owner turns the executor to settle it before
+    /// deciding whether a window owes a frame.
+    #[must_use]
+    pub fn has_pending_late_answers(&self) -> bool {
+        self.shared.has_late_answers()
+    }
+
+    /// Move `slot`'s undrained late GPU fault corrections, oldest first, into
+    /// `into`, and answer how many moved (ADR-0460 §1, §2). Each names a frame
+    /// that had already settled optimistically as shown before its error scope
+    /// resolved; a slot holds at most eight undrained, dropping the oldest.
+    pub fn drain_late_faults(&self, slot: SlotId, into: &mut Vec<LateFrameFault>) -> usize {
+        let Some(inbox) = self.inbox(slot) else {
+            return 0;
+        };
+        let mut state = inbox.lock();
+        let drained = state.late_faults.len();
+        into.extend(state.late_faults.drain(..));
         drained
     }
 
@@ -340,6 +423,15 @@ impl RasterSender {
         self.inbox(slot)?.lock().track_settled.take()
     }
 
+    /// Whether the ticks of `slot`'s scene ended with its tracks on their way, taken once: one
+    /// could not be drawn (its surface withheld it, the backend refused it, the draw panicked),
+    /// or the slot was hidden, configured again or lost its painter. The tracks move on with the
+    /// next frame the owner sends (ADR-0439 §3).
+    #[must_use]
+    pub fn take_tracks_cut(&self, slot: SlotId) -> bool {
+        (self.inbox(slot)).is_some_and(|inbox| std::mem::take(&mut inbox.lock().tracks_cut))
+    }
+
     /// The failure `slot` holds since the last take: the first, or the first
     /// panic in place of a refusal held before it, since the owner reports a
     /// panic and only logs a refusal. Taking it ends the slot's panic mark:
@@ -388,7 +480,7 @@ impl RasterSender {
                 }
                 let frame = state.frame.take().map(|(frame, _queued_at)| frame);
                 if let Some(frame) = frame {
-                    state.settle(&frame, super::FrameStatus::Failed, None);
+                    state.settle(&frame, super::FrameStatus::Failed, None, None, None);
                     drop(state);
                     failed.push((Arc::clone(&owned.inbox), frame));
                 }
@@ -548,6 +640,8 @@ impl RasterSender {
             state.surface = state
                 .surface
                 .on(SurfaceEvent::ReleaseWithdrawn(surface_state));
+        } else {
+            state.pending_releases = state.pending_releases.saturating_add(1);
         }
         drop(state);
         sent.map(|()| SendOutcome::Accepted)
@@ -612,6 +706,34 @@ impl RasterSender {
             RasterSendError::gone(command)
         }
     }
+    fn snapshot_lifecycle(
+        &self,
+        slot: SlotId,
+        ticket: SnapshotTicket,
+        region: Option<DeviceRect>,
+    ) -> Result<(), RasterSendError> {
+        let Some(inbox) = self.commanded(slot) else {
+            return Err(RasterSendError::stale_slot(RasterCommand::Snapshot {
+                slot,
+                ticket,
+                region,
+            }));
+        };
+        let phase = inbox.lock().phase;
+        if !phase.can_accept_commands() {
+            return Err(self.refusal(RasterCommand::Snapshot {
+                slot,
+                ticket,
+                region,
+            }));
+        }
+        self.shared.send_lifecycle(Lifecycle::Snapshot {
+            slot,
+            ticket,
+            region,
+        })
+    }
+
     fn detach(&self, slot: SlotId) -> Result<SendOutcome, RasterSendError> {
         let inbox = {
             let mut slots = self.slots.borrow_mut();
@@ -669,6 +791,7 @@ impl RasterSender {
             // applies them before its own.
             if let Some((pending, _queued_at)) = state.frame.as_mut() {
                 snapshot.damage = snapshot.damage.union(pending.damage);
+                snapshot.keep_image |= pending.keep_image;
                 let mut textures = std::mem::take(&mut pending.textures);
                 textures.merge(std::mem::take(&mut snapshot.textures));
                 snapshot.textures = textures;
@@ -688,8 +811,13 @@ impl RasterSender {
                 SendOutcome::Replaced(replaced.stamp.epoch)
             });
         // After the lock: a scene's destructor can be user code, and it may
-        // send to this slot again.
-        drop(superseded);
+        // send to this slot again. Its panic is the slot's failure, as at any
+        // scene the executor drops: the owner holds this frame by the receipt.
+        let mut caught = FirstPanic::new();
+        caught.contain(move || drop(superseded));
+        // Discarded here: what the destructor of a panic already held throws.
+        let mut behind = FirstPanic::new();
+        super::hold_panic(&inbox, caught, &mut behind);
         Ok(receipt)
     }
 
@@ -721,8 +849,20 @@ impl RasterSender {
                 state.color = Some(color);
                 SendOutcome::Accepted
             }
+            SlotChange::Subpixels(order) => {
+                state.subpixels = Some(order);
+                SendOutcome::Accepted
+            }
             SlotChange::FrameLatency(latency) => {
                 state.latency = Some(latency);
+                SendOutcome::Accepted
+            }
+            SlotChange::SwapMode(mode) => {
+                state.swap_mode = Some(mode);
+                SendOutcome::Accepted
+            }
+            SlotChange::DebugOverlays(overlays) => {
+                state.debug_overlays = Some(overlays);
                 SendOutcome::Accepted
             }
             SlotChange::Visibility(visibility) => {
@@ -784,7 +924,7 @@ mod speculation {
         while shared.send_lifecycle(Lifecycle::Release { slot }).is_ok() {}
         let inbox = sender.inbox(slot).expect("the slot is held");
         let (landed_tx, landed) = std::sync::mpsc::channel();
-        let raster = Arc::new(parking_lot::Mutex::new(None));
+        let raster = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
         let started = Arc::clone(&raster);
         *shared.during_send.lock() = Some(Box::new(move || {
             let inbox = Arc::clone(&inbox);

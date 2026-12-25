@@ -60,6 +60,8 @@ enum Fault {
     /// Notifies its owner of every session that edited anything, the
     /// composition included.
     NotifiesForComposition,
+    /// Answers that no grant waits in it.
+    HidesItsQueue,
     /// Notifies its owner from inside the session, under its lock.
     NotifiesUnderTheLock,
 }
@@ -162,6 +164,13 @@ impl TextStore for Faulty {
 
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        if self.fault == Fault::HidesItsQueue {
+            return 0;
+        }
+        self.inner.pending_grants()
     }
 
     fn set_commit_gate(&self, gate: CommitGate) {
@@ -495,6 +504,11 @@ fn conformance_fails_a_store_that_notifies_its_owner_under_the_lock() {
     );
 }
 
+/// An owner would retire such a store with a commit it had accepted still queued.
+fn kit_fails_a_store_that_hides_its_queue() {
+    assert_kit_catches(Fault::HidesItsQueue, "waiting_grants_are_counted");
+}
+
 /// A store reading `GXFPF_ROUND_NEAREST` as `GXFPF_NEAREST` passes kit
 /// version 2 and fails version 3.
 fn kit_fails_a_store_that_couples_its_point_choices() {
@@ -706,6 +720,10 @@ fn text_store_kit_matrix() {
             (
                 "kit_fails_a_store_that_couples_its_point_choices",
                 kit_fails_a_store_that_couples_its_point_choices as fn(),
+            ),
+            (
+                "kit_fails_a_store_that_hides_its_queue",
+                kit_fails_a_store_that_hides_its_queue as fn(),
             ),
             (
                 "kit_reports_a_store_failure_before_a_deliberately_failing_grant",

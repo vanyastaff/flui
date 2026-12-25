@@ -163,9 +163,12 @@ hover source. An integral packet alone cannot identify a notched device.
 Winit's complete keyboard-event mapping and Android's native keycode tables remain in
 their maintained ecosystem adapters. `flui-native`'s private `input::keys::adapter`
 converts those results to owned key events without leaking upstream types through Stable
-signatures. Win32 and AppKit key tables return owned enums directly; Web resolves DOM W3C
-spellings against the generated owned tables. The dependency retention is deliberate:
-duplicating complete audited keyboard mappings would add a second maintenance owner.
+signatures. A native host's physical `code` comes from one table of `flui-native`,
+`input::physical_keys`, a row per key with the number each system gives it: the published
+tables number keys per system, and five of them kept side by side drifted apart (Num Lock on
+Linux was `Pause`). Android reads its `code` there from the kernel's scan code, which no
+layout moves, and from the adapter where an event has none; its logical key stays the
+adapter's. Web resolves DOM W3C spellings against the generated owned tables.
 `keyboard_adapter_contract` pins field preservation, canonical spellings and legacy Meta
 aliases. The generator's direct dependency makes its gate independent of the runtime
 adapters; their removal or target-feature selection cannot change the authoritative tables.

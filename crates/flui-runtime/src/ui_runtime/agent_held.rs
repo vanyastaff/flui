@@ -1,5 +1,6 @@
 //! The acts an agent asked a window for that hold out at its frame boundaries (ADR-0400 §2): a
-//! gesture waiting for its target to turn actionable, a scroll searching for an element.
+//! gesture waiting for its target to turn actionable, an act that types waiting for the focus, a
+//! scroll searching for an element.
 //!
 //! A presentation's [`HeldActs`] is the one owner of every act it holds. An act is attempted when
 //! it arrives, then at each frame boundary ([`UiRuntime::advance_held_acts`], which the frame path
@@ -8,7 +9,8 @@
 //! leaves its overdue acts to its next frame ([`Frameless`]). While any act is held the window asks
 //! for frames: stability is a fact about two frames.
 //!
-//! The deadline is the act's own timeout, on the presentation's clock, and it wakes the owner
+//! The deadline is the act's own timeout, on the presentation's clock, moved on once by an act that
+//! types for the time its focus takes to show, and it wakes the owner
 //! ([`UiRuntime::next_held_act_deadline`]). An attempt at or past it is the last: it performs the
 //! act if the target passed on that frame, and otherwise answers why it never did. The act is
 //! dropped as it is answered, so nothing it would have sent goes out after its answer. The input
@@ -33,6 +35,7 @@ use super::agent::{AgentError, ReplySender, send_reply, window_of};
 use super::agent_gesture::GestureAct;
 use super::agent_scroll::ScrollSearch;
 use super::agent_serve::PanicAnswer;
+use super::agent_typing::TypingAct;
 use crate::presentation::PresentationState;
 
 /// The most acts one presentation holds at once. An act past it is refused with
@@ -49,7 +52,7 @@ pub(crate) struct HeldActs {
 pub(crate) struct HeldAct {
     /// On the presentation's clock.
     deadline: Instant,
-    /// The driver lease it was asked through, which its input goes through: the lease's end
+    /// The driver lease it was asked through: the lease's end
     /// answers it `gone`, whether or not it injects.
     lease: LeaseId,
     reply: ReplySender<ActOutcome>,
@@ -60,8 +63,10 @@ pub(crate) struct HeldAct {
 pub(super) enum Holding {
     /// A gesture, for its target to turn actionable.
     Gesture(GestureAct),
+    /// `element.type_text`, or `element.press_keys` with a target, for the focus to be on it.
+    Typing(TypingAct),
     /// `element.scroll_until_visible`, for its element to show under the scrollable.
-    Scroll(ScrollSearch),
+    Scroll(Box<ScrollSearch>),
 }
 
 /// What one attempt at a held act came to.
@@ -80,11 +85,16 @@ pub(super) struct AttemptContext<'a> {
     pub(super) window: WindowId,
     /// The presentation's clock, now.
     pub(super) now: Instant,
-    /// The act's deadline, which the input it queues carries.
+    /// The act's deadline, which the input it queues carries. An act may move it on.
     pub(super) deadline: Instant,
+    /// The time of the frame whose boundary the attempt is at, which input sent at it starts at;
+    /// `None` between frames.
+    pub(super) boundary: Option<Instant>,
+    /// Another held act is giving its own target the keyboard focus, or waits to see it there.
+    pub(super) focus_taken: bool,
     /// The deadline has passed: the attempt is the last.
     pub(super) last: bool,
-    /// The driver lease the act was asked through, which its input goes through.
+    /// The driver lease the act was asked through, whose end answers a reading it parks.
     pub(super) lease: LeaseId,
     /// What a panic answers, as far as the attempt has got.
     pub(super) if_panics: &'a PanicAnswer,
@@ -110,6 +120,12 @@ impl HeldAct {
         }
     }
 
+    /// Whether the act has begun to give its target the keyboard focus, which one act has at a
+    /// time: two that type at once would take it from each other.
+    fn moves_focus(&self) -> bool {
+        matches!(&self.holding, Holding::Typing(act) if act.moves_focus())
+    }
+
     /// Whether anyone can still take the answer.
     fn is_awaited(&self) -> bool {
         self.reply.is_awaited()
@@ -131,8 +147,10 @@ impl HeldAct {
         ctx.last = ctx.now >= self.deadline;
         let attempt = match &mut self.holding {
             Holding::Gesture(gesture) => gesture.attempt(ctx, &self.reply),
+            Holding::Typing(typing) => typing.attempt(ctx, &self.reply),
             Holding::Scroll(search) => search.attempt(ctx, &self.reply),
         };
+        self.deadline = ctx.deadline;
         match attempt {
             Attempt::Hold => Some(self),
             Attempt::Done => None,
@@ -170,8 +188,8 @@ impl HeldActs {
 /// Which held acts an attempt pass reaches, and whose overdue obligations it answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pass {
-    /// A frame boundary: every act, in every window.
-    Boundary,
+    /// The boundary of the frame drawn at this time: every act, in every window.
+    Boundary(Instant),
     /// An owner turn without a frame: the acts whose deadline has passed, in the windows the
     /// turn answers ([`Frameless::answers`]).
     Expired(Frameless),
@@ -181,7 +199,7 @@ impl Pass {
     /// Whether this pass answers the obligations of `state`'s acts whose deadline passed.
     pub(super) fn answers(self, runtime: &UiRuntime, state: &PresentationState) -> bool {
         match self {
-            Self::Boundary => true,
+            Self::Boundary(_) => true,
             Self::Expired(turn) => turn.answers(runtime, state),
         }
     }
@@ -234,10 +252,10 @@ impl UiRuntime {
         caught: &mut FirstPanic,
     ) {
         // Acts nobody takes any more hold no place against the limit.
-        let held = {
+        let (held, focus_taken) = {
             let mut acts = state.agent_acts.borrow_mut();
             acts.acts.retain(HeldAct::is_awaited);
-            acts.acts.len()
+            (acts.acts.len(), acts.acts.iter().any(HeldAct::moves_focus))
         };
         if held >= MAX_HELD_ACTS {
             send_reply(&act.reply, None, Err(AgentError::TooManyActs));
@@ -253,6 +271,8 @@ impl UiRuntime {
             now,
             deadline: now,
             last: false,
+            boundary: None,
+            focus_taken,
             lease: act.lease,
             if_panics,
             caught,
@@ -274,7 +294,8 @@ impl UiRuntime {
             let now = state.clock().now();
             let acts = std::mem::take(&mut state.agent_acts.borrow_mut().acts);
             let mut keep = Vec::with_capacity(acts.len());
-            for act in acts {
+            let mut acts = acts.into_iter();
+            while let Some(act) = acts.next() {
                 // Nobody takes this answer any more: the act goes, and nothing of it is sent.
                 if !act.is_awaited() {
                     continue;
@@ -283,6 +304,7 @@ impl UiRuntime {
                     keep.push(act);
                     continue;
                 }
+                let focus_taken = keep.iter().chain(acts.as_slice()).any(HeldAct::moves_focus);
                 let reply = act.reply.clone();
                 let if_panics = PanicAnswer::new(AgentError::Panicked);
                 let mut caught = FirstPanic::new();
@@ -295,6 +317,11 @@ impl UiRuntime {
                         now,
                         deadline: now,
                         last: false,
+                        boundary: match pass {
+                            Pass::Boundary(at) => Some(at),
+                            Pass::Expired(_) => None,
+                        },
+                        focus_taken,
                         lease: act.lease,
                         if_panics: &if_panics,
                         caught: &mut caught,

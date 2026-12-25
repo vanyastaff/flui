@@ -295,10 +295,10 @@ pub fn a_labelled_icon_names_the_button_it_sits_in() {
         let add = find::text("Add");
         let node = t.read(&add);
         let tree = t.snapshot();
-        let shown = outline(&tree.roots);
+        let shown = outline(&tree.nodes);
         assert_eq!(node.role, Role::Button, "{name}:\n{shown}");
         assert!(
-            children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+            children_of(&tree, node.id).is_some_and(|below| below.is_empty()),
             "{name}:\n{shown}"
         );
         t.try_semantics_action(&add, ActionName::Invoke)

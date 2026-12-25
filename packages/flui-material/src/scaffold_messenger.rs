@@ -139,6 +139,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_sdk::animation::{Animation, AnimationController, AnimationStatus, DrivenController};
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::foundation::panic::FirstPanic;
 use flui_sdk::foundation::{ElementId, Subscription};
 use flui_sdk::scheduler::{AsyncDriver, Instant, PostFrameHandle, TaskToken, TimerHandle};
@@ -147,6 +148,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::view::{RebuildHandle, impl_inherited_view};
 
 use crate::snack_bar::SnackBar;
+use flui_sdk::view::handler::Handler;
 
 /// The shared entrance/exit controller's duration.
 const ENTRY_TRANSITION_DURATION: Duration = Duration::from_millis(250);
@@ -224,10 +226,12 @@ impl SnackBarController {
     /// doc). A later call replaces an earlier, unfired callback.
     /// The event context belongs to this messenger's presentation. Disposal
     /// cancels callbacks that have not fired, including post-frame completions.
+    #[track_caller]
     pub fn on_closed<R: EventOutcome>(
         &self,
         callback: impl FnOnce(&mut EventContext<'_>, SnackBarClosedReason) -> R + 'static,
     ) {
+        let handler = Handler::new(callback);
         let messenger = self.messenger.clone();
         let _prev = self.on_closed.borrow_mut().replace(Box::new(move |reason| {
             let Some(messenger) = messenger.upgrade() else {
@@ -235,7 +239,7 @@ impl SnackBarController {
             };
             let writer = messenger.writer.borrow().clone();
             if let Some(writer) = writer {
-                writer.write(|ctx| callback(ctx, reason).report());
+                writer.write(|ctx| handler.enter_once(ctx)(ctx, reason).report());
             }
         }));
     }
@@ -1000,6 +1004,7 @@ impl ScaffoldMessengerHandle {
 pub struct ScaffoldMessengerScope {
     handle: ScaffoldMessengerHandle,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for ScaffoldMessengerScope {
@@ -1055,7 +1060,7 @@ impl InheritedView for ScaffoldMessengerScope {
     }
 }
 
-impl_inherited_view!(ScaffoldMessengerScope);
+impl_inherited_view!(ScaffoldMessengerScope, site = site);
 
 /// Queues [`SnackBar`]s and shows the current one in each registered
 /// [`crate::Scaffold`] descendant. Mount once, above every [`crate::Scaffold`]
@@ -1072,15 +1077,19 @@ impl_inherited_view!(ScaffoldMessengerScope);
 #[derive(Clone, StatefulView)]
 pub struct ScaffoldMessenger {
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl ScaffoldMessenger {
     /// Wraps `child`, publishing a fresh [`ScaffoldMessengerHandle`] to its
     /// subtree.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -1132,6 +1141,7 @@ impl ViewState<ScaffoldMessenger> for ScaffoldMessengerState {
         ScaffoldMessengerScope {
             handle: self.handle.clone(),
             child: view.child.clone(),
+            site: CreationSite::here(),
         }
     }
 

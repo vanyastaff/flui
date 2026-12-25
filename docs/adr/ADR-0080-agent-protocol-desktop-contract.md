@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-09-24)
 - **Date:** 2026-09-24
+- **Revised:** 2026-12-24 (Vocabulary: what an app offers as custom actions is `commands`, done by `command`, with `arguments` as its
+  `forms` say;
+  Errors: an act the element was asked for and did not do is `declined`)
 - **Amended by:** [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3 (the in-process
   transport this ADR left open: a local endpoint `flui mcp` will proxy)
 - **Superseded in part by (Proposed):** [ADR-0238](ADR-0238-flui-driver-protocol.md): the
@@ -66,7 +69,11 @@ takes two such locations as `from` and `to`.
 name in `native_role`. `actions` lists the tools the element supports (`invoke`,
 `toggle`, `set_value`, `select`, `focus`, `expand`, `collapse`, `scroll_into_view`,
 `show_context_menu`), spelled as the tools are named; `show_context_menu` is an action of the
-app's own agent alone, since UI Automation offers no pattern that says an element has one. State
+app's own agent alone, since UI Automation offers no pattern that says an element has one. What an
+app offers beside them, `commands` lists: the labels of the element's custom actions, as an assistive
+technology offers them. The action `command` does one, named by its label; an element does not list it
+among its `actions`, and only the app's own agent has it. What a command takes beside its label, `forms` says, and
+`arguments` gives (ADR-0526). State
 is flat and left out at its default: `disabled`, `focused`, `focusable`, `checked` (`true` /
 `false` / `"mixed"`), `expanded`, `selected` (on any element with a selected state, where the
 backend's API reads one), and a heading's `level` (1 for the topmost).
@@ -96,7 +103,11 @@ A failed call is a tool error (`isError`) whose structured content is
 reached the OS or the application: an object `{kind, detail, sent?, total?, unit?}` whose
 `kind` is `partial` (with `sent`, `total`, `unit`), `may_have_run`, `ran` or `incidental`,
 and whose `detail` says what went out. A count outranks an inner effect: `partial` then
-carries the next unit's own kind in its detail. Windows named in an error are data (`foreground`,
+carries the next unit's own kind in its detail. An act that succeeds says in the same words what
+it came to: `ran`, or `declined` when the element was asked and did not do it, because what it
+offers was off, had nowhere left to go or was gone by then. On the wire that is no error: the call was a right
+one, and its answer still shows the tree. A driver's own acts on an element fail with it, so that a
+test does not go on past it. Windows named in an error are data (`foreground`,
 `covered_by`: `{window, pid, title}`). An action that ran but whose element could not be
 read back afterwards is a success with `readback_failed`, not an error.
 

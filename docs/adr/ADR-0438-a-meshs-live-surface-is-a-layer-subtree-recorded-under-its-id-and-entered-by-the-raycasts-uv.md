@@ -50,7 +50,7 @@ Targets, each held by a test named under Confirmation:
   surface, and the scene the view paints is the scene it raycasts.
 - **Damage follows what is shown.** A repaint under the surface changes pixels anywhere the mesh
   shows them, which is anywhere in the view's box, and nowhere else.
-- **The frame path is synchronous** and compiles no pipeline (ADR-0420); a pick answers in the hit
+- **The frame path is synchronous** and compiles no pipeline (ADR-0456); a pick answers in the hit
   walk of the event that asked.
 - **No order of events loses work.** A surface left open by a panic, a surface no scene takes and
   a scene whose surface was not recorded each end in a defined state.

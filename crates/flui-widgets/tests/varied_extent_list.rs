@@ -133,9 +133,9 @@ fn a_sliver_varied_extent_list_keeps_its_answers_across_a_rebuild() {
     t.finish();
 }
 
-/// A count only the builder knows is probed to a finite count at mount: a builder that ends
-/// after 30 rows gives a list of 30 within the eager limit, so every row is asked once in the
-/// first frame and the scroll extent is exactly their sum.
+/// A count only the builder knows is probed to a finite count in the list's first build: a builder
+/// that ends after 30 rows gives a list of 30 within the eager limit, so every row is asked once in
+/// the first frame and the scroll extent is exactly their sum.
 #[test]
 fn a_sliver_varied_extent_list_of_unknown_count_finds_its_end() {
     let asked = Rc::new(RefCell::new(Vec::new()));

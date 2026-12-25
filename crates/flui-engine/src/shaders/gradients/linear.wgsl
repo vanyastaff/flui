@@ -9,19 +9,21 @@
 // - Progress bars (horizontal gradients)
 // - Background overlays (fade effects)
 
-// Vertex input (unit quad)
+// Vertex input
 struct VertexInput {
-    @location(0) position: vec2<f32>,  // [0-1, 0-1]
+    /// A corner of a mesh, or the name of one of a box (`include/box_parts.wgsl`).
+    @location(0) position: vec2<f32>,
 }
 
-// Instance input (96 bytes per gradient rectangle)
+// Instance input (112 bytes per gradient rectangle)
 struct InstanceInput {
     @location(2) bounds: vec4<f32>,
     @location(3) geometry: vec4<f32>,
     @location(4) corner_radii: vec4<f32>,
-    @location(5) stops_and_clip: vec4<u32>, // [stop_count, stop_offset, clip_id, 0]
+    @location(5) stops_and_clip: vec4<u32>, // [stop_count, stop_offset, clip_id, flags]
     @location(6) transform: vec4<f32>,
     @location(7) transform_translate: vec4<f32>,
+    @location(8) corner_radii_y: vec4<f32>,
 }
 
 // Vertex output / Fragment input
@@ -31,10 +33,12 @@ struct VertexOutput {
     @location(1) local_pos: vec2<f32>,      // Local position within bounds
     @location(2) @interpolate(flat) linear_parameter: vec4<f32>,
     @location(4) rect_size: vec2<f32>,
-    @location(5) corner_radii: vec4<f32>,
+    @location(5) @interpolate(flat) corner_radii: vec4<f32>,
     @location(6) @interpolate(flat) stop_count: u32,
     @location(7) @interpolate(flat) stop_offset: u32,
     @location(8) @interpolate(flat) clip_and_flags: vec2<u32>,
+    @location(9) @interpolate(flat) corner_radii_y: vec4<f32>,
+    @location(10) clip_place: vec2<f32>,
 }
 
 // Uniforms
@@ -60,8 +64,15 @@ fn vertexStage(
 ) -> VertexOutput {
     var out: VertexOutput;
 
-    // Transform to world space
-    let local_pos = vertex.position * instance.bounds.zw;
+    let corner = gradientCorner(
+        vertex.position,
+        instance.stops_and_clip.x,
+        instance.bounds.zw,
+        instance.transform,
+        instance.corner_radii,
+        instance.corner_radii_y,
+    );
+    let local_pos = corner.uv * instance.bounds.zw;
     let local_absolute = local_pos + instance.bounds.xy;
     let world_pos = mat2x2<f32>(instance.transform.xy, instance.transform.zw) * local_absolute + instance.transform_translate.xy;
 
@@ -71,11 +82,13 @@ fn vertexStage(
 
     out.clip_position = vec4<f32>(clip_x, clip_y, instance.transform_translate.z, 1.0);
     out.world_pos = world_pos;
+    out.clip_place = placeInClip(instance.stops_and_clip.z, world_pos);
     out.local_pos = local_pos;
     out.linear_parameter = instance.geometry;
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
-    out.stop_count = instance.stops_and_clip.x;
+    out.corner_radii_y = instance.corner_radii_y;
+    out.stop_count = corner.word;
     out.stop_offset = instance.stops_and_clip.y;
     out.clip_and_flags = instance.stops_and_clip.zw;
 
@@ -87,48 +100,43 @@ fn vertexStage(
 // =============================================================================
 //
 // `include/coverage.wgsl` owns `ShadedFragment` and `premultipliedSource`, and
-// `include/fragment_folded.wgsl` / `include/fragment_second_source.wgsl` own the
+// `include/fragment_folded.wgsl` / `include/fragment_weighted.wgsl` own the
 // two entry points. All this module owes them is `shadeFragment`.
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
-    // Evaluate derivatives in uniform control flow before per-fragment tile/stop branches.
+    // Evaluate derivatives in uniform control flow before the clip, the box's
+    // field and the tile and stop branches, each of which branches per fragment.
     let centered_pos = in.local_pos - in.rect_size * 0.5;
-    let dist = sdRoundedBox(centered_pos, in.rect_size * 0.5, in.corner_radii);
-    let edge_alpha = gradientEdgeCoverage(
-        in.stop_count,
-        sdfToAlpha(dist, centered_pos, sdRoundedBoxNormal(centered_pos, in.rect_size * 0.5, in.corner_radii)),
-    );
+    let box_derivatives = screenDerivatives(centered_pos);
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,
         in.clip_and_flags.x,
+        in.clip_place,
+    );
+    let edge_alpha = gradientEdgeCoverage(
+        in.stop_count,
+        centered_pos,
+        box_derivatives,
+        in.rect_size * 0.5,
+        in.corner_radii,
+        in.corner_radii_y,
     );
 
-    // CPU-derived affine coefficients avoid distant-endpoint subtraction.
-    var t = dot(in.local_pos, in.linear_parameter.xy) + in.linear_parameter.z;
-    var valid = 1.0;
-    let tile_mode = in.clip_and_flags.y & 3u;
-    let color_space = (in.clip_and_flags.y >> 2u) & 3u;
-    if (tile_mode == 1u) {
-        t = t - floor(t);
-    } else if (tile_mode == 2u) {
-        let repeated = t - 2.0 * floor(t * 0.5);
-        t = 1.0 - abs(repeated - 1.0);
-    } else if (tile_mode == 3u && (t < 0.0 || t > 1.0)) {
-        valid = 0.0;
-    }
-
-    // Interpolate color from gradient stops
-    var color = interpolateGradientInSpace(
-        select(0.0, t, valid != 0.0),
+    let flags = in.clip_and_flags.y;
+    let t = linearParameter(in.local_pos, in.linear_parameter.xyz);
+    let parameter = tiledParameter(t, 1.0, flags & 3u);
+    let color = interpolateGradientInSpace(
+        parameter.x,
         gradientStopCount(in.stop_count),
         in.stop_offset,
-        color_space,
+        gradientEncoding(flags),
+        in.clip_position.xy,
     );
 
     var shaded: ShadedFragment;
     shaded.color = color;
-    shaded.coverage = edge_alpha * clip_alpha * valid;
+    shaded.coverage = edge_alpha * clip_alpha * parameter.y;
     return shaded;
 }
 

@@ -4,17 +4,23 @@ use flui_foundation::geometry::Size;
 use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
 use smallvec::SmallVec;
 
-use super::measure::{LineOverflow, ResolvedText, collect_authored_spans, shaping_widths};
+use super::constraints::ShapedBox;
+use super::measure::{ResolvedText, collect_authored_spans};
+use super::probe::{NextShaping, Probe};
 use super::sizing::{INLINE_REQUESTS, Policy};
-use super::{DEFAULT_FONT_SIZE, TextBaseline, TextMeasurementError, TextPainter, TextSizing};
+use super::{
+    DEFAULT_FONT_SIZE, TextBaseline, TextConstraints, TextMeasurementError, TextPainter, TextSizing,
+};
+use crate::parley_text::{Dropped, Moved, ParagraphLayout, Purpose};
+use crate::typography::TextStyle;
 use crate::{TextContext, TextLayoutError};
 
 /// One borrowed shaping context and an explicitly selected numeric authority.
 /// The context's shared font resources never carry presentation preferences.
 #[derive(Debug)]
 pub struct TextMeasurement<'a> {
-    context: &'a mut TextContext,
-    sizing: &'a TextSizing,
+    pub(super) context: &'a mut TextContext,
+    pub(super) sizing: &'a TextSizing,
 }
 
 impl<'a> TextMeasurement<'a> {
@@ -31,72 +37,133 @@ impl<'a> TextMeasurement<'a> {
     pub fn layout(
         &mut self,
         painter: &mut TextPainter,
-        min_width: f64,
-        max_width: f64,
+        constraints: TextConstraints,
     ) -> Result<(), TextMeasurementError> {
         self.context.note_lent();
-        if let Err(error) = shaping_widths(min_width, max_width) {
-            painter.mark_needs_layout();
-            return Err(error.into());
-        }
+        let shaped = match constraints.shaped() {
+            Ok(shaped) => shaped,
+            Err(error) => {
+                painter.mark_needs_layout();
+                return Err(error.into());
+            }
+        };
         let sizing = self.effective_sizing(painter);
         let fonts = TextPainter::font_key(self.context);
-        if let Some(cache) = painter.layout_cache.current()
+        // Every setter that changes what is shaped drops the current
+        // layout, so only the box can have changed here.
+        if let Some(cache) = &mut painter.layout_cache
             && cache.fonts.matches(&fonts)
             && cache.sizing.matches(&sizing)
+            && (cache.constraints.is_same(&constraints) || cache.move_to_box(constraints, shaped))
         {
-            if (cache.min_width == min_width || (cache.min_width - min_width).abs() < f64::EPSILON)
-                && (cache.max_width == max_width
-                    || (cache.max_width - max_width).abs() < f64::EPSILON)
-            {
-                sizing.retain_resolved(&cache.answers);
-                return Ok(());
+            sizing.retain_resolved(&cache.answers);
+            // What a measurement under other fonts or another sizing left is not asked for again. The
+            // lines of a label are: a box it does not fit is asked of them.
+            if !cache.layout.is_label() {
+                painter.next_shaping = NextShaping::default();
             }
-            // Only the widths changed: every setter that changes what is
-            // shaped drops the current layout, so the next layout breaks its
-            // shaping into lines again.
-            painter.layout_cache.resize();
-        } else {
-            painter.mark_needs_layout();
+            return Ok(());
         }
-        let text = painter.text.as_ref().ok_or(TextLayoutError::TextNotSet)?;
-        painter
-            .text_direction
-            .ok_or(TextLayoutError::TextDirectionNotSet)?;
-        let resolved = prepare(text, &sizing, self.context.spare_spans())?;
-        let (shape_min, shape_max) = shaping_widths(min_width, max_width)?;
-        painter.commit_layout(
-            self.context,
-            resolved,
-            min_width,
-            max_width,
-            (shape_min, shape_max),
-            sizing,
-        )?;
+        let resolved = match resolved(painter, &sizing, self.context) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                painter.mark_needs_layout();
+                return Err(error);
+            }
+        };
+        painter.commit_layout(self.context, resolved, constraints, shaped, sizing)?;
         Ok(())
     }
 
-    fn widths(&mut self, painter: &TextPainter) -> Result<(f64, f64), TextMeasurementError> {
+    /// Answers `read` of the painter's text laid out in `shaped`; `None` where the painter has
+    /// no text.
+    ///
+    /// The layout the painter has answers, or else the [`Probe`] an earlier question left, in
+    /// a box of its own: the lines are counted from the shaping either holds, and Parley breaks
+    /// that again where counting does not tell them. Only a text neither holds is shaped. What
+    /// answers for a text not laid out yet is its probe from then on.
+    fn probe<R>(
+        &mut self,
+        painter: &TextPainter,
+        shaped: Probed,
+        read: impl FnOnce(&ParagraphLayout) -> R,
+    ) -> Result<Option<R>, TextMeasurementError> {
         self.context.note_lent();
+        let Some(text) = painter.text.as_ref() else {
+            return Ok(None);
+        };
         let sizing = self.effective_sizing(painter);
         let fonts = TextPainter::font_key(self.context);
-        if let Some(cache) = painter.layout_cache.current()
-            && cache.fonts.matches(&fonts)
-            && cache.sizing.matches(&sizing)
-        {
+        let laid_out = painter
+            .layout_cache
+            .as_ref()
+            .filter(|cache| cache.fonts.matches(&fonts) && cache.sizing.matches(&sizing));
+        // The sizes a probe was shaped at stay resolved until its text is prepared again.
+        let mut held = None;
+        // A label answers for the boxes it fits, and a probe that has its lines for the others.
+        let is_label = laid_out.is_some_and(|cache| cache.layout.is_label());
+        let before = if let Some(cache) = laid_out {
             sizing.retain_resolved(&cache.answers);
-            return Ok((cache.min_intrinsic_width, cache.max_intrinsic_width));
-        }
-        let Some(text) = painter.text.as_ref() else {
-            return Ok((0.0, 0.0));
+            let Probed::In(shaped) = shaped else {
+                return Ok(Some(read(&cache.layout)));
+            };
+            let mut layout = cache.layout.to_measure();
+            if moves_to(&mut layout, shaped) {
+                return Ok(Some(read(&layout)));
+            }
+            Some(Dropped::Shaping(layout))
+        } else {
+            None
         };
+        let measured = (is_label || laid_out.is_none())
+            .then(|| painter.next_shaping.take_measured(&fonts, &sizing))
+            .flatten();
+        let before = if let Some(mut probe) = measured {
+            sizing.retain_resolved(&probe.answers);
+            let answers = match shaped {
+                Probed::Anywhere => true,
+                Probed::In(shaped) => moves_to(&mut probe.layout, shaped),
+            };
+            if answers {
+                let answer = read(&probe.layout);
+                painter.next_shaping.keep(probe);
+                return Ok(Some(answer));
+            }
+            held = Some(probe.answers);
+            Some(Dropped::Shaping(probe.layout))
+        } else {
+            before
+        };
+
         let resolved = prepare(text, &sizing, self.context.spare_spans())?;
-        let widths = painter.intrinsic_widths(self.context, &resolved)?;
+        drop(held);
+        let before = before.or_else(|| painter.next_shaping.take(&fonts, &sizing));
+        let shaped = match shaped {
+            Probed::Anywhere => ShapedBox::UNBOUNDED,
+            Probed::In(shaped) => shaped,
+        };
+        let spec = painter.paragraph_spec(&resolved, shaped);
+        let layout = self.context.relayout(&spec, before, Purpose::Measure)?;
         self.context.keep_spans(resolved.spans);
-        Ok(widths)
+        let answer = read(&layout);
+        if is_label || laid_out.is_none() {
+            painter.next_shaping.keep(Box::new(Probe {
+                fonts,
+                sizing: sizing.0,
+                answers: super::sizing::leased(resolved.answers),
+                layout,
+            }));
+        }
+        Ok(Some(answer))
     }
 
-    /// Widest unbreakable content, including a configured ellipsis floor.
+    /// The least and the greatest intrinsic width, which no box changes.
+    fn widths(&mut self, painter: &TextPainter) -> Result<(f64, f64), TextMeasurementError> {
+        let widths = self.probe(painter, Probed::Anywhere, ParagraphLayout::content_widths)?;
+        Ok(widths.unwrap_or_default())
+    }
+
+    /// Widest unbreakable content, or the ellipsis where one may be shown and is wider.
     pub fn min_intrinsic_width(
         &mut self,
         painter: &TextPainter,
@@ -104,7 +171,7 @@ impl<'a> TextMeasurement<'a> {
         Ok(self.widths(painter)?.0)
     }
 
-    /// Unwrapped content width, including a configured ellipsis floor.
+    /// Unwrapped content width.
     pub fn max_intrinsic_width(
         &mut self,
         painter: &TextPainter,
@@ -115,28 +182,19 @@ impl<'a> TextMeasurement<'a> {
     fn metrics(
         &mut self,
         painter: &TextPainter,
-        min_width: f64,
-        max_width: f64,
+        constraints: TextConstraints,
     ) -> Result<Option<super::LayoutMetrics>, TextMeasurementError> {
-        self.context.note_lent();
-        let Some(text) = painter.text.as_ref() else {
+        if painter.text.is_none() {
             return Ok(None);
+        }
+        let shaped = ShapedBox {
+            // The box is no wider than its lines ask for, and then as wide as it must be.
+            min_width: 0.0,
+            ..constraints.shaped()?
         };
-        crate::text_layout::error::width(min_width)?;
-        let sizing = self.effective_sizing(painter);
-        let resolved = prepare(text, &sizing, self.context.spare_spans())?;
-        let (shape_min, shape_max) = shaping_widths(0.0, max_width)?;
-        let result = painter
-            .parley_paragraph(
-                self.context,
-                &resolved,
-                shape_min,
-                shape_max,
-                LineOverflow::Enforce,
-            )?
-            .1;
-        self.context.keep_spans(resolved.spans);
-        Ok(Some(TextPainter::metrics_from(&result, min_width)))
+        self.probe(painter, Probed::In(shaped), |layout| {
+            TextPainter::metrics_from(&layout.metrics(), constraints.min_width)
+        })
     }
 
     /// Both intrinsic heights use the same resolved paragraph at `width`.
@@ -146,7 +204,7 @@ impl<'a> TextMeasurement<'a> {
         width: f64,
     ) -> Result<f64, TextMeasurementError> {
         Ok(self
-            .metrics(painter, 0.0, width)?
+            .metrics(painter, TextConstraints::of_width(0.0, width))?
             .map_or(0.0, |m| m.size.height))
     }
 
@@ -154,11 +212,10 @@ impl<'a> TextMeasurement<'a> {
     pub fn dry_size(
         &mut self,
         painter: &TextPainter,
-        min_width: f64,
-        max_width: f64,
+        constraints: TextConstraints,
     ) -> Result<Size<f64>, TextMeasurementError> {
         Ok(self
-            .metrics(painter, min_width, max_width)?
+            .metrics(painter, constraints)?
             .map_or(Size::ZERO, |m| m.size))
     }
 
@@ -166,22 +223,52 @@ impl<'a> TextMeasurement<'a> {
     pub fn dry_baseline(
         &mut self,
         painter: &TextPainter,
-        min_width: f64,
-        max_width: f64,
+        constraints: TextConstraints,
         baseline: TextBaseline,
     ) -> Result<Option<f64>, TextMeasurementError> {
-        Ok(self
-            .metrics(painter, min_width, max_width)?
-            .map(|m| match baseline {
-                TextBaseline::Alphabetic => m.alphabetic_baseline,
-                TextBaseline::Ideographic => m.ideographic_baseline,
-            }))
+        Ok(self.metrics(painter, constraints)?.map(|m| match baseline {
+            TextBaseline::Alphabetic => m.alphabetic_baseline,
+            TextBaseline::Ideographic => m.ideographic_baseline,
+        }))
     }
+}
+
+/// Where a text is laid out to answer a question.
+#[derive(Clone, Copy)]
+enum Probed {
+    /// Wherever it is: the answer is the same in every box.
+    Anywhere,
+    /// In this box.
+    In(ShapedBox),
+}
+
+/// Takes `layout` to `shaped`; `false` where only laying it out tells the lines it has there
+/// ([`Moved::Unknown`]).
+fn moves_to(layout: &mut ParagraphLayout, shaped: ShapedBox) -> bool {
+    let ShapedBox {
+        min_width,
+        max_width,
+        max_height,
+    } = shaped;
+    layout.move_to_box(min_width, max_width, max_height) != Moved::Unknown
+}
+
+/// The painter's text resolved under `sizing` to be laid out.
+fn resolved(
+    painter: &TextPainter,
+    sizing: &TextSizing,
+    context: &mut TextContext,
+) -> Result<ResolvedText, TextMeasurementError> {
+    let text = painter.text.as_ref().ok_or(TextLayoutError::TextNotSet)?;
+    painter
+        .text_direction
+        .ok_or(TextLayoutError::TextDirectionNotSet)?;
+    prepare(text, sizing, context.spare_spans())
 }
 
 /// Resolve `text`'s spans and sizes under `sizing`, copying the spans' texts
 /// into `spare`, the spans an earlier measurement gave back.
-fn prepare(
+pub(super) fn prepare(
     text: &crate::typography::InlineSpan,
     sizing: &TextSizing,
     spare: super::measure::AuthoredSpans,
@@ -236,13 +323,15 @@ fn prepare(
 }
 
 fn authored_request(
-    style: Option<&crate::typography::TextStyle>,
+    style: Option<&TextStyle>,
 ) -> Result<(TextSizeRequest, TextSizingIntent), TextLayoutError> {
-    let authored = style.and_then(|s| s.font_size).unwrap_or(DEFAULT_FONT_SIZE);
+    let authored = style
+        .and_then(TextStyle::font_size)
+        .unwrap_or(DEFAULT_FONT_SIZE);
     let size = TextSize::try_new(authored)
         .map_err(|_| TextLayoutError::InvalidFontSize { size: authored })?;
     let intent = style
-        .and_then(|s| s.sizing)
+        .and_then(TextStyle::sizing)
         .unwrap_or(TextSizingIntent::Profile(TextScaleProfile::Body));
     let profile = match intent {
         TextSizingIntent::Profile(profile) => profile,
@@ -252,20 +341,21 @@ fn authored_request(
 }
 
 fn apply_resolved_style(
-    style: Option<&mut crate::typography::TextStyle>,
+    style: Option<&mut TextStyle>,
     (request, intent): (TextSizeRequest, TextSizingIntent),
     resolved: f64,
     sizing: &TextSizing,
 ) {
     if let Some(style) = style {
-        style.font_size = Some(resolved);
-        if let Some(spacing) = style.letter_spacing {
+        let mut sized = std::mem::take(style).with_font_size(resolved);
+        if let Some(spacing) = sized.letter_spacing() {
             let factor = match (&sizing.0, intent) {
                 (_, TextSizingIntent::Fixed) | (Policy::Fixed, _) => 1.0,
                 (Policy::Linear(factor), _) => *factor,
                 (Policy::Exact(_), _) => resolved / request.size.value(),
             };
-            style.letter_spacing = Some(spacing * factor);
+            sized = sized.with_letter_spacing(spacing * factor);
         }
+        *style = sized;
     }
 }

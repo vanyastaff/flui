@@ -15,14 +15,16 @@
 //! A portal that leaves the bus takes the session with it. The binding is
 //! renewed on the portal that takes its place, which the bus starts on
 //! demand, and hears `Bound` again. A failure that can clear by itself (the
-//! portal not up yet, a bus timeout) is retried on [`RETRY`], at most
+//! portal not up yet, a portal that does not answer in time) is retried on [`RETRY`], at most
 //! [`RETRIES`] times in a row, and then ends the binding with that failure;
 //! nothing is polled.
 
 use super::Vardict;
+use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::IdMint;
 use flui_platform::PortalParent;
 use flui_platform::capability::{CompletionSource, ProviderContext, WindowRef};
 use flui_platform::{Backoff, SystemFailure, UnsupportedReason};
@@ -30,14 +32,17 @@ use futures_util::StreamExt;
 use futures_util::future::{Either, select};
 use zbus::{MatchRule, MessageStream, OwnedVariant, Variant};
 
-use super::request::{self, Response};
-use super::{Bus, Desktop, Dismissal, Interface, Portal, PortalError, with_parent};
+use super::request::{self, Method, Response};
+use super::{Bus, Desktop, Dismissal, Interface, Portal, PortalError, named, with_parent};
 use crate::shortcuts::{
     BoundShortcut, Shortcut, ShortcutBackend, ShortcutError, ShortcutEvent, ShortcutFeed,
     ShortcutHold, ShortcutId,
 };
 
 const GLOBAL_SHORTCUTS: Interface = Interface::new("org.freedesktop.portal.GlobalShortcuts", 1);
+/// Makes the session alone; the user is asked about the shortcuts by the bind.
+const CREATE_SESSION: Method = Method::asking_nobody(GLOBAL_SHORTCUTS, "CreateSession");
+const BIND_SHORTCUTS: Method = Method::asking_the_user(GLOBAL_SHORTCUTS, "BindShortcuts");
 const SESSION: &str = "org.freedesktop.portal.Session";
 
 /// The waits before renewing a binding a failure that can clear ended:
@@ -77,7 +82,7 @@ impl ShortcutBackend for PortalShortcuts {
             if dismissal.is_dismissed() {
                 return;
             }
-            let tokens = Tokens::new(portal.token());
+            let tokens = Tokens::new(&portal.token());
             portal.spawn(move |bus| watch(bus, shortcuts, parent, feed, dismissal, tokens));
         });
         ShortcutHold::new(hold)
@@ -87,19 +92,20 @@ impl ShortcutBackend for PortalShortcuts {
 /// The handle tokens of one binding's objects: its own token, then a count,
 /// so a renewed session's objects are new paths.
 struct Tokens {
-    base: String,
-    next: u64,
+    prefix: String,
+    mint: IdMint<NonZeroU64>,
 }
 
 impl Tokens {
-    fn new(base: String) -> Self {
-        Self { base, next: 0 }
+    fn new(base: &str) -> Self {
+        Self {
+            prefix: format!("{base}_"),
+            mint: IdMint::new(),
+        }
     }
 
     fn next(&mut self) -> String {
-        // A u64 counted up once per call does not wrap.
-        self.next += 1;
-        format!("{}_{}", self.base, self.next)
+        named(&self.prefix, &self.mint)
     }
 }
 
@@ -204,7 +210,7 @@ async fn session(
     // Subscribed before the session exists, so nothing it says is missed.
     let mut signals = subscribe(&desktop, GLOBAL_SHORTCUTS.name, None, request::PATH).await?;
     let mut closed = subscribe(&desktop, SESSION, Some("Closed"), &session_path).await?;
-    let mut departures = request::subscribe_departures(connection).await?;
+    let mut departures = request::subscribe_departures(connection, request::DESTINATION).await?;
 
     let create = tokens.next();
     let options = Vardict::from([
@@ -213,8 +219,7 @@ async fn session(
     ]);
     match request::call(
         &desktop,
-        GLOBAL_SHORTCUTS,
-        "CreateSession",
+        CREATE_SESSION,
         &create,
         &(options,),
         Some(dismissal),
@@ -226,7 +231,7 @@ async fn session(
             // is outside its contract, and its signals would not be heard.
             let handle = session_handle(&results);
             if handle.as_deref() != Some(session_path.as_str()) {
-                close(&desktop, &session_path).await;
+                request::close(&desktop, SESSION, &session_path).await;
                 return Err(SessionEnd::Final(SystemFailure::MalformedAnswer.into()));
             }
         }
@@ -249,15 +254,7 @@ async fn session(
         parent_window,
         Vardict::from([("handle_token", Variant::from(bind.clone()))]),
     );
-    let bound = request::call(
-        &desktop,
-        GLOBAL_SHORTCUTS,
-        "BindShortcuts",
-        &bind,
-        &body,
-        Some(dismissal),
-    )
-    .await;
+    let bound = request::call(&desktop, BIND_SHORTCUTS, &bind, &body, Some(dismissal)).await;
     // The window's export lasts until the portal answered the request that
     // names it; a request that failed before an answer keeps it for the
     // retry, which is still the user's first question.
@@ -280,14 +277,18 @@ async fn session(
         Err(error) => Some(SessionEnd::from(error)),
     };
     if let Some(failure) = failure {
-        close(&desktop, &session_path).await;
+        request::close(&desktop, SESSION, &session_path).await;
         return Err(failure);
     }
 
     loop {
         let signal = signals.next();
         let session_closed = closed.next();
-        let departed = std::pin::pin!(request::departure(&mut departures, desktop.owner.as_str()));
+        let departed = std::pin::pin!(request::departure(
+            &mut departures,
+            request::DESTINATION,
+            desktop.owner.as_str()
+        ));
         let let_go = std::pin::pin!(ended(dismissal, bus));
         let heard = select(select(signal, session_closed), select(departed, let_go)).await;
         match heard {
@@ -312,7 +313,7 @@ async fn session(
             Either::Left((Either::Left((Some(Err(_)), _)) | Either::Right(_), _)) => {}
             Either::Right((Either::Left(_), _)) => return Err(SessionEnd::PortalLeft),
             Either::Right((Either::Right(_), _)) => {
-                close(&desktop, &session_path).await;
+                request::close(&desktop, SESSION, &session_path).await;
                 return Err(SessionEnd::Dismissed);
             }
         }
@@ -337,21 +338,6 @@ async fn subscribe(
         None => rule,
     };
     Ok(MessageStream::for_match_rule(rule.build()?, &desktop.connection, None).await?)
-}
-
-/// Close the session at `path`: the portal unbinds its shortcuts. A session
-/// the portal closed meanwhile answers an error nobody needs.
-async fn close(desktop: &Desktop, path: &str) {
-    let _ = desktop
-        .connection
-        .call_method(
-            Some(desktop.owner.as_str()),
-            path,
-            Some(SESSION),
-            "Close",
-            &(),
-        )
-        .await;
 }
 
 /// `shortcuts` as `BindShortcuts` takes them (`a(sa{sv})`).

@@ -20,11 +20,21 @@
 //! invalidation) instead of earning a fresh budget it has not shown to
 //! deserve.
 
-use flui_foundation::RenderId;
-use rustc_hash::{FxHashMap, FxHashSet};
+use flui_foundation::{RenderId, SlotSet};
+use rustc_hash::FxHashMap;
 
+use super::eviction::evict_records;
 use crate::error::RenderError;
+use crate::protocol::{BoxProtocol, Protocol as _};
 use crate::storage::ErasedConstraints;
+
+/// Whether the walk refuses to lay a box out under `attempt`, whatever the box is.
+fn is_refused(attempt: ErasedConstraints) -> bool {
+    match attempt {
+        ErasedConstraints::Box(constraints) => !BoxProtocol::validate_constraints(&constraints),
+        ErasedConstraints::Sliver(_) => false,
+    }
+}
 
 /// Consecutive layout failures a node may accrue before it is poisoned.
 ///
@@ -150,7 +160,8 @@ impl LayoutPoison {
     /// `attempt` instead of laying it out: the node is poisoned, and its
     /// last failure came from a layout under these same constraints or from
     /// an intrinsic query alone. A poisoned node under different constraints
-    /// earns one fresh attempt, so it is not served a stand-in.
+    /// earns one fresh attempt, so it is not served a stand-in. Constraints the walk refuses are
+    /// all one failure: another refused set changes nothing, and a NaN is not equal to itself.
     ///
     /// The walk's skip and the callbacks that report a substituted size
     /// (`BoxChildSize::StandIn`) both ask this, so they agree on which sizes
@@ -158,7 +169,9 @@ impl LayoutPoison {
     pub(super) fn serves_stand_in(&self, id: RenderId, attempt: ErasedConstraints) -> bool {
         self.is_poisoned(id)
             && match self.failed_attempt(id) {
-                Some(FailedAttempt::Layout(failed)) => failed == attempt,
+                Some(FailedAttempt::Layout(failed)) => {
+                    failed == attempt || (is_refused(failed) && is_refused(attempt))
+                }
                 Some(FailedAttempt::IntrinsicOnly) => true,
                 None => false,
             }
@@ -277,15 +290,8 @@ impl LayoutPoison {
 
     /// Drops records for removed nodes. Ids are generational, so a stale
     /// record could never alias a new node; this keeps the map from
-    /// accumulating dead entries across tree churn. It costs the smaller of
-    /// `removed` and the map: a `retain` walks every bucket the map grew.
-    pub(super) fn evict(&mut self, removed: &FxHashSet<RenderId>) {
-        if removed.len() < self.entries.len() {
-            for id in removed {
-                self.entries.remove(id);
-            }
-        } else if !self.entries.is_empty() {
-            self.entries.retain(|id, _| !removed.contains(id));
-        }
+    /// accumulating dead entries across tree churn.
+    pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {
+        evict_records(&mut self.entries, removed, |_, _| {});
     }
 }

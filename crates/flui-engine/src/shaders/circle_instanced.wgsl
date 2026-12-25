@@ -69,6 +69,7 @@ struct VertexOutput {
     @location(1) unit_pos: vec2<f32>,
     @location(2) world_pos: vec2<f32>,
     @location(3) @interpolate(flat) clip_id: u32,
+    @location(4) clip_place: vec2<f32>,
 }
 
 // Viewport uniform (for screen-space to clip-space conversion)
@@ -172,6 +173,7 @@ fn vs_main(
     // even on the expanded fringe (exp_unit ranges slightly outside [-1,1] there).
     out.unit_pos = exp_unit;
     out.world_pos = device_pos;
+    out.clip_place = placeInClip(instance.clip_id, device_pos);
     out.clip_id = instance.clip_id;
 
     return out;
@@ -194,19 +196,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The L2 gradient `length(vec2(dpdx(d), dpdy(d)))` measures the screen-space
     // gradient of this distance, giving ~1 device-px AA at ANY radius, rotation,
     // or anisotropic scale — correct for circles, rotated circles, and oriented
-    // ellipses.
-    let d = length(in.unit_pos) - 1.0;
-
-    // Adaptive AA: L2 gradient magnitude = sqrt(dpdx²+dpdy²), half width.
-    // L2 gives exactly ~1-device-px AA at any angle; L1/fwidth overestimates
-    // by up to √2 on ±45° diagonals, widening the band at rotated edges.
-    // smoothstep maps [-aa, aa] → [1, 0]: fragments inside are fully opaque,
-    // outside fully transparent, and the boundary band is anti-aliased.
-    let aa = max(length(vec2<f32>(dpdx(d), dpdy(d))) * 0.5, 1e-6);
-    let alpha = 1.0 - smoothstep(-aa, aa, d);
+    // ellipses. L2 gives exactly ~1-device-px AA at any angle; L1/fwidth
+    // overestimates by up to √2 on ±45° diagonals. A circle or oval thinner
+    // than a device pixel covers its area (`ovalCoverage`, `subpixelShape`).
+    let alpha = ovalCoverage(in.unit_pos);
 
     // Clip coverage via per-segment clip_table (0 = unclipped).
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
 
     let final_alpha = alpha * clip_alpha;
 

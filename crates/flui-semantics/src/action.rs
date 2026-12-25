@@ -6,13 +6,14 @@
 //! exactly the payload it takes.
 
 use std::num::NonZeroU32;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{Offset, Rect};
 use thiserror::Error;
 
 pub use flui_protocol::semantics::SemanticsAction;
 
+use crate::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use crate::identity::AccessibilityNodeId;
 
 /// The disclosure transition an expandable node offers through its click handler.
@@ -66,7 +67,10 @@ pub(crate) fn disclosure_transition(expanded: Option<bool>) -> Option<SemanticsA
 #[non_exhaustive]
 pub enum ActionCall {
     /// See [`SemanticsAction::Click`].
-    Click,
+    Click {
+        /// The fields of its operation to set otherwise, none where a platform asks.
+        arguments: ArgumentValues,
+    },
     /// See [`SemanticsAction::Focus`].
     Focus,
     /// See [`SemanticsAction::Blur`].
@@ -114,16 +118,39 @@ pub enum ActionCall {
     /// See [`SemanticsAction::HideTooltip`].
     HideTooltip,
     /// Run the custom action with this id.
-    CustomAction(CustomActionId),
+    CustomAction {
+        /// Which of the node's custom actions.
+        id: CustomActionId,
+        /// The fields of its operation to set otherwise, none where a platform asks.
+        arguments: ArgumentValues,
+    },
 }
 
 impl ActionCall {
+    /// The click that does what the application filled in, which is what a platform asks for.
+    #[must_use]
+    pub const fn click() -> Self {
+        Self::Click {
+            arguments: ArgumentValues::new(),
+        }
+    }
+
+    /// The call that runs the custom action `id` as the application filled it in, which is what a platform
+    /// asks for.
+    #[must_use]
+    pub const fn custom_action(id: CustomActionId) -> Self {
+        Self::CustomAction {
+            id,
+            arguments: ArgumentValues::new(),
+        }
+    }
+
     /// The call for an action that takes no payload, or `None` for one that
     /// needs a payload to be meaningful.
     #[must_use]
     pub const fn without_payload(action: SemanticsAction) -> Option<Self> {
         Some(match action {
-            SemanticsAction::Click => Self::Click,
+            SemanticsAction::Click => Self::click(),
             SemanticsAction::Focus => Self::Focus,
             SemanticsAction::Blur => Self::Blur,
             SemanticsAction::Expand => Self::Expand,
@@ -146,7 +173,7 @@ impl ActionCall {
     #[must_use]
     pub const fn action(&self) -> SemanticsAction {
         match self {
-            Self::Click => SemanticsAction::Click,
+            Self::Click { .. } => SemanticsAction::Click,
             Self::Focus => SemanticsAction::Focus,
             Self::Blur => SemanticsAction::Blur,
             Self::Expand => SemanticsAction::Expand,
@@ -168,7 +195,21 @@ impl ActionCall {
             Self::ShowContextMenu => SemanticsAction::ShowContextMenu,
             Self::ShowTooltip => SemanticsAction::ShowTooltip,
             Self::HideTooltip => SemanticsAction::HideTooltip,
-            Self::CustomAction(_) => SemanticsAction::CustomAction,
+            Self::CustomAction { .. } => SemanticsAction::CustomAction,
+        }
+    }
+
+    /// Whether the call gives no argument, as every call but a click's and a custom action's does.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] with each it gives: no operation that is offered none knows one.
+    pub fn gives_no_arguments(&self) -> Result<(), WrongArguments> {
+        match self {
+            Self::Click { arguments } | Self::CustomAction { arguments, .. } => {
+                arguments.none_is_known::<()>().map(|_| ())
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -217,11 +258,136 @@ pub struct TextSelection {
 // SemanticsActionHandler
 // ============================================================================
 
-/// Handler for semantics actions: receives the request with its payload.
+/// What came of an action when it was asked for: a key, a pointer, an assistive technology and an agent
+/// are told the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "what was asked for is so or it is not, and who asks decides on both"
+)]
+pub enum ActionOutcome {
+    /// The action did what it was asked for, as far as that goes, or found it so: an offset past the end is the
+    /// end, a focus is held already, an element is in view. A handler that says nothing else did it.
+    #[default]
+    Performed,
+    /// The action did not do what it was asked for: it was off, had nowhere to go (a `Tab` at a `Stop`
+    /// edge, a scroll at the end), or was gone by then. A key that asked for it is not consumed.
+    NotPerformed,
+}
+
+impl ActionOutcome {
+    /// [`Performed`](Self::Performed) where `did` holds.
+    #[must_use]
+    pub const fn performed_if(did: bool) -> Self {
+        if did {
+            Self::Performed
+        } else {
+            Self::NotPerformed
+        }
+    }
+}
+
+impl From<()> for ActionOutcome {
+    /// A handler that says nothing else did what it was asked for.
+    fn from((): ()) -> Self {
+        Self::Performed
+    }
+}
+
+/// Handler for semantics actions: receives the request with its payload and answers what it did.
 ///
 /// Invoked on the UI owner by the semantics-action drain; an accessibility
 /// adapter sends a [`SemanticsActionRequest`], never the handler.
-pub type SemanticsActionHandler = Rc<dyn Fn(ActionCall)>;
+///
+/// The handler of a click or of a custom action may offer arguments beside it: the fields of its operation an
+/// agent may set, each with its bounds and the value the application filled in (ADR-0526).
+#[derive(Clone)]
+pub struct SemanticsActionHandler {
+    run: Rc<RunAction>,
+    arguments: ArgumentForms,
+}
+
+type RunAction = dyn Fn(ActionCall) -> Result<ActionOutcome, WrongArguments>;
+
+impl SemanticsActionHandler {
+    /// The handler that calls `run`, which answers nothing where it always does what it is asked for.
+    ///
+    /// A call that gives arguments is refused before `run` hears of it:
+    /// [`reading_arguments`](Self::reading_arguments) is the handler that takes them.
+    pub fn new<F, R>(run: F) -> Self
+    where
+        F: Fn(ActionCall) -> R + 'static,
+        R: Into<ActionOutcome>,
+    {
+        Self::reading_arguments(move |call| {
+            call.gives_no_arguments()?;
+            Ok(run(call).into())
+        })
+    }
+
+    /// The handler that calls `run`, which reads the arguments a call gives or refuses them, and then does
+    /// nothing.
+    pub fn reading_arguments<F>(run: F) -> Self
+    where
+        F: Fn(ActionCall) -> Result<ActionOutcome, WrongArguments> + 'static,
+    {
+        Self {
+            run: Rc::new(run),
+            arguments: ArgumentForms::default(),
+        }
+    }
+
+    /// This handler, offered with `arguments`: what an agent reads of the fields it may set.
+    #[must_use]
+    pub fn offering(mut self, arguments: ArgumentForms) -> Self {
+        self.arguments = arguments;
+        self
+    }
+
+    /// The arguments it is offered with.
+    #[must_use]
+    pub const fn arguments(&self) -> &ArgumentForms {
+        &self.arguments
+    }
+
+    /// Does what `call` asks for.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] where the call gives values the operation does not take: nothing was done.
+    pub fn run(&self, call: ActionCall) -> Result<ActionOutcome, WrongArguments> {
+        (self.run)(call)
+    }
+
+    /// Whether `self` and `other` are clones of one handler, offered with equal arguments.
+    #[must_use]
+    pub fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.run, &other.run) && self.arguments == other.arguments
+    }
+}
+
+impl std::fmt::Debug for SemanticsActionHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SemanticsActionHandler")
+            .field("arguments", &self.arguments())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Which handler it is, whatever it is offered with, without keeping the handler's captures alive and
+/// without letting its address be reused.
+pub(crate) struct HandlerIdentity(Weak<RunAction>);
+
+impl HandlerIdentity {
+    pub(crate) fn of(handler: &SemanticsActionHandler) -> Self {
+        Self(Rc::downgrade(&handler.run))
+    }
+
+    /// Whether `handler` is the one this was taken of.
+    pub(crate) fn is(&self, handler: &SemanticsActionHandler) -> bool {
+        std::ptr::addr_eq(self.0.as_ptr(), Rc::as_ptr(&handler.run))
+    }
+}
 
 /// Told `true` when the assistive technology's cursor (VoiceOver, TalkBack)
 /// enters the subtree of the node holding it and `false` when it leaves, by

@@ -2,10 +2,13 @@ package dev.flui.platform;
 
 import android.app.Activity;
 import android.app.UiModeManager;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.AssetFileDescriptor;
 import android.database.ContentObserver;
 import android.graphics.Canvas;
@@ -20,6 +23,7 @@ import android.os.CancellationSignal;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.Selection;
@@ -182,7 +186,12 @@ public final class FluiView extends View {
     private int reportedCompositionEnd = -1;
     /** Reports a change of {@link #OBSERVED_SETTINGS}, on this thread. */
     private final ContentObserver settings;
-    /** Whether {@link #settings}, the contrast listener and {@link #services} are registered. */
+    /** Reports that the system turned its Battery Saver on or off, on this thread. */
+    private final BroadcastReceiver batterySaver;
+    /**
+     * Whether {@link #settings}, {@link #batterySaver}, the contrast listener and
+     * {@link #services} are registered.
+     */
     private boolean observing;
     /** The contrast listener on API 34 and above, while {@link #observing}. */
     private Object contrast;
@@ -223,6 +232,12 @@ public final class FluiView extends View {
                 settingsChanged();
             }
         };
+        batterySaver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                settingsChanged();
+            }
+        };
         accessibility =
                 (AccessibilityManager) activity.getSystemService(Context.ACCESSIBILITY_SERVICE);
         services = new AccessibilityManager.AccessibilityStateChangeListener() {
@@ -245,8 +260,8 @@ public final class FluiView extends View {
      * is. The manager is asked now rather than the notice believed, so a
      * notice that arrives after the state moved on cannot end the tree of a
      * service still running, nor start one for a service gone. The native
-     * side builds the tree only while one is enabled, starting it with a
-     * service's first question to the node provider. Touch exploration alone
+     * side builds the tree from the report on, so that a service's first
+     * question to the node provider finds it. Touch exploration alone
      * is not asked: other services read the tree without it.
      */
     void servicesChanged() {
@@ -277,6 +292,9 @@ public final class FluiView extends View {
         for (Uri setting : OBSERVED_SETTINGS) {
             resolver.registerContentObserver(setting, false, settings);
         }
+        // The system alone sends this one, so the receiver names no export flag.
+        activity.registerReceiver(
+                batterySaver, new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED));
         if (Build.VERSION.SDK_INT >= 34) {
             contrast = Api34.observeContrast(this);
         }
@@ -300,6 +318,7 @@ public final class FluiView extends View {
         }
         observing = false;
         activity.getContentResolver().unregisterContentObserver(settings);
+        activity.unregisterReceiver(batterySaver);
         if (accessibility != null) {
             accessibility.removeAccessibilityStateChangeListener(services);
         }

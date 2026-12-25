@@ -38,8 +38,7 @@ use super::host::{
     with_owner_platform,
 };
 use super::owner_dispatch::{
-    RuntimeEvent, RuntimeTask, close_this_window, dispatch_platform_frame,
-    dispatch_platform_ui_runtime, install_input_wiring, prepare_ui_runtime_alongside,
+    close_this_window, dispatch_platform_frame, install_input_wiring, prepare_ui_runtime_alongside,
     teardown_platform_ui_runtime,
 };
 use super::raster_host::RasterSlot;
@@ -132,8 +131,8 @@ fn scene_event(event: IOSSceneEvent) -> Result<(), flui_native::BootstrapError> 
 
 fn drive_owner() {
     // Each step of the turn is contained on its own, so a panic in one costs
-    // the turn none of the others (the lease poll below drives the frames);
-    // the first resumes once the turn's work is done.
+    // the turn none of the others; the first resumes once the turn's work is
+    // done.
     let mut first = flui_foundation::panic::FirstPanic::new();
     // The owner's turn starts with the commands application code queued for
     // its windows: this wake is the one a command asks for.
@@ -158,30 +157,7 @@ fn drive_owner() {
                 .poll();
         }
     });
-    // A continuation exists to make progress on roots already carried across
-    // the previous finite owner turn. Generating another Pump for every
-    // retained scene here could consume the whole budget before that FIFO is
-    // reached and, above the budget, grow the queue on every continuation.
-    // The guard's tail spends this callback exclusively on the carried batch.
-    // Re-arm one ordinary owner opportunity as well: OwnerSignal coalesces
-    // causes, so this physical callback may also represent an async/frame wake
-    // whose per-session Pumps must run after the backlog has made progress.
-    super::owner_dispatch::drive_fanout_owner_callback(
-        || {
-            let dispatchers = APP_RUNTIME.with(|slot| {
-                slot.borrow()
-                    .ios_controller
-                    .as_ref()
-                    .map_or_default(SessionController::dispatchers)
-            });
-            for dispatcher in dispatchers {
-                let _ = dispatcher.runtime().background();
-            }
-        },
-        || {
-            let _ = with_owner_platform(|owner| owner.proxy().wake());
-        },
-    );
+    first.contain(super::owner_dispatch::serve_unseen_runtimes);
     first.resume();
 }
 
@@ -282,7 +258,7 @@ where
                 &std::sync::Arc::default(),
                 super::journals_native(),
             );
-            super::keep_native_journal(served);
+            super::keep_native_journal(served.is_some());
             let reload = CodeReload::from_config(&config);
             let reload_hook = reload.attach(runtime_wake_callback());
             // The loop takes the hooks and owns them until the process stops
@@ -318,9 +294,9 @@ fn bootstrap_ios<V>(
 where
     V: View + Clone + 'static,
 {
-    let presentation_window = super::presentation_window(Rc::clone(&host))
-        .with_pointer_resampling(config.pointer_resampling);
+    let presentation_window = super::configured_presentation_window(Rc::clone(&host), &config);
     let window = Rc::clone(presentation_window.window());
+    let uncovered_window = Rc::downgrade(&host);
 
     // 0. Wire the wall-clock-wake hook to the runtime's deadlines, which
     // count the raster work of each scene whose frames run (a lost device's
@@ -350,6 +326,7 @@ where
     };
 
     ui_runtime.set_performance_overlay(config.show_performance_overlay);
+    ui_runtime.set_debug_overlays(config.debug_overlays);
     ui_runtime.set_motion_override(config.motion_override);
     config.install_frame_failure_handler(&ui_runtime);
     ui_runtime.set_frame_failure_detail(config.frame_failure_detail);
@@ -429,6 +406,8 @@ where
     let frame =
         installation.frame_driver(super::frame_driver::FrameDriver::Ios(IosFrameDriver {
             raster,
+            window: uncovered_window,
+            uncovered: None,
             scene_plugin: code_reload.scene_plugin(),
             code_reload,
         }))?;
@@ -444,16 +423,7 @@ where
     // `CAMetalLayer` behind it is torn down, before this callback returns,
     // and made again when one returns (`RasterHost::set_surface`), as on
     // Android. Only the ui_runtime half, the full repaint, is dispatched.
-    let surface_address = owner_dispatch.address;
-    routes.route_surface_changed(move |change| {
-        let available = change == flui_platform::SurfaceChange::Rebuild;
-        if surface_host.set_surface(surface_address, available) {
-            let _ = dispatch_platform_ui_runtime(
-                owner_dispatch,
-                RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
-            );
-        }
-    });
+    installation.follow_surface(surface_host);
 
     // The scene's facts — metrics, safe area, lifecycle, appearance and
     // display — reach the presentation through the window's one snapshot
@@ -490,6 +460,10 @@ where
 
 pub(super) struct IosFrameDriver {
     raster: RasterSlot,
+    /// The window, for the colour it shows beside its frame; `NativeTextSizing` keeps it.
+    window: std::rc::Weak<dyn HostWindow>,
+    /// The colour the window was last told.
+    uncovered: Option<flui_painting::styling::OpaqueColor>,
     code_reload: RuntimeReload,
     /// The same hook's scene plugin, which may draw this scene's frame in
     /// place of the widget tree (ADR-0391).
@@ -594,18 +568,12 @@ impl IosFrameDriver {
             return false;
         }
 
-        // A presentation whose frames are off cannot be seen: its slot is not
-        // drawn, and draws in full when frames come back (ADR-0305).
-        if action != WakeAction::Skip {
-            self.raster.show(action == WakeAction::Render);
-        }
+        self.raster.show_for(ui_runtime, action);
         match action {
             WakeAction::Skip => return true,
             WakeAction::PumpBackground => {
                 // Frames disabled: service owner commands, async tasks, and
-                // input deadlines. A task that asks for another wake is paced
-                // by the display link, which ticks at most once per refresh and
-                // not at all while backgrounded (ADR-0268).
+                // input deadlines (`serve_unseen_runtimes`, which paces them).
                 ui_runtime.pump_background();
                 // A backgrounded scene reports what its earlier frames left.
                 self.raster.report_frame_panic(ui_runtime);
@@ -615,7 +583,27 @@ impl IosFrameDriver {
         }
 
         // The frame, through the scene's slot (`RasterSlot::pump`).
-        let _presented = self.raster.pump(ui_runtime, now, display_color);
+        if self.raster.pump(ui_runtime, now, display_color) {
+            self.show_uncovered_color(ui_runtime, presentation);
+        }
         false
+    }
+
+    /// Tells the window the colour the frame just shown cleared to, once for each colour: the window
+    /// shows it where a turning screen leaves the frame short.
+    fn show_uncovered_color(
+        &mut self,
+        ui_runtime: &crate::app::ui_runtime::UiRuntime,
+        presentation: flui_foundation::PresentationId,
+    ) {
+        let Some(background) = ui_runtime.scene_background(presentation) else {
+            return;
+        };
+        let color = background.opaque_color();
+        if self.uncovered.replace(color) != Some(color)
+            && let Some(window) = self.window.upgrade()
+        {
+            window.set_uncovered_color(color);
+        }
     }
 }

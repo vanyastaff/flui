@@ -70,6 +70,8 @@ serde = { workspace = true, optional = true }
 flui-painting = { workspace = true }
 flui-interaction = { workspace = true }
 flui-foundation = { workspace = true }
+# `#[derive(RenderConfig)]`, re-exported beside its trait.
+flui-macros = { workspace = true }
 flui-layer = { workspace = true }
 flui-semantics = { workspace = true }
 # `decode_semantics_action` takes the adapter's `ActionRequest` as it arrives.
@@ -124,7 +126,7 @@ name = "intrinsic_parent_data"
 harness = false
 
 # run_semantics end to end as a function of render-tree size: one marked
-# leaf (mark-scoped graft) vs a marked root (the full-rebuild ceiling).
+# leaf, whose change stops at it, vs a marked root, which looks every child up.
 # Companion to flui-semantics' publish_cost bench, one tier up.
 [[bench]]
 name = "semantics_assembly"

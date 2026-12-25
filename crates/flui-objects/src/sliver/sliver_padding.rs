@@ -345,45 +345,6 @@ impl RenderSliver for RenderSliverPadding {
         Ok(geometry)
     }
 
-    fn child_main_axis_position(
-        &self,
-        constraints: &SliverConstraints,
-        _child: &dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::SliverProtocol>,
-    ) -> f64 {
-        let (before, _, _, _) = self.resolve(constraints);
-        constraints.calculate_paint_offset(0.0, before)
-    }
-
-    fn child_cross_axis_position(
-        &self,
-        constraints: &SliverConstraints,
-        _child: &dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::SliverProtocol>,
-    ) -> f64 {
-        // There is no LTR assumption to remove: the cross-axis start is the
-        // top inset for a horizontal axis and the left inset for a vertical
-        // one, with no text-direction lookup.
-        //
-        // FLUI has no directional inset type at all -- `EdgeInsets` is
-        // `EdgeInsets` with `top`/`right`/`bottom`/`left`, already resolved
-        // -- so there is nothing to resolve and nothing to flip. Adding a
-        // direction branch here would be wrong. If a directional inset type
-        // ever lands, the resolution belongs at its construction site, not in
-        // this method.
-        match constraints.axis() {
-            Axis::Vertical => self.padding.left,
-            Axis::Horizontal => self.padding.top,
-        }
-    }
-
-    fn child_scroll_offset(
-        &self,
-        constraints: &SliverConstraints,
-        _child: &dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::SliverProtocol>,
-    ) -> Option<f64> {
-        let (before, _, _, _) = self.resolve(constraints);
-        Some(before)
-    }
-
     fn hit_test(
         &self,
         ctx: &mut SliverHitTestContext<'_, Single, SliverPhysicalParentData>,

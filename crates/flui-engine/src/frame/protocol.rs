@@ -9,28 +9,18 @@
 //! pins about partial frames runs through this one implementation.
 
 use crate::device::domain::DeviceDomain;
-#[cfg(test)]
 use flui_foundation::geometry::Rect;
 use std::sync::Arc;
 
-use crate::error::Result;
-use crate::frame::damage::{DamageTracker, FramePlan, plan_frame};
+use crate::error::{Error, Result};
+use crate::frame::damage::{DamageTracker, FramePlan, OverlayCover, OwedDamage, plan_frame};
+use crate::frame::present_damage::PresentDamage;
+use crate::frame::region_cost::RegionShape;
 use crate::frame::retained_target::RetainedTarget;
+use crate::painter::overlay_marks::{OverlayDamage, OverlayEncoded};
+use flui_foundation::DebugOverlays;
 
 pub use flui_foundation::RasterCounters;
-
-/// The colour a frame starts from: the full clear pass and the clear a
-/// partial frame draws inside its damage both paint it, so the background a
-/// partial frame repaints is the one a full frame shows.
-pub(crate) const BACKGROUND: flui_painting::styling::Color = flui_painting::styling::Color::WHITE;
-
-/// [`BACKGROUND`] as a render pass's clear value. The channels map straight
-/// through, as the painter maps a fill's colour; `partial_equals_full_inside_damage`
-/// compares the two backgrounds pixel for pixel.
-pub(crate) fn background_clear_value() -> wgpu::Color {
-    let [r, g, b, a] = BACKGROUND.to_rgba_f32_array().map(f64::from);
-    wgpu::Color { r, g, b, a }
-}
 
 /// Records one frame's content into `painter`: resets the per-frame
 /// state and walks the scene, once for a full frame and once per rect of
@@ -43,17 +33,52 @@ pub(crate) fn background_clear_value() -> wgpu::Color {
 /// capture both record through this, so the partial-frame protocol a
 /// readback test pins is the one the swapchain path runs. Submitting the
 /// painter's batches stays with the caller. `reads` says whether the walk
-/// may replay kept recordings; the cache settles under its budget once the
-/// walk is done.
+/// may replay kept recordings. `clear` is what a partial frame's pass clears
+/// its rect to, the colour the caller's full clear writes.
 pub(crate) fn record_frame_content(
     painter: &mut crate::painter::FramePainter,
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
     reads: crate::record::cache::CachePolicy,
+    clear: crate::device::clear::ClearColor,
 ) -> Result<RasterCounters> {
-    let recorded = record_passes(painter, scene, partial, reads)?;
-    painter.settle_recording_cache();
+    let _phase = crate::device::phases::Phase::Record.span().entered();
+    let started = web_time::Instant::now();
+    let recorded = record_passes(painter, scene, partial, reads, clear);
+    painter.content_phases_mut().record(started.elapsed());
+    let recorded = recorded?;
+    crate::layers::walk::report_left_out(&recorded);
     Ok(recorded)
+}
+
+/// Walks `scene` for `FramePlan::RetainedOverlay` inside `Phase::Overlay` to
+/// collect `LAYER_BOUNDS` marks without emitting a `Phase::Record` span,
+/// charging `content_phases`, tainting the frame's GPU error scope, or mutating
+/// `RecordingCache` (ADR-0459 §4).
+pub(crate) fn inspect_scene_overlay_marks(
+    painter: &mut crate::painter::FramePainter,
+    scene: &flui_layer::Scene,
+) -> Result<()> {
+    let domain = Arc::clone(painter.domain());
+    let diverted = domain.frame_errors().divert();
+    let saved_reports = painter.snapshot_report_counters();
+    let walk_result = {
+        let mut backend = crate::layers::dispatcher::LayerDispatcher::new(painter);
+        backend.painter_mut().begin_frame_in_scope();
+        crate::layers::walk::record_scene(
+            scene.version(),
+            None,
+            crate::record::cache::CachePolicy::Bypass,
+            &mut backend,
+        )
+    };
+    painter.discard_dry_walk_reports(saved_reports);
+    if diverted.close().is_some() {
+        return Err(Error::InvalidRenderTarget {
+            reason: "debug overlay scene inspection raised a GPU error",
+        });
+    }
+    walk_result.map(|_| ())
 }
 
 /// [`record_frame_content`]'s walks.
@@ -62,6 +87,7 @@ fn record_passes(
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
     reads: crate::record::cache::CachePolicy,
+    clear: crate::device::clear::ClearColor,
 ) -> Result<RasterCounters> {
     use crate::layers::dispatcher::LayerDispatcher;
 
@@ -70,39 +96,51 @@ fn record_passes(
         // Reset per-frame clip/transform/opacity/layer state so that
         // partial-damage scissors from frame N cannot leak into frame N+1.
         backend.painter_mut().begin_frame_in_scope();
+        backend.painter_mut().clear_missing_textures();
         return crate::layers::walk::record_scene(scene.version(), None, reads, &mut backend);
     };
     let mut recorded = RasterCounters::default();
+    // A list two damage rects reach is one list left out of the frame.
+    let mut left_out = crate::layers::walk::LeftOutTally::default();
     for (pass, &rect) in (0_u32..).zip(region.rects()) {
         // A dispatcher per pass: its Drop calls flush_active_transform(),
         // which balances any deferred lazy-coalescing save left by
         // `with_transform`, so the reset below finds the stacks balanced
         // and the next pass starts from no scissor but its own.
-        let mut backend = LayerDispatcher::new(painter);
-        backend.painter_mut().begin_frame_in_scope();
-        backend.painter_mut().begin_region_pass(pass);
-        // The walk culls by the whole pixels the scissor admits: a
-        // boundary that reaches only the edge pixel still draws its share
-        // of that pixel, which the clear wiped.
-        let redrawn = crate::frame::damage::begin_partial(backend.painter_mut(), rect);
-        tracing::trace!(
-            left = rect.left(),
-            top = rect.top(),
-            right = rect.right(),
-            bottom = rect.bottom(),
-            "Damage scissor applied"
-        );
-        // Depth-first traversal of the scene. Backdrop-filter and
-        // advanced-blend passes read from `render_texture`, which always
-        // has COPY_SRC here: the swapchain image when the surface offers
-        // it, the retained target (created with it) otherwise. A
-        // version's walk skips the boundaries and chunks this rect cannot
-        // reach.
-        recorded +=
-            crate::layers::walk::record_scene(scene.version(), Some(redrawn), reads, &mut backend)?;
+        {
+            let mut backend = LayerDispatcher::new(painter);
+            backend.painter_mut().begin_frame_in_scope();
+            backend.painter_mut().begin_region_pass(pass);
+            // The walk culls by the whole pixels the scissor admits: a
+            // boundary that reaches only the edge pixel still draws its share
+            // of that pixel, which the clear wiped.
+            let redrawn = crate::frame::damage::begin_partial(backend.painter_mut(), rect, clear);
+            tracing::trace!(
+                left = rect.left(),
+                top = rect.top(),
+                right = rect.right(),
+                bottom = rect.bottom(),
+                "Damage scissor applied"
+            );
+            // Depth-first traversal of the scene. Backdrop-filter and
+            // advanced-blend passes read from `render_texture`, which always
+            // has COPY_SRC here: the swapchain image when the surface offers
+            // it, the retained target (created with it) otherwise. A
+            // version's walk skips the boundaries and chunks this rect cannot
+            // reach.
+            recorded += crate::layers::walk::record_pass(
+                scene.version(),
+                Some(redrawn),
+                reads,
+                &mut backend,
+                &mut left_out,
+            )?;
+        }
+        painter.end_region_pass();
 
         recorded.region_passes = recorded.region_passes.saturating_add(1);
     }
+    left_out.write_into(&mut recorded);
     Ok(recorded)
 }
 
@@ -123,7 +161,7 @@ pub(crate) trait FrameSteps {
         retained: bool,
         partial: Option<&flui_layer::Region>,
         reads: crate::record::cache::CachePolicy,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<RasterCounters>;
 
     /// Copies the whole retained texture onto the surface's view.
@@ -132,15 +170,19 @@ pub(crate) trait FrameSteps {
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>>;
 
     /// Transfers all prepared ownership with the complete ordered frame.
     fn submit(
         &mut self,
-        encoder: crate::frame::encoder::FrameEncoder,
+        encoder: crate::device::encoder::FrameEncoder,
         permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()>;
+
+    /// The frame's work was submitted and no fault was captured: what the
+    /// frame admitted for later frames is kept (ADR-0473 §2).
+    fn committed(&mut self);
 
     /// Drops the recordings the painter keeps for later frames, as a raster
     /// panic does (ADR-0304 §10): called while the frame unwinds.
@@ -148,6 +190,44 @@ pub(crate) trait FrameSteps {
 
     /// Resets frame-local state on success, error and unwind.
     fn finish(&mut self);
+
+    /// The memory ledger the retained images are charged to.
+    fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger;
+
+    /// Walks the scene on an unchanged retained frame (`FramePlan::RetainedOverlay`)
+    /// inside `Phase::Overlay` without encoding draws into the retained target
+    /// or mutating `RecordingCache`, so `LAYER_BOUNDS` marks are collected for
+    /// an overlay turned on while the window is idle.
+    fn inspect_overlays(&mut self) -> Result<()>;
+
+    /// Encodes the post-timestamp untallied debug-overlay pass onto `target`
+    /// (ADR-0459 §4). Any error is logged inside [`crate::blit::SurfaceBlitter`]
+    /// and drops only the overlay.
+    fn overlay(
+        &mut self,
+        overlays: DebugOverlays,
+        recorded_tint_phase: u8,
+        damage: OverlayDamage<'_>,
+        target: FrameTarget<'_>,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+    ) -> OverlayEncoded;
+
+    /// The painter the content step draws with, which the frame lends its
+    /// pass scopes and from which it reads what its content measured.
+    fn painter(&mut self) -> &mut crate::painter::FramePainter;
+}
+
+/// What measures one frame (ADR-0459) and collects its asynchronous GPU error
+/// scopes on browser WebGPU (ADR-0460 §1): the slot's timestamp ring with the
+/// epoch it times the frame under, when the slot has one, the slot's scope
+/// collector when the device uses error scopes, and the draw's phase clock.
+pub(crate) struct FrameMeasure<'a> {
+    pub(crate) timestamps: Option<(
+        &'a mut crate::device::timestamps::GpuTimestamps,
+        flui_foundation::FrameEpoch,
+    )>,
+    pub(crate) error_scopes: Option<&'a mut crate::device::error_scopes::FrameScopeCollector>,
+    pub(crate) clock: &'a mut crate::device::phases::PhaseClock,
 }
 
 struct FrameCleanup<'a, S: FrameSteps>(&'a mut S);
@@ -162,25 +242,11 @@ impl<S: FrameSteps> Drop for FrameCleanup<'_, S> {
     }
 }
 
-/// Font blob ids are local to the image that shapes a scene.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FontSource {
-    Ordinary,
-    Plugin,
-}
-
-impl FontSource {
-    pub(crate) fn rasterizer(self) -> flui_painting::glyphs::FontRasterizer {
-        match self {
-            Self::Ordinary => flui_painting::glyphs::FontRasterizer::new(),
-            Self::Plugin => flui_painting::glyphs::FontRasterizer::with_owned_fonts(),
-        }
-    }
-}
+pub(crate) use crate::resources::glyph_atlas::FontSource;
 
 /// The texture a frame ends in: the surface's view and texture, and the
 /// working format and size its content renders in, which a retained frame's
-/// candidate takes.
+/// single retained image takes.
 #[derive(Clone, Copy)]
 pub(crate) struct FrameTarget<'a> {
     pub(crate) view: &'a wgpu::TextureView,
@@ -189,34 +255,33 @@ pub(crate) struct FrameTarget<'a> {
     pub(crate) format: wgpu::TextureFormat,
 }
 
-/// A presentation's damage, its retained target and the one-frame promotion to a
-/// full repaint.
+/// A presentation's damage and its retained target.
+///
+/// The tracker owns what the presentation's next frames must draw
+/// (ADR-0460 §3): [`Self::plan`] reads it, and [`Self::run`] takes it out by
+/// move, pays it when the frame commits and gives it back in full otherwise.
 #[derive(Debug)]
 pub(crate) struct FrameProtocol {
     damage: DamageTracker,
     retained: RetainedTarget,
-    /// When set, the next [`Self::plan`] promotes its damage to a full
-    /// repaint, and clears the flag.
-    ///
-    /// Set when a partial frame found an advanced shape straddling its
-    /// damage edge (such a shape composites over its whole device bounds
-    /// with no scissor, so its out-of-damage slice blends over the previous
-    /// frame for one frame), and after a frame rendered outside the damage
-    /// protocol ([`Self::end_unmanaged`]).
-    force_full_next_frame: bool,
+    /// The time the tracks stand at in the image the damage owed is counted
+    /// from ([`Self::include_tracks`]).
+    tracks_at: flui_layer::TrackTime,
+    redraw: flui_layer::RedrawScratch,
     /// The font namespace this presentation's last frame drew with.
     font_source: FontSource,
-    /// Whether damage applied since the last frame that ran was switched off
-    /// (`Full(DamageOff)`): that frame records every chunk.
-    damage_off: bool,
     /// What the passes of the frame [`Self::begin_frame`] opened did, summed
     /// over each pass that committed (a re-present after a suboptimal
     /// present is a second pass of the same frame); `None` while none has.
     counters: Option<RasterCounters>,
-    /// The commands of every chunk of the last version a region was planned
-    /// over, summed once per version: what bounds the gain of redrawing a
-    /// region under its box ([`crate::frame::region_cost::shape`]).
-    version_commands: Option<(flui_layer::SceneVersionId, u64)>,
+    /// The shape every region is redrawn in whatever it is predicted to cost.
+    #[cfg(any(test, feature = "testing"))]
+    pinned_shape: Option<RegionShape>,
+    /// Post-composition debug overlays enabled on this slot (ADR-0459 §4).
+    overlays: DebugOverlays,
+    /// Colour rotation counter for `DebugOverlays::RECORDED`, advanced after
+    /// each committed frame that drew at least one recorded-chunk mark.
+    recorded_tint_phase: u8,
 }
 
 impl Default for FrameProtocol {
@@ -231,20 +296,37 @@ impl FrameProtocol {
         Self {
             damage: DamageTracker::new(),
             retained: RetainedTarget::default(),
-            force_full_next_frame: false,
+            // The first frame is drawn in full, wherever its tracks stand.
+            tracks_at: flui_layer::TrackTime::REST,
+            redraw: flui_layer::RedrawScratch::default(),
             font_source: FontSource::Ordinary,
-            damage_off: false,
             counters: None,
-            version_commands: None,
+            #[cfg(any(test, feature = "testing"))]
+            pinned_shape: None,
+            overlays: DebugOverlays::NONE,
+            recorded_tint_phase: 0,
         }
     }
 
-    /// Selects a font namespace before damage planning or frame recording.
-    /// The painter replaces its faces and atlas when it serves another
-    /// namespace ([`FramePainter::select_font_source`]); a change of the
-    /// namespace this presentation's last frame drew with, or a reset,
-    /// also owes a full repaint, since the pixels left on screen came from a
-    /// scene of another namespace or an earlier load.
+    /// Sets the post-composition debug overlays for this slot and owes a frame
+    /// when they change (ADR-0459 §4).
+    pub(crate) fn set_debug_overlays(&mut self, overlays: DebugOverlays) {
+        if self.overlays != overlays {
+            self.overlays = overlays;
+            self.damage.note_overlays_changed();
+        }
+    }
+
+    /// The post-composition debug overlays currently enabled on this slot.
+    pub(crate) const fn debug_overlays(&self) -> DebugOverlays {
+        self.overlays
+    }
+
+    /// Selects a font namespace before damage planning or frame recording
+    /// ([`FramePainter::select_font_source`]). A change of the namespace this
+    /// presentation's last frame drew with, or a reset, owes a full repaint,
+    /// since the pixels left on screen came from a scene of another namespace
+    /// or an earlier load.
     ///
     /// [`FramePainter::select_font_source`]: crate::painter::FramePainter::select_font_source
     pub(crate) fn select_font_source(
@@ -256,8 +338,30 @@ impl FrameProtocol {
         painter.select_font_source(source, reset_fonts);
         if self.font_source != source || reset_fonts {
             self.font_source = source;
-            self.damage.mark_full_repaint();
+            self.damage.mark_full(RASTER_RESET);
         }
+    }
+
+    /// Marks whole-pixel `rects` owed by newly registered external textures on
+    /// this presentation's damage tracker (ADR-0463 §3).
+    pub(crate) fn mark_owed_pixel_rects(&mut self, rects: &[Rect<i32>], surface: (u32, u32)) {
+        for &rect in rects {
+            self.damage.mark_pixel_rect(rect, surface);
+        }
+    }
+
+    /// Drains any bounds owed by `registry` for `slot` whose missing textures
+    /// have now registered and marks them on this presentation's damage
+    /// tracker (ADR-0463 §3).
+    #[cfg(test)]
+    pub(crate) fn apply_external_texture_damage(
+        &mut self,
+        registry: &mut crate::resources::external_textures::ExternalTextureRegistry,
+        slot: Option<crate::executor::SlotId>,
+        surface: (u32, u32),
+    ) {
+        let rects = registry.drain_owed_damage(slot);
+        self.mark_owed_pixel_rects(&rects, surface);
     }
 
     /// Adds the whole pixels `rect` touches on a surface of `surface` to the
@@ -268,30 +372,34 @@ impl FrameProtocol {
     }
 
     /// Owes a full repaint.
-    #[cfg(test)]
     pub(crate) fn mark_full_repaint(&mut self) {
-        self.damage.mark_full_repaint();
+        self.damage.mark_full(RASTER_RESET);
     }
 
     /// Owes a publication's `damage`: a region rect by rect, a full repaint
     /// for any [`FullReason`](flui_layer::FullReason). Damage switched off
-    /// (`Full(DamageOff)`) also keeps the next frame that runs from replaying
-    /// kept recordings.
+    /// (`Full(DamageOff)`) also keeps the next frame that commits from
+    /// replaying kept recordings.
     pub(crate) fn apply_damage(&mut self, damage: flui_layer::DamageRegion) {
         use flui_layer::DamageRegion;
-        self.damage_off |= crate::record::cache::CachePolicy::for_damage(&damage)
-            == crate::record::cache::CachePolicy::Bypass;
+        if crate::record::cache::CachePolicy::for_damage(&damage)
+            == crate::record::cache::CachePolicy::Bypass
+        {
+            self.damage.switch_off();
+        }
         match damage {
             DamageRegion::Region(region) => self.damage.mark_region(&region),
             DamageRegion::Unchanged => {}
-            DamageRegion::Full(_) => self.damage.mark_full_repaint(),
+            DamageRegion::Full(reason) => self.damage.mark_full(reason),
         }
     }
 
     /// The surface was resized, reconfigured or rebuilt: every pixel is
     /// owed, and the retained target no longer matches what it shows.
     pub(crate) fn surface_changed(&mut self) {
-        self.damage.mark_full_repaint();
+        self.damage
+            .mark_full(flui_layer::FullReason::SurfaceChanged);
+        self.damage.clear_overlay_cover();
         self.retained.invalidate();
     }
 
@@ -299,6 +407,32 @@ impl FrameProtocol {
     /// surface was released and its memory goes with it).
     pub(crate) fn release_target(&mut self) {
         self.retained.release();
+    }
+
+    /// Invalidates and releases any retained target after a late browser
+    /// WebGPU error-scope answer reports a fault for an already settled frame,
+    /// settles its charge into `ledger` when present, and marks a full repaint
+    /// owed (ADR-0460 §1, §3; ADR-0464 §2).
+    pub(crate) fn reset_after_late_fault(
+        &mut self,
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) {
+        self.retained.release();
+        if let Some(ledger) = ledger {
+            self.retained.settle(ledger);
+        }
+        self.damage.mark_full(RASTER_RESET);
+    }
+
+    /// Hands the charges of the retained images that went to `ledger`.
+    pub(crate) fn settle_memory(&mut self, ledger: &mut crate::resources::memory::MemoryLedger) {
+        self.retained.settle(ledger);
+    }
+
+    /// Forgets the retained images' charges: the ledger that counted them
+    /// went with the device.
+    pub(crate) fn forget_memory(&mut self) {
+        self.retained.forget_charges();
     }
 
     /// The plan for a frame of `scene` on a target that owns `painter` (the
@@ -319,24 +453,20 @@ impl FrameProtocol {
         if let Some(dead) = lineage.draws((), Some(scene.version())) {
             painter.drop_recordings_of(dead);
         }
-        if self.can_be_partial() {
-            self.include_backdrop_dependencies(scene, size);
-        }
+        let at = painter.track_time();
+        self.complete_damage(scene, size, at);
         self.plan(intermediate_required)
     }
 
     /// Whether the next frame can execute as a partial repaint against the
     /// committed retained target.
-    pub(crate) fn can_be_partial(&self) -> bool {
-        !self.force_full_next_frame && self.retained.is_valid()
+    fn can_be_partial(&self) -> bool {
+        self.damage.region().is_some() && self.retained.is_valid()
     }
 
-    /// The plan for the next frame, applying a pending promotion to full.
-    pub(crate) fn plan(&mut self, intermediate_required: bool) -> FramePlan {
-        if std::mem::take(&mut self.force_full_next_frame) {
-            self.damage.mark_full_repaint();
-            tracing::trace!("promoting this frame to a full repaint");
-        }
+    /// The plan for the next frame: a read of what is owed, which changes
+    /// nothing.
+    pub(crate) fn plan(&self, intermediate_required: bool) -> FramePlan {
         plan_frame(
             &self.damage,
             self.retained.is_valid(),
@@ -344,12 +474,60 @@ impl FrameProtocol {
         )
     }
 
-    /// Reconstruct every backdrop input before it reads the candidate target.
+    /// Adds to the damage owed for a frame of `scene`, its tracks at `at`, what
+    /// no owner's damage holds: what the tracks moved, and all that a filter
+    /// or a destination-reading chunk needs drawn again. Called once before
+    /// each plan.
+    pub(crate) fn complete_damage(
+        &mut self,
+        scene: &flui_layer::Scene,
+        size: (u32, u32),
+        at: flui_layer::TrackTime,
+    ) {
+        self.include_tracks(scene, size, at);
+        if self.can_be_partial() {
+            self.include_backdrop_dependencies(scene, size, at);
+        }
+    }
+
+    /// Owes what the tracks of `scene` changed since the image the next frame
+    /// draws over, now that they are drawn at `at` (ADR-0530 §3): no damage of
+    /// the owner's holds it, since the owner sent no frame, or sent one that
+    /// knows nothing of the time the last was drawn at. A layer the scene
+    /// changed too is in the damage of its patch, wherever it stood.
+    ///
+    /// The time moves on with the damage owed, not with the frame shown: one
+    /// that fails leaves its debt to the next.
+    fn include_tracks(
+        &mut self,
+        scene: &flui_layer::Scene,
+        size: (u32, u32),
+        at: flui_layer::TrackTime,
+    ) {
+        use flui_layer::DamageRegion;
+
+        let from = std::mem::replace(&mut self.tracks_at, at);
+        if self.damage.owes_full() {
+            return;
+        }
+        let moved = scene
+            .version()
+            .track_damage(from, at, size, &mut self.redraw);
+        // A host whose damage is off sends that with every frame, and the
+        // executor with every tick.
+        match flui_layer::DamageMode::default().thresholded(moved, size) {
+            DamageRegion::Region(region) => self.damage.mark_region(&region),
+            DamageRegion::Unchanged => {}
+            DamageRegion::Full(reason) => self.damage.mark_full(reason),
+        }
+    }
+
+    /// Reconstruct every backdrop input before it reads the retained target.
     /// Retained pixels outside damage contain the previous frame's *final*
     /// composition, including later siblings, not the current ordered backdrop.
     ///
-    /// The damage is closed as the frame redraws it. A region of a version
-    /// whose bounding box is predicted cheaper than its rects
+    /// The damage is closed as the frame redraws it, its tracks at `at`. A
+    /// region of a version whose bounding box is predicted cheaper than its rects
     /// ([`region_cost`](crate::frame::region_cost)) becomes that box, which then
     /// closes as itself: a box redraws the gap between the rects, where a
     /// reader no rect met is cut by the box's scissor. Otherwise the closure
@@ -360,10 +538,11 @@ impl FrameProtocol {
     /// the frame repaints in full.
     ///
     /// [`Region::MAX`]: flui_layer::Region::MAX
-    pub(crate) fn include_backdrop_dependencies(
+    pub(super) fn include_backdrop_dependencies(
         &mut self,
         scene: &flui_layer::Scene,
         size: (u32, u32),
+        at: flui_layer::TrackTime,
     ) {
         use flui_layer::{DamageRegion, Region};
 
@@ -377,7 +556,7 @@ impl FrameProtocol {
             // destination-reading chunks, reading only those (ADR-0304 §6):
             // each publication's damage was closed under its version, and the
             // damage owed here may join several.
-            let closed = version.close_damage(owed, size);
+            let closed = version.close_damage(owed, size, at, &mut self.redraw);
             self.apply_closed(owed, closed);
             let Some(region) = self.damage.region() else {
                 return;
@@ -385,28 +564,27 @@ impl FrameProtocol {
             if region.rects().len() == 1 {
                 return;
             }
-            let commands = self.version_commands(version);
-            if crate::frame::region_cost::shape(version, &region, commands)
-                == crate::frame::region_cost::RegionShape::Rects
-            {
+            let predicted = || crate::frame::region_cost::shape(version, &region);
+            #[cfg(any(test, feature = "testing"))]
+            let shape = self.pinned_shape.unwrap_or_else(predicted);
+            #[cfg(not(any(test, feature = "testing")))]
+            let shape = predicted();
+            if shape == RegionShape::Rects {
                 return;
             }
             // Every rect overlaps the box, so the tracker folds them into it.
             self.damage.mark_rect(region.bounds());
         }
-        self.damage.mark_full_repaint();
+        // The closure kept growing past the rounds a region is closed in.
+        self.damage.mark_full(flui_layer::FullReason::Unbounded);
     }
 
-    /// The commands of every chunk of `version`, summed once per version.
-    fn version_commands(&mut self, version: &flui_layer::SceneVersion) -> u64 {
-        match self.version_commands {
-            Some((id, commands)) if id == version.id() => commands,
-            _ => {
-                let commands = crate::frame::region_cost::version_commands(version);
-                self.version_commands = Some((version.id(), commands));
-                commands
-            }
-        }
+    /// Redraws every region in `shape` from now on, or in the shape predicted
+    /// cheaper for `None`: what a bench times one shape by, and what a readback
+    /// of either shape's pixels holds it with.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn pin_region_shape(&mut self, shape: Option<RegionShape>) {
+        self.pinned_shape = shape;
     }
 
     /// Marks what closing `region` added, rect by rect.
@@ -417,119 +595,118 @@ impl FrameProtocol {
                 self.damage.mark_region(&closed);
             }
             DamageRegion::Region(_) | DamageRegion::Unchanged => {}
-            DamageRegion::Full(_) => self.damage.mark_full_repaint(),
+            DamageRegion::Full(reason) => self.damage.mark_full(reason),
         }
     }
 
     /// Runs `plan` (not [`FramePlan::Skip`]) against `target`, timing the
-    /// frame on the GPU under its epoch when `timer` is given (ADR-0388).
+    /// frame on the GPU under its epoch when `measure` lends a timestamp ring,
+    /// and its steps on `measure`'s phase clock (ADR-0459).
     /// A pass that commits adds what it did to [`Self::counters`].
     ///
     /// - [`FramePlan::Direct`] renders into the surface; the retained target
     ///   does not see the frame and stops being valid.
-    /// - A retained plan renders into a separate candidate. Failure or unwind
-    ///   preserves the committed pixels and forces a full retry.
+    /// - A retained plan draws into its single retained image in place inside
+    ///   the frame's one submission (ADR-0464 §1, §2). `valid` is cleared
+    ///   immediately before submission and restored only once the frame's
+    ///   error-scope verdict reports no fault (ADR-0460 §1): a pre-submission
+    ///   failure writes nothing and leaves the previous image intact, while a
+    ///   post-submission fault or unwind forces a full redraw on the next
+    ///   frame.
     /// - Only a partial frame skips the full clear: each pass of its
     ///   region clears inside its own rect instead
     ///   (`damage::begin_partial`), keeping the retained pixels outside them.
     ///
+    /// The frame takes its debt out of the tracker when its scope opens. Any
+    /// end but a commit (an error, a GPU fault, an unwind) gives the debt back
+    /// in full (ADR-0460 §3).
+    ///
+    /// Answers what the frame changed of the image the target showed after
+    /// the last present ([`PresentDamage::of_frame`]), which a window slot
+    /// hands its surface's present, and the committed frame's debt, which the
+    /// caller pays once the frame is shown: an unwind before that drops it,
+    /// and the next frame owes the whole target again. A skipped frame owed
+    /// nothing, and its debt is empty.
+    ///
     /// # Errors
-    /// The content pass's failure.
+    /// The content pass's failure; [`Error::Gpu`]
+    /// when the device refused the frame's work, read after its last submit
+    /// and before anything commits (ADR-0460 §1): the frame is not
+    /// committed, and the retained target, where an object wgpu returned
+    /// invalid may live, is dropped.
     pub(crate) fn run(
         &mut self,
         plan: FramePlan,
         domain: &Arc<DeviceDomain>,
         target: FrameTarget<'_>,
         steps: &mut impl FrameSteps,
-        mut timer: Option<(
-            &mut crate::device::timer::FrameGpuTimer,
-            flui_foundation::FrameEpoch,
-        )>,
-    ) -> Result<()> {
-        // A failure or unwind leaves damage owed and forces a deliberate full
-        // retry; the previous committed allocation itself remains untouched.
+        measure: FrameMeasure<'_>,
+    ) -> Result<(PresentDamage, OwedDamage<'_>)> {
+        // Single-submission atomicity invariant (ADR-0464 §1, §2):
+        // Every retained draw and its presentation blit are encoded into one
+        // `FrameEncoder` and submitted in one `queue.submit`. Because wgpu
+        // executes none of a submission's command buffers when any fails
+        // validation, clearing `retained.valid` immediately before submission
+        // and restoring it only after the error-scope verdict holds no fault
+        // guarantees a half-written retained image is never presented again
+        // before a full redraw replaces it. No other submission may write a
+        // window's image inside this frame path: the one the glyph pages make
+        // of a page's copies runs ahead of the frame's (ADR-0511 §3).
+        let mut owed = self.damage.take_owed();
         if matches!(plan, FramePlan::Skip) {
-            return Ok(());
+            return Ok((PresentDamage::FULL, owed));
         }
-        self.force_full_next_frame = true;
-        let _submission_scope = domain.begin_frame_scope()?;
-        let steps = FrameCleanup(steps);
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(
-            domain.device(),
-            Some("FLUI Complete Frame Encoder"),
+        let mut measure = measure;
+        let mut scope = domain.begin_frame_scope()?;
+        let mut error_scopes = (measure.error_scopes.is_some() && domain.uses_error_scopes())
+            .then(|| crate::device::error_scopes::ErrorScopes::push(domain.device()));
+        let cleanup = FrameCleanup(steps);
+        // A partial frame weighs only what it redraws, and has to match the
+        // pixels it leaves alone (ADR-0515 §2).
+        cleanup.0.painter().follow_fills(
+            matches!(plan, FramePlan::RetainedPartial(_)).then(|| self.retained.fills()),
         );
-        // The frame's first timestamp precedes its clear, so the time covers
-        // every pass of the frame (ADR-0388).
-        let timed = timer
-            .as_mut()
-            .and_then(|(timer, epoch)| timer.begin(encoder.untallied(), *epoch));
-        let (retained, partial) = match plan {
-            FramePlan::Skip => return Ok(()),
-            FramePlan::Direct => {
-                self.retained.invalidate();
-                (None, None)
+        let drawn = draw_frame(
+            &mut self.retained,
+            plan,
+            domain,
+            target,
+            &mut *cleanup.0,
+            &mut measure,
+            (
+                owed.cache_policy(),
+                self.overlays,
+                self.recorded_tint_phase,
+                owed.had_scene_damage(),
+            ),
+        );
+        // The verdict precedes the commit, whatever the work answered: the
+        // first error in time names the cause.
+        if let Some(captured) = scope.fault() {
+            if let Ok((_, Some(timed))) = &drawn
+                && let Some((ring, _)) = measure.timestamps.as_mut()
+            {
+                ring.fault_submitted(*timed);
             }
-            FramePlan::RetainedFull => (
-                Some(self.retained.begin_encoded(
-                    domain,
-                    target.size,
-                    target.format,
-                    false,
-                    &mut encoder,
-                )?),
-                None,
-            ),
-            FramePlan::RetainedPartial(region) => (
-                Some(self.retained.begin_encoded(
-                    domain,
-                    target.size,
-                    target.format,
-                    true,
-                    &mut encoder,
-                )?),
-                Some(region),
-            ),
-        };
-        let (view, texture) = match retained.as_ref() {
-            Some(candidate) => (candidate.view(), candidate.texture()),
-            None => (target.view, target.texture),
-        };
-        let mut recorded = steps.0.content(
-            view,
-            texture,
-            retained.is_some(),
-            partial.as_ref(),
-            if self.damage_off {
-                crate::record::cache::CachePolicy::Bypass
-            } else {
-                crate::record::cache::CachePolicy::Enabled
-            },
-            &mut encoder,
-        )?;
-        let mut permits = crate::device::domain::SubmissionPermits::new();
-        if let Some(candidate) = retained.as_ref() {
-            permits = candidate.submission_permits();
-            permits.push(steps.0.blit(
-                candidate.texture(),
-                target.texture,
-                target.view,
-                &mut encoder,
-            )?);
+            drop(drawn);
+            self.retained.release();
+            return Err(crate::error::Error::from(captured));
         }
-        if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
-            timer.end(encoder.untallied(), timed);
+        let ((mut recorded, wrote_retained, gpu, drawn_overlay, drew_recorded), _timed) = drawn?;
+        if wrote_retained {
+            self.retained.commit(cleanup.0.painter().fills_drawn());
         }
-        let gpu = encoder.work();
-        steps.0.submit(encoder, permits)?;
-        if let (Some((timer, _)), Some(timed)) = (timer, timed) {
-            timer.submitted(timed);
+        if drew_recorded {
+            self.recorded_tint_phase = self.recorded_tint_phase.wrapping_add(1);
         }
-        if let Some(candidate) = retained {
-            self.retained.commit(candidate);
+        let presented =
+            PresentDamage::of_frame(&plan, &owed.old_overlay(), &drawn_overlay, target.size);
+        owed.set_drawn_overlay(drawn_overlay);
+        cleanup.0.committed();
+        if let (Some(collector), Some(scopes)) = (measure.error_scopes.take(), error_scopes.take())
+        {
+            collector.collect(scopes);
         }
-        // The frame committed: the full retry armed when it began is withdrawn.
-        self.force_full_next_frame = false;
-        self.damage_off = false;
         recorded.gpu = gpu;
         tracing::trace!(
             nodes_entered = recorded.nodes_entered,
@@ -543,10 +720,21 @@ impl FrameProtocol {
             draws = recorded.gpu.draws,
             texture_copies = recorded.gpu.texture_copies,
             clip_masks = recorded.gpu.clip_masks,
+            multisample_passes = recorded.gpu.multisample_passes,
+            sample_downgrades = recorded.gpu.sample_downgrades,
+            texture_creations = recorded.gpu.texture_creations,
+            bind_group_creations = recorded.gpu.bind_group_creations,
+            uploaded_bytes = recorded.gpu.uploaded_bytes,
+            copied_bytes = recorded.gpu.copied_bytes,
+            resolved_bytes = recorded.gpu.resolved_bytes,
             "frame submitted"
         );
         *self.counters.get_or_insert_default() += recorded;
-        Ok(())
+        drop(cleanup);
+        if steps.painter().owes_glyphs() {
+            owed.owe_next(RASTER_RESET);
+        }
+        Ok((presented, owed))
     }
 
     /// Opens a frame of the presentation: its counters start from none.
@@ -570,9 +758,16 @@ impl FrameProtocol {
         self.damage.region()
     }
 
-    /// The frame presented: the damage it covered is paid.
-    pub(crate) fn presented(&mut self) {
-        self.damage.reset();
+    /// Why the next frame repaints in full, when it does.
+    #[cfg(test)]
+    pub(crate) fn owed_full(&self) -> Option<flui_layer::FullReason> {
+        self.damage.full_reason()
+    }
+
+    /// Pays what is owed, as a frame shown does.
+    #[cfg(test)]
+    pub(crate) fn settle_owed(&mut self) {
+        self.damage.take_owed().paid();
     }
 
     /// Opens a frame that no damage producer accounted for (a scene
@@ -581,7 +776,7 @@ impl FrameProtocol {
     /// in the next committed report of the context
     /// ([`PainterReports`](crate::frame::painter_reports::PainterReports)).
     pub(crate) fn begin_unmanaged(&mut self) {
-        self.damage.mark_full_repaint();
+        self.damage.mark_full(RASTER_RESET);
     }
 
     /// Closes a frame opened by [`Self::begin_unmanaged`], whatever became of
@@ -591,12 +786,291 @@ impl FrameProtocol {
     /// even one the producer found unchanged.
     pub(crate) fn end_unmanaged(&mut self) {
         self.retained.invalidate();
-        self.force_full_next_frame = true;
+        self.damage.mark_full(RASTER_RESET);
+    }
+
+    /// Marks the next frame as requiring a full retained draw so a subsequent
+    /// snapshot can copy the retained image (ADR-0472 §2).
+    pub(crate) fn require_retained_image(&mut self) {
+        self.damage.mark_full(RASTER_RESET);
+    }
+
+    /// Records the stamp of the frame whose pixels are held in the valid
+    /// retained image (ADR-0472 §2).
+    pub(crate) fn set_retained_frame(&mut self, frame: flui_foundation::FrameStamp) {
+        self.retained.set_frame(frame);
+    }
+
+    /// The valid retained image and its last committed frame stamp, if any
+    /// (ADR-0472 §2).
+    pub(crate) fn snapshot_source(
+        &self,
+    ) -> Option<(
+        &wgpu::Texture,
+        wgpu::TextureFormat,
+        (u32, u32),
+        flui_foundation::FrameStamp,
+    )> {
+        self.retained.snapshot_source()
     }
 
     /// The retained target's texture, when one is allocated.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn retained_texture(&self) -> Option<&wgpu::Texture> {
         self.retained.texture()
     }
+
+    /// Whether the retained target currently holds a valid committed frame.
+    pub(crate) fn is_retained_valid(&self) -> bool {
+        self.retained.is_valid()
+    }
+}
+
+/// The full repaint owed once the raster side no longer holds what the screen
+/// shows: a lent frame, a change of font namespace, a glyph left out of a
+/// frame that has room now.
+const RASTER_RESET: flui_layer::FullReason =
+    flui_layer::FullReason::Resync(flui_layer::ResyncReason::RasterReset);
+
+/// What a frame's work answered: what it recorded, whether the frame wrote the
+/// retained image in place (restored to valid only once the frame's verdict is
+/// read), the GPU work it encoded, the overlay cover drawn onto the output
+/// image, and whether any recorded-chunk tint was drawn.
+type FrameWork = (
+    RasterCounters,
+    bool,
+    crate::device::encoder::GpuWork,
+    OverlayCover,
+    bool,
+);
+
+/// [`FrameProtocol::run`]'s work, up to its last submit: the target it picks,
+/// the content, the blit of a retained frame and the submission, its passes
+/// stamped through the slot's timestamp ring when it has one, with debug
+/// overlays encoded untallied and unstamped after them (ADR-0459 §4).
+fn draw_frame(
+    retained: &mut RetainedTarget,
+    plan: FramePlan,
+    domain: &Arc<DeviceDomain>,
+    target: FrameTarget<'_>,
+    steps: &mut impl FrameSteps,
+    measure: &mut FrameMeasure<'_>,
+    (reads, overlays, recorded_tint_phase, had_scene_damage): (
+        crate::record::cache::CachePolicy,
+        DebugOverlays,
+        u8,
+        bool,
+    ),
+) -> Result<(FrameWork, Option<crate::device::timestamps::TimedFrame>)> {
+    use crate::device::phases::Phase;
+
+    let mut encoder = crate::device::encoder::FrameEncoder::new(
+        domain.device(),
+        Some("FLUI Complete Frame Encoder"),
+    );
+    // From the clear on, every pass of the frame carries its stamps.
+    let timed = match measure.timestamps.as_mut() {
+        Some((ring, epoch)) => ring.begin(&mut encoder, *epoch),
+        None => None,
+    };
+    // An overlay-only frame (`!had_scene_damage`) recorded no content of the
+    // scene's own: strip `RECORDED` so uncached chunks are not falsely tinted
+    // as recorded this frame and `recorded_tint_phase` does not advance.
+    let active_overlays = if had_scene_damage {
+        overlays
+    } else {
+        overlays.difference(DebugOverlays::RECORDED)
+    };
+    if !active_overlays.is_empty() {
+        steps
+            .painter()
+            .arm_overlay_marks(active_overlays, target.size);
+    }
+    let encoded = encode_frame(
+        retained,
+        plan,
+        domain,
+        target,
+        steps,
+        &mut *measure.clock,
+        reads,
+        &mut encoder,
+    );
+    let (recorded, wrote_retained, mut permits) = match encoded {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
+                ring.abandon(timed);
+            }
+            return Err(error);
+        }
+    };
+    let timed = match (measure.timestamps.as_mut(), timed) {
+        (Some((ring, _)), Some(timed)) => ring.close_frame(&mut encoder, timed),
+        _ => None,
+    };
+    let gpu = encoder.work();
+
+    let (drawn_overlay, drew_recorded) = if overlays.is_empty() {
+        (OverlayCover::None, false)
+    } else {
+        let overlay_phase = Phase::Overlay.span().entered();
+        let overlay_started = web_time::Instant::now();
+        let mut pass_overlays = active_overlays;
+        if matches!(plan, FramePlan::RetainedOverlay)
+            && pass_overlays.contains(DebugOverlays::LAYER_BOUNDS)
+            && let Err(error) = steps.inspect_overlays()
+        {
+            tracing::warn!(
+                target: "flui.gpu",
+                event = "debug_overlay_dropped",
+                %error,
+                "debug overlay scene inspection failed; presenting the frame without layer bounds"
+            );
+            steps.painter().clear_overlay_marks();
+            pass_overlays = pass_overlays.difference(DebugOverlays::LAYER_BOUNDS);
+        }
+        let overlay_damage = match &plan {
+            FramePlan::RetainedPartial(region) => OverlayDamage::Region(region.rects()),
+            FramePlan::Direct | FramePlan::RetainedFull if had_scene_damage => OverlayDamage::Whole,
+            FramePlan::Direct
+            | FramePlan::RetainedFull
+            | FramePlan::RetainedOverlay
+            | FramePlan::Skip => OverlayDamage::None,
+        };
+        let encoded_overlay = steps.overlay(
+            pass_overlays,
+            recorded_tint_phase,
+            overlay_damage,
+            target,
+            &mut encoder,
+        );
+        if let Some(permit) = encoded_overlay.permit {
+            permits.push(permit);
+        }
+        measure.clock.since(Phase::Overlay, overlay_started);
+        drop(overlay_phase);
+        (encoded_overlay.cover, encoded_overlay.drew_recorded)
+    };
+
+    let submit = Phase::Submit.span().entered();
+    let submit_started = web_time::Instant::now();
+    if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
+        ring.resolve_and_copy(&mut encoder, timed);
+    }
+    // Clear `valid` right before submission so any fault, panic between submit
+    // and verdict, or late async error leaves the retained image invalid until
+    // a full frame redraws it (ADR-0464 §2).
+    if wrote_retained {
+        retained.invalidate();
+    }
+    let submitted = steps.submit(encoder, permits);
+    measure.clock.since(Phase::Submit, submit_started);
+    if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
+        // Commit the entry's state before closing the tracing span (user
+        // subscriber code): a refused submission gives the entry back.
+        match submitted {
+            Ok(()) => ring.submitted(timed),
+            Err(_) => ring.abandon(timed),
+        }
+    }
+    drop(submit);
+    submitted?;
+    Ok((
+        (recorded, wrote_retained, gpu, drawn_overlay, drew_recorded),
+        timed,
+    ))
+}
+
+/// [`draw_frame`]'s encoding: the target it picks, the content and the blit
+/// of a retained frame, each timed on `clock`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the frame's borrows, split from `draw_frame` so the ring sees every exit"
+)]
+fn encode_frame(
+    retained: &mut RetainedTarget,
+    plan: FramePlan,
+    domain: &Arc<DeviceDomain>,
+    target: FrameTarget<'_>,
+    steps: &mut impl FrameSteps,
+    clock: &mut crate::device::phases::PhaseClock,
+    reads: crate::record::cache::CachePolicy,
+    encoder: &mut crate::device::encoder::FrameEncoder,
+) -> Result<(
+    RasterCounters,
+    bool,
+    crate::device::domain::SubmissionPermits,
+)> {
+    use crate::device::phases::Phase;
+
+    if matches!(plan, FramePlan::RetainedOverlay) {
+        let retained_texture = retained.texture().ok_or(Error::MissingRetainedSource)?;
+        let _phase = Phase::Blit.span().entered();
+        let blit_started = web_time::Instant::now();
+        let mut permits = crate::device::domain::SubmissionPermits::new();
+        permits.push(steps.blit(retained_texture, target.texture, target.view, encoder)?);
+        clock.since(Phase::Blit, blit_started);
+        return Ok((RasterCounters::default(), false, permits));
+    }
+
+    let (wrote_retained, partial, retained_target) = match plan {
+        // `FrameProtocol::run` answers a skipped frame before its work, and
+        // `RetainedOverlay` returned above.
+        FramePlan::Skip | FramePlan::RetainedOverlay => (false, None, None),
+        FramePlan::Direct => {
+            retained.invalidate();
+            (false, None, None)
+        }
+        FramePlan::RetainedFull => (
+            true,
+            None,
+            Some(retained.prepare(
+                domain,
+                target.size,
+                target.format,
+                false,
+                encoder,
+                steps.ledger(),
+            )?),
+        ),
+        FramePlan::RetainedPartial(region) => (
+            true,
+            Some(region),
+            Some(retained.prepare(
+                domain,
+                target.size,
+                target.format,
+                true,
+                encoder,
+                steps.ledger(),
+            )?),
+        ),
+    };
+    let (view, texture, retained_permit) = match retained_target {
+        Some((view, texture, permit)) => (view, texture, Some(permit)),
+        None => (target.view, target.texture, None),
+    };
+    let content_started = web_time::Instant::now();
+    let recorded = steps.content(
+        view,
+        texture,
+        wrote_retained,
+        partial.as_ref(),
+        reads,
+        encoder,
+    )?;
+    steps
+        .painter()
+        .content_phases_mut()
+        .settle_into(clock, content_started.elapsed());
+    let mut permits = crate::device::domain::SubmissionPermits::new();
+    if let Some(permit) = retained_permit {
+        let _phase = Phase::Blit.span().entered();
+        let blit_started = web_time::Instant::now();
+        permits.push(permit);
+        permits.push(steps.blit(texture, target.texture, target.view, encoder)?);
+        clock.since(Phase::Blit, blit_started);
+    }
+    Ok((recorded, wrote_retained, permits))
 }

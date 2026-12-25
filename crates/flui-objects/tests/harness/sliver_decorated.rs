@@ -20,7 +20,7 @@ use flui_objects::{
     RenderSliverConstrainedCrossAxis, RenderSliverMainAxisGroup,
     RenderSliverPinnedPersistentHeader, RenderSliverToBoxAdapter, RenderViewport,
 };
-use flui_painting::paint::{Image, Shader, TileMode};
+use flui_painting::paint::{Image, Shader};
 use flui_painting::styling::{
     Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, BoxShadow, Color,
     DecorationImage, Gradient, LinearGradient,
@@ -28,6 +28,7 @@ use flui_painting::styling::{
 use flui_painting::{Alignment, BoxFit, DrawOp};
 use flui_rendering::constraints::{AxisDirection, SliverGeometry};
 use flui_rendering::context::{PaintContext, SliverLayoutContext};
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::SliverPhysicalParentData;
 use flui_rendering::testing::{
     DrawList, FrameRun, Probe, RenderTester, TreeNode, box_node, seam, sliver_node,
@@ -111,10 +112,12 @@ fn borders(list: &DrawList) -> Vec<Rect> {
 fn shadows(list: &DrawList) -> Vec<Rect> {
     list.iter()
         .filter_map(|command| match &command.op {
-            DrawOp::Shadow { path, .. } => Some(
+            DrawOp::BoxShadow {
+                silhouette, offset, ..
+            } => Some(
                 command
                     .transform
-                    .transform_rect(&command.payload(*path).rrect_hint()?.rect),
+                    .transform_rect(&command.payload(*silhouette).rect.translate_offset(*offset)),
             ),
             _ => None,
         })
@@ -216,9 +219,7 @@ pub(super) fn harness_decorated_sliver_covers_its_whole_scroll_extent() {
             let gradient = BoxDecoration::with_gradient(Gradient::Linear(LinearGradient::new(
                 begin,
                 end,
-                vec![Color::WHITE, BLUE],
-                None,
-                TileMode::Clamp,
+                [Color::WHITE, BLUE],
             )));
             let run = scrolled(axis, pixels, gradient);
             let leading = at(axis, -pixels, CROSS / 2.0);
@@ -577,8 +578,8 @@ pub(super) fn harness_decorated_sliver_around_a_pinned_child_follows_it() {
             .child(
                 // The header lets its child take up to its extent and the stretch: the box takes
                 // all of it.
-                box_node(RenderDecoratedBox::new(BoxDecoration::with_color(
-                    Color::RED,
+                box_node(Mounted::new(RenderDecoratedBox::new(
+                    BoxDecoration::with_color(Color::RED),
                 )))
                 .label("pinned")
                 .child(box_node(RenderSizedBox::new(

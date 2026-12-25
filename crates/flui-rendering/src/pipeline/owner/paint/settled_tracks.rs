@@ -1,19 +1,19 @@
 //! The raster side's report that a scene came to rest, delivered to the render objects whose
 //! layers state a track in it (ADR-0439 §6).
 //!
-//! The owner's boundary records are what it published: each node's own effect layers sit in its
-//! boundary's content at the entries the record keeps, so the nodes to tell are found by
-//! reading those layers, with no list of tracked nodes kept beside the scene.
+//! The owner's boundary records are what it published, and each layer in their content names the
+//! node that pushed it, so the nodes to tell are read off the layers that state a track, with no
+//! list of tracked nodes kept beside the scene.
 
 use flui_foundation::RenderId;
 use flui_foundation::panic::FirstPanic;
-use flui_layer::{Layer, TrackTime};
+use flui_layer::TrackTime;
 use smallvec::SmallVec;
 
 use super::super::PipelineOwner;
 
 impl PipelineOwner {
-    /// Tells each render object whose own layer in the published scene carries a track settled
+    /// Tells each render object a layer of which in the published scene carries a track settled
     /// at `at` ([`RenderObject::track_settled`](crate::traits::RenderObject::track_settled)),
     /// and applies the marks each answers. A track still moving at `at`, one a later frame
     /// stated since the report's scene, is left alone: a track is a function of time, so the
@@ -33,27 +33,12 @@ impl PipelineOwner {
         );
         let mut settled: SmallVec<[RenderId; 4]> = SmallVec::new();
         for record in self.boundary_records.values() {
-            // A content that states no track holds no node to tell; one whose last track still
-            // moves may hold one that rests.
-            if record.content.tracks_settle_at().is_none() {
-                continue;
-            }
-            for (owner, slots) in record.effect_slots() {
-                let rests =
-                    slots
-                        .indices
-                        .iter()
-                        .any(|&index| match record.content.effect_layer(index) {
-                            Some(Layer::Transform(layer)) => {
-                                layer.track().is_some_and(|track| track.is_settled(at))
-                            }
-                            Some(Layer::Opacity(layer)) => {
-                                layer.track().is_some_and(|track| track.is_settled(at))
-                            }
-                            _ => false,
-                        });
-                if rests && !settled.contains(owner) {
-                    settled.push(*owner);
+            for (owner, layer) in record.content.tracked_layers() {
+                let rests = layer
+                    .track_settles_at()
+                    .is_some_and(|settles| at >= settles);
+                if rests && !settled.contains(&owner) {
+                    settled.push(owner);
                 }
             }
         }

@@ -66,17 +66,13 @@ use x11rb::{COPY_FROM_PARENT, CURRENT_TIME, NONE};
 use super::model::{self, IncrWrite, IncrWrites, Reply};
 use super::{Atoms, X11Drag};
 use crate::drag::offers::{bytes_of, names_of};
+use crate::host::MAX_CHUNK;
 use crate::owner::linux::x11::{PeerHeard, PeerInterest, PeerSelect, WindowRef};
 use crate::owner::panic_boundary::contain_owner_callback;
 
 /// How long a target has to finish a drop before the session ends as
 /// cancelled, and to answer the last position before a release decides.
 pub(super) const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The largest answer written in one property, and the largest `INCR`
-/// chunk: a larger one goes `INCR` though the server would take it in one
-/// request, so no one request holds the server for long.
-pub(super) const MAX_CHUNK: usize = 256 * 1024;
 
 /// The keysym of Escape.
 const ESCAPE: xproto::Keysym = 0xff1b;

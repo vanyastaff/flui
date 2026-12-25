@@ -2,9 +2,10 @@
 //! (ADR-0237 decision 9).
 //!
 //! A queue keeps the room its largest frame grew, so a later frame of that
-//! size does not grow it again: a mount queues every node it creates, and its
-//! queues stay that wide for the owner's life. Under memory pressure that room
-//! is the easy memory, and the next burst of marks grows it back.
+//! size does not grow it again: a frame that marks every row of a long table
+//! leaves its queues that wide for the owner's life. So do the buffers a subtree
+//! removal fills and the child lists a layout walk reuses. Under memory pressure that room is
+//! the easy memory, and the next burst grows it back.
 
 use flui_foundation::memory::MemoryPressureLevel;
 
@@ -12,14 +13,17 @@ use super::PipelineOwner;
 
 impl PipelineOwner {
     /// Gives back memory for `level`: the room the dirty queues grew beyond
-    /// the work they hold now, at every level, since a later burst of marks
-    /// rebuilds it. Pending work stays queued, so the next frame does what it
-    /// would have done.
+    /// the work they hold now, the buffers subtree removals and layouts keep
+    /// for the next, at every level, since a later burst rebuilds them. Pending work
+    /// stays queued, so the next frame does what it would have done.
     ///
     /// Inside a frame phase the queues are being iterated and keep their
     /// room; the next notice frees it.
     pub fn reclaim(&mut self, _level: MemoryPressureLevel) {
         self.scheduler.release_room();
+        self.release_removal_buffers();
+        self.layout_buffers.release_room();
+        self.transform_paths.release_room();
     }
 
     /// The bytes the dirty queues hold, used or not.
@@ -31,11 +35,18 @@ impl PipelineOwner {
 
 #[cfg(test)]
 mod tests {
-    use flui_foundation::RenderId;
+    use flui_foundation::geometry::Size;
+    use flui_foundation::inspect::{Fields, Inspect};
     use flui_foundation::memory::MemoryPressureLevel;
+    use flui_foundation::{RenderId, Variable};
 
     use crate::TextContextHandle;
+    use crate::constraints::BoxConstraints;
+    use crate::context::BoxLayoutContext;
+    use crate::parent_data::BoxParentData;
     use crate::pipeline::{PipelineCell, PipelineOwner};
+    use crate::protocol::BoxProtocol;
+    use crate::traits::{RenderBox, RenderObject};
 
     fn grown_owner() -> PipelineOwner {
         let mut owner = PipelineOwner::new(TextContextHandle::standalone());
@@ -83,5 +94,95 @@ mod tests {
         assert!(grown > needed());
         assert!(cell.reclaim(MemoryPressureLevel::Critical));
         assert_eq!(cell.with(PipelineOwner::dirty_queue_room_bytes), needed());
+    }
+
+    /// A box that lays out nothing, over any number of children.
+    #[derive(Debug)]
+    struct Holder;
+
+    impl Inspect for Holder {
+        fn kind(&self) -> &'static str {
+            "Holder"
+        }
+
+        fn inspect(&self, _: &mut Fields<'_>) {}
+    }
+
+    impl RenderBox for Holder {
+        type Arity = Variable;
+        type ParentData = BoxParentData;
+
+        fn perform_layout(
+            &mut self,
+            ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
+        ) -> crate::RenderResult<Size> {
+            Ok(ctx.constraints().smallest())
+        }
+    }
+
+    /// The room of the three buffers a teardown fills: its members, the ids of the subtree it
+    /// takes out and the nodes.
+    fn removal_room(owner: &PipelineOwner) -> [usize; 3] {
+        [
+            owner.teardown.capacity(),
+            owner.subtree_buffers.capacity(),
+            owner.removed_nodes.capacity(),
+        ]
+    }
+
+    /// An owner a page of `rows` rows just left.
+    fn left_by_a_page(rows: usize) -> PipelineCell {
+        let holder = || Box::new(Holder) as Box<dyn RenderObject<BoxProtocol>>;
+        let cell = PipelineCell::new(PipelineOwner::new(TextContextHandle::standalone()));
+        let page = cell.with_mut(|owner| {
+            let root = owner.insert(holder());
+            let rows = (0..rows).map(|_| {
+                owner
+                    .insert_child_render_object(root, holder())
+                    .expect("the root is in the tree")
+            });
+            std::iter::once(root).chain(rows).collect::<Vec<_>>()
+        });
+        cell.with_teardown(&page, || {});
+        assert!(
+            !cell.with(|owner| owner.render_tree().contains(page[0])),
+            "the page left"
+        );
+        cell
+    }
+
+    #[test]
+    fn the_buffers_a_removal_grew_are_given_back() {
+        let cell = left_by_a_page(100);
+        let room = cell.with(removal_room);
+        assert!(room.iter().all(|&room| room > 100), "{room:?}");
+        assert!(cell.reclaim(MemoryPressureLevel::Moderate));
+        assert_eq!(cell.with(removal_room), [0; 3]);
+    }
+
+    /// A page of thousands leaves once: the room its render objects took to be destroyed does not
+    /// stay, however large the page.
+    #[test]
+    fn a_large_page_leaves_no_more_room_for_objects_than_a_screen() {
+        let [_, _, room] = left_by_a_page(5_000).with(removal_room);
+        assert_eq!(room, crate::pipeline::owner::tree_edit::KEPT_REMOVED);
+    }
+
+    /// The child lists a layout keeps for the next one go too.
+    #[test]
+    fn the_child_lists_of_a_layout_are_given_back() {
+        let mut owner = PipelineOwner::new(TextContextHandle::standalone());
+        let holder = || Box::new(Holder) as Box<dyn RenderObject<BoxProtocol>>;
+        let root = owner.set_root_render_object(holder());
+        for _ in 0..5_000 {
+            owner
+                .insert_child_render_object(root, holder())
+                .expect("the root is in the tree");
+        }
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(10.0, 10.0))));
+        owner.layout_pass().run_layout().expect("the tree lays out");
+        assert!(owner.layout_buffers.room_bytes() > 5_000 * 24);
+        owner.reclaim(MemoryPressureLevel::Moderate);
+        assert_eq!(owner.layout_buffers.room_bytes(), 0);
     }
 }

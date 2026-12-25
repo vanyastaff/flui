@@ -27,7 +27,7 @@ The behavior families, each at one arity:
 | `AnimatedBehavior<V>` | `Single` | composes `StatefulBehavior<V>` |
 | `ParentDataBehavior` | `Single` | proxy-shaped parent-data tag |
 | `RenderBehavior<V>` | `Variable` | owns the render object |
-| `StatefulRenderBehavior<V>` | `Variable` | owns `V::State` and the render object the view creates; the state configures the object, publishes and builds the one child (ADR-0322 §4) |
+| `StatefulRenderBehavior<V>` | `Variable` | owns `V::State` and the render object the view creates; the state configures the object, publishes and builds the one child, or none (ADR-0322 §4) |
 
 An element's code is compiled once per view type, so only what names `V` stays generic
 (ADR-0405). `CoreState`, the core's view-independent state, is what the build, update, hook and
@@ -116,12 +116,12 @@ index. Pinned in this crate by `the_kept_index_is_rebuilt_not_carried_over`,
 ### Missing inherited providers remain ancestry dependencies
 
 A `depend_on` lookup that returns `None` still depends on the element's ancestry
-([ADR-0187](../../docs/adr/ADR-0187-missing-inherited-dependencies.md)). The build
-owner records lifecycle and build misses in sparse sets; no provider or forward
-notification edge is invented. Deactivation transfers those reads to the existing
-reactivation marker. Permanent teardown removes all three kinds of authority.
+([ADR-0187](../../docs/adr/ADR-0187-missing-inherited-dependencies.md)). The ledger of
+inherited reads holds a miss as an edge of the element that names no provider, so no
+provider notifies through it. Deactivation drops every edge of the element and leaves
+the reactivation marker in their place; permanent teardown drops both.
 Lifecycle misses persist like lifecycle masks. Successful builds replace their
-missing read set; contained failures preserve the previously accepted set and add
+missing reads; contained failures preserve the previously accepted ones and add
 new reads. `get` keeps its existing non-subscribing lookup contract.
 
 `missing_inherited_reads_refresh_lifecycle_and_survive_build_recovery` exercises
@@ -180,7 +180,10 @@ equal-but-distinct views: the view derives write it from the type's `PartialEq` 
 `a_derived_view_without_partial_eq_compares_field_by_field`) unless the type is
 marked `#[view(always_rebuild)]`, and an element that skips takes the equal view it was offered
 (`a_skipped_row_builds_next_from_the_view_it_was_last_offered`); a hand-written
-`View` overrides it, and `Memo<V>` wraps a view of a type the caller does not own. Pinned by
+`View` overrides it, and `Memo<V>` wraps a view of a type the caller does not own. A view that is
+not compared names why (`View::uncompared`), and `BuildOwner::profile_builds` counts what each view
+built and why (`owner/build_owner/build_profile.rs`, ADR-0448 §4,
+`a_profile_says_why_each_view_built_and_what_keeps_it_from_being_skipped`). Pinned by
 `flui-widgets` `a_child_handed_back_unchanged_is_built_only_when_something_it_reads_changes`
 (unchanged, rebuilt anew, unchanged but dependent) and
 `the_first_focus_gain_does_not_rebuild_the_app_under_a_drag`.
@@ -189,7 +192,7 @@ marked `#[view(always_rebuild)]`, and an element that skips takes the equal view
 
 **Rule:** the build owner's reactive graph, tree observer and scheduled-build
 callback are independent ownership envelopes, and so are the boxed keys held by
-the registry, scope, reservation, displacement and verification maps. Healthy
+the registry, scope, reservation and displacement maps. Healthy
 destruction keeps field and container order. After a destructor failure has
 propagated, or during an incoming unwind, the remaining envelopes are still
 destroyed, each under containment where it can run user code, and the first
@@ -245,6 +248,147 @@ retired tag. The final nonzero tag is admitted once; after that, owner
 construction panics permanently. Existing scoped claims stay usable, and a
 stale release cannot withdraw a later owner's claim.
 
+### A first build goes depth first, past the dirty queue
+
+**Rule:** when `BuildOwner::drain_build_scope` has built an element whose child
+list is empty, it mounts the returned views and builds the whole subtree below
+them before the next pop (`BuildOwner::build_first_children`,
+`owner/build_owner/first_build.rs`). Each child is mounted, built and followed
+by its own children before its next sibling mounts. An element with children
+keeps the reconcile, and the children it mounts wait in the queue.
+
+**Reason:** the queue exists to order rebuilds of unrelated elements and to
+find what a rebuild has to look up: its causes, a pending dependency change,
+the providers it read before, its old children. An element that was never built
+has none of these, and its parent has just handed over its view. Queued, each
+one would cost a heap entry and a table entry on the way in and out, and the room
+both grow for the largest mount would stay with the owner.
+
+**Order:** the parent is built before the child, and of two siblings the earlier
+is built with its whole subtree first. Below a render element render objects
+therefore attach in slot order, and a mount there does not mark the render
+parent for the reorder that a reconcile owes. A first build that starts at a
+component does mark it: the render parent above may already hold the render
+objects of later siblings
+(`a_component_that_lost_its_child_mounts_the_next_one_in_its_slot`).
+
+**Limits:** a child that a `GlobalKey` brings in was built before: when dirty
+it goes through the queue. The path from the first element to the current one is
+a stack of the owner's, not the thread's, so the depth of a tree is not bounded
+by the thread's stack. The inbox is absorbed once the subtree is built, so
+several children that notify one ancestor cost it one rebuild, and a child that
+changes a shared listenable reaches the listeners of every subtree built before
+it, each of which is rebuilt once more in this drain
+(`children_that_notify_one_ancestor_cost_it_one_rebuild`,
+`a_late_sibling_reaches_every_listener_built_before_it`).
+
+**Failure:** a child whose `create_element` panics is never mounted: the error
+view mounts in its place and is built there. One whose `create_render_object`
+or lifecycle hook panics during its build is replaced by the error view, which
+waits in the queue and marks the render parent for a reorder, as everything the
+queue replaces does. An application's error view stands inside a component of the
+framework (`FailureSubstitute`), so a failure of the error view is known by what
+stands above it. When it fails, in its mount
+(`an_error_view_that_cannot_be_mounted_leaves_the_parent_queued`), in its build,
+in something it builds
+(`an_error_view_that_fails_too_leaves_its_place_to_the_child`) or in a later
+drain (`an_error_view_that_fails_in_a_later_drain_leaves_its_place_to_the_child`),
+the place is left empty, the panic goes on, and the parent waits to mount its
+child again: queued for a build, or marked for layout where it is a lazy host.
+Any other panic
+queues every element of the path that still misses a child, and the one that was
+building, and then goes on: the next `build_scope` mounts what is missing and
+builds no finished element again
+(`a_first_build_that_panics_is_finished_by_the_next_one`). The views no
+child was mounted from are dropped after that, each contained, since their
+`Drop` is user code
+(`a_view_that_panics_when_dropped_loses_neither_the_rebuild_nor_the_first_panic`).
+
+### A failed insert leaves nothing behind
+
+**Rule:** an insert returns a child or leaves nothing of it in the tree,
+wherever it panics: in the hooks of the mount, as the `GlobalKey` is registered,
+or as a retaken element is activated, updated and given its new place
+(`ElementTree::withdraw_insert`). A key it took from an element of another type
+goes back to that element, whenever the taker leaves: the registration of a key
+remembers the live holders it displaced
+(`a_key_goes_back_when_its_taker_fails_to_build`). A render object an element
+creates at its first build leaves the render tree again, through
+`did_unmount_render_object`, when its place cannot give it its parent data: the
+element waits and creates another
+(`a_render_object_without_its_parent_data_is_created_again`). A creation that
+fails leaves none of the handlers it registered in the interaction lane
+(ADR-0494, `a_creation_that_fails_leaves_no_target`), and an update that panics none of those it
+registered before (`a_configured_view_leaves_no_target_whether_its_update_fails_or_not`).
+
+A removal always finishes: a destructor of the application's that panics stops
+nothing, and the first such panic goes on once the whole subtree has left
+(`ElementTree::remove_subtree`), or everything the frame's last sweep unmounts
+(`BuildOwner::finalize_tree`). A keyed child whose render object cannot be
+detached, or whose loss wakes a host that panics, waits for that sweep like any
+other, and one another parent was taking is unmounted at once
+(`a_wake_that_panics_strands_no_keyed_child`). A removal that cleans up after a failure destroys
+its own panic instead, so the first failure is the one that is recorded and the
+error view still takes the place (`contain_cleanup`).
+
+**Reason:** a child that failed is in no child list, so nothing would ever take
+it out: its key would answer for the next mount of the same view, which panics
+as a duplicate, and every retry would leave one more element and render object
+(`a_child_that_fails_after_it_mounted_leaves_nothing_behind`,
+`a_child_that_cannot_join_its_parent_gives_back_the_key_it_took`,
+`a_retaken_child_that_fails_under_its_new_parent_leaves_nothing_behind`,
+`an_error_view_that_fails_too_leaves_no_element`,
+`a_failed_child_that_panics_when_dropped_leaves_its_place_to_the_error_view`,
+`a_destructor_that_panics_leaves_nothing_of_its_subtree`,
+`a_destructor_that_panics_stops_no_sweep`).
+
+### A pass that stops keeps the children it has
+
+**Rule:** a panic that leaves a pass over a parent's children leaves the parent
+with every child the pass placed and every old one it did not come to. A
+reconcile keeps the two in lists of its own (`Pass` in `tree/id_reconcile.rs`)
+and writes them to the parent on both ways out; a lazy host keeps its residents'
+map true at each step that runs code of the application
+(`SparseChildren::reconcile`). The next pass matches its views against them.
+
+**Reason:** a child mounted by the pass and listed nowhere is never found again:
+its `GlobalKey` makes the retry a duplicate, and a keyless one leaks. A child
+listed though it is gone answers for an index nothing stands at
+(`a_reconcile_that_stops_keeps_every_child_that_is_left`,
+`a_reconcile_that_a_removal_stops_keeps_the_children_around_it`,
+`an_eviction_that_panics_leaves_its_index_to_the_item`).
+
+**The work left over** is asked for again. The parent of a reconcile is still
+queued. A lazy host owes the refresh of its residents until one ran to its end,
+and each sliver the pass served is laid out again, since the pass took the
+requests of all of them
+(`a_refresh_that_stops_is_done_again_by_the_next_frame`). A destructor or a
+subscriber that panics before the first of them is served marks the same slivers
+before its panic goes on
+(`a_panic_before_the_service_leaves_the_lists_asking`), and an
+element a panic stops before its build began stays in the queue
+(`an_element_whose_build_did_not_start_stays_in_the_queue`).
+
+### A child keeps its slot when a sibling leaves
+
+**Rule:** a `GlobalKey` that takes a child out of a parent's list leaves the
+child's slot empty until the parent is built again
+(`ElementNode::release_child`). The next reconcile sees the children at the
+slots the last build gave them, `None` where one left
+(`ElementTree::children_by_slot`), and an empty slot ends its positional scans
+as a child of another type does. A child is looked up by its slot, never by its
+position in the list (`ElementTree::child_index`).
+
+**Reason:** the new parent may be built before or after the old one. Matched by
+position, the children behind the one that left would move up a slot when it left
+first, and take over each other's state; matched by slot, both orders give the
+same children (`a_donor_matches_its_children_alike_before_and_after_the_move`).
+In a parent that is still mounting, a child mounted after the loss stands at its
+view's slot, one past its position, and a failure there is replaced at that slot
+(`a_child_that_fails_beside_a_child_that_left_leaves_its_place_to_the_error_view`).
+The empty slots cost no memory: `ElementNode` keeps the number of slots beside
+its depth.
+
 ### Same-drain absorption of a mid-drain external schedule
 
 **Rule:** `BuildOwner::drain_build_scope`'s heap loop absorbs the
@@ -280,17 +424,17 @@ at every `build_scope` entry). The budget is genuinely per FRAME, not per
 layout-builder fixpoint's own `drain_prepared_build_target` calls, and
 `service_child_requests_impl`'s lazy-sliver "second build_scope" pass —
 reaches `build_scope_impl` directly instead of `build_scope`, so none of
-them re-runs the reset. The budget charges only a RE-ENTRY — a `Vacant`
-absorb for an id already recorded in `BuildOwner::built_this_frame` (it
+them re-runs the reset. A RE-ENTRY is a `Vacant`
+absorb for an id already recorded in `BuildOwner::built_this_frame`: it
 already completed a build in this `build_scope` call, so this landing is
-some element being notified again after that build — the common case is
-the SAME element rescheduling itself, but a child notifying its
-already-built parent, or an A↔B ping-pong, charges identically) — never a
-first-time absorb, however many independent elements get notified in one
-frame: each id can be a first-time absorb at most once, so that case is
-inherently finite (a page whose N unrelated parents each retarget an
-implicit animation in one frame performs N legitimate first-time absorbs,
-none of them charged). On exhaustion, the id is left in the inbox for the
+some element being notified again after that build, by itself, by a child,
+by the other half of an A↔B ping-pong, or by an element built later that
+changed what it listens to. The budget charges the second and every later
+re-entry of an id (`BuildOwner::reentered_this_frame`), never its first and
+never a first-time absorb: each of those happens at most once an id, so they
+are finite however many elements one notification reaches, and capping them
+would paint a frame in which some listeners show the new value and the rest
+the old one. On exhaustion, the id is left in the inbox for the
 next `build_scope` (the existing `has_dirty_elements` gate already
 schedules that frame) and a `tracing::warn!` fires once per streak,
 re-arming only after a frame that ends with budget left — there is no
@@ -318,8 +462,8 @@ change added), so a re-entry — a `Vacant` landing for an id that already
 completed a build in this `build_scope` call — looks identical whether it
 is that same element rescheduling itself, a child notifying its
 already-built parent, or one half of an A↔B ping-pong. FLUI therefore
-rebuilds a re-entered element once per re-entry, up to
-`MAX_MID_DRAIN_ABSORBS`. Coalescing them would need
+rebuilds a re-entered element once per re-entry: the first freely, the later
+ones up to `MAX_MID_DRAIN_ABSORBS` a frame. Coalescing them would need
 `RebuildHandle`'s inbox entry to also record "was this scheduled during a
 build the current drain has not yet reconciled," which is out of scope.
 
@@ -327,8 +471,8 @@ The re-entries are visible in `BuildOwner::last_frame_build_report`:
 `elements_built` counts distinct elements (the size of `built_this_frame`),
 so a re-entered element counts once there, while `builds_run` counts every
 completed build, so it counts once per build. The two differ exactly by the
-frame's re-entries, which is why the perf baseline records both.
-**Unasserted:** no test pins this.
+frame's re-entries, which is why the perf baseline records both
+(`children_that_notify_one_ancestor_cost_it_one_rebuild`).
 
 That report starts again at every build pass, so a frame whose focus repair
 rebuilds within it (`WidgetsBinding::rebuild_within_frame`) keeps only its
@@ -383,31 +527,48 @@ still reaches its caller, the binding. Pinned by
 `a_panicking_wake_still_reports_the_committed_selection` and
 `a_failing_wake_during_an_update_is_reported_not_unwound`.
 
-### Render children adopt themselves at mount
+**Decision 6 (what a disposal schedules is built in its frame):**
+An element under a global key that leaves the tree waits in the inactive list
+and is disposed when the pass finalizes, after the elements that replace it
+have mounted. A disposal that hands work to an element that stays (an
+`Overlay` passing its handle to the overlay that mounted over the same handle
+beside it) schedules a rebuild then. `BuildOwner::finalize_tree_and_build_what_waits`
+builds what the external inbox holds after the frame's finalization, once, and
+finalizes what that build removed, so the frame does not show the gap. The
+inbox cannot tell who queued an entry, so the build also takes what a
+listener or another thread queued after the frame's drain, a frame early. It
+continues the frame's report and re-entry budget (`build_scope_impl`, not
+`build_scope`): an element capped earlier in the frame (Decision 2) is capped
+again, and what the build's own disposals schedule waits for the next frame.
+Two cases still wait a frame: a finalization a layout builder or a lazy
+sliver's child service runs during layout (they call `finalize_tree`), and a
+target under a layout builder's scope, which the build moves to the scope's
+queue. The build runs inside the runtime's `Finalize` segment phase, so a panic
+it raises is reported in that phase. Flutter unmounts the inactive elements
+under `lockState` and asserts on a `markNeedsBuild` there
+(`flutter/flutter@3.50.3`, `packages/flutter/lib/src/widgets/framework.dart:3362`
+and `:5392`), so a hand-over at disposal cannot be written at all. Pinned by
+`a_rebuild_a_disposal_schedules_is_built_in_the_same_frame`.
 
-**Rule:** a render child enters the render tree by adopting ITSELF at mount
-time. There is no element-side child-mutation seam (insert / move / remove /
-attach / detach of a child render object on the parent element): a seam
-of that shape had zero production callers across the workspace and was
-deleted. The audit behind this decision
-mapped every consumer family of such a seam, including the hard cases
-(multi-child reorder, GlobalKey reparent, parent-data attach).
+### A first build creates the render object at its place
+
+**Rule:** the first build of a render element creates its render object, configured in full, and
+inserts it into the render tree under the nearest render object above the element. Nothing above
+takes part: there is no element-side child-mutation seam (insert / move / remove / attach / detach
+of a child render object on the parent element), and an element keeps no copy of where it stands in
+the render tree.
 
 **The live paths, family by family:**
 
-- *Adopt/insert* — the freshly mounted element adopts itself:
-  the behavior's `on_mount` (`render_custody::mount`, shared by `RenderBehavior` and
-  `StatefulRenderBehavior`) reads the `parent_render_id` propagated
-  BEFORE mount (`ElementTree::insert` reads the parent's
-  `child_render_id()` off the node and hands it to the child via
-  `set_parent_render_id` before `mount` runs; the pass-through that
-  forwards the nearest render ancestor through component elements is
-  `ElementBase::child_render_id` / `ElementCore::child_parent_render_id`,
-  and the root passes its own render id for its child), then calls
-  `PipelineOwner::adopt_render_child`, which writes both link directions
-  in one call. The sliver-slot half of adoption rides the
-  same propagation and is stamped at adoption time.
-- *Remove* — `render_custody::unmount` → `remove_render_object_from_tree`
+- *Insert*: the first build (`render_custody::create`, shared by `RenderBehavior` and
+  `StatefulRenderBehavior`) runs `create_render_object` with the tree borrowed, so inherited data
+  resolves in it, and asks the tree for the place (`ElementTree::render_place`): the nearest
+  element above that owns a render object, and, where that is a lazy sliver, the slot of the
+  sliver's direct child on the way. A parent is always built before its children, so the walk is as
+  long as the run of composite elements between the two. `PipelineOwner::insert_child_render_object`
+  then writes both link directions, with no layout or paint queue entry of the node's
+  own, since the work marked on its parent reaches it.
+- *Remove*: `render_custody::unmount` → `remove_render_object_from_tree`
   (the dispose cascade), with keyed soft-remove relocation tokens for
   children that are merely leaving view rather than dying. A reconcile
   runs the removals of its dense children in one removal batch for the
@@ -419,17 +580,14 @@ mapped every consumer family of such a seam, including the hard cases
   `ElementTree::reorder_render_children_after_build` settles only dirty
   render parents' direct frontiers into slot order in top-down depth order
   after a build.
-- *Attach/detach* — pipeline-owner wiring at mount/unmount (`on_mount` /
-  `on_unmount`) and, for GlobalKey reparent, the render-relocation tokens
+- *Move*: a GlobalKey reparent carries the render-relocation tokens
   (`PipelineOwner::detach_render_subtrees` / `attach_render_subtrees`,
-  carried through the inactive-element record).
+  carried through the inactive-element record) and takes the render object below the nearest one
+  above the new parent, which the same walk answers.
 
-**Replacement guarantee:** the loud half-state gate on the LIVE adoption
-path — `render_custody::mount`'s diagnostic when an element-tree parent
-with an active `PipelineOwner` leaves the chain with no render ancestor,
-plus its debug-build refusal test
+**The gate:** a render object whose element has a parent but no render object above it is reported
+by `render_custody::create` and refused by a debug build
 (`crates/flui-view/tests/orphaned_render_mount.rs`).
-
 
 ### Lifecycle capability types are nameable through the facade
 
@@ -511,6 +669,13 @@ silently opting out. There is no read path that does not record a dependency.
 comes from the opt-in derive. Inherited field dependencies and signal reads have separate
 registries, feeding the same owner scheduler and depth-ordered build drain (ADR-0074 §5.5).
 
+**Cost.** The build owner keeps one ledger of the reads, `InheritedDependencies`: a read is one
+48-byte edge on the list of its provider and on the list of its reader. A provider that changed
+walks its readers in the order they came, and a build or a removal walks the few edges of its own
+element. An edge that begins or ends costs at most one lookup, of its provider in a table that
+holds only the providers something reads, however many readers that provider has. A memory notice
+closes the ledger up to the reads it holds.
+
 ### An element of any kind publishes values to its subtree
 
 **Rule.** An `InheritedView` is an element whose only job is to publish itself. A view or a state
@@ -519,7 +684,7 @@ run right before each build and write `ProvidedValue`s into a `Provided` sink
 ([ADR-0322](../../docs/adr/ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §5).
 The element registers each value's type in its node's inherited scope, so `ctx.depend_on::<T, _>`
 resolves the nearest provider of `T` whichever kind of element it is, and an element's own reads
-resolve above it. Dependents are kept in the ledger an inherited element keeps (`Dependents`); a
+resolve above it. Dependents are kept in the ledger that holds an inherited element's; a
 publishing element gives each type one field of the dependent's `FieldSet`, so a value that
 changes wakes the readers of that value only.
 
@@ -554,16 +719,17 @@ dependencies of one push replace the previous push's and a provider the push no 
 pruned: a widget that reads `Directionality` only for a directional alignment stops depending on
 it once its alignment is absolute.
 
-**At mount.** `create_render_object` runs while the tree is borrowed mutably, so `depend_on`
-returns `None` there. The element is dirty from mount and its first build pushes the resolved
-configuration before the first layout; until then a widget uses its no-provider value.
+**The first build.** `create_render_object` takes the place of the push in an element's first
+build: it reads inherited data through the same context and answers an object configured in full,
+so no push follows it.
 
-**Containment.** The push runs the user hook under `catch_unwind` inside the render tree borrow and
-resumes the unwind once the borrow is released, staged through the armed lifecycle handoff, so
-`build_scope` replaces a parented element with the error view and records one `RecoveredPanic`
-with `LifecycleHook::Update` (ADR-0287); the element is not requeued.
+**Containment.** The push checks the render object out of its slot and runs the user hook contained
+(`FirstPanic::contain`), with no borrow of the pipeline held; the object is back in its slot before
+the panic goes on, staged through the armed lifecycle handoff, so `build_scope` replaces a parented
+element with the error view and records one `RecoveredPanic` with `LifecycleHook::Update`
+(ADR-0287); the element is not requeued.
 `a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view`,
-`a_swapped_render_view_reconfigures_once_with_its_inherited_data` and
+`a_render_object_is_configured_once_with_its_inherited_data` and
 `a_direction_flip_reconfigures_preserved_render_objects_in_place` (flui-widgets) pin the three.
 
 ### Signal reads subscribe through a private sink
@@ -809,7 +975,7 @@ its size and alignment here (`PipelineOwner::can_rebox_render_object`); one that
 both as they were and the adopt is `Refused`, so an element and its render object always run one
 image's code. Then `PipelineOwner::rebox_render_object::<P, R>`, monomorphized in the adopting
 image, takes the box out of its `RenderEntry`, puts the same allocation back behind this image's
-vtable and marks the node for layout (which repaints it), compositing bits and semantics. No code
+vtable and marks the node for layout (which repaints it) and semantics. No code
 of the render object runs, and the pipeline's cell is borrowed only for the check and the move.
 Pinned by `an_adopted_render_views_element_moves_its_render_object`.
 
@@ -875,7 +1041,7 @@ It sits in this crate, below the runtime, so the host (`flui-app`) and the tool
 (`flui-hot-reload`) each name it without naming each other, and a package reaches it through
 `flui-sdk`'s `view` glob re-export with no new SDK item. The trait is the driver half — `attach`, `detach`,
 `poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `run_entry`, `image_code`,
-`applied` (a `ReloadOutcome`, ADR-0393 §3) and `scene_frame`; the per-call seam a code patcher needs arrives with its first
+`applied` (a `ReloadOutcome`, ADR-0393 §3), `draws_scenes` and `scene_frame`; the per-call seam a code patcher needs arrives with its first
 producer (ADR-0311 §7). Its bound is still `Send + 'static` because the instance travels in the
 application's configuration; it is only ever called on the owner thread. ADR-0311 makes it
 `'static` alone, built on the owner thread from a factory, with `scene_frame` in a scene hook of
@@ -932,12 +1098,14 @@ comes (ADR-0288 §3). Pinned by the runtime's
 
 ### The element tree inspects itself; a view only describes its configuration
 
-`ElementTree` implements ADR-0242's `InspectTree` over `dyn ElementBase`. The tree names each
+`ElementInspect` implements ADR-0242's `InspectTree` over `dyn ElementBase`: the `ElementTree`
+with the child managers of its lazy hosts, whose rows are in no `child_ids` list, so a list's
+rows are read as its children. The tree names each
 node by its generational `ElementId`, so a read from an id whose slot now holds a newer element
-answers `SnapshotError::Gone`. A node's kind is its view's `type_name`, which every
+answers `SnapshotError::Gone`. A node's kind and module are its view's `type_name`, which every
 `Element<V, A, B>` knows from `V`; nothing is recorded at mount. The tree writes the element's
-own facts (element kind, key, lifecycle, dirtiness, depth, slot) and links the element's render
-object. The view writes only its configuration, through the provided `View::inspect`, which
+own facts (element kind, module, key, lifecycle, dirtiness, depth, slot) and links the element's
+render object. The view writes only its configuration, through the provided `View::inspect`, which
 `#[view(inspect)]` on the view derives fills from the type's `#[derive(Inspect)]`. The hook is a
 method because stable Rust cannot ask at mount whether `V: Inspect`. The snapshot keeps the
 tree's facts (`SnapshotNode::facts`, read with `fact_as`) apart from the view's fields
@@ -981,6 +1149,22 @@ has no semver promise. The methods it adds to `WidgetsBinding` are on the sealed
 of each pins its E0603 (`flui-sdk`'s `sdk_runtime_is_private`, the facade's
 `facade_runtime_seam_is_private`). Pinned from outside the crate by
 `tests/runtime_seam.rs`.
+
+### Holds keep a window's screen on, and a window nobody sees has none
+
+`WindowHandle::keep_screen_on` returns a hold, and the screen may turn off once the last one is
+dropped. A shared on/off flag, as the systems have it, lets the first of two videos to end turn
+the screen off under the second.
+
+`window_handle::screen_hold` decides when the window is asked: while a hold lives and the
+published state says that the window is seen (`WindowState::is_seen`). The systems disagree on
+this: a Wayland inhibitor and Android's flag end with a covered window by themselves, a Windows
+power request and a macOS activity keep the display lit for a minimized one. Decided here, an
+application behaves the same on all of them, and a browser, which takes a wake lock from a hidden
+page and never gives it back, is asked again as the page is shown. The command goes out before the
+state is delivered to the application, and one the window did not take is sent again with the next
+state. One it took and could not carry out, as where the system has no power request left, is told
+in the log and tried again once the window was out of sight or its last hold was dropped.
 
 ### A presentation's URL owner is a slot below the catalog
 

@@ -3,14 +3,14 @@
 
 use flui_foundation::geometry::{EdgeInsets, Point, Size, WindowMetrics};
 use flui_platform::{
-    AdmissionError, AdmittedCommand, AppTitleBar, ApplyError, AspectRatio, Availability,
+    AdmissionError, AdmittedCommand, AppTitleBar, ApplyError, AspectRatio, Attention, Availability,
     Brightness, CapabilityAbsence, CapabilityParts, ControlsOffset, CursorGrab, DisplayId,
-    DisplayKey, DisplayRegistry, InvalidControlsOffset, InvalidGeometry, KeyboardPlacement,
-    SizeConstraints, SoftKeyboard, SystemControls, Unsupported, UnsupportedReason,
-    WindowCapabilities, WindowCapability, WindowCommand, WindowExecutionState, WindowExtent,
-    WindowFocus, WindowFrame, WindowGeometry, WindowInsets, WindowInteraction, WindowLevel,
-    WindowMaterial, WindowMode, WindowOption, WindowOptions, WindowPosition, WindowRevision,
-    WindowRevisionExhausted, WindowState,
+    DisplayKey, DisplayRegistry, IconImage, InvalidControlsOffset, InvalidGeometry,
+    KeyboardPlacement, SizeConstraints, SoftKeyboard, SystemControls, Unsupported,
+    UnsupportedReason, WindowCapabilities, WindowCapability, WindowCommand, WindowExecutionState,
+    WindowExtent, WindowFocus, WindowFrame, WindowGeometry, WindowIcon, WindowInsets,
+    WindowInteraction, WindowLevel, WindowMaterial, WindowMode, WindowOption, WindowOptions,
+    WindowPosition, WindowRevision, WindowRevisionExhausted, WindowState,
 };
 
 fn size(width: f64, height: f64) -> Size<f64> {
@@ -19,6 +19,13 @@ fn size(width: f64, height: f64) -> Size<f64> {
 
 fn constraints(min: Option<Size<f64>>, max: Option<Size<f64>>) -> WindowCommand {
     WindowCommand::SetConstraints(SizeConstraints::try_new(min, max).expect("finite limits"))
+}
+
+/// The smallest picture there is.
+fn icon() -> WindowIcon {
+    IconImage::try_new(1, vec![255; 4])
+        .expect("one pixel")
+        .into()
 }
 
 /// `command` is refused before any OS call, and the refusal names the numbers.
@@ -312,7 +319,21 @@ fn admits(
 }
 
 fn admit_refuses_exactly_when_the_capability_is_unavailable() {
-    let rows: [(WindowCommand, Capability); 24] = [
+    let rows: [(WindowCommand, Capability); 30] = [
+        (
+            WindowCommand::RequestAttention(Some(Attention::Once)),
+            |c| &mut c.requests_attention,
+        ),
+        (
+            WindowCommand::RequestAttention(Some(Attention::UntilSeen)),
+            |c| &mut c.requests_attention,
+        ),
+        (WindowCommand::ExcludeFromCapture(true), |c| {
+            &mut c.excludes_from_capture
+        }),
+        (WindowCommand::KeepScreenOn(true), |c| {
+            &mut c.keeps_screen_on
+        }),
         (WindowCommand::SetCursorGrab(CursorGrab::Confined), |c| {
             &mut c.confines_cursor
         }),
@@ -338,6 +359,8 @@ fn admit_refuses_exactly_when_the_capability_is_unavailable() {
         (WindowCommand::SetAspectRatio(None), |c| {
             &mut c.sets_aspect_ratio
         }),
+        (WindowCommand::SetIcon(Some(icon())), |c| &mut c.sets_icon),
+        (WindowCommand::SetIcon(None), |c| &mut c.sets_icon),
         (WindowCommand::SetTitle("t".into()), |c| &mut c.sets_title),
         (WindowCommand::SetPosition(at(1.0, 1.0)), |c| {
             &mut c.sets_position
@@ -538,6 +561,9 @@ fn restoring_normal_needs_no_capability() {
         WindowCommand::SetMode(WindowMode::Normal),
         WindowCommand::SetLevel(WindowLevel::Normal),
         WindowCommand::SetCursorGrab(CursorGrab::None),
+        WindowCommand::RequestAttention(None),
+        WindowCommand::ExcludeFromCapture(false),
+        WindowCommand::KeepScreenOn(false),
     ] {
         assert_eq!(
             admits(&command, &WindowCapabilities::NONE),

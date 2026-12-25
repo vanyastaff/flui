@@ -24,7 +24,7 @@ use flui_testing::scenario::{
 use flui_testing::widgets::SharedSignal;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
-use flui_widgets::{Center, CustomPaint, SizedBox, Text};
+use flui_widgets::{Center, Column, CustomPaint, SizedBox, Text};
 
 /// Shows the number a test sets, as text.
 #[derive(Clone, StatefulView)]
@@ -714,7 +714,7 @@ struct FailingPaint(bool);
 
 impl CustomPainter for FailingPaint {
     fn paint(&self, _ctx: &mut CustomPaintContext<'_>) {
-        assert!(!self.0, "the frame the end's settle runs fails");
+        assert!(!self.0, "the painter panics");
     }
 
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
@@ -792,7 +792,7 @@ fn a_panic_while_the_end_settles_still_unmounts_and_is_the_failure_raised() {
         let message = payload_text(&*payload).unwrap_or_default().to_owned();
         let disposed = disposed.get();
         assert!(
-            message.contains("panicked during paint"),
+            message.contains("panicked in paint: the painter panics"),
             "the application's panic is the failure (observed: {observed}): {message}"
         );
         assert!(disposed, "the root was unmounted (observed: {observed})");
@@ -981,16 +981,18 @@ fn the_end_lets_go_of_the_view_it_could_replace() {
     }
 }
 
-/// A panic in the frame that replaces the root (the replacement's paint, the drop of the state it
-/// replaces) unwinds out of `replace_root` as a pump's does, and poisons the tester: its `Drop`
-/// checks nothing and names the step.
+/// A panic in the frame that replaces the root unwinds out of the step that raises it, and
+/// poisons the tester: its `Drop` checks nothing and names the step. The drop of the state the
+/// replacement replaces unwinds out of `replace_root` as a pump's does; the replacement's paint
+/// panic presents its frame (ADR-0478), and the step after `replace_root` raises it.
 ///
 /// Fails against a replacement that contains the frame's panic, or that runs outside the step's
 /// guard.
 #[test]
 fn a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester() {
     type Root = fn() -> BoxedView;
-    let rows: [(&str, Root, Root, &str); 2] = [
+    type Step = fn(&mut Tester<Headless>, BoxedView);
+    let rows: [(&str, Root, Root, Step, &str, &str); 2] = [
         (
             "the replacement's paint",
             || Text::new("Shown").into_view().boxed(),
@@ -1001,19 +1003,26 @@ fn a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester() {
                     .into_view()
                     .boxed()
             },
-            "panicked during paint",
+            |t, view| {
+                t.replace_root(view);
+                t.pump();
+            },
+            "panicked in paint",
+            "pump",
         ),
         (
             "the drop of the replaced state",
             || PanicsOnDispose.into_view().boxed(),
             || Text::new("Shown").into_view().boxed(),
+            |t, view| t.replace_root(view),
             "a drop failed",
+            "replace_root",
         ),
     ];
-    for (row, mounted, replacement, failure) in rows {
+    for (row, mounted, replacement, step, failure, step_name) in rows {
         let ((), log) = capture(|| {
             let mut t = Tester::mount(mounted());
-            let caught = catch_unwind(AssertUnwindSafe(|| t.replace_root(replacement())));
+            let caught = catch_unwind(AssertUnwindSafe(|| step(&mut t, replacement())));
             let payload = caught.expect_err("the replacing frame panics");
             let message = payload_text(&*payload).unwrap_or_default().to_owned();
             assert!(
@@ -1024,7 +1033,7 @@ fn a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester() {
         });
         let skipped = skipped_because(&log).expect("the end says its checks did not run");
         assert!(
-            skipped.contains("poisoned") && skipped.contains("replace_root"),
+            skipped.contains("poisoned") && skipped.contains(step_name),
             "{row}: the reason names the poison and the step: {skipped}"
         );
     }
@@ -1506,6 +1515,107 @@ fn a_semantics_action_reaches_the_handler_an_element_published() {
     t.finish();
 }
 
+/// A command asked of an element by its label reaches its own handler, and one the element does not offer is
+/// refused by the window with nothing run.
+#[test]
+fn a_command_reaches_the_handler_of_its_label() {
+    let done = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let does = |what: &'static str| {
+        let done = Rc::clone(&done);
+        move |_: &mut flui_view::EventContext<'_>| done.borrow_mut().push(what)
+    };
+    let mut t = Tester::mount(
+        flui_widgets::Semantics::new()
+            .label("Alice")
+            .custom_action("Archive Alice", does("archive"))
+            .custom_action("Pin Alice", does("pin"))
+            .child(SizedBox::new(80.0, 48.0)),
+    );
+
+    t.command(&find::text("Alice"), "Pin Alice");
+    assert_eq!(*done.borrow(), ["pin"]);
+    let refused = t
+        .try_command(&find::text("Alice"), "Archive Bob")
+        .expect_err("Alice's row is not Bob's");
+    assert!(matches!(refused, TestError::Agent { .. }), "{refused}");
+    assert_eq!(refused.diagnosis().verb, "command");
+    drop(refused);
+    assert_eq!(done.borrow().len(), 1, "a refused command runs nothing");
+    t.finish();
+}
+
+/// An element that offers what is asked of it and does nothing fails the step: a test that goes on would look
+/// for a change nothing made.
+#[test]
+fn an_element_that_did_nothing_fails_the_step() {
+    use flui_protocol::wire::{ActionName, Role};
+    use flui_widgets::{ActionOutcome, Semantics, prelude::SemanticsRole};
+
+    let mut t = Tester::mount(flui_widgets::Column::new((
+        Semantics::new()
+            .label("Alice")
+            .on_click(|_| ActionOutcome::NotPerformed)
+            .on_scroll_into_view(|_, _| ActionOutcome::NotPerformed)
+            .custom_action("Archive Alice", |_| ActionOutcome::NotPerformed)
+            .child(SizedBox::new(80.0, 48.0)),
+        Semantics::new()
+            .role(SemanticsRole::TextInput)
+            .label("Name")
+            .on_set_value(|_, _: &str| ActionOutcome::NotPerformed)
+            .child(SizedBox::new(80.0, 48.0)),
+    )));
+    let alice = find::text("Alice");
+    let steps: [(&str, Result<(), TestError>); 4] = [
+        ("command", t.try_command(&alice, "Archive Alice")),
+        (
+            "set_value",
+            t.try_set_value(&find::role(Role::TextInput), "Bob"),
+        ),
+        (
+            "semantics_action",
+            t.try_semantics_action(&alice, ActionName::Invoke),
+        ),
+        ("scroll_into_view", t.try_scroll_into_view(&alice)),
+    ];
+    for (verb, step) in steps {
+        let declined = step.expect_err("nothing was done");
+        assert!(matches!(declined, TestError::Declined { .. }), "{declined}");
+        assert_eq!(declined.diagnosis().verb, verb);
+    }
+    t.finish();
+}
+
+/// An error names what it is about as a person writes it, and never as its fields.
+#[test]
+fn an_error_says_in_words_what_it_was_about() {
+    use flui_protocol::wire::ActionName;
+    use flui_widgets::{ActionOutcome, Semantics};
+
+    let mut t = Tester::mount(
+        Semantics::new()
+            .label("Alice")
+            .on_click(|_| ActionOutcome::NotPerformed)
+            .child(SizedBox::new(80.0, 48.0)),
+    );
+    let alice = find::text("Alice");
+    let errors = [
+        t.try_semantics_action(&alice, ActionName::Invoke)
+            .expect_err("nothing was done"),
+        t.try_expect(&alice, matcher::value("Bob"))
+            .expect_err("it has no value"),
+    ];
+    let starts = [
+        "element \"Alice\" offers it and did not do it when asked",
+        "expected element \"Alice\" matches 1 element and element \"Alice\" has value \"Bob\": ",
+    ];
+    for (error, start) in errors.into_iter().zip(starts) {
+        let said = error.to_string();
+        assert!(said.starts_with(start), "{said}");
+        assert!(!said.contains("Locator {"), "{said}");
+    }
+    t.finish();
+}
+
 /// An audit in the middle of a test judges the frame shown by the rules it names: a named
 /// button of the minimum size passes and the report lists the rules that ran; a target under
 /// the minimum size is a finding of its rule, carried by the error with the whole report; a
@@ -1745,4 +1855,16 @@ fn a_refused_semantics_action_raises_and_an_audit_after_the_end_is_an_error() {
             && ended.to_string().contains("the test has ended"),
         "an audit after the end fails as every step then does: {ended}"
     );
+}
+
+/// Two that match are one too many for a find that names one, and enough for a find of all.
+#[test]
+fn several_that_match_exist_only_for_a_find_of_all() {
+    let row = || Text::new("Row").into_view().boxed();
+    let mut t = Tester::mount(Column::new(vec![row(), row()]));
+    t.expect(&find::text("Row").all(), matcher::exists());
+    t.expect(&find::text("Row").all(), matcher::count(2));
+    let one = t.try_expect(&find::text("Row"), matcher::exists());
+    assert!(matches!(one, Err(TestError::Unsatisfied { .. })), "{one:?}");
+    t.finish();
 }

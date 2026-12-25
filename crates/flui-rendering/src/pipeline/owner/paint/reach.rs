@@ -2,8 +2,8 @@
 //! clip hides all of it.
 //!
 //! A parent with several children paints a child only when the child may show inside the clips
-//! the content has open around it. What the child's subtree draws is known from its last paint:
-//! the walk returns the [`Reach`] of every subtree it paints, and [`ReachCache`] keeps it by
+//! the content has open around it. What the child's subtree draws is known from its last walk, a
+//! paint or a measure: each returns the [`Reach`] of the subtree, and [`ReachCache`] keeps it by
 //! child. The kept reach holds while the subtree owes no paint work, which the child's own
 //! flags say: a mark for paint walks up from the marked node to its repaint boundary, and a
 //! layout reaches a node only through its parent's. What a subtree can change without such a
@@ -18,7 +18,9 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Point, Rect};
 use flui_painting::DamageExtent;
 use flui_painting::paint::Clip;
+use smallvec::SmallVec;
 
+use super::own_reach::{OwnEffects, OwnReach};
 use crate::context::FragmentScope;
 use crate::traits::PaintClip;
 
@@ -46,28 +48,31 @@ impl Edge {
         Self((1.0 / ratio.get()).max(1.0))
     }
 
-    /// The edge below `matrix`, a transform the paint records around what follows: where
-    /// the transform shrinks by a factor, a device pixel is that much wider. A transform
-    /// that enlarges leaves the edge as it is, and one that is not affine in the plane, or
-    /// that flattens it, leaves no measure.
+    /// The side of a device pixel in the units of the content.
+    pub(super) const fn get(self) -> f64 {
+        self.0
+    }
+
+    /// The edge as [`ReachCache`] keeps it. Two edges less than an `f32` step apart are kept
+    /// as one: no pixel tells them apart.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "rounded to the nearest `f32`, or to infinity as `UNMEASURED` is"
+    )]
+    fn kept(self) -> f32 {
+        self.0 as f32
+    }
+
+    /// The edge below `matrix`, a transform the paint records around what follows: as far as a
+    /// pixel of this edge reaches along either axis below it, which under a turn is up to √2 times
+    /// what the least scale says. A transform that enlarges leaves the edge as it is, and one
+    /// that is not affine in the plane, or that flattens it, leaves no measure.
     pub(super) fn under(self, matrix: &Matrix4) -> Self {
-        let cells = &matrix.m;
-        let affine = cells[3] == 0.0 && cells[7] == 0.0 && cells[15] == 1.0;
-        if !affine {
-            return Self::UNMEASURED;
-        }
-        // The smaller singular value of the plane's 2 x 2 part, the least factor any
-        // direction is scaled by: half the difference of two hypotenuses, as the layer
-        // tree's own least scale takes it. Neither squares a cell, so no cell overflows
-        // short of the hypotenuse itself, and under a turn of an even scale the second
-        // hypotenuse is exactly 0.
-        let [a, b, c, d] = [cells[0], cells[1], cells[4], cells[5]];
-        let least = ((a + d).hypot(b - c) - (a - d).hypot(b + c)).abs() / 2.0;
-        if least.is_finite() && least > 0.0 {
-            Self(self.0 / least.min(1.0))
-        } else {
-            Self::UNMEASURED
-        }
+        matrix
+            .pixel_reach()
+            .map_or(Self::UNMEASURED, |(along_x, along_y)| {
+                Self(self.0 * along_x.max(along_y).max(1.0))
+            })
     }
 }
 
@@ -97,14 +102,7 @@ impl Reach {
     pub(super) fn of_run(extent: Option<DamageExtent>) -> Self {
         match extent {
             None => Self::Nothing,
-            Some(DamageExtent::Bounded { rect, spread }) => {
-                let grown = rect.expand(spread);
-                if grown.is_finite() {
-                    Self::Within(grown)
-                } else {
-                    Self::Unbounded
-                }
-            }
+            Some(DamageExtent::Bounded { rect, spread }) => Self::Within(rect).grown(spread),
             Some(DamageExtent::Unbounded) => Self::Unbounded,
         }
     }
@@ -119,12 +117,16 @@ impl Reach {
         };
     }
 
-    /// The reach under a clip to `clip`: no ink leaves it.
-    pub(super) fn clipped_to(self, clip: Rect<f64>) -> Self {
+    /// What of the reach shows inside a clip that shows `seen`: no other ink leaves it.
+    pub(super) fn clipped_to(self, seen: Rect<f64>) -> Self {
         match self {
             Self::Nothing | Self::Pinned => self,
-            Self::Unbounded => Self::Within(clip),
-            Self::Within(rect) => rect.intersect(&clip).map_or(Self::Nothing, Self::Within),
+            Self::Unbounded => Self::Within(seen),
+            // A reach that only touches the clip shows nothing in it.
+            Self::Within(rect) => rect
+                .intersect(&seen)
+                .filter(|_| rect.overlaps(&seen))
+                .map_or(Self::Nothing, Self::Within),
         }
     }
 
@@ -137,12 +139,28 @@ impl Reach {
         }
     }
 
-    /// The reach grown by `margin` on every side: where something that has to be in the
-    /// scene before it shows, as a repaint boundary's layer does, counts as reaching.
+    /// The reach grown by `margin` on every side: of what a filter spreads, or of something that
+    /// has to be in the scene before it shows, as a repaint boundary's layer does. A margin with
+    /// no measure leaves no bound.
     pub(super) fn grown(self, margin: f64) -> Self {
         match self {
-            Self::Within(rect) => Self::Within(rect.expand(margin)),
+            Self::Within(rect) => {
+                let grown = rect.expand(margin);
+                if grown.is_finite() {
+                    Self::Within(grown)
+                } else {
+                    Self::Unbounded
+                }
+            }
             Self::Nothing | Self::Unbounded | Self::Pinned => self,
+        }
+    }
+
+    /// The reach under an effect that changes all its clips show, whatever is inked inside it.
+    pub(super) fn filled(self) -> Self {
+        match self {
+            Self::Nothing | Self::Within(_) | Self::Unbounded => Self::Unbounded,
+            Self::Pinned => Self::Pinned,
         }
     }
 
@@ -155,51 +173,54 @@ impl Reach {
         }
     }
 
-    /// Whether none of the reach can show through `cull`.
-    pub(super) fn hidden_by(self, cull: Cull, edge: Edge) -> bool {
-        match self {
-            Self::Nothing => cull != Cull::Open,
-            Self::Within(rect) => match cull {
-                Cull::Open => false,
-                Cull::To(open) => !rect.expand(edge.0).overlaps(&open),
-                // A pixel shows only within an edge of each clip, so not at all
-                // between clips more than two edges apart; an edge with no
-                // measure reaches any distance.
-                Cull::Shut(apart) => apart > 2.0 * edge.0,
-            },
-            Self::Unbounded | Self::Pinned => false,
+    /// Whether `cull` hides all of the reach. Where no clip is open nothing is hidden, not even
+    /// a subtree that drew nothing.
+    pub(super) fn hidden_by(self, cull: Cull) -> bool {
+        match (self, cull) {
+            (Self::Pinned, _) | (_, Cull::Open) => false,
+            (Self::Nothing, _) | (_, Cull::Shut) => true,
+            (Self::Unbounded, _) => false,
+            (Self::Within(rect), Cull::To(seen)) => !rect.overlaps(&seen),
         }
+    }
+
+    /// Whether something of the reach shows through `cull`.
+    pub(super) fn shows_through(self, cull: Cull) -> bool {
+        self != Self::Nothing && !self.hidden_by(cull)
     }
 }
 
-/// The part of the content's space the clips open around the node being painted leave
-/// visible.
+/// The part of the content's space ink shows from through the clips open around the node being
+/// painted: what every one of them shows, its edge included ([`Edge`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Cull {
     /// No clip: everything painted may show.
     Open,
     /// Only what reaches into the rect shows.
     To(Rect<f64>),
-    /// The clips share no point, and lie this far apart along the axis they
-    /// are farthest apart on: nothing bounded shows once that is more than
-    /// the antialiased edges of two clips reach.
-    Shut(f64),
+    /// No point is shown by all the clips: nothing shows.
+    Shut,
 }
 
 impl Cull {
-    /// The cull inside a clip to `clip`.
-    pub(super) fn clipped_to(self, clip: Rect<f64>) -> Self {
+    /// The cull inside a clip that shows `seen`.
+    pub(super) fn clipped_to(self, seen: Rect<f64>) -> Self {
         match self {
-            Self::Open => Self::To(clip),
-            Self::To(open) => open.intersect(&clip).map_or_else(
-                || {
-                    let across = (clip.min.x - open.max.x).max(open.min.x - clip.max.x);
-                    let along = (clip.min.y - open.max.y).max(open.min.y - clip.max.y);
-                    Self::Shut(across.max(along))
-                },
-                Self::To,
-            ),
-            Self::Shut(apart) => Self::Shut(apart),
+            Self::Open => Self::To(seen),
+            Self::To(open) => open
+                .intersect(&seen)
+                .filter(|_| open.overlaps(&seen))
+                .map_or(Self::Shut, Self::To),
+            Self::Shut => Self::Shut,
+        }
+    }
+
+    /// The cull inside a transform: its space is not the one the clips were given in, so none
+    /// of them bounds what is drawn there, but nothing drawn there shows where nothing does.
+    pub(super) fn under_transform(self) -> Self {
+        match self {
+            Self::Open | Self::To(_) => Self::Open,
+            Self::Shut => Self::Shut,
         }
     }
 }
@@ -210,7 +231,10 @@ impl Cull {
 pub(super) enum ScopeReach {
     /// The ink passes through as it is: an opacity, a clip this module does not bound.
     Through,
-    /// No ink leaves the rect, and nothing outside it shows.
+    /// A group whose composite changes all its clips show, with or without ink in it: it erases
+    /// where it drew nothing.
+    Everywhere,
+    /// A clip that shows ink from this rect alone: its own, grown by the edge there.
     Clipped(Rect<f64>),
     /// The ink lands where a transform puts it.
     Transformed,
@@ -220,16 +244,20 @@ pub(super) enum ScopeReach {
 }
 
 impl ScopeReach {
-    /// What the scope `scope`, opened by a node painted at `origin`, does.
-    pub(super) fn of(scope: &FragmentScope, origin: Offset) -> Self {
+    /// What the scope `scope`, opened by a node painted at `origin` where a clip's edge is
+    /// `edge` wide, does.
+    pub(super) fn of(scope: &FragmentScope, origin: Offset, edge: Edge) -> Self {
         match scope {
+            FragmentScope::Opacity(group) if group.composite().reaches_past_its_content() => {
+                Self::Everywhere
+            }
             FragmentScope::Opacity(_) => Self::Through,
             FragmentScope::Clip(clip) => match clip {
                 PaintClip::Rect { rect, behavior } if *behavior != Clip::None => {
-                    Self::bounded(rect.translate_offset(origin))
+                    Self::bounded(rect.translate_offset(origin), edge)
                 }
                 PaintClip::RRect { rrect, behavior } if *behavior != Clip::None => {
-                    Self::bounded(rrect.rect.translate_offset(origin))
+                    Self::bounded(rrect.rect.translate_offset(origin), edge)
                 }
                 PaintClip::Rect { .. }
                 | PaintClip::RRect { .. }
@@ -246,10 +274,11 @@ impl ScopeReach {
         }
     }
 
-    /// A clip to `rect`, which bounds only when it is finite.
-    fn bounded(rect: Rect<f64>) -> Self {
-        if rect.is_finite() {
-            Self::Clipped(rect)
+    /// A clip to `rect`, which bounds only where it and the edge there are finite.
+    fn bounded(rect: Rect<f64>, edge: Edge) -> Self {
+        let seen = rect.expand(edge.0);
+        if seen.is_finite() {
+            Self::Clipped(seen)
         } else {
             Self::Through
         }
@@ -258,10 +287,11 @@ impl ScopeReach {
     /// What stays visible inside the scope, of what `outside` left.
     pub(super) fn cull(self, outside: Cull) -> Cull {
         match self {
-            Self::Through => outside,
-            Self::Clipped(rect) => outside.clipped_to(rect),
-            // Inside, the content's space is not the one the clips were given in.
-            Self::Transformed | Self::Pinned => Cull::Open,
+            Self::Through | Self::Everywhere => outside,
+            Self::Clipped(seen) => outside.clipped_to(seen),
+            Self::Transformed => outside.under_transform(),
+            // What the scene reads of the scope it reads wherever the clips are.
+            Self::Pinned => Cull::Open,
         }
     }
 
@@ -269,114 +299,369 @@ impl ScopeReach {
     pub(super) fn close(self, inside: Reach) -> Reach {
         match self {
             Self::Through => inside,
-            Self::Clipped(rect) => inside.clipped_to(rect),
+            Self::Everywhere => inside.filled(),
+            Self::Clipped(seen) => inside.clipped_to(seen),
             Self::Transformed => inside.transformed(),
             Self::Pinned => Reach::Pinned,
         }
     }
 }
 
-/// One child's kept reach, relative to where the child was painted.
+/// How far a fragment being replayed has reached, what of it shows, and what the clips it has
+/// open leave visible: the one state both walks of a fragment carry from operation to
+/// operation.
+#[derive(Debug)]
+pub(super) struct FragmentReach {
+    drawn: Drawn,
+    measurable: bool,
+    cull: Cull,
+    edge: Edge,
+    /// What was outside each open scope: what was drawn so far and the clips around it.
+    open: SmallVec<[(Drawn, Cull, Edge, ScopeReach); 4]>,
+    own: OwnEffects,
+    /// The clips around the node, and the edge there: what its own effects show is judged there.
+    outside: (Cull, Edge),
+}
+
+/// How far the parts of a fragment drawn so far reach, in the scope they were drawn in.
 #[derive(Clone, Copy, Debug)]
-struct Kept {
-    child: RenderId,
-    /// `min.x`, `min.y`, `max.x`, `max.y`, rounded outward; `min > max` for a child that
-    /// drew nothing.
-    rect: [f32; 4],
+struct Drawn {
+    /// All of them.
+    all: Reach,
+    /// Those that show where they were drawn: `None` while no part does.
+    shown: Option<Reach>,
 }
 
-/// The reach of each child a parent with several children painted, as its last paint that
-/// finished left it.
-///
-/// Indexed by the child's slot in the render tree, and checked against its id, so the reach a
-/// removed node left is not read for the node that took its slot.
-#[derive(Debug, Default)]
-pub(super) struct ReachCache {
-    kept: Vec<Option<Kept>>,
-}
+impl Drawn {
+    const NOTHING: Self = Self {
+        all: Reach::Nothing,
+        shown: None,
+    };
 
-impl ReachCache {
-    /// Forgets every reach: the recordings they were read from are no longer the scene's.
-    pub(in crate::pipeline::owner) fn clear(&mut self) {
-        self.kept.clear();
+    fn add(&mut self, part: Self) {
+        self.all.add(part.all);
+        if let Some(shown) = part.shown {
+            self.shown.get_or_insert(Reach::Nothing).add(shown);
+        }
     }
+}
 
-    /// Forgets `child`'s reach: it is about to be painted, and a paint that fails leaves none.
-    pub(super) fn forget(&mut self, child: RenderId) {
-        if let Some(slot) = self.kept.get_mut(child.index() as usize) {
-            *slot = None;
+impl FragmentReach {
+    /// The state of a fragment replayed under the clips `cull` describes, where an edge is
+    /// `edge` wide, of a node whose own effects are `own`.
+    pub(super) fn new(cull: Cull, edge: Edge, own: OwnEffects) -> Self {
+        let outside = (cull, edge);
+        let (cull, edge) = own.inside(cull, edge);
+        Self {
+            drawn: Drawn::NOTHING,
+            measurable: true,
+            cull,
+            edge,
+            open: SmallVec::new(),
+            own,
+            outside,
         }
     }
 
-    /// Keeps `reach`, what `child` drew painted at `origin`, and answers it as kept: widened
-    /// to the `f32`s that hold it, so the paint that learned it and a later pass that reads
-    /// it back decide by one value. A reach the cache does not hold is answered as it is.
-    pub(super) fn keep(&mut self, child: RenderId, origin: Offset, reach: Reach) -> Reach {
-        let rect = match reach {
-            Reach::Nothing => [1.0, 1.0, 0.0, 0.0],
+    /// What stays visible at the operation being replayed, and how wide a clip's edge is there.
+    pub(super) fn clips(&self) -> (Cull, Edge) {
+        (self.cull, self.edge)
+    }
+
+    /// Adds ink that reaches `reach`, drawn where the replay stands.
+    pub(super) fn add(&mut self, reach: Reach) {
+        self.add_child(Walked::of(reach, self.cull));
+    }
+
+    /// Adds a child, of which a walk of it there learned `walked`.
+    pub(super) fn add_child(&mut self, walked: Walked) {
+        self.measurable &= walked.measurable;
+        self.drawn.add(Drawn {
+            all: walked.reach,
+            shown: walked.shown,
+        });
+    }
+
+    /// Notes that what was drawn where the replay stands is not what a measure of it draws.
+    pub(super) fn only_a_paint_answers(&mut self) {
+        self.measurable = false;
+    }
+
+    /// Opens `scope`, recorded by a node painted at `origin`, and answers what it does.
+    pub(super) fn open_scope(&mut self, scope: &FragmentScope, origin: Offset) -> ScopeReach {
+        let scope = ScopeReach::of(scope, origin, self.edge);
+        self.open(scope);
+        scope
+    }
+
+    /// Opens a scope that draws under `matrix`.
+    pub(super) fn open_transform(&mut self, matrix: &Matrix4) {
+        self.open(ScopeReach::Transformed);
+        self.edge = self.edge.under(matrix);
+    }
+
+    fn open(&mut self, scope: ScopeReach) {
+        let outside = std::mem::replace(&mut self.drawn, Drawn::NOTHING);
+        self.open.push((outside, self.cull, self.edge, scope));
+        self.cull = scope.cull(self.cull);
+    }
+
+    /// Closes the scope opened last.
+    pub(super) fn close(&mut self) {
+        if let Some((outside, cull, edge, scope)) = self.open.pop() {
+            let inside = std::mem::replace(&mut self.drawn, outside);
+            self.drawn.add(Drawn {
+                all: scope.close(inside.all),
+                // A scope the scene reads shows though nothing is drawn in it.
+                shown: match scope {
+                    ScopeReach::Pinned => Some(Reach::Pinned),
+                    // It shows wherever its clips do, whatever shows of what is in it.
+                    ScopeReach::Everywhere => {
+                        let whole = Reach::Unbounded.shows_through(cull);
+                        inside
+                            .shown
+                            .map(|shown| scope.close(shown))
+                            .or(whole.then_some(Reach::Unbounded))
+                    }
+                    _ => inside.shown.map(|shown| scope.close(shown)),
+                },
+            });
+            self.cull = cull;
+            self.edge = edge;
+        }
+    }
+
+    /// What the walk learned of the whole fragment. Where a paint that read its anchor draws
+    /// follows the anchor and not the node.
+    pub(super) fn finish(self, read_anchor: bool) -> Walked {
+        debug_assert!(
+            self.open.is_empty(),
+            "BUG: a fragment's scopes are balanced"
+        );
+        let (cull, edge) = self.outside;
+        let Drawn { all, shown } = self.drawn;
+        let (reach, shown) = match self.own.reach {
+            _ if read_anchor => (Reach::Pinned, Some(Reach::Pinned)),
+            OwnReach::Ink => (all, shown),
+            // The filter draws one group over one box, so what is inside it is one part. A
+            // measure answers for no other box: what only a paint answers for, a boundary slotted
+            // inside among it, is in the content already, and stays there.
+            OwnReach::Near(step) if self.measurable => {
+                let grown = all.grown(step.margin(edge.get()));
+                (grown, grown.shows_through(cull).then_some(grown))
+            }
+            OwnReach::Near(_) | OwnReach::Moved => {
+                (all.transformed(), shown.map(Reach::transformed))
+            }
+            OwnReach::Everywhere => {
+                let filled = all.filled();
+                let shows = filled.shows_through(cull).then_some(filled);
+                (filled, shows.or(shown.map(Reach::filled)))
+            }
+        };
+        Walked {
+            reach,
+            shown,
+            measurable: self.measurable,
+        }
+    }
+}
+
+/// What a walk of a subtree learned of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Walked {
+    /// How far its ink reaches: what every part of it drew, the parts the clips hide included.
+    pub(super) reach: Reach,
+    /// How far the parts of it reach that show through the clips it was walked under: some ink
+    /// of its own, a repaint boundary it slotted, something the scene reads besides its
+    /// pixels. `None` when no part shows, and `Some(Reach::Nothing)` when one that draws
+    /// nothing stays in the scene.
+    ///
+    /// Decided part by part, not of `reach`: the box around two parts on either side of a clip
+    /// lies in the clip, and so may the box a measure answers for a hidden part, which is wider
+    /// than its ink. A `reach` the clips hide has no part that shows, so a subtree left out by
+    /// the reach kept of it is one its paint would have left out (ADR-0490 §3).
+    pub(super) shown: Option<Reach>,
+    /// Whether a measure answers for the subtree: not when it holds a repaint boundary,
+    /// whose content has to be served to be bounded, the filled box of a node whose
+    /// paint panicked, or a run whose painter read back what it drew.
+    pub(super) measurable: bool,
+}
+
+impl Walked {
+    /// What a walk of something that reaches `reach` as a whole learned under `cull`.
+    pub(super) fn of(reach: Reach, cull: Cull) -> Self {
+        Self {
+            reach,
+            shown: reach.shows_through(cull).then_some(reach),
+            measurable: true,
+        }
+    }
+
+    /// The same of something no measure answers for.
+    pub(super) fn painted_only(self) -> Self {
+        Self {
+            measurable: false,
+            ..self
+        }
+    }
+}
+
+/// What the last walk of a child learned of it.
+#[derive(Clone, Copy, Debug)]
+struct Learned {
+    child: RenderId,
+    /// The pass that walked it.
+    pass: u32,
+    /// How wide the edge of a clip was where it was walked, which the child's own clips grew by.
+    edge: f32,
+    /// How far the child reaches, relative to where it was painted: `min.x`, `min.y`,
+    /// `max.x`, `max.y`, rounded outward, with `min > max` for a child that drew nothing.
+    /// `None` when no bound was learned or it was forgotten since.
+    rect: Option<[f32; 4]>,
+    /// Whether only a paint tells how far the child reaches: a measure answered no reach this
+    /// cache holds, or would not have.
+    paint_only: bool,
+}
+
+// One slot for each render object up to the last walked child.
+const _: () = assert!(size_of::<Option<Learned>>() == 40);
+
+/// What the last walk of each child learned, of the children of a parent with several.
+///
+/// Every walk of such a child, a measure or a paint, replaces what the one before it
+/// learned ([`Self::keep`]), so nothing older than the last walk is read. Indexed by the
+/// child's slot in the render tree, and checked against its id, so what was learned of a removed
+/// node is not read for the node that took its slot.
+#[derive(Debug, Default)]
+pub(super) struct ReachCache {
+    learned: Vec<Option<Learned>>,
+    /// The pass being made: see [`Self::kept`].
+    pass: u32,
+}
+
+impl ReachCache {
+    /// Starts the next pass over what the last ones learned.
+    pub(super) fn begin_pass(&mut self) {
+        self.pass = self.pass.checked_add(1).unwrap_or_else(|| {
+            // The numbers start over, so nothing keeps one from before.
+            self.learned.clear();
+            0
+        });
+    }
+
+    /// Forgets every reach: the recordings they were read from are no longer the scene's.
+    pub(in crate::pipeline::owner) fn clear(&mut self) {
+        self.learned.clear();
+    }
+
+    /// Forgets how far `child` reaches: something below it changed without a mark that
+    /// reaches it, or it is painted where no reach of it is asked for.
+    pub(super) fn forget(&mut self, child: RenderId) {
+        if let Some(Some(learned)) = self.learned.get_mut(child.index() as usize)
+            && learned.child == child
+        {
+            learned.rect = None;
+        }
+    }
+
+    /// Keeps what a walk of `child` at `origin` learned, where a clip's edge was `edge` wide, in
+    /// place of what the last one did, and answers it with its reach as kept: widened to the
+    /// `f32`s that hold it. A reach the cache does not hold is answered as it is.
+    pub(super) fn keep(
+        &mut self,
+        child: RenderId,
+        origin: Offset,
+        edge: Edge,
+        walked: Walked,
+    ) -> Walked {
+        let rect = match walked.reach {
+            Reach::Nothing => Some([1.0, 1.0, 0.0, 0.0]),
             Reach::Within(rect) => {
                 let local = rect.translate_offset(-origin);
                 let bounded = [local.min.x, local.min.y, local.max.x, local.max.y]
                     .iter()
                     .all(|edge| edge.abs() <= KEPT_LIMIT);
-                if !bounded {
-                    return reach;
-                }
                 #[expect(
                     clippy::cast_possible_truncation,
                     reason = "within KEPT_LIMIT, and stepped to the next `f32` toward the outside"
                 )]
-                [
-                    (local.min.x as f32).next_down(),
-                    (local.min.y as f32).next_down(),
-                    (local.max.x as f32).next_up(),
-                    (local.max.y as f32).next_up(),
-                ]
+                bounded.then(|| {
+                    [
+                        (local.min.x as f32).next_down(),
+                        (local.min.y as f32).next_down(),
+                        (local.max.x as f32).next_up(),
+                        (local.max.y as f32).next_up(),
+                    ]
+                })
             }
-            Reach::Unbounded | Reach::Pinned => return reach,
+            Reach::Unbounded | Reach::Pinned => None,
         };
         let index = child.index() as usize;
-        if self.kept.len() <= index {
-            self.kept.resize(index + 1, None);
+        if self.learned.len() <= index {
+            self.learned.resize(index + 1, None);
         }
-        let kept = Kept { child, rect };
-        self.kept[index] = Some(kept);
-        kept.at(origin)
+        self.learned[index] = Some(Learned {
+            child,
+            pass: self.pass,
+            edge: edge.kept(),
+            rect,
+            paint_only: !walked.measurable || rect.is_none(),
+        });
+        Walked {
+            reach: rect.map_or(walked.reach, |rect| reach_at(rect, origin)),
+            ..walked
+        }
     }
 
-    /// The reach `child` would have painted at `origin`, when it is kept and `cull` hides all
-    /// of it.
-    pub(super) fn hidden(
+    fn learned(&self, child: RenderId) -> Option<&Learned> {
+        self.learned
+            .get(child.index() as usize)?
+            .as_ref()
+            .filter(|learned| learned.child == child)
+    }
+
+    /// What a walk of `child` at `origin` under `cull`, where a clip's edge is `edge` wide, would
+    /// learn, while what the last walk learned holds: `child` owes no paint work (`owes` is
+    /// false), or this pass walked it already. The flag of a composited-layer update stays set
+    /// until the pass commits, whatever walk served it. Where the edge is wider than it was in
+    /// that walk, a transform above having shrunk or the pixel ratio fallen, the child's own
+    /// clips let more through than its reach says.
+    pub(super) fn kept(
         &self,
         child: RenderId,
+        owes: bool,
         origin: Offset,
         cull: Cull,
         edge: Edge,
-    ) -> Option<Reach> {
-        if cull == Cull::Open {
-            return None;
-        }
-        let kept = self.kept.get(child.index() as usize)?.as_ref()?;
-        if kept.child != child {
-            return None;
-        }
-        let reach = kept.at(origin);
-        reach.hidden_by(cull, edge).then_some(reach)
+    ) -> Option<Walked> {
+        let learned = self.learned(child).filter(|learned| {
+            (!owes || learned.pass == self.pass) && learned.edge >= edge.kept()
+        })?;
+        Some(Walked {
+            measurable: !learned.paint_only,
+            ..Walked::of(reach_at(learned.rect?, origin), cull)
+        })
+    }
+
+    /// Whether a measure of `child` is not worth its walk: the last walk found that only a
+    /// paint tells how far it reaches.
+    pub(super) fn is_paint_only(&self, child: RenderId) -> bool {
+        self.learned(child)
+            .is_some_and(|learned| learned.paint_only)
     }
 }
 
-impl Kept {
-    /// The kept reach of the child painted at `origin`.
-    fn at(self, origin: Offset) -> Reach {
-        let [min_x, min_y, max_x, max_y] = self.rect.map(f64::from);
-        if min_x > max_x {
-            Reach::Nothing
-        } else {
-            Reach::Within(
-                Rect::from_min_max(Point::new(min_x, min_y), Point::new(max_x, max_y))
-                    .translate_offset(origin),
-            )
-        }
+/// The reach held as `rect` of a child painted at `origin`.
+fn reach_at(rect: [f32; 4], origin: Offset) -> Reach {
+    let [min_x, min_y, max_x, max_y] = rect.map(f64::from);
+    if min_x > max_x {
+        Reach::Nothing
+    } else {
+        Reach::Within(
+            Rect::from_min_max(Point::new(min_x, min_y), Point::new(max_x, max_y))
+                .translate_offset(origin),
+        )
     }
 }
 
@@ -389,6 +674,37 @@ mod tests {
     /// The edge at one device pixel to a logical pixel.
     const EDGE: Edge = Edge(1.0);
 
+    /// The effects of a node that draws under a transform of its own.
+    fn turned_by_itself() -> OwnEffects {
+        let turn = flui_layer::TransformLayer::at_rest(Matrix4::rotation_z(0.5));
+        OwnEffects::of(&[flui_layer::Effect::from(turn)])
+    }
+
+    /// The clip `rect` where an edge is `edge` wide, with no other clip around it.
+    fn clip_at(rect: Rect<f64>, edge: Edge) -> Cull {
+        ScopeReach::bounded(rect, edge).cull(Cull::Open)
+    }
+
+    /// The clip `rect` where an edge is [`EDGE`] wide.
+    fn clip(rect: Rect<f64>) -> Cull {
+        clip_at(rect, EDGE)
+    }
+
+    impl ReachCache {
+        /// Keeps the reach a walk that no clip hides learned, and answers it as kept.
+        fn keep_reach(&mut self, child: RenderId, origin: Offset, reach: Reach) -> Reach {
+            self.keep(child, origin, EDGE, Walked::of(reach, Cull::Open))
+                .reach
+        }
+
+        /// The reach kept of `child` at `origin`, where `cull` hides all of it.
+        fn hidden(&self, child: RenderId, origin: Offset, cull: Cull) -> Option<Reach> {
+            self.kept(child, false, origin, cull, EDGE)
+                .map(|kept| kept.reach)
+                .filter(|reach| reach.hidden_by(cull))
+        }
+    }
+
     #[test]
     fn the_edge_is_a_device_pixel_and_at_least_a_logical_one() {
         let ratio =
@@ -399,9 +715,9 @@ mod tests {
         // Ink 1.4 logical pixels past a clip's edge shares a device pixel with it at half a
         // device pixel to a logical one, and none at one to one.
         let ink = Reach::Within(rect(0.0, 101.5, 10.0, 120.0));
-        let clip = Cull::Open.clipped_to(rect(0.0, 0.0, 10.0, 100.1));
-        assert!(ink.hidden_by(clip, ratio(1.0)));
-        assert!(!ink.hidden_by(clip, ratio(0.5)));
+        let bounds = rect(0.0, 0.0, 10.0, 100.1);
+        assert!(ink.hidden_by(clip_at(bounds, ratio(1.0))));
+        assert!(!ink.hidden_by(clip_at(bounds, ratio(0.5))));
     }
 
     fn rect(left: f64, top: f64, right: f64, bottom: f64) -> Rect<f64> {
@@ -409,12 +725,11 @@ mod tests {
     }
 
     #[test]
-    fn the_edge_reads_the_least_scale_of_a_turned_or_sheared_plane() {
-        // (turn in radians, x scale, y scale, edge): a turn of a scale that is the same on
-        // both axes, or nearly, is where the plane's two scales meet, and the edge still
-        // reads the smaller one to within a few hundred units in the last place.
-        for (turn, x, y, edge) in [
-            (0.7, 0.5, 0.5, 2.0),
+    fn the_edge_reads_how_far_a_turned_or_sheared_pixel_reaches() {
+        // (turn in radians, x scale, y scale, how wide a pixel is across the lesser scale): the
+        // turned pixel reaches `|sin| + |cos|` times that along the axis of it.
+        for (turn, x, y, pixel) in [
+            (0.7_f64, 0.5, 0.5, 2.0),
             (0.1, 0.5, 0.5, 2.0),
             (1.0, 0.25, 0.25, 4.0),
             (2.5, 0.8, 0.8, 1.25),
@@ -422,28 +737,23 @@ mod tests {
             (0.7, 1.0, 1.0, 1.0),
             (0.7, 0.5, 0.25, 4.0),
             (0.7, 0.5, 4.0, 2.0),
-            (0.7, 0.5, 0.500_000_000_1, 2.0),
-            (1.3, 0.3, 0.300_000_000_001, 1.0 / 0.3),
+            (0.7, 1.25, 4.0, 0.8),
             (0.0, 0.5, 0.500_000_000_1, 2.0),
             (0.7, -0.5, 0.5, 2.0),
             (0.0, 0.5, -0.25, 4.0),
         ] {
+            let edge = pixel * (turn.sin().abs() + turn.cos().abs());
             let turned = EDGE.under(&(Matrix4::rotation_z(turn) * Matrix4::scaling(x, y, 1.0)));
             assert!(
                 ((turned.0 - edge) / edge).abs() < 1e-13,
                 "a turn of {turn} of ({x}, {y}): {turned:?}, not {edge}"
             );
         }
-        // A shear, whose columns (1, 0) and (1, 1) are not at right angles: it stretches the
-        // plane by the golden ratio one way and shrinks it by as much the other.
+        // A shear, whose columns (1, 0) and (1, 1) are not at right angles, sets a pixel's two
+        // sides end to end along x.
         let mut shear = Matrix4::scaling(1.0, 1.0, 1.0);
         shear.m[4] = 1.0;
-        let golden = f64::midpoint(1.0, 5.0_f64.sqrt());
-        let sheared = EDGE.under(&shear);
-        assert!(
-            ((sheared.0 - golden) / golden).abs() < 1e-13,
-            "a shear: {sheared:?}, not {golden}"
-        );
+        assert_eq!(EDGE.under(&shear), Edge(2.0));
         // A card turned edge-on: an f64 quarter turn's cosine is 6e-17, not 0, so a sliver of
         // the plane is left, and the edge is wider than any coordinate a kept reach holds.
         let edge_on = EDGE.under(&Matrix4::rotation_y(std::f64::consts::FRAC_PI_2));
@@ -491,12 +801,11 @@ mod tests {
                 "a scale of {scale}"
             );
         }
-        // Nothing with ink is hidden where no measure holds.
+        // Nothing is hidden where no measure holds: the clip does not bound what shows.
         let far = Reach::Within(rect(0.0, 1e6, 10.0, 1e6 + 10.0));
-        let clip = Cull::Open.clipped_to(rect(0.0, 0.0, 10.0, 10.0));
-        assert!(far.hidden_by(clip, EDGE));
-        assert!(!far.hidden_by(clip, Edge::UNMEASURED));
-        assert!(Reach::Nothing.hidden_by(clip, Edge::UNMEASURED));
+        let bounds = rect(0.0, 0.0, 10.0, 10.0);
+        assert!(far.hidden_by(clip(bounds)));
+        assert_eq!(clip_at(bounds, Edge::UNMEASURED), Cull::Open);
     }
 
     #[test]
@@ -504,13 +813,86 @@ mod tests {
         let child = RenderId::new_gen(2, Generation::FIRST);
         let mut cache = ReachCache::default();
         let origin = Offset::new(5.0, 7.0);
-        assert_eq!(cache.keep(child, origin, Reach::Nothing), Reach::Nothing);
-        let clip = Cull::Open.clipped_to(rect(0.0, 0.0, 10.0, 10.0));
         assert_eq!(
-            cache.hidden(child, origin, clip, EDGE),
+            cache.keep_reach(child, origin, Reach::Nothing),
+            Reach::Nothing
+        );
+        assert_eq!(
+            cache.hidden(child, origin, clip(rect(0.0, 0.0, 10.0, 10.0))),
             Some(Reach::Nothing),
             "nothing is hidden by any clip, wherever the child is painted",
         );
+    }
+
+    #[test]
+    fn what_was_learned_holds_while_nothing_is_owed_and_through_the_pass_that_learned_it() {
+        let child = RenderId::new_gen(2, Generation::FIRST);
+        let mut cache = ReachCache::default();
+        cache.begin_pass();
+        cache.keep_reach(child, Offset::ZERO, Reach::Nothing);
+        let kept = |cache: &ReachCache, owes| {
+            cache
+                .kept(child, owes, Offset::ZERO, Cull::Open, EDGE)
+                .is_some()
+        };
+        assert!(kept(&cache, true), "walked in this pass");
+        cache.begin_pass();
+        assert!(!kept(&cache, true), "changed since the pass that walked it");
+        assert!(kept(&cache, false));
+        cache.pass = u32::MAX;
+        cache.begin_pass();
+        assert!(!kept(&cache, false), "a number is not used for two passes");
+    }
+
+    #[test]
+    fn a_kept_reach_answers_as_the_walk_that_learned_it() {
+        let child = RenderId::new_gen(2, Generation::FIRST);
+        let mut cache = ReachCache::default();
+        let near = clip(rect(0.0, 0.0, 10.0, 10.0));
+        let far = clip(rect(50.0, 50.0, 60.0, 60.0));
+        let ink = Reach::Within(rect(0.0, 0.0, 10.0, 10.0));
+        for (cull, shows) in [(near, true), (far, false)] {
+            for measurable in [true, false] {
+                let walked = Walked {
+                    measurable,
+                    ..Walked::of(ink, cull)
+                };
+                assert_eq!(walked.shown, shows.then_some(ink));
+                let answered = cache.keep(child, Offset::ZERO, EDGE, walked);
+                assert_eq!(cache.is_paint_only(child), !measurable);
+                let kept = cache.kept(child, false, Offset::ZERO, cull, EDGE);
+                assert_eq!(
+                    kept.map(|kept| (kept.reach, kept.shown.is_some(), kept.measurable)),
+                    Some((answered.reach, shows, measurable)),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_reach_holds_where_an_edge_is_no_wider_than_where_it_was_learned() {
+        let child = RenderId::new_gen(2, Generation::FIRST);
+        let mut cache = ReachCache::default();
+        let ink = Walked::of(Reach::Within(rect(0.0, 0.0, 10.0, 10.0)), Cull::Open);
+        // An edge that no `f32` holds is kept, and found again, all the same.
+        let third = EDGE.under(&Matrix4::scaling(0.3, 0.3, 1.0));
+        for (learned, asked, holds) in [
+            (EDGE, EDGE, true),
+            (EDGE, third, false),
+            (third, third, true),
+            (third, EDGE, true),
+            (third, Edge::UNMEASURED, false),
+            (Edge::UNMEASURED, Edge::UNMEASURED, true),
+        ] {
+            cache.keep(child, Offset::ZERO, learned, ink);
+            assert_eq!(
+                cache
+                    .kept(child, false, Offset::ZERO, Cull::Open, asked)
+                    .is_some(),
+                holds,
+                "learned at {learned:?}, asked at {asked:?}"
+            );
+        }
     }
 
     #[test]
@@ -554,112 +936,392 @@ mod tests {
         let child = RenderId::new_gen(3, Generation::FIRST);
         let mut cache = ReachCache::default();
         let origin = Offset::new(0.0, 100.0);
-        cache.keep(child, origin, Reach::Within(rect(0.0, 100.0, 50.0, 120.0)));
-        let above = Cull::Open.clipped_to(rect(0.0, 0.0, 50.0, 90.0));
-        let near = Cull::Open.clipped_to(rect(0.0, 0.0, 50.0, 99.5));
-        assert!(cache.hidden(child, origin, above, EDGE).is_some());
-        assert!(cache.hidden(child, origin, near, EDGE).is_none());
-        assert!(cache.hidden(child, origin, Cull::Open, EDGE).is_none());
+        cache.keep_reach(child, origin, Reach::Within(rect(0.0, 100.0, 50.0, 120.0)));
+        let above = clip(rect(0.0, 0.0, 50.0, 90.0));
+        let near = clip(rect(0.0, 0.0, 50.0, 99.5));
+        assert!(cache.hidden(child, origin, above).is_some());
+        assert!(cache.hidden(child, origin, near).is_none());
+        assert!(cache.hidden(child, origin, Cull::Open).is_none());
         // Painted elsewhere, the kept reach moves with the child.
         let moved = Offset::new(0.0, 0.0);
-        assert!(cache.hidden(child, moved, above, EDGE).is_none());
+        assert!(cache.hidden(child, moved, above).is_none());
         // The node that took the slot of a removed one has no reach yet.
         let successor = RenderId::new_gen(3, Generation::LAST);
-        assert!(cache.hidden(successor, origin, above, EDGE).is_none());
+        assert!(cache.hidden(successor, origin, above).is_none());
         cache.forget(child);
-        assert!(cache.hidden(child, origin, above, EDGE).is_none());
+        assert!(cache.hidden(child, origin, above).is_none());
     }
 
     #[test]
     fn a_reach_the_cache_cannot_hold_is_not_kept() {
         let child = RenderId::new_gen(0, Generation::FIRST);
-        let far = Cull::Open.clipped_to(rect(-10.0, -10.0, -5.0, -5.0));
+        let far = clip(rect(-10.0, -10.0, -5.0, -5.0));
         for reach in [
             Reach::Unbounded,
             Reach::Pinned,
             Reach::Within(rect(0.0, 0.0, 10.0, 5_000_000.0)),
         ] {
             let mut cache = ReachCache::default();
-            cache.keep(child, Offset::ZERO, reach);
-            assert!(cache.hidden(child, Offset::ZERO, far, EDGE).is_none());
+            assert_eq!(
+                cache.keep_reach(child, Offset::ZERO, reach),
+                reach,
+                "answered as it is"
+            );
+            assert!(cache.hidden(child, Offset::ZERO, far).is_none());
+            assert!(cache.is_paint_only(child), "{reach:?}");
         }
         let mut cache = ReachCache::default();
-        cache.keep(child, Offset::ZERO, Reach::Nothing);
-        assert_eq!(
-            cache.hidden(child, Offset::ZERO, far, EDGE),
-            Some(Reach::Nothing)
-        );
+        cache.keep_reach(child, Offset::ZERO, Reach::Nothing);
+        assert_eq!(cache.hidden(child, Offset::ZERO, far), Some(Reach::Nothing));
     }
 
     #[test]
-    fn clips_that_share_no_point_hide_everything_bounded() {
-        let cull = Cull::Open
-            .clipped_to(rect(0.0, 0.0, 10.0, 10.0))
-            .clipped_to(rect(50.0, 50.0, 60.0, 60.0));
-        let child = RenderId::new_gen(1, Generation::FIRST);
-        let mut cache = ReachCache::default();
-        cache.keep(
-            child,
-            Offset::ZERO,
-            Reach::Within(rect(0.0, 0.0, 10.0, 10.0)),
-        );
-        assert!(cache.hidden(child, Offset::ZERO, cull, EDGE).is_some());
-        assert_eq!(cull, Cull::Shut(40.0));
-        // An edge with no measure reaches from one clip into the other.
-        assert!(
-            cache
-                .hidden(child, Offset::ZERO, cull, Edge::UNMEASURED)
-                .is_none()
-        );
-        // So do the edges of two clips less than two of them apart.
-        let near = Cull::Open
-            .clipped_to(rect(0.0, 0.0, 10.0, 10.0))
-            .clipped_to(rect(0.0, 11.5, 10.0, 20.0));
-        assert_eq!(near, Cull::Shut(1.5));
-        assert!(cache.hidden(child, Offset::ZERO, near, EDGE).is_none());
-        // The distance is the one along the axis the clips are farthest apart on,
-        // whichever of the two is nearer the origin.
+    fn clips_whose_edges_share_no_point_hide_everything() {
+        // The clip `first` with the clip `second` inside it.
+        let both = |first: Rect<f64>, second: Rect<f64>| {
+            ScopeReach::bounded(second, EDGE).cull(clip(first))
+        };
         let left = rect(0.0, 0.0, 10.0, 10.0);
-        for (other, apart) in [
-            (rect(13.0, 0.0, 20.0, 10.0), 3.0),
-            (rect(0.0, 14.0, 10.0, 20.0), 4.0),
-            (rect(13.0, 15.0, 20.0, 20.0), 5.0),
+        let cull = both(left, rect(50.0, 50.0, 60.0, 60.0));
+        assert_eq!(cull, Cull::Shut);
+        for reach in [Reach::Nothing, Reach::Within(left), Reach::Unbounded] {
+            assert!(reach.hidden_by(cull), "{reach:?}");
+        }
+        assert!(!Reach::Pinned.hidden_by(cull));
+        // The edges of two clips less than two of them apart meet between them.
+        assert_eq!(
+            both(left, rect(0.0, 11.5, 10.0, 20.0)),
+            Cull::To(rect(-1.0, 10.5, 11.0, 11.0))
+        );
+        // Along either axis, whichever of the two is nearer the origin; and two that touch
+        // share no pixel.
+        for other in [
+            rect(13.0, 0.0, 20.0, 10.0),
+            rect(0.0, 14.0, 10.0, 20.0),
+            rect(12.0, 0.0, 20.0, 10.0),
         ] {
             for (first, second) in [(left, other), (other, left)] {
-                assert_eq!(
-                    Cull::Open.clipped_to(first).clipped_to(second),
-                    Cull::Shut(apart),
-                    "{first:?} then {second:?}"
-                );
+                assert_eq!(both(first, second), Cull::Shut, "{first:?} then {second:?}");
             }
         }
-        // A third clip leaves clips that are apart as far apart.
-        assert_eq!(cull.clipped_to(left), cull);
+        assert_eq!(cull.clipped_to(left), Cull::Shut, "a third clip opens none");
     }
 
     #[test]
     fn a_reach_is_hidden_by_a_clip_only_when_it_is_bounded_and_clear_of_it() {
         let ink = Reach::Within(rect(0.0, 0.0, 10.0, 10.0));
-        let far = Cull::Open.clipped_to(rect(0.0, 11.5, 10.0, 20.0));
-        let touching = Cull::Open.clipped_to(rect(0.0, 10.5, 10.0, 20.0));
+        let far = clip(rect(0.0, 11.5, 10.0, 20.0));
+        let within_the_edge = clip(rect(0.0, 10.5, 10.0, 20.0));
         for (reach, cull, hidden) in [
             (ink, Cull::Open, false),
             (ink, far, true),
-            (ink, touching, false),
-            (ink, Cull::Shut(2.5), true),
-            (ink, Cull::Shut(2.0), false),
+            (ink, clip(rect(0.0, 11.0, 10.0, 20.0)), true),
+            (ink, within_the_edge, false),
+            (ink, Cull::Shut, true),
             (Reach::Nothing, Cull::Open, false),
             (Reach::Nothing, far, true),
             (Reach::Unbounded, far, false),
-            (Reach::Unbounded, Cull::Shut(2.5), false),
             (Reach::Pinned, far, false),
-            (Reach::Pinned, Cull::Shut(2.5), false),
         ] {
+            assert_eq!(reach.hidden_by(cull), hidden, "{reach:?} under {cull:?}");
+            let shows = !hidden && reach != Reach::Nothing;
             assert_eq!(
-                reach.hidden_by(cull, EDGE),
-                hidden,
-                "{reach:?} under {cull:?}"
+                reach.shows_through(cull),
+                shows,
+                "{reach:?} through {cull:?}"
             );
+        }
+    }
+
+    /// What a walk of a fragment that draws `parts` learns under `cull`.
+    fn walk_of(cull: Cull, parts: &[Reach]) -> Walked {
+        let mut fragment = FragmentReach::new(cull, EDGE, OwnEffects::NONE);
+        for &part in parts {
+            fragment.add(part);
+        }
+        fragment.finish(false)
+    }
+
+    #[test]
+    fn a_fragment_shows_when_one_of_its_parts_does() {
+        let above = Reach::Within(rect(0.0, 0.0, 10.0, 10.0));
+        let below = Reach::Within(rect(0.0, 90.0, 10.0, 100.0));
+        let between = clip(rect(0.0, 40.0, 10.0, 60.0));
+        let walked = walk_of(between, &[above, below]);
+        assert!(!walked.reach.hidden_by(between));
+        assert_eq!(
+            walked.shown, None,
+            "the box around the two lies in the clip, and neither part does"
+        );
+        let inside = Reach::Within(rect(0.0, 50.0, 10.0, 51.0));
+        let walked = walk_of(between, &[above, inside]);
+        assert_eq!(walked.shown, Some(inside), "the part above is not counted");
+        assert_eq!(walk_of(Cull::Open, &[above]).shown, Some(above));
+        assert_eq!(walk_of(Cull::Open, &[Reach::Nothing]).shown, None);
+        assert_eq!(
+            walk_of(Cull::Shut, &[Reach::Pinned]).shown,
+            Some(Reach::Pinned)
+        );
+        // A child answers for itself: a boundary it slotted shows wherever its ink is.
+        let mut fragment = FragmentReach::new(between, EDGE, OwnEffects::NONE);
+        let slotted = Walked {
+            reach: above,
+            shown: Some(above),
+            measurable: false,
+        };
+        fragment.add_child(slotted);
+        assert_eq!(fragment.finish(false), slotted);
+    }
+
+    #[test]
+    fn what_shows_leaves_a_scope_as_all_that_is_drawn_does() {
+        let window = clip(rect(0.0, 0.0, 100.0, 50.0));
+        let ink = Reach::Within(rect(0.0, 0.0, 200.0, 40.0));
+        let hidden = Reach::Within(rect(0.0, 60.0, 10.0, 70.0));
+        let scope = FragmentScope::Clip(PaintClip::Rect {
+            rect: rect(0.0, 0.0, 20.0, 80.0),
+            behavior: Clip::HardEdge,
+        });
+        let mut fragment = FragmentReach::new(window, EDGE, OwnEffects::NONE);
+        fragment.open_scope(&scope, Offset::ZERO);
+        fragment.add(ink);
+        fragment.add(hidden);
+        fragment.close();
+        let walked = fragment.finish(false);
+        assert_eq!(walked.reach, Reach::Within(rect(0.0, 0.0, 21.0, 70.0)));
+        assert_eq!(
+            walked.shown,
+            Some(Reach::Within(rect(0.0, 0.0, 21.0, 40.0))),
+            "clipped as the whole is, and without the part the window hides"
+        );
+        // A node that draws under a transform of its own shows somewhere there.
+        let mut turned = FragmentReach::new(Cull::Open, EDGE, turned_by_itself());
+        turned.add(ink);
+        assert_eq!(turned.finish(false).shown, Some(Reach::Unbounded));
+        // What draws nothing and stays, as a slotted boundary does, shows outside its scope too.
+        let mut fragment = FragmentReach::new(Cull::Open, EDGE, OwnEffects::NONE);
+        fragment.open_scope(&scope, Offset::ZERO);
+        fragment.add_child(Walked {
+            reach: Reach::Nothing,
+            shown: Some(Reach::Nothing),
+            measurable: false,
+        });
+        fragment.close();
+        assert_eq!(fragment.finish(false).shown, Some(Reach::Nothing));
+    }
+
+    #[test]
+    fn a_group_that_erases_around_itself_keeps_what_the_scene_reads_in_it() {
+        use crate::traits::PaintOpacity;
+        use flui_painting::paint::BlendMode;
+
+        let group = FragmentScope::Opacity(PaintOpacity::new(1.0).with_blend(BlendMode::DstIn));
+        assert_eq!(
+            ScopeReach::of(&group, Offset::ZERO, EDGE),
+            ScopeReach::Everywhere
+        );
+        let clips = FragmentScope::Clip(PaintClip::Rect {
+            rect: rect(0.0, 0.0, 20.0, 20.0),
+            behavior: Clip::HardEdge,
+        });
+        // A mask: the group in the clip that bounds it, with `part` in the group.
+        let masked = |cull: Cull, part: Reach| {
+            let mut fragment = FragmentReach::new(cull, EDGE, OwnEffects::NONE);
+            fragment.open_scope(&clips, Offset::ZERO);
+            fragment.open_scope(&group, Offset::ZERO);
+            fragment.add(part);
+            fragment.close();
+            fragment.close();
+            fragment.finish(false)
+        };
+        let ink = Reach::Within(rect(0.0, 0.0, 5.0, 5.0));
+        let whole = Some(Reach::Within(rect(-1.0, -1.0, 21.0, 21.0)));
+        let far = clip(rect(100.0, 100.0, 200.0, 200.0));
+        for (cull, part, shown, why) in [
+            (Cull::Open, ink, whole, "it erases around its ink"),
+            (Cull::Open, Reach::Pinned, Some(Reach::Pinned), "in view"),
+            (far, Reach::Pinned, Some(Reach::Pinned), "out of view"),
+            (far, ink, None, "ink out of view"),
+        ] {
+            assert_eq!(masked(cull, part).shown, shown, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_part_is_judged_by_the_clips_open_where_it_was_drawn() {
+        let window = clip(rect(0.0, 0.0, 100.0, 50.0));
+        let scope = |rect: Rect<f64>| {
+            FragmentScope::Clip(PaintClip::Rect {
+                rect,
+                behavior: Clip::HardEdge,
+            })
+        };
+        // Ink of the window's height under a clip that shows the space below the window.
+        let ink = Reach::Within(rect(0.0, 0.0, 100.0, 100.0));
+        for (origin, shows) in [(Offset::new(0.0, 60.0), false), (Offset::ZERO, true)] {
+            let mut fragment = FragmentReach::new(window, EDGE, OwnEffects::NONE);
+            let does = fragment.open_scope(&scope(rect(0.0, 0.0, 100.0, 40.0)), origin);
+            let seen = rect(0.0, 0.0, 100.0, 40.0)
+                .translate_offset(origin)
+                .expand(1.0);
+            assert_eq!(does, ScopeReach::Clipped(seen), "grown by the edge once");
+            fragment.add(ink);
+            fragment.close();
+            let walked = fragment.finish(false);
+            assert_eq!(walked.shown.is_some(), shows, "a clip at {origin:?}");
+            assert_eq!(walked.reach.hidden_by(window), !shows);
+        }
+        // A scope the scene reads shows though nothing is drawn in it.
+        let mut fragment = FragmentReach::new(Cull::Shut, EDGE, OwnEffects::NONE);
+        let annotated = FragmentScope::AnnotatedRegion {
+            value: flui_layer::AnnotationValue::new(std::sync::Arc::new(1_u8)),
+            bounds: rect(0.0, 0.0, 1.0, 1.0),
+        };
+        assert_eq!(
+            fragment.open_scope(&annotated, Offset::ZERO),
+            ScopeReach::Pinned
+        );
+        fragment.close();
+        assert_eq!(
+            fragment.finish(false),
+            Walked::of(Reach::Pinned, Cull::Shut)
+        );
+    }
+
+    #[test]
+    fn a_fragment_reaches_as_far_as_the_class_of_its_own_effects_says() {
+        use flui_layer::{ColorFilterLayer, Effect, ImageFilterLayer};
+        use flui_painting::paint::{BlendMode, ColorFilter, FilterLength, ImageFilter, TileMode};
+        use flui_painting::styling::Color;
+
+        const SIGMA: FilterLength = FilterLength::new(4.0);
+        // Lengths of 20 and 20 are on the step of 64, and the kernel's pixel is two edges.
+        const MARGIN: f64 = 66.0;
+        let own = |effect: Effect| OwnEffects::of(&[effect]);
+        let blur = |filter| own(ImageFilterLayer::new(filter).into());
+        let near = blur(ImageFilter::blur(SIGMA));
+        let tiled = blur(ImageFilter::blur_with_tile_mode(
+            SIGMA,
+            SIGMA,
+            TileMode::Clamp,
+        ));
+        let tint = |mode| own(ColorFilterLayer::new(ColorFilter::mode(Color::RED, mode)).into());
+        let kept = tint(BlendMode::SrcAtop);
+        let filled = tint(BlendMode::SrcOver);
+
+        let window = clip(rect(0.0, 0.0, 100.0, 50.0));
+        // Ink below the window: one row the halo of its blur brings back in, one it does not.
+        let at = |y: f64| Reach::Within(rect(0.0, y, 10.0, y + 10.0));
+        let halo = |y: f64| {
+            let grown = rect(0.0, y, 10.0, y + 10.0).expand(MARGIN);
+            Reach::Within(grown)
+        };
+        let anywhere = Reach::Unbounded;
+        for (name, own, inked, reach, shown) in [
+            ("a tint of its ink", kept, at(60.0), at(60.0), None),
+            (
+                "a near halo",
+                near,
+                at(110.0),
+                halo(110.0),
+                Some(halo(110.0)),
+            ),
+            ("a far halo", near, at(120.0), halo(120.0), None),
+            (
+                "a blur of nothing",
+                near,
+                Reach::Nothing,
+                Reach::Nothing,
+                None,
+            ),
+            ("a smear", tiled, at(500.0), anywhere, Some(anywhere)),
+            (
+                "a smear of nothing",
+                tiled,
+                Reach::Nothing,
+                Reach::Nothing,
+                None,
+            ),
+            ("a fill", filled, at(500.0), anywhere, Some(anywhere)),
+            (
+                "a fill over nothing",
+                filled,
+                Reach::Nothing,
+                anywhere,
+                Some(anywhere),
+            ),
+        ] {
+            let mut fragment = FragmentReach::new(window, EDGE, own);
+            let open = if own.reach == OwnReach::Ink {
+                window
+            } else {
+                Cull::Open
+            };
+            assert_eq!(
+                fragment.clips(),
+                (open, EDGE),
+                "{name}: the clips inside it"
+            );
+            fragment.add(inked);
+            let walked = fragment.finish(false);
+            assert_eq!((walked.reach, walked.shown), (reach, shown), "{name}");
+            assert_eq!(
+                walked.reach.hidden_by(window),
+                shown.is_none(),
+                "{name}, measured"
+            );
+
+            // Where no clip leaves room for anything, no effect shows anything.
+            let mut fragment = FragmentReach::new(Cull::Shut, EDGE, own);
+            assert_eq!(fragment.clips().0, Cull::Shut, "{name}");
+            fragment.add(inked);
+            assert_eq!(fragment.finish(false).shown, None, "{name}, shut");
+        }
+
+        // Two runs on either side of the window are one picture under the blur, whose box it shows.
+        let mut fragment = FragmentReach::new(window, EDGE, near);
+        fragment.add(at(-200.0));
+        fragment.add(at(200.0));
+        let both = Reach::Within(rect(0.0, -200.0, 10.0, 210.0).expand(MARGIN));
+        assert_eq!(fragment.finish(false).shown, Some(both));
+
+        // What only a paint answers for is in the content, and stays there.
+        let mut fragment = FragmentReach::new(window, EDGE, near);
+        fragment.add_child(Walked::of(at(500.0), Cull::Open).painted_only());
+        let walked = fragment.finish(false);
+        assert_eq!((walked.reach, walked.shown), (anywhere, Some(anywhere)));
+
+        // Where a device pixel has no measure, neither has the halo.
+        let mut fragment = FragmentReach::new(window, Edge::UNMEASURED, near);
+        fragment.add(at(500.0));
+        assert_eq!(fragment.finish(false).reach, anywhere);
+    }
+
+    #[test]
+    fn under_a_transform_ink_may_show_wherever_some_clip_shows_something() {
+        let window = clip(rect(0.0, 0.0, 100.0, 50.0));
+        let far = Reach::Within(rect(0.0, 500.0, 10.0, 510.0));
+        for (outside, shown) in [
+            (Cull::Open, Some(Reach::Unbounded)),
+            (window, Some(Reach::Unbounded)),
+            // Nothing shows there, so what is drawn under a transform there does not.
+            (Cull::Shut, None),
+        ] {
+            let mut recorded = FragmentReach::new(outside, EDGE, OwnEffects::NONE);
+            recorded.open_transform(&Matrix4::translation(5.0, 0.0, 0.0));
+            recorded.add(far);
+            recorded.close();
+            let mut own = FragmentReach::new(outside, EDGE, turned_by_itself());
+            own.add(far);
+            for fragment in [recorded, own] {
+                let walked = fragment.finish(false);
+                assert_eq!((walked.reach, walked.shown), (Reach::Unbounded, shown));
+                assert_eq!(
+                    walked.reach.hidden_by(outside),
+                    shown.is_none(),
+                    "the reach a measure answers says the same"
+                );
+            }
         }
     }
 
@@ -681,32 +1343,36 @@ mod tests {
             Reach::Within(rect(-2.0, -2.0, 12.0, 12.0)),
         );
         assert_eq!(Reach::of_run(None), Reach::Nothing);
-        let clip = |rect: Rect<f64>| {
+        let scope = |rect: Rect<f64>, edge: Edge| {
             ScopeReach::of(
                 &FragmentScope::Clip(PaintClip::Rect {
                     rect,
                     behavior: Clip::HardEdge,
                 }),
                 Offset::new(0.0, 5.0),
+                edge,
             )
         };
-        assert_eq!(clip(endless), ScopeReach::Through);
+        assert_eq!(scope(endless, EDGE), ScopeReach::Through);
+        let bounded = rect(0.0, 0.0, 10.0, 10.0);
+        assert_eq!(scope(bounded, Edge::UNMEASURED), ScopeReach::Through);
         assert_eq!(
-            clip(rect(0.0, 0.0, 10.0, 10.0)),
-            ScopeReach::Clipped(rect(0.0, 5.0, 10.0, 15.0)),
+            scope(bounded, EDGE),
+            ScopeReach::Clipped(rect(-1.0, 4.0, 11.0, 16.0)),
         );
     }
 
     #[test]
     fn a_reach_is_kept_up_to_the_limit_and_nothing_is_kept_as_nothing() {
         let child = RenderId::new_gen(1, Generation::FIRST);
-        let far = Cull::Open.clipped_to(rect(-10.0, -10.0, -5.0, -5.0));
+        let far = clip(rect(-10.0, -10.0, -5.0, -5.0));
         let mut cache = ReachCache::default();
         let at_limit = Reach::Within(rect(0.0, 0.0, 10.0, KEPT_LIMIT));
-        cache.keep(child, Offset::ZERO, at_limit);
-        assert!(cache.hidden(child, Offset::ZERO, far, EDGE).is_some());
+        cache.keep_reach(child, Offset::ZERO, at_limit);
+        assert!(cache.hidden(child, Offset::ZERO, far).is_some());
+        assert!(!cache.is_paint_only(child));
         assert_eq!(
-            cache.keep(child, Offset::new(3.0, 4.0), Reach::Nothing),
+            cache.keep_reach(child, Offset::new(3.0, 4.0), Reach::Nothing),
             Reach::Nothing
         );
     }

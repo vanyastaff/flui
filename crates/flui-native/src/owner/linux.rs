@@ -8,17 +8,39 @@
 //! hooks here, which each host's table fills, and names no feature
 //! (ADR-0151 §10).
 
-#[cfg(any(x11_host, wayland_host, all(test, unix)))]
+#[cfg(linux_host)]
+pub(crate) mod ready;
+#[cfg(any(linux_host, all(test, unix)))]
 pub(crate) mod single_instance;
 #[cfg(any(wayland_host, test))]
 pub(crate) mod wayland;
 #[cfg(x11_host)]
 pub(crate) mod x11;
 
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub(crate) use session::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop};
 
-#[cfg(any(wayland_host, x11_host))]
+/// The earlier of two answers to "when next", either of which may be none.
+#[cfg(linux_host)]
+pub(crate) fn earlier<T: Ord>(first: Option<T>, second: Option<T>) -> Option<T> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.min(second)),
+        (first, second) => first.or(second),
+    }
+}
+
+/// `CLOCK_MONOTONIC` now, from its epoch: the clock an X server on this
+/// machine and every compositor known stamp their events on.
+#[cfg(linux_host)]
+pub(crate) fn monotonic() -> std::time::Duration {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    std::time::Duration::new(
+        u64::try_from(now.tv_sec).unwrap_or(0),
+        u32::try_from(now.tv_nsec).unwrap_or(0),
+    )
+}
+
+#[cfg(linux_host)]
 mod session {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -33,6 +55,9 @@ mod session {
     pub(crate) trait LinuxPreferences: SystemPreferenceSource + Send + Sync {
         /// The colour scheme the portal reports.
         fn appearance(&self) -> Brightness;
+
+        /// Whether the machine saves energy.
+        fn saves_energy(&self) -> bool;
     }
 
     /// A Linux loop as the sources of the host's notices reach it.
@@ -66,6 +91,13 @@ mod session {
         pub(crate) fn appearance(&self) -> Brightness {
             self.source()
                 .map_or(Brightness::Light, |source| source.appearance())
+        }
+
+        /// Whether the machine saves energy; not while the source is not
+        /// running.
+        #[cfg(wayland_host)]
+        pub(crate) fn saves_energy(&self) -> bool {
+            self.source().is_some_and(|source| source.saves_energy())
         }
 
         /// The source, while the loop runs.

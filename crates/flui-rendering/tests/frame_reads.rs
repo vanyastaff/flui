@@ -5,6 +5,7 @@
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_objects::{RenderColoredBox, RenderOpacity, RenderPadding};
 use flui_painting::DrawOp;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{Probe, RenderObjectCount, RenderReads, RenderTester, box_node};
 
 /// How many render objects a read of one found.
@@ -38,7 +39,7 @@ fn a_read_of_one_takes_exactly_one_render_object_of_its_type() {
         "two swatches are not one"
     );
     assert_eq!(
-        run.only::<RenderOpacity>().map_err(found),
+        run.only::<Mounted<RenderOpacity>>().map_err(found),
         Err(0),
         "none is not one"
     );

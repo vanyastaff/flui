@@ -89,8 +89,9 @@ const _: () = assert!(size_of::<RecordedOp>() <= 120);
   kept once.
 - `append` moves the other list's payloads after its own and adds that base to each moved op's
   ids; an empty receiver takes both buffers as they are.
-- `clear` drops the payloads before the commands: a payload runs no user code, and a command's
-  destructor that panics still leaves an empty list (ADR-0306 §7).
+- `clear` empties the list first and drops the commands and then the payloads, so a destructor of
+  either that panics (a paragraph's font bytes, a scene's recorded surface) leaves an empty list
+  (ADR-0306 §7).
 - `Path` keeps its shape: unread shapes stay free.
 
 ### Consequences

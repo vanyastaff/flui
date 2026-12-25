@@ -39,7 +39,7 @@ impl FrameReport {
     /// names are the perf baseline's keys, so renaming one is a baseline
     /// change.
     #[must_use]
-    pub fn counters(&self) -> [(&'static str, u64); 20] {
+    pub fn counters(&self) -> [(&'static str, u64); 21] {
         COUNTERS.map(|counter| (counter.key, (counter.read)(self)))
     }
 
@@ -116,7 +116,7 @@ impl ReportSection {
 /// baseline names `flui-rendering`'s perf scenarios hold them under
 /// (`crates/flui-rendering/tests/perf.rs`, `work`), so a moved one is listed
 /// under the pipeline too.
-const PIPELINE_ONLY: [&str; 2] = ["layout_mark_steps", "nodes_acquired"];
+const PIPELINE_ONLY: [&str; 3] = ["layout_mark_steps", "nodes_acquired", "canvases_measured"];
 
 /// One counter of a [`FrameReport`]: its baseline key, the section that
 /// declares it and how it is read.
@@ -135,7 +135,7 @@ impl Counter {
 
 /// Each counter of a [`FrameReport`]: its baseline key, its section and how
 /// it is read, in the order [`FrameReport::counters`] lists them.
-const COUNTERS: [Counter; 20] = {
+const COUNTERS: [Counter; 21] = {
     use ReportSection::{Build, Pipeline, Probes, Scene};
     [
         Counter::new("elements_rebuilt", Build, |r| r.build.elements_built as u64),
@@ -150,6 +150,7 @@ const COUNTERS: [Counter; 20] = {
         Counter::new("layout_roots", Pipeline, |r| r.pipeline.layout_roots),
         Counter::new("nodes_laid_out", Pipeline, |r| r.pipeline.nodes_laid_out),
         Counter::new("nodes_painted", Pipeline, |r| r.pipeline.nodes_painted),
+        Counter::new("nodes_measured", Pipeline, |r| r.pipeline.nodes_measured),
         Counter::new("layers_produced", Pipeline, |r| r.pipeline.layers_produced),
         Counter::new("layers_reused", Pipeline, |r| r.pipeline.layers_reused),
         Counter::new("semantics_nodes_updated", Pipeline, |r| {
@@ -221,6 +222,11 @@ pub struct ProbeReport {
     pub hit_test_nodes_visited: u64,
     /// Paragraphs the text context shaped, a layout its cache held not counted.
     pub paragraphs_shaped: u64,
+    /// Readings of a watched leader in an applied scene, one a
+    /// [`LeaderWatch`](flui_rendering::pipeline::LeaderWatch). No baseline
+    /// key: [`FrameReport::counters`] leaves it out, and a scenario of
+    /// watches asserts it.
+    pub leaders_read: u64,
 }
 
 impl std::ops::AddAssign for ProbeReport {
@@ -228,6 +234,7 @@ impl std::ops::AddAssign for ProbeReport {
         self.render_objects_created += rhs.render_objects_created;
         self.hit_test_nodes_visited += rhs.hit_test_nodes_visited;
         self.paragraphs_shaped += rhs.paragraphs_shaped;
+        self.leaders_read += rhs.leaders_read;
     }
 }
 
@@ -313,6 +320,7 @@ mod tests {
         first.build.elements_unmounted = 2;
         first.pipeline.nodes_laid_out = 1;
         first.probes.hit_test_nodes_visited = 1;
+        first.probes.leaders_read = 3;
         first.scene = scene(1);
         let mut second = FrameReport::default();
         second.build.elements_built = 5;
@@ -325,6 +333,7 @@ mod tests {
         second.build.elements_unmounted = 4;
         second.pipeline.nodes_laid_out = 2;
         second.probes.hit_test_nodes_visited = 2;
+        second.probes.leaders_read = 4;
         second.scene = scene(2);
         first += &second;
         assert_eq!(first.build.elements_built, 9);
@@ -332,6 +341,7 @@ mod tests {
         assert_eq!(first.build.elements_mounted, 4);
         assert_eq!(first.build.elements_unmounted, 6);
         assert_eq!(first.probes.hit_test_nodes_visited, 3);
+        assert_eq!(first.probes.leaders_read, 7);
         assert_eq!(
             first.build.by_reason,
             [
@@ -375,6 +385,7 @@ mod tests {
         p.layout_roots = 6;
         p.nodes_laid_out = 7;
         p.nodes_painted = 8;
+        p.nodes_measured = 21;
         p.layers_produced = 9;
         p.layers_reused = 10;
         p.semantics_nodes_updated = 11;
@@ -384,6 +395,7 @@ mod tests {
             render_objects_created: 14,
             hit_test_nodes_visited: 15,
             paragraphs_shaped: 16,
+            leaders_read: 0,
         };
         report.scene = SceneReport {
             damage_rects: 17,
@@ -402,6 +414,7 @@ mod tests {
                 ("layout_roots", 6),
                 ("nodes_laid_out", 7),
                 ("nodes_painted", 8),
+                ("nodes_measured", 21),
                 ("layers_produced", 9),
                 ("layers_reused", 10),
                 ("semantics_nodes_updated", 11),
@@ -436,6 +449,7 @@ mod tests {
                 render_objects_created: 1,
                 hit_test_nodes_visited: 1,
                 paragraphs_shaped: 1,
+                leaders_read: 0,
             },
             ..FrameReport::default()
         };
@@ -446,6 +460,7 @@ mod tests {
             &mut p.layout_roots,
             &mut p.nodes_laid_out,
             &mut p.nodes_painted,
+            &mut p.nodes_measured,
             &mut p.layers_produced,
             &mut p.layers_reused,
             &mut p.semantics_nodes_updated,
@@ -475,7 +490,7 @@ mod tests {
                 );
             }
         }
-        for key in ["layout_mark_steps", "nodes_acquired"] {
+        for key in ["layout_mark_steps", "nodes_acquired", "canvases_measured"] {
             assert_eq!(
                 FrameReport::section_of(key),
                 Some(ReportSection::Pipeline),
@@ -483,6 +498,31 @@ mod tests {
             );
         }
         assert_eq!(FrameReport::section_of("allocations"), None);
+    }
+
+    /// A frame's phase times are timings: two reports that differ only in
+    /// them list the same baseline counters, so a perf scenario's baseline
+    /// never holds one (ADR-0459 §2).
+    ///
+    /// Red-check: add a key that reads `raster.phases.total_micros()` to
+    /// `counters` and the two lists differ.
+    #[test]
+    fn perf_baselines_ignore_phase_times() {
+        use flui_foundation::{PhaseTime, RasterCounters};
+
+        let report = |micros: u64| {
+            let mut raster = RasterCounters::default();
+            raster.nodes_entered = 3;
+            raster.phases.record = PhaseTime::Micros(micros);
+            raster.phases.submit = PhaseTime::Micros(micros + 1);
+            FrameReport {
+                raster: Some(raster),
+                ..FrameReport::default()
+            }
+        };
+        let (fast, slow) = (report(10), report(9_000));
+        assert_ne!(fast, slow, "the reports differ in their phase times");
+        assert_eq!(fast.counters(), slow.counters());
     }
 
     #[test]
@@ -501,7 +541,7 @@ mod tests {
             counters.region_passes = base + 4;
             counters.recording_cache_hits = base + 5;
             counters.recording_cache_evictions = base + 6;
-            counters.recording_cache_bytes = base + 7;
+            counters.memory.cache = base + 7;
             counters.pipeline_builds = u32::try_from(base + 8).expect("a small test count");
             counters.glyph_atlas_occupancy_permille =
                 u16::try_from(base + 9).expect("a small test count");
@@ -515,7 +555,21 @@ mod tests {
                 .bind_group_binds(base + 15)
                 .draws(base + 16)
                 .texture_copies(base + 17)
-                .clip_masks(base + 18);
+                .clip_masks(base + 18)
+                .multisample_passes(base + 19)
+                .sample_downgrades(base + 20)
+                .texture_creations(base + 21)
+                .bind_group_creations(base + 25)
+                .uploaded_bytes(base + 26)
+                .copied_bytes(base + 27)
+                .resolved_bytes(base + 28);
+            counters.ktx2_levels_decoded = base + 19;
+            counters.ktx2_images_refused = base + 20;
+            counters.color_glyphs_unplaced = base + 21;
+            counters.scene3d_viewports_clamped = base + 22;
+            counters.svg_glyphs_drawn_as_fallback = base + 23;
+            counters.dashed_strokes_drawn_solid = base + 24;
+            counters.shader_images_missing = base + 25;
             counters
         };
 
@@ -548,7 +602,8 @@ mod tests {
         expected.region_passes = 104 + 4;
         expected.recording_cache_hits = 105 + 5;
         expected.recording_cache_evictions = 106 + 6;
-        expected.recording_cache_bytes = 107;
+        // A memory snapshot: the later report's, not the sum.
+        expected.memory.cache = 7;
         expected.pipeline_builds = 108 + 8;
         expected.glyph_atlas_occupancy_permille = 109;
         expected.texture_atlas_occupancy_permille = 110;
@@ -560,7 +615,21 @@ mod tests {
             .bind_group_binds(115 + 15)
             .draws(116 + 16)
             .texture_copies(117 + 17)
-            .clip_masks(118 + 18);
+            .clip_masks(118 + 18)
+            .multisample_passes(119 + 19)
+            .sample_downgrades(120 + 20)
+            .texture_creations(121 + 21)
+            .bind_group_creations(125 + 25)
+            .uploaded_bytes(126 + 26)
+            .copied_bytes(127 + 27)
+            .resolved_bytes(128 + 28);
+        expected.ktx2_levels_decoded = 119 + 19;
+        expected.ktx2_images_refused = 120 + 20;
+        expected.color_glyphs_unplaced = 121 + 21;
+        expected.scene3d_viewports_clamped = 122 + 22;
+        expected.svg_glyphs_drawn_as_fallback = 123 + 23;
+        expected.dashed_strokes_drawn_solid = 124 + 24;
+        expected.shader_images_missing = 125 + 25;
         assert_eq!(first.raster, Some(expected));
         assert_eq!(first.gpu_time, Some(Duration::from_micros(425)));
 

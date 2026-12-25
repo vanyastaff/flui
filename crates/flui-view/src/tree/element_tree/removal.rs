@@ -1,5 +1,7 @@
 //! Removal and unmount of subtrees, including the inherited-dependency and unmount-hook bookkeeping they run.
 
+use flui_foundation::generation::Release;
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_foundation::{ElementId, RenderId};
 
 use super::render_children::{RenderRelocation, collect_render_frontier, detach_render_relocation};
@@ -65,32 +67,6 @@ impl RemovalScratch {
 }
 
 impl ElementTree {
-    /// Remove `dependent` from the forward maps of the exact providers owned
-    /// by the reverse index.
-    fn release_inherited_providers(
-        &mut self,
-        dependent: ElementId,
-        providers: impl IntoIterator<Item = ElementId>,
-    ) {
-        for provider in providers {
-            if let Some(node) = self.get_mut(provider)
-                && let Some(accessor) = node.element_mut().as_inherited_mut()
-            {
-                accessor.remove_dependent(crate::context::CrateToken::new(), dependent);
-            }
-        }
-    }
-
-    /// Release active inherited edges at the start of a temporary detach.
-    pub(super) fn deactivate_inherited_dependencies(
-        &mut self,
-        dependent: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) {
-        let providers = owner.deactivate_inherited_dependent(dependent);
-        self.release_inherited_providers(dependent, providers);
-    }
-
     /// Run the unmount hooks `id`'s state registered, right after its
     /// `dispose`; the first panic among them is recorded as the element's
     /// `dispose` failure.
@@ -115,16 +91,10 @@ impl ElementTree {
         owner.push_recovered_panic(panic);
         flui_foundation::panic::discard_payload(payload);
     }
-    /// Release every inherited edge and lifecycle marker on permanent teardown.
-    fn unmount_inherited_dependencies(
-        &mut self,
-        dependent: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) {
-        let providers = owner.unmount_inherited_dependent(dependent);
-        self.release_inherited_providers(dependent, providers);
+    /// Forget what the element read and held, now that it leaves for good.
+    fn release_reads(dependent: ElementId, owner: &mut crate::ElementOwner<'_>) {
+        owner.inherited_dependencies.unmount(dependent);
         owner.clear_pending_dependency_change(dependent);
-        owner.release_reactive(dependent);
         // A keep-alive lease normally releases through its own `Drop` when the
         // holder's state drops. An element can be torn down without that
         // happening in the same step, and a stranded holder would keep
@@ -135,6 +105,8 @@ impl ElementTree {
         // held child any more. A hold is resolved from its holder when eviction
         // asks, so an unmounted child simply stops being resolved to.
         owner.keep_alive.forget_holder(dependent);
+        // Last: a signal value of the element is dropped here, and may panic.
+        owner.release_reactive(dependent);
     }
 
     /// Appends `id`'s complete owned child graph to `out`, in child order:
@@ -263,11 +235,14 @@ impl ElementTree {
             };
             if let Some(parent_id) = former_parent {
                 if let Some(parent) = self.get_mut(parent_id) {
-                    parent.child_ids.retain(|child_id| *child_id != id);
+                    parent.release_child(id);
                 }
                 self.mark_render_reorder_needed_for(parent_id);
             }
-            detach_render_relocation(&mut relocation);
+            // The parent has given the child up, so a `detach` or a wake of the
+            // host that panics goes on once the child waits to be finalized.
+            // It cannot be retaken meanwhile: it has no token to attach.
+            let detached = catch(|| detach_render_relocation(&mut relocation));
             self.deactivate_subtree(id, owner);
             if let Some(token) = relocation.detached_render_subtrees {
                 owner.push_inactive_with_detached_render_subtrees(id, depth, token);
@@ -286,6 +261,9 @@ impl ElementTree {
                 key = ?self.nodes[index].registered_global_key,
                 "ElementTree::remove soft-removed keyed element into inactive queue"
             );
+            if let Err(caught) = detached {
+                caught.raise();
+            }
 
             // Soft-remove yields no owned node — the caller doesn't
             // get the element back.
@@ -295,29 +273,55 @@ impl ElementTree {
         // Refuse an exhausted identity before lifecycle, dependency or slot changes.
         let next_generation = self.next_generation(index);
 
-        // Eager path for un-keyed elements. Drop any stale
-        // `did_change_dependencies` flag — the dependent
-        // leaves the active tree before its rebuild ever runs.
-        self.unmount_inherited_dependencies(id, owner);
-        self.nodes[index].element_mut().unmount(owner);
-        self.run_unmount_hooks(index, id, owner);
+        // Eager path for un-keyed elements.
+        self.unmount_and_free(index, id, next_generation, owner, true, FirstPanic::new())
+    }
 
-        // ADR-0040: `Element::unmount` ran and the slot is about to free —
-        // one of the two primitives every unmount path bottoms out in.
-        crate::owner::emit_observation(owner.tree_observer, |o| {
-            o.element_unmounted(&flui_foundation::observe::ElementUnmounted::new(id));
-        });
+    /// Unmount the live element `id` of slot `index` and free the slot: the end
+    /// of every removal, which `failure` does not stop.
+    ///
+    /// # Panics
+    ///
+    /// Raises the first panic of a destructor or an unmount hook of the
+    /// application, `failure` before any here, once the element has left the
+    /// tree.
+    fn unmount_and_free(
+        &mut self,
+        index: usize,
+        id: ElementId,
+        next_generation: Release,
+        owner: &mut crate::ElementOwner<'_>,
+        announce: bool,
+        mut failure: FirstPanic,
+    ) -> Option<ElementNode> {
+        // Drops any stale `did_change_dependencies` flag as well: the dependent
+        // leaves the tree before its rebuild ever runs.
+        failure.contain(|| Self::release_reads(id, owner));
+        failure.contain(|| self.nodes[index].element_mut().unmount(owner));
+        failure.contain(|| self.run_unmount_hooks(index, id, owner));
+        if announce {
+            // ADR-0040: `Element::unmount` ran and the slot is about to free.
+            failure.contain(|| {
+                crate::owner::emit_observation(owner.tree_observer, |o| {
+                    o.element_unmounted(&flui_foundation::observe::ElementUnmounted::new(id));
+                });
+            });
+        }
 
         let node = self.nodes.remove(index);
         self.dirty_render_order.remove(id);
         owner.element_counts.unmounted_one();
-        // The nonfallible commit follows the preflight above.
+        // The nonfallible commit follows the preflight of the caller.
         self.generations.commit(next_generation);
-
         if self.root == Some(id) {
             self.root = None;
         }
 
+        if failure.is_held() {
+            failure.retire(node);
+            failure.resume();
+            return None;
+        }
         Some(node)
     }
 
@@ -369,6 +373,11 @@ impl ElementTree {
     /// paid only for an un-keyed root; a keyed root is O(1). The buffers are
     /// the tree's [`RemovalScratch`], so a removal no larger than one before
     /// it allocates nothing.
+    ///
+    /// # Panics
+    ///
+    /// Raises the first panic of a destructor the removal ran, once the whole
+    /// subtree has left the tree.
     pub(crate) fn remove_subtree(
         &mut self,
         id: ElementId,
@@ -436,14 +445,23 @@ impl ElementTree {
         // The subtree's render objects leave the tree with their topmost one
         // (`PipelineCell::with_teardown`): every element below still finds its
         // own render object present when it unmounts.
+        let mut failure = FirstPanic::new();
         match self.teardown_members(subtree, render_members) {
-            Some(pipeline) => pipeline.with_teardown(render_members, || {
-                self.unmount_snapshot(id, owner, mode, subtree, keyed_descendants);
-            }),
-            None => self.unmount_snapshot(id, owner, mode, subtree, keyed_descendants),
+            Some(pipeline) => {
+                let mut teardown = FirstPanic::new();
+                teardown.contain(|| {
+                    pipeline.with_teardown(render_members, || {
+                        failure =
+                            self.unmount_snapshot(id, owner, mode, subtree, keyed_descendants);
+                    });
+                });
+                failure.absorb(teardown);
+            }
+            None => failure = self.unmount_snapshot(id, owner, mode, subtree, keyed_descendants),
         }
         scratch.reset();
         self.removal_scratch = scratch;
+        failure.resume();
     }
 
     /// The pipeline whose teardown `subtree`'s render objects leave the tree
@@ -479,6 +497,10 @@ impl ElementTree {
     /// The teardown of a snapshot [`remove_subtree`](Self::remove_subtree)
     /// took: the keyed descendants soft-removed, then every other element
     /// freed deepest first, the root last.
+    ///
+    /// A panic on the way, of a state's destructor or of a retired sparse
+    /// child's, stops nothing: the first is handed back once every element has
+    /// left.
     fn unmount_snapshot(
         &mut self,
         id: ElementId,
@@ -486,39 +508,66 @@ impl ElementTree {
         mode: SubtreeRemoval,
         subtree: &[ElementId],
         keyed_descendants: &[ElementId],
-    ) {
+    ) -> FirstPanic {
+        let mut failure = FirstPanic::new();
         // Soft-remove the keyed descendants BEFORE their ancestors are freed,
         // so `remove`'s unlink-from-parent and render detach run against a
         // tree that is still intact. No keyed node here is an ancestor of
         // another — the walk never descended past one — so the order among
         // them does not matter.
-        for &keyed in keyed_descendants {
-            self.remove(keyed, owner);
-        }
-        self.retire_sparse_children(subtree, owner.child_manager_registry);
+        let mut keyed = keyed_descendants.iter();
+        while failure
+            .contain(|| {
+                for &keyed in keyed.by_ref() {
+                    self.remove(keyed, owner);
+                }
+            })
+            .is_none()
+        {}
+        failure.contain(|| self.retire_sparse_children(subtree, owner.child_manager_registry));
 
         // Free descendants deepest-first -- `subtree[0]` is the root itself
         // (removed below, last); iterating the rest in reverse visits each
         // descendant after all of ITS OWN descendants, so a nested unmount
         // hook (e.g. a `MouseRegion` two levels down) always still finds its
         // own render object present.
-        for &descendant in subtree[1..].iter().rev() {
-            self.remove_finalized(descendant, owner);
-        }
+        failure.absorb(self.remove_finalized_in_reverse(&subtree[1..], owner));
         // The root goes out by the same rule as the rest of the subtree.
         // Under `Finalize` nothing survives — a keyed root soft-removed here
         // would sit in the inactive queue with no frame coming to drain it,
         // which is the leak this mode exists to prevent; and a root removed
         // because its own update panicked must never be retakeable, or the
         // half-configured render object resurfaces on the next retake.
-        match mode {
-            SubtreeRemoval::Finalize => {
-                self.remove_finalized(id, owner);
-            }
-            SubtreeRemoval::DeactivateKeyed => {
-                self.remove(id, owner);
-            }
-        }
+        failure.contain(|| {
+            drop(match mode {
+                SubtreeRemoval::Finalize => self.remove_finalized(id, owner),
+                SubtreeRemoval::DeactivateKeyed => self.remove(id, owner),
+            });
+        });
+        failure
+    }
+
+    /// [`remove_finalized`](Self::remove_finalized) each of `elements`, which
+    /// lists parents before their children, from the last to the first.
+    ///
+    /// A destructor that panics on the way stops nothing: the first panic is
+    /// handed back once every element has left.
+    pub(crate) fn remove_finalized_in_reverse(
+        &mut self,
+        elements: &[ElementId],
+        owner: &mut crate::ElementOwner<'_>,
+    ) -> FirstPanic {
+        let mut failure = FirstPanic::new();
+        let mut pending = elements.iter().rev();
+        while failure
+            .contain(|| {
+                for &id in pending.by_ref() {
+                    self.remove_finalized(id, owner);
+                }
+            })
+            .is_none()
+        {}
+        failure
     }
 
     /// Fully remove an element that has already been unmounted (e.g.
@@ -581,39 +630,16 @@ impl ElementTree {
         // BEFORE `unmount` so the registry doesn't briefly resolve to
         // a partially-unmounted element. A key another element has taken
         // since (a replacement of another view type mounted while this one
-        // waited in the inactive queue) stays with that element.
-        if let Some(key) = self.nodes[index].registered_global_key.take()
-            && owner
-                .element_for_global_key(key.as_ref())
-                .is_none_or(|holder| holder == id)
-        {
-            owner.unregister_global_key(key.as_ref());
-        }
-
-        // Drop any stale `did_change_dependencies` flag —
-        // the dependent leaves the tree before its rebuild ever runs.
-        self.unmount_inherited_dependencies(id, owner);
-        self.nodes[index].element_mut().unmount(owner);
-        self.run_unmount_hooks(index, id, owner);
-
-        // ADR-0040: the second of the two unmount primitives (finalize
-        // drains, subtree evictions, root detach all bottom out here).
-        if announce {
-            crate::owner::emit_observation(owner.tree_observer, |o| {
-                o.element_unmounted(&flui_foundation::observe::ElementUnmounted::new(id));
+        // waited in the inactive queue) stays with that element, and one this
+        // element took from another that still stands goes back to it.
+        let mut failure = FirstPanic::new();
+        if let Some(key) = self.nodes[index].registered_global_key.take() {
+            failure.contain(|| {
+                owner.unregister_global_key(key.as_ref(), id);
+                drop(key);
             });
         }
 
-        let node = self.nodes.remove(index);
-        self.dirty_render_order.remove(id);
-        owner.element_counts.unmounted_one();
-        // The nonfallible commit follows the preflight above.
-        self.generations.commit(next_generation);
-
-        if self.root == Some(id) {
-            self.root = None;
-        }
-
-        Some(node)
+        self.unmount_and_free(index, id, next_generation, owner, announce, failure)
     }
 }

@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Superseded-by:** [ADR-0471](ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md)
+  for §1 only (its sentence "A colour glyph keeps its colour image on either route": a colour
+  glyph at rest on the device grid draws at its device size, ADR-0471 §2)
 - **Related:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   (the motion each transform states and the `Ctm` grid the router reads),
   [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md) (§3, the MSDF fields and the
@@ -81,7 +84,8 @@ impl ParagraphRoute {
 
 A run takes `Grid` when the `Ctm` has a `PixelFrame` (its grid is `Direct`: at rest, or moving
 only by translations it carries in whole pixels) whose two scales agree, and the run's device
-size `font_size × scale` is at most `MASK_MAX_DEVICE_SIZE`. Its glyphs are hinted masks placed by
+size `font_size × scale` is at most `MASK_MAX_DEVICE_SIZE`. Its glyphs are hinted masks at that
+size rounded to `GlyphKey::SIZE_STEP`, placed by
 `placed_glyphs` from the frame's whole pixels and the rest frame's fraction, the bits the
 recording key uses (ADR-0425 §3). Every other run takes `Field`: a moving scale, rotation or
 skew, a rotation, skew, reflection or non-uniform scale at rest, a projection, or a device size

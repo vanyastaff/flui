@@ -1,0 +1,882 @@
+use std::sync::Arc;
+
+use parley::fontique::{FallbackKey, GenericFamily, Script};
+
+use super::host_face_cache::CacheState;
+use super::host_faces::{HeldFamily, Registration, read_faces};
+use super::{FontCollection, FontCollectionInner, HostFaceCache};
+use crate::parley_text::ParagraphSpec;
+use crate::text_layout::TextContext;
+use crate::text_layout::fallback_chain::FallbackChain;
+use crate::text_layout::host::{HostData, HostFaces, HostSource};
+use crate::typography::{TextOverflow, TextStyle};
+use flui_foundation::TextDirection;
+
+const ROBOTO: &[u8] = include_bytes!("../../../assets/fonts/Roboto-Regular.ttf");
+const PROBE_MONO: &[u8] = include_bytes!("../../../assets/fonts/probe-mono-100.ttf");
+
+/// A collection holding no face and binding no generic: what
+/// `FontCollection::new` builds without `bundled-fonts`, which this
+/// crate's own tests always enable.
+fn unbundled() -> FontCollection {
+    use parley::fontique::{Collection, CollectionOptions};
+
+    let collection = Collection::new(CollectionOptions {
+        shared: false,
+        system_fonts: false,
+    });
+    FontCollection::over(collection)
+}
+
+/// On a collection that starts with no face, text naming no family
+/// measures in the first registered family that can set Latin text: it
+/// measures nothing before the registration and four of the probe's
+/// one-em `A`s after it. An icon font registered first binds nothing, so
+/// Roboto registered after it still takes the generics and unstyled
+/// `home` measures in Roboto, not as the icon font's ligature. Fails if
+/// registration leaves the generics unbound, or binds them to whichever
+/// family came first.
+mod unbound_generics {
+    use super::{
+        FontCollection, PROBE_MONO, ParagraphSpec, ROBOTO, TextContext, TextDirection, TextStyle,
+        unbundled,
+    };
+
+    const MATERIAL_ICONS: &[u8] = include_bytes!("../../../assets/fonts/MaterialIcons-Regular.ttf");
+
+    fn width(fonts: &FontCollection, text: &str) -> f64 {
+        let spans: Vec<(String, Option<TextStyle>)> = vec![(text.to_owned(), None)];
+        TextContext::new(fonts)
+            .shape(&ParagraphSpec {
+                font_weight_adjustment: 0,
+                spans: &spans,
+                default_style: None,
+                font_size: 20.0,
+                max_width: None,
+                min_width: 0.0,
+                text_align: crate::typography::TextAlign::Start,
+                line_height: None,
+                direction: TextDirection::Ltr,
+                max_lines: None,
+                wrap: true,
+                overflow: crate::typography::TextOverflow::Visible,
+                max_height: None,
+            })
+            .expect("valid fixture shapes")
+            .metrics()
+            .width
+    }
+
+    fn a_registered_text_family_serves_the_generics() {
+        let fonts = unbundled();
+        assert!(
+            width(&fonts, "AAAA").abs() < 1e-3,
+            "no face measures nothing, got {}",
+            width(&fonts, "AAAA")
+        );
+
+        fonts
+            .register_font(PROBE_MONO)
+            .expect("the probe face loads");
+        assert!(
+            (width(&fonts, "AAAA") - 80.0).abs() < 1e-3,
+            "unstyled text measures in the probe, got {}",
+            width(&fonts, "AAAA")
+        );
+    }
+
+    fn an_icon_font_registered_first_leaves_the_generics_to_a_text_face() {
+        let fonts = unbundled();
+        fonts
+            .register_font(MATERIAL_ICONS)
+            .expect("the icon face loads");
+        fonts.register_font(ROBOTO).expect("Roboto loads");
+        let roboto_only = unbundled();
+        roboto_only.register_font(ROBOTO).expect("Roboto loads");
+        let (got, roboto) = (width(&fonts, "home"), width(&roboto_only, "home"));
+        assert!(
+            roboto > 1.0 && (got - roboto).abs() < 1e-3,
+            "unstyled text measures in Roboto ({roboto}), not the icon font, got {got}"
+        );
+    }
+
+    #[test]
+    fn unbound_generics() {
+        let cases: &[(&str, fn())] = &[
+            (
+                "a_registered_text_family_serves_the_generics",
+                a_registered_text_family_serves_the_generics,
+            ),
+            (
+                "an_icon_font_registered_first_leaves_the_generics_to_a_text_face",
+                an_icon_font_registered_first_leaves_the_generics_to_a_text_face,
+            ),
+        ];
+        let failed: Vec<&str> = cases
+            .iter()
+            .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "unbound_generics: failing cases: {failed:?}"
+        );
+    }
+}
+
+const PROBE_SANS: &[u8] = include_bytes!("../../../assets/fonts/probe-sans-400.ttf");
+
+/// A font's bytes with the family names (name IDs 1 and 16) rewritten to
+/// `family` and, when given, the `OS/2` weight class set to `weight`.
+/// Checksums are left stale, which neither fontique nor skrifa checks.
+fn renamed(bytes: &[u8], family: &str, weight: Option<u16>) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let be16 = |data: &[u8], at: usize| usize::from(u16::from_be_bytes([data[at], data[at + 1]]));
+    let table = |data: &[u8], tag: &[u8; 4]| {
+        (0..be16(data, 4))
+            .map(|index| 12 + index * 16)
+            .find(|&record| &data[record..record + 4] == tag)
+            .map(|record| {
+                u32::from_be_bytes([
+                    data[record + 8],
+                    data[record + 9],
+                    data[record + 10],
+                    data[record + 11],
+                ]) as usize
+            })
+            .expect("the probe face has the table")
+    };
+    let name = table(&out, b"name");
+    let storage = name + be16(&out, name + 4);
+    for index in 0..be16(&out, name + 2) {
+        let record = name + 6 + index * 12;
+        if !matches!(be16(&out, record + 6), 1 | 16) {
+            continue;
+        }
+        let encoded: Vec<u8> = if be16(&out, record) == 1 {
+            family.bytes().collect()
+        } else {
+            family.encode_utf16().flat_map(u16::to_be_bytes).collect()
+        };
+        assert!(encoded.len() <= be16(&out, record + 8), "the new name fits");
+        let at = storage + be16(&out, record + 10);
+        out[at..at + encoded.len()].copy_from_slice(&encoded);
+        let length = u16::try_from(encoded.len()).expect("a short name");
+        out[record + 8..record + 10].copy_from_slice(&length.to_be_bytes());
+    }
+    if let Some(weight) = weight {
+        let os2 = table(&out, b"OS/2");
+        out[os2 + 4..os2 + 6].copy_from_slice(&weight.to_be_bytes());
+    }
+    out
+}
+
+/// A font file that is gone by the time the collection reads it is
+/// skipped, and the feed still completes: the other sources are added,
+/// the generics the collection already binds (the bundled Roboto) keep
+/// their binding though the host names another family for them, and the
+/// host's fallback order is installed, ending in the sans-serif family.
+/// Fails if the feed rebinds a bound generic, stops at the missing file,
+/// or skips the fallback order.
+#[test]
+fn a_missing_path_is_skipped_and_the_feed_completes() {
+    const PROBE: &str = "FLUI Probe Mono";
+    let host = HostFaces {
+        sources: vec![
+            HostSource {
+                data: HostData::Path("no/such/dir/ghost-face.ttf".into()),
+                families: vec!["Ghost Family".to_owned()],
+            },
+            HostSource {
+                data: HostData::Blob(Arc::new(PROBE_MONO)),
+                families: vec![PROBE.to_owned()],
+            },
+        ],
+        sans_serif: PROBE.to_owned(),
+        serif: "Ghost Family".to_owned(),
+        monospace: PROBE.to_owned(),
+        cursive: PROBE.to_owned(),
+        fantasy: PROBE.to_owned(),
+        chain: FallbackChain::from_lists(&[PROBE], &[]),
+        system: crate::SystemFallback::none("en-US"),
+    };
+    let mut collection = FontCollectionInner::build(Some(&host), Registration::Direct).collection;
+
+    let probe = collection
+        .family_id(PROBE)
+        .expect("the readable source is fed");
+    let roboto = collection.family_id("Roboto").expect("Roboto is bundled");
+    assert!(collection.family_id("Ghost Family").is_none());
+    for generic in [
+        GenericFamily::SansSerif,
+        GenericFamily::SystemUi,
+        GenericFamily::Monospace,
+        GenericFamily::Serif,
+    ] {
+        assert_eq!(
+            collection.generic_families(generic).collect::<Vec<_>>(),
+            [roboto],
+            "{generic:?} keeps the bundled Roboto"
+        );
+    }
+    assert_eq!(
+        collection
+            .fallback_families(FallbackKey::new(Script::from_bytes(*b"Latn"), None))
+            .collect::<Vec<_>>(),
+        [probe, roboto],
+        "the host's order is installed, ending in the sans-serif family"
+    );
+    assert_eq!(
+        collection
+            .generic_families(GenericFamily::Emoji)
+            .collect::<Vec<_>>(),
+        [probe]
+    );
+}
+
+/// A host source that panics when read is skipped by the off-thread
+/// feed, which goes on: the source after it is fed, the generation rises
+/// once, a context still shapes and a later registration succeeds; a
+/// restart's collection built from the same sources skips it too.
+/// Fails without the trial read: the panic then happens under fontique's
+/// shared lock, which it poisons, so the feed stops there and every
+/// later query or registration on the collection panics, and a restart's
+/// rebuild panics every time. The panic's payload is dropped under containment: its own
+/// destructor panics here, and would end the feed.
+#[test]
+fn a_source_that_panics_is_skipped_and_the_collection_stays_usable() {
+    struct Unreadable;
+    struct Payload;
+
+    impl Drop for Payload {
+        #[expect(clippy::panic, reason = "a payload that panics is part of the failure")]
+        fn drop(&mut self) {
+            panic!("a payload that panics when dropped")
+        }
+    }
+
+    impl AsRef<[u8]> for Unreadable {
+        #[expect(
+            clippy::panic,
+            reason = "a source that panics is the failure under test"
+        )]
+        fn as_ref(&self) -> &[u8] {
+            std::panic::panic_any(Payload)
+        }
+    }
+
+    const PROBE: &str = "FLUI Probe Mono";
+    let host = HostFaces {
+        sources: vec![
+            HostSource {
+                data: HostData::Blob(Arc::new(Unreadable)),
+                families: vec!["Unreadable Family".to_owned()],
+            },
+            HostSource {
+                data: HostData::Blob(Arc::new(PROBE_MONO)),
+                families: vec![PROBE.to_owned()],
+            },
+        ],
+        sans_serif: PROBE.to_owned(),
+        serif: PROBE.to_owned(),
+        monospace: PROBE.to_owned(),
+        cursive: PROBE.to_owned(),
+        fantasy: PROBE.to_owned(),
+        chain: FallbackChain::from_lists(&[PROBE], &[]),
+        system: crate::SystemFallback::none("en-US"),
+    };
+    let (fonts, _unused) = FontCollection::with_host_feed();
+    let before = fonts.generation();
+
+    let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fonts.feed_shared(&host)));
+
+    assert!(fed.is_ok(), "the feed contains the source's panic");
+    assert!(fonts.holds(PROBE), "the source after it is fed");
+    assert_eq!(fonts.generation(), before + 1);
+    let spans: Vec<(String, Option<TextStyle>)> = vec![("Shaped".to_owned(), None)];
+    let width = TextContext::new(&fonts)
+        .shape(&ParagraphSpec {
+            font_weight_adjustment: 0,
+            spans: &spans,
+            default_style: None,
+            font_size: 20.0,
+            max_width: None,
+            min_width: 0.0,
+            text_align: crate::typography::TextAlign::Start,
+            line_height: None,
+            direction: TextDirection::Ltr,
+            max_lines: None,
+            wrap: true,
+            overflow: TextOverflow::Visible,
+            max_height: None,
+        })
+        .expect("valid fixture shapes")
+        .metrics()
+        .width;
+    assert!(width > 1.0, "a context still shapes, got {width}");
+    assert_eq!(fonts.register_font(ROBOTO), Ok(()));
+
+    // A restart's collection is built from the same sources, the one the
+    // feed skipped included, and skips it too.
+    let cache = HostFaceCache::holding(CacheState::Delivered {
+        faces: Arc::new(host),
+        locale: "en-US".to_owned(),
+        answer: None,
+    });
+    let rebuilt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cache.collection()));
+    let (fresh, _order) = rebuilt.expect("the rebuild skips the source that panics");
+    assert!(fresh.holds(PROBE), "the source after it is held");
+}
+
+/// A collection from the cache holds the host's answer the feed kept
+/// (without the bundled faces the feed asks for it after it fed the
+/// faces), and installing it writes the answer's locale. Fails if the
+/// cache drops the answer, so a restart's order loses the host's
+/// fallback.
+#[test]
+fn a_collection_from_the_cache_holds_the_hosts_answer() {
+    const ANSWERED: &str = "x-flui-probe";
+    let host = HostFaces {
+        sources: Vec::new(),
+        sans_serif: String::new(),
+        serif: String::new(),
+        monospace: String::new(),
+        cursive: String::new(),
+        fantasy: String::new(),
+        chain: FallbackChain::from_lists(&[], &[]),
+        system: crate::SystemFallback::none("en-US"),
+    };
+    let cache = HostFaceCache::holding(CacheState::Delivered {
+        faces: Arc::new(host),
+        locale: "en-US".to_owned(),
+        answer: None,
+    });
+    cache.answered(crate::SystemFallback::none(ANSWERED));
+
+    let (_fresh, order) = cache.collection();
+
+    let order = order.expect("a delivered cache hands its order on");
+    assert_eq!(order.locale(), ANSWERED);
+}
+
+/// A host never supplies an icon family FLUI embeds, whether this build
+/// holds that face or not: its "Material Icons" and "CupertinoIcons" are
+/// left out, and a text family beside them is fed. Without the feature
+/// the family is then absent; with it, it holds the embedded face alone.
+/// The families are spelled here, not taken from the feed's own list, so
+/// a name dropped from or misspelt in that list fails its row.
+#[test]
+fn a_host_never_supplies_an_icon_family_flui_embeds() {
+    const PROBE: &str = "FLUI Probe Sans";
+    const ICONS: [(&str, bool); 2] = [
+        ("Material Icons", cfg!(feature = "material-icons")),
+        ("CupertinoIcons", cfg!(feature = "cupertino-icons")),
+    ];
+    let source = |family: &str| HostSource {
+        data: HostData::Blob(Arc::new(renamed(PROBE_SANS, family, None))),
+        families: vec![family.to_owned()],
+    };
+    let host = HostFaces {
+        sources: ICONS
+            .iter()
+            .map(|&(family, _)| source(family))
+            .chain(std::iter::once(source(PROBE)))
+            .collect(),
+        sans_serif: PROBE.to_owned(),
+        serif: PROBE.to_owned(),
+        monospace: PROBE.to_owned(),
+        cursive: PROBE.to_owned(),
+        fantasy: PROBE.to_owned(),
+        chain: FallbackChain::from_lists(&[PROBE], &[]),
+        system: crate::SystemFallback::none("en-US"),
+    };
+    let faces_of = |fonts: &FontCollection, family: &str| {
+        let mut collection = fonts.0.collection.clone();
+        collection
+            .family_id(family)
+            .and_then(|id| collection.family(id))
+            .map_or(0, |family| family.fonts().len())
+    };
+    let fed = FontCollection(Arc::new(FontCollectionInner::build(
+        Some(&host),
+        Registration::Direct,
+    )));
+    assert_eq!(faces_of(&fed, PROBE), 1, "the text family is fed");
+    for (family, embeds) in ICONS {
+        assert_eq!(
+            faces_of(&fed, family),
+            usize::from(embeds),
+            "`{family}` holds the face this build embeds and no host copy"
+        );
+    }
+}
+
+/// A host face joins a held family only when every face of it is one
+/// this build embeds: the bundled Roboto at 400 takes a host Bold, and a
+/// "Roboto" at 400 from other bytes, as an application registers one,
+/// takes none. Fails if a family the application registered opens: the
+/// host's Bold then replaces the application's emboldened Regular.
+#[cfg(feature = "bundled-fonts")]
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the feed's table type, keyed by family names that come from font files"
+)]
+fn only_a_family_this_build_embeds_takes_a_host_face() {
+    use parley::fontique::Blob;
+
+    let held_as = |blob: Blob<u8>| {
+        let mut scratch = parley::fontique::Collection::new(parley::fontique::CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        scratch.register_fonts(blob, None);
+        let family = scratch
+            .family_by_name("Roboto")
+            .expect("the face registers as Roboto");
+        std::collections::HashMap::from([("roboto".to_owned(), HeldFamily::of(family.fonts()))])
+    };
+    let bold = read_faces(&HostData::Blob(Arc::new(renamed(
+        PROBE_SANS,
+        "Roboto",
+        Some(700),
+    ))))
+    .expect("the renamed face reads");
+    assert_eq!(bold.len(), 1, "the probe holds one face");
+    assert!(
+        bold[0].joins(&held_as(Blob::new(Arc::new(crate::fonts::ROBOTO_REGULAR)))),
+        "a host Bold did not join the embedded Roboto"
+    );
+    assert!(
+        !bold[0].joins(&held_as(Blob::new(Arc::new(renamed(
+            PROBE_SANS, "Roboto", None
+        ))))),
+        "a host Bold joined a Roboto the application registered"
+    );
+}
+
+/// A host face joins the bundled Roboto only at SemiBold or heavier with
+/// a weight the bundle lacks, and only once per weight: a host whose
+/// "Roboto" is another face at 300, 400, 500, 700 (twice, from two
+/// files) and as a variable face is fed. "Roboto", sans-serif and a style
+/// naming no family measure "ABoo" (the probe's letters) at 300, 400 and
+/// 500 as on a bundled-only collection, and at 700 on the first host Bold,
+/// not emboldened. Fails if a host face below SemiBold or the variable
+/// copy joins (the light rows then measure in the host face), if the 700
+/// face is skipped (700 then paints the bundled Regular emboldened), or if
+/// the second Bold joins too (it is matched first and 700 measures in it).
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn a_host_face_joins_a_bundled_family_with_a_weight_it_lacks() {
+    use crate::typography::FontWeight;
+
+    const PROBE_VARIABLE: &[u8] = include_bytes!("../../../assets/fonts/probe-variable-wght.ttf");
+    let host = |sources: Vec<Vec<u8>>| HostFaces {
+        sources: sources
+            .into_iter()
+            .map(|bytes| HostSource {
+                data: HostData::Blob(Arc::new(bytes)),
+                families: vec!["Roboto".to_owned()],
+            })
+            .collect(),
+        sans_serif: "Roboto".to_owned(),
+        serif: "Roboto".to_owned(),
+        monospace: "Roboto".to_owned(),
+        cursive: "Roboto".to_owned(),
+        fantasy: "Roboto".to_owned(),
+        chain: FallbackChain::from_lists(&["Roboto"], &[]),
+        system: crate::SystemFallback::none("en-US"),
+    };
+    let every = host(vec![
+        renamed(PROBE_SANS, "Roboto", Some(300)),
+        renamed(PROBE_SANS, "Roboto", None),
+        renamed(PROBE_SANS, "Roboto", Some(500)),
+        renamed(PROBE_SANS, "Roboto", Some(700)),
+        renamed(PROBE_MONO, "Roboto", Some(700)),
+        renamed(PROBE_VARIABLE, "Roboto", None),
+    ]);
+    let first_bold = host(vec![renamed(PROBE_SANS, "Roboto", Some(700))]);
+    let bundled = FontCollection::new();
+    // (width, the weight synthetic bold adds to each run)
+    let shape = |fonts: &FontCollection, family: Option<&str>, weight: FontWeight| {
+        let style = TextStyle::new()
+            .with_font_family_or_inherit(family.map(Into::into))
+            .with_font_weight(weight);
+        let spans: Vec<(String, Option<TextStyle>)> = vec![("ABoo".to_owned(), Some(style))];
+        let layout = TextContext::new(fonts)
+            .shape(&ParagraphSpec {
+                font_weight_adjustment: 0,
+                spans: &spans,
+                default_style: None,
+                font_size: 20.0,
+                max_width: None,
+                min_width: 0.0,
+                text_align: crate::typography::TextAlign::Start,
+                line_height: None,
+                direction: TextDirection::Ltr,
+                max_lines: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
+            })
+            .expect("valid fixture shapes");
+        let emboldened: Vec<u16> = layout
+            .to_shaped()
+            .runs()
+            .map(|run| run.synthesis().embolden_weight)
+            .collect();
+        (layout.metrics().width, emboldened)
+    };
+    let mut failures = Vec::new();
+    for registration in [Registration::Direct, Registration::TrialRead] {
+        let build = |faces: &HostFaces| {
+            FontCollection(Arc::new(FontCollectionInner::build(
+                Some(faces),
+                registration,
+            )))
+        };
+        let (fed, one_bold) = (build(&every), build(&first_bold));
+        for family in [Some("Roboto"), Some("sans-serif"), None] {
+            for weight in [FontWeight::W300, FontWeight::W400, FontWeight::W500] {
+                let (got, want) = (shape(&fed, family, weight), shape(&bundled, family, weight));
+                if (got.0 - want.0).abs() > 1e-6 {
+                    failures.push(format!(
+                        "{registration:?} {family:?} at {weight:?}: {} wide, bundled {}",
+                        got.0, want.0
+                    ));
+                }
+            }
+            let (host_bold, first, bundled_bold) = (
+                shape(&fed, family, FontWeight::W700),
+                shape(&one_bold, family, FontWeight::W700),
+                shape(&bundled, family, FontWeight::W700),
+            );
+            if host_bold.1 != [0]
+                || (host_bold.0 - first.0).abs() > 1e-6
+                || (host_bold.0 - bundled_bold.0).abs() < 1e-3
+            {
+                failures.push(format!(
+                    "{registration:?} {family:?} at 700: {} wide, emboldened by {:?}; \
+                     the first host Bold is {} wide, the bundled Regular emboldened {}",
+                    host_bold.0, host_bold.1, first.0, bundled_bold.0
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Registration adds a face to the collection alone: measurement, paint
+/// and carets all read the layout shaped on it. Driven on a host scan of
+/// the test's own, over a database holding Roboto alone.
+mod registration_contract {
+    use super::FontCollection;
+    use super::{PROBE_MONO, ROBOTO};
+    use crate::text_layout::host::HostFonts;
+
+    const PROBE: &str = "FLUI Probe Mono";
+
+    fn host() -> HostFonts {
+        let mut db = fontdb::Database::new();
+        db.load_font_data(ROBOTO.to_vec());
+        HostFonts::from_database(db, "en-US")
+    }
+
+    /// A face registered on a collection fed from a host scan reaches
+    /// the collection, whose generation rises by one. Fails if
+    /// registration skips the collection.
+    fn a_registration_reaches_the_collection() {
+        let fonts = FontCollection::with_host_fonts(&host());
+        let before = fonts.generation();
+        assert!(!fonts.holds(PROBE));
+
+        assert_eq!(
+            fonts.register_font(PROBE_MONO),
+            Ok(()),
+            "the probe face loads"
+        );
+
+        assert!(fonts.holds(PROBE), "the collection holds the face");
+        assert_eq!(fonts.generation(), before + 1);
+    }
+
+    /// Bytes with no face are refused and move nothing. Fails if a
+    /// refused registration bumps the generation, which would lay out
+    /// every UI runtime's text again for nothing.
+    fn bytes_with_no_face_are_refused() {
+        let fonts = FontCollection::with_host_fonts(&host());
+        let before = fonts.generation();
+
+        for bytes in [&b"not a font"[..], &[]] {
+            assert!(fonts.register_font(bytes).is_err());
+            assert!(FontCollection::check_font(bytes).is_err());
+        }
+
+        assert_eq!(fonts.generation(), before);
+    }
+
+    /// The probe face with its `cmap` table hidden (its tag renamed in
+    /// the table directory): it parses as a font, but fontique finds no
+    /// family in it.
+    fn probe_without_cmap() -> Vec<u8> {
+        let mut bytes = PROBE_MONO.to_vec();
+        let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        let record = (0..tables)
+            .map(|table| 12 + table * 16)
+            .find(|&record| &bytes[record..record + 4] == b"cmap");
+        assert!(record.is_some(), "the probe face has a cmap table");
+        if let Some(record) = record {
+            bytes[record] = b'z';
+        }
+        bytes
+    }
+
+    /// Bytes that parse as a font but hold no family the collection can
+    /// measure are refused, by `check_font` too, and move nothing.
+    fn bytes_with_no_family_are_refused() {
+        let fonts = FontCollection::with_host_fonts(&host());
+        let before = fonts.generation();
+        let bytes = probe_without_cmap();
+
+        assert!(FontCollection::check_font(&bytes).is_err());
+        assert!(fonts.register_font(bytes).is_err());
+
+        assert!(!fonts.holds(PROBE));
+        assert_eq!(fonts.generation(), before);
+    }
+
+    /// A collection fed from no host scan registers too.
+    fn a_bundled_only_collection_registers() {
+        let fonts = FontCollection::new();
+
+        assert_eq!(
+            fonts.register_font(PROBE_MONO),
+            Ok(()),
+            "the probe face loads"
+        );
+
+        assert!(fonts.holds(PROBE));
+        assert_eq!(fonts.generation(), 1);
+    }
+
+    #[test]
+    fn registration_contract() {
+        let cases: &[(&str, fn())] = &[
+            (
+                "a_registration_reaches_the_collection",
+                a_registration_reaches_the_collection,
+            ),
+            (
+                "bytes_with_no_face_are_refused",
+                bytes_with_no_face_are_refused,
+            ),
+            (
+                "bytes_with_no_family_are_refused",
+                bytes_with_no_family_are_refused,
+            ),
+            (
+                "a_bundled_only_collection_registers",
+                a_bundled_only_collection_registers,
+            ),
+        ];
+        let failed: Vec<&str> = cases
+            .iter()
+            .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "registration_contract: failing cases: {failed:?}"
+        );
+    }
+}
+
+/// The family rule (`resolve_families`) over what a collection holds,
+/// and what it keeps out of a shaped run (ADR-0505).
+mod family_resolution {
+    use std::sync::Arc;
+
+    use parley::fontique::{Blob, Collection, CollectionOptions};
+
+    use super::ROBOTO;
+    use super::{FontCollection, FontCollectionInner, Registration, TextContext};
+    use crate::parley_text::{ParagraphSpec, holds_exactly};
+    use crate::text_layout::fallback_chain::FallbackChain;
+    use crate::text_layout::font_resolve::{Family, resolve_families};
+    use crate::text_layout::host::{HostData, HostFaces, HostSource};
+    use crate::typography::{FontFamilyName, TextStyle};
+    use flui_foundation::TextDirection;
+
+    const MATERIAL_ICONS: &[u8] = include_bytes!("../../../assets/fonts/MaterialIcons-Regular.ttf");
+    /// Maps only `U+0020`, at 1.3 em, as family `FLUI Decoy Emoji` with
+    /// "Emoji" in its PostScript name (`tools/decoy-face/generate.py`).
+    const DECOY_WIDE_SPACE: &[u8] = include_bytes!("../../../assets/fonts/decoy-wide-space.ttf");
+
+    /// A collection holding exactly `faces`.
+    fn holding(faces: &[&'static [u8]]) -> Collection {
+        let mut collection = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        for bytes in faces {
+            collection.register_fonts(Blob::new(Arc::new(*bytes)), None);
+        }
+        collection
+    }
+
+    fn chained(family: &str, chain: &[&str]) -> TextStyle {
+        TextStyle::new()
+            .with_font_family(family)
+            .with_font_family_fallback(chain)
+    }
+
+    /// The families each style is shaped with, in order: those of its own name and its chain
+    /// that are held or generic. A held family that sets no Latin (Material Icons) keeps its
+    /// chain behind it, and so does a generic; absent names, and a held family spelled in
+    /// another case, are left out. A style of which nothing is held has the sans-serif
+    /// generic, and one that names no family has it ahead of its chain.
+    fn a_style_resolves_by_the_family_rule() {
+        let mut collection = holding(&[ROBOTO, MATERIAL_ICONS]);
+        let (roboto, icons) = (
+            FontFamilyName::from("Roboto"),
+            FontFamilyName::from("Material Icons"),
+        );
+        let (roboto, icons) = (Family::Name(&roboto), Family::Name(&icons));
+        let unnamed = TextStyle::new().with_font_family_fallback(["Absent", "Material Icons"]);
+        let rows: [(TextStyle, &[Family<'_>]); 11] = [
+            (TextStyle::default(), &[Family::SansSerif]),
+            (unnamed, &[Family::SansSerif, icons]),
+            (chained("Roboto", &[]), &[roboto]),
+            (chained("roboto", &[]), &[Family::SansSerif]),
+            (chained("material icons", &["Material Icons"]), &[icons]),
+            (
+                chained("CupertinoSystemText", &["-apple-system", "Material Icons"]),
+                &[icons],
+            ),
+            (
+                chained(
+                    "CupertinoSystemText",
+                    &["-apple-system", "monospace", "Roboto"],
+                ),
+                &[Family::Monospace, roboto],
+            ),
+            (
+                chained("Nothing Carries This", &["system-ui"]),
+                &[Family::SansSerif],
+            ),
+            (chained("Material Icons", &["Roboto"]), &[icons, roboto]),
+            (
+                chained("serif", &["Material Icons"]),
+                &[Family::Serif, icons],
+            ),
+            (chained("Nothing Carries This", &["Roboto"]), &[roboto]),
+        ];
+        for (style, expected) in rows {
+            let got: Vec<_> = resolve_families(
+                style.font_family(),
+                style.font_family_fallback().as_slice(),
+                |name| holds_exactly(&mut collection, name),
+            )
+            .collect();
+            assert_eq!(got, expected, "{style:?}");
+        }
+    }
+
+    /// A style naming a family the collection lacks never takes its space
+    /// from an emoji face (issue #927). On a collection fed from a host
+    /// whose only listed fallback family is its emoji face (the host
+    /// shape of issue #927), ahead of Roboto, `"Ao Bo"`
+    /// styled `CupertinoSystemText` shapes letters and space in one face,
+    /// the space under half an em. Fails if the family reaches Parley
+    /// unresolved: Parley then walks the fallback order per cluster, and
+    /// the space, which the decoy maps, lands in it at 1.3 em while the
+    /// letters fall through to Roboto.
+    fn a_missing_family_never_takes_its_space_from_an_emoji_face() {
+        const SIZE: f32 = 32.0;
+        let host = HostFaces {
+            sources: vec![
+                HostSource {
+                    data: HostData::Blob(Arc::new(ROBOTO)),
+                    families: vec!["Roboto".to_owned()],
+                },
+                HostSource {
+                    data: HostData::Blob(Arc::new(DECOY_WIDE_SPACE)),
+                    families: vec!["FLUI Decoy Emoji".to_owned()],
+                },
+            ],
+            sans_serif: "Roboto".to_owned(),
+            serif: "Roboto".to_owned(),
+            monospace: "Roboto".to_owned(),
+            cursive: "Roboto".to_owned(),
+            fantasy: "Roboto".to_owned(),
+            chain: FallbackChain::from_lists(&["FLUI Decoy Emoji"], &[]),
+            system: crate::SystemFallback::none("en-US"),
+        };
+        let fonts = FontCollection(Arc::new(FontCollectionInner::build(
+            Some(&host),
+            Registration::Direct,
+        )));
+        let style = TextStyle::new().with_font_family("CupertinoSystemText");
+        let spans: Vec<(String, Option<TextStyle>)> = vec![("Ao Bo".to_owned(), Some(style))];
+        let paragraph = TextContext::new(&fonts)
+            .shape(&ParagraphSpec {
+                font_weight_adjustment: 0,
+                spans: &spans,
+                default_style: None,
+                font_size: SIZE,
+                max_width: None,
+                min_width: 0.0,
+                text_align: crate::typography::TextAlign::Start,
+                line_height: None,
+                direction: TextDirection::Ltr,
+                max_lines: None,
+                wrap: true,
+                overflow: crate::typography::TextOverflow::Visible,
+                max_height: None,
+            })
+            .expect("valid fixture shapes")
+            .to_shaped();
+        let glyphs: Vec<_> = paragraph
+            .runs()
+            .flat_map(|run| {
+                let face = run.face().key();
+                run.glyphs().iter().map(move |glyph| (face, *glyph))
+            })
+            .collect();
+        assert_eq!(glyphs.len(), 5, "one glyph per character: {glyphs:?}");
+        assert!(
+            glyphs
+                .iter()
+                .all(|(face, glyph)| glyph.id != 0 && *face == glyphs[0].0),
+            "letters and space shape in one face, none as .notdef: {glyphs:?}"
+        );
+        let space_em = (glyphs[3].1.x - glyphs[2].1.x) / SIZE;
+        assert!(
+            space_em < 0.5,
+            "a space of {space_em} em is a foreign face's advance, not a text face's"
+        );
+    }
+
+    #[test]
+    fn family_resolution() {
+        let cases: &[(&str, fn())] = &[
+            (
+                "a_style_resolves_by_the_family_rule",
+                a_style_resolves_by_the_family_rule,
+            ),
+            (
+                "a_missing_family_never_takes_its_space_from_an_emoji_face",
+                a_missing_family_never_takes_its_space_from_an_emoji_face,
+            ),
+        ];
+        let failed: Vec<&str> = cases
+            .iter()
+            .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "family_resolution: failing cases: {failed:?}"
+        );
+    }
+}

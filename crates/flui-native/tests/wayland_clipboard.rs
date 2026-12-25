@@ -24,7 +24,7 @@ mod wayland_clients;
 
 #[cfg(target_os = "linux")]
 mod cases {
-    use std::sync::mpsc;
+    use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
     use flui_native::testing::clipboard::{
@@ -32,7 +32,11 @@ mod cases {
     };
     use flui_native::testing::wayland::selection_offers_concealed_hint;
     use flui_native::{ExpiredClear, ExpiredEntry, Platform as _};
-    use flui_platform::{ClipboardExpiry, ClipboardWrite};
+    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::{
+        ClipboardAsk, ClipboardError, ClipboardExpiry, ClipboardFormat, ClipboardPayloadRead,
+        ClipboardWrite,
+    };
     use flui_testing::window_commands::AdmitAndApply as _;
 
     use super::wayland_clients::{Client, STEP};
@@ -40,6 +44,12 @@ mod cases {
 
     /// The output's size, which the kiosk shell gives every window.
     const OUTPUT: (u16, u16) = (320, 240);
+
+    /// What the second client copies beside its text: markup, and bytes of a
+    /// media type of its own that are no text.
+    const MARKUP: &str = "<b>written</b> by the second";
+    const CUSTOM: &str = "application/x-flui-clipboard-test";
+    const BYTES: [u8; 5] = [0xDE, 0xAD, 0x00, 0xEF, 0x42];
 
     pub(super) fn main() {
         let arguments = libtest_mimic::Arguments::from_args();
@@ -71,7 +81,7 @@ mod cases {
     /// concealed under it; a second, whose window takes the
     /// keyboard, reads the first's selection through the compositor and
     /// writes its own; once the second's window closes and the keyboard is
-    /// back, the first reads the second's text, then writes concealed under
+    /// back, the first reads the second's text and its richer forms, then writes concealed under
     /// that new input and reads it back.
     fn the_selection_crosses_between_clients(session: &Session) {
         // Weston's X11 backend gives its seat's keyboard to a client while its
@@ -114,7 +124,15 @@ mod cases {
             let second = Client::open("second");
             let first_text = read(&second);
             let marked = selection_offers_concealed_hint(&second.platform);
-            write(&second, "written by the second");
+            write_unobserved(
+                &*second.platform.clipboard(),
+                ClipboardWrite::text("written by the second")
+                    .with(TransferPayload::Html(MARKUP.into()))
+                    .with(TransferPayload::Custom {
+                        mime: Mime::new(CUSTOM),
+                        bytes: BYTES.into(),
+                    }),
+            );
             // A turn sends the selection before the window closes.
             second.turn();
             second.window.close_for_cleanup();
@@ -160,16 +178,67 @@ mod cases {
             Some("written by the second"),
             "the first client no longer owns the selection and reads the second's"
         );
+        // The same selection carries its richer forms, each read under its own
+        // type and whole, and the first asked form it offers is the one read.
+        let form = |formats: Vec<ClipboardFormat>| -> ClipboardPayloadRead {
+            first.answer("the rich read", |answer| {
+                first
+                    .platform
+                    .clipboard()
+                    .read(ClipboardAsk::formats_only(formats), answer);
+            })
+        };
+        assert_eq!(
+            form(vec![ClipboardFormat::Media(Mime::new(CUSTOM))]),
+            Ok(Some(TransferPayload::Custom {
+                mime: Mime::new(CUSTOM),
+                bytes: BYTES.into(),
+            }))
+        );
+        assert_eq!(
+            form(vec![
+                ClipboardFormat::Media(Mime::new("image/png")),
+                ClipboardFormat::Html,
+                ClipboardFormat::Text,
+            ]),
+            Ok(Some(TransferPayload::Html(MARKUP.into()))),
+            "no image is offered, and the markup is asked before the text"
+        );
         // Ten reads before the selection's owner answered one are one read
         // of its offer: the four that may wait share its answer, and the
         // rest are refused at once, with no thread waiting on each.
         assert_eq!(
-            first.reads_at_once(10, "written by the second", |answer| {
-                first.platform.clipboard().read_text(answer);
-            }),
+            first.reads_at_once(
+                10,
+                |text: &Arc<str>| &**text == "written by the second",
+                |answer| {
+                    first.platform.clipboard().read_text(answer);
+                }
+            ),
             (4, 6),
             "(answered, refused)"
         );
+        // Reads by format share a read the same way, and one held to other
+        // limits is another read, answered for itself.
+        let ask = |max_bytes| {
+            let formats = vec![ClipboardFormat::Text];
+            ClipboardAsk::new(formats, TransferLimits::default().with_max_bytes(max_bytes))
+        };
+        assert_eq!(
+            first.reads_at_once(
+                10,
+                |payload| matches!(payload, TransferPayload::Text(text) if text == "written by the second"),
+                |answer| first.platform.clipboard().read(ask(21), answer),
+            ),
+            (4, 6),
+            "(answered, refused) by format"
+        );
+        assert!(matches!(
+            first.answer("the read past its limit", |answer| {
+                first.platform.clipboard().read(ask(20), answer);
+            }),
+            Err(ClipboardError::TooLarge)
+        ));
         // The scenario every host runs: a concealed write pastes back and
         // stays out of the history (ADR-0152 §6). It runs under the input
         // the keyboard's return brought: Weston drops a selection set under

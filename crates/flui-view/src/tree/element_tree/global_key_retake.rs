@@ -1,15 +1,17 @@
 //! `GlobalKey` registration at mount time and the retake of an existing element that owns the key.
 
+use flui_foundation::panic::catch;
 use flui_foundation::{ElementId, ViewKey};
 
 use crate::owner::LifecycleHook;
 use crate::view::View;
 
-use super::super::containment::{ChildHookPanic, contain_window};
+use super::super::containment::{ChildHookPanic, contain_cleanup, contain_window};
 use super::render_children::{
-    attach_render_relocation, detach_render_relocation, preflight_render_relocation,
+    RenderRelocation, attach_render_relocation, detach_render_relocation,
+    preflight_render_relocation,
 };
-use super::{ElementNode, ElementTree, InsertedChild};
+use super::{ElementNode, ElementTree, InsertedChild, SubtreeRemoval};
 
 // ============================================================================
 // GlobalKey helpers
@@ -52,8 +54,8 @@ pub(super) fn global_key_of(view: &dyn View) -> Option<&dyn ViewKey> {
 ///
 /// A holder of another type that stays live is a duplicate all the same: the
 /// frame boundary's reservation check reports it. The holder's finalization
-/// leaves the key with the new element (`remove_finalized_inner` unregisters
-/// only a key still registered to the element it disposes).
+/// leaves the key with the new element, and the new element's gives the key
+/// back to a holder that still stands (`GlobalKeyRegistry`).
 pub(super) fn register_global_key_with_collision_check(
     tree: &ElementTree,
     owner: &mut crate::ElementOwner<'_>,
@@ -99,9 +101,9 @@ fn is_another_type(tree: &ElementTree, existing: ElementId, id: ElementId) -> bo
 /// - active candidate under a different parent: forget it from that parent,
 ///   deactivate/activate it, then attach it at the new `(parent, slot)`.
 ///
-/// Returns the migrated `ElementId` on success (or the [`ChildHookPanic`]
-/// its own containment window caught), or `None` when no retakeable element
-/// exists (caller falls back to creating a fresh element).
+/// Answers with the migrated element, the [`ChildHookPanic`] its own
+/// containment window caught, or that no element can be retaken, and the caller
+/// creates a fresh one, which takes the key from the holder the rejection left.
 pub(super) enum GlobalKeyRetake {
     Absent,
     Retaken(ElementId),
@@ -207,12 +209,6 @@ fn retake_inactive_global_key(
     relocation.detached_render_subtrees = owner.remove_inactive(candidate_id);
 
     let parent_depth = tree.get(new_parent).map_or(0, ElementNode::depth);
-    let child_parent_render_id = tree
-        .get(new_parent)
-        .and_then(|node| node.element().child_render_id());
-    let child_sliver_slot = tree
-        .get(new_parent)
-        .and_then(|node| node.element().child_sliver_slot(new_slot));
 
     // Route through the staleness-checked accessor. The candidate came from the
     // live GlobalKey registry and was soft-removed (slot kept, generation NOT
@@ -222,118 +218,15 @@ fn retake_inactive_global_key(
         node.parent = Some(new_parent);
         node.slot = new_slot;
         node.set_depth(parent_depth + 1);
-        node.element_mut()
-            .set_parent_render_id(child_parent_render_id);
-        node.element_mut().set_sliver_slot(child_sliver_slot);
     }
 
-    // The relocation is committed; the element is live and parented here.
-    // Report it now — BEFORE either containment window below, which run
-    // `activate_subtree` and (separately) this retake's own `update`, both
-    // panic sites — so a caller bounding those windows (see
-    // `ChildHookPanic`'s doc) knows to remove THIS element rather than
-    // looking for a node this call never minted.
-    let inserted = InsertedChild::Retaken(candidate_id);
-    let provisional = provisional_child_order(
-        destination.reconciled_prefix,
-        candidate_id,
-        destination.unclaimed_old_slots,
-    );
-
-    // Refresh inherited scopes and descendant depths against `new_parent`
-    // before `activate_subtree` runs: `activate_subtree` schedules inherited
-    // dependents onto the dirty heap at `node.depth()`, so leaving depths stale
-    // until after activation would key relocated descendants shallower than
-    // their moved parent during a mid-drain retake.
-    tree.recompute_subtree_ancestry(candidate_id, owner.child_manager_registry);
-
-    // Containment window: Activate. Reactivates the whole subtree alone. Deactivation released
-    // every inherited edge; the owner schedules `did_change_dependencies`
-    // for nodes that had dependencies so their next build registers
-    // against the new ancestry. A descendant's own `ViewState::activate`
-    // can panic here; a behavior that catches its own (see
-    // `StatefulBehavior::on_activate`) stages it under its own identity
-    // and re-raises, so this still observes the unwind.
-    owner.arm_lifecycle_panic_handoff();
-    if let Err(payload) = contain_window(|| tree.activate_subtree(candidate_id, owner)) {
-        let staged = owner.take_staged_lifecycle_panic();
-        return Some(Err(ChildHookPanic {
-            inserted: Some(inserted),
-            hook: LifecycleHook::Activate,
-            staged,
-            payload,
-        }));
-    }
-    owner.take_staged_lifecycle_panic();
-
-    // Framework code between the two windows, never user code (`BUG:` panics
-    // propagate uncontained; see `ChildHookPanic`'s doc).
-    for &(element_id, _) in &relocation.frontier {
-        tree.reset_ancestor_parent_data(element_id);
-    }
-    tree.synchronize_destination_render_children_for_relocation(
-        new_parent,
-        &provisional,
-        &relocation.frontier,
-    );
-    tree.mark_render_reorder_needed_for(new_parent);
-    attach_render_relocation(&mut relocation);
-
-    // Containment window — Update: the retake's own `update`.
-    let refused = tree.adopt_before_update(candidate_id, view, owner);
-    let node = tree
-        .get_mut(candidate_id)
-        .expect("BUG: a retaken candidate must still be live for its own update");
-    // A refused adopt leaves the element unupdated, as an update in place does (ADR-0394 §2).
-    let update_result = if refused {
-        Ok(())
-    } else {
-        let element = node.element_mut();
-        contain_window(|| element.update(view, owner))
+    let relocated = RelocatedElement {
+        id: candidate_id,
+        from_parent: None,
+        destination,
+        relocation,
     };
-
-    match update_result {
-        Ok(()) => {
-            tracing::debug!(
-                candidate = ?candidate_id,
-                new_parent = ?new_parent,
-                new_slot,
-                "ElementTree::insert retook inactive element for GlobalKey state migration"
-            );
-
-            // Emit ReconcileEvent::Reparent. The element
-            // came from the inactive queue (Lifecycle::Inactive → Active), so
-            // `from_parent: None` per ADV-1 branch case 1 — there is no prior
-            // *active* parent at the moment of reparent; the donor parent
-            // already cleared its slot when it pushed the element into the
-            // inactive queue.
-            super::super::reconcile_event::emit(&super::super::reconcile_event::ReconcileEvent {
-                kind: super::super::reconcile_event::ReconcileEventKind::Reparent,
-                parent: new_parent,
-                child_key: Some(key.key_hash()),
-                slot: new_slot,
-                view_type_id: view.view_type_id(),
-                from_parent: None,
-            });
-
-            // ADR-0040: identity and state survived — a move, never a second mount.
-            crate::owner::emit_observation(owner.tree_observer, |o| {
-                o.element_moved(&flui_foundation::observe::ElementMoved::new(
-                    candidate_id,
-                    new_parent,
-                    new_slot,
-                ));
-            });
-
-            Some(Ok(candidate_id))
-        }
-        Err(payload) => Some(Err(ChildHookPanic {
-            inserted: Some(inserted),
-            hook: LifecycleHook::Update,
-            staged: None,
-            payload,
-        })),
-    }
+    Some(settle_retaken(tree, owner, key, view, relocated))
 }
 
 fn retake_active_global_key(
@@ -404,81 +297,171 @@ fn retake_active_global_key(
     // GlobalKey lives, and the frame boundary reports a genuine duplicate
     // through the reservation ledger. Refusing here would convert that
     // report into a fresh mount and lose it.
-    if let Some(old_parent) = tree.get_mut(from_parent) {
-        if let Some(pos) = old_parent
-            .child_ids
-            .iter()
-            .position(|&child| child == candidate_id)
-        {
-            old_parent.child_ids.remove(pos);
-        } else {
-            tracing::warn!(
-                ?candidate_id,
-                ?from_parent,
-                "active GlobalKey candidate was registered under a parent that no longer lists it"
-            );
-        }
+    if let Some(old_parent) = tree.get_mut(from_parent)
+        && !old_parent.release_child(candidate_id)
+    {
+        tracing::warn!(
+            ?candidate_id,
+            ?from_parent,
+            "active GlobalKey candidate was registered under a parent that no longer lists it"
+        );
     }
     tree.mark_render_reorder_needed_for(from_parent);
-    detach_render_relocation(&mut relocation);
+    if let Err(caught) = catch(|| detach_render_relocation(&mut relocation)) {
+        // The old parent gave the element up, and the new one has nothing to
+        // attach: it is finalized, as an element that fails later in the retake
+        // is.
+        contain_cleanup(|| tree.remove_subtree(candidate_id, owner, SubtreeRemoval::Finalize));
+        caught.raise();
+    }
 
-    let (parent_depth, child_parent_render_id, child_sliver_slot) =
-        tree.get(new_parent).map_or((0, None, None), |node| {
-            (
-                node.depth(),
-                node.element().child_render_id(),
-                node.element().child_sliver_slot(new_slot),
-            )
-        });
-
+    let parent_depth = tree.get(new_parent).map_or(0, ElementNode::depth);
     tree.deactivate_subtree(candidate_id, owner);
     {
         let node = tree.get_mut(candidate_id)?;
         node.parent = Some(new_parent);
         node.slot = new_slot;
         node.set_depth(parent_depth + 1);
-        node.element_mut()
-            .set_parent_render_id(child_parent_render_id);
-        node.element_mut().set_sliver_slot(child_sliver_slot);
     }
 
-    // The relocation is committed; the element is live and parented here.
-    // Report it now — BEFORE either containment window below, which run
-    // `activate_subtree` and (separately) this retake's own `update`, both
-    // panic sites — so a caller bounding those windows (see
-    // `ChildHookPanic`'s doc) knows to remove THIS element rather than
-    // looking for a node this call never minted.
+    let relocated = RelocatedElement {
+        id: candidate_id,
+        from_parent: Some(from_parent),
+        destination,
+        relocation,
+    };
+    Some(settle_retaken(tree, owner, key, view, relocated))
+}
+
+/// An element a retake put under its new parent: its node names the parent,
+/// slot and depth of `destination`, and its subtree is still inactive.
+struct RelocatedElement<'a> {
+    id: ElementId,
+    /// The parent it was taken from, or `None` where it waited in the inactive
+    /// queue, whose elements their parents let go.
+    from_parent: Option<ElementId>,
+    destination: RetakeDestination<'a>,
+    relocation: RenderRelocation,
+}
+
+/// Settle a relocated element under its new parent: activate its subtree,
+/// attach its render objects, update it with `view` and announce the move.
+///
+/// On a panic the element is finalized with its whole subtree: the relocation
+/// is committed, so the parent that gave it up cannot have it back, and a half
+/// updated element must not be retaken again. A panic of one of the two
+/// containment windows comes back, any other goes on.
+fn settle_retaken(
+    tree: &mut ElementTree,
+    owner: &mut crate::ElementOwner<'_>,
+    key: &dyn ViewKey,
+    view: &dyn View,
+    relocated: RelocatedElement<'_>,
+) -> Result<ElementId, ChildHookPanic> {
+    let (candidate_id, from_parent) = (relocated.id, relocated.from_parent);
+    let (new_parent, new_slot) = (relocated.destination.parent, relocated.destination.slot);
     let inserted = InsertedChild::Retaken(candidate_id);
+    let settled = contain_window(|| -> Result<(), ChildHookPanic> {
+        run_retaken_hooks(tree, owner, view, relocated)?;
+
+        // A parent declaring a keyed child has made a claim on that key for
+        // this frame, whether the element was grafted or freshly mounted. The
+        // frame boundary reads the claims back to tell a legal reparent (one
+        // claimant) from a duplicate (two).
+        owner.reserve_global_key(new_parent, candidate_id, key);
+
+        tracing::debug!(
+            candidate = ?candidate_id,
+            ?from_parent,
+            ?new_parent,
+            new_slot,
+            "ElementTree::insert retook the element of a GlobalKey"
+        );
+        super::super::reconcile_event::emit(&super::super::reconcile_event::ReconcileEvent {
+            kind: super::super::reconcile_event::ReconcileEventKind::Reparent,
+            parent: new_parent,
+            child_key: Some(key.key_hash()),
+            slot: new_slot,
+            view_type_id: view.view_type_id(),
+            from_parent,
+        });
+        Ok(())
+    });
+    match settled {
+        Ok(Ok(())) => {}
+        Ok(Err(mut panic)) => {
+            // A staged record names an element of the subtree removed here, which the drain could
+            // no longer find: read its path while it is a node.
+            if let Some(staged) = panic.staged.as_mut() {
+                staged.locate_in(tree);
+            }
+            tree.withdraw_insert(inserted, owner);
+            return Err(panic);
+        }
+        Err(payload) => {
+            tree.withdraw_insert(inserted, owner);
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    // ADR-0040: identity and state survived: a move, never a second mount.
+    crate::owner::emit_observation(owner.tree_observer, |o| {
+        o.element_moved(&flui_foundation::observe::ElementMoved::new(
+            candidate_id,
+            new_parent,
+            new_slot,
+        ));
+    });
+    Ok(candidate_id)
+}
+
+/// The two containment windows of a retake, `Activate` and `Update`, and the
+/// framework code around them, whose panics propagate (see
+/// [`ChildHookPanic`]'s doc).
+fn run_retaken_hooks(
+    tree: &mut ElementTree,
+    owner: &mut crate::ElementOwner<'_>,
+    view: &dyn View,
+    RelocatedElement {
+        id: candidate_id,
+        destination,
+        mut relocation,
+        ..
+    }: RelocatedElement<'_>,
+) -> Result<(), ChildHookPanic> {
+    let new_parent = destination.parent;
     let provisional = provisional_child_order(
         destination.reconciled_prefix,
         candidate_id,
         destination.unclaimed_old_slots,
     );
 
-    // Deactivation above synchronously released dependency edges for the
-    // entire subtree. Refresh inherited scopes and recursive depths against
-    // `new_parent` before `activate_subtree` schedules inherited dependents
-    // onto the dirty heap.
+    // Refresh inherited scopes and descendant depths against `new_parent`
+    // before `activate_subtree` runs: `activate_subtree` schedules inherited
+    // dependents onto the dirty heap at `node.depth()`, so leaving depths stale
+    // until after activation would key relocated descendants shallower than
+    // their moved parent during a mid-drain retake.
     tree.recompute_subtree_ancestry(candidate_id, owner.child_manager_registry);
 
-    // Containment window: Activate. Reactivates the whole subtree alone. A descendant's own
-    // `ViewState::activate` can panic here; a behavior that catches its
-    // own (see `StatefulBehavior::on_activate`) stages it under its own
-    // identity and re-raises, so this still observes the unwind.
+    // Containment window: Activate. Reactivates the whole subtree alone. Deactivation released
+    // every inherited edge; the owner schedules `did_change_dependencies`
+    // for nodes that had dependencies so their next build registers
+    // against the new ancestry. A descendant's own `ViewState::activate`
+    // can panic here; a behavior that catches its own (see
+    // `StatefulBehavior::on_activate`) stages it under its own identity
+    // and re-raises, so this still observes the unwind.
     owner.arm_lifecycle_panic_handoff();
-    if let Err(payload) = contain_window(|| tree.activate_subtree(candidate_id, owner)) {
-        let staged = owner.take_staged_lifecycle_panic();
-        return Some(Err(ChildHookPanic {
-            inserted: Some(inserted),
+    let activated = contain_window(|| tree.activate_subtree(candidate_id, owner));
+    let staged = owner.take_staged_lifecycle_panic();
+    if let Err(payload) = activated {
+        return Err(ChildHookPanic {
+            withdrawn: Some(candidate_id),
             hook: LifecycleHook::Activate,
             staged,
             payload,
-        }));
+        });
     }
-    owner.take_staged_lifecycle_panic();
 
-    // Framework code between the two windows, never user code (`BUG:` panics
-    // propagate uncontained; see `ChildHookPanic`'s doc).
     for &(element_id, _) in &relocation.frontier {
         tree.reset_ancestor_parent_data(element_id);
     }
@@ -490,55 +473,19 @@ fn retake_active_global_key(
     tree.mark_render_reorder_needed_for(new_parent);
     attach_render_relocation(&mut relocation);
 
-    // Containment window — Update: the retake's own `update`.
-    let refused = tree.adopt_before_update(candidate_id, view, owner);
-    let node = tree
-        .get_mut(candidate_id)
-        .expect("BUG: a retaken candidate must still be live for its own update");
-    // A refused adopt leaves the element unupdated, as an update in place does (ADR-0394 §2).
-    let update_result = if refused {
-        Ok(())
-    } else {
-        let element = node.element_mut();
-        contain_window(|| element.update(view, owner))
-    };
-
-    match update_result {
-        Ok(()) => {
-            tracing::debug!(
-                candidate = ?candidate_id,
-                from_parent = ?from_parent,
-                new_parent = ?new_parent,
-                new_slot,
-                "ElementTree::insert moved active GlobalKey element to a new parent"
-            );
-
-            super::super::reconcile_event::emit(
-                &super::super::reconcile_event::ReconcileEvent::reparent(
-                    from_parent,
-                    new_parent,
-                    new_slot,
-                    view.view_type_id(),
-                    key.key_hash(),
-                ),
-            );
-
-            // ADR-0040: cross-parent move of a live element.
-            crate::owner::emit_observation(owner.tree_observer, |o| {
-                o.element_moved(&flui_foundation::observe::ElementMoved::new(
-                    candidate_id,
-                    new_parent,
-                    new_slot,
-                ));
-            });
-
-            Some(Ok(candidate_id))
-        }
-        Err(payload) => Some(Err(ChildHookPanic {
-            inserted: Some(inserted),
-            hook: LifecycleHook::Update,
-            staged: None,
-            payload,
-        })),
+    // Containment window: Update, the retake's own `update`. A refused adopt leaves the
+    // element unupdated, as an update in place does (ADR-0394 §2).
+    if tree.adopt_before_update(candidate_id, view, owner) {
+        return Ok(());
     }
+    let element = tree
+        .get_mut(candidate_id)
+        .expect("BUG: a retaken candidate must still be live for its own update")
+        .element_mut();
+    contain_window(|| element.update(view, owner)).map_err(|payload| ChildHookPanic {
+        withdrawn: Some(candidate_id),
+        hook: LifecycleHook::Update,
+        staged: None,
+        payload,
+    })
 }

@@ -24,6 +24,7 @@
 //! owner turn through a `Completion` (ADR-0154 §10).
 
 mod activity_result;
+mod app_links;
 mod completion;
 mod main_thread;
 mod owner;
@@ -31,16 +32,19 @@ mod registrar;
 mod runtime_local;
 #[cfg(any(test, feature = "scripted"))]
 pub mod scripted;
+mod way_back;
 mod window_lifetime;
 mod window_ref;
 
 pub use activity_result::{
     Activity, ActivityBridge, ActivityResult, CapabilityId, DataRefused, HostBridge, IntentFrame,
     InvalidResultKey, JniFrame, MAX_OPEN_REQUESTS, MAX_OPEN_REQUESTS_PER_CAPABILITY,
-    MAX_RESULT_KEY_LEN, RequestKey, ResultCode, ResultIntent, ResultIntentHold, ResultKey,
-    ResultMint, ResultOutcome, ResultRefused, ResultRequest, ResultTicket, ResultTicketHold,
-    ResultToken, ResultTokenMint,
+    MAX_RESULT_KEY_LEN, NOTIFICATION_EXTRA, REQUEST_PERMISSIONS_ACTION, REQUEST_PERMISSIONS_EXTRA,
+    REQUEST_PERMISSIONS_NOT_ASKED, RequestKey, ResultCode, ResultIntent, ResultIntentHold,
+    ResultKey, ResultMint, ResultOutcome, ResultRefused, ResultRequest, ResultTicket,
+    ResultTicketHold, ResultToken, ResultTokenMint,
 };
+pub use app_links::{AppLinkRefused, AppLinkRoute, AppLinks, RunAppLinks, WaitingLinks};
 pub use completion::{Abandoned, Completion, CompletionSource, Resolved, Resolver};
 /// How a handle contains the backend code it calls: a capability crate
 /// depends on this contract alone (ADR-0154 §1), and the code a handle does
@@ -50,12 +54,13 @@ pub use main_thread::{MAX_POSTED_WORK, MainThreadRefused, PostedWork};
 pub use owner::{OwnerJob, OwnerPoster, OwnerRetired, OwnerScope, PendingCompletions};
 pub use registrar::{CapabilityRegistrar, Plugin, RegisteredProvider};
 pub use runtime_local::RuntimeLocals;
+pub use way_back::{ForwardToken, Reachable, WayBack};
 pub use window_lifetime::{WindowCloseWatch, WindowCloser, WindowLifetime};
 pub use window_ref::WindowRef;
 
 use std::rc::Rc;
 
-use crate::Unsupported;
+use crate::{Unsupported, UnsupportedReason};
 
 /// A platform capability: a marker type whose [`Handle`](Self::Handle) a
 /// widget acquires through the seam.
@@ -199,12 +204,38 @@ impl<'a> ProviderContext<'a> {
         self.window.clone()
     }
 
+    /// Opens the application's own links in it, for a service that shows
+    /// something of the application's outside its windows.
+    ///
+    /// # Errors
+    ///
+    /// Why no link would reach the application:
+    /// [`NotDeclared`](UnsupportedReason::NotDeclared) for one that declares
+    /// no link of its own.
+    pub fn app_links(&self) -> Result<AppLinks, UnsupportedReason> {
+        self.host.app_links()
+    }
+
+    /// How the user gets back to an application that shows no window, for a
+    /// service that keeps it within reach.
+    #[must_use]
+    pub fn way_back(&self) -> WayBack {
+        self.host.way_back()
+    }
+
     /// The application's id (ADR-0351), which a desktop portal attributes
     /// requests to and a shell matches the desktop entry by; `None` for an
     /// application that declares none, and for a host that names none.
     #[must_use]
     pub fn app_id(&self) -> Option<flui_foundation::AppId> {
         self.host.app_id()
+    }
+
+    /// The name the application goes by with its user; `None` where no
+    /// application runs, as in a test of one provider.
+    #[must_use]
+    pub fn app_name(&self) -> Option<String> {
+        self.host.app_name()
     }
 }
 

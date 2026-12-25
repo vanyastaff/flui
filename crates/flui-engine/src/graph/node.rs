@@ -13,8 +13,6 @@ pub(crate) struct PassId(pub(crate) u32);
 /// High-level category of a render graph pass, shared across 2D and 3D stages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PassKind {
-    /// Standalone background clear candidate for folding into the next draw pass.
-    ClearOnly,
     /// 2D vector, instanced quad, glyph, cached-image or coverage-mask pass.
     Render2d,
     /// 3D perspective mesh or 2D-in-3D depth-tested pass.
@@ -98,6 +96,4 @@ pub(crate) struct PassNode {
     pub(crate) reads: SmallVec<[TextureHandle; 4]>,
     pub(crate) color_writes: SmallVec<[ColorWriteDecl; 2]>,
     pub(crate) depth_write: Option<DepthWriteDecl>,
-    /// Force execution even if no exported target transitively depends on it.
-    pub(crate) has_side_effects: bool,
 }

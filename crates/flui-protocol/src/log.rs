@@ -2,7 +2,8 @@
 //! the `window.log_entry_added` event; a journal of the `window` subject, ADR-0403 §1 rule 4).
 //!
 //! A FLUI application keeps running through a panic in a view, a callback or a frame: the UI
-//! runtime contains it, drops the frame or substitutes an error view, and reports it (ADR-0281,
+//! runtime contains it, drops the frame, fills the box of a render object whose paint panicked
+//! (ADR-0478) or substitutes an error view, and reports it (ADR-0281,
 //! ADR-0287). Once an agent has been handed the window, each report also takes the next sequence
 //! number of the window's log journal, from 1, and goes out to the window's subscribers as a
 //! `window.log_entry_added` event. The journal holds a bounded number of the latest entries and
@@ -40,6 +41,13 @@ vocabulary! {
         PipelineError => "pipeline_error",
         /// The GPU device was lost; the frame was dropped while the device is rebuilt.
         DeviceLost => "device_lost",
+        /// The GPU refused the frame's work; the frame was dropped and is tried again. `site`
+        /// is what it refused: `out_of_memory`, `validation` or `internal`.
+        GpuFault => "gpu_fault",
+        /// A render object's paint panicked; the frame went on with its box filled and without
+        /// its subtree, until the render object is marked again. `site` is `paint` or
+        /// `layer_update`, `path` the render object and its ancestors.
+        PaintPanic => "paint_panic",
         /// An entry this reader's protocol version does not name.
         #[cfg_attr(feature = "serde", serde(other))]
         Unknown => "unknown",
@@ -67,15 +75,16 @@ pub struct LogEntry {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub message: Option<String>,
-    /// Where it happened: the lifecycle hook (`build`), the frame step (`pipeline`) or the
-    /// sampling stage (`animation`).
+    /// Where it happened: the lifecycle hook (`build`), the frame step (`pipeline`), the paint
+    /// site (`layer_update`), the sampling stage (`animation`) or what the GPU refused
+    /// (`out_of_memory`).
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub site: Option<String>,
     /// For a view's panic, the element path from the view that failed outwards, and where the
-    /// view was created.
+    /// view was created; for a render object's paint panic, the render object and its ancestors.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

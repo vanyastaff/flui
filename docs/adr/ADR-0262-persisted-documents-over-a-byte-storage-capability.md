@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-11-04)
 - **Date:** 2026-10-28
+- **Revised:** 2026-12-23: §1, a copy takes its name by a hard link where there are any; §2, on Unix a
+  write that landed outlasts a loss of power.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   §4's retention of the codec's panic payload only: the payload is dropped.
 - **Related:** [ADR-0259](ADR-0259-close-guard-close-reasons-and-flush-registry.md) (the flush
@@ -90,9 +92,9 @@ impl StorageName {
 
 `publish` accepts the bytes before it returns; a previous value of the same name not yet started is
 replaced and resolves `Superseded`. `copy_aside` copies the stored value to the first free
-`<name>.corrupt-<n>` in its scope, claimed atomically (an exclusive create on files, one
-transaction in IndexedDB), and returns the version of the bytes it copied; `NotFound` when nothing
-is stored. A `StorageName` cannot hold `.`, so no value is ever written over a copy. A bad name in
+`<name>.corrupt-<n>` in its scope, claimed atomically (a hard link on files, or an exclusive create
+where there are none, one transaction in IndexedDB), and returns the version of the bytes it copied;
+`NotFound` when nothing is stored. A `StorageName` cannot hold `.`, so no value is ever written over a copy. A bad name in
 a constant is a compile error. Storage reaches a
 UI runtime as a built-in capability of the seam (ADR-0152), and `LifecycleContext::storage` is
 removed. The directory is `AppConfig::storage_dir`, else the application's identifier
@@ -117,8 +119,8 @@ it over the target with `std::fs::rename`, then syncs the directory on Unix. On 
 `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` with a POSIX-semantics fallback and a long-path-safe path;
 `tempfile`'s `persist` is not used, because it passes a path without the `\\?\` prefix and fails
 past 260 characters. A file is therefore the old whole state or the new one after a crash of the
-process; without `MOVEFILE_WRITE_THROUGH`, a loss of power after "Saved" may bring back the previous
-whole state, never a mix.
+process. After a loss of power it is one of the two as well: the new one on Unix, where the directory
+is synced, and on Windows, without `MOVEFILE_WRITE_THROUGH`, possibly the old one.
 
 `IfUnchanged(base)` takes a short lock on the directory (`.flui-storage.lock`), compares the
 stored version with `base`, and refuses with `Conflict` when another writer replaced it. Where the
@@ -254,7 +256,7 @@ the router's stack restoration; web history, query and fragment belong to ADR-03
   (ADR-0258, ADR-0260).
 - Good, because a second instance gets `Conflict` instead of losing an update, and a share without
   locks is read-only instead of racy.
-- Bad, because "Saved" survives a crash of the process, not a loss of power.
+- Bad, because on Windows "Saved" survives a crash of the process, not always a loss of power.
 - Bad, because the application maintains its own migrations in `decode(version, …)`.
 - Neutral, because a codec panic is reported in the document's status, not as a `CallbackPanic`.
 
@@ -353,6 +355,6 @@ IDs.
 
 ## More information
 
-Revisit §2's durability if a requirement asks "Saved" to survive a loss of power
-(`MOVEFILE_WRITE_THROUGH`, `F_FULLFSYNC`), and §5 if a platform gains a close that can wait for
-some work and not other.
+Revisit §2's durability if a requirement asks "Saved" to survive a loss of power on Windows
+(`MOVEFILE_WRITE_THROUGH`), and §5 if a platform gains a close that can wait for some work and not
+other.

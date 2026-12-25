@@ -8,11 +8,15 @@
 //!   windows that name the UDID, or two that name no UUID when none names it, are refused
 //!   ([`choose_window`], which every host's read goes through).
 //! - **The screen.** The device's screen is a group of that window with the shape of the app's
-//!   window, which fills the screen: in Simulator.app a child of the window or of a group the
-//!   bezel adds around it, in DeviceHub (Xcode 27) a group about seven levels down whose subrole
-//!   is [`SCREEN_SUBROLE`]. No run has recorded either window's tree yet (`docs/gaps.md`), so the
-//!   search holds for both shapes a plain group can take: the screen itself, or a wrapper of a
-//!   [`SCREEN_SUBROLE`] group. It reads the window's chrome first, breadth first within
+//!   window, which fills the screen, or of that window turned a quarter ([`screen_scale`]): in
+//!   Simulator.app a child of the window or of a group the bezel adds around it (not recorded), in
+//!   DeviceHub (Xcode 27.1, the recordings in `tests/ios/`) a group of subrole [`SCREEN_SUBROLE`]
+//!   seven levels down, beside a plain group of its frame that wraps a second one, whose frame
+//!   may be another screen's; DeviceHub keeps a second such view for the device's other screen.
+//!   The search holds for both shapes a plain group can take: the screen itself, or a wrapper of
+//!   a [`SCREEN_SUBROLE`] group. Only a group ([`SCREEN_ROLE`]) is a candidate, so a subrole the
+//!   API fails to answer reads as none on any other element and fails the read on a group
+//!   ([`window_facts`]). It reads the window's chrome first, breadth first within
 //!   [`MAX_SCREEN_DEPTH`] levels, going into every element but a candidate (a group of the app
 //!   window's shape, or a [`SCREEN_SUBROLE`] group); then, with what is left of its budget, it
 //!   goes into each plain candidate to look for a [`SCREEN_SUBROLE`] group under it, never into
@@ -21,9 +25,10 @@
 //!   search's ([`SearchReach`] tells only the chrome's). [`choose_screen`] takes a
 //!   [`SCREEN_SUBROLE`] group wherever it was found, else the shallowest group of the window's
 //!   shape, unless the chrome was cut, by an element gone or by the budget, since a candidate may
-//!   sit in the part not read ([`TreeError::SearchCut`]). The window draws the screen scaled
-//!   (DeviceHub at about three quarters), so an element's frame is placed on the app's window by
-//!   the screen's scale ([`window_rect`]).
+//!   sit in the part not read ([`TreeError::SearchCut`]). An element's frame is placed on the
+//!   app's window from the screen's corner at the screen's scale ([`window_rect`]); DeviceHub
+//!   frames a closed device's screen at the app's own points, and an open device's elements from
+//!   the outer screen's corner, which the lane does not place yet (`docs/gaps.md`).
 //! - **What an element reads as** ([`describe`]): its native role (`AXRole` or
 //!   `AXRole/AXSubrole`), its label (`AXDescription`, else `AXTitle`, else a static text's
 //!   value, the rule the macOS lane shares, `lane::ax::label`), its value, hint (`AXHelp`),
@@ -42,7 +47,9 @@
 //!   announcers, which the app's read leaves out, are left out of the projection when that root
 //!   list was read whole ([`ANNOUNCERS`]).
 //! - **What fits.** An element fits an app node when its native role is the one
-//!   [`roles::native_for`] gives the app node's AccessKit role and toggled state, its label is the
+//!   [`roles::native_for`] gives the app node's AccessKit role and toggled state, or for a text
+//!   input the one a read-only node reads as ([`roles::native_read_only`]), since the app node does
+//!   not say whether it is read-only; its label is the
 //!   app node's name, its enabled and checked states are the app node's, an identifier it carries
 //!   is the app node's, and its frame on the window is the app node's surface rectangle within
 //!   [`BOUNDS_TOLERANCE_POINTS`] on each edge. An element with no frame fits only an app node with
@@ -64,7 +71,7 @@ use std::collections::BTreeSet;
 
 use flui_protocol::error::{ErrorCode, Retry};
 use flui_protocol::geometry::LogicalSize;
-use flui_protocol::tree::{ElementId, Node, Rect, Tree};
+use flui_protocol::tree::{ElementId, Node, Place, Preorder, PreorderWriter, Rect, Tree};
 use flui_protocol::wire::{Checked, Role};
 
 use super::accessibility::{
@@ -87,7 +94,8 @@ pub const BOUNDS_TOLERANCE_POINTS: f64 = 1.5;
 pub const SHAPE_TOLERANCE: f64 = 0.02;
 
 /// The deepest a group may sit in the device's window and still be taken for its screen:
-/// DeviceHub's sat at depth six to eight (Xcode 27.1, as `mgcrea/cupertino` measured it).
+/// DeviceHub's sits at depth seven and eight (Xcode 27.1, `tests/ios/`), as `mgcrea/cupertino`
+/// measured six to eight.
 pub const MAX_SCREEN_DEPTH: usize = 10;
 
 /// The most candidates an ambiguity names.
@@ -262,6 +270,39 @@ pub struct WindowFacts {
     pub frame: Option<PointFrame>,
 }
 
+/// The role of every group the search can take for the screen, plain or marked
+/// ([`SCREEN_SUBROLE`]): an element of any other role is chrome whatever its subrole.
+pub const SCREEN_ROLE: &str = "AXGroup";
+
+/// What the screen search reads of an element of the window, from its `AXRole`, `AXSubrole` and
+/// frame as the API answered each. The subrole decides only whether a group is the marked screen,
+/// so an element that is no group ([`SCREEN_ROLE`]) whose subrole the API fails to answer
+/// ([`ProviderError::Failed`]) reads as having none: DeviceHub's own toolbar buttons answer
+/// `kAXErrorFailure` for it (Xcode 27.1, the recordings in `tests/ios/`). A group's failed
+/// subrole fails, since the group could be the marked screen; so does a subrole that did not
+/// answer or whose element went away, a failed role or frame, whatever the element.
+///
+/// # Errors
+///
+/// The first of `role`, `subrole` and `frame` that failed, but a non-group's failed subrole.
+pub fn window_facts(
+    role: std::result::Result<Option<String>, ProviderError>,
+    subrole: std::result::Result<Option<String>, ProviderError>,
+    frame: std::result::Result<Option<PointFrame>, ProviderError>,
+) -> std::result::Result<WindowFacts, ProviderError> {
+    let role = role?.unwrap_or_default();
+    let subrole = match subrole {
+        Ok(subrole) => subrole,
+        Err(ProviderError::Failed(_)) if role != SCREEN_ROLE => None,
+        Err(error) => return Err(error),
+    };
+    Ok(WindowFacts {
+        role,
+        subrole,
+        frame: frame?,
+    })
+}
+
 /// The windows on screen as the screen search walks them: the Mac's accessibility API, or a
 /// test's window.
 pub trait WindowTree {
@@ -330,12 +371,13 @@ enum SearchRole {
 
 impl SearchRole {
     fn of(facts: &WindowFacts, size: LogicalSize) -> Self {
-        if facts.subrole.as_deref() == Some(SCREEN_SUBROLE) {
+        if facts.role != SCREEN_ROLE {
+            Self::Chrome
+        } else if facts.subrole.as_deref() == Some(SCREEN_SUBROLE) {
             Self::Marked
-        } else if facts.role == "AXGroup"
-            && facts
-                .frame
-                .is_some_and(|frame| screen_scale(frame, size).is_some())
+        } else if facts
+            .frame
+            .is_some_and(|frame| screen_scale(frame, size).is_some())
         {
             Self::Plain
         } else {
@@ -414,7 +456,7 @@ impl<E: Clone> Search<E> {
                 }
                 Err(error) => return Err(tree.failure(error)),
             };
-            if facts.role == "AXGroup"
+            if facts.role == SCREEN_ROLE
                 && let Some(frame) = facts.frame
             {
                 self.groups.push((
@@ -656,16 +698,23 @@ where
 }
 
 /// The scale the window draws a screen of `frame` at for an app window of `size`, when `frame`
-/// has the window's shape: its scale across and down agree within [`SHAPE_TOLERANCE`].
+/// has the window's shape, or the shape of the window turned a quarter: its scale across and down
+/// agree within [`SHAPE_TOLERANCE`]. DeviceHub keeps the screen's group upright when the device
+/// turns, and frames the app's elements from the group's corner in the app's turned window
+/// (Xcode 27.1, `tests/ios/devicehub_controls_turned.json`), so the scale of a turned window's
+/// upright group is the one its elements are drawn at.
 #[must_use]
 pub fn screen_scale(frame: PointFrame, size: LogicalSize) -> Option<f64> {
     if !(frame.is_addressable() && size.width > 0.0 && size.height > 0.0) {
         return None;
     }
-    let across = frame.width / size.width;
-    let down = frame.height / size.height;
-    let scale = across.max(down);
-    (scale.is_finite() && (across - down).abs() <= SHAPE_TOLERANCE * scale).then_some(scale)
+    let shaped = |width: f64, height: f64| {
+        let across = frame.width / width;
+        let down = frame.height / height;
+        let scale = across.max(down);
+        (scale.is_finite() && (across - down).abs() <= SHAPE_TOLERANCE * scale).then_some(scale)
+    };
+    shaped(size.width, size.height).or_else(|| shaped(size.height, size.width))
 }
 
 /// Which of `candidates`, the groups of the window titled `title`, is the device's screen for an
@@ -759,6 +808,21 @@ pub fn choose_screen(
                 .collect(),
         }),
     }
+}
+
+/// The app's window itself on its own device pixels, as `placing` places it: its own extent from
+/// the screen's corner, drawn at the screen's scale, so a turned window keeps its turned shape
+/// where DeviceHub keeps the screen's group upright. `None` for a screen without the window's
+/// shape.
+fn window_bounds(placing: Placing) -> Option<Rect> {
+    let drawn = screen_scale(placing.screen, placing.size)?;
+    let extent = PointFrame::new(
+        placing.screen.x,
+        placing.screen.y,
+        placing.size.width * drawn,
+        placing.size.height * drawn,
+    );
+    window_rect(extent, placing.screen, placing.size, placing.scale)
 }
 
 /// `frame`, an element's frame in the Mac's points, placed on the app's window of `size` at
@@ -877,7 +941,7 @@ pub fn matched_element<'s>(
     identifier: &str,
 ) -> std::result::Result<Option<&'s ScreenElement>, TreeError> {
     let (_, matched) = project(screen, app, placing)?;
-    let Some(node) = element_of(&app.roots, identifier) else {
+    let Some(node) = element_of(&app.nodes, identifier) else {
         return Ok(None);
     };
     Ok(matched
@@ -995,14 +1059,11 @@ fn same_element(found: &ScreenElement, wanted: &ScreenElement) -> bool {
 
 /// The node of `nodes` whose identifier is `identifier`.
 #[must_use]
-pub fn element_of<'a>(nodes: &'a [Node], identifier: &str) -> Option<&'a Node> {
-    nodes.iter().find_map(|node| {
-        if node.identifier.as_deref() == Some(identifier) {
-            Some(node)
-        } else {
-            element_of(&node.children, identifier)
-        }
-    })
+pub fn element_of<'a>(nodes: &'a Preorder<Node>, identifier: &str) -> Option<&'a Node> {
+    nodes
+        .iter()
+        .find(|node| node.identifier.as_deref() == Some(identifier))
+        .map(Place::node)
 }
 
 /// [`read`]'s projection, and the path of the element each matched app node (by its handle)
@@ -1016,11 +1077,12 @@ fn project(
     app: &Tree,
     placing: Placing,
 ) -> std::result::Result<(Tree, Vec<(ElementId, Vec<usize>)>), TreeError> {
-    let Some(app_root) = app.roots.first() else {
+    let Some(app_root) = app.nodes.first() else {
         return Err(TreeError::NoAppTree);
     };
     let mut walk = Walk {
         placing,
+        tree: PreorderWriter::new(),
         tolerance: bounds_tolerance(placing.scale),
         next_id: 1,
         truncated: screen.cut.is_some(),
@@ -1029,38 +1091,41 @@ fn project(
     };
     let (elements, mut path, list_cut) = lifted(screen);
     let mut root = Node::new(walk.next(), app_root.role, "AXGroup".to_owned());
-    root.rect = window_rect(placing.screen, placing.screen, placing.size, placing.scale);
+    root.rect = window_bounds(placing);
     root.identifier.clone_from(&app_root.identifier);
     root.window = app_root.window;
-    let scope = walk.scope(app_root);
-    root.children = walk.children(elements, &mut path, &scope)?;
     // The root's children went unread when the list they come from was cut, or the screen's own
     // list around a lifted container.
     root.children_unread = list_cut.is_some() || screen.children_unread.is_some();
+    let scope = walk.scope(app_root);
+    let mut read = walk.matched_with(elements, &scope)?;
     // The announcers the app's read leaves out: the root's last children of their shape that no
     // app node fits, taken only from the list that holds them (the lifted container's, else the
     // screen's) read whole. A list that ended early ends where the read stopped, not at the
     // announcers; a list with a gap (`Cut::ElementGone`) may have lost an announcer to it, so its
     // last two of that shape need not both be announcers. Either way its last children are kept,
     // and the read is already marked short.
-    let mut left_out = 0;
-    while list_cut.is_none()
-        && left_out < ANNOUNCERS
-        && root
-            .children
-            .last()
-            .is_some_and(|last| last.identifier.is_none() && announcer_shaped(last))
-    {
-        root.children.pop();
-        left_out += 1;
+    if list_cut.is_none() {
+        let announcers = elements
+            .iter()
+            .zip(&read)
+            .rev()
+            .take(ANNOUNCERS)
+            .take_while(|(element, (node, app))| {
+                app.is_none() && element.children.is_empty() && announcer_shaped(node)
+            })
+            .count();
+        read.truncate(read.len() - announcers);
     }
-    Ok((Tree::new(vec![root], walk.truncated), walk.matched))
+    walk.tree.open(root);
+    walk.write(elements, read, &mut path, &scope)?;
+    Ok((Tree::new(walk.tree.finish(), walk.truncated), walk.matched))
 }
 
 /// Whether `node`, an element as [`describe`] reads it, has the shape of an announcer: static
 /// text with no frame on the window.
 fn announcer_shaped(node: &Node) -> bool {
-    node.native_role == "AXStaticText" && node.rect.is_none() && node.children.is_empty()
+    node.native_role == "AXStaticText" && node.rect.is_none()
 }
 
 /// The tolerance of [`BOUNDS_TOLERANCE_POINTS`] in device pixels at `scale`.
@@ -1097,8 +1162,9 @@ fn lifted(screen: &HostScreen) -> (&[ScreenElement], Vec<usize>, Option<Cut>) {
 
 /// Whether the element `os` fits the app node of `candidate`: see the [module docs](self).
 fn fits(candidate: &Candidate<'_>, os: &Node, tolerance: i64) -> bool {
-    let app = candidate.node;
-    os.native_role == candidate.native
+    let app = candidate.node.node();
+    (os.native_role == candidate.native
+        || candidate.read_only.as_deref() == Some(os.native_role.as_str()))
         && os.name.as_deref().unwrap_or_default() == app.name.as_deref().unwrap_or_default()
         && os.disabled == app.disabled
         && checked_agrees(app.checked, os.checked)
@@ -1171,19 +1237,26 @@ fn describe_app(node: &Node) -> String {
 }
 
 /// An app node an element may be matched to, with the native role it would read as, computed
-/// once for the scope.
+/// once for the scope, and the one it would read as read-only where that differs: the wire's
+/// node does not say whether a text input is read-only, so either form fits
+/// ([`roles::read_only_role`]).
 struct Candidate<'n> {
-    node: &'n Node,
+    node: Place<'n, Node>,
     native: String,
+    read_only: Option<String>,
 }
+
+/// An element as [`describe`] reads it, and the app node it fits, if one does.
+type Read<'n> = (Node, Option<Place<'n, Node>>);
 
 /// The projection's walk: where it places elements, the bounds tolerance in device pixels, the
 /// next handle, whether the read or the scope's budget left something unread, the app nodes
 /// already matched, and the path each matched.
 struct Walk {
     placing: Placing,
+    tree: PreorderWriter<Node>,
     tolerance: i64,
-    next_id: u64,
+    next_id: u32,
     truncated: bool,
     used: BTreeSet<ElementId>,
     matched: Vec<(ElementId, Vec<usize>)>,
@@ -1191,54 +1264,73 @@ struct Walk {
 
 impl Walk {
     fn next(&mut self) -> ElementId {
-        let id = ElementId::from_u64(self.next_id)
+        let id = ElementId::nth(self.next_id)
             .expect("BUG: node numbers start at one and stay under the walk's node budget");
         self.next_id += 1;
         id
     }
 
-    /// The descendants of `node`, in document order, as candidates, at most [`MAX_NODES`]: a
-    /// subtree past that is compared in part, which the projection says.
-    fn scope<'n>(&mut self, node: &'n Node) -> Vec<Candidate<'n>> {
-        let mut found = Vec::new();
-        let mut pending: Vec<&'n Node> = node.children.iter().rev().collect();
-        while let Some(next) = pending.pop() {
-            if found.len() >= MAX_NODES {
-                self.truncated = true;
-                break;
-            }
-            found.push(Candidate {
-                node: next,
-                native: roles::native_for(&next.native_role, next.checked.is_some()),
-            });
-            pending.extend(next.children.iter().rev());
+    /// What is below `node`, in document order, as candidates, at most [`MAX_NODES`]: a subtree
+    /// past that is compared in part, which the projection says.
+    fn scope<'n>(&mut self, node: Place<'n, Node>) -> Vec<Candidate<'n>> {
+        let below = node.subtree().skip(1);
+        if below.len() > MAX_NODES {
+            self.truncated = true;
         }
-        found
+        below
+            .take(MAX_NODES)
+            .map(|next| {
+                let toggled = next.checked.is_some();
+                Candidate {
+                    node: next,
+                    native: roles::native_for(&next.native_role, toggled),
+                    read_only: roles::native_read_only(&next.native_role, toggled),
+                }
+            })
+            .collect()
     }
 
-    /// `elements`, at `path`, projected, each matched among `scope`, the candidates under the app
-    /// node their nearest matched ancestor fits.
+    /// Writes `elements`, at `path`, projected, each matched among `scope`, the candidates under the
+    /// app node their nearest matched ancestor fits.
     fn children(
         &mut self,
         elements: &[ScreenElement],
         path: &mut Vec<usize>,
         scope: &[Candidate<'_>],
-    ) -> std::result::Result<Vec<Node>, TreeError> {
+    ) -> std::result::Result<(), TreeError> {
+        let read = self.matched_with(elements, scope)?;
+        self.write(elements, read, path, scope)
+    }
+
+    /// `elements` as [`describe`] reads each, with the app node of `scope` it fits.
+    fn matched_with<'n>(
+        &mut self,
+        elements: &[ScreenElement],
+        scope: &[Candidate<'n>],
+    ) -> std::result::Result<Vec<Read<'n>>, TreeError> {
         let described: Vec<Node> = elements
             .iter()
             .map(|element| {
                 describe(
                     element,
-                    ElementId::from_u64(1).expect("BUG: one is a handle"),
+                    ElementId::nth(1).expect("BUG: one is a handle"),
                     self.placing,
                 )
             })
             .collect();
         let matched = self.matched_among(scope, &described)?;
-        let mut projected = Vec::with_capacity(elements.len());
-        for (index, ((element, mut node), app)) in
-            elements.iter().zip(described).zip(matched).enumerate()
-        {
+        Ok(described.into_iter().zip(matched).collect())
+    }
+
+    /// Writes the first elements of `elements`, those `read` holds, and what is below each.
+    fn write(
+        &mut self,
+        elements: &[ScreenElement],
+        read: Vec<Read<'_>>,
+        path: &mut Vec<usize>,
+        scope: &[Candidate<'_>],
+    ) -> std::result::Result<(), TreeError> {
+        for (index, (element, (mut node, app))) in elements.iter().zip(read).enumerate() {
             node.id = self.next();
             node.children_unread = element.children_unread.is_some();
             path.push(index);
@@ -1252,15 +1344,19 @@ impl Walk {
                 if node.value.is_none() && app.value.as_deref() == Some("") {
                     node.value = Some(String::new());
                 }
-                let inner = self.scope(app);
-                node.children = self.children(&element.children, path, &inner)?;
-            } else {
-                node.children = self.children(&element.children, path, scope)?;
             }
+            self.tree.open(node);
+            match app {
+                Some(app) => {
+                    let inner = self.scope(app);
+                    self.children(&element.children, path, &inner)?;
+                }
+                None => self.children(&element.children, path, scope)?,
+            }
+            self.tree.close();
             path.pop();
-            projected.push(node);
         }
-        Ok(projected)
+        Ok(())
     }
 
     /// The app node each of `elements` fits among `scope`, in their order; an app node matched
@@ -1269,8 +1365,8 @@ impl Walk {
         &mut self,
         scope: &[Candidate<'n>],
         elements: &[Node],
-    ) -> std::result::Result<Vec<Option<&'n Node>>, TreeError> {
-        let mut matched: Vec<Option<&'n Node>> = vec![None; elements.len()];
+    ) -> std::result::Result<Vec<Option<Place<'n, Node>>>, TreeError> {
+        let mut matched: Vec<Option<Place<'n, Node>>> = vec![None; elements.len()];
         for candidate in scope {
             if self.used.contains(&candidate.node.id) {
                 continue;
@@ -1286,7 +1382,7 @@ impl Walk {
                 [index] => *index,
                 several => {
                     return Err(TreeError::Ambiguous {
-                        node: describe_app(candidate.node),
+                        node: describe_app(&candidate.node),
                         candidates: several
                             .iter()
                             .take(MAX_CANDIDATES)
@@ -1298,7 +1394,7 @@ impl Walk {
             if let Some(other) = matched[index] {
                 return Err(TreeError::Ambiguous {
                     node: describe_os(&elements[index]),
-                    candidates: vec![describe_app(other), describe_app(candidate.node)],
+                    candidates: vec![describe_app(&other), describe_app(&candidate.node)],
                 });
             }
             matched[index] = Some(candidate.node);

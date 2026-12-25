@@ -18,28 +18,30 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 
 | Concern | Files | What lives there |
 |---|---|---|
-| Recorder | `canvas/{mod,state,transform,clipping,drawing,scoped}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore |
-| Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or inset box shadow's bounded blur) |
-| Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs` | `TextPainter`; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
-| Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
-| Parley shaping | `parley_text/{shape,shape_cache,caret}.rs`, `parley_text/shape/display.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
+| Recorder | `canvas.rs`, `canvas/{state,transform,clipping,drawing,scoped,bounded,recording,measuring}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore; `RecordingCanvas`: a canvas lent to a painter, which answers what it drew and whether that moves with where it was started; `MeasuringCanvas`: one that answers how far it draws |
+| Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
+| Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
+| App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (the one writer of its fallback lists); constructed by the composition root |
+| Per-UI runtime text context | `text_layout/context.rs` | `TextContext`, one UI runtime's Parley font and layout contexts over the `FontCollection`, used through `&mut`; constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
+| Parley shaping | `parley_text/{shape,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{cutting,display,kept_line,label,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
-| Raster side | `glyphs/{mod,key,registry,rasterizer,colr,bitmap,msdf}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, bitmap strikes, and 3-channel MSDF), `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
-| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (`Rgba8` and `Ktx2Image` `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` containers with mipmaps, decoded by `Image::decode` and on the CPU for `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
+| Raster side | `glyphs/{mod,key,registry,rasterizer,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs`, `glyphs/msdf/texels.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
+| Paint values | `paint/{style,path,shader,effects,effect_parameter,device_kernel,local_reach,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, `hit_test`, and SVG path data read and written), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs; their numbers are `FilterLength`, `FilterAmount` and `UnitAmount`, which hold no NaN and no infinity, and `ImageFilter::device_sigma` and `device_radius` map their lengths to the device for the engine and the scene alike, ADR-0447), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
 | Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,light,radiance,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
 | Painted values | `paint_value.rs` | `PaintValue<T>`: a value a render object paints, `Fixed` by its view or `Live`, a `LiveValue` that reads one field of its owner's `PaintSource` (a `PaintRecord` in a `flui_foundation::Hosted`) at paint; the field is a `RecordField<I>` of the record's tuple, read by this crate's sealed `PaintField`, so no application code runs at paint (`paint_field_is_sealed`); values that read one source share its subscription, which the render object holds while attached (ADR-0423 §3, Proposed, whose first step this is) |
-| Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha sRGB; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, gradients, shadows |
+| Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, `ColorRamp` (decision 13) and the gradients that hold one, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
-| Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
-| Test support | `testing.rs`, `testing/colr_font.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and `colrv1_gradient_font`, a generated `COLRv1` face that draws a colour glyph on any host (`testing` feature) |
+| Decorations | `styling/box_decoration_paint.rs`, `styling/{box_shadow_paint,circle_ring,table_border_paint}.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
+| Test support | `testing.rs`, `testing/colr_font.rs`, `testing/bitmap_font.rs`, `testing/svg_font.rs`, `testing/font_file.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and generated fonts that draw a colour glyph on any host: `colrv1_gradient_font` (a `COLRv1` gradient), `colrv1_foreground_font` (a `COLRv1` glyph painting the foreground), `colrv1_large_font` (a `COLRv1` glyph wider than the compositor draws at 256 px), `colrv1_variable_font` (a `COLRv1` glyph whose paint varies with `wght`), `sbix_strike_font` (an `sbix` bitmap strike), `sbix_strikes_font` (several, each with its origin offset), `svg_glyph_font` (an `SVG ` table of `SvgDocument`s, plain, gzip, stored as given or a prefix of the document before, with an optional `CPAL` palette), `svg_glyph_font_over_strike` (an `SVG ` glyph over an `sbix` strike), `svg_glyph_font_over_colr` (an `SVG ` glyph under `colrv1_large_font`'s paint), `svg_paths_font` (a glyph of many paths, for timing) and `gzip_member`, written by the `font_file.rs` table writer (`testing` feature) |
 | Pixel comparison | `pixels.rs`, `pixels/{diff,golden}.rs` | `compare_rgba8`, the one per-channel metric of two RGBA8 frames, and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
 ---
 
 ## The recorder
 
-Every `draw_*` records one op through `Canvas::record` under the absolute
+Every `draw_*` on a canvas that keeps its drawing records one op through
+`Canvas::record` under the absolute
 transform at recording time. The list interns that transform (ADR-0306 §1):
 it stores each op with a list-private id of its entry in the list's transform
 table, the identity takes no entry, and an op under the same CTM as the last
@@ -60,6 +62,44 @@ that only draws changes no replay state and is appended as it stands (`DrawOp::s
 An empty run records nothing. The engine's
 `inline_picture_replay_owns_its_root_clips` pins this through readback.
 
+`DisplayList::damage_extent` is how far a list can change pixels: the ink of each draw, cut by the
+clips open where it was recorded. The canvas carries a box around what they leave open
+(`display_list/clip_box.rs`, saved and restored with the transform); an `Intersect` clip and a
+layer's bounds narrow it to their own box, a `Difference` clip leaves it, since a box cannot say
+what a hole takes, and a refused clip empties it. A draw that lies in the box keeps its extent, one
+that leaves it is cut, and one without a bound (a colour fill) takes the box. Two shapes that do
+not touch can still share a pixel, whose size only the transforms outside the list tell, so ink
+beside its clip counts as a strip of the clip along the nearest edge
+(`a_pixel_shared_by_ink_and_clip_is_in_the_extent`). A blurred draw is not cut: it keeps its extent
+where its shape lies in the box and the blur reaches less than the box has, and takes the box
+otherwise, since a shear outside the list may bring the blur of what is cut off into the clip.
+A drawing its painter bounded (`Canvas::draw_within`) counts as the rect it stated, cut as a draw is.
+`bounds()`, the box layout reads, is not cut.
+
+A `MeasuringCanvas` lends its painter a `Canvas` (`start_at`) and answers only what it learned of the
+recording (`take`), for the paint walk's measure of a subtree a clip hides
+([ADR-0490](../../docs/adr/ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §4).
+On it a draw whose extent is known before what it draws is built goes through
+`Canvas::draw_or_measure` and records the extent, the bounds and no op: a paragraph and its shadow,
+whose glyph lists are what a hidden row would cost. The canvas counts it, so `Canvas::len`, `is_empty`
+and `bounds` answer as in a drawing, and only the list lacks it. A shadow may turn out to draw nothing
+(`Canvas::draw_or_measure_in_doubt`), so after one neither the count nor the bounds are a drawing's. A
+painter that asks for them then, reads the list, or ends the measure (`take_recording`, `reset`,
+another canvas in its place) has `Measured::drawn_blind` answer no, and `Recorded::drawn_blind` too
+where it drew: only a drawing tells how far its ink reaches.
+
+`Canvas::draw_within` runs a drawing whose painter states its bound. The bound is what the drawing adds
+to `damage_extent` on every canvas, so a measure takes it and runs nothing; the count and the bounds are
+in doubt after it. The drawing is a scope: what it leaves of transforms, clips and saves ends with it. A
+build with debug assertions panics where a command of a closed list (`DrawCommand::surely_inks`) inked
+outside the bound, and where the drawing started the canvas anew, which a measure cannot know of.
+`TextPainter::ink_bounds` and `BoxDecoration::ink_bounds` state the bound of what they
+paint, where it can be told without painting.
+
+A recording that holds a caller's value
+(`DisplayList::holds_callers_value`) is handed back in `Measured::held`, to be dropped where the caller's
+code may run.
+
 Non-finite input is refused at record, by the op's kind
 ([ADR-0306](../../docs/adr/ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md)
 §4): `DrawOp::is_finite` checks every value an op holds, its path's points
@@ -71,7 +111,14 @@ colour, blend mode, and anti-alias flag, while keeping an already-finite paint
 unchanged), and a scope marker under a non-finite
 transform is kept under the
 identity, so every scope stays balanced and the list's extents stay finite.
-`DisplayList::non_finite` counts the refusals, `append` sums them and
+An op under a finite transform with a perspective row
+(`Matrix4::has_perspective_row`) is refused the same way
+([ADR-0465](../../docs/adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
+§2), except that its save-layer composites a transparent `SrcOver` paint, so
+no command of a list holds a perspective row; a `Transform3d` layer draws under
+a camera. The canvas keeps one `transform_refusal` beside its matrix, read from each
+product, since a later factor can clear a perspective row.
+`DisplayList::refused` counts the refusals by reason, `append` sums them and
 `Canvas::finish` warns once when one is not zero. The canvas has no
 finiteness `debug_assert!`, so a release build and the dev profile do the
 same thing; a finite value too large for the engine's `f32` payload stays the
@@ -84,31 +131,36 @@ panics leaves an empty canvas (ADR-0306 §7).
 
 The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md)).
 
-`Paint` is interned per canvas (`Canvas::intern_paint`, `src/canvas.rs`):
-repeated draws check the last interned slot first, recordings up to eight
-distinct paints scan `paint_pool` directly without allocating an index, and
-recordings that intern more than eight distinct paints populate a
-SipHash-seeded `HashMap` bucket index that `take_recording` and `reset` drop. `Path` is copy-on-write over `Arc<kurbo::BezPath>`
+A canvas holds each paint it draws with once (`PaintPool`, `src/canvas/paint_pool.rs`):
+draws with equal paints share an allocation, within a recording and from one recording to
+the next. The four paints met last are compared first, the others are told apart by a hash
+kept beside each, and once there are more than 64, those of earlier recordings among them, they are
+looked up in a
+SipHash-seeded `HashMap`. The recordings after `take_recording` share its paints until the
+canvas has met 64 and begins again; a paint with a shader, which may hold a caller's
+image, always goes with its recording. `Path` is
+copy-on-write over `Arc<kurbo::BezPath>`
 (`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
 offset, a fill type and a finiteness flag, and recording a caller's path
-copies no geometry. A rounded rectangle or rounded superellipse made by its constructor
-whose corners are circular with radii between zero and half its shorter side (the shapes
+copies no geometry. A constructor and a translate fit the hint's corners to its box
+(`ShapeHint::fitted`): radii longer than a side are scaled, a corner zero or negative on one axis
+is square, and four square corners make a rectangle, so every reader takes the corners the path
+is drawn with. A rounded rectangle of any corners, a rounded superellipse whose corners are
+circular with radii up to half its shorter side (the shapes
 `flui-engine`'s direct instanced SDF fill accepts), and an empty path, leave
-the `Arc` unset until something reads the elements, and a translate of such a path
 records the offset instead of moving curves: the hint moved by the offset is the shape,
 its bounds are that box widened by the curve tolerance, and the GPU's analytic
-fill and shadow routes read it, so a Material or Cupertino surface's shape is recorded,
-moved, filled and shadowed without building curves (a path clip reads them when the engine
-draws it). The
+fill, shadow and clip routes read it, so a Material or Cupertino surface's shape is recorded,
+moved, filled, shadowed and clipped to without building curves. The
 first read builds the hint's curves where the
 constructor would have and then moves them by the offset, the same steps an eager path
 takes, so when a path is read never changes its elements, its equality or what
 `Path::lerp` accepts; how serde keeps the hint is stated with `Path` deserialization below.
 A clone
-taken before that read builds its own curves. Any other rounded rectangle or superellipse,
-one with a coordinate beyond 1e9 (so the bounds' 1e-3 widening stays far above any
+taken before that read builds its own curves. Any other rounded superellipse, a shape
+with a coordinate beyond 1e9 (so the bounds' 1e-3 widening stays far above any
 rounding), a rectangle and an oval
 are built at once: they are drawn from their curves, so their clones share one build.
 `PathCommand` (`src/paint/path.rs:28`) is the element `Path::commands` yields
@@ -123,6 +175,14 @@ empties and keeps, and the op holds a `PayloadId<T>` that
 without building it, is stored once (ADR-0333). `const` assertions in
 `src/display_list.rs` hold `DrawOp` at most 64 bytes and a stored command
 at most 72; `display_list_record` (criterion) measures the recording cost.
+
+A run is recorded into the buffers of the runs before it and kept in a list of its own.
+`DisplayList::refill` moves the commands out of a recording: where the kept list has no room for
+them it takes a buffer of exactly their number, so a scene grows by what its runs draw and the
+recording keeps the buffers it grew. Handing a long run over with its buffers would save the move,
+and have the scene keep the slack of a buffer grown by doubling, or of a longer run recorded there
+before, and the next recording grow one again. `take_room` gives an empty list each buffer of
+another empty one that has more room than its own.
 
 `Canvas::finish` is infallible: an unbalanced save fires a `debug_assert`
 and a `tracing::warn!`, then the list ships as recorded, which is what
@@ -144,13 +204,22 @@ sizing authority. Standalone `layout`, intrinsics, `dry_size` and `dry_baseline`
 also accept `&mut TextContext`, using fixed sizing unless the painter has an
 override (decision 14). `layout` shapes the paragraph once on Parley
 (`TextContext::shape`: a `ParagraphSpec` with prepared numeric span sizes,
-width, `max_lines` and ellipsis), reads size and baselines from the
-`ParagraphLayout`'s `metrics()`, and turns the same layout into the
-`ShapedParagraph` it paints (`ParagraphLayout::to_shaped`). Intrinsic widths
-come from a second shape without truncation (`content_widths`, decision 9).
+width, height, `max_lines`, wrapping and overflow) and reads size and baselines from the
+`ParagraphLayout`'s `metrics()`, which are read off the lines once a breaking.
+The `ShapedParagraph` it paints is collected from the same layout by the first
+painting (`ParagraphLayout::painted`), so a paragraph that is measured and never
+drawn collects no glyph. Intrinsic widths come from the same shaping
+(`content_widths`, decision 9).
+What a query shapes of a text that is not laid out yet, or is laid out as a label that does not answer,
+stays with the painter as its probe
+(`src/text_painter/probe.rs`): the next query and the layout move its lines (ADR-0491) or
+break them again, so a text asked for its widths, its height and its baseline and then laid
+out is shaped once. Any other text that is laid out answers a query for another box from a
+copy of its layout that shares the shaping. A changed text or setting leaves of either its buffers alone, for the next
+text to be shaped in (`NextShaping`).
 Merged/scaled span styles and the root default are prepared once per uncached
 measurement. A committed layout reuses that owned typography for its intrinsic
-and ellipsis shapes; height and dry probes use the same preparation path.
+widths; height and dry probes use the same preparation path.
 The prepared value stays private and measurement-local, and does not replace
 the authored span tree or freeze the font collection.
 
@@ -166,55 +235,165 @@ style's family is resolved by one rule (decision 8).
 
 Beneath the painters' caches the context keeps laid-out paragraphs
 (`parley_text/shape_cache.rs`), as Skia's `ParagraphCache` does beneath
-Flutter's: a spec laid out a second time is kept, keyed by every field of its
-`ParagraphSpec`, and a later layout of the same spec shares its shaping (the
-layout, its text, span records and run colours) through an `Arc`, with no
-shaping, no line breaking and no copy. The first painting of a kept shaping is
-kept with it, so a later painter of the paragraph paints that
-`ShapedParagraph` instead of collecting its glyphs again; a painter that
-recolours its runs builds its own. A paragraph lays out into a shaping of its
-own and moves into an `Arc` only when it is kept, and a spec seen once is
-remembered by its hash alone (16 384 hashes, the least recently seen
-forgotten first), so a counter or the rows of a scrolled list hold no
-paragraph for the cache. It holds at most 16 384 paragraphs and an estimate of
-32 MiB of their buffers and paintings, least recently used out, found by hash
-in constant time: the labels of a page of a few thousand rows, where Skia's
-128 entries hold a screen, so a page shown again shares every shaping of its
-last visit. A kept paragraph whose page is mounted is the `Arc` its painter
-holds, counted against the bound and held once. A registration (the
-collection's generation) and `reclaim` drop it.
-`shape_cache_contract` holds the key, the admission, the shared painting and
-both resets.
+Flutter's. A text is found by what shapes it: its characters, the sizes, fonts and
+spacing of its spans, the direction. A later layout of it in the same box, or of
+left-aligned text in any box its lines fit as they stand, shares the shaping (the
+layout, its text and span records) through an `Arc`, with no shaping, no line
+breaking and no copy. In a box that ends the lines elsewhere, or under another
+alignment, line limit, wrapping or ellipsis, its lines are found anew from that
+shaping and nothing is shaped, but for a text the cache has as a label alone, whose lines are shaped once
+and kept beside it (ADR-0533). A fill is in no shaping: the painter holds the
+fills of its spans' glyphs beside it (`GlyphFills`). The first painting of a kept
+shaping is kept with it and the fills it is in, so a later painter in those paints
+that `ShapedParagraph` instead of collecting its glyphs again, and one in others
+builds its own. One whose gradients take more than those the text was shaped with is
+not kept, since nothing counts them. The cache keeps a text the second time it is shaped, and a further
+layout of a kept text the second time it is asked for. Until then it is remembered by its hash
+alone (`shape_cache/sightings.rs`: about 65 536 hashes of four bytes, in sets of a cache line that each
+forget their oldest), so a counter, the rows of a scrolled list or a text dragged through a hundred
+widths hold no paragraph for the cache.
 
-`TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, color }`
+What a painter holds is not counted against the cache, since letting it go would give nothing
+back: a kept paragraph is the allocations its painters hold, and each hold is counted as it is
+taken and given back (`shape_cache/charge.rs`). A painter holds the paragraph for as long as it shares
+the shaping, its lines moved to another width or not, and lets go of it with a copy of its own. A
+shaping is counted apart from what each paragraph has beside it: a text cut to several boxes and
+kept in each shares one, which is counted once and is in use while a painter holds any of them. The
+bound is on what no painter holds, an estimate of 32 MiB of buffers and paintings. It holds when the
+context is trimmed (`TextContext::trim`), which a pipeline does once a frame's layout has settled,
+after a layout that failed, and when it goes, after its render objects. Until then what no painter
+holds may come to what the cache held in all at the last trim, where that is more: a page taken away
+has given its texts back before the page shown takes its own. Where a second window holds its own
+page meanwhile, that is as much again until the next trim.
+
+The layouts of one text stand together, 16 at most, and the text is found while any of them is kept: a page
+shown at another width takes its texts from the ones on screen, whichever box they were first laid out in.
+
+Past the bound a hand goes round the texts, as a CLOCK's does, and takes the layouts no painter holds
+that nothing has found since it last had them to take. So a page has the whole bound while another
+is shown, where a table that counted both would drop each page for the other. Two pages larger than
+the bound shown in turn each come back with the bound's worth of their texts: the ones that came back
+before outstay the ones shaped anew. Three share it. There are at most 65 536 paragraphs, their texts
+found by hash; past that many on screen a further text is shaped by each painter of it.
+
+A registration (the collection's generation) and `reclaim` drop them all.
+`shape_cache_contract` holds what a text is found by, the admission, the shared painting,
+that a kept text lays out what one shaped for its box does, what leaves and what stays, and both
+resets; `a_page_taken_away_leaves_the_context_its_bound_of_texts` (`flui-rendering`) the trim.
+
+A text on one line, left to right, of one style and a glyph a cluster, is kept as a `Label`
+(`parley_text/shape/label.rs`, ADR-0533): the run's face and metrics, and a glyph and an advance a letter. A
+painter's layout makes it of the layout Parley built, a measurement never does, and `KeptLine` is what
+painting and the queries read of either. It answers for each box the line fits; the first narrower one has
+the text shaped again into a layout, which it keeps from then on. "Delivered" takes 448 bytes beside its
+painter. `a_label_answers_as_its_lines_do` holds the two forms equal to the bit.
+
+Any other shaping holds the heap it fills. Parley builds a layout in buffers that grow by doubling, and
+reserves a glyph for every character though a cluster holds its own where it has one, at its
+pen. So a text new to its painter is built in the one layout the context keeps for that
+(`TextContext::working_layout`) and keeps a copy whose buffers fit it (`Shaping::fit`). The same text in another size or font is
+built there too, and so is one more than twice as long as the longest its painter's buffers have
+held, or less than half, or of so many more or fewer spans; a text of many short lines is as long as
+what those take. A text near those, as a counter's next
+value and a field's next key are, is built in its painter's own buffers (`Shaping::serves`), and
+keeps the room they had. Other lines of the same text grow in the buffers they are in too, by more
+than the lines where one ends inside a word, whose parts Parley shapes again beside the whole. A
+paragraph the cache comes to share gives all such room up.
+`text_memory_contract` holds what a text keeps, what a new and a changed one ask of the heap, and
+that the cache counts what it holds.
+
+A paragraph laid out at another width keeps its shaping, unless that was a label. Its lines are added up (ADR-0491): Parley breaks them
+at the first width that moves them, the
+second reads from the shaping where a line may end and by how much each cluster moves the pen
+(`parley_text/line_ends.rs`), and each width after that is an addition a cluster and a comparison a word,
+which give the number of lines, their height, the widest one and the range of
+widths that has the same ones. Nothing is placed for it. What reads where the lines
+stand (a painting, a caret, a hit test, the line metrics) goes through
+`ParagraphLayout::parley_lines`, which has Parley break a layout into the lines that were
+counted; a paragraph read at its last width is placed at once at the next, in a layout
+of its own, and one that is counted and then read holds a second layout until a width moves its lines. The
+size is the same to the bit whichever way it was found: a line is added up as Parley's breaker adds it, in
+`f32` from its own start, and a paragraph is as wide as the sum of its widest line.
+
+Sums do not tell the lines of a text where a word is cut, a line ends inside one, a
+letter is spaced back by more than its own width, the runs differ in height, a script needs a dictionary
+or the face gives a word another width at the edge of a line.
+Parley breaks it then, and the breaking that moves the lines also finds how far the
+width can go on the same way before they move again (`parley_text/stable_widths.rs`):
+each breaking in Parley starts a reshaper of its own, which reads the face again at the
+first edge the font kerns across. Text with a letter spaced back over the ones before
+it, or wider than its box, has no such range while a line of it wraps, since the length
+of its line does not tell where the line ends. Whether a letter is spaced back is walked
+once a shaping, and at each breaking where a span sets its letters or words closer than
+the font does, since a line edge shapes the letters beside it on their own.
+
+Where an ellipsis may stand for some of the text (`TextOverflow`, ADR-0503), the paragraph also holds a
+`Cutting` (`parley_text/shape/cutting.rs`): the ellipsis, shaped once for a style and shared by the
+cache, and for each kept line the range of its text that is hidden. `parley_text/cut.rs` finds a range
+from the advances of the clusters, the same for a line that is counted and for one Parley broke, so a
+width shapes nothing and the size, the range and the painting agree. The kept lines are as many as
+`max_lines` allows and as end within the height of the box. A line is set whole and what is hidden is
+taken out of it as it is read (`parley_text/shape/shown.rs`): the painting, the carets, the boxes and the
+line metrics walk the same pieces, a cluster or the ellipsis, and the ellipsis is one cluster that spans
+its range. `TextPainter::overflows` tells whether any of it leaves a box of a size, which is what a
+render object asks before it clips.
+
+At a width that moves no line, left-aligned text of a left-to-right paragraph keeps its
+lines, their heights and baselines, its intrinsic widths and its `ShapedParagraph`, the
+same `Arc`: only the width of its box changes, and the painting is as wide as its lines
+and not as the box. `TextPainter::layout` answers such a width from its cache before it
+prepares a span, and asks the heap for nothing under a fixed or linear text sizing;
+under an exact one the sizes the answer stands on are pinned in the attempt that asks
+(decision 14).
+`text_rewrap_contract` holds how often Parley is asked in each case, that a paragraph
+nothing reads allocates nothing at a new width, that a left-aligned one keeps its
+painting, and that every one lays out at every width what a fresh one does.
+
+`LongTextPainter` (`text_painter/long_text.rs` and its folder) is the painter of
+a text of one style that may be long and is edited, a field of many lines. It cuts
+the text into blocks of whole paragraphs, each a `ParagraphLayout` of its own; an
+edit lays out the blocks it touches, and a viewport paints the blocks it shows
+([ADR-0492](../../docs/adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)).
+Every query answers what a `TextPainter` over the same text answers, but for the glyphs of
+characters without a script that begin a paragraph (ADR-0492 §1), which
+`long_text_contract` holds over generated texts and chains of edits, with the count
+of shapings an edit makes and the order of what the blocks paint. The blocks stay
+out of the shape cache, where a long text would push out what labels share.
+
+`TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, fill }`
 with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0416 §4):
-the engine rasterises those runs and shapes nothing. The root colour rides on
-the command; a span's own colour is carried by its runs. A glyph run's brush is
-the index of its paint run (adjacent non-empty spans of one colour), whose
-colour the layout keeps beside the runs: a root recolour keeps the very `Arc`,
-a span recolour builds a new paragraph from the cached layout without shaping,
-and only a recolour that gives one paint run's spans different colours lays
-out again (ADR-0065, amended 2026-11-03). `describe_spans` prints the colour a
-span paints with. `TextStyle::layout_affecting_eq` and
+the engine rasterises those runs and shapes nothing. The root's fill, a colour or a
+gradient, rides on the command; a span's own is carried by its runs. The layout names
+no fill: the painter keeps each span's beside it, so a new fill of the root keeps the
+very `Arc` (unless it takes the colour of a span, or leaves one behind), a span's builds
+a new paragraph from the measured layout, and none shapes or breaks a line
+(ADR-0065). A gradient is laid over the box of the text it was set for
+(`parley_text/shape/text_box.rs`), and crosses the display list as a `PlacedGradient`,
+which can be drawn there: one that cannot is the flat colour of its fill
+([ADR-0509](../../docs/adr/ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)).
+`describe_spans` prints the fill a
+span paints with. A `TextStyle` holds inline what most styles set and keeps the rest (`RareFields`)
+behind one shared pointer; its fields are private, so where a property is kept is its own
+affair. `TextStyle::layout_affecting_eq` and
 `TextSpan::layout_affecting_eq` destructure every field with no `..`, so a new
 field is classified as shaping or not before it compiles;
 `every_style_and_span_field_is_classified_by_what_the_shaped_paragraph_holds` checks
 each classification against the shaped paragraph. A `ShapedParagraph` names no
-shaper: its text, size, baselines and ink bounds, a face table of
+shaper: its text, size, line count and ink bounds, a face table of
 `FontBlob`s (the font bytes and the blob id keys name them by), and runs of
 glyph ids and logical positions with each run's face, size, variation
-coordinates, synthesis and colour (decision 18). Truncation keeps the lines
-the metrics keep; an ellipsis is shaped into the last kept line, text dropped
-from its end until the line and the ellipsis fit the width.
+coordinates, synthesis and fill (decision 18). Truncation keeps the lines
+the metrics keep; an ellipsis is a run of its own, in the style of the root
+(ADR-0503 §4).
 
 A span's background and shadows paint around that op (ADR-0309).
 `TextPainter::paint` records a filled rectangle per line box of each span with
-a background (the ellipsis under the span whose style it takes), then, for each
+a background (the ellipsis under the root's), then, for each
 distinct shadow list in span order, one `DrawOp::ParagraphShadow` per shadow,
 then the paragraph. A shadow's paragraph is built from the measured layout
 without shaping (`ParagraphLayout::silhouette`): the glyphs whose cluster starts
 in a casting span, attributed by byte offset since spans that differ only in
-paint share a run, with every run colour cleared. `SpanPaint::of` destructures
+paint share a run, with every run's fill cleared. `SpanPaint::of` destructures
 every paint field of a style with no `..`, the twin of `layout_affecting_eq`. A
 blur is a `BlurSigma`, finite, non-negative and at most 128 logical pixels; a
 shadow with a non-finite radius or offset, or a transparent colour, records
@@ -227,7 +406,7 @@ style, colour and `DecorationThickness` scale are read in `SpanPaint::of`.
 `ParagraphLayout::decorated_stretches` walks the kept lines' visual clusters,
 attributed by byte offset, and merges adjacent clusters with one resolved value
 into a stretch that ends at the line's last visible glyph (trailing spaces and
-the break are not decorated, the ellipsis takes its span's). A stretch takes
+the break are not decorated, the ellipsis takes the root's). A stretch takes
 the decoration metrics of its largest run, `DecorationMetrics::of`, which
 trusts a font's offsets within an em of the baseline and a thickness up to a
 quarter em, and otherwise falls back to an eighteenth of an em: Parley fills
@@ -237,7 +416,8 @@ record before the paragraph, line-throughs after, as rectangles or paths of the
 existing vocabulary (`text_painter/decoration.rs`); a pattern of more than 4096
 steps, or finer than its coordinates can place, draws solid.
 `TextPainter::paint_with_decorations` draws a decoration over byte ranges the
-same way, which `RenderEditable`'s composing underline uses.
+same way, and `LongTextPainter::paint` over the blocks in view: `RenderEditable`'s composing
+underline uses one or the other.
 `text_decorations_contract` pins each rule.
 
 Carets, selection boxes, word boundaries, line metrics and hit-testing read
@@ -256,7 +436,7 @@ The raster side is `glyphs` (ADR-0416 §5). What crosses to the engine is the
 `FontRegistry` (`FontRegistry::prepare_run`, which also interns the run's
 variation coordinates) and places the run's glyphs with
 `ShapedRun::placed_glyphs(key, whole, offset, scale)`: `PlacedGlyph { key:
-GlyphKey, x, y, color }` in device pixels, the paragraph's top-left being
+GlyphKey, x, y }` in device pixels, the paragraph's top-left being
 `whole + offset`. `whole` is whole pixels, which only move the glyphs;
 `offset` is split in `f64` into whole pixels and a fraction narrowed to `f32`.
 The pen, that fraction plus `x × scale`, is floored into a whole column and
@@ -271,16 +451,46 @@ them into `offset` rounds the fraction at the translation's magnitude. A glyph
 whose pen alone is outside the `i32` range is omitted
 (`placed_glyphs_omit_a_pen_the_split_would_saturate`). For a non-negative
 position these are the rules cosmic-text placed glyphs with; cosmic-text
-truncated, which placed a glyph differently on each side of 0. The atlas draws through the `GlyphRasterizer` trait: a key type
+truncated, which placed a glyph differently on each side of 0.
+`ShapedRun::grid_placement` returns the `GridPlacement` that rule computes once per run, and
+`GridPlacement::place` places one glyph by it: the engine places a colour glyph of a field-route
+run on the device grid that way, after `FontRegistry::is_color_glyph` names it as drawn in
+colour from its `COLR` paint, its `SVG ` glyph or colour bitmap (ADR-0471 §2, ADR-0476 §1,
+`the_face_names_its_color_glyphs`), and culls it by `FontRasterizer::color_image`: the box the
+raster of a key lies in, read through the code the raster runs (the same strike, paint,
+variation location, synthetic skew and subpixel offset) without compositing it, or
+`ColorImage::Oversized` where the `COLR` paint or `SVG ` glyph is wider than the compositor
+draws and the raster is the outline (`a_color_image_lies_where_its_raster_lies`).
+The atlas draws through the `GlyphRasterizer` trait: a key type
 plus `rasterize(&mut self, key)`, deterministic per key, with `None` for a key
 the rasterizer cannot draw (the atlas does not place it and asks again next
 use). `FontRasterizer` implements it with `GlyphKey`: blob id and face index,
-glyph id, exact size bits, an interned variation instance, a horizontal
+glyph id, the size rounded to `GlyphKey::SIZE_STEP` (a quarter pixel, so a font size
+animated through layout rasterizes once per step, not once per frame,
+`a_font_size_animation_rasterizes_one_glyph_per_size_step` in flui-engine), an interned
+variation instance, a colour-glyph foreground (the text's colour made opaque, set by
+`FontRegistry::color_glyph_foreground` on every route and only for a glyph whose `COLR` paint
+reads `CPAL` index `0xFFFF` or whose `SVG ` glyph paints `currentColor`, either form being the
+one drawn at some size; a shadow keys none, `a_colr_foreground_glyph_paints_in_its_runs_colour` and
+`a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground` in
+flui-engine), a horizontal
 quarter-pixel bin, hinting, MSDF mode and synthesis. A `VariationId` carries the random
 identity of the `FontRegistry` that minted it, so a rasterizer over another
 registry refuses it instead of drawing its own instance at the same index. It
-drives `skrifa` 0.49 outlines, `COLRv0`/`COLRv1` paint graphs and embedded
-bitmap strikes with `zeno`'s analytic scanline coverage, matching the recorded
+drives `skrifa` 0.49 outlines, `COLRv0`/`COLRv1` paint graphs, `SVG ` glyphs and embedded
+bitmap strikes, in that order of preference for colour (a strike drawn smaller than its size
+averaged over the area each pixel covers, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, and one drawn larger
+interpolated, `a_strike_drawn_larger_interpolates_between_its_texels`), with `zeno`'s
+analytic scanline coverage. An `SVG ` glyph is read by `glyphs::svg`, a bounded subset
+interpreter (ADR-0476): its document's stored and inflated bytes, the `<` and `=` the parser
+reserves for, its nodes, the walk's visits and depth, operations, segments, clip shapes,
+references and nesting are each bounded before the work they bound, a glyph that uses more is
+refused and draws its outline, and its raster's passes shrink the side its image may have. The
+registry caches each conversion or refusal per face and glyph within 512 entries and 8 MiB,
+keeping it before it counts or logs a refusal, so a refusal is read and counted once
+(`svg_glyphs_drawn_as_fallback`), and each document per face, offset and length. The converted
+operations keep `currentColor` and `CPAL` variables symbolic until the raster resolves them
+from the key. Outlines match the recorded
 bitmaps `tests/parley_oracle.rs` checks bit for bit on
 Parley-shaped Latin, Cyrillic and Greek (Roboto) and icon glyphs (Material
 Icons), against bitmaps recorded from cosmic-text before it was removed
@@ -321,7 +531,7 @@ preparation debt and their `TextPainter` remain owner-local. `Canvas` and
 `TextPainter` are mutated through `&mut self` by one owner.
 The text path takes no lock: the crate's `clippy.toml` disallows `Mutex` and
 `RwLock`, and its one `#[expect]`ed site is the host face cache off that path
-(`text_layout/context.rs`, a `parking_lot::Mutex`, ADR-0408). It declares no process-global font
+(`text_layout/collection/host_face_cache.rs`, a `CrossThreadMutex`, ADR-0418). It declares no process-global font
 state.
 
 The Parley path takes no FLUI lock. A `TextContext` is `Send` and used
@@ -364,9 +574,11 @@ stores, answer leases and cohorts share owner-local `Rc` ownership; short
 Neither sizing authority nor its preparation debt crosses to the raster thread.
 `captured_attempts_retain_nested_sources_across_frontiers` and
 `fixed_and_linear_attempts_retain_multiple_nested_sources` exercise actual dry
-measurement across nested sources with zero warm retention. Their copied
-geometry retains no answer leases, and retirement checks distinguish attempt
-retention from an unbounded cache. ADR-0183 specifies the cross-crate contract.
+measurement across nested sources with zero warm retention. A measured painter
+holds the answers it was measured at, for its layout, until it is laid out, changed
+or dropped; the geometry a measurement copied out holds none, and retirement checks
+distinguish attempt retention from an unbounded cache. ADR-0183 specifies the
+cross-crate contract.
 
 ### Text measurements reject invalid requests without geometry
 
@@ -395,8 +607,8 @@ the GPU backend cannot translate.
 `Canvas` is user-facing through `CustomPaint`, so `dart:ui`'s methods stay
 even where nothing in the workspace calls them today (`drawPoints`,
 `drawColor`, `restoreToCount`, `skew`, `drawPicture`, `drawRSuperellipse`, ...),
-alongside FLUI's `draw_inset_shadow` (`DrawOp::InsetShadow`, used by
-`BoxDecoration` for single-pass inner box shadows) and `draw_scene3d` /
+alongside FLUI's `draw_box_shadow` (`DrawOp::BoxShadow`, what `BoxDecoration`
+records for its outer and its inset shadows, decision 27) and `draw_scene3d` /
 `draw_card_scene3d` entry points (`DrawOp::Spatial`). What is NOT `dart:ui`
 and had no consumer is gone: the closure helpers beyond `with_transform` /
 `with_clip_*` / `with_blend_mode` / `with_opacity`, multi-canvas composition,
@@ -454,8 +666,8 @@ rasterizes nothing either way — and one fewer display-list command.
 
 **Alternatives:**
 - Guard the whole decoration at zero size — rejected, and this is the edge case a class-level guard
-  loses: a border on a degenerate box still draws lines, and a shadow
-  still has a silhouette. Skipping the decoration wholesale would drop them silently.
+  loses: a border on a degenerate box still draws lines, and a shadow whose
+  spread gives it an area still shows. Skipping the decoration wholesale would drop them silently.
 - Give `ColoredBox` its own render object so each class can carry its own guard — rejected as
   duplication for one boolean. `RenderColoredBox` exists but is `Leaf` arity, so it cannot carry
   the child a `ColoredBox` has.
@@ -511,20 +723,21 @@ line of every snapshot and changed all of them at once; printing only the deviat
 snapshots untouched while making the opt-out visible to any test reading those lines.
 
 
-### 8. A style's font family is resolved against the collection before it reaches the shaper
+### 8. A style's font families are resolved against the collection before they reach the shaper
 
-**Choice:** [`src/text_layout/font_resolve.rs`](src/text_layout/font_resolve.rs) picks the family a
-`TextStyle` is shaped with (`resolve_family_name`), instead of handing `style.font_family` to
-Parley unchanged: the style's family when the collection holds it (spelled exactly), else the
-first entry of `font_family_fallback` that is a generic or is held, else the sans-serif generic.
-Parley is handed that one family and nothing after it.
+**Choice:** [`src/text_layout/font_resolve.rs`](src/text_layout/font_resolve.rs) picks the families a
+`TextStyle` is shaped with (`resolve_families`), instead of handing `font_family` and
+`font_family_fallback` to Parley unchanged: those of them, in order, that the collection holds (spelled
+exactly) or that are a generic; the sans-serif generic first where the style names no family, and alone
+where none is held. Each grapheme cluster is set in the first of them that maps it, and then in the
+collection's fallback order ([ADR-0505](../../docs/adr/ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md)).
 
-This exists because an unresolvable family lets an emoji face shape the **space** of an ordinary
-Latin run at roughly 1.24 em instead of 0.25 (issue #927). A family the collection lacks sends
+The absent names are left out because an unresolvable family lets an emoji face shape the **space** of an
+ordinary Latin run at roughly 1.24 em instead of 0.25 (issue #927). A family the collection lacks sends
 every cluster down the collection's fallback order; on a unix host whose first listed family
 present is its emoji face (the unix common list ends in `"Noto Color Emoji"`), the letters, absent
 from that face, fall through to the sans-serif family while the space, present in it, stays.
-Handing Parley a held family or a generic closes it. cosmic-text, which FLUI shaped with until
+Handing Parley held families and generics alone closes it. cosmic-text, which FLUI shaped with until
 ADR-0092 §10 step 5, reached the same face by a second route (an exact-weight filter that emptied
 its candidate lists into an emoji-first tail) and needed a scanned emoji-forbidden fallback and a
 weight snap besides; both left with it. Parley matches a weight within the family and synthesizes
@@ -535,23 +748,18 @@ The generic families a degraded style lands on are bound to a face that can set 
 common list the host carries that maps `'A'` and `' '` (`bind_generic_families`), so an emoji,
 symbols or icon face never becomes a generic.
 
-**Accepted trade-off — fallback is per style, not per glyph.** A per-glyph fallback chain would
-consult each family when a glyph is missing from a higher-priority one. The rule hands Parley exactly
-one family (`FontFamily::Single`), so that is not expressed. What is expressed is the per-*style* chain:
-resolution walks `TextStyle::font_family_fallback` in order and takes the first entry the collection
-holds, degrading to the sans-serif generic only when none of them is present. The residual
-limit is precisely locatable — a family that is present
-but lacks the glyph still stops the walk: `font_family:
-"CupertinoIcons", font_family_fallback: ["Noto Sans"]` on Latin text renders tofu,
-because `CupertinoIcons` IS held (in a build with `cupertino-icons`). Closing that needs per-run family splitting above
-the style, which is tracked separately.
+A family that adds no face to those before it is dropped, so a chain whose names all come to one face (Cupertino's
+over the embedded faces alone) is one family to Parley and takes no list from the heap. Where the host holds
+several of them (Segoe UI and Arial on Windows), the list is allocated at each shaping.
 
-Locked by the table `family_resolution` (`src/text_layout/context.rs`). Its row
-`a_style_resolves_by_the_family_rule` pins the rule's answers, the limit above among them in both
-directions: `"Material Icons"` with `["Roboto"]` stops on the present icon family (a walk "fixed" to
-skip a present family fails it, and so does per-glyph fallback landing, the signal to retire this
-record), and an ABSENT primary with the same chain reaches `Roboto`, so the stop is about presence
-and not about the chain being unread. Its row `a_missing_family_never_takes_its_space_from_an_emoji_face`
+The first of the families gives the box and the baseline of every line of its span, whichever faces draw the
+characters. A symbol shown alone has no neighbour to share a baseline with, so `RenderIcon` moves its glyph by
+`TextPainter::first_glyph_drop` to where a line of the face that draws it has it.
+
+Locked by `a_listed_family_supplies_the_letters_those_before_it_lack` (`tests/font_registration.rs`),
+which reads the faces a mixed text is painted in, and the table `family_resolution`
+(`src/text_layout/collection/tests.rs`). Its row `a_style_resolves_by_the_family_rule` pins the rule's answers. Its
+row `a_missing_family_never_takes_its_space_from_an_emoji_face`
 shapes `"Ao Bo"` styled `CupertinoSystemText` on Parley over a collection fed from a host whose
 fallback order puts an emoji face first, and asserts letters and space in one face with the space
 under half an em; handing Parley the unresolved name turns it red (the space lands in the decoy at
@@ -560,43 +768,28 @@ in the PostScript name — is *generated*, not borrowed: `tools/decoy-face/gener
 `decoy-wide-space.ttf`, whose space advance is fixed at 1.3 em by construction.
 
 The same generator supplies the probe faces (`probe-mono-{100,600}.ttf`, `probe-sans-400.ttf`,
-`probe-variable-wght.ttf`, `probe-arabic-ligature.ttf`), because every shipped font asset is a
+`probe-variable-wght.ttf`, `probe-arabic-ligature.ttf`, `probe-kern-past-space.ttf`), because every
+shipped font asset is a
 single-weight, non-monospaced, static face; registration, generic-binding, host-feed and caret
 tests load them.
 
 
-### 9. Intrinsic width probes skip `max_lines` truncation, floor at ellipsis
+### 9. Intrinsic widths are the whole text's, with room for an ellipsis
 
-**Choice:** [`TextPainter`](src/text_painter/measure.rs) min/max intrinsic width probes
-(`layout()` cache fill and the uncached getters) shape with
-`LineOverflow::IgnoreForWidthIntrinsic`, so `max_lines` truncation does not reach
-`TextContext::shape`. When `max_lines` and a non-empty ellipsis are both set, the
-probe then floors at the shaped ellipsis width (`ellipsis_width_floor`) — truncating
-layouts may commit an ellipsis-only buffer once the text prefix is exhausted. Committed
-`layout`, `dry_size`, `intrinsic_height`, and `dry_baseline` use `LineOverflow::Enforce`.
+**Choice:** [`TextPainter`](src/text_painter/measure.rs) min and max intrinsic widths are read off the
+shaping (`ParagraphLayout::content_widths`): the widest run no line may break in and the whole text on
+the lines its hard breaks give it. `max_lines` and the height of a box do not reach them. Where an
+ellipsis may stand for some of the text, the least width has room for it, or for the whole text where
+that is narrower. `layout`, `dry_size`, `intrinsic_height` and `dry_baseline` are cut as the layout is.
 
-**Why:** At `max_width = 0`, soft wrap produces many visual lines; enforcing `max_lines` then
-truncates toward an empty prefix and reports `min_intrinsic_width == 0` for non-empty text
-(#1085). Dropping the ellipsis from that probe entirely under-reports when the ellipsis is
-wider than the text's narrowest run. Intrinsics measure shaped runs / wrap opportunities,
-with the ellipsis as a lower bound when truncation can leave only that glyph string.
+**Why:** the text a width of zero keeps is nothing, so a least width measured from the cut text was 0
+for a text that is not empty (#1085). A box narrower than the ellipsis shows part of it, so a parent
+that asks for the least width gets one where the cut can be read.
 
-**Alternatives:**
-- Require exact intrinsic/`maxLines` equality with the truncated layout — rejected; the
-  contract is unresolved.
-- Derive min intrinsic from break opportunities without a zero-width layout — deferred; the
-  overflow-free probe plus ellipsis floor restores the documented contract without a second
-  shaping pipeline for the main text.
-- Keep ellipsis inside the zero-width truncating probe — rejected; that reintroduces the
-  empty-prefix collapse for ordinary `max_lines` without a wide ellipsis.
-
-**Accepted trade-off:** `max_lines` does not shrink min/max intrinsic *width* below the
-shaped content (or the ellipsis floor). Parents that need truncated size use dry layout /
-committed layout. The ellipsis floor is the width of the ellipsis-only paragraph truncation
-can keep, shaped in the first run's style as `ellipsize` shapes it; locked by
-`wide_ellipsis_floors_min_intrinsic_width` and
-`a_rich_span_ellipsis_floors_min_intrinsic_width` (`tests/text_painter_unit.rs`). For `max_lines` without an ellipsis, and for the `RenderParagraph`
-intrinsics: **Unasserted:** no test pins this.
+**Accepted trade-off:** `max_lines` does not shrink an intrinsic *width*. A parent that needs the size
+of the cut text asks for a dry layout. Locked by `a_box_without_room_shows_the_ellipsis_alone`
+(`tests/text_overflow.rs`) and `a_truncated_layout_caches_the_authored_intrinsic_widths`
+(`tests/text_painter_unit.rs`). For the `RenderParagraph` intrinsics: **Unasserted:** no test pins this.
 
 ### 10. Synthetic bold adds the weight a face lacks
 
@@ -617,8 +810,28 @@ a Black by five thirds. The constants are the interpolation `SkScalerContext`
 uses (`kStdFakeBoldInterpKeys` `{9, 36}`, `kStdFakeBoldInterpValues`
 `{1/24, 1/32}`), recalled from Skia source and not checked against a clone.
 The contour emboldener moves each point by its strength on each side, so the
-strength passed is half the width. Colour (`COLR`) and bitmap glyphs are drawn
-without the growth.
+strength passed is half the width. Colour (`COLR`, `SVG `) and bitmap glyphs are drawn
+without the growth. `Synthesis::embolden_width` is the width at a size. A
+glyph on `flui-engine`'s field route is rasterized at the canonical 48 px,
+whose ratio is 1/32; the run's own device size may ask for up to 1/24, and the
+glyph shader moves the field's edge outward by the remainder, half on each
+side (the instance's edge bias), so bold text weighs the same on both routes.
+The bias fades out where the field has saturated, so the slot's padding takes
+no tint, and a segment holding a biased glyph leaves the early-Z compact path,
+whose instance carries its depth in the lane the bias takes. A run drawn with
+synthetic bold advances each grapheme (or ligature) by `embolden_width` at its logical size,
+a layout quantity, so at a device scale other than 1 it differs from the
+growth the rasterizer draws at the device size by the ratio's slope (about 12%
+at 12 px and scale 2). The paragraph is shaped again with that width added to
+the letter spacing of each span's share of the run, each span by its own
+weight: fontique draws SemiBold and Regular on a Regular face from one
+instance, so Parley shapes them as one run, and the spacing that differs
+between them splits it, so paint reads each span's weight from a run of its
+own. Line breaking, carets and hit-testing see the wider run, and `liga` and
+`clig` are switched back on over spans that set no spacing of their own, since
+Parley turns the optional ligatures off under any letter spacing; a style's own
+features still win. A paragraph with no emboldened span is shaped once; one
+with any is shaped twice.
 
 **Flutter:** Skia's paragraph module emboldens when the wanted weight is at
 least SemiBold and at least 200 above the face, and then by one width
@@ -632,7 +845,9 @@ offset (`gfxFont::GetSyntheticBoldOffset`).
 **Why:** the CSS threshold makes `FontWeight::W600` on the bundled Roboto
 Regular paint heavier than W400, as Skia's paragraph rule does by its source,
 and the strength scaled by the missing weight keeps 600, 700 and 900 apart,
-where Skia draws all three alike.
+where Skia draws all three alike. The widened advance keeps the face's side
+bearings around the grown outline, as Gecko does, where Skia's fixed advances
+let heavy synthetic weights touch.
 
 **Alternatives:** fontique's rule (past 200 above the face; a SemiBold on
 Regular paints Regular); Skia's fixed width at every heavier weight;
@@ -641,19 +856,23 @@ size); no fake bold, as cosmic-text did. Bundled Medium and Bold faces of
 Roboto were not taken: each adds about 300 KB to every app, and a variable
 Roboto more.
 
-**Accepted trade-off:** Parley measures an emboldened run with the face's own
-advances, so heavy synthetic weights sit tighter than a real bold face; Gecko
-widens advances, Skia does not. A medium weight (500) on Regular paints as
-Regular. A face whose `OS/2` class understates the weight the platform matched
-it by is emboldened again. The field (MSDF) route rasterizes at its canonical
-48 px, so below 36 px its growth is the 1/32 ratio and text drawn there is up
-to a quarter lighter than the same run on the grid. The strength is not yet
-checked against Skia's source per platform. Locked by
-`embolden_weight_is_the_weight_the_face_lacks` and
+**Accepted trade-off:** a paragraph with an emboldened run is shaped twice,
+since which face a run gets and so whether it is emboldened is known only after
+shaping; Parley takes no advance adjustment between the two. The advance
+grows after every cluster, the line's last and spaces included, as letter
+spacing does. A medium weight (500) on Regular paints as Regular. A face whose `OS/2` class understates the weight the platform matched
+it by is emboldened again. The field route grows the edge symmetrically by
+the remainder, where the rasterizer grows the right and top edges, so a glyph
+drawn there is offset from where the grid draws it by half that remainder,
+at most `size / 192` times the embolden scale. The strength is not yet
+checked against Skia's source per platform.
+Locked by `embolden_weight_is_the_weight_the_face_lacks` and
 `synthetic_bold_grows_a_glyph_by_the_weight_it_adds`
 (`tests/parley_oracle.rs`), `synthetic_bold_adds_the_weight_the_face_lacks`
-(`tests/text_paint_attributes.rs`) and `synthetic_bold_inks_more_than_regular`
-(a readback, `flui-engine`).
+and `synthetic_bold_advances_each_cluster_by_its_growth`
+(`tests/text_paint_attributes.rs`), and the readbacks
+`synthetic_bold_inks_more_than_regular` and `field_bold_inks_as_grid_bold`
+(`flui-engine`).
 
 ### 11. The font collection is app-scoped and passed explicitly; each UI runtime shapes through its own context
 
@@ -690,7 +909,7 @@ all, for the app to answer a registration made before its first window.
 Locked by `two_ui_runtimes_shape_in_parallel` and
 `a_face_registered_after_the_fork_shapes_in_every_ui_runtime`
 (`tests/text_context.rs`), and `registration_contract`
-(`src/text_layout/context.rs`).
+(`src/text_layout/collection/tests.rs`).
 
 
 ### 12. Explicit direction is the bidi base direction and resolves alignment
@@ -723,11 +942,26 @@ divided by the mixed alpha (`from_premultiplied_oklab`), as CSS Color 4 does:
 red to transparent stays red, `(255, 0, 0, 128)`. When the mixed alpha is zero
 there is nothing to weight by and the components mix straight. `t = 0` and
 `t = 1` return the endpoints exactly (the round trip through Oklab and `u8` is
-not exact), out-of-gamut channels clamp, and a NaN `t` returns the beginning.
+not exact), each channel stays within the range its endpoints span and `0.0..=1.0` (a mix of
+two Display P3 colours stays wide, one of two sRGB colours stays in sRGB), and a NaN `t` returns
+the beginning.
 `Color::lerp` clamps `t`; `Lerp for Color` is the same path without the clamp.
 Everything that lerps a colour inherits it: `Tween<Color>`, border sides,
-shadows, decorations and gradient stops. Locked by
+shadows, decorations and gradient stops. A spring over a colour runs on the same
+Oklab vectors and converts back through `from_premultiplied_oklab`, which has no
+endpoints to bound by: it keeps a channel outside `0.0..=1.0` and lands one within
+half a code step of it in the range (`a_spring_keeps_a_display_p3_colour_wide`,
+`flui-animation`). Locked by
 `color_lerp_is_premultiplied_oklab` (`tests/main.rs`).
+
+A gradient's colours are a `ColorRamp`: one or more stops, in order by the type, with the space and
+the alpha they blend in, Oklab and premultiplied unless the ramp says otherwise
+([ADR-0098](../../docs/adr/ADR-0098-owned-f64-geometry-values.md) §7), so a gradient passes the
+colours `Color::lerp` does. `ColorRamp::encoded` is what a renderer interpolates, and `color_at`
+the same ramp on the CPU; both clip a mix as `Color::lerp` clips it, whatever space it blends in
+(`a_blend_leaves_srgb_no_further_than_its_ends`). Two ramps are interpolated stop by stop where
+either has one, and blend as the first does up to the middle and as the second from there
+(`a_ramp_on_its_way_to_another_changes_its_space_half_way`).
 
 ### 14. `TextPainter` measures through the context it is given
 
@@ -757,9 +991,11 @@ UI runtime level by `a_ui_runtime_measures_text_with_the_faces_of_its_own_collec
 
 ### 15. Carets, selection and hit-testing read the layout that measured
 
-**Rule:** size, baselines, intrinsic widths, the painted glyphs, line
-metrics, carets, selection boxes, word boundaries and hit-testing all come
-from one Parley layout on the UI runtime's context. `TextPainter`'s cache keeps
+**Rule:** the painted glyphs, line metrics, carets, selection boxes, word boundaries and hit-testing all come
+from one Parley layout on the UI runtime's context, and size, baselines and intrinsic widths from the
+shaping in it: from its lines, or at a width that moved them from the sums Parley's breaker
+makes of its clusters (ADR-0491), which are equal to the bit. A text on one line has its glyphs and
+clusters copied out of that layout and drops it (ADR-0533). `TextPainter`'s cache keeps
 the `ParagraphLayout` beside the paragraph it paints, and the queries
 (`parley_text/caret.rs`) answer in the painted box's coordinates: each
 cluster edge uses the native aligned line offset and cluster advance, just
@@ -817,10 +1053,10 @@ against a clone):
   Flutter; across a bidi run boundary it picks the run. After a hard break, a
   trailing one included, the caret starts the next line whatever the
   affinity.
-- **Truncated text keeps its queries in the kept text.** An offset in dropped
-  lines or in an appended ellipsis answers the kept text's end, and a hit
-  never answers an offset past it; the line metrics list only kept lines.
-  Flutter's paragraph can place a caret in the ellipsis.
+- **What is hidden has a place, what is left out has none.** An offset an ellipsis stands for has its
+  caret in the ellipsis, a hit on the ellipsis answers the nearer end of the range, and a selection that
+  holds the range highlights it (ADR-0503 §5). An offset in the lines a limit without an ellipsis drops
+  answers the kept text's end, and no hit answers an offset past it. The line metrics list the kept lines.
 - **Line metrics** say where each kept line is painted in the paragraph's own
   box: `left` is the line's first painted x (so a short line aligned right
   starts right of 0), `hard_break` is true on a line that ends at an explicit
@@ -848,12 +1084,13 @@ line, so `"ab\ncd"` gave the selection `3..5` no box. One layout makes that
 disagreement impossible.
 
 **Accepted trade-offs:** a painter keeps the whole Parley layout (runs,
-clusters, glyphs) in its cache beside the shaped paragraph, text that never
+clusters, glyphs) of a text that is no label in its cache beside the shaped paragraph, text that never
 gets a cursor query included: with the paragraph, about 66 bytes per char of
 a 570-char paragraph (ADR-0092 gate 6, `benches/text_startup.rs`). The first cursor query places the kept lines' clusters once and
 keeps them with the layout; a later query walks them without allocating, in
-time linear in the paragraph's length. Editable text is short, and a query
-never shapes.
+time linear in the paragraph's length. A long text that is edited is a `LongTextPainter`'s,
+whose layouts are blocks of at most 16 paragraphs and 512 bytes, or of one longer
+paragraph, and a query never shapes.
 
 Locked by the table `caret_contract` (`tests/main.rs`, rows in
 `tests/caret_contract.rs`): `a_combining_mark_is_one_hit_target` and
@@ -863,7 +1100,6 @@ Locked by the table `caret_contract` (`tests/main.rs`, rows in
 `a_trailing_newline_puts_the_caret_on_the_empty_line`,
 `crlf_is_one_break_for_carets`, `multi_line_selection_boxes_follow_their_line`,
 `carets_sit_on_the_painted_glyphs`, `a_soft_wrap_caret_follows_its_affinity`,
-`truncated_carets_stay_in_kept_lines`,
 `truncated_text_without_an_ellipsis_stays_in_its_kept_line`,
 `line_metrics_index_each_line`, `caret_position` and
 `two_space_run_word_boundary`; by `word_boundaries_agree_with_the_layouts_clusters`
@@ -884,12 +1120,16 @@ painted paragraph's; `an_empty_paragraph_measures_a_line_of_its_style`
 **Rule:** with `bundled-fonts`, every `FontCollection` holds the bundled
 Roboto and binds sans-serif, serif, cursive, fantasy, monospace and system-ui
 to it. A host feed (decision 17) binds only a generic the collection leaves
-unbound, so it rebinds none of these, and never adds a host face of a family
-the collection holds, so a host "Roboto" never joins the bundled one. Text
-whose style names no family, names "Roboto" or names a generic is measured,
-painted and given carets in the bundled Roboto Regular on every host; paint
-synthesizes a bold weight on it (decisions 10 and 18). Without
-`bundled-fonts` an unbound generic takes the host scan's pick (decision 8).
+unbound, so it rebinds none of these. A host face of "Roboto" joins the
+bundled family only at SemiBold or heavier, with a width, style and weight
+the bundle lacks (ADR-0451), so a host's Roboto Bold joins and its Regular,
+Medium, Light and Italic do not.
+Text whose style names no family, names "Roboto" or names a generic is
+measured, painted and given carets in the bundled Roboto Regular on every host
+below SemiBold; at SemiBold and heavier it takes the host's heavier Roboto
+where one joined, and otherwise paint synthesizes the weight on Regular
+(decisions 10 and 18). Without `bundled-fonts` an unbound generic takes the
+host scan's pick (decision 8).
 
 **Flutter:** the default family is the platform's (Segoe UI on Windows, the
 system font on Apple platforms, Roboto on Android). Recalled, not checked
@@ -905,21 +1145,24 @@ default text is the same face on every host and in every collection.
 
 - default text is Roboto; an app that wants the host's face names the family,
   which the fed collection measures in that face (decision 17);
-- a weight from SemiBold up in the default family, in "Roboto" or in a generic paints as
-  Regular synthetically emboldened by the weight it lacks, because only Regular is bundled
-  (decision 10); a medium weight paints as Regular. Parley measures those runs
-  with Regular's advances;
+- a weight from SemiBold up in the default family, in "Roboto" or in a generic paints in
+  the host's own heavier Roboto where the host has one, and otherwise as Regular
+  synthetically emboldened by the weight it lacks, wider than Regular by the advance the
+  bold adds (decision 10), so bold text measures differently on a host with Roboto Bold
+  (ADR-0451); a medium weight paints as Regular;
 - `monospace` is the proportional Roboto, so `RenderErrorBox` and
   `flui-material`'s error style lose their fixed pitch.
 
 Locked by the default-family, monospace and bold rows of
 `parley_metrics_round_to_todays_baseline` (`tests/parley_metrics_oracle.rs`),
 which fail when a row measures in another face than the bundled Roboto
-Regular; by `a_host_copy_of_a_bundled_family_is_not_fed`
-(`src/text_layout/context.rs`), which feeds a host "Roboto" at 400 and 700 and
-fails when the feed stops skipping a held family (bold Roboto then measures in
-the host face); and by `a_missing_path_is_skipped_and_the_feed_completes`
-(same file), which fails when the feed rebinds a bound generic.
+Regular; by `a_host_face_joins_a_bundled_family_with_a_weight_it_lacks`
+(`src/text_layout/collection/tests.rs`), which feeds a host "Roboto" at 300, 400, 500,
+700 twice and as a variable face and fails when 300, 400 or 500 measures in a
+host face or 700 is not shaped on the first host Bold; by
+`only_a_family_this_build_embeds_takes_a_host_face` (same file); and by
+`a_missing_path_is_skipped_and_the_feed_completes` (same file), which fails
+when the feed rebinds a bound generic.
 
 ### 17. The app's collection is fed from one host scan, with FLUI's fallback lists
 
@@ -933,7 +1176,7 @@ The feed keeps what it delivered in its `HostFaceCache`: a development restart
 builds the later application's fresh collection from it, with no second scan,
 and one built before the feed lands is the collection the feed then feeds
 (ADR-0393 §4; `a_collection_from_the_cache_holds_the_hosts_faces_alone`,
-`a_collection_from_a_waiting_cache_is_the_one_fed` and, in `context.rs`,
+`a_collection_from_a_waiting_cache_is_the_one_fed` and, in `collection/tests.rs`,
 `a_collection_from_the_cache_holds_the_hosts_answer`). That build reads each
 source on a scratch collection first, as the feed does, since it may register
 a source the feed skipped (its family was held then); a rebuild that panics
@@ -943,15 +1186,17 @@ a file that panics on every read is skipped; a file replaced between that
 read and the registration is not covered. The scan is fontdb's: the platform's font
 directories, and fontconfig's configuration where there is one. The
 collection holds the bundled faces, then every face the scan found whose
-family it does not already hold and that is not "Material Icons" or
-"CupertinoIcons" (ADR-0397 §2: an icon draws the face the build embeds or the
-app registers, never a host copy), read from the same files. A generic it
+family it does not already hold, or whose family is the bundled Roboto and
+which adds a SemiBold or heavier face Roboto lacks (decision 16), and that is
+not "Material Icons" or "CupertinoIcons" (ADR-0397 §2: an icon draws the face
+the build embeds or the app registers, never a host copy), read from the same
+files. A generic it
 leaves unbound takes the scan's pick for it, system-ui taking sans-serif's
-(decision 16). A style's family is resolved by one rule, `resolve_family_name`
+(decision 16). A style's families are resolved by one rule, `resolve_families`
 (decision 8), over the families the collection holds, spelled exactly:
 fontdb matches names exactly, so the rule narrows fontique's
 case-insensitive lookup (`holds_exactly`), and `"segoe ui"` degrades to the
-sans-serif generic. Past that family the collection walks one fallback order,
+sans-serif generic. Past those families the collection walks one fallback order,
 `FallbackChain`: each script's list for the host platform, then the
 platform's common list, then the sans-serif generic's family. The emoji
 generic is the platform's colour emoji faces (`fallback_tables::emoji`),
@@ -1004,8 +1249,10 @@ paint and carets, so one set of lists, FLUI's, decides the face everywhere.
   sans-serif family alone there; unverified, since Android is clippy-only here.
 - A family name fontdb records in another language only (fontique keeps the
   English or first name) is not found by the family rule's exact match.
-- A host copy of a family the build embeds (Roboto, under `bundled-fonts`) is
-  not fed, so one family never mixes two copies. Material Icons and
+- A host face of the embedded Roboto joins it only with a width, style and
+  weight the bundle lacks, so the bundled Regular is never replaced and bold
+  text takes a host's Roboto Bold (ADR-0451); a family the app registered
+  takes no host face. Material Icons and
   CupertinoIcons are never fed, embedded or not (`EMBEDDED_ICON_FAMILIES`):
   an icon draws the face FLUI pins or the one the app registers, never the
   copy a host happens to have; an app that wants a host's own icon font
@@ -1019,7 +1266,7 @@ paint and carets, so one set of lists, FLUI's, decides the face everywhere.
   of that name.
 - The feed adds one file per registration, so fontique's lock is held for
   one file at a time, and reads each source on a scratch collection inside
-  `catch_unwind` first: a source that panics or holds no family is skipped
+  `flui_foundation::panic::catch` first: a source that panics or holds no family is skipped
   instead of poisoning the shared lock. The generation rises once when the
   feed ends, even on unwind.
 - A face registered after the feed reaches the collection alone, through
@@ -1038,12 +1285,12 @@ host names exactly among them, never are),
 `a_platform_chain_picks_han_by_locale` (`src/text_layout/fallback_chain.rs`),
 `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`
 (`src/parley_text/shape.rs`),
-the table `family_resolution` (`src/text_layout/context.rs`: the rule's
+the table `family_resolution` (`src/text_layout/collection/tests.rs`: the rule's
 answers over a collection, and the emoji face a host fallback order puts
 first kept out of a Latin run),
 `a_missing_path_is_skipped_and_the_feed_completes` and
 `a_source_that_panics_is_skipped_and_the_collection_stays_usable`
-(`src/text_layout/context.rs`), and the table `host_feed_contract`
+(`src/text_layout/collection/tests.rs`), and the table `host_feed_contract`
 (`tests/font_registration.rs`: one generation step per feed, no host
 face added to a family held when the feed starts, the host's answer reaching
 a script no table names, and a rescan swapping the order once per change).
@@ -1061,7 +1308,7 @@ travel raw and are interned by the raster side's registry
 (`FontRegistry::prepare_run`), whose `VariationId`s mean nothing to another
 registry. Native line alignment places each line within the allocated box;
 explicit direction resolves Start/End while center/right/justify retain their
-own placement rules. The paragraph's tables (lines, faces, runs, glyphs,
+own placement rules. The paragraph's tables (faces, runs, glyphs,
 coordinates, spans) are `SmallVec`s whose inline capacities fit a short
 one-line label in the bytes the boxed slices took, so painting such a label
 allocates its text and the `Arc` and nothing else; a larger table spills to
@@ -1132,9 +1379,8 @@ cosmic-text paint it replaced:
 - Snapshots print the requested weight, not the weight cosmic-text snapped
   to: a W500 or W700 run on the bundled Roboto reads `weight=500` or
   `weight=700`.
-- The ellipsis is shaped on Parley and measured: text is dropped until the
-  last kept line with the ellipsis fits the width, so the painted line no
-  longer overhangs the measured width
+- The ellipsis is shaped on Parley apart from the text and measured with the line it stands in, so the
+  painted line does not overhang the measured width
   (`truncated_paragraph_paints_what_it_measured`, `tests/text_overflow_unit.rs`).
 
 The raster side's registry is append-only and keys a face by its blob's id,
@@ -1194,8 +1440,9 @@ nearest stop.
 
 ### 20. Serialized paint values pass the constructor's admission rules
 
-`Image` deserialization uses `try_from_rgba8`: a serialized buffer must match
-the checked `width * height * 4` byte count, including zero-sized images.
+`Image` deserialization uses `try_from_pixels`: a serialized buffer must match
+the checked `width * height` times its `pixels`' bytes (`Rgba8` when the wire names none),
+including zero-sized images, and an `Rgba16Float` channel must be finite with its alpha in `0.0..=1.0`.
 Serialization preserves the existing dimensions and byte-array representation.
 `deserialized_images_validate_rgba_dimensions_and_data` in `value_contract`
 checks rejected lengths and dimensions followed by a valid round trip.
@@ -1204,6 +1451,10 @@ checks rejected lengths and dimensions followed by a valid round trip.
 `ImageTransform` checks finiteness and invertibility, while `CubicResampler` checks
 finiteness, `0.0..=1.0` bounds and canonicalizes `-0.0` to `+0.0` so bitwise `Eq`
 and `Hash` agree.
+
+`FilterLength`, `FilterAmount`, `UnitAmount` and `ColorMatrix` deserialize through `try_new` too, which
+refuses a number that is NaN or infinite with `NonFiniteParameter`; a negative length is zero and an
+amount past an end of `0.0..=1.0` is that end (`a_filter_parameter_that_is_not_finite_fails_its_read`).
 
 `Path` deserialization replays commands through its builders. The wire carries the
 constructor's hint and the offset the shape was moved by before its curves were built. A
@@ -1236,29 +1487,19 @@ zero-width solid borders is unchanged; it is distinct from a hidden style.
 `hidden_edges_do_not_shorten_visible_neighboring_edges`: positive hidden widths
 draw nothing, while a visible neighboring edge spans the full box height.
 
-### 22. Gradient interpolation validates its inputs and preserves discontinuities
+### 22. Gradient interpolation validates its geometry and preserves discontinuities
 
-All three gradient kinds reject empty colors, stop/color count mismatches,
-stops outside the documented closed `0..=1` range, descending stops, non-finite
-geometry or interpolation fractions, and negative input radii before the
-equal-input shortcut. Ordered repeated stops
-within the range are valid. Their left and
+A gradient's colours are a `ColorRamp`, whose stops are one or more and in order, so an
+interpolation has only its geometry to refuse: all three gradient kinds reject non-finite
+geometry or interpolation fractions, and negative input radii, before the equal-input shortcut.
+Repeated stops are a hard edge. Their left and
 right colors remain separate output stops at the same position; interpolation
 samples both limits with `slice::partition_point`, rather than approximating a
 left limit with an epsilon. Ordinary stops still merge into one ordered union.
 
-The public `value_contract` rows `linear_nan_stops_are_rejected`,
-`radial_infinite_stops_are_rejected`, `sweep_descending_stops_are_rejected`,
-`empty_equal_gradients_are_rejected`,
-`mismatched_equal_gradient_stops_are_rejected` and
-`nan_gradient_interpolation_is_rejected` cover refusal and the next valid call.
-`negative_linear_stops_are_rejected`, `radial_stops_above_one_are_rejected`,
-`extreme_negative_sweep_stops_are_rejected` and
-`extreme_positive_linear_stops_are_rejected` pin range refusal, including finite
-endpoints whose subtraction would overflow outside the admitted range.
-`linear_interpolation_keeps_hard_transitions`,
-`radial_interpolation_keeps_hard_transitions` and
-`sweep_interpolation_keeps_hard_transitions` pin both colors of a red-to-blue
+The public `value_contract` rows `gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts`
+and `nan_gradient_interpolation_is_rejected` cover refusal and the next valid call.
+`an_interpolated_gradient_keeps_its_hard_edges` pins, for each kind, both colors of a red-to-blue
 hard edge interpolated toward black.
 
 Finite gradient positions, focal points and signed sweep angles extrapolate
@@ -1270,8 +1511,8 @@ subtraction and the radial quadratic must retain their nonzero values and
 equation sign. Sweep centers are refused only when impossible even at the
 smallest nonzero packed box dimension; larger raw centers can remain valid in
 small boxes. Extrapolated sweep spans must retain their scale after phase-reduced packing.
-The engine still validates the resolved bounds, normalization and equation. Colors
-saturate through `Color::lerp`;
+The engine still validates the resolved bounds, normalization and equation. Colors blend as the ramp
+says, each channel clipped to the range the two span with `0.0..=1.0`;
 stop positions retain the sampled union rather than inventing correspondence
 between lists of different lengths. Arithmetic preserves representable results
 when endpoint subtraction overflows, and refuses non-finite output.
@@ -1390,7 +1631,7 @@ order. `a_last_kept_soft_line_retains_native_justification` pins the policy that
 truncation without ellipsis does not turn a kept soft line into a hard or final
 line of the original paragraph.
 
-The dependency adapter confines Parley 0.13's public but doc-hidden line-width
+The dependency adapter confines Parley 0.14's public but doc-hidden line-width
 escape hatch. Upstream describes the separate alignment-width use while warning
 that the escape hatch has not been carefully evaluated; the behavioral controls
 pin the contract on which FLUI relies. This adds a line-break pass and makes no
@@ -1425,7 +1666,7 @@ and replay contract; actual producer readbacks join the engine's existing
 
 ### Decoding at a size
 
-`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into RGBA8 pixels at the
+`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into pixels at the
 source's size, refusing a header whose size passes `MAX_DECODED_IMAGE_BYTES` before any pixel
 decodes. `Image::decode_at(bytes, size_for)` decodes in full under the same limits and keeps the
 size `size_for` answers for the source's size, each axis in `1..=source`: it reduces through
@@ -1433,6 +1674,53 @@ size `size_for` answers for the source's size, each axis in `1..=source`: it red
 filter where both axes keep half or less and a triangle filter where either keeps more, where a
 box drops whole source columns (ADR-0422 §7). It answers a `DecodedImage`: the pixels beside
 the source's size, which layout reads, so a reduced decode lays out as the full one.
+
+An Exif orientation, a JPEG's or that of a PNG's `eXIf` chunk before its pixels, turns the kept
+pixels the way the image is to be shown (`paint/image_orientation.rs`), a gain map with them
+(`a_gain_map_turns_with_its_base`); the size `size_for` gets and the source's size are the shown
+one's (`each_orientation_shows_its_pixels_in_place`,
+`a_turned_image_reduces_to_the_size_it_is_shown_at`). A model's texture stays as it is stored,
+where its texture coordinates address it (`a_models_texture_stays_as_it_is_stored`).
+
+A PNG decodes through `png` (`paint/image_png.rs`), which hands over its `cICP` code points; its
+`iCCP` profile is inflated here, bounded at 1 MiB as it inflates. A JPEG decodes through
+`zune-jpeg` straight into RGBA (`paint/image_jpeg.rs`), which hands over its APP2 profile; a file
+cut short keeps an opaque grey where its rows are missing (`a_jpeg_cut_short_stays_opaque`). GIF
+decodes through `image`, and so does a JPEG of four components, since `zune-jpeg` 0.5 writes those
+into RGBA rows at the RGB stride. The `cICP` chunk names the colour first, then the
+profile's own `cicp` tag, read with the matrix and range it states, then the profile's curves. PQ
+and HLG over full-range RGB decode scene-referred (`paint/image_hdr.rs`, ADR-0477 §1): linear
+light over 203-nit white, the HLG OOTF applied on the scene luminance for a 1000-nit peak, stored
+as `Rgba16Float` with `ImageRange::Hdr`. A JPEG's gain map, the second image of its Multi-Picture
+Format index with ISO 21496-1 or Ultra HDR XMP metadata, is checked offset by offset, decoded into
+what its base leaves of `MAX_DECODED_IMAGE_BYTES`, reduced by the base's factor and kept as
+`ImageRange::GainMapped` (`paint/image_gain_map.rs`); a map refused for any reason, a panic in its
+decode included, keeps the base SDR and logs `image_gain_map_refused`. `Image::range` carries the
+range, `Image::held_bytes` counts the map with the base, and the display list's fingerprint reads
+both. Another profile converts with `moxcms` into the
+working encoding, extended-range sRGB (`paint/image_profile.rs`, ADR-0470 §3): into linear sRGB
+with extended range, then through the mirrored sRGB transfer, since `moxcms`' own extended curve
+continues the linear segment below zero. A profile that takes sRGB ramps and secondaries to
+themselves within half a code step converts nothing. The result stays RGBA8 where every channel
+lands within `1/510` of `0.0..=1.0`, and is otherwise written again as `Rgba16Float`, which
+`MAX_DECODED_IMAGE_BYTES` bounds at eight bytes a pixel before it is allocated. A 16-bit source
+converts from its own depth, reduced at that depth when it is reduced. A
+grey profile converts the grey, which `moxcms` reads only as grey channels. A profile over 1 MiB, or one `moxcms`
+refuses, decodes as sRGB and logs `image_profile_refused` at `warn` on `flui.painting`
+(`an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
+`a_float_image_is_bounded_at_its_stored_depth`, `a_reduced_icc_tagged_png_converts_at_its_size`,
+`a_grey_profile_converts_at_decode`).
+
+Every conversion runs in blocks of 256 pixels, a plane a channel, and calls no power function a
+pixel (`paint/image_channels.rs`). A matrix or grey profile over a large enough image, and PQ, read
+each channel's light from a table over the source's codes and mix the three by a matrix; HLG reads
+its scene light so and applies its OOTF to it. A profile's tables are read off `moxcms`' own
+transform, one ramp a channel, and used only where they answer a lattice of colours as that transform
+does within `1e-5` of light: a profile with a table over the three channels keeps the transform,
+block by block (`a_large_tagged_image_converts_as_a_small_one`). The sRGB byte of a light is a look
+and a comparison, the byte that rounding the transfer gives (`a_byte_is_the_encoding_rounded`); its
+float is a line per 1/128 of an octave, within `1e-5` of the transfer
+(`a_curve_follows_the_encoding`).
 
 `ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
 or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.
@@ -1444,8 +1732,8 @@ feature, since `flui-widgets`' image providers name them with or without it.
 
 Radial decoration resolves the focal alignment and initial radius along with
 the outer circle. Ordinary and advanced engine consumers solve both circles
-and honor tiling under ADR-0116. The gradient-mask boundary retains its existing
-explicit Clamp/no-focal support. The engine's existing layer-effect readback
+and honor tiling under ADR-0116. Shader masks admit any gradient that meets
+the fill gradient rule. The engine's existing layer-effect readback
 family includes the actual decoration producer and ordinary/advanced consumers.
 
 ### 24. Path length, trim, transform and lerp measure what a stroke draws
@@ -1498,12 +1786,68 @@ geometry is not finite. `BoxDecoration::paint` and `TableBorder::paint` take the
 width, and a render object that resolved the same border in layout (`RenderContainer`) lays its
 child out at `ResolvedBorder::insets`. Each band's inner edge is its outer edge moved by the
 resolved width, so the engine, which fits both edges, draws them that many pixels apart at any
-fractional offset. A uniform border is one ring; a border whose painting sides share one colour
-under a radius is one ring too, its inner shape inset per side with each corner's radii shrunk
-by the sides beside it, as Flutter's `paintNonUniformBorder` does; any other border is four
+fractional offset. A uniform border is one ring; a border whose painting sides share one colour,
+under a radius or on a circle, is one ring too, its inner shape inset per side with each corner's
+radii shrunk by the sides beside it (`ResolvedBorder::inner_edge`), as Flutter's
+`paintNonUniformBorder` does. A circle's is a path about the circle's centre
+(`styling/circle_ring.rs`): the engine fits a rounded ring's edges to the device grid and draws a
+circle where it stands (ADR-0425 §4), so a fitted ring would leave the circle's fill off centre. A
+circle whose sides differ in colour paints no border and logs it once; any other border is four
 rectangles, square. A table's interior lines are lines parallel to an axis with butt caps at the
 resolved width, which the engine fits like a rectangle; a stroked path is never fitted.
 `a_one_logical_pixel_border_is_one_device_pixel` and
 `a_divider_and_a_line_of_one_logical_pixel_are_whole_device_pixels`
 (`crates/flui-engine/src/tests/stroke_width_readback.rs`) read each band back at ratios 1.25, 1.5,
 1.75 and 2.0 and four device origins.
+
+### 27. A box shadow is one op with the authored offset, blur and colour
+
+`BoxDecoration::paint` records each `BoxShadow` whose silhouette has an area as one op, a
+`DrawOp::BoxShadow` in every case but one: a silhouette, the side of it the shadow falls on
+(`BoxShadowSide::Outer`, or `Inset` with the spread its hole is drawn in by), the offset, a
+`BlurSigma` and the colour. The one is the outer shadow of a `BoxShape::Circle` without a blur,
+which is a `DrawOp::Circle`: a sharp box shadow is a rounded fill, whose edges the engine fits to
+the device grid, and a circle is drawn where it stands (ADR-0425 §4), so the shadow and the circle
+over it keep one centre. A circle's image is clipped to the circle's path for the same reason, and
+`RawMagnifier` cuts its glass out of its shadows by it.
+
+No value of the op is derived from an elevation: `DrawOp::Shadow`, whose sigma, downward shift and
+alpha are a function of its elevation, is what `PhysicalModel` and `Material` cast (ADR-0428), and
+a box shadow at zero offset is centred on its box at its full alpha. `BlurSigma::from_blur_radius`
+is the one conversion of a blur radius (ADR-0309 §4), for text and boxes: Flutter's and Skia's,
+wider than CSS's half of the radius. A radius of zero is a hard edge.
+
+The silhouette of an outer shadow is the box's shape moved out by the spread, each corner the
+outset-adjusted border radius of CSS Backgrounds 3
+(`w3c/csswg-drafts@59cadb25386f css-backgrounds-3/Overview.bs:2510-2518`, for a shadow `:3618`;
+`styling/box_shadow_paint.rs`). With `coverage` twice the smaller of `rx / width` and
+`ry / height`, a radius `r` of at most the spread grows by
+`spread · (1 − (1 − r / spread)³ · (1 − coverage³))`; a wider one, or any corner of a coverage past
+one, grows by the spread. A square corner stays square, and a round box, whose coverage is one,
+casts the circle a `BoxShape::Circle` of its size casts. The recommendation's older curve has no
+coverage and flattens that circle. `RRect::inflate` gives a square corner a radius of the spread,
+the shape every point of which is that far from the box; it is not used here.
+
+The whole silhouette is drawn, the part under the box included: a shadow with only a spread shows as
+a ring around an opaque box, and a transparent or translucent one shows it through. That is
+Flutter's rule and the one `BoxShadow` documents, where CSS cuts the border box out. An inset shadow
+is cut to the padding box.
+
+The box's radii are fitted to its rectangle once (`fitted_rrect`), and the border's inner edge, the
+padding box and the shadow's silhouette are derived from the fitted radii. Fitted apart, a radius
+wider than the box gives the outer and the inner edge different scales, and the ring between them
+changes width along the corner. The border's hole and the inset shadow are recorded with one inner
+edge, with the corners the border leaves: a radius of 40 on a height of 40 leaves 38 in a hole 36
+high under a border of 2, and the hole is its box cut by that arc. Scaled to 36, the arc would leave
+the border 1.2 wide at the corner's middle
+(`a_border_keeps_its_width_in_a_corner_as_tall_as_its_box` and
+`an_inset_shadow_follows_a_corner_longer_than_its_side`,
+`crates/flui-engine/src/tests/cut_corner_readback.rs`).
+
+`an_outer_shadow_keeps_its_offset_blur_and_color`,
+`a_shadow_spread_shapes_its_corners_by_the_css_curve`,
+`overlapping_radii_are_fitted_once_for_every_edge`, `a_circle_cuts_its_image_where_it_stands` and
+`a_box_shadow_extent_is_its_moved_silhouette_and_its_blur` hold the recording. The pixels are held
+by `a_box_shadow_is_the_convolution_of_its_silhouette`,
+`a_box_shadow_without_blur_is_a_solid_shape` and `a_circle_keeps_one_centre_with_its_ring`
+(`crates/flui-engine/src/tests/shape_shadow_readback.rs`).

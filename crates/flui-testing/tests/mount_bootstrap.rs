@@ -23,7 +23,7 @@ pub(crate) fn the_mount_frame_installs_the_render_root_at_the_window_size_and_pa
     let (laid, log) = capture(|| lay_out(SizedBox::new(40.0, 25.0), tight(200.0, 200.0)));
 
     assert_eq!(
-        log.count_containing("adoption would orphan the render object"),
+        log.count_containing("orphan the render object"),
         0,
         "the root render element is a legal bare mount: {log}",
     );

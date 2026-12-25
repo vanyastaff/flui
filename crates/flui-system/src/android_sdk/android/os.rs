@@ -5,6 +5,17 @@
 use jni::bind_java_type;
 
 bind_java_type! {
+    pub BuildVERSION => "android.os.Build$VERSION",
+    fields {
+        #[allow(non_snake_case)]
+        static SDK_INT {
+            sig = jint,
+            get = SDK_INT,
+        },
+    },
+}
+
+bind_java_type! {
     pub CancellationSignal => "android.os.CancellationSignal",
     constructors {
         fn new(),

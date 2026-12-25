@@ -140,7 +140,7 @@
 - An act cut short on a contact its lease already held down releases the buttons it pressed and
   keeps the contact and the lease's buttons, so the lease's next tap presses again.
 - `gestures::is_one_key` refuses two symbols (`→→`, `€€`, `«»`): the text of one key is one
-  scalar value and only what joins it into one character.
+  character.
 - `input.inject` is bounded by what it plans: a sequence planning more than
   `flui_protocol::input::MAX_INPUTS` inputs (a move's steps each counted) is refused
   `invalid_argument` (`PlanError::TooManyInputs`) before any is laid, and a window whose queued

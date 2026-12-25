@@ -300,6 +300,33 @@ fn color_motion_publishes_fractional_running_samples() {
     assert_eq!(view.value(), Color::WHITE);
 }
 
+/// A spring between two Display P3 colours runs outside sRGB on every frame,
+/// as `Color::lerp` between them does.
+fn a_spring_keeps_a_display_p3_colour_wide() {
+    use flui_painting::styling::Color;
+    let driver = VsyncDriver::new();
+    let registry = driver.vsync().clone();
+    let mut clock = MotionClock::new();
+    let red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    let green = Color::display_p3(0.0, 1.0, 0.0, 1.0);
+    let spring = MotionSpec::Spring(
+        SpringDescription::with_damping_ratio(1.0, 100.0, 1.0).expect("admitted spring"),
+    );
+    let mut value = AnimatedValue::try_new(red, spring, Some(&registry)).unwrap();
+    let view = value.animation();
+    let run = value.animate_to(green).unwrap();
+    driver.tick_all(&clock.frame(Duration::ZERO));
+    for millis in [1, 50, 150, 400] {
+        driver.tick_all(&clock.frame(Duration::from_millis(millis)));
+        let sample = view.value();
+        assert!(run.is_pending(), "{millis}ms: the spring still runs");
+        assert!(sample.is_extended(), "{millis}ms: {sample:?}");
+    }
+    driver.tick_all(&clock.frame(Duration::from_secs(10)));
+    assert!(run.is_complete());
+    assert_eq!(view.value(), green);
+}
+
 fn admitting_motion_preserves_the_exact_displayed_origin() {
     use flui_foundation::Listenable;
     use flui_painting::styling::Color;
@@ -987,6 +1014,10 @@ fn owning_animated_value_contract() {
             color_motion_publishes_fractional_running_samples,
         ),
         (
+            "a spring keeps a display p3 colour wide",
+            a_spring_keeps_a_display_p3_colour_wide,
+        ),
+        (
             "owner release stops remaining callouts",
             releasing_the_owner_stops_the_remaining_component_callouts,
         ),
@@ -1545,36 +1576,39 @@ fn an_ignored_refusal_keeps_every_old_run() {
 }
 
 fn a_caught_preparation_panic_keeps_every_old_run() {
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
-    let mut clock = MotionClock::new();
-    let mut left = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
-    let mut right =
-        AnimatedValue::try_new(plain(0.0), curve(curves::LINEAR), Some(&registry)).unwrap();
-    let left_old = left.animate_to(1.0).unwrap();
-    let right_old = right.animate_to(plain(2.0)).unwrap();
-    driver.tick_all(&clock.frame(Duration::ZERO));
-    let result = MotionUpdate::run(|update| {
-        update.retarget(&mut left, 3.0, curve(curves::LINEAR))?;
-        let target = ReentrantValue {
-            position: 4.0,
-            clone_hook: Rc::new(|| {}),
-            vector_hook: Rc::new(|| panic!("preparation failure")),
-        };
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| update.retarget(
-                &mut right,
-                target,
-                curve(curves::LINEAR)
-            )))
-            .is_err()
-        );
-        Ok(())
-    });
-    assert_eq!(result, Err(AnimationError::AdmissionAborted));
-    assert!(left_old.is_pending() && right_old.is_pending());
-    driver.tick_all(&clock.frame(Duration::from_secs(1)));
-    assert_eq!((left.value(), right.value().position), (1.0, 2.0));
+    // The converter that fails is the target's, or the origin's of a restart.
+    for restarted in [false, true] {
+        let driver = VsyncDriver::new();
+        let registry = driver.vsync().clone();
+        let mut clock = MotionClock::new();
+        let mut left = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
+        let mut right =
+            AnimatedValue::try_new(plain(0.0), curve(curves::LINEAR), Some(&registry)).unwrap();
+        let left_old = left.animate_to(1.0).unwrap();
+        let right_old = right.animate_to(plain(2.0)).unwrap();
+        driver.tick_all(&clock.frame(Duration::ZERO));
+        let result = MotionUpdate::run(|update| {
+            update.retarget(&mut left, 3.0, curve(curves::LINEAR))?;
+            let failing = ReentrantValue {
+                position: 4.0,
+                clone_hook: Rc::new(|| {}),
+                vector_hook: Rc::new(|| panic!("preparation failure")),
+            };
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if restarted {
+                    update.restart(&mut right, failing, plain(4.0), curve(curves::LINEAR))
+                } else {
+                    update.retarget(&mut right, failing, curve(curves::LINEAR))
+                }))
+                .is_err()
+            );
+            Ok(())
+        });
+        assert_eq!(result, Err(AnimationError::AdmissionAborted));
+        assert!(left_old.is_pending() && right_old.is_pending());
+        driver.tick_all(&clock.frame(Duration::from_secs(1)));
+        assert_eq!((left.value(), right.value().position), (1.0, 2.0));
+    }
 }
 
 fn a_later_converter_invalidates_the_whole_group() {

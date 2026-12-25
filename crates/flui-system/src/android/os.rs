@@ -2,21 +2,7 @@
 //! system properties (`ro.build.version.release`, `ro.product.cpu.abi`),
 //! which the process reads from memory.
 
-use crate::os::{Architecture, OsVersion};
-
-/// The version a release string names: its leading dot-separated numbers
-/// (`15`, `8.1.0`). A release with no number (a preview's code name) has no
-/// version to state, and answers `0.0.0`.
-pub(crate) fn version_of(release: &str) -> OsVersion {
-    let mut parts = release
-        .split('.')
-        .map_while(|part| part.trim().parse::<u32>().ok());
-    OsVersion {
-        major: parts.next().unwrap_or(0),
-        minor: parts.next().unwrap_or(0),
-        patch: parts.next().unwrap_or(0),
-    }
-}
+use crate::os::Architecture;
 
 /// The architecture an Android ABI name is of.
 pub(crate) fn architecture_of(abi: &str) -> Architecture {
@@ -37,8 +23,8 @@ pub(crate) use provider::AndroidOs;
 mod provider {
     use std::ffi::CStr;
 
-    use super::{architecture_of, version_of};
-    use crate::os::{OsBackend, OsInfo};
+    use super::architecture_of;
+    use crate::os::{OsBackend, OsInfo, OsVersion};
 
     /// The size of the buffer `__system_property_get` fills
     /// (`PROP_VALUE_MAX`).
@@ -67,7 +53,7 @@ mod provider {
             Self {
                 info: OsInfo::new(
                     "Android",
-                    version_of(&property(c"ro.build.version.release")),
+                    OsVersion::of_release(&property(c"ro.build.version.release")),
                     architecture_of(&property(c"ro.product.cpu.abi")),
                 ),
             }
@@ -83,27 +69,11 @@ mod provider {
 
 #[cfg(test)]
 mod tests {
-    use super::{architecture_of, version_of};
-    use crate::os::{Architecture, OsVersion};
+    use super::architecture_of;
+    use crate::os::Architecture;
 
     #[test]
-    fn a_release_is_its_leading_numbers_and_an_abi_its_architecture() {
-        let version = |major, minor, patch| OsVersion {
-            major,
-            minor,
-            patch,
-        };
-        for (release, expected) in [
-            ("15", version(15, 0, 0)),
-            ("8.1.0", version(8, 1, 0)),
-            ("6.0.1", version(6, 0, 1)),
-            ("12L", version(0, 0, 0)),
-            ("14.beta", version(14, 0, 0)),
-            ("VanillaIceCream", version(0, 0, 0)),
-            ("", version(0, 0, 0)),
-        ] {
-            assert_eq!(version_of(release), expected, "{release:?}");
-        }
+    fn an_abi_names_its_architecture() {
         for (abi, expected) in [
             ("arm64-v8a", Architecture::Aarch64),
             ("armeabi-v7a", Architecture::Arm),

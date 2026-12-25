@@ -63,7 +63,7 @@ while IFS= read -r path; do
   [[ "$path" == docs/plans/* ]] && continue
   marker=$(grep -oiE "$marker_re" <<< "$path" | head -1 | sed -E 's/^[-_/.]+//; s/[-_./]+$//' || true)
   if [ -n "$marker" ]; then
-    echo "::error file=$path::\"$marker\" in file path is a process marker (AGENTS.md \"Working here\"): name the domain topic instead"
+    echo "::error file=$path::\"$marker\" in file path is a process marker (AGENTS.md \"Code for the next reader\"): name the domain topic instead"
     failed=1
   fi
 done <<< "$added_paths"

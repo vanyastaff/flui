@@ -5,9 +5,10 @@
 
 use flui_protocol::version::BREAKING;
 use flui_protocol::{
-    envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
-    envelope::Unread, error::ErrorCode, error::ErrorObject, events::Event, events::FrameEvent,
-    events::GapEvent, session::Hello, session::HelloReply, tree::WindowId,
+    envelope::Cancel, envelope::ClientLine, envelope::Greeting, envelope::Request,
+    envelope::RequestId, envelope::ServerLine, envelope::Unread, error::ErrorCode,
+    error::ErrorObject, error::HandleKind, error::Retry, events::Event, events::FrameEvent,
+    events::GapEvent, session::Epoch, session::Hello, session::HelloReply, tree::WindowId,
     version::PROTOCOL_VERSION, version::ProtocolVersion,
 };
 use serde_json::{Value, json};
@@ -16,18 +17,22 @@ fn read(line: &Value) -> Result<ServerLine<Value>, String> {
     serde_json::from_value::<ServerLine<Value>>(line.clone()).map_err(|error| error.to_string())
 }
 
-fn window(id: u64) -> WindowId {
-    WindowId::from_u64(id).expect("a window id is not zero")
+fn epoch() -> Epoch {
+    "3k7f2m9".parse().expect("an epoch")
+}
+
+fn window(id: u32) -> WindowId {
+    WindowId::nth(id).expect("a window id is not zero")
 }
 
 #[test]
 fn a_server_line_is_read_by_its_keys_and_writes_back_the_same() {
-    let frame = Event::WindowFrame(FrameEvent::new(window(2), 7, true));
+    let frame = Event::WindowFrame(Box::new(FrameEvent::new(window(2), 7, true)));
     let table: &[(&str, Value, ServerLine<Value>)] = &[
         (
             "the hello",
-            json!({"hello": {"protocol": "0.9"}}),
-            ServerLine::hello(HelloReply::new(ProtocolVersion::new(0, 9))),
+            json!({"hello": {"protocol": "0.9", "epoch": "3k7f2m9"}}),
+            ServerLine::hello(HelloReply::new(ProtocolVersion::new(0, 9), epoch())),
         ),
         (
             "a result",
@@ -99,8 +104,13 @@ fn a_server_line_reads_past_what_it_does_not_know_and_says_what_is_wrong() {
         ),
         (
             "a hello and an event",
-            r#"{"hello":{"protocol":"0.9"},"event":"events.gap","params":{"missed":1}}"#,
+            r#"{"hello":{"protocol":"0.9","epoch":"3k7f2m9"},"event":"events.gap","params":{"missed":1}}"#,
             "names several",
+        ),
+        (
+            "a hello that names no run",
+            r#"{"hello":{"protocol":"0.9"}}"#,
+            "missing field `epoch`",
         ),
         (
             "a result without an id",
@@ -163,6 +173,16 @@ fn a_client_line_round_trips() {
         serde_json::from_value::<Request<Value>>(written).ok(),
         Some(request)
     );
+    let meant = Request::new(8_u64, "window.list", json!({})).in_run(epoch());
+    let written = serde_json::to_value(&meant).expect("a request writes");
+    assert_eq!(
+        written,
+        json!({"id": 8, "epoch": "3k7f2m9", "method": "window.list", "params": {}})
+    );
+    assert_eq!(
+        serde_json::from_value::<Request<Value>>(written).ok(),
+        Some(meant)
+    );
     // Absent params read as the default, a string id as text.
     assert_eq!(
         serde_json::from_value::<Request<Value>>(json!({"id": "x", "method": "window.list"})).ok(),
@@ -203,6 +223,10 @@ fn a_client_line_round_trips() {
         br#"{"id": 1, "method": "m", "method": "n"}"#,
         br#"{"id": 1, "method": "m", "params": 1, "params": 2}"#,
         br#"{"id": 1, "method": 2}"#,
+        // An epoch this build cannot read is not passed over: the request meant one run.
+        br#"{"id": 1, "method": "m", "epoch": "3K7F2M9"}"#,
+        br#"{"id": 1, "method": "m", "epoch": 7}"#,
+        br#"{"id": 1, "method": "m", "epoch": null}"#,
         // Cut short in a key, in a skipped value and in the params.
         br#"{"id": 1, "meth"#,
         br#"{"id": 1, "method": "m", "x": [1"#,
@@ -284,4 +308,77 @@ fn an_app_serves_every_older_client_no_break_separates_from_it() {
             "{case}: {app} serving {client}"
         );
     }
+}
+
+#[test]
+fn a_run_answers_only_requests_meant_for_it_or_for_none() {
+    let run = epoch();
+    let request = || Request::new(1_u64, "window.list", json!({}));
+    assert_eq!(
+        request().check_run(run),
+        Ok(()),
+        "a request that names none"
+    );
+    assert_eq!(request().in_run(run).check_run(run), Ok(()));
+
+    let other = "3k7f2ma".parse::<Epoch>().expect("an epoch");
+    let refused = request()
+        .in_run(other)
+        .check_run(run)
+        .expect_err("a request meant for another run");
+    assert_eq!(refused.code, ErrorCode::Stale);
+    assert_eq!(refused.retry, Retry::Never);
+    assert_eq!(refused.kind, Some(HandleKind::Process));
+    assert_eq!(
+        refused.handle.as_deref(),
+        Some("3k7f2ma"),
+        "the refusal names the run that is gone"
+    );
+    // A reader that is told the run that answers would write it behind the handles it has.
+    let said = &refused.message;
+    assert!(
+        said.contains("3k7f2ma") && !said.contains("3k7f2m9"),
+        "{said}"
+    );
+}
+
+/// A line after the hello withdraws a request where it names `cancel`, and is a request
+/// otherwise. One that names both says nothing a server could do.
+#[test]
+fn a_client_line_is_a_request_or_the_withdrawal_of_one() {
+    let read = |line: &str| serde_json::from_str::<ClientLine<Value>>(line);
+    let withdrawn = Cancel::new(7_u64);
+    assert_eq!(
+        serde_json::to_string(&withdrawn).expect("it writes"),
+        r#"{"cancel":7}"#
+    );
+    for (line, id) in [
+        (r#"{"cancel": 7}"#, RequestId::Number(7)),
+        (r#"{"cancel": "x"}"#, RequestId::Text("x".into())),
+        // A key the reader does not know is skipped, and the line's own id is nobody's.
+        (r#"{"id": 9, "cancel": 7, "why": []}"#, RequestId::Number(7)),
+    ] {
+        assert_eq!(read(line).ok(), Some(ClientLine::Cancel(Cancel::new(id))));
+        assert!(serde_json::from_str::<Cancel>(line).is_ok(), "{line}");
+    }
+    assert_eq!(
+        read(r#"{"id": 7, "method": "window.list"}"#).ok(),
+        Some(ClientLine::Request(Request::new(
+            7_u64,
+            "window.list",
+            Value::Null
+        )))
+    );
+    for refused in [
+        r#"{"id": 7, "method": "window.list", "cancel": 6}"#,
+        r#"{"cancel": null}"#,
+        r#"{"cancel": [7]}"#,
+        r#"{"cancel": 7, "cancel": 8}"#,
+        r#"{"id": 7}"#,
+        r#"["window.list", 7]"#,
+        r#"{"can"#,
+    ] {
+        assert!(read(refused).is_err(), "{refused} is no line of a client");
+    }
+    assert!(serde_json::from_str::<Cancel>(r#"{"id": 7}"#).is_err());
 }

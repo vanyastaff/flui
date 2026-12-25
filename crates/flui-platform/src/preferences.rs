@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{Locale, RegionalFormats, RegionalParts};
+use crate::{Locale, RegionalFormats, RegionalParts, SubpixelOrder};
 
 /// An observed text-weight request, before framework or application policy.
 ///
@@ -27,6 +27,23 @@ pub enum TextWeightPreference {
     Adjustment(std::num::NonZeroI32),
 }
 
+/// How the user wants the edges of text drawn on the desktop.
+///
+/// A system that draws text with hard edges says [`Grayscale`](Self::Grayscale): text here has no
+/// such edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextSmoothing {
+    /// With one coverage for each pixel.
+    Grayscale,
+    /// With a coverage for each stripe of a pixel, as ClearType draws it.
+    Subpixel {
+        /// The order of the stripes the user or the system named beside it, for a display that
+        /// does not tell its own; `None` where none was named.
+        order: Option<SubpixelOrder>,
+    },
+}
+
 impl TextWeightPreference {
     /// Preserve a numeric adjustment; zero means no adjustment.
     /// Native adapters must handle their unavailable-value sentinel first.
@@ -42,6 +59,7 @@ impl TextWeightPreference {
 mod geometry;
 pub(crate) mod locale;
 pub(crate) mod regional;
+mod writing_direction;
 pub use geometry::{
     Distance, FlingSpeeds, GestureGeometry, NativeMouseGeometry, NativeTouchGeometry,
 };
@@ -427,7 +445,9 @@ pub struct SystemPreferences {
     motion: Option<MotionPreference>,
     high_contrast: Option<bool>,
     haptics: Option<bool>,
+    energy_saver: Option<bool>,
     text_weight: Option<TextWeightPreference>,
+    text_smoothing: Option<TextSmoothing>,
     locales: Option<Arc<[Locale]>>,
     regional: RegionalFormats,
     gestures: GesturePreferences,
@@ -504,6 +524,27 @@ impl SystemPreferences {
         self
     }
 
+    /// Whether the machine was observed to save energy: the energy saver of
+    /// Windows, the power-saver profile of Linux, the Low Power Mode of macOS
+    /// and iOS, the Battery Saver of Android.
+    ///
+    /// Host-wide, and `None` where the host does not tell: a browser, and
+    /// macOS before 12. The desktop hosts ask for fewer frames a second then
+    /// (ADR-0518), and iOS and Android slow them down themselves; an
+    /// application may put off work that nobody waits for.
+    #[must_use]
+    pub const fn energy_saver(&self) -> Option<bool> {
+        self.energy_saver
+    }
+
+    /// Record whether the machine saves energy; `None` records that the host
+    /// cannot tell, so a source withdraws what it accepted before.
+    #[must_use]
+    pub const fn with_energy_saver(mut self, saves: Option<bool>) -> Self {
+        self.energy_saver = saves;
+        self
+    }
+
     /// The observed categorical or numeric text-weight request.
     #[must_use]
     pub const fn text_weight(&self) -> Option<TextWeightPreference> {
@@ -514,6 +555,22 @@ impl SystemPreferences {
     #[must_use]
     pub const fn with_text_weight(mut self, value: TextWeightPreference) -> Self {
         self.text_weight = Some(value);
+        self
+    }
+
+    /// How the user wants the edges of text drawn; `None` where the system does not say, and the
+    /// stripes the display names decide ([`WindowDisplay::text_stripes`]).
+    ///
+    /// [`WindowDisplay::text_stripes`]: crate::WindowDisplay::text_stripes
+    #[must_use]
+    pub const fn text_smoothing(&self) -> Option<TextSmoothing> {
+        self.text_smoothing
+    }
+
+    /// Record how the user wants the edges of text drawn.
+    #[must_use]
+    pub const fn with_text_smoothing(mut self, value: TextSmoothing) -> Self {
+        self.text_smoothing = Some(value);
         self
     }
 
@@ -625,8 +682,12 @@ pub struct PreferenceParts {
     pub high_contrast: Option<bool>,
     /// [`SystemPreferences::haptics`].
     pub haptics: Option<bool>,
+    /// [`SystemPreferences::energy_saver`].
+    pub energy_saver: Option<bool>,
     /// [`SystemPreferences::text_weight`].
     pub text_weight: Option<TextWeightPreference>,
+    /// [`SystemPreferences::text_smoothing`].
+    pub text_smoothing: Option<TextSmoothing>,
     /// [`SystemPreferences::locales`].
     pub locales: Option<Arc<[Locale]>>,
     /// [`SystemPreferences::regional`], taken apart.
@@ -686,7 +747,9 @@ impl SystemPreferences {
             motion,
             high_contrast,
             haptics,
+            energy_saver,
             text_weight,
+            text_smoothing,
             locales,
             regional,
             gestures,
@@ -699,7 +762,9 @@ impl SystemPreferences {
             motion,
             high_contrast,
             haptics,
+            energy_saver,
             text_weight,
+            text_smoothing,
             locales,
             regional: regional.into_parts(),
             gestures: gestures.into_parts(),
@@ -722,7 +787,9 @@ impl PreferenceParts {
             motion,
             high_contrast,
             haptics,
+            energy_saver,
             text_weight,
+            text_smoothing,
             locales,
             regional,
             gestures,
@@ -735,7 +802,9 @@ impl PreferenceParts {
             motion,
             high_contrast,
             haptics,
+            energy_saver,
             text_weight,
+            text_smoothing,
             locales,
             regional: regional.into_formats(),
             gestures: gestures.into_preferences(),

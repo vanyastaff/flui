@@ -81,10 +81,6 @@ pub const DEFAULT_RESAMPLE_LOOKBACK: Duration = Duration::from_millis(38);
 /// boundaries a caller adds without ever sampling.
 const MAX_BUFFERED_EVENTS: usize = 100;
 
-/// Most `coalesced` samples one move keeps when the queue folds older moves
-/// into it; the oldest beyond this are dropped.
-const MAX_COALESCED_HISTORY: usize = MAX_BUFFERED_EVENTS;
-
 /// Minimum time between samples to prevent excessive resampling
 const MIN_SAMPLE_INTERVAL: Duration = Duration::from_millis(1); // 1ms
 
@@ -365,13 +361,9 @@ impl ResamplerInner {
             .expect("BUG: adjacent queue entries exist");
         if let (PointerEvent::Move(older), PointerEvent::Move(newer)) =
             (&mut older.event, &mut newer.event)
+            && newer.try_coalesce_from(older).is_err()
         {
-            if newer.try_coalesce_from(older).is_err() {
-                return false;
-            }
-            // Keep the newest samples only, so a queue that is never sampled
-            // cannot grow without bound through the history either.
-            newer.retain_latest_coalesced(MAX_COALESCED_HISTORY);
+            return false;
         }
         self.event_queue.remove(index);
         true

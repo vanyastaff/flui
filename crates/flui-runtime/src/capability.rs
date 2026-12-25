@@ -197,10 +197,10 @@ impl CapabilityRegistryBuilder {
         self
     }
 
-    /// What `plugin` registers.
+    /// What `plugin` registers, over the [`host`](Self::host) named before it.
     #[must_use]
     pub fn plugin(mut self, plugin: &dyn Plugin) -> Self {
-        let mut registrar = CapabilityRegistrar::new();
+        let mut registrar = CapabilityRegistrar::for_run(&self.host);
         plugin.register(&mut registrar);
         self.push(ProviderTier::Plugin, registrar);
         self

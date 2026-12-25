@@ -10,15 +10,19 @@
 //!   supports (`_NET_SUPPORTING_WM_CHECK`, `_NET_SUPPORTED`): with no window
 //!   manager, nothing minimizes, maximizes or enters fullscreen;
 //! - [`hints`]: the size limits a window asks in `WM_NORMAL_HINTS`, and the
-//!   decorations in `_MOTIF_WM_HINTS`, and the input focus it takes in
-//!   `WM_HINTS`;
+//!   decorations in `_MOTIF_WM_HINTS`, and the input focus it takes and the
+//!   attention it asks for in `WM_HINTS`;
+//! - [`client_process`]: the machine and process a window names for a window
+//!   manager that ends one that hangs (`WM_CLIENT_MACHINE`, `_NET_WM_PID`);
 //! - [`placement`]: the window's outer rectangle from its content and the
 //!   frame the window manager put around it, the display it is on, and
 //!   logical numbers as the 16-bit coordinates and extents X11 takes;
-//! - [`protocols`]: what a window answers its window manager with beyond its
-//!   close: the machine its process runs on (`WM_CLIENT_MACHINE`), and when it
-//!   sets the XSync counters a synchronised resize waits on
-//!   (`_NET_WM_SYNC_REQUEST`).
+//! - [`presented`]: which frame each present the server completes showed, and
+//!   when;
+//! - [`window_presents`]: the frames and presents of a window on their way, by
+//!   which its next frame starts and a resize is answered;
+//! - [`resize_sync`]: when a window sets the XSync counters a synchronised
+//!   resize waits on (`_NET_WM_SYNC_REQUEST`).
 //!
 //! The live half:
 //!
@@ -26,13 +30,16 @@
 //!   platform's connection, and [`X11Windows`], the platform's windows, which
 //!   the loop holds as its `LoopWindows` (`owner::linux::x11`);
 
-pub(crate) mod protocols;
-#[cfg(all(target_os = "linux", feature = "x11"))]
+pub(crate) mod client_process;
+pub(crate) mod presented;
+pub(crate) mod resize_sync;
+#[cfg(x11_host)]
 mod window;
+pub(crate) mod window_presents;
 
-#[cfg(all(target_os = "linux", feature = "x11"))]
+#[cfg(x11_host)]
 pub(crate) use window::WindowAtoms;
-#[cfg(all(target_os = "linux", feature = "x11"))]
+#[cfg(x11_host)]
 pub use window::{X11Window, X11Windows};
 
 pub(crate) mod mode {
@@ -489,7 +496,6 @@ pub(crate) mod support {
         pub moveresize: u32,
         pub above: u32,
         pub below: u32,
-        pub frame_drawn: u32,
     }
 
     /// Which window manager runs on the screen.
@@ -526,14 +532,15 @@ pub(crate) mod support {
         pub above: bool,
         /// It keeps a window below the others (`_NET_WM_STATE_BELOW`).
         pub below: bool,
-        /// It synchronises the frames a window draws with what it composites
-        /// (`_NET_WM_FRAME_DRAWN`), reading the window's extended XSync
-        /// counter: odd while a frame draws, even once it is drawn.
-        pub paces_frames: bool,
         /// A compositing manager owns the screen's `_NET_WM_CM_S<n>`
         /// selection (EWMH): it redirects the windows, and the server reads
         /// every redirected window unobscured, so a covering is not told.
         pub composited: bool,
+        /// The server's completions of the GPU driver's presents name the
+        /// windows' frames (`presented`): the driver presents through the
+        /// Present extension and numbers a swap chain's presents from 1. Not
+        /// known, and so not said, before a window reported a frame shown.
+        pub names_presents: bool,
     }
 
     impl WindowManagerSupport {
@@ -542,6 +549,16 @@ pub(crate) mod support {
         #[must_use]
         pub(crate) fn with_compositing(self, composited: bool) -> Self {
             Self { composited, ..self }
+        }
+
+        /// This support with the driver's presents naming the frames they
+        /// show (`names_presents`) or not.
+        #[must_use]
+        pub(crate) fn with_presents(self, names_presents: bool) -> Self {
+            Self {
+                names_presents,
+                ..self
+            }
         }
 
         /// The support of `manager`, which lists `supported` in
@@ -561,8 +578,8 @@ pub(crate) mod support {
                 moves_and_resizes: lists(atoms.moveresize),
                 above: lists(atoms.above),
                 below: lists(atoms.below),
-                paces_frames: lists(atoms.frame_drawn),
                 composited: false,
+                names_presents: false,
             }
         }
 
@@ -572,8 +589,8 @@ pub(crate) mod support {
         }
 
         /// The window manager speaks EWMH: it is asked for the focus with
-        /// `_NET_ACTIVE_WINDOW`, says which window is active there, and
-        /// answers `_NET_REQUEST_FRAME_EXTENTS`. The host's window alone asks.
+        /// `_NET_ACTIVE_WINDOW`, and says which window is active there. The
+        /// host's window alone asks.
         #[cfg(x11_host)]
         pub(crate) fn extended(self) -> bool {
             self.manager == WindowManager::Extended
@@ -615,13 +632,12 @@ pub(crate) mod support {
         // Each capability the window has is named, so one the contract gains
         // is absent here until this host carries it out. What stays as
         // `NONE` has it is the platform's: a material behind the window, the
-        // presentation report (the GPU driver presents through the Present
-        // extension on a connection of its own, and the server reports a
-        // present's completion to that connection alone), the keyboard's
-        // geometry and system gesture edges (X11 has no on-screen keyboard
-        // protocol and no such edges), and a refresh-rate request.
+        // keyboard's geometry and system gesture edges (X11 has no on-screen
+        // keyboard protocol and no such edges), and a refresh-rate request.
         let mut capabilities = WindowCapabilities::NONE.into_parts();
         capabilities.sets_title = Native;
+        // A property the window manager and the panel read, as the title is.
+        capabilities.sets_icon = Native;
         capabilities.sets_position = Native;
         capabilities.sets_size = Native;
         capabilities.sets_constraints = Native;
@@ -639,6 +655,14 @@ pub(crate) mod support {
             Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE)
         } else {
             Native
+        };
+        // The server says when it showed a present. A redirected window's is
+        // copied into the window's picture then, which the compositing
+        // manager puts on the screen at its next pass.
+        capabilities.reports_presentation = match (support.names_presents, support.composited) {
+            (false, _) => Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+            (true, false) => Native,
+            (true, true) => WindowCapability::Emulated,
         };
         capabilities.app_title_bar = from_the_window_manager(support.moves_and_resizes);
         capabilities.minimizes = from_the_window_manager(support.managed());
@@ -661,6 +685,11 @@ pub(crate) mod support {
         capabilities.keeps_on_bottom = from_the_window_manager(support.below);
         capabilities.sets_resize_increments = from_the_window_manager(support.managed());
         capabilities.sets_aspect_ratio = from_the_window_manager(support.managed());
+        // `UrgencyHint` is of the ICCCM, which any window manager speaks. The
+        // protocol keeps no window out of what a client reads of the root.
+        capabilities.requests_attention = from_the_window_manager(support.managed());
+        // The server's saver suspended, and the desktop's session asked.
+        capabilities.keeps_screen_on = WindowCapability::Emulated;
         // A Render picture made into a cursor.
         capabilities.cursor_image = Availability::Native;
         capabilities.into_capabilities()
@@ -683,7 +712,6 @@ pub(crate) mod support {
             moveresize: 305,
             above: 306,
             below: 307,
-            frame_drawn: 308,
         };
 
         /// What a window manager lists decides what a window honours: with no
@@ -744,17 +772,13 @@ pub(crate) mod support {
                 (
                     "everything",
                     Extended,
-                    &[302, 303, 304, 305, 306, 307, 308, 999],
+                    &[302, 303, 304, 305, 306, 307, 999],
                     [Native, Native, Native, Native],
                 ),
             ];
             for (case, manager, supported, [minimizes, maximizes, fullscreen, observes]) in table {
                 let support = WindowManagerSupport::read(*manager, supported, &ATOMS);
-                assert_eq!(
-                    support.paces_frames,
-                    *manager == Extended && supported.contains(&ATOMS.frame_drawn),
-                    "{case}: frame synchronisation"
-                );
+
                 let honoured = capabilities(support);
                 assert_eq!(
                     honoured.minimizes().availability(),
@@ -774,6 +798,7 @@ pub(crate) mod support {
                 assert_eq!(honoured.observes_minimized(), *observes, "{case}: observes");
                 for always in [
                     honoured.sets_title().availability(),
+                    honoured.sets_icon().availability(),
                     honoured.sets_position().availability(),
                     honoured.sets_size().availability(),
                     honoured.sets_constraints().availability(),
@@ -886,6 +911,39 @@ pub(crate) mod support {
             );
         }
 
+        /// A window says it reports presentation once the driver's presents
+        /// name its frames, and that the report is emulated under a compositing
+        /// manager, which shows the frame at a later pass of its own. Red-check:
+        /// answer `Native` whatever the compositing, or before a present names
+        /// its frame.
+        #[test]
+        fn a_window_reports_presentation_once_a_present_names_its_frame() {
+            let support = WindowManagerSupport::read(WindowManager::Extended, &[], &ATOMS);
+            for (names_presents, composited, expected) in [
+                (
+                    false,
+                    false,
+                    WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+                ),
+                (
+                    false,
+                    true,
+                    WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+                ),
+                (true, false, WindowCapability::Native),
+                (true, true, WindowCapability::Emulated),
+            ] {
+                let support = support
+                    .with_presents(names_presents)
+                    .with_compositing(composited);
+                assert_eq!(
+                    capabilities(support).reports_presentation(),
+                    expected,
+                    "names presents: {names_presents}, composited: {composited}"
+                );
+            }
+        }
+
         /// Every capability of an X11 window under a window manager that lists
         /// everything, named: a capability the contract gains does not compile
         /// here until this host says whether its window has it, and none is
@@ -923,7 +981,13 @@ pub(crate) mod support {
                     keeps_on_bottom: Native,
                     sets_resize_increments: Native,
                     sets_aspect_ratio: Native,
-                    reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
+                    sets_icon: Native,
+                    requests_attention: Native,
+                    excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
+                    keeps_screen_on: WindowCapability::Emulated,
+                    reports_presentation: WindowCapability::Absent(
+                        CapabilityAbsence::NOT_ON_THIS_DEVICE
+                    ),
                     reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
                     reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
                     reports_occlusion: Native,
@@ -1249,13 +1313,14 @@ pub(crate) mod hints {
     //! What an X11 window asks of the window manager in its properties: the
     //! content sizes it is held between, in `WM_NORMAL_HINTS` (ICCCM), and
     //! whether it is decorated, in `_MOTIF_WM_HINTS`, the property window
-    //! managers read for it, and that it takes the input focus, in
-    //! `WM_HINTS` (ICCCM).
+    //! managers read for it, its icon, in `_NET_WM_ICON` (EWMH), and that it
+    //! takes the input focus and whether it asks for its user, in `WM_HINTS`
+    //! (ICCCM).
 
     #![forbid(unsafe_code)]
 
     use flui_foundation::geometry::{DevicePixelRatio, Size};
-    use flui_platform::{AspectRatio, SizeConstraints, WindowExtent};
+    use flui_platform::{AspectRatio, IconImage, SizeConstraints, WindowExtent, WindowIcon};
 
     use crate::window::state::device_limits;
 
@@ -1347,19 +1412,107 @@ pub(crate) mod hints {
         [DECORATIONS, 0, u32::from(decorated), 0, 0]
     }
 
+    /// `_NET_WM_ICON` (EWMH): each size of `icon` as its width, its height and
+    /// its pixels, `0xAARRGGBB` with straight alpha, the smallest first.
+    ///
+    /// A window manager picks the nearest size and scales it to its title bar,
+    /// panel or switcher, so the usual sizes of an icon theme are there beside
+    /// the ones the application drew, up to the largest a theme has.
+    #[cfg(any(x11_host, test))]
+    pub(crate) fn net_wm_icon(icon: &WindowIcon) -> Vec<u32> {
+        const THEME: [u16; 7] = [16, 24, 32, 48, 64, 128, LARGEST];
+        const LARGEST: u16 = 256;
+
+        let icon = icon.within(LARGEST);
+        let drawn = || icon.images().iter().map(IconImage::side);
+        let largest = drawn().next_back().unwrap_or(0);
+        let mut sides: Vec<u16> = THEME
+            .into_iter()
+            .filter(|side| *side < largest)
+            .chain(drawn())
+            .collect();
+        sides.sort_unstable();
+        sides.dedup();
+        let mut property = Vec::new();
+        for side in sides {
+            let image = icon.at_side(side);
+            property.extend([u32::from(side); 2]);
+            let (pixels, _) = image.rgba().as_chunks::<4>();
+            property.extend(
+                pixels.iter().map(|&[red, green, blue, alpha]| {
+                    u32::from_be_bytes([alpha, red, green, blue])
+                }),
+            );
+        }
+        property
+    }
+
     /// `WM_HINTS` (ICCCM §4.1.2.4) saying the window takes the input focus
     /// when the window manager gives it (`InputHint`, input `True`): a
     /// window manager that reads a missing hint as "never focus this window"
-    /// still focuses it. No other field is set.
+    /// still focuses it. An `urgent` window asks for its user as well
+    /// (`UrgencyHint`), which every window manager that marks windows reads.
+    /// No other field is set.
     #[cfg(x11_host)]
-    pub(crate) const WM_HINTS: [u32; 9] = {
-        const INPUT_HINT: u32 = 1;
-        [INPUT_HINT, 1, 0, 0, 0, 0, 0, 0, 0]
-    };
+    pub(crate) const fn wm_hints(urgent: bool) -> [u32; 9] {
+        const INPUT: u32 = 1;
+        const URGENCY: u32 = 1 << 8;
+        let flags = if urgent { INPUT | URGENCY } else { INPUT };
+        [flags, 1, 0, 0, 0, 0, 0, 0, 0]
+    }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// The property holds the theme's sizes below the largest the
+        /// application drew, the drawn ones among them as drawn, and nothing
+        /// above 256.
+        #[test]
+        fn an_icon_is_written_at_the_sizes_a_theme_has() {
+            let plain = |side: u16, pixel: [u8; 4]| {
+                IconImage::try_new(side, pixel.repeat(usize::from(side).pow(2))).expect("a square")
+            };
+            let red = [255, 0, 0, 128];
+            let blue = [0, 0, 255, 255];
+            let (red_argb, blue_argb) = (0x80FF_0000, 0xFF00_00FF);
+            // (case, the images, the sizes written with their first pixel)
+            type Drawn = (u16, [u8; 4]);
+            type Written = (u32, u32);
+            let table: [(&str, &[Drawn], &[Written]); 3] = [
+                (
+                    "one store picture",
+                    &[(1024, blue)],
+                    &[16, 24, 32, 48, 64, 128, 256].map(|side| (side, blue_argb)),
+                ),
+                (
+                    "a small size drawn by hand, and one no theme has",
+                    &[(16, red), (40, blue)],
+                    &[
+                        (16, red_argb),
+                        (24, blue_argb),
+                        (32, blue_argb),
+                        (40, blue_argb),
+                    ],
+                ),
+                ("a picture smaller than any", &[(8, red)], &[(8, red_argb)]),
+            ];
+            for (case, images, expected) in table {
+                let icon =
+                    WindowIcon::try_new(images.iter().map(|(side, pixel)| plain(*side, *pixel)))
+                        .expect("sides apart");
+                let property = net_wm_icon(&icon);
+                let mut rest = property.as_slice();
+                let mut written = Vec::new();
+                while let [width, height, first, ..] = *rest {
+                    assert_eq!(width, height, "{case}");
+                    written.push((width, first));
+                    rest = &rest[2 + (width * height) as usize..];
+                }
+                assert!(rest.is_empty(), "{case}: whole images");
+                assert_eq!(written, expected, "{case}");
+            }
+        }
 
         #[test]
         fn a_window_asks_the_limits_it_was_given() {

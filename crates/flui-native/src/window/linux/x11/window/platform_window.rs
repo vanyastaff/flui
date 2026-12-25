@@ -13,7 +13,7 @@ use flui_platform::{
 use flui_semantics::platform::PlatformAccessibility;
 use x11rb::connection::Connection as _;
 
-use super::{X11Display, X11Redraw, X11Surface, X11Window, X11Windows};
+use super::{X11Redraw, X11Surface, X11Window, X11Windows};
 use crate::host::{self};
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
@@ -52,7 +52,7 @@ impl PlatformWindow for X11Window {
 
     fn redraw_requester(&self) -> Arc<dyn flui_platform::RedrawRequester> {
         Arc::new(X11Redraw {
-            redraw: Arc::clone(&self.redraw),
+            asked: Arc::clone(&self.asked),
             doorbell: self.doorbell.clone(),
             retirement: self.delivery.retirement(),
         })
@@ -61,9 +61,11 @@ impl PlatformWindow for X11Window {
     fn surface_target(&self) -> Arc<dyn flui_platform::SurfaceTarget> {
         let xid = NonZeroU32::new(self.xid).expect("BUG: the server gives no window the id 0");
         Arc::new(X11Surface {
-            connection: Arc::clone(&self.connection),
+            driver: Arc::clone(&self.driver),
             xid,
             visual: NonZeroU32::new(self.connection.screen().root_visual),
+            presents: self.presents.clone(),
+            doorbell: self.doorbell.clone(),
             retirement: self.delivery.retirement(),
         })
     }
@@ -95,6 +97,9 @@ impl PlatformWindow for X11Window {
                 self.write_title(&title);
                 self.record.borrow_mut().title = title;
             }
+            WindowCommand::SetIcon(icon) => self
+                .write_icon(icon.as_ref())
+                .map_err(|error| ApplyError::failed(error.to_string()))?,
             WindowCommand::SetPosition(at) => self.place(at)?,
             WindowCommand::SetSize(size) => self.resize(size.get())?,
             WindowCommand::SetConstraints(constraints) => {
@@ -142,6 +147,17 @@ impl PlatformWindow for X11Window {
             WindowCommand::SetAspectRatio(ratio) => {
                 self.record.borrow_mut().aspect_ratio = ratio;
                 self.write_size_hints(None);
+            }
+            // The window manager marks the window in one way, until it is
+            // seen; the window the user is in asks for nothing.
+            WindowCommand::RequestAttention(attention) => {
+                self.ask_attention(attention.is_some() && !state.focus.is_focused());
+            }
+            // Admission passes `false` alone: no window is kept out.
+            WindowCommand::ExcludeFromCapture(false) => {}
+            WindowCommand::KeepScreenOn(on) => {
+                let light = || self.windows.upgrade().map(|windows| windows.light_screen());
+                self.screen_on.keep(on, || Ok::<_, ApplyError>(light()))?;
             }
             // `admit` refused the material: its capability is unavailable.
             other => return Err(not_carried_out(&other)),
@@ -300,11 +316,11 @@ impl host::Window<X11Loop> for X11Window {
         shared.frame_inset.logical(scale_factor)
     }
 
-    /// The connection every window of the host is made on.
+    /// The connection every window of the host is presented on.
     fn display_connection(
         _: &X11Loop,
         shared: &X11Windows,
     ) -> Arc<dyn flui_platform::DisplayConnection> {
-        Arc::new(X11Display(Arc::clone(&shared.connection)))
+        Arc::clone(&shared.driver) as _
     }
 }

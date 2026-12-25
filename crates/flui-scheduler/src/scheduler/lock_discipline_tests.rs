@@ -56,13 +56,14 @@ fn assert_no_scheduler_lock_held(scheduler: &UpdateScheduler) {
         current_vsync_time,
         next_frame_id: _,
         clock: _,
-        display_period: _,
+        frame_interval: _,
         frame_count: _,
         completion_waiters,
     } = frame;
     let WakeShared {
         scheduler_phase: _,
         frames_enabled: _,
+        frames_withheld: _,
         owner_thread: _,
         frame_scheduled: _,
         wake_delivery,

@@ -22,15 +22,15 @@
 //! | Byte offset | Size | Field              | WGSL member    |
 //! |-------------|------|--------------------|----------------|
 //! | 0           | 8    | `texture_size`     | `vec2<f32>`    |
-//! | 8           | 4    | `radius`           | `f32`          |
-//! | 12          | 4    | `direction`        | `f32`          |
+//! | 8           | 4    | `direction`        | `f32`          |
+//! | 12          | 4    | `op`               | `f32`          |
 //! | 16          | 16   | `content_rect_uv`  | `vec4<f32>`    |
-//! | 32          | 4    | `op`               | `f32`          |
-//! | 36          | 12   | `_pad0/1/2`        | `[u8; 4] × 3` |
+//! | 32          | 16   | `samples`          | `vec4<i32>`    |
 //!
 //! Total = 48 bytes (multiple of 16 ✓).
 
 use super::generated::morphology;
+use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
 // ── Byte-identity gate ────────────────────────────────────────────────────────
 //
@@ -49,14 +49,14 @@ const _GENERATED_MORPH_TEXTURE_SIZE_OFFSET_CHECK: () = {
     assert!(std::mem::offset_of!(morphology::MorphUniforms, texture_size) == 0);
 };
 
-/// `radius` must be at byte offset 8.
-const _GENERATED_MORPH_RADIUS_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(morphology::MorphUniforms, radius) == 8);
+/// `direction` must be at byte offset 8.
+const _GENERATED_MORPH_DIRECTION_OFFSET_CHECK: () = {
+    assert!(std::mem::offset_of!(morphology::MorphUniforms, direction) == 8);
 };
 
-/// `direction` must be at byte offset 12.
-const _GENERATED_MORPH_DIRECTION_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(morphology::MorphUniforms, direction) == 12);
+/// `op` must be at byte offset 12.
+const _GENERATED_MORPH_OP_OFFSET_CHECK: () = {
+    assert!(std::mem::offset_of!(morphology::MorphUniforms, op) == 12);
 };
 
 /// `content_rect_uv` must be at byte offset 16.
@@ -64,9 +64,9 @@ const _GENERATED_MORPH_CONTENT_RECT_UV_OFFSET_CHECK: () = {
     assert!(std::mem::offset_of!(morphology::MorphUniforms, content_rect_uv) == 16);
 };
 
-/// `op` must be at byte offset 32.
-const _GENERATED_MORPH_OP_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(morphology::MorphUniforms, op) == 32);
+/// `samples` must be at byte offset 32.
+const _GENERATED_MORPH_SAMPLES_OFFSET_CHECK: () = {
+    assert!(std::mem::offset_of!(morphology::MorphUniforms, samples) == 32);
 };
 
 // ── Pipeline ──────────────────────────────────────────────────────────────────
@@ -82,7 +82,7 @@ pub(crate) struct MorphologyPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
     /// Cached group-0 bind-group layout reused across morphology passes.
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) bind_group_layout: GroupLayout,
     /// Shared nearest `ClampToEdge` sampler reused across morphology passes.
     pub(crate) sampler: wgpu::Sampler,
 }
@@ -90,17 +90,20 @@ pub(crate) struct MorphologyPipeline {
 impl MorphologyPipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let bind_group_layout = morphology::WgpuBindGroup0::get_bind_group_layout(gpu.device());
+        let bind_group_layout = gpu.bind_group_layout(
+            "morphology layout",
+            morphology::WgpuBindGroup0::LAYOUT_DESCRIPTOR.entries,
+        );
         let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
             gpu,
             crate::filters::pass::FullscreenPipelineSpec {
                 label: "Morphology Pipeline",
                 bind_group_layouts: &[Some(&bind_group_layout)],
-                wgsl: crate::shaders::MORPHOLOGY,
+                shader: crate::shaders::MORPHOLOGY,
                 surface_format,
                 constants: &[],
             },

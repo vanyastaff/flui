@@ -1,0 +1,12 @@
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`;
+# counts, not timings.
+
+[scrolled_page_steps]
+column_delivered = 10
+column_described = 81
+feed_delivered = 34
+feed_described = 172
+list_beside_a_pane_delivered = 14
+list_beside_a_pane_described = 110
+list_delivered = 14
+list_described = 108

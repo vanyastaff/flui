@@ -24,6 +24,7 @@ use flui_platform::TargetPlatform;
 use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
 use flui_protocol::tree::Node;
 use flui_protocol::wire::{ActionName, Role};
+use flui_rendering::layout::Mounted;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
@@ -94,20 +95,10 @@ fn show(t: &mut Tester, page: &PageHandle, route: PopupRoute<u32>) -> RouteResul
     result
 }
 
-/// Every node of the published tree, depth first: the reading order.
+/// Every node of the published tree, in reading order.
 fn reading_order(t: &mut Tester) -> Vec<Node> {
-    fn walk(node: &Node, into: &mut Vec<Node>) {
-        into.push(node.clone());
-        for child in &node.children {
-            walk(child, into);
-        }
-    }
     let tree = t.snapshot();
-    let mut nodes = Vec::new();
-    for root in &tree.roots {
-        walk(root, &mut nodes);
-    }
-    nodes
+    tree.nodes.iter().map(|node| node.node().clone()).collect()
 }
 
 /// The nodes that offer `invoke`, by name.
@@ -211,8 +202,12 @@ fn a_barrier_that_is_not_dismissible_offers_no_action() {
     assert_eq!(invocable(&mut t), Vec::<Option<String>>::new());
     let keyed = t
         .frame()
-        .read_all::<RenderSemanticsAnnotations, bool>(|annotations| {
-            annotations.configuration().sort_key().is_some()
+        .read_all::<Mounted<RenderSemanticsAnnotations>, bool>(|annotations| {
+            annotations
+                .configuration()
+                .configuration()
+                .sort_key()
+                .is_some()
         })
         .into_iter()
         .filter(|(_, keyed)| *keyed)
@@ -320,7 +315,6 @@ fn mounted_with(
             .target("Alice")
             .child(
                 Semantics::new()
-                    .container(true)
                     .label("Alice")
                     .child(SizedBox::new(300.0, 50.0)),
             );

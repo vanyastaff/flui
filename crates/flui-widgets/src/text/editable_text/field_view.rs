@@ -9,12 +9,13 @@ use flui_foundation::TextDirection;
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::PressProbe;
 use flui_layer::LayerLink;
-use flui_objects::RenderEditable;
+use flui_objects::{FieldLines, RenderEditable};
 use flui_painting::{
     styling::Color,
-    typography::{TextSpan, TextStyle},
+    typography::{TextPosition, TextStyle},
 };
 use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::view::ScrollPosition;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RenderView, impl_render_view};
 
@@ -24,13 +25,19 @@ use super::obscuring::obscure;
 use crate::semantics::Semantics;
 use crate::text::controller::TextEditingController;
 use crate::text::selection_style::SelectionStyle;
+use crate::text::shared_text::SharedText;
 
 #[derive(Clone, Debug)]
 pub(super) struct EditableTextRenderView {
-    pub(super) text: String,
+    pub(super) text: SharedText,
     pub(super) text_sizing: Option<flui_painting::TextSizing>,
     pub(super) font_weight_adjustment: i32,
-    pub(super) caret_byte_offset: usize,
+    pub(super) caret: TextPosition,
+    pub(super) lines: FieldLines,
+    /// Where a field of many lines is scrolled to.
+    pub(super) scroll: ScrollPosition,
+    /// Whether the field takes input, and so keeps its caret in view.
+    pub(super) reveals_caret: bool,
     pub(super) show_caret: bool,
     /// The IME composing region to underline, gated on `enabled &&
     /// has_primary_focus()` by [`build_field_view`]. There is no `readOnly`
@@ -44,7 +51,7 @@ pub(super) struct EditableTextRenderView {
     pub(super) caret_height: Option<f64>,
     pub(super) caret_color: Color,
     pub(super) selection_color: Color,
-    pub(super) text_style: Option<TextStyle>,
+    pub(super) text_style: TextStyle,
     /// The links shown touch handles follow the start (or the caret) and
     /// the end under.
     pub(super) handle_links: (Option<LayerLink>, Option<LayerLink>),
@@ -55,23 +62,27 @@ pub(super) struct EditableTextRenderView {
 }
 
 /// What `build_field_view` mounts the editable under: the inner anchor that
-/// publishes its `RenderId`, and the cell its render view hands the press
-/// probe to.
+/// publishes its `RenderId`, the cell its render view hands the press probe
+/// to, and the scrolling of a field of many lines.
 pub(super) struct FieldMount {
     pub(super) inner_anchor: flui_objects::SubtreeAnchor,
     pub(super) press_probe: Rc<RefCell<Option<PressProbe>>>,
+    pub(super) lines: FieldLines,
+    pub(super) scroll: ScrollPosition,
+    /// Whether a field that takes input scrolls to its caret.
+    pub(super) reveals_caret: bool,
 }
 
 impl EditableTextRenderView {
     pub(super) fn build_render_object(&self, direction: TextDirection) -> RenderEditable {
-        let mut span = TextSpan::new(self.text.clone());
-        if let Some(style) = self.text_style.clone() {
-            span = span.with_style(style);
-        }
-        let mut editable = RenderEditable::new(span, direction)
+        let style = self.text_style.clone();
+        let mut editable = RenderEditable::new(&*self.text, style, direction)
             .with_text_sizing(self.text_sizing.clone())
             .with_font_weight_adjustment(self.font_weight_adjustment)
-            .with_caret_byte_offset(self.caret_byte_offset)
+            .with_caret_byte_offset(self.caret.offset)
+            .with_caret_affinity(self.caret.affinity)
+            .with_lines(self.lines, Some(self.scroll.clone()))
+            .with_reveals_caret(self.reveals_caret)
             .with_show_caret(self.show_caret)
             .with_caret_width(2.0)
             .with_caret_height(self.caret_height)
@@ -102,15 +113,14 @@ impl RenderView for EditableTextRenderView {
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
         *self.press_probe.borrow_mut() = ctx.press_probe();
-        let mut span = TextSpan::new(self.text.clone());
-        if let Some(style) = self.text_style.clone() {
-            span = span.with_style(style);
-        }
-        let mut impact = render_object.set_text(span);
+        let mut impact = render_object.set_text(&self.text, &self.text_style);
         impact |= render_object.set_text_direction(crate::Directionality::of_render_object(ctx));
         impact |= render_object.set_text_sizing(self.text_sizing.clone());
         impact |= render_object.set_font_weight_adjustment(self.font_weight_adjustment);
-        impact |= render_object.set_caret_byte_offset(self.caret_byte_offset);
+        impact |= render_object.set_caret_byte_offset(self.caret.offset);
+        impact |= render_object.set_caret_affinity(self.caret.affinity);
+        impact |= render_object.set_lines(self.lines, Some(self.scroll.clone()));
+        impact |= render_object.set_reveals_caret(self.reveals_caret);
         impact |= render_object.set_show_caret(self.show_caret);
         impact |= render_object.set_caret_size(2.0, self.caret_height);
         impact |= render_object.set_caret_color(self.caret_color);
@@ -175,9 +185,9 @@ pub(super) fn build_field_view(
     // the render object never receives the real characters — the selection
     // included. Mapping it here, beside the caret it has to stay consistent
     // with, is what keeps the two from being masked in different places.
-    let source = controller.text();
+    let source = controller.shared_text();
     let source_selection = controller.selection();
-    let (text, caret_byte_offset, selection) = if appearance.obscure_text {
+    let (text, caret, selection) = if appearance.obscure_text {
         // Caret and both selection ends mapped in the one walk the mask needs
         // anyway, and by the one rule — see `obscure`.
         let mut offsets = [
@@ -187,9 +197,9 @@ pub(super) fn build_field_view(
         ];
         let masked = obscure(&source, &mut offsets, appearance.obscuring_character);
         let [caret, start, end] = offsets;
-        (masked, caret, start..end)
+        (masked.into(), TextPosition::downstream(caret), start..end)
     } else {
-        (source, controller.caret_byte_offset(), source_selection)
+        (source, controller.caret_position(), source_selection)
     };
     // A collapsed selection is the caret's business, and the render object
     // skips it anyway — `None` says so at the seam rather than relying on it.
@@ -209,8 +219,10 @@ pub(super) fn build_field_view(
     let mut semantics = Semantics::new()
         .role(if appearance.obscure_text {
             flui_semantics::SemanticsRole::PasswordInput
-        } else {
+        } else if mount.lines.is_one() {
             flui_semantics::SemanticsRole::TextInput
+        } else {
+            flui_semantics::SemanticsRole::MultilineTextInput
         })
         .enabled(enabled)
         .focused(focused)
@@ -219,7 +231,7 @@ pub(super) fn build_field_view(
         ))
         .required(appearance.semantics.required)
         .identifier_if(appearance.semantics.identifier.as_ref())
-        .value(text.clone());
+        .value(&*text);
     if let Some(label) = &appearance.semantics.label {
         semantics = semantics.label(label.as_str());
     }
@@ -261,7 +273,10 @@ pub(super) fn build_field_view(
             text,
             text_sizing: appearance.text_sizing.clone(),
             font_weight_adjustment: appearance.font_weight_adjustment,
-            caret_byte_offset,
+            caret,
+            lines: mount.lines,
+            scroll: mount.scroll,
+            reveals_caret: focused && mount.reveals_caret,
             show_caret: focused && !controller.caret_hidden_by_ime() && !platform_draws,
             // Composing-region underline gated on the same `focused` check
             // as `show_caret`: an unfocused field must not keep painting a
@@ -289,7 +304,7 @@ pub(super) fn build_field_view(
             } else {
                 appearance.selection_style.inactive
             },
-            text_style: appearance.text_style.clone(),
+            text_style: appearance.text_style.clone().unwrap_or_default(),
             handle_links: handles.published_links(),
             press_probe: mount.press_probe,
         },

@@ -89,8 +89,8 @@
 | RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | none | | done |
 | RC14 | ADR-0424: a tap is classified against the regions on the path of its down, by the binding; its acceptance supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | none | | done |
 | RC15 | Tap regions, the pointer route: event, registry, the record of a contact, every end of a contact, hold, capability, liveness from the frame on screen (two read-only predicates of `flui-rendering`, decision 21), `RenderTapRegion`, `RenderTapRegionScope`, `TapRegion`, the popup route's two forms, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | exception, decision 21 (`pipeline/owner/hit_test.rs`, `pipeline/owner/placement.rs`) | done in part (§5 rest in gaps) |
-| RC16 | ADR: a subtree's filter and its group blend are paint effects | R11, R26 | `docs/adr`, `docs/gaps.md` | none | with RC17 | ADR-0447 proposed |
-| RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | not started |
+| RC16 | ADR: a subtree's filter and its group blend are paint effects | R11, R26 | `docs/adr`, `docs/gaps.md` | none | with RC17 | done |
+| RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | done |
 | RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | not started |
 | RC19 | ADR: a paragraph lays out the boxes its spans embed, and an editing value holds its placeholders | R13, R14 | `docs/adr`, `docs/gaps.md` | — | with RC20 | not started |
 | RC20 | Span children are `InlineSpan`s; a measured placeholder is tied to its child by its ordinal and shapes as an inline box | R13 | `flui-painting` and moved call sites | RC19 | yes | not started |
@@ -111,10 +111,10 @@
 | RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | none | | done |
 | RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | none | | done |
-| RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | not started |
+| RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | done |
 | RC38 | Sticky rows in `RenderSliverList` and `RenderSliverVariedExtentList`; the lazy element's one set kept outside the band | R20 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43 | | done |
 | RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | not started |
-| RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | not started |
+| RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | done; the runs on hardware GPUs are a row of `platform-parity.toml` |
 | RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | done |
 | RC42 | `Virtualizer::splice`, which returns the anchor it moved with its correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | none | defect fix | done |
 
@@ -258,33 +258,6 @@ joining the field's group in RC15). Whoever lands second rebases.
   decides. Its first step checks the prior art the order cites. Written when RC17 may start.
 - **Owns:** one new file in `docs/adr/`; on acceptance its bullets in `docs/gaps.md`, which
   RC17, RC18 and RC40 remove. **Depends:** — **Size:** M
-
-### RC17. Subtree filters — gated
-
-- **What:** W13 as RC16 decides it; closes the gap "No widget filters its subtree's colours or
-  pixels". The records that state the effect order are rewritten for four effects.
-- **Frozen-crate files:** `crates/flui-rendering/src/traits/paint_effects.rs` (the field and
-  the documentation of the nesting order) and the place effects are lowered to the scene (or
-  `context/paint.rs` if RC16 chooses scopes); the sentences of
-  `crates/flui-rendering/ARCHITECTURE.md` that state the order ("opacity, clip, transform, in
-  that fixed nesting order") and the `ImageFiltered` row of "Deferred producers"; readback
-  rows in `flui-engine`'s tests.
-- **Owns:** those, `crates/flui-objects/src/proxy/color_filtered.rs`, `image_filtered.rs`
-  (new), `crates/flui-objects/tests/harness/filters.rs` (new),
-  `crates/flui-widgets/src/paint/color_filtered.rs`, `image_filtered.rs` (new), the gap entry.
-- **Tests:** a readback row per filter kind, `a_filtered_subtree_is_hit_where_it_is_laid_out`,
-  `a_filtered_subtree_at_an_offset_paints_at_that_offset`,
-  `a_blurred_subtree_at_a_fractional_scroll_offset_repaints_without_an_edge`,
-  `a_disabled_image_filter_pushes_no_layer`,
-  `a_filter_change_does_not_repaint_the_child` and
-  `a_node_with_a_clip_and_a_filter_cuts_the_filters_output` (if RC16 chooses the effect
-  field). `rg 'opacity, clip, transform'` across `crates/` and `docs/` finds no sentence
-  that gives three effects as the whole order.
-- **Checks:** clippy and nextest for `flui-rendering`, `flui-objects`, `flui-widgets`,
-  `flui-engine` (readback suites at one test thread).
-- **Owed on devices:** the readback rows run on lavapipe; a filtered subtree on each host's
-  GPU backend is a row of `platform-parity.toml`.
-- **Depends:** RC16, RC0 **Size:** M
 
 ### RC18. Image inversion and filter quality — gated
 
@@ -436,8 +409,8 @@ joining the field's group in RC15). Whoever lands second rebases.
   context's transform reaching the driver; the input-region and presented-node walks visiting
   a twice-painted child once.
 - **Frozen-crate files:** `crates/flui-rendering/src/traits/render_sliver.rs` and the blanket
-  forwarding to `RenderObject`; `protocol/sliver_protocol.rs` (`push_transform`,
-  `pop_transform`); `pipeline/owner/input_regions.rs`, `presented.rs`.
+  forwarding to `RenderObject`; `context/hit_test.rs` (the box's transform
+  scopes); `pipeline/owner/input_regions.rs`, `presented.rs`.
 - **Owns:** those and their tests in `flui-rendering`.
 - **Tests:** `a_sliver_without_the_hook_maps_its_children_as_before`,
   `a_hit_under_a_transformed_sliver_child_carries_its_transform`,
@@ -503,35 +476,6 @@ joining the field's group in RC15). Whoever lands second rebases.
 
 ## Tier B, beyond Flutter
 
-### RC44. The visibility observer — gated
-
-- **What:** W19's gated half. `LeaderGeometry` gains the leader chain's transform and its
-  resolved clip, read from the applied `SceneVersion`, so a watch reports a change of either;
-  `VisibilityObserver` and `ObservedVisibility` with thresholds and a margin. The record
-  "A follower's build hears its leader's geometry after paint" of
-  `crates/flui-rendering/ARCHITECTURE.md` is rewritten: what a watch reports, and why a
-  watch and not a post-frame check, in terms that hold since ADR-0367. No ADR: the fields
-  are additive on a `#[non_exhaustive]` struct and change no decision. Its first step shows
-  that the clip a leader's chain resolves equals the clip `presented_placement` reports for
-  the same node.
-- **Frozen-crate files:** `crates/flui-rendering/src/pipeline/owner/leader_watch.rs`, that
-  paragraph of `crates/flui-rendering/ARCHITECTURE.md`; the read in
-  `crates/flui-layer/src/scene/version.rs`.
-- **Owns:** those and `crates/flui-widgets/src/observe/visibility.rs` (new, after RC37) with
-  its tests.
-- **Tests:** in `flui-rendering`'s tests
-  `a_leader_watch_reports_a_change_of_its_clip_and_transform` and the existing leader-watch
-  tests unchanged; widget tests
-  `a_visibility_observer_reports_the_fraction_a_viewport_leaves`,
-  `a_visibility_observer_reports_only_when_a_threshold_is_crossed`,
-  `a_visibility_observer_with_a_margin_reports_before_its_subtree_shows`,
-  `a_visibility_observer_reports_zero_for_an_offstage_subtree`,
-  `a_visibility_observer_under_a_rotation_reports_its_bounding_fraction`; the selection
-  handles' suites unchanged.
-- **Checks:** clippy and nextest for `flui-layer`, `flui-rendering`, `flui-widgets`,
-  `flui-sdk` (the plugin hook that listens to a watch).
-- **Depends:** RC37 **Size:** M
-
 ### RC39. Item effects
 
 - **What:** W25. `ItemEffect`, `ItemProgress`, `ItemAppearance`, `sliver/item_effect.rs`; the
@@ -553,36 +497,12 @@ joining the field's group in RC15). Whoever lands second rebases.
 - **Checks:** clippy and nextest for `flui-objects`, `flui-view` and `flui-widgets`.
 - **Depends:** RC31, RC38; not at the same time as RC24 **Size:** M
 
-### RC40. Blend group and mask — gated
-
-- **What:** W26 as RC16 decides it: the group layer, its lowering, the blend mode on
-  `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask`. The records that
-  state the composite are rewritten.
-- **Frozen-crate files:** a new layer file in `crates/flui-layer/src/` and its registration;
-  the lowering in `flui-engine`'s layer renderer; `crates/flui-rendering/src/traits/
-  paint_effects.rs` and where effects are lowered to the scene; the "`blend` on
-  `PaintOpacity`" row of "Deferred producers" in `crates/flui-rendering/ARCHITECTURE.md`.
-- **Owns:** those, `crates/flui-objects/src/proxy/blend_group.rs`, `mask.rs` (new),
-  `crates/flui-objects/tests/harness/blend_group.rs` (new),
-  `crates/flui-widgets/src/paint/blend_group.rs`, `mask.rs` (new).
-- **Tests:** `a_blend_group_blends_as_a_whole_with_what_is_behind_it`,
-  `a_half_transparent_blend_group_composites_once_against_the_page`,
-  `children_of_a_blend_group_do_not_blend_with_the_backdrop`,
-  `a_mask_multiplies_its_content_by_the_masks_alpha`,
-  `a_mask_at_a_fractional_offset_leaves_no_edge`, `a_masked_subtree_is_hit_where_its_content_is`,
-  `a_mask_child_is_not_hit_or_published`; a perf scenario held by
-  `flui_testing::perf::Baselines` for one group.
-- **Checks:** clippy and nextest for `flui-layer`, `flui-engine`, `flui-rendering`,
-  `flui-objects`, `flui-widgets` (readback suites at one test thread).
-- **Owed on devices:** the readback rows run on lavapipe; a blend group and a mask on each
-  host's GPU backend are rows of `platform-parity.toml`.
-- **Depends:** RC16, RC17 **Size:** L
-
 ## Validation evidence
 
 Each task records here the final names of its tests, the commands it ran with their results, and
 the pull request. The sections and evidence of the tasks marked done in "Status" are in this file
-at [`ac1a617`](https://github.com/vanyastaff/flui/blob/ac1a6179b47a8918d42bff25382ba56f129c9532/docs/plans/specs/render-object-coverage/tasks.md).
+at [`ac1a617`](https://github.com/vanyastaff/flui/blob/ac1a6179b47a8918d42bff25382ba56f129c9532/docs/plans/specs/render-object-coverage/tasks.md),
+but for RC17 and RC40, whose tests ADR-0447 names under "Confirmation".
 
 ### RC15
 
@@ -753,3 +673,32 @@ expectation; the one removed name still named is `is_shown_box`, in ADR-0424's c
 "Decision" wording, design.md and this file, each of which records the private gate as it stood
 when the exception was granted. Typos, taplo and lychee are not installed in this session.
 
+
+### RC44
+
+Pull request #4023. Tests: `flui-layer`'s `leader_placement` table, whose rows pin the
+projection under an asymmetric perspective, a corner past the finite, a clip projected onto a
+line, a cut along each axis, nesting to the depth an origin resolves and a link with no leader;
+`flui-rendering`'s `leader_watch` module, whose
+`a_watch_hears_a_move_past_rounding_and_not_one_within_it`,
+`a_watch_hears_each_edge_of_its_clip_alone`, `a_stationary_clip_is_not_heard_at_a_new_scale_factor`,
+`a_watch_keeps_a_sliver_of_clip_and_drops_one_of_no_area`,
+`a_watch_compares_an_absent_origin_or_transform` and
+`a_corner_past_the_finite_in_logical_pixels_has_no_origin` pin the comparison of readings;
+`flui-widgets`' `visibility_observer` module (27 tests) and `selection_toolbar_placement`'s two
+tests of the handles.
+
+Mutation runs, `tools/preflight.sh`: at `8ad910c9c8b5`, 582 mutants, 368 killed, 212 survived;
+at `5b5494fcdc3f`, 587 mutants, 496 killed, 89 survived, none reached by no test. The two tests
+`a6a1abae3` adds or changes kill six of those 89, each broken by hand. The pull request's
+`## Preflight` answers the other 83 by line: 39 equivalent or not reachable, 44 presentation
+constants of the gallery page.
+
+Checks, with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`, one crate at a time:
+`cargo fmt --all --check` clean; clippy `--all-targets -- -D warnings` clean for `flui-layer`,
+`flui-rendering`, `flui-widgets` and `flui-sdk`; `cargo heli test` passes for `flui-layer` (127),
+`flui-widgets` (659, 30 ignored), `flui-sdk` (15) and flui-gallery's two catalog tests;
+`flui-rendering` passes 352 with 1 ignored, its trybuild
+`box_child_layout_callback_stays_on_its_thread` mismatching only in the `std` snippet this session
+cannot print without `rust-src`.
+`tools/prose-check.sh` prints nothing.

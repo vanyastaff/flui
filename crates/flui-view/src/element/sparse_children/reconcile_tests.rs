@@ -11,7 +11,7 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
-use super::{ReconcileSource, SparseChildren, item_exists};
+use super::{FindIndexByKeyRef, ReconcileOutcome, ReconcileSource, SparseChildren, item_exists};
 use crate::view::{RenderView, View, ViewExt};
 use crate::{BoxedView, owner::BuildOwner, tree::ElementTree};
 
@@ -93,6 +93,7 @@ fn fixture() -> Fixture {
         Some(pipeline.clone()),
         &mut owner.element_owner_mut(),
     );
+    owner.build_alone(&mut tree, host);
     Fixture {
         tree,
         owner,
@@ -118,14 +119,16 @@ fn seed(fx: &mut Fixture, ids: &[(usize, u32)]) -> Vec<flui_foundation::ElementI
     let mut out = Vec::new();
     for &(index, id) in ids {
         let mut element_owner = fx.owner.element_owner_mut();
-        out.push(fx.sparse.ensure(
+        let id = fx.sparse.ensure(
             index,
             &KeyedBox::new(id).boxed(),
             fx.host,
             &mut fx.tree,
             &mut element_owner,
             &fx.pipeline,
-        ));
+        );
+        fx.owner.build_alone(&mut fx.tree, id);
+        out.push(id);
     }
     out
 }
@@ -235,17 +238,45 @@ fn keyless_residents_outside_the_band_are_carried_over_not_rebuilt() {
     );
 }
 
-/// A render view whose `create_render_object` panics — the user code
-/// `ElementTree::insert` reaches through `RenderBehavior::on_mount`, one
-/// level past the builder boundary.
-#[derive(Clone)]
-struct PanicsOnCreate;
+/// A keyed resident may move to the index of a keyless one outside the band,
+/// which the band eviction was to drop. The mover takes the index, and the
+/// other one leaves the tree in this pass: no child stands where the residency
+/// map does not know it.
+fn a_keyed_resident_moves_onto_the_index_of_a_carried_over_one() {
+    let mut fx = fixture();
+    let plain = [0, 1].map(|index| ensure_at(&mut fx, index, &PlainBox.boxed()));
+    let keyed = seed(&mut fx, &[(2, 7)])[0];
+    let builder = |index: usize| -> Option<BoxedView> {
+        Some(if index == 1 {
+            BoxedView::new(KeyedBox::new(7))
+        } else {
+            BoxedView::new(PlainBox)
+        })
+    };
+    let find = |key: &dyn ViewKey| (key.key_eq(&ValueKey::new(7u32))).then_some(1);
+    reconcile_from(&mut fx, None, &builder, Some(&find));
 
-impl RenderView for PanicsOnCreate {
+    assert_eq!(fx.sparse.get(0), Some(plain[0]), "carried over");
+    assert_eq!(fx.sparse.get(1), Some(keyed), "the keyed resident moved");
+    assert_eq!(fx.sparse.get(2), None);
+    assert!(
+        fx.tree.get(plain[1]).is_none(),
+        "its predecessor is evicted"
+    );
+    assert_eq!(index_of(&fx, keyed), Some(1));
+}
+
+/// An item equal to the one it follows, whose update leaves its element clean.
+#[derive(Clone)]
+struct EqualBox {
+    key: ValueKey<u32>,
+}
+
+impl RenderView for EqualBox {
     type Protocol = flui_rendering::protocol::BoxProtocol;
     type RenderObject = RenderSizedBox;
     fn create_render_object(&self, _ctx: &crate::RenderObjectContext<'_>) -> Self::RenderObject {
-        panic!("create_render_object boom")
+        RenderSizedBox::new(Some(10.0), Some(10.0))
     }
     fn update_render_object(
         &self,
@@ -256,10 +287,102 @@ impl RenderView for PanicsOnCreate {
     }
 }
 
-impl View for PanicsOnCreate {
-    fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
+impl View for EqualBox {
+    fn create_element(self: Rc<Self>) -> crate::element::ElementKind {
         crate::element::ElementKind::render_variable(self)
     }
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&self.key)
+    }
+    fn should_skip_rebuild(&self, _previous: &Self) -> bool {
+        true
+    }
+}
+
+/// The sliver is laid out again after a reconcile that did something: one that
+/// moved or evicted a resident, and not one that found every resident in its
+/// place with an equal view.
+fn a_reconcile_reports_what_changes_the_layout() {
+    let mut fx = fixture();
+    let before = [(4, 1), (5, 2)].map(|(index, id)| {
+        let key = ValueKey::new(id);
+        let child = ensure_at(&mut fx, index, &EqualBox { key }.boxed());
+        fx.owner.build_alone(&mut fx.tree, child);
+        child
+    });
+    let mut reconciles_to = |shown: &[(usize, u32)]| {
+        let builder = |index: usize| {
+            let &(_, id) = shown.iter().find(|(at, _)| *at == index)?;
+            let key = ValueKey::new(id);
+            Some(EqualBox { key }.boxed())
+        };
+        let find = |key: &dyn ViewKey| {
+            let mut shown = shown.iter();
+            shown
+                .find(|(_, id)| key.key_eq(&ValueKey::new(*id)))
+                .map(|(index, _)| *index)
+        };
+        let did_work = reconcile_from(&mut fx, None, &builder, Some(&find)).did_work;
+        let residents: Vec<_> = (0..10)
+            .filter_map(|index| Some((index, fx.sparse.get(index)?)))
+            .collect();
+        (did_work, residents)
+    };
+
+    assert_eq!(
+        reconciles_to(&[(4, 1), (5, 2)]),
+        (false, vec![(4, before[0]), (5, before[1])])
+    );
+    assert_eq!(
+        reconciles_to(&[(5, 1), (6, 2)]),
+        (true, vec![(5, before[0]), (6, before[1])])
+    );
+    assert_eq!(reconciles_to(&[(5, 1)]), (true, vec![(5, before[0])]));
+}
+
+/// A view no element can be made from.
+#[derive(Clone)]
+struct Unmountable;
+
+impl View for Unmountable {
+    fn create_element(self: Rc<Self>) -> crate::element::ElementKind {
+        panic!("no element can be made")
+    }
+}
+
+/// A reconcile that stops at an index, whose item cannot be mounted and has no
+/// error view, has given every survivor its new index in the render tree as
+/// well as in the map, so the layout that comes before the retry finds one
+/// child an index.
+fn a_reconcile_that_stops_has_moved_every_survivor() {
+    let mut fx = fixture();
+    let moved = seed(&mut fx, &[(4, 1), (5, 2), (6, 3)]);
+    fx.owner.capabilities_mut().error_view_builder = Some(|_| panic!("no error view can be made"));
+    let builder = |index: usize| -> Option<BoxedView> {
+        match index {
+            4 => Some(Unmountable.boxed()),
+            5..=7 => Some(BoxedView::new(KeyedBox::new(
+                u32::try_from(index - 4).expect("BUG: a test index fits in u32"),
+            ))),
+            _ => None,
+        }
+    };
+    let find = |key: &dyn ViewKey| {
+        (5..=7).find(|&index| {
+            let id = u32::try_from(index - 4).expect("BUG: a test index fits in u32");
+            key.key_eq(&ValueKey::new(id))
+        })
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        reconcile_from(&mut fx, None, &builder, Some(&find));
+    }))
+    .expect_err("the panic of the factory goes on");
+
+    for (index, child) in (5..).zip(moved) {
+        assert_eq!(fx.sparse.get(index), Some(child));
+        assert_eq!(index_of(&fx, child), Some(index));
+    }
+    assert_eq!(fx.sparse.len(), 3, "the index that failed is vacant");
 }
 
 /// The type of the view an element was mounted from.
@@ -271,10 +394,6 @@ fn view_type_of(fx: &Fixture, id: flui_foundation::ElementId) -> std::any::TypeI
         .view_type_id()
 }
 
-/// The boundary one level up from the builder: a panic inside the item's
-/// own `create_render_object` substitutes the error view at that index and
-/// leaves every other index mounted. Without it the panic unwinds out of
-/// `reconcile`, through the service pass, and takes the frame down.
 /// Mount `view` at `index` the way the band walker does.
 fn ensure_at(fx: &mut Fixture, index: usize, view: &BoxedView) -> flui_foundation::ElementId {
     let mut element_owner = fx.owner.element_owner_mut();
@@ -286,68 +405,6 @@ fn ensure_at(fx: &mut Fixture, index: usize, view: &BoxedView) -> flui_foundatio
         &mut element_owner,
         &fx.pipeline,
     )
-}
-
-fn a_child_panicking_in_create_render_object_is_replaced_at_that_index_only() {
-    let mut fx = fixture();
-    ensure_at(&mut fx, 0, &KeyedBox::new(0).boxed());
-    ensure_at(&mut fx, 1, &PanicsOnCreate.boxed());
-    ensure_at(&mut fx, 2, &KeyedBox::new(2).boxed());
-
-    assert_eq!(fx.sparse.len(), 3, "every index is resident");
-    let failed = fx.sparse.get(1).expect("index 1 is resident");
-    assert_eq!(
-        view_type_of(&fx, failed),
-        std::any::TypeId::of::<crate::view::ErrorView>(),
-        "the failing index carries the error view"
-    );
-    for index in [0, 2] {
-        let ok = fx.sparse.get(index).expect("neighbour is resident");
-        assert_eq!(
-            view_type_of(&fx, ok),
-            std::any::TypeId::of::<KeyedBox>(),
-            "a neighbour of the failing index is untouched"
-        );
-    }
-
-    let recovered_panics = fx.owner.take_recovered_panics();
-    assert_eq!(
-        recovered_panics.len(),
-        1,
-        "exactly one panic must be recorded for the one failing mount"
-    );
-    assert_eq!(recovered_panics[0].hook, crate::owner::LifecycleHook::Mount);
-    // A window-level record, not a behavior-level one:
-    // `RenderBehavior::on_mount` does not catch/record its own panic
-    // (unlike `StatefulBehavior::on_activate`), so the staged handoff
-    // stays unset and `mount_or_substitute` pushes this `Substituted`
-    // record itself.
-    match recovered_panics[0].at {
-        crate::owner::RecoveredAt::Substituted {
-            element,
-            substitute,
-            parent,
-            slot,
-            ..
-        } => {
-            assert_eq!(parent, fx.host);
-            assert_eq!(slot, 1);
-            assert_eq!(
-                substitute, failed,
-                "the substitute named in the record is the ErrorView actually mounted at \
-                     that index"
-            );
-            assert!(
-                element.is_some(),
-                "create_render_object panics after the child is minted (`InsertedChild::Minted`), \
-                     so there is a stranded element to name"
-            );
-        }
-        other => panic!(
-            "expected a Substituted record for a window-level create_render_object panic, \
-                 got {other:?}"
-        ),
-    }
 }
 
 fn a_panicking_builder_counts_as_present_for_that_index_only() {
@@ -370,14 +427,24 @@ fn reconcile_keeping(
     kept_index: Option<usize>,
     builder: &dyn Fn(usize) -> Option<BoxedView>,
 ) {
+    reconcile_from(fx, kept_index, builder, None);
+}
+
+/// [`reconcile_keeping`] of a delegate that finds a moved item with `find`.
+fn reconcile_from(
+    fx: &mut Fixture,
+    kept_index: Option<usize>,
+    builder: &dyn Fn(usize) -> Option<BoxedView>,
+    find: Option<FindIndexByKeyRef<'_>>,
+) -> ReconcileOutcome {
     let mut element_owner = fx.owner.element_owner_mut();
     let kept = fx
         .sparse
         .kept_outside_band(kept_index, &fx.tree, &element_owner);
-    let _outcome = fx.sparse.reconcile(
+    fx.sparse.reconcile(
         ReconcileSource {
             builder,
-            find_index_by_key: None,
+            find_index_by_key: find,
             item_count: 100,
             retain_band: (4, 8),
             kept: &kept,
@@ -386,7 +453,7 @@ fn reconcile_keeping(
         &mut fx.tree,
         &mut element_owner,
         &fx.pipeline,
-    );
+    )
 }
 
 /// The keyless resident at the render object's kept index is reconciled
@@ -484,8 +551,16 @@ fn sparse_reconcile_containment_matrix() {
                 keyless_residents_outside_the_band_are_carried_over_not_rebuilt as fn(),
             ),
             (
-                "a_child_panicking_in_create_render_object_is_replaced_at_that_index_only",
-                a_child_panicking_in_create_render_object_is_replaced_at_that_index_only as fn(),
+                "a_keyed_resident_moves_onto_the_index_of_a_carried_over_one",
+                a_keyed_resident_moves_onto_the_index_of_a_carried_over_one as fn(),
+            ),
+            (
+                "a_reconcile_that_stops_has_moved_every_survivor",
+                a_reconcile_that_stops_has_moved_every_survivor as fn(),
+            ),
+            (
+                "a_reconcile_reports_what_changes_the_layout",
+                a_reconcile_reports_what_changes_the_layout as fn(),
             ),
             (
                 "a_panicking_builder_counts_as_present_for_that_index_only",

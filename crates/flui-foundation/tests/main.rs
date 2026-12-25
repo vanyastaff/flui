@@ -40,6 +40,9 @@ mod commit;
 #[path = "reclaim_memory.rs"]
 mod reclaim_memory;
 
+#[path = "text_edit.rs"]
+mod text_edit;
+
 #[path = "geometry/transform.rs"]
 mod transform;
 
@@ -54,6 +57,12 @@ mod lerp;
 
 #[path = "geometry/matrix4_lerp.rs"]
 mod matrix4_lerp;
+
+#[path = "geometry/rect.rs"]
+mod rect;
+
+#[path = "geometry/corners.rs"]
+mod corners;
 
 #[path = "geometry/angle.rs"]
 mod angle;

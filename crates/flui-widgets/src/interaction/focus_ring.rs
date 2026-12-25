@@ -10,6 +10,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_painting::styling::BoxDecoration;
 use flui_view::impl_inherited_view;
 use flui_view::prelude::*;
@@ -41,15 +42,19 @@ pub struct FocusRing {
     pub child: BoxedView,
     /// The ring's style; `None` takes the inherited one.
     pub style: Option<FocusRingStyle>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl FocusRing {
     /// A ring around `child` in the inherited style.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
             style: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -99,15 +104,18 @@ pub struct DefaultFocusRingStyle {
     /// pointer to the style instead of a copy.
     style: Rc<FocusRingStyle>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl DefaultFocusRingStyle {
     /// Provide `style` to the rings in `child`.
     #[must_use]
+    #[track_caller]
     pub fn new(style: FocusRingStyle, child: impl IntoView) -> Self {
         Self {
             style: Rc::new(style),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -151,4 +159,4 @@ impl InheritedView for DefaultFocusRingStyle {
     }
 }
 
-impl_inherited_view!(DefaultFocusRingStyle);
+impl_inherited_view!(DefaultFocusRingStyle, site = site);

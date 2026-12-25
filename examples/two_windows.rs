@@ -4,11 +4,12 @@
 //! opens one more window through the `Windows` capability (ADR-0446).
 //!
 //! It is what the runs of the threaded placement use (ADR-0305 §10): on
-//! Wayland the raster thread draws every window, and on X11, Windows and
-//! macOS the owner thread does until a run there makes them threaded.
+//! Wayland, X11 and Windows the raster thread draws every window, and on
+//! macOS the owner thread does until a run there makes it threaded.
 //!
-//! Run with: cargo run --example two_windows
+//! Run with: cargo run --example two_windows --features images
 
+use flui::app::{AppConfig, decode_window_icon};
 use flui::prelude::*;
 use flui::view::{NewWindow, Windows};
 use flui::widgets::SafeArea;
@@ -77,6 +78,10 @@ fn open_another(windows: Option<&Windows>) -> String {
     }
 }
 
-fn main() -> Result<(), LaunchError> {
-    run_app(WindowView)
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let icon = decode_window_icon(include_bytes!("../assets/brand/flui.ico"))?;
+    Application::new()
+        .config(AppConfig::new().title("Two windows").icon(icon))
+        .run(WindowView)?;
+    Ok(())
 }

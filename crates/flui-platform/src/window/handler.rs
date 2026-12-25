@@ -128,7 +128,8 @@ pub trait WindowHandler {
     /// those change when a window loses focus or is suspended, and the surface
     /// must not be dropped for that. Android releases at `TerminateWindow` and
     /// `Stop` and asks for a rebuild at `InitWindow` and `Start`; iOS at a
-    /// true move to the background and back, never at a passing loss of focus.
+    /// true move to the background and back, never at a passing loss of focus;
+    /// Wayland as the window is hidden and shown again.
     /// A host whose surface never goes away while its window is open never
     /// calls it, which costs nothing; a host that releases must also ask for a
     /// rebuild, or the window stays blank.

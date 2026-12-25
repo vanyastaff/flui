@@ -5,15 +5,15 @@ use std::rc::Rc;
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Size;
-use flui_objects::{ClipSourceToken, RenderClipPath};
+use flui_objects::{ClipSourceToken, PathClip, RenderClipPath};
 use flui_painting::paint::{Clip, Path};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// The user-supplied clip-shape function: maps the laid-out box size to the
 /// [`Path`] to clip against. It is owner-local under ADR-0027; render storage
 /// receives only a data-plane target token.
-type PathClipper = Rc<dyn Fn(Size) -> Path>;
+pub(crate) type PathClipper = Rc<dyn Fn(Size) -> Path>;
 
 /// Clips its child to a custom [`Path`] derived from the child's size.
 ///
@@ -96,52 +96,48 @@ impl ClipPath {
         self.child = Child::some(child.into_view());
         self
     }
+}
 
-    /// Installs this widget's closure in the owner lane, and reports what the
-    /// render object must invalidate.
-    ///
-    /// The two are INDEPENDENT, and conflating them was a bug: the closure is
-    /// always the live one, while `identity_changed` says only whether the
-    /// clip is considered different. A rebuild that reuses a token to avoid an
-    /// invalidation — the documented way to avoid the per-rebuild cost — still
-    /// carries a NEW closure allocation, which may capture different state.
-    /// Skipping the install there left the render object invoking the previous
-    /// widget's closure for every later paint and hit test.
-    fn sync_path_clip_target(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut RenderClipPath,
-        identity_changed: bool,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let clipper = Rc::clone(&self.clipper);
-        match render_object.path_clip_target() {
-            Some(target) => {
-                if let Err(error) =
-                    ctx.replace_path_clipper(target.clone(), move |size| clipper(size))
-                {
-                    tracing::warn!(?error, "ClipPath clipper replacement failed");
-                }
-                if identity_changed {
-                    render_object.set_path_clip_target(Some(target))
-                } else {
-                    // Same clip, new closure: nothing to invalidate. The
-                    // install above is what makes reusing an identity safe
-                    // rather than merely cheap.
-                    flui_rendering::RenderUpdateImpact::NONE
-                }
-            }
-            None => match ctx.register_path_clipper(move |size| clipper(size)) {
-                Ok(target) => render_object.set_path_clip_target(Some(target)),
-                Err(error) => {
-                    tracing::debug!(
-                        ?error,
-                        "ClipPath mounted without an active interaction lane; \
-                         custom path clipper will not be resolved"
-                    );
-                    flui_rendering::RenderUpdateImpact::NONE
-                }
-            },
+/// Installs `clipper` in the owner lane, over the target that `shown` holds where there is one,
+/// and answers the clip under the identity `source`.
+///
+/// The closure is always the live one, while the identity alone says whether the clip is another.
+/// A rebuild that reuses a token to avoid an invalidation still carries a new closure, which may
+/// capture different state, and the next paint and the next hit run that one.
+pub(crate) fn install_path_clipper(
+    ctx: &RenderObjectContext<'_>,
+    shown: Option<&PathClip>,
+    clipper: &PathClipper,
+    source: &ClipSourceToken,
+) -> PathClip {
+    let clipper = Rc::clone(clipper);
+    let clipper = move |size| clipper(size);
+    let clip = if let Some(target) = shown.and_then(PathClip::target) {
+        if let Err(error) = ctx.replace_path_clipper(target.clone(), clipper) {
+            tracing::warn!(?error, "path clipper replacement failed");
         }
+        PathClip::new(target.clone())
+    } else {
+        match ctx.register_path_clipper(clipper) {
+            Ok(target) => PathClip::new(target),
+            Err(error) => {
+                tracing::debug!(
+                    ?error,
+                    "mounted without an active interaction lane; the path clipper is not asked"
+                );
+                PathClip::default()
+            }
+        }
+    };
+    clip.with_source(source.clone())
+}
+
+/// Takes the function behind `clip` out of the owner lane, at the unmount of what shows it.
+pub(crate) fn release_path_clipper(ctx: &RenderObjectContext<'_>, clip: &PathClip) {
+    if let Some(target) = clip.target()
+        && let Err(error) = ctx.unregister_path_clipper(target.clone())
+    {
+        tracing::debug!(?error, "path clipper unregistration failed");
     }
 }
 
@@ -153,45 +149,22 @@ impl std::fmt::Debug for ClipPath {
     }
 }
 
-impl RenderView for ClipPath {
+impl ConfiguredView for ClipPath {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderClipPath;
+    type Render = RenderClipPath;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderClipPath::new(self.clip_behavior)
-            .with_path_clip_source_token(self.clip_source_token.clone());
-        // Creation is not a mounted update; the initial target is already
-        // reflected in the new render object's first frame.
-        let _initial_target_impact = self.sync_path_clip_target(ctx, &mut render_object, false);
-        render_object
+    fn configure(
+        &self,
+        ctx: &RenderObjectContext<'_>,
+        shown: Option<&RenderClipPath>,
+    ) -> RenderClipPath {
+        let shown = shown.map(RenderClipPath::shape);
+        let path = install_path_clipper(ctx, shown, &self.clipper, &self.clip_source_token);
+        RenderClipPath::of(path, self.clip_behavior)
     }
 
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        let source_impact = render_object.set_path_clip_source_token(&self.clip_source_token);
-        impact |= source_impact;
-        impact |= self.sync_path_clip_target(ctx, render_object, !source_impact.is_none());
-        impact
-    }
-
-    fn did_unmount_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        if let Some(target) = render_object.path_clip_target() {
-            if let Err(error) = ctx.unregister_path_clipper(target) {
-                tracing::debug!(?error, "ClipPath clipper unregistration failed");
-            }
-            // Unmount has no owner-side update application; unregistering
-            // removes the target before the render node is disposed.
-            let _unmount_target_impact = render_object.set_path_clip_target(None);
-        }
+    fn unmounted(&self, ctx: &RenderObjectContext<'_>, last: &RenderClipPath) {
+        release_path_clipper(ctx, last.shape());
     }
 
     flui_view::single_child_view_children!();

@@ -2,14 +2,18 @@
 //! home reaches a page and comes back.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use flui::cupertino::CupertinoActivityIndicator;
+use flui::foundation::CreationSite;
 use flui::prelude::*;
 use flui::rendering::objects::{RenderErrorBox, RenderTexture};
 use flui::testing::scenario::find::{Find, One};
 use flui::testing::scenario::matcher::{exists, gone};
-use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
+use flui::testing::scenario::{
+    InspectLevel, InspectValue, TestError, TestWindow, Tester, WindowSpec, find,
+};
 use flui::widgets::AnimatedOpacity;
 use flui_gallery::motion::{self, PLAY, RUN, STOP};
 use flui_gallery::{Gallery, GalleryRoute, Page};
@@ -26,6 +30,71 @@ fn no_view_panicked(t: &mut Tester, when: &str) -> Result<(), String> {
     match t.frame().render_all::<RenderErrorBox>().len() {
         0 => Ok(()),
         failed => Err(format!("{failed} of its views panicked {when}")),
+    }
+}
+
+/// Refuses a page with a render object no element of the widget tree names as its own: the
+/// inspected widgets would leave out what a person sees.
+fn every_render_object_has_its_widget(t: &mut Tester) -> Result<(), String> {
+    let widgets = t
+        .try_inspect_widget_tree(InspectLevel::Summary)
+        .map_err(text)?;
+    let render = t
+        .try_inspect_render_tree(InspectLevel::Summary)
+        .map_err(text)?;
+    if widgets.truncated || render.truncated {
+        return Err("the page is larger than one inspection reads".to_owned());
+    }
+    let made: BTreeSet<_> = widgets
+        .nodes
+        .iter()
+        .flat_map(|it| it.node().links.iter())
+        .collect();
+    let mut left = render.nodes.iter().filter(|it| !made.contains(&it.id));
+    match left.next() {
+        None => Ok(()),
+        Some(node) => Err(format!(
+            "no widget made its {} `{}`, nor {} more",
+            node.kind,
+            node.id,
+            left.count()
+        )),
+    }
+}
+
+/// Refuses a page with a widget it shows that does not name the line of the gallery it was made
+/// on: an inspector, a rebuild profile and an error then name its type alone, or a line of the
+/// library its constructor is written on. A name the page's tree holds no element of is a value
+/// or a widget its first frame does not build.
+fn every_widget_names_where_it_was_made(t: &mut Tester, page: &Page) -> Result<(), String> {
+    if !CreationSite::KEPT {
+        return Ok(());
+    }
+    let widgets = t
+        .try_inspect_widget_tree(InspectLevel::Debug)
+        .map_err(text)?;
+    let mut lost = BTreeSet::new();
+    for name in page.shows.names() {
+        let mut made_at = widgets
+            .nodes
+            .iter()
+            .filter(|node| node.kind.as_str() == *name)
+            .map(|node| {
+                let made_at = node.fields.iter().find(|field| field.name == "created_at");
+                match made_at.map(|field| &field.value) {
+                    Some(InspectValue::Str(at)) => at.replace('\\', "/"),
+                    _ => "nowhere".to_owned(),
+                }
+            })
+            .peekable();
+        if made_at.peek().is_some() && !made_at.any(|at| at.starts_with("examples/gallery/src/")) {
+            lost.insert(*name);
+        }
+    }
+    if lost.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("no line of the page is named by {lost:?}"))
     }
 }
 
@@ -60,6 +129,7 @@ fn same_buttons(t: &mut Tester, label: &str, before: u32, index: u32) -> Result<
 /// panics at any of these changes.
 fn check_stories(t: &mut Tester) -> Result<(), String> {
     no_view_panicked(t, "while building")?;
+    every_render_object_has_its_widget(t)?;
     nothing_animates(t, "before any story is started")?;
     let on_demand = t
         .try_find_all(&find::button(RUN).all())
@@ -137,6 +207,12 @@ fn at(slug: &str) -> Tester {
     )
 }
 
+/// Refuses a page whose frame changes when every view of it is built again: a render object
+/// its first build made without a property the later builds set (ADR-0494).
+fn created_in_full(t: &mut Tester) -> Result<(), String> {
+    t.try_recompute().map(drop).map_err(text)
+}
+
 /// Open `page` at its route and check it as `every_page_opens_at_its_route_and_settles` says.
 fn open(page: &'static Page) -> Result<(), String> {
     let _opening = Opening(page.slug);
@@ -150,6 +226,8 @@ fn open(page: &'static Page) -> Result<(), String> {
             t.try_expect(&find::text(story.name), exists())
                 .map_err(text)?;
         }
+        every_widget_names_where_it_was_made(&mut t, page)?;
+        created_in_full(&mut t)?;
         check_stories(&mut t)
     })();
     ended(t, checked)
@@ -168,9 +246,10 @@ fn ended(t: Tester, checked: Result<(), String>) -> Result<(), String> {
 }
 
 /// Every page, opened at its own route: its title, its summary and each story's heading are
-/// there, no view of it panicked, each story that animates on demand runs and stops, and the
-/// end of the test finds the application settled and its frame clean. Every page is opened,
-/// and the failure names each one that did not pass.
+/// there, no view of it panicked, its render objects were created as an update leaves them, each
+/// story that animates on demand runs and stops, and the end of the test finds the application
+/// settled and its frame clean. Every page is opened, and the failure names each one that did
+/// not pass.
 #[test]
 fn every_page_opens_at_its_route_and_settles() {
     let failures = flui_gallery::pages()

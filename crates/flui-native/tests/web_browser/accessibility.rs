@@ -354,7 +354,7 @@ fn the_tree_reaches_the_dom_once_the_placeholder_is_activated() {
     accessibility.set_activation_listener(Arc::new(move |active| {
         heard.lock().push(active);
     }));
-    accessibility.publish(counter(0));
+    accessibility.publish(&counter(0));
     assert!(!accessibility.is_active());
     assert_eq!(placeholder_label().as_deref(), Some("Enable accessibility"));
     assert_eq!(
@@ -380,7 +380,7 @@ fn the_tree_reaches_the_dom_once_the_placeholder_is_activated() {
     );
     assert_eq!(host_opacity(), "0", "the canvas alone paints");
 
-    accessibility.publish(counter(1));
+    accessibility.publish(&counter(1));
     assert_eq!(tree(), counter_in_dom(1));
 
     // Static text that gains a child keeps its own text before it.
@@ -390,7 +390,7 @@ fn the_tree_reaches_the_dom_once_the_placeholder_is_activated() {
     count.set_bounds(Rect::new(20.0, 80.0, 220.0, 100.0));
     let mut unit = Node::new(Role::Label);
     unit.set_value("taps");
-    accessibility.publish(TreeUpdate {
+    accessibility.publish(&TreeUpdate {
         nodes: vec![(COUNT, count), (NodeId(4), unit)],
         tree: None,
         tree_id: TreeId::ROOT,
@@ -416,7 +416,7 @@ fn a_click_on_an_element_reaches_the_action_listener() {
     accessibility.set_action_listener(Arc::new(move |request| {
         heard.lock().push(request);
     }));
-    accessibility.publish(counter(0));
+    accessibility.publish(&counter(0));
     activate_placeholder();
 
     click_node("increment");
@@ -440,7 +440,7 @@ fn a_click_on_an_element_reaches_the_action_listener() {
 #[wasm_bindgen_test]
 fn the_page_s_focus_follows_the_tree_s_while_it_is_in_the_window() {
     let (_platform, window, accessibility) = open();
-    accessibility.publish(counter(0));
+    accessibility.publish(&counter(0));
     focus_placeholder();
     assert_eq!(focused(), "flui-a11y-placeholder");
 
@@ -448,7 +448,7 @@ fn the_page_s_focus_follows_the_tree_s_while_it_is_in_the_window() {
     assert_eq!(focused(), "canvas", "the root takes no DOM focus");
 
     let focused_on = |focus, count| {
-        accessibility.publish(TreeUpdate {
+        accessibility.publish(&TreeUpdate {
             focus,
             ..counter(count)
         });
@@ -481,10 +481,10 @@ fn removing_the_focused_element_keeps_focus_in_the_window() {
     super::fresh_canvas();
     let handler = RecordingWindowHandler::new();
     let (_platform, window, accessibility) = open_on_page(Rc::clone(&handler));
-    accessibility.publish(counter(0));
+    accessibility.publish(&counter(0));
     focus_placeholder();
     activate_placeholder();
-    accessibility.publish(TreeUpdate {
+    accessibility.publish(&TreeUpdate {
         focus: BUTTON,
         ..counter(0)
     });
@@ -500,7 +500,7 @@ fn removing_the_focused_element_keeps_focus_in_the_window() {
     root.set_children(vec![COUNT]);
     let mut count = Node::new(Role::Label);
     count.set_value("Count 0");
-    accessibility.publish(TreeUpdate {
+    accessibility.publish(&TreeUpdate {
         nodes: vec![(ROOT, root), (COUNT, count)],
         tree: None,
         tree_id: TreeId::ROOT,
@@ -525,7 +525,7 @@ fn nodes_that_swap_places_are_nested_as_published() {
     let (outer, inner) = (NodeId(3), NodeId(2));
     let mut root = Node::new(Role::Window);
     root.set_children(vec![NodeId(4)]);
-    accessibility.publish(TreeUpdate {
+    accessibility.publish(&TreeUpdate {
         nodes: vec![
             (ROOT, root),
             (NodeId(4), node("wrapper", &[outer])),
@@ -537,7 +537,7 @@ fn nodes_that_swap_places_are_nested_as_published() {
         focus: ROOT,
     });
     activate_placeholder();
-    accessibility.publish(TreeUpdate {
+    accessibility.publish(&TreeUpdate {
         nodes: vec![
             (NodeId(4), node("wrapper", &[inner])),
             (inner, node("inner", &[outer])),
@@ -570,7 +570,7 @@ fn nodes_that_swap_places_are_nested_as_published() {
 #[wasm_bindgen_test]
 async fn the_placeholder_and_the_host_are_hidden_with_the_canvas() {
     let (_platform, window, accessibility) = open();
-    accessibility.publish(counter(0));
+    accessibility.publish(&counter(0));
     for (style, shown) in [
         ("display: none", false),
         ("display: block", true),
@@ -610,12 +610,12 @@ fn a_focused_node_taking_text_without_a_field_keeps_focus_on_the_canvas() {
         TreeUpdate { focus, ..tree }
     };
     let (_platform, window, accessibility) = open();
-    accessibility.publish(with_field(ROOT));
+    accessibility.publish(&with_field(ROOT));
     focus_placeholder();
     activate_placeholder();
-    accessibility.publish(with_field(BUTTON));
+    accessibility.publish(&with_field(BUTTON));
     assert_eq!(focused(), "increment");
-    accessibility.publish(with_field(FIELD));
+    accessibility.publish(&with_field(FIELD));
     assert_eq!(focused(), "canvas", "the field is served on the canvas");
     window.close_now();
 }
@@ -652,7 +652,7 @@ fn the_semantics_host_stays_over_the_canvas_when_its_container_scrolls() {
     ] {
         scrolled_canvas(style, canvas_style);
         let (_platform, window, accessibility) = open_on_page(RecordingWindowHandler::new());
-        accessibility.publish(counter(0));
+        accessibility.publish(&counter(0));
         activate_placeholder();
 
         for scrolled in [0.0, 30.0] {
@@ -738,7 +738,7 @@ fn a_link_is_an_anchor_whose_click_is_the_node_s_action() {
         node.set_bounds(Rect::new(20.0, 20.0, 120.0, 40.0));
         node
     };
-    accessibility.publish(under_root(vec![(LINK, link(None))]));
+    accessibility.publish(&under_root(vec![(LINK, link(None))]));
     activate_placeholder();
     assert_eq!(
         element_of("docs"),
@@ -747,7 +747,7 @@ fn a_link_is_an_anchor_whose_click_is_the_node_s_action() {
     );
 
     // Given an address, its element is replaced by an anchor.
-    accessibility.publish(TreeUpdate {
+    accessibility.publish(&TreeUpdate {
         nodes: vec![(LINK, link(Some("#flui-navigated")))],
         tree: None,
         tree_id: TreeId::ROOT,
@@ -790,7 +790,7 @@ fn moving_a_slider_s_input_asks_the_node_for_its_value() {
     };
     let (_platform, window, accessibility) = open();
     let actions = record_actions(&accessibility);
-    accessibility.publish(under_root(vec![(SLIDER, slider(30.0))]));
+    accessibility.publish(&under_root(vec![(SLIDER, slider(30.0))]));
     activate_placeholder();
     assert_eq!(
         element_of("volume").map(|tag| tag[0].clone()).as_deref(),
@@ -817,7 +817,7 @@ fn moving_a_slider_s_input_asks_the_node_for_its_value() {
         "30",
         "the node's value until it moves"
     );
-    accessibility.publish(TreeUpdate {
+    accessibility.publish(&TreeUpdate {
         nodes: vec![(SLIDER, slider(55.0))],
         tree: None,
         tree_id: TreeId::ROOT,
@@ -827,7 +827,7 @@ fn moving_a_slider_s_input_asks_the_node_for_its_value() {
     // A new minimum the old step would snap the value to.
     let mut moved_range = slider(55.0);
     moved_range.set_min_numeric_value(2.0);
-    accessibility.publish(TreeUpdate {
+    accessibility.publish(&TreeUpdate {
         nodes: vec![(SLIDER, moved_range)],
         tree: None,
         tree_id: TreeId::ROOT,
@@ -880,14 +880,14 @@ async fn scrolling_a_scroller_asks_the_node_for_its_offset() {
     scrolled_canvas("direction: rtl; height: auto; overflow: visible", "");
     let (_platform, window, accessibility) = open_on_page(RecordingWindowHandler::new());
     let actions = record_actions(&accessibility);
-    accessibility.publish(under_root(vec![(LIST, list(100.0)), (ITEM, item(120.0))]));
+    accessibility.publish(&under_root(vec![(LIST, list(100.0)), (ITEM, item(120.0))]));
     activate_placeholder();
     assert_eq!(scroll_of("list"), 100.0);
     assert_eq!(scroll_left_of("list"), 100.0, "from the left edge");
     assert_eq!(top_of("item"), 220.0, "the item is where it is seen");
 
     scroll_node("list", 250.0);
-    super::wait(50).await;
+    super::two_frames_drawn().await;
     let asked: Vec<_> = actions
         .lock()
         .drain(..)
@@ -909,8 +909,8 @@ async fn scrolling_a_scroller_asks_the_node_for_its_offset() {
         "where the node is, until it moves"
     );
 
-    accessibility.publish(partial(300.0));
-    super::wait(50).await;
+    accessibility.publish(&partial(300.0));
+    super::two_frames_drawn().await;
     assert_eq!(
         scroll_of("list"),
         300.0,
@@ -925,16 +925,16 @@ async fn scrolling_a_scroller_asks_the_node_for_its_offset() {
     style_canvas("; display: none");
     super::wait(0).await;
     // A hidden scroller has no box to scroll to what is published.
-    accessibility.publish(partial(350.0));
+    accessibility.publish(&partial(350.0));
     style_canvas("; display: block");
-    super::wait(50).await;
+    super::two_frames_drawn().await;
     assert_eq!(scroll_of("list"), 350.0, "scrolled once shown again");
 
     style_scroller("; display: none");
-    super::wait(50).await;
-    accessibility.publish(partial(380.0));
+    super::two_frames_drawn().await;
+    accessibility.publish(&partial(380.0));
     style_scroller("; display: block");
-    super::wait(50).await;
+    super::two_frames_drawn().await;
     assert_eq!(scroll_of("list"), 380.0, "scrolled once its ancestor shows");
     assert!(actions.lock().is_empty());
     window.close_now();
@@ -983,6 +983,18 @@ fn form(value: &str, focus: NodeId) -> TreeUpdate {
     update
 }
 
+/// The text of the store served on the canvas, by its `EditContext` or, in a browser without
+/// one, by the hidden editor, which is empty while a field's own element serves the store.
+fn served_on_the_canvas() -> Option<String> {
+    if super::has_edit_context() {
+        super::edit_context_text()
+    } else {
+        super::editor()
+            .map(|editor| editor.value)
+            .filter(|text| !text.is_empty())
+    }
+}
+
 /// A window whose tree, published with the field focused, is mirrored, and
 /// the field's store, served.
 fn served_form(
@@ -995,7 +1007,7 @@ fn served_form(
         .expect("a canvas window has accessibility");
     focus_canvas();
     activate_placeholder();
-    accessibility.publish(form(&store.text(), FIELD));
+    accessibility.publish(&form(&store.text(), FIELD));
     canvas.host.focus_store(Some(super::as_store(store)));
     (canvas, accessibility)
 }
@@ -1027,7 +1039,7 @@ fn a_focused_text_field_is_edited_through_its_element() {
         "iOS Safari zooms into a focused field below 16 px: {}",
         state.font_size
     );
-    assert_eq!(super::edit_context_text(), None, "no editor on the canvas");
+    assert_eq!(served_on_the_canvas(), None, "no editor on the canvas");
     assert!(super::editor().is_none(), "and none beside it");
 
     field_composition("name", "compositionstart");
@@ -1035,7 +1047,7 @@ fn a_focused_text_field_is_edited_through_its_element() {
     assert_eq!(store.text(), "abに");
     assert!(store.composition().is_some(), "the inserted text composes");
     // The tree publishes a value that lags the store.
-    accessibility.publish(form("a", FIELD));
+    accessibility.publish(&form("a", FIELD));
     assert_eq!(
         field("name").expect("the field").value,
         "abに",
@@ -1082,7 +1094,7 @@ async fn a_control_the_focus_moved_to_keeps_it_from_the_fallback_editor() {
     let store = flui_testing::text_store_kit::InMemoryTextStore::new("ab");
     let (canvas, accessibility) = served_form(&store);
     assert!(field("name").expect("the field").focused);
-    accessibility.publish(form("ab", OTHER));
+    accessibility.publish(&form("ab", OTHER));
     super::wait(0).await;
     assert!(
         super::editor().is_some(),
@@ -1098,12 +1110,17 @@ async fn a_control_the_focus_moved_to_keeps_it_from_the_fallback_editor() {
 /// `EditContext` or, without one, by the hidden editor, which has the focus.
 #[wasm_bindgen_test]
 async fn the_canvas_keeps_the_focus_a_field_left() {
-    for edit_context in [true, false] {
+    let through: &[bool] = if super::has_edit_context() {
+        &[true, false]
+    } else {
+        &[false]
+    };
+    for &edit_context in through {
         let hidden = (!edit_context).then(super::EditContextHidden::hide);
         let store = flui_testing::text_store_kit::InMemoryTextStore::new("ab");
         let (canvas, accessibility) = served_form(&store);
         assert!(field("name").expect("the field").focused);
-        accessibility.publish(form("ab", ROOT));
+        accessibility.publish(&form("ab", ROOT));
         super::wait(0).await;
         assert!(
             !field("name").expect("the field stays").focused,
@@ -1137,13 +1154,13 @@ async fn a_field_the_focus_moved_to_takes_the_hidden_editor_s_focus() {
         .expect("a canvas window has accessibility");
     focus_canvas();
     activate_placeholder();
-    accessibility.publish(form("ab", ROOT));
+    accessibility.publish(&form("ab", ROOT));
     canvas.host.focus_store(Some(super::as_store(&store)));
     assert!(
         super::editor().is_some_and(|editor| editor.focused),
         "served by the focused hidden editor"
     );
-    accessibility.publish(form("ab", FIELD));
+    accessibility.publish(&form("ab", FIELD));
     super::wait(0).await;
     assert!(
         super::editor().is_some_and(|editor| !editor.focused && editor.value.is_empty()),
@@ -1183,7 +1200,7 @@ async fn a_field_keeps_the_line_breaks_it_cannot_show() {
             ("ab", true),
             "{start:?}"
         );
-        assert_eq!(super::edit_context_text(), None, "served by the field");
+        assert_eq!(served_on_the_canvas(), None, "served by the field");
         select_field("name", 1, 1, "none");
         assert_eq!(store.text(), "a\nb", "a selection keeps it, from {start:?}");
         assert_eq!(store.selection().range().start().get(), 2, "past it");
@@ -1214,7 +1231,7 @@ async fn a_textarea_s_line_feed_is_the_store_s_crlf() {
     notes.add_action(Action::Focus);
     notes.set_bounds(Rect::new(20.0, 20.0, 220.0, 50.0));
     update.nodes[1].1 = notes;
-    accessibility.publish(update);
+    accessibility.publish(&update);
     canvas.host.focus_store(Some(super::as_store(&store)));
     let state = field("name").expect("the field");
     assert_eq!(
@@ -1275,13 +1292,13 @@ async fn the_store_goes_back_to_the_canvas_when_the_field_goes() {
     assert!(field("name").expect("the field").focused);
 
     // A value published while the store is served is not written over it.
-    accessibility.publish(form("a", FIELD));
+    accessibility.publish(&form("a", FIELD));
     assert_eq!(field("name").expect("the field").value, "ab", "the store's");
     // The tree's focus moves on while the store is still the focused one.
-    accessibility.publish(form("a", OTHER));
+    accessibility.publish(&form("a", OTHER));
     super::wait(0).await;
     assert_eq!(
-        super::edit_context_text().as_deref(),
+        served_on_the_canvas().as_deref(),
         Some("ab"),
         "served on the canvas"
     );
@@ -1292,13 +1309,13 @@ async fn the_store_goes_back_to_the_canvas_when_the_field_goes() {
     assert_eq!(store.text(), "ab", "the element no longer edits the store");
     assert_eq!(field("name").expect("the field").value, "a", "as published");
 
-    accessibility.publish(form("ab", FIELD));
+    accessibility.publish(&form("ab", FIELD));
     super::wait(0).await;
-    assert_eq!(super::edit_context_text(), None, "back on the field");
+    assert_eq!(served_on_the_canvas(), None, "back on the field");
     hold_field("name");
     let mut root = Node::new(Role::Window);
     root.set_bounds(Rect::new(0.0, 0.0, 300.0, 200.0));
-    accessibility.publish(TreeUpdate {
+    accessibility.publish(&TreeUpdate {
         nodes: vec![(ROOT, root)],
         tree: None,
         tree_id: TreeId::ROOT,
@@ -1307,14 +1324,14 @@ async fn the_store_goes_back_to_the_canvas_when_the_field_goes() {
     super::wait(0).await;
     assert!(field("name").is_none(), "the field is removed");
     assert_eq!(
-        super::edit_context_text().as_deref(),
+        served_on_the_canvas().as_deref(),
         Some("ab"),
         "served on the canvas again"
     );
     type_into_field(None, "abz", 3, false);
     assert_eq!(store.text(), "ab", "the removed element keeps no listener");
 
-    accessibility.publish(form("ab", FIELD));
+    accessibility.publish(&form("ab", FIELD));
     super::wait(0).await;
     hold_field("name");
     canvas.window.close_now();
@@ -1398,7 +1415,7 @@ fn page_selection_ends() -> serde_json::Value {
 async fn the_page_s_selection_is_the_selection_of_static_text() {
     let (_platform, window, accessibility) = open();
     let actions = record_actions(&accessibility);
-    accessibility.publish(selectable(Some(between(
+    accessibility.publish(&selectable(Some(between(
         at(FIRST_RUN, 1),
         at(THIRD_RUN, 2),
     ))));
@@ -1458,7 +1475,7 @@ async fn the_page_s_selection_is_the_selection_of_static_text() {
         "asked of the area, from the emoji's start"
     );
 
-    accessibility.publish(selectable(Some(between(
+    accessibility.publish(&selectable(Some(between(
         at(FIRST_RUN, 4),
         at(SECOND_RUN, 3),
     ))));
@@ -1473,7 +1490,7 @@ async fn the_page_s_selection_is_the_selection_of_static_text() {
     // The paragraphs swap, their text and the selection unchanged: moving
     // the elements drops the page's selection in them.
     let in_second = between(at(THIRD_RUN, 1), at(THIRD_RUN, 2));
-    accessibility.publish(selectable(Some(in_second)));
+    accessibility.publish(&selectable(Some(in_second)));
     super::wait(50).await;
     let mut swapped = selectable(Some(in_second));
     for (id, node) in &mut swapped.nodes {
@@ -1481,7 +1498,7 @@ async fn the_page_s_selection_is_the_selection_of_static_text() {
             node.set_children(vec![SECOND, FIRST]);
         }
     }
-    accessibility.publish(swapped);
+    accessibility.publish(&swapped);
     super::wait(50).await;
     assert_eq!(
         page_selection_ends(),
@@ -1492,7 +1509,7 @@ async fn the_page_s_selection_is_the_selection_of_static_text() {
 
     select_page_text();
     super::wait(50).await;
-    accessibility.publish(selectable(Some(between(
+    accessibility.publish(&selectable(Some(between(
         at(THIRD_RUN, 0),
         at(THIRD_RUN, 3),
     ))));
@@ -1538,32 +1555,32 @@ fn status_line(text: Option<&str>, live: Option<accesskit::Live>) -> TreeUpdate 
 async fn a_live_region_is_given_its_text_once_rendered() {
     let (_platform, window, accessibility) = open();
     let polite = Some(accesskit::Live::Polite);
-    accessibility.publish(status_line(Some("Queued"), polite));
+    accessibility.publish(&status_line(Some("Queued"), polite));
     activate_placeholder();
     assert_eq!(text_of("status").as_deref(), Some(""), "created empty");
-    super::wait(100).await;
+    super::two_frames_drawn().await;
     assert_eq!(text_of("status").as_deref(), Some("Queued"), "then spoken");
 
-    accessibility.publish(status_line(None, None));
-    accessibility.publish(status_line(Some("One"), Some(accesskit::Live::Assertive)));
-    accessibility.publish(status_line(Some("Two"), Some(accesskit::Live::Assertive)));
+    accessibility.publish(&status_line(None, None));
+    accessibility.publish(&status_line(Some("One"), Some(accesskit::Live::Assertive)));
+    accessibility.publish(&status_line(Some("Two"), Some(accesskit::Live::Assertive)));
     assert_eq!(text_of("status").as_deref(), Some(""), "still waiting");
-    super::wait(100).await;
+    super::two_frames_drawn().await;
     assert_eq!(
         text_of("status").as_deref(),
         Some("Two"),
         "the text it holds by then"
     );
 
-    accessibility.publish(status_line(None, None));
-    accessibility.publish(status_line(Some("Gone"), polite));
+    accessibility.publish(&status_line(None, None));
+    accessibility.publish(&status_line(Some("Gone"), polite));
     hold_field("status");
-    accessibility.publish(status_line(None, None));
-    super::wait(100).await;
+    accessibility.publish(&status_line(None, None));
+    super::two_frames_drawn().await;
     assert_eq!(text_of("status"), None, "removed");
     assert_eq!(held_text(), "", "and never written");
 
-    accessibility.publish(status_line(Some("Plain"), None));
+    accessibility.publish(&status_line(Some("Plain"), None));
     assert_eq!(
         text_of("status").as_deref(),
         Some("Plain"),
@@ -1588,9 +1605,9 @@ async fn a_live_region_is_given_its_text_once_rendered() {
         update.nodes[0].1.set_children(children);
         update
     };
-    accessibility.publish(status_line(None, None));
+    accessibility.publish(&status_line(None, None));
     let first = next_frame();
-    accessibility.publish(regions(&[(STATUS, "status", "Saving")]));
+    accessibility.publish(&regions(&[(STATUS, "status", "Saving")]));
     wasm_bindgen_futures::JsFuture::from(first)
         .await
         .expect("a frame");
@@ -1598,7 +1615,7 @@ async fn a_live_region_is_given_its_text_once_rendered() {
     wasm_bindgen_futures::JsFuture::from(second)
         .await
         .expect("a frame");
-    accessibility.publish(regions(&[
+    accessibility.publish(&regions(&[
         (STATUS, "status", "Saving"),
         (ALERT, "alert", "Offline"),
     ]));
@@ -1616,20 +1633,20 @@ async fn a_live_region_is_given_its_text_once_rendered() {
         Some(""),
         "the later one not yet rendered"
     );
-    super::wait(100).await;
+    super::two_frames_drawn().await;
     assert_eq!(text_of("alert").as_deref(), Some("Offline"), "then spoken");
 
     // A selection published in a live region's text is shown once the text
     // is written.
-    accessibility.publish(status_line(None, None));
+    accessibility.publish(&status_line(None, None));
     let mut update = selectable(Some(between(at(THIRD_RUN, 1), at(THIRD_RUN, 2))));
     for (id, node) in &mut update.nodes {
         if *id == SECOND {
             node.set_live(accesskit::Live::Polite);
         }
     }
-    accessibility.publish(update);
-    super::wait(100).await;
+    accessibility.publish(&update);
+    super::two_frames_drawn().await;
     assert_eq!(text_of("second").as_deref(), Some("Bye"), "spoken");
     assert_eq!(
         page_selection_ends(),

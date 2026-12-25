@@ -18,7 +18,7 @@
   a layout shows.
 - **`HitTestContext::set_self_hit_pointer_target` and `set_self_hit_cursor`**: a box's
   `hit_test` routes the hit and picks its cursor for the part under the pointer, in place of
-  the node-wide `pointer_target` and `mouse_cursor`; `HitTestOutcome` carries both.
+  those of `RenderObject::targets`; `HitTestOutcome` carries both.
 - **`TextLinkRoute`**, `TextLinkKey` and `RenderParagraph::{with_link_routes, set_link_routes,
   link_routes}`: the lane identities a paragraph's links are reached through, and the identity
   that keys each link's accessible node.

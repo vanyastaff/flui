@@ -1,29 +1,28 @@
 // morphology.wgsl
 //
-// Separable morphological filter — dilate (max) or erode (min) — over a
-// premultiplied RGBA offscreen.
+// One pass of a morphological filter: dilate (max) or erode (min) of a few
+// samples along one axis of a premultiplied RGBA offscreen.
+//
+// A whole kernel is several of these passes, each with a window as many times
+// wider than the one before as it takes samples; `record::morph_plan` plans
+// them.
 //
 // ## Correctness contracts
 //
 // **Premultiplied-direct, NO unpremultiply.**
-// Morphology max/min operates directly on premultiplied RGBA channel values.
-// Unlike the color-matrix filter, morphology does NOT unpremultiply before the
-// operation.  This matches Impeller `morphology_filter.frag` semantics: the
-// correct result for a morphological filter is the per-channel maximum or
-// minimum of the premultiplied texels in the kernel window.
+// Morphology max/min operates directly on premultiplied RGBA channel values:
+// the per-channel maximum or minimum of the premultiplied texels in the kernel
+// window, as Impeller's `morphology_filter.frag` does.
 //
 // **Decal, not ClampToEdge.**
-// wgpu has no `AddressMode::Decal`.  This shader implements decal semantics
-// in-shader: any sample whose UV falls outside `u.content_rect_uv` is treated
-// as `vec4(0)` (transparent black) for both dilate and erode, ensuring the
-// filter never bleeds content beyond the content rectangle and erodes edges
-// cleanly against transparent boundaries.
+// wgpu has no `AddressMode::Decal`. A sample whose UV falls outside
+// `u.content_rect_uv` is transparent black for both dilate and erode, so the
+// filter never bleeds content past the content rectangle and erodes its edges
+// against the transparency around them.
 //
 // **One shader, two ops.**
-// `u.op == 0.0` -> dilate (init=`vec4(0)`, accumulate `max`).
-// `u.op == 1.0` -> erode  (init=`vec4(65504, 65504, 65504, 1)`, accumulate `min`).
-// H/V passes are separate `apply_morphology` sub-calls on the CPU; the GPU sees
-// a single direction per draw.
+// `u.op == 0.0` is dilate (init `vec4(0)`, accumulate `max`).
+// `u.op == 1.0` is erode (init `vec4(65504, 65504, 65504, 1)`, accumulate `min`).
 //
 // ## Bind-group layout (group 0)
 //
@@ -37,58 +36,23 @@
 //
 // No vertex buffer. The VS synthesizes 3 vertices from `@builtin(vertex_index)`
 // forming an oversized CCW triangle covering the full viewport.
-//
-// ## Uniform layout (`MorphUniforms`, 48 bytes)
-//
-// | Byte offset | Size | Field            | Semantics                         |
-// |-------------|------|------------------|-----------------------------------|
-// | 0           | 8    | texture_size     | Source texture size in pixels     |
-// | 8           | 4    | radius           | Kernel half-radius in pixels      |
-// | 12          | 4    | direction        | 0.0 = horizontal, 1.0 = vertical  |
-// | 16          | 16   | content_rect_uv  | [min_u, min_v, max_u, max_v]      |
-// | 32          | 4    | op               | 0.0 = dilate, 1.0 = erode         |
-// | 36          | 12   | _pad             | alignment padding                  |
 
 // ─── Uniforms ────────────────────────────────────────────────────────────────
 
-// WGSL uniform-block layout (§13.4.1 / WebGPU §3.13.3):
-//   vec2<f32>  →  8 bytes  (align 8)
-//   f32        →  4 bytes  (align 4)
-//   f32        →  4 bytes  (align 4)    — texture_size + radius + direction = 16 bytes at offset 0
-//   vec4<f32>  →  16 bytes (align 16)   — content_rect_uv at offset 16
-//   f32        →  4 bytes  (align 4)
-//   vec3<f32>  →  12 bytes (align 16 ← vec3 aligns to 16 in WGSL)
-// ── WGSL vec3<f32> has align 16, so `_pad` starts at offset 36 with 12 bytes
-// Total in Rust: texture_size(8) + radius(4) + direction(4) + content_rect_uv(16) + op(4) + _pad(12) = 48
-//
-// In WGSL the struct layout is:
-//   offset  0: vec2<f32>  texture_size    (align 8, size 8)
-//   offset  8: f32        radius          (align 4, size 4)
-//   offset 12: f32        direction       (align 4, size 4)
-//   offset 16: vec4<f32>  content_rect_uv (align 16, size 16)
-//   offset 32: f32        op              (align 4, size 4)
-//   offset 36: f32        _pad0           (align 4, size 4)
-//   offset 40: f32        _pad1           (align 4, size 4)
-//   offset 44: f32        _pad2           (align 4, size 4)
-// Total = 48 bytes ✓
 struct MorphUniforms {
-    /// Source texture size in pixels — used to convert kernel offsets to UV.
+    /// Source texture size in pixels: used to convert sample places to UV.
     texture_size: vec2<f32>,
-    /// Kernel half-radius in pixels: sample `[-ceil(radius) .. ceil(radius)]`.
-    radius: f32,
     /// Pass direction: 0.0 = horizontal (U axis), 1.0 = vertical (V axis).
     direction: f32,
-    /// Content rectangle in UV space `[min_u, min_v, max_u, max_v]`.
-    ///
-    /// Samples outside this rectangle substitute transparent black `vec4(0)`
-    /// for both dilate and erode (decal semantics).
-    content_rect_uv: vec4<f32>,
     /// Operation selector: 0.0 = dilate (max), 1.0 = erode (min).
     op: f32,
-    /// Alignment padding — not read by the shader.
-    _pad0: f32,
-    _pad1: f32,
-    _pad2: f32,
+    /// Content rectangle in UV space `[min_u, min_v, max_u, max_v]`.
+    ///
+    /// Samples outside this rectangle are transparent black (decal semantics).
+    content_rect_uv: vec4<f32>,
+    /// Where the samples lie, in texels from the one written: the first, the
+    /// step to the next, the last, and how many there are.
+    samples: vec4<i32>,
 }
 
 @group(0) @binding(0)
@@ -128,10 +92,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Direction vector: (1, 0) for horizontal (U), (0, 1) for vertical (V).
     let dir: vec2<f32> = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), u.direction > 0.5);
 
-    // Integer kernel half-radius (rounded up so fractional radii include the
-    // partial-coverage texel, clamped to [0, 512]).
-    let r: i32 = clamp(i32(ceil(u.radius)), 0, 512);
-
     // Initialise the accumulator to the neutral element for the operation:
     //   dilate (op = 0): neutral = vec4(0) for max.
     //   erode  (op = 1): neutral = vec4(65504, 65504, 65504, 1) so HDR Rgba16Float
@@ -145,25 +105,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The source has one mip level, so the samples below read it at explicit
     // LOD 0 and take no derivative: the loop needs no uniformity argument, and
     // `no_shader_evaluates_implicit_derivatives_inside_a_loop` keeps it so.
-    for (var i: i32 = -r; i <= r; i++) {
-        let sample_uv: vec2<f32> = in.uv + dir * f32(i) * texel_size;
+    for (var i: i32 = 0; i < u.samples.w; i++) {
+        let place = min(u.samples.x + i * u.samples.y, u.samples.z);
+        let sample_uv: vec2<f32> = in.uv + dir * f32(place) * texel_size;
 
-        // Decal guard: if the SAMPLE position is outside the decal rectangle
-        // (`content_rect_uv`) in UV space, substitute TRANSPARENT BLACK instead of
-        // sampling the texture.  This implements decal semantics (wgpu has no
-        // AddressMode::Decal), matching Impeller `morphology_filter.frag`, whose
-        // out-of-bounds sample is `vec4(0)` for BOTH ops (only the accumulator
-        // INIT above is op-dependent).  Using `vec4(0)` is what makes erode shrink
-        // at a decal boundary (`min(acc, 0) == 0`); an op-dependent neutral here
-        // (the old `vec4(1)` for erode) was a no-op and silently disabled
-        // edge-erosion — a bug against the reference filter.
+        // Transparent black outside the decal rectangle, for both ops: it is
+        // what makes erode shrink at the content's edge (`min(acc, 0) == 0`),
+        // where a neutral texel there would leave the edge as it is.
         let inside: bool =
             sample_uv.x >= u.content_rect_uv.x &&
             sample_uv.y >= u.content_rect_uv.y &&
             sample_uv.x <= u.content_rect_uv.z &&
             sample_uv.y <= u.content_rect_uv.w;
-
-        // Sample the premultiplied source at mip 0, or transparent black (decal) outside.
         let texel: vec4<f32> = select(
             vec4<f32>(0.0),
             textureSampleLevel(src_texture, src_sampler, sample_uv, 0.0),
@@ -174,6 +127,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         acc = select(max(acc, texel), min(acc, texel), u.op > 0.5);
     }
 
-    // Output is premultiplied RGBA — no repremultiplication needed.
+    // Output is premultiplied RGBA.
     return acc;
 }

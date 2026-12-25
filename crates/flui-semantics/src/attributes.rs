@@ -80,6 +80,8 @@ pub(crate) struct RareAttributes {
     pub(crate) tooltip: Option<SmolStr>,
     /// What an empty text field shows in place of a value.
     pub(crate) placeholder: Option<SmolStr>,
+    /// What names the node when it is a group that nothing else names.
+    pub(crate) fallback_label: Option<SmolStr>,
     /// The keys that activate or focus the node (`aria-keyshortcuts`).
     pub(crate) keyboard_shortcut: Option<SmolStr>,
     /// The BCP 47 language of the node's text.
@@ -121,6 +123,7 @@ impl RareAttributes {
         numeric_range: None,
         tooltip: None,
         placeholder: None,
+        fallback_label: None,
         keyboard_shortcut: None,
         language: None,
         url: None,

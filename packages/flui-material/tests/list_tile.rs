@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_material::{ListTile, Radio, Theme, ThemeData};
-use flui_objects::RenderPhysicalShape;
+use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::{Node, outline};
 use flui_protocol::wire::{ActionName, Role};
@@ -57,7 +57,7 @@ pub fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
 
     let surface = t
         .frame()
-        .only::<RenderPhysicalShape>()
+        .only::<RenderPhysicalModel>()
         .expect("ListTile must compose a Material surface")
         .rect()
         .expect("the surface is laid out");
@@ -115,7 +115,7 @@ pub fn merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button() {
         "below the window, exactly one merged node for the tile and its radio, resolving \
          RadioButton: a Button here means the checkable roles fell below Button again, \
          and a second node means the tile and the radio stopped merging. Tree:\n{}",
-        outline(&tree.roots)
+        outline(&tree.nodes)
     );
     t.finish();
 }
@@ -151,7 +151,7 @@ pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
         let click = click_of(&node).unwrap_or_else(|| {
             panic!(
                 "the merged radio button takes a click:\n{}",
-                outline(&t.snapshot().roots)
+                outline(&t.snapshot().nodes)
             )
         });
         t.semantics_action(&radio, click);

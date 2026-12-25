@@ -1,21 +1,18 @@
-//! `ViewportCore` — what a viewport is whatever rule sizes it.
+//! `ViewportCore`: what a viewport of slivers is whatever rule sizes it.
 //!
-//! Both viewports keep a scroll offset with a relayout subscription on it, an
-//! axis, a cache extent, a paint order and a clip behaviour. Both lay out a run
-//! of sliver children with one walk, stage where each child goes, position the
-//! accepted pass against the final size, and answer paint, hit testing and
-//! clips from what that pass committed. How a viewport sizes itself, where its
-//! zero-scroll line sits and what it publishes to the offset stay with
-//! `RenderViewport` and `RenderShrinkWrappingViewport`; what one pass
-//! accumulates is a [`PassRecord`] each of them defines.
-
-use std::{cell::Cell, rc::Rc};
+//! Both viewports that host slivers keep a scroll offset (a
+//! [`SubscribedOffset`]), an axis, a cache extent, a paint order and a clip
+//! behaviour. Both lay out a run of sliver children with one walk, stage where
+//! each child goes, position the accepted pass against the final size, and
+//! answer paint, hit testing and clips from what that pass committed. How a
+//! viewport sizes itself, where its zero-scroll line sits and what it publishes
+//! to the offset stay with `RenderViewport` and `RenderShrinkWrappingViewport`;
+//! what one pass accumulates is a [`PassRecord`] each of them defines.
 
 use flui_foundation::Variable;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Unit};
-use flui_foundation::panic::FirstPanic;
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderResult, RenderUpdateImpact,
@@ -26,98 +23,19 @@ use flui_rendering::{
     },
     context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
-    pipeline::LocalRenderInvalidationHandle,
     traits::SemanticsClip,
     view::{CacheExtentStyle, ScrollDirection, SliverPaintOrder, ViewportOffset},
 };
 
+use super::subscribed_offset::SubscribedOffset;
+
 /// How many correction passes a viewport tries per child before it commits
 /// the last one.
 pub(super) const MAX_LAYOUT_CYCLES_PER_CHILD: usize = 10;
-const DEFAULT_CACHE_EXTENT: f64 = 250.0;
 
-/// A registered [`ViewportOffset`] listener [`Rc`], wrapped so the viewports'
-/// `#[derive(Debug)]` doesn't need a hand-written `Debug` impl for a value that
-/// is fundamentally an opaque closure — `Debug` just reports that a listener is
-/// registered, not what it does.
-struct OffsetListener<O> {
-    callback: Rc<dyn Fn()>,
-    active: Rc<Cell<bool>>,
-    cancel: fn(&O, &Rc<dyn Fn()>),
-}
-
-impl<O> std::fmt::Debug for OffsetListener<O> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("OffsetListener(..)")
-    }
-}
-
-/// Builds the render-side [`ViewportOffset`] listener that
-/// [`ViewportCore::attach`] (and any later [`ViewportCore::set_offset`]
-/// re-registration) installs: a self-mark that requests a re-layout of the node
-/// bound to `handle` whenever the offset's `pixels` changes out-of-band — a
-/// write of its `ScrollOffsetWriter` (a gesture, a `ScrollController::jump_to`),
-/// or the post-frame content-dimension flush.
-///
-/// `apply_viewport_dimension`/`apply_content_dimensions`/`correct_by` never
-/// notify synchronously — that is `ViewportOffset`'s own contract (see the
-/// `scroll_position` module docs) — so this listener can only ever fire from
-/// OUTSIDE `perform_layout`; there is no synchronous mark-during-layout
-/// re-entrancy to guard against here.
-fn offset_relayout_listener(
-    handle: LocalRenderInvalidationHandle,
-    active: Rc<Cell<bool>>,
-) -> Rc<dyn Fn()> {
-    Rc::new(move || {
-        // Local admission is independent of external channel capacity.
-        // A withdrawn attachment has no remaining viewport work to deliver.
-        if active.get() {
-            let _ = handle.mark_needs_layout();
-        }
-    })
-}
-
-/// Removes `*listener` (if any) from `offset`, via the trait's ptr-eq removal
-/// contract, using the callback that was registered. The cancellation function
-/// is installed when the offset's trait is known, so owner Drop needs no extra
-/// public bound or second owner of the offset.
-fn unregister_offset_listener<O>(
-    offset: &O,
-    listener: &mut Option<OffsetListener<O>>,
-    failure: &mut FirstPanic,
-) {
-    if let Some(listener) = listener.take() {
-        listener.active.set(false);
-        failure.contain(|| (listener.cancel)(offset, &listener.callback));
-        failure.retire(listener);
-    }
-}
-
-/// Registers a fresh [`offset_relayout_listener`] on `offset`, bound to
-/// `handle`.
-fn register_offset_listener<O: ViewportOffset>(
-    offset: &O,
-    handle: LocalRenderInvalidationHandle,
-    failure: &mut FirstPanic,
-) -> Option<OffsetListener<O>> {
-    let active = Rc::new(Cell::new(true));
-    let callback = offset_relayout_listener(handle, active.clone());
-    let registered = failure.contain(|| offset.add_listener(callback.clone()));
-    if registered.is_some() {
-        Some(OffsetListener {
-            callback,
-            active,
-            cancel: |offset, callback| offset.remove_listener(callback),
-        })
-    } else {
-        active.set(false);
-        // Pointer identity is already a cancellation capability even when
-        // admission panics before acknowledging whether it installed it.
-        failure.contain(|| offset.remove_listener(&callback));
-        failure.retire(callback);
-        None
-    }
-}
+/// How far past each end of the scroll axis a viewport keeps content reachable
+/// unless it is told otherwise, in logical pixels.
+pub(super) const DEFAULT_CACHE_EXTENT: f64 = 250.0;
 
 /// The cross-axis direction a viewport takes when nothing overrides it: the
 /// left-to-right / top-to-bottom one perpendicular to `axis_direction`.
@@ -284,7 +202,7 @@ fn shrink_leading_edge(rect: Rect<f64>, direction: AxisDirection, amount: f64) -
 }
 
 /// Grows `rect` by `amount` at BOTH ends of `axis`.
-fn grow_along_axis(rect: Rect<f64>, axis: Axis, amount: f64) -> Rect<f64> {
+pub(super) fn grow_along_axis(rect: Rect<f64>, axis: Axis, amount: f64) -> Rect<f64> {
     let (left, top) = (rect.min.x, rect.min.y);
     let (right, bottom) = (rect.max.x, rect.max.y);
     match axis {
@@ -293,17 +211,13 @@ fn grow_along_axis(rect: Rect<f64>, axis: Axis, amount: f64) -> Rect<f64> {
     }
 }
 
-/// The state both viewports hold and the operations that read it the same way
+/// The state both viewports of slivers hold and the operations that read it the same way
 /// in each; `L` is the viewport's [`PassRecord`].
-///
-/// Its `Drop` cancels the offset subscription, so a viewport releases its
-/// offset callback with its render owner (flui-objects `ARCHITECTURE.md`,
-/// "Animation and viewport subscriptions end with their render owner").
 #[derive(Debug)]
 pub(super) struct ViewportCore<O, L> {
     pub(super) axis_direction: AxisDirection,
     cross_axis_direction: AxisDirection,
-    pub(super) offset: O,
+    pub(super) scroll: SubscribedOffset<O>,
     cache_extent: f64,
     cache_extent_style: CacheExtentStyle,
     paint_order: SliverPaintOrder,
@@ -313,15 +227,6 @@ pub(super) struct ViewportCore<O, L> {
     /// The other record: the last committed pass while a new one is laid out
     /// into `layout`, restored by [`discard_pass`](Self::discard_pass).
     spare_layout: L,
-    /// The repaint handle this node was bound to in [`attach`](Self::attach),
-    /// `None` before attach / after [`detach`](Self::detach). `set_offset`
-    /// clones it to re-register `offset_listener` on a swapped-in offset while
-    /// the node is live in a pipeline.
-    render_invalidation_handle: Option<LocalRenderInvalidationHandle>,
-    /// The listener `attach` (or a live `set_offset`) registered on `offset` —
-    /// retained so `detach`/`set_offset` can remove the SAME `Rc` via
-    /// [`ViewportOffset::remove_listener`]'s ptr-eq contract.
-    offset_listener: Option<OffsetListener<O>>,
     /// How content that overflows this viewport is clipped when it paints.
     /// `Clip::None` clips nothing at all, so a child may paint outside the
     /// viewport's bounds (default hard-edge).
@@ -348,62 +253,15 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         Self {
             axis_direction,
             cross_axis_direction,
-            offset,
+            scroll: SubscribedOffset::new(offset),
             cache_extent: DEFAULT_CACHE_EXTENT,
             cache_extent_style: CacheExtentStyle::Pixel,
             paint_order: SliverPaintOrder::FirstIsTop,
             layout: L::default(),
             spare_layout: L::default(),
-            render_invalidation_handle: None,
-            offset_listener: None,
             clip_behavior: Clip::HardEdge,
             committed_clips: CommittedClipGeometry::default(),
         }
-    }
-
-    /// Replaces the offset, moving the relayout subscription to it when the
-    /// node is attached: the new offset is committed first, then the outgoing
-    /// callback is revoked and cancelled, a fresh one is registered on the new
-    /// offset even if cancellation failed, and the outgoing offset is retired,
-    /// each under one [`FirstPanic`]. After a failure the node is still marked
-    /// for layout before the first failure resumes.
-    pub(super) fn set_offset(&mut self, offset: O) -> RenderUpdateImpact {
-        let outgoing = std::mem::replace(&mut self.offset, offset);
-        let mut listener = self.offset_listener.take();
-        let mut failure = FirstPanic::new();
-        unregister_offset_listener(&outgoing, &mut listener, &mut failure);
-        if let Some(handle) = self.render_invalidation_handle.clone() {
-            self.offset_listener = register_offset_listener(&self.offset, handle, &mut failure);
-        }
-        failure.retire(outgoing);
-        if failure.is_held()
-            && let Some(handle) = &self.render_invalidation_handle
-        {
-            failure.contain(|| {
-                let _ = handle.mark_needs_layout();
-            });
-        }
-        failure.resume();
-        RenderUpdateImpact::LAYOUT
-    }
-
-    /// Binds the node to `handle` and subscribes to the offset, after
-    /// dropping any earlier subscription. See [`offset_relayout_listener`] for
-    /// what fires the mark and why it can never re-enter `perform_layout`.
-    pub(super) fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.detach();
-        self.render_invalidation_handle = Some(handle.clone());
-        let mut failure = FirstPanic::new();
-        self.offset_listener = register_offset_listener(&self.offset, handle, &mut failure);
-        failure.resume();
-    }
-
-    /// Unbinds the node and cancels its offset subscription.
-    pub(super) fn detach(&mut self) {
-        self.render_invalidation_handle = None;
-        let mut failure = FirstPanic::new();
-        unregister_offset_listener(&self.offset, &mut self.offset_listener, &mut failure);
-        failure.resume();
     }
 
     pub(super) fn set_clip_behavior(&mut self, clip_behavior: Clip) -> RenderUpdateImpact {
@@ -500,7 +358,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
     /// pass that asked for it. No listener hears it (`ViewportOffset::correct_by`).
     pub(super) fn keep_corrections(&mut self, corrected: f64) {
         if corrected != 0.0 {
-            self.offset.correct_by(corrected);
+            self.scroll.offset.correct_by(corrected);
         }
     }
 
@@ -553,7 +411,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         let initial_layout_offset = layout_offset;
         let adjusted_user_scroll_direction =
             flui_rendering::constraints::apply_growth_direction_to_scroll_direction(
-                self.offset.user_scroll_direction(),
+                self.scroll.offset.user_scroll_direction(),
                 growth_direction,
             );
         let mut max_paint_offset = layout_offset + overlap;
@@ -818,15 +676,6 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
     }
 }
 
-impl<O, L> Drop for ViewportCore<O, L> {
-    fn drop(&mut self) {
-        self.render_invalidation_handle = None;
-        let mut failure = FirstPanic::new();
-        unregister_offset_listener(&self.offset, &mut self.offset_listener, &mut failure);
-        failure.resume();
-    }
-}
-
 /// `geometry` as a child's layout returned it, less a scroll offset correction the child did not
 /// measure in that layout.
 ///
@@ -844,30 +693,6 @@ fn try_cached_sliver_geometry(
     {
         return None;
     }
-    cached_clean_sliver_geometry(ctx, index, constraints)
-}
-
-fn cached_clean_sliver_geometry(
-    ctx: &BoxLayoutContext<'_, Variable, BoxParentData>,
-    index: usize,
-    constraints: SliverConstraints,
-) -> Option<SliverGeometry> {
-    if ctx.sliver_child_needs_layout(index) {
-        return None;
-    }
-    // A child whose geometry came from a degraded pass is laid out again
-    // rather than served from the cache: the walk must reach the broken
-    // descendant, which is what tells this viewport its own pass is degraded.
-    // For a poisoned descendant that re-layout is the skip that serves its
-    // stand-in — cheap, and the only thing that keeps the scroll position
-    // from being published off collapsed content on every later frame.
-    if ctx.sliver_child_geometry_degraded(index) {
-        return None;
-    }
-    let (cached_constraints, cached_geometry) = ctx.cached_sliver_child_layout(index)?;
-    if cached_constraints == constraints && cached_geometry.scroll_offset_correction.is_none() {
-        Some(cached_geometry)
-    } else {
-        None
-    }
+    let (settled, geometry) = ctx.settled_sliver_child(index)?;
+    (settled == constraints && geometry.scroll_offset_correction.is_none()).then_some(geometry)
 }

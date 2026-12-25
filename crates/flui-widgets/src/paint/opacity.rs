@@ -3,7 +3,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderOpacity;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Makes its child partially transparent.
 ///
@@ -58,28 +58,16 @@ impl Opacity {
     }
 }
 
-impl RenderView for Opacity {
+impl ConfiguredView for Opacity {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderOpacity;
+    type Render = RenderOpacity;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut render_object = RenderOpacity::new(self.alpha);
-        let _ = render_object.set_always_include_semantics(self.always_include_semantics);
-        render_object
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_opacity(self.alpha);
-        impact |= render_object.set_always_include_semantics(self.always_include_semantics);
-        impact
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderOpacity>,
+    ) -> RenderOpacity {
+        RenderOpacity::new(self.alpha).with_always_include_semantics(self.always_include_semantics)
     }
 
     flui_view::single_child_view_children!();

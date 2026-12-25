@@ -81,6 +81,10 @@ fn focus_transition_contracts() {
             nested_replacement_publishes_no_stale_edge,
         ),
         (
+            "every move of the focus is counted",
+            every_move_of_the_focus_is_counted,
+        ),
+        (
             "a widget's node it let go answers stale",
             widget_node_let_go_answers_stale,
         ),
@@ -469,6 +473,31 @@ fn nested_replacement_publishes_no_stale_edge() {
     // Outside a notification the same replacement goes through.
     let attachment = held.borrow_mut().take().expect("attachment");
     assert!(attachment.replace_node(&replacement).is_ok());
+}
+
+/// Every way the primary focus leaves a node counts as a move of it: a request, a traversal's, a
+/// node replaced under the focus, and the manager's close. A request for the node that has it does
+/// not. A reader that kept the count tells by it whether the focus moved since.
+fn every_move_of_the_focus_is_counted() {
+    let (manager, nodes, attachments) = manager_with_nodes(2);
+    let start = manager.transitions();
+    let _ = nodes[0].request_focus();
+    let _ = nodes[0].request_focus();
+    assert_eq!(manager.transitions(), start + 1, "one move");
+    manager.unfocus();
+    assert_eq!(manager.transitions(), start + 2, "to nothing");
+    let _ = nodes[0].request_focus();
+    let _replacement = attachments
+        .into_iter()
+        .next()
+        .expect("the first node's attachment")
+        .replace_node(&FocusNode::new())
+        .expect("replace");
+    assert!(manager.primary_focus().is_none());
+    assert_eq!(manager.transitions(), start + 4, "off a replaced node");
+    let _ = nodes[1].request_focus();
+    manager.close();
+    assert_eq!(manager.transitions(), start + 6, "off every node at close");
 }
 
 /// A widget's own node answers `Stale` once its widget detached or replaced

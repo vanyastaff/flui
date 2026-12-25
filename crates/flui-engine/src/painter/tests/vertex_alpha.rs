@@ -3,7 +3,7 @@ use flui_foundation::geometry::Point;
 use flui_painting::{Canvas, paint::Paint, styling::Color};
 
 const SIZE: u32 = 32;
-const INDICES: [u16; 3] = [0, 1, 2];
+const INDICES: [u32; 3] = [0, 1, 2];
 
 fn triangle() -> [Point<f64>; 3] {
     [
@@ -13,21 +13,31 @@ fn triangle() -> [Point<f64>; 3] {
     ]
 }
 
+fn mesh_of(
+    vertices: &[Point<f64>],
+    colors: Option<&[Color]>,
+    indices: &[u32],
+) -> flui_painting::VertexMesh {
+    flui_painting::VertexMesh::new(
+        flui_painting::paint::VertexMode::Triangles,
+        vertices.to_vec(),
+        colors.map(<[Color]>::to_vec),
+        None,
+        indices.to_vec(),
+    )
+}
+
 fn draw_mesh(painter: &mut FramePainter, colors: Option<&[Color]>, paint: &Paint, canvas: bool) {
+    let mesh = mesh_of(&triangle(), colors, &INDICES);
+    let blend = flui_painting::paint::VertexBlendMode::Modulate;
     if canvas {
         let mut recording = Canvas::new();
-        recording.draw_vertices(
-            triangle().to_vec(),
-            colors.map(<[Color]>::to_vec),
-            None,
-            INDICES.to_vec(),
-            paint,
-        );
+        recording.draw_vertices(mesh, blend, paint);
         let list = recording.finish();
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
         crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
     } else {
-        painter.draw_vertices(&triangle(), colors, None, &INDICES, paint);
+        painter.draw_vertices(&mesh, blend, paint);
     }
 }
 
@@ -47,7 +57,7 @@ fn render(draw: impl FnOnce(&mut FramePainter)) -> Vec<u8> {
         READBACK_FORMAT,
         (SIZE, SIZE),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("vertex color backdrop"),
@@ -176,10 +186,12 @@ fn opaque_under_fractional_clip(supplied_colors: bool) {
             flui_painting::paint::Clip::AntiAlias,
         );
         recording.draw_vertices(
-            triangle().to_vec(),
-            supplied_colors.then(|| vec![Color::RED; 3]),
-            None,
-            INDICES.to_vec(),
+            mesh_of(
+                &triangle(),
+                supplied_colors.then_some(&[Color::RED; 3][..]),
+                &INDICES,
+            ),
+            flui_painting::paint::VertexBlendMode::Modulate,
             &Paint::fill(Color::RED),
         );
         recording.restore();
@@ -275,15 +287,22 @@ pub(super) fn canvas_parent_opacity() {
 
 pub(super) fn invalid_input_keeps_sibling() {
     let rgba = render(|painter| {
+        let blend = flui_painting::paint::VertexBlendMode::Modulate;
         painter.draw_vertices(
-            &triangle(),
-            Some(&[Color::RED; 2]),
-            None,
-            &INDICES,
+            &mesh_of(&triangle(), Some(&[Color::RED; 2]), &INDICES),
+            blend,
             &Paint::fill(Color::RED),
         );
-        painter.draw_vertices(&[], None, None, &INDICES, &Paint::fill(Color::RED));
-        painter.draw_vertices(&triangle(), None, None, &[], &Paint::fill(Color::RED));
+        painter.draw_vertices(
+            &mesh_of(&[], None, &INDICES),
+            blend,
+            &Paint::fill(Color::RED),
+        );
+        painter.draw_vertices(
+            &mesh_of(&triangle(), None, &[]),
+            blend,
+            &Paint::fill(Color::RED),
+        );
         painter.draw_rect(
             Rect::from_xywh(22.0, 22.0, 4.0, 4.0),
             &Paint::fill(Color::GREEN),

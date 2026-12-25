@@ -9,7 +9,7 @@ use flui_foundation::geometry::Offset;
 
 use flui_foundation::TextDirection;
 use flui_painting::glyphs::FaceKey;
-use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
+use flui_painting::typography::{FontWeight, TextBaseline, TextSpan, TextStyle};
 use flui_painting::{
     Canvas, DrawOp, FontCollection, HostFonts, ShapedParagraph, TextContext, TextPainter,
 };
@@ -24,11 +24,9 @@ const PROBE_MONO: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
 /// it resolves to sans-serif, after it to the monospace probe.
 fn probe_painter(text: &str) -> TextPainter {
     // The probe ships a single face at weight 100.
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Mono".into()),
-        font_weight: Some(FontWeight::W100),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Mono")
+        .with_font_weight(FontWeight::W100);
     TextPainter::new()
         .with_text(TextSpan::new(text).with_style(style))
         .with_text_direction(TextDirection::Ltr)
@@ -128,13 +126,182 @@ const PROBE_SANS: &[u8] = include_bytes!("../assets/fonts/probe-sans-400.ttf");
 /// "FLUI Probe Mono" at weight 600: a second face of the probe family.
 const PROBE_MONO_600: &[u8] = include_bytes!("../assets/fonts/probe-mono-600.ttf");
 
+/// A paragraph names each face its text is set in, and a face it comes back to is the one it
+/// named before.
+#[test]
+fn every_run_names_the_face_its_text_is_set_in() {
+    let fonts = FontCollection::new();
+    for face in [PROBE_MONO, PROBE_SANS] {
+        fonts.register_font(face).expect("the probe face loads");
+    }
+    let set_in = |family: &'static str, weight: FontWeight| {
+        TextSpan::new("AAAA ").with_style(
+            TextStyle::new()
+                .with_font_family(family)
+                .with_font_weight(weight),
+        )
+    };
+    let mono = || set_in("FLUI Probe Mono", FontWeight::W100);
+    let text = TextSpan::new("")
+        .with_child(mono())
+        .with_child(set_in("FLUI Probe Sans", FontWeight::W400))
+        .with_child(mono());
+    let mut painter = TextPainter::new()
+        .with_text(text)
+        .with_text_direction(TextDirection::Ltr);
+    painter
+        .layout(&mut TextContext::new(&fonts), 0.0, WIDTH)
+        .expect("valid fixture lays out");
+    let paragraph = painted_paragraph(&painter);
+    let bytes: Vec<&[u8]> = paragraph
+        .runs()
+        .map(|run| run.face().blob().bytes().as_ref().as_ref())
+        .collect();
+    assert!(
+        bytes == [PROBE_MONO, PROBE_SANS, PROBE_MONO],
+        "{:?}",
+        painted_faces(&paragraph)
+    );
+    let faces = painted_faces(&paragraph);
+    assert_eq!(faces[0], faces[2]);
+}
+
+/// Each letter is set in the first family of its style that has it: a listed family supplies what
+/// those before it lack, a word space stays with the letters' family, and a family the collection
+/// lacks is passed over. So with a span that names none of its own, and a style that lists a
+/// family and names none.
+#[test]
+fn a_listed_family_supplies_the_letters_those_before_it_lack() {
+    let fonts = FontCollection::new();
+    for face in [PROBE_MONO, PROBE_ARABIC] {
+        fonts.register_font(face).expect("the probe face loads");
+    }
+    let style = |family: Option<&'static str>, listed: &[&'static str]| {
+        TextStyle::new()
+            .with_font_family_or_inherit(family.map(Into::into))
+            .with_font_family_fallback(listed)
+    };
+    let faces = |text: TextSpan| {
+        let mut painter = TextPainter::new()
+            .with_text(text)
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut TextContext::new(&fonts), 0.0, WIDTH)
+            .expect("valid fixture lays out");
+        let paragraph = painted_paragraph(&painter);
+        let mut set: Vec<(&str, usize)> = Vec::new();
+        for run in paragraph.runs() {
+            assert!(run.glyphs().iter().all(|glyph| glyph.id != 0), "{run:?}");
+            let bytes: &[u8] = run.face().blob().bytes().as_ref().as_ref();
+            let face = match bytes {
+                PROBE_MONO => "mono",
+                PROBE_ARABIC => "arabic",
+                _ => "the default",
+            };
+            let glyphs = run.glyphs().len();
+            match set.last_mut() {
+                Some(last) if last.0 == face => last.1 += glyphs,
+                _ => set.push((face, glyphs)),
+            }
+        }
+        set
+    };
+    let text = format!("AA {ARABIC} A");
+    let mono = Some("FLUI Probe Mono");
+    let listed = ["Nothing Holds This", "FLUI Probe Arabic"];
+    // The lam and the alef are one glyph.
+    let expected = [("mono", 3), ("arabic", 3), ("mono", 2)];
+    let alone = TextSpan::new(text.as_str()).with_style(style(mono, &listed));
+    assert_eq!(faces(alone), expected);
+    let nested = TextSpan::new("")
+        .with_style(style(mono, &listed))
+        .with_child(TextSpan::new(text.as_str()).with_style(TextStyle::new().with_font_size(20.0)));
+    assert_eq!(faces(nested), expected);
+
+    let unnamed = faces(TextSpan::new(text.as_str()).with_style(style(None, &listed)));
+    assert_eq!(
+        unnamed,
+        [("the default", 3), ("arabic", 3), ("the default", 2)]
+    );
+}
+
+/// A line is the first family's, with its height and its baseline, whichever face draws the text;
+/// a painter says how much lower a line of that face has its glyphs.
+#[test]
+fn the_first_family_gives_the_line_of_a_listed_face() {
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(PROBE_ARABIC)
+        .expect("the probe face loads");
+    let line = |family: &'static str, listed: &[&'static str], text: &str| {
+        let style = TextStyle::new()
+            .with_font_family(family)
+            .with_font_family_fallback(listed)
+            .with_font_size(100.0);
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::new(text).with_style(style))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut TextContext::new(&fonts), 0.0, WIDTH)
+            .expect("valid fixture lays out");
+        let baseline = painter.compute_distance_to_actual_baseline(TextBaseline::Alphabetic);
+        (painter.height(), baseline, painter.first_glyph_drop())
+    };
+    let arabic = "FLUI Probe Arabic";
+    let (height, own, still) = line(arabic, &[], ARABIC);
+    assert_eq!(still, 0.0, "the first family draws the text");
+    let (latin_height, latin, _) = line("Roboto", &[arabic], "A");
+    let (listed_height, listed, drop) = line("Roboto", &[arabic], ARABIC);
+    assert_eq!((listed_height, listed), (latin_height, latin));
+    assert_eq!(listed_height, height, "the line height is the style's");
+    assert!(latin - own > 1.0, "premise: the faces have two baselines");
+    assert!(
+        (listed + drop - own).abs() < 0.01,
+        "{listed} + {drop}, {own}"
+    );
+    // The digit is seen left of the Arabic before it.
+    let (_, _, mixed) = line("Roboto", &[arabic], &format!("{ARABIC} 1"));
+    assert_eq!(mixed, drop, "the first character gives the drop");
+}
+
+/// Families that add no face to those before them cost a shaping nothing: names the collection
+/// lacks, a name given twice and generics bound to the family of the text.
+#[test]
+fn families_that_add_no_face_ask_the_heap_for_nothing() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(PROBE_MONO)
+        .expect("the probe face loads");
+    let mut context = TextContext::new(&fonts);
+    let mut asked = |listed: &[&'static str]| {
+        let style = TextStyle::new()
+            .with_font_family("sans-serif")
+            .with_font_family_fallback(listed);
+        let mut least = u64::MAX;
+        for text in ["cab", "bag", "fab"] {
+            let mut painter = TextPainter::new()
+                .with_text(TextSpan::new(text).with_style(style.clone()))
+                .with_text_direction(TextDirection::Ltr);
+            let (heap, laid_out) = HeapCounts::during(|| painter.layout(&mut context, 0.0, WIDTH));
+            laid_out.expect("valid fixture lays out");
+            least = least.min(heap.allocations);
+        }
+        least
+    };
+    let alone = asked(&[]);
+    let same = ["Nothing Holds This", "sans-serif", "serif", "monospace"];
+    assert_eq!(asked(&same), alone);
+    let other = ["FLUI Probe Mono"];
+    assert!(asked(&other) > alone, "premise: another face takes a list");
+}
+
 /// The faces `fonts` paints `AAAA` in, styled `FLUI Probe Mono` at `weight`.
 fn probe_faces(fonts: &FontCollection, weight: FontWeight) -> Vec<FaceKey> {
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Mono".into()),
-        font_weight: Some(weight),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Mono")
+        .with_font_weight(weight);
     let mut painter = TextPainter::new()
         .with_text(TextSpan::new("AAAA").with_style(style))
         .with_text_direction(TextDirection::Ltr);
@@ -502,22 +669,26 @@ impl tracing::Subscriber for FeatureReports {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-/// Lays out `text` in `family` on a context of its own over `fonts`.
-fn lay_out_in_family(fonts: &FontCollection, family: &str, text: &str) {
+/// Lays out `text` in a style of `families`, in order, on a context of its own over `fonts`.
+fn lay_out_in_families(fonts: &FontCollection, families: &[&'static str], text: &str) {
+    let (first, listed) = families.split_first().expect("a style names a family");
     let mut context = TextContext::new(fonts);
     let mut painter = TextPainter::new()
-        .with_text(TextSpan::new(text).with_style(TextStyle {
-            font_family: Some(family.into()),
-            ..TextStyle::default()
-        }))
+        .with_text(
+            TextSpan::new(text).with_style(
+                TextStyle::new()
+                    .with_font_family(*first)
+                    .with_font_family_fallback(listed),
+            ),
+        )
         .with_text_direction(TextDirection::Ltr);
     painter
         .layout(&mut context, 0.0, WIDTH)
         .expect("valid fixture lays out");
 }
 
-/// Shaping a style of an icon family the collection lacks reports it once per
-/// collection and family, naming the feature that brings the face (ADR-0397);
+/// Shaping a style that names an icon family the collection lacks, first or in its list, reports it
+/// once per collection and family, naming the feature that brings the face (ADR-0397);
 /// a collection that holds the face reports nothing. Fails if a family is
 /// reported twice, never, or under the wrong feature.
 #[test]
@@ -539,13 +710,14 @@ fn a_missing_icon_face_is_reported_once_per_collection_and_family() {
     tracing::subscriber::with_default(Arc::clone(&reports), || {
         // Interest cached by an earlier dispatcher would hide this one.
         tracing::callsite::rebuild_interest_cache();
-        for fonts in [&first, &second] {
+        for (fonts, before) in [(&first, None), (&second, Some("Roboto"))] {
             for _ in 0..3 {
                 for (family, _) in families {
-                    lay_out_in_family(fonts, family, "\u{e000}");
-                    lay_out_in_family(fonts, family, "\u{e001}");
+                    let named: Vec<_> = before.into_iter().chain([family]).collect();
+                    lay_out_in_families(fonts, &named, "\u{e000}");
+                    lay_out_in_families(fonts, &named, "\u{e001}");
                 }
-                lay_out_in_family(fonts, "Roboto", "text");
+                lay_out_in_families(fonts, &["Roboto"], "text");
             }
         }
     });

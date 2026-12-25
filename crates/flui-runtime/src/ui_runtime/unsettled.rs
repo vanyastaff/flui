@@ -29,6 +29,8 @@ impl UiRuntime {
     ///   window's frames run, and demand it alone holds is not listed, as with frames off: what
     ///   serves its work is its window being seen, the frame its window is asked for (the host's
     ///   half), the settlement the in-flight floor bounds (a `Timer`) or a rebuild;
+    /// - a motion track the raster side draws (ADR-0439) is a `Ticker` of its window until the
+    ///   time it comes to rest: no frame serves it, and what the window shows moves until then;
     /// - a task woken on the owner's driver is the application's own work, which the next turn
     ///   polls whatever any window holds: listed with no window as the frame it scheduled
     ///   (`FrameScheduled`) while frames are on, and as `PendingWork` while they are off, when a
@@ -81,6 +83,12 @@ impl UiRuntime {
                     && presentation.animation_running(frames_enabled)
                 {
                     self.list_for_next_turn(into, UnsettledReason::Ticker, Some(presentation.id()));
+                }
+                if presentation.is_shown()
+                    && let Some(rest) = presentation.tracks_rest_at()
+                {
+                    let window = super::agent::window_of(presentation.id());
+                    into.deadline(UnsettledReason::Ticker, Some(window), rest);
                 }
             }
             if self.agent_frame_asked() {

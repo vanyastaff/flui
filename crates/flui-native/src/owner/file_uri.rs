@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-#[cfg(any(target_os = "macos", target_os = "ios", x11_host, wayland_host, test))]
+#[cfg(any(apple_host, linux_host, test))]
 use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
 
 /// How a `file:` URI's path names a file on the host the URI came from.
@@ -23,13 +23,7 @@ pub(crate) enum PathConvention {
     Unix,
 }
 
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios"
-))]
+#[cfg(any(windows, linux_host, apple_host))]
 impl PathConvention {
     /// The convention of the host this is built for.
     pub(crate) const HOST: Self = if cfg!(windows) {
@@ -131,7 +125,7 @@ fn percent_decoded(text: &str) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios", x11_host, wayland_host, test))]
+#[cfg(any(apple_host, linux_host, test))]
 /// What `urls` open for `target`, in their order: the absolute strings of
 /// the `NSURL`s an Apple platform handed over, or the URIs a second Linux
 /// instance forwarded. Each `file:` URL of this host (`convention`) is a
@@ -164,10 +158,7 @@ pub(crate) fn opened_by_urls(
 /// with every byte but an unreserved character (RFC 3986 §2.3), `/` and the
 /// sub-delimiters a path keeps escaped, so [`file_uri_path`] reads `path`
 /// back; `None` for a relative path.
-#[cfg(any(
-    all(any(x11_host, wayland_host), feature = "single-instance"),
-    all(test, unix)
-))]
+#[cfg(any(all(linux_host, feature = "single-instance"), all(test, unix)))]
 pub(crate) fn file_uri(path: &std::path::Path) -> Option<String> {
     use std::fmt::Write as _;
     use std::os::unix::ffi::OsStrExt as _;

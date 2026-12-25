@@ -16,9 +16,8 @@
 //! [`TexelRect::try_new`], and answers itself for the crop lying inside its
 //! attachment.
 //!
-//! Root is the target a segment replays into. The supersampled path replays a
-//! copy of a segment whose geometry and scissors it rewrote into its own
-//! attachment's pixels: for that copy the attachment is the root, at
+//! Root is the target a segment replays into. A segment replayed into an
+//! offscreen attachment of its own has that attachment as its root, at
 //! [`AttachmentOrigin::ROOT`].
 
 use flui_foundation::geometry::Rect;
@@ -59,6 +58,7 @@ impl RootRect {
     }
 
     /// Whether it holds no pixel.
+    #[cfg(test)]
     pub(crate) const fn is_empty(self) -> bool {
         self.width == 0 || self.height == 0
     }
@@ -86,6 +86,7 @@ impl RootRect {
     /// This rect in the pixels of an attachment that holds `tile` alone at
     /// `scale` texels a pixel: cut to the tile, measured from the tile's
     /// corner and scaled. A rect of no pixels when the two share none.
+    #[cfg(test)]
     pub(crate) fn scaled_into(self, tile: Self, scale: u32) -> Self {
         let cut = self.intersection(tile);
         if cut.is_empty() {

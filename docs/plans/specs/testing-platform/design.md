@@ -156,7 +156,7 @@ BASELINES.hold("label_change_kept", &cost);
 
 `flui-driver`: `Driver` становится `Device: Connection` (одна запущенная цель, её дорожки и
 соединение). Остаются `Launch` без headless, дорожки, `os_input`, трасса, снятие кадров и сборка
-жеста для пути `os`. Уходят `window.rs`, `expect.rs`, `compose.rs` (жесты синтетического и
+жеста для пути `os`. Уходят `window.rs`, `compose.rs` (жесты синтетического и
 семантического путей отвечает агент), `scenario.rs` и `WindowSpec` (проверку окна делает
 `Tester::attach`), `steps.rs` (журнал `Tester`), закрытый `trait Connection` (его место занимает
 `flui_protocol::client::Connection`), `connection/in_process.rs`, `report.rs` (уходит в протокол),

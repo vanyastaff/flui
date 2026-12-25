@@ -19,20 +19,18 @@
 //! that report one with its text (Windows' text services, Linux's clipboard
 //! and display sources).
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 pub(crate) use flui_foundation::panic::ContainedIvars;
 #[cfg(any(
     target_os = "windows",
-    target_os = "macos",
-    target_os = "ios",
+    apple_host,
     target_os = "android",
     all(test, not(target_arch = "wasm32"))
 ))]
 pub(crate) use flui_foundation::panic::contain_os_entry;
 #[cfg(any(
     target_os = "windows",
-    target_os = "macos",
-    target_os = "ios",
+    apple_host,
     target_os = "android",
     linux_host,
     all(test, not(target_arch = "wasm32"))
@@ -41,7 +39,7 @@ pub(crate) use flui_foundation::panic::{AfterPanic, os_entry};
 
 /// Fallback text for a panic payload that is neither a `&'static str` nor a
 /// `String` (someone used `std::panic::panic_any` with an arbitrary type).
-#[cfg(any(target_os = "windows", linux_host,))]
+#[cfg(any(target_os = "windows", linux_host))]
 pub(crate) const OPAQUE_PANIC_PAYLOAD: &str = "non-string panic payload";
 
 /// Extracts the human-readable message from a caught panic payload.
@@ -49,7 +47,7 @@ pub(crate) const OPAQUE_PANIC_PAYLOAD: &str = "non-string panic payload";
 /// `panic!("literal")` produces a `&'static str` payload; `panic!("{x}")`
 /// and every formatted variant produce a `String`; anything else (via
 /// `panic_any`) is opaque and reported as [`OPAQUE_PANIC_PAYLOAD`].
-#[cfg(any(target_os = "windows", linux_host,))]
+#[cfg(any(target_os = "windows", linux_host))]
 #[must_use]
 pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> &str {
     flui_foundation::panic::payload_text(payload).unwrap_or(OPAQUE_PANIC_PAYLOAD)

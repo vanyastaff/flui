@@ -53,18 +53,23 @@ retried, on the hosts whose source is told of changes (AppKit, Android)?
 
 Chosen option: 2.
 
-1. **The system is asked on a notice, never on a cadence.** The AppKit and Android sources are
-   `preferences::read::NoticedPreferences<S: SystemReads>`. Every application turn reads the
-   source, which asks the system only when a notice came since its latest answer, or at a due
-   retry, and otherwise returns that answer as it is. A notice is an AppKit notification (each
-   observer runs `notice_handler`, which notices and wakes the owner), a setting `FluiView`
+1. **The system is asked on a notice, never on a cadence.** The Windows, AppKit, Android and Web
+   sources are `preferences::read::NoticedPreferences<S: SystemReads>`. A new source wakes its
+   owner once, for the first read. Every application turn reads the source, which asks the system
+   only when a notice came since its latest answer, or at a due retry, and otherwise returns that
+   answer as it is. A notice is a WinRT `UISettings` event, a setting broadcast or an AppKit
+   notification (each runs `Notices::notice_and_wake`, which tells the source and wakes the owner,
+   and does nothing once the source is gone), a setting `FluiView`
    reports (`JavaView::settings_changed` tells the source before it wakes the owner), and
    `ConfigChanged` and `Start`, which the Android loop hears through
    `owner::android::poll::LoopReads::hear`. `ConfigChanged` and a view report read at once,
    `Start` at the loop's next turn. The Android loop reads on its own only on its first turn,
    after `Start` and at a due retry (`LoopReads`); an installation of `FluiView` that fails or
    stops short reaches the owner once as `ViewEvent::Installed(Err(ViewMissing))`, logged there,
-   and nothing samples in its place.
+   and nothing samples in its place. In a browser a notice is a media query's `change`,
+   `languagechange`, or a changed size of the element the reader's text scale is measured on
+   (`preferences::web::text_scale`); the regional formats have no event, so the reader's return to
+   the page (`focus`, `visibilitychange`), the only way back from where they are changed, is one too.
 2. **A value is accepted when its delivery is confirmed.** The application's turn reads the
    source and, once `update_preferences` accepts the value, calls
    `Platform::preferences_delivered` (`OwnerPlatform::preferences_delivered`). The method is
@@ -83,26 +88,34 @@ Chosen option: 2.
    is contained in the source and its payload discarded, ADR-0281) is retried on
    `preferences::retries::Retries::new(500 ms, 6)`: 0.5, 1, 2, 4, 8 and 16 s after each failure.
    After the sixth retry the source reads again only after the next notice, and each notice
-   then allows one read. How a retry wakes the owner is the system's `Retrying`: on AppKit a
+   then allows one read. A read whose system answers value by value (Windows) and left one unread
+   is retried the same way: that value stays as the answer before had it, and the answer holds
+   until the retry. How a retry is made is the system's `Retrying`: on Windows the message loop's
+   wait is bounded by the source's retry deadline and the loop reads then; on AppKit a
    timer on the owner queue, armed only while the application is active (an inactive one is read
    on its activation notice); on Android the loop's wait, bounded by the source's retry
-   deadline and gated on the Activity being on screen. A notice during a pending retry does not
-   shorten its pause.
+   deadline and gated on the Activity being on screen; a browser's read has no way to fail, so it
+   retries at the next notice. A notice during a pending retry does not
+   shorten its pause. One that comes during a read outside the application's turn wakes the owner
+   once more when that read ends: a getter pumps messages on Windows, and the turn the notice
+   brought may have run inside the read, which refuses it.
 
 ### Consequences
 
-- Good, because an idle AppKit or Android owner makes no turn and no read, and one change costs
-  one turn.
+- Good, because an idle Windows, AppKit, Android or Web owner makes no turn and no read, and one
+  change costs one turn.
 - Good, because a dropped delivery is read again, once, without waiting for the next change.
 - Good, because a failing getter costs at most seven reads per notice, none in the background on
   macOS, and a panicking one no longer ends the Android Activity.
 - Good, because the application's turn, which reads the preferences on every wake, asks the
   system nothing between notices.
+- Bad, because the retries are counted for the read, not for each value: on Windows a getter that
+  never answers spends those of the others, whose own failure then waits for the next notice.
 - Bad, because `Platform` gains `preferences_delivered`, which an application that reads
   preferences itself must call to settle a change; one that never calls it gets at most one
-  extra turn per change on these two hosts.
-- Neutral, because the other hosts keep their own sources; their `preferences_delivered` does
-  nothing.
+  extra turn per change on these four hosts.
+- Neutral, because the Linux and iOS hosts keep their own sources; their `preferences_delivered`
+  does nothing.
 
 ### Confirmation
 
@@ -112,11 +125,17 @@ Tests on the Linux host drive `NoticedPreferences` through `SystemReads` with a 
 `one_change_notice_is_one_owner_turn`, `a_change_a_turn_drops_is_read_again_once`,
 `a_confirmation_of_an_older_read_is_ignored`,
 `a_change_read_in_owner_work_wakes_the_owner`, `failed_reads_back_off_and_stop_until_the_next_notice`,
-`a_panicking_read_is_a_failed_read`, `an_inactive_application_retries_only_on_its_next_notice`
+`a_panicking_read_is_a_failed_read`, `an_unread_value_keeps_the_others_and_is_retried`,
+`a_notice_during_a_read_asks_again`, `a_turn_refused_inside_a_read_runs_again`,
+`a_notice_of_a_source_that_is_gone_wakes_nobody`,
+`an_inactive_application_retries_only_on_its_next_notice`,
+`a_host_without_retries_reads_again_at_the_next_notice`
 and `a_read_off_the_owner_thread_is_refused_and_changes_nothing`
 (`crates/flui-native/src/preferences/read/tests.rs`); the Android loop's own reads are held by
 `the_loop_reads_on_its_own_only_at_start_and_at_a_due_retry` and
-`each_preference_notice_tells_the_source_and_reads` (`owner/android/poll.rs`). The compiler
+`each_preference_notice_tells_the_source_and_reads` (`owner/android/poll.rs`); what a browser is
+asked, by `a_turn_asks_the_browser_only_after_an_event` against a stand-in and
+`a_changed_text_scale_wakes_the_owner` in a real browser. The compiler
 holds the required `delivered` on every host position and source. The wakes per
 idle minute on a Mac and on an Android device are rows of `docs/platform-parity.md` ("Zero CPU
 when idle").

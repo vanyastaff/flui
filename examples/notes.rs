@@ -6,11 +6,11 @@
 //! A note's page deletes its note as it leaves, and keeps showing the note
 //! until it is gone.
 //!
-//! Run with: cargo run --example notes --features material
+//! Run with: cargo run --example notes --features material,images
 
 use std::cell::RefCell;
 
-use flui::app::AppConfig;
+use flui::app::{AppConfig, decode_window_icon};
 use flui::prelude::*;
 use flui::view::SignalError;
 use flui::view::ValueKey;
@@ -35,10 +35,12 @@ enum NotesRoute {
     Note { id: u64 },
 }
 
-fn main() -> Result<(), LaunchError> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let icon = decode_window_icon(include_bytes!("../assets/brand/flui.ico"))?;
     Application::new()
-        .config(AppConfig::new().title("Notes").size(480, 640))
-        .run(NotesApp)
+        .config(AppConfig::new().title("Notes").size(480, 640).icon(icon))
+        .run(NotesApp)?;
+    Ok(())
 }
 
 /// The root: it owns the notes, which every page reads.

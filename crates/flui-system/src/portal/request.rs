@@ -15,6 +15,7 @@ use super::{Desktop, Dismissal, Interface, PortalError};
 
 pub(super) const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
+const REQUEST: &str = "org.freedesktop.portal.Request";
 /// The bus driver's own name, the sender of its notices.
 const BUS: &str = "org.freedesktop.DBus";
 
@@ -30,6 +31,47 @@ pub(super) enum Response {
     /// The caller let the request go: its `Request` was closed, or it was
     /// never made. Nobody hears this answer.
     Dismissed,
+}
+
+/// Whom the portal asks before it answers a request, which says how long the
+/// answer may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asks {
+    /// The user, with something it may show: the answer comes when they give
+    /// it, or never.
+    User,
+    /// Nobody: a portal that has not answered in the time one call to it may
+    /// take ([`Desktop::silent`]) is not going to.
+    Nobody,
+}
+
+/// A method of the portal that answers through a `Request`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Method {
+    /// The interface it belongs to, at the version that has it.
+    pub(super) interface: Interface,
+    pub(super) name: &'static str,
+    pub(super) asks: Asks,
+}
+
+impl Method {
+    /// `name` of `interface`, which may put something to the user.
+    pub(super) const fn asking_the_user(interface: Interface, name: &'static str) -> Self {
+        Self {
+            interface,
+            name,
+            asks: Asks::User,
+        }
+    }
+
+    /// `name` of `interface`, which the portal answers by itself.
+    pub(super) const fn asking_nobody(interface: Interface, name: &'static str) -> Self {
+        Self {
+            interface,
+            name,
+            asks: Asks::Nobody,
+        }
+    }
 }
 
 /// The path the portal gives an object of this connection's named `token`
@@ -48,8 +90,9 @@ pub(super) fn object_path(
     Ok(format!("{PATH}/{kind}/{sender}/{token}"))
 }
 
-/// Call `method` of `interface` on `desktop` and wait for its `Request`'s
-/// `Response`.
+/// Call `method` on `desktop` and wait for its `Request`'s `Response`: as
+/// long as it takes where the portal may ask the user, else as long as one
+/// call to the portal may take, after which the request ends as unavailable.
 ///
 /// `token` is the request's `handle_token`, already in `body`'s options: it
 /// names the `Request` object before the call, so the subscription to its
@@ -63,11 +106,11 @@ pub(super) fn object_path(
 ///
 /// A request with a `dismissal` ends when its caller lets it go: not made at
 /// all when that happened first, otherwise closed through its `Request`
-/// object's `Close`, which takes the portal's dialog down.
+/// object's `Close`, which takes the portal's dialog down. A request whose
+/// answer is overdue is closed the same way.
 pub(super) async fn call<B>(
     desktop: &Desktop,
-    interface: Interface,
-    method: &str,
+    method: Method,
     token: &str,
     body: &B,
     dismissal: Option<&Dismissal>,
@@ -82,9 +125,9 @@ where
         ..
     } = desktop;
     let expected = object_path(connection, "request", token)?;
-    let mut departures = subscribe_departures(connection).await?;
+    let mut departures = subscribe_departures(connection, DESTINATION).await?;
     let mut responses = subscribe(connection, owner.as_str(), &expected).await?;
-    desktop.require(interface).await?;
+    desktop.require(method.interface).await?;
 
     if retired.is_dismissed() || dismissal.is_some_and(Dismissal::is_dismissed) {
         return Ok(Response::Dismissed);
@@ -93,8 +136,8 @@ where
         .call_method(
             Some(owner.as_str()),
             PATH,
-            Some(interface.name),
-            method,
+            Some(method.interface.name),
+            method.name,
             body,
         )
         .await?;
@@ -105,7 +148,17 @@ where
         responses = subscribe(connection, owner.as_str(), handle.as_str()).await?;
     }
 
-    let departed = std::pin::pin!(departure(&mut departures, owner.as_str()));
+    // The portal left the bus, or is there and does not answer.
+    let unavailable = std::pin::pin!(async {
+        let departed = std::pin::pin!(departure(&mut departures, DESTINATION, owner.as_str()));
+        let overdue = std::pin::pin!(async {
+            match method.asks {
+                Asks::User => std::future::pending::<()>().await,
+                Asks::Nobody => desktop.silent().await,
+            }
+        });
+        matches!(select(departed, overdue).await, Either::Right(_))
+    });
     // The caller letting the request go, or the UI runtime retiring.
     let dismissed = std::pin::pin!(async {
         let caller = std::pin::pin!(async {
@@ -117,15 +170,18 @@ where
         let owner_retired = std::pin::pin!(retired.dismissed());
         let _ = select(caller, owner_retired).await;
     });
-    let message = match select(responses.next(), select(departed, dismissed)).await {
+    let message = match select(responses.next(), select(unavailable, dismissed)).await {
         Either::Left((message, _)) => message.ok_or(PortalError::Failed(SystemFailure::Bus))??,
-        Either::Right((Either::Left(_), _)) => {
+        Either::Right((Either::Left((overdue, _)), _)) => {
+            if overdue {
+                close(desktop, REQUEST, handle.as_str()).await;
+            }
             return Err(PortalError::Unsupported(Unsupported::new(
                 UnsupportedReason::Unavailable,
             )));
         }
         Either::Right((Either::Right(_), _)) => {
-            close(connection, owner.as_str(), &handle).await;
+            close(desktop, REQUEST, handle.as_str()).await;
             return Ok(Response::Dismissed);
         }
     };
@@ -139,31 +195,33 @@ where
     })
 }
 
-/// Close the `Request` object at `handle`: the portal takes its dialog down
-/// and sends no answer. A portal that answered meanwhile has removed the
-/// object; the error that answers then, like any other, is nobody's to
-/// hear.
-async fn close(connection: &zbus::Connection, owner: &str, handle: &OwnedObjectPath) {
-    let _ = connection
-        .call_method(
-            Some(owner),
-            handle.as_str(),
-            Some("org.freedesktop.portal.Request"),
-            "Close",
-            &(),
-        )
-        .await;
+/// Close the object of `interface` at `path`, a `Request` (the portal takes
+/// its dialog down and sends no answer) or a `Session` (it unbinds the
+/// shortcuts).
+///
+/// Waits for no reply: a portal that ended the object meanwhile answers an
+/// error nobody needs, and one that answers nothing holds up nothing.
+pub(super) async fn close(desktop: &Desktop, interface: &str, path: &str) {
+    let close = zbus::Message::method_call(path, "Close")
+        .destination(desktop.owner.as_str())
+        .interface(interface)
+        .with_flags(zbus::message::Flags::NO_REPLY_EXPECTED)
+        .build(&());
+    if let Ok(close) = close {
+        let _ = desktop.connection.send(&close).await;
+    }
 }
 
-/// The portal's unique owner, starting an installed portal that is not
+/// The unique owner of `service`, starting an installed service that is not
 /// running: asking for an owner does not start one.
 pub(super) async fn owner(
     bus: &zbus::fdo::DBusProxy<'_>,
+    service: &'static str,
 ) -> Result<zbus::names::OwnedUniqueName, PortalError> {
-    let name = zbus::names::BusName::try_from(DESTINATION)?;
+    let name = zbus::names::BusName::try_from(service)?;
     match bus.get_name_owner(name.clone()).await {
         Err(zbus::fdo::Error::NameHasNoOwner(_)) => {
-            bus.start_service_by_name(zbus::names::WellKnownName::try_from(DESTINATION)?, 0)
+            bus.start_service_by_name(zbus::names::WellKnownName::try_from(service)?, 0)
                 .await
                 .map_err(zbus::Error::from)?;
             Ok(bus.get_name_owner(name).await.map_err(zbus::Error::from)?)
@@ -181,54 +239,55 @@ pub(super) async fn subscribe(
     let rule = MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(owner)
-        .interface("org.freedesktop.portal.Request")
+        .interface(REQUEST)
         .member("Response")
         .path(path)
         .build()?;
     Ok(MessageStream::for_match_rule(rule, connection, None).await?)
 }
 
-/// The bus's notices that the portal's name changed owner: any change
+/// The bus's notices that the name `service` changed owner: any change
 /// means the owner a request was sent to is gone.
 pub(super) async fn subscribe_departures(
     connection: &zbus::Connection,
+    service: &'static str,
 ) -> Result<MessageStream, PortalError> {
     let rule = MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(BUS)
         .interface("org.freedesktop.DBus")
         .member("NameOwnerChanged")
-        .arg(0, DESTINATION)
+        .arg(0, service)
         .build()?;
     Ok(MessageStream::for_match_rule(rule, connection, None).await?)
 }
 
-/// Wait until the bus says `owner` no longer owns the portal's name, or the
-/// connection ends.
-pub(super) async fn departure(departures: &mut MessageStream, owner: &str) {
+/// Wait until the bus says `owner` no longer owns the name of its `service`,
+/// or the connection ends.
+pub(super) async fn departure(departures: &mut MessageStream, service: &str, owner: &str) {
     while let Some(message) = departures.next().await {
-        if message.is_ok_and(|message| owner_left(&message, owner)) {
+        if message.is_ok_and(|message| owner_left(&message, service, owner)) {
             return;
         }
     }
 }
 
-/// Whether `message` is the bus's notice that `owner` gave up the portal's
-/// name.
+/// Whether `message` is the bus's notice that `owner` gave up the
+/// name `service`.
 ///
 /// Checked here rather than left to the bus's match rule: a client can send
 /// a signal to this connection directly, and whether a broker holds such a
 /// signal to the rule is the broker's choice. The bus's own sender is one no
 /// client can claim, and a notice about an earlier owner says nothing about
 /// the one asked.
-fn owner_left(message: &zbus::Message, owner: &str) -> bool {
+fn owner_left(message: &zbus::Message, service: &str, owner: &str) -> bool {
     let header = message.header();
     if header.sender().map(zbus::names::UniqueName::as_str) != Some(BUS) {
         return false;
     }
     let body = message.body();
     body.deserialize::<(&str, &str, &str)>()
-        .is_ok_and(|(name, old, _new)| name == DESTINATION && old == owner)
+        .is_ok_and(|(name, old, _new)| name == service && old == owner)
 }
 
 /// The local path a `file://` URI names, or `None` for any other URI: one
@@ -315,7 +374,7 @@ mod tests {
         ];
         for (sender, name, old, left) in cases {
             assert_eq!(
-                super::owner_left(&notice(sender, name, old), ":1.7"),
+                super::owner_left(&notice(sender, name, old), super::DESTINATION, ":1.7"),
                 left,
                 "{sender} says {old} left {name}"
             );

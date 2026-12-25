@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use flui_protocol::tree::Preorder;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -273,9 +274,10 @@ pub struct TreeReply {
     /// The trees as one line per element (`format: outline`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outline: Option<String>,
-    /// The trees as nodes, one per window read (`format: json`).
+    /// The trees as nodes, one per window read (`format: json`): one list in reading order, each
+    /// node with its `depth`, its parent the last node before it that is a level higher.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub roots: Option<Vec<Node>>,
+    pub nodes: Option<Preorder<Node>>,
     /// Elements reported.
     pub count: usize,
     /// Whether the read left anything out (a budget, the depth, a provider
@@ -981,7 +983,7 @@ impl DesktopServer {
 
     #[tool(
         title = "Read the accessibility tree",
-        description = "Read the element tree of a window (`window`), of all a process's windows and popups (`pid`), or under one element (`root`), max_depth levels deep (default 30) and max_nodes elements (default 500, at most 5000). Default `format: outline`: one line per element, `- role \"name\" [ref=e12] [state...] [actions=...]`, with `[window=w3]` on each root; `format: json` gives nodes: id, role, native_role, name, description, value, automation_id, class_name, rect, disabled, focused, focusable, checked, expanded, selected, actions, window, children, omitted_children. truncated: true when the read left anything out.",
+        description = "Read the element tree of a window (`window`), of all a process's windows and popups (`pid`), or under one element (`root`), max_depth levels deep (default 30) and max_nodes elements (default 500, at most 5000). Default `format: outline`: one line per element, `- role \"name\" [ref=e12] [state...] [actions=...]`, with `[window=w3]` on each root; `format: json` gives nodes: id, role, native_role, name, description, value, automation_id, class_name, rect, disabled, focused, focusable, checked, expanded, selected, actions, window, omitted_children, and depth: the list is in reading order, and the parent of a node is the last one before it that is a level higher. truncated: true when the read left anything out.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false),
         output_schema = schema::<TreeReply>()
     )]
@@ -1003,13 +1005,13 @@ impl DesktopServer {
             match format {
                 Format::Outline => TreeReply {
                     outline: Some(a11y::outline(&r.roots)),
-                    roots: None,
+                    nodes: None,
                     count,
                     truncated: r.truncated,
                 },
                 Format::Json => TreeReply {
                     outline: None,
-                    roots: Some(r.roots),
+                    nodes: Some(a11y::listed(r.roots)),
                     count,
                     truncated: r.truncated,
                 },

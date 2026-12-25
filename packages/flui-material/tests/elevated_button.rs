@@ -10,13 +10,17 @@
 use std::rc::Rc;
 
 use flui_material::{
-    ButtonStyle, ElevatedButton, ElevatedButtonThemeData, FilledButton, Theme, ThemeData,
+    ButtonStyle, ElevatedButton, ElevatedButtonThemeData, FilledButton, IconButton, OutlinedButton,
+    TextButton, Theme, ThemeData,
 };
-use flui_objects::RenderPhysicalShape;
+use flui_objects::RenderPhysicalModel;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
+use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::widgets::{Text, WidgetStateProperty};
+use flui_sdk::painting::{Alignment, AlignmentDirectional, AlignmentGeometry, DrawOp};
+use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::{Directionality, Text, WidgetStateProperty};
 use flui_testing::scenario::tree::{children_of, nodes_below_window};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -55,7 +59,7 @@ pub fn widget_level_style_wins_over_the_elevated_button_theme() {
 
     let color = t
         .frame()
-        .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+        .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
         .expect("ElevatedButton must compose one Material surface");
     assert_eq!(
         color, widget_background,
@@ -76,7 +80,7 @@ pub fn a_button_rebuilt_under_another_theme_takes_its_defaults() {
     let button = || ElevatedButton::new(Text::new("Save")).on_pressed(|_ctx| {});
     let surface = |t: &mut Tester<_>| {
         t.frame()
-            .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+            .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
             .expect("ElevatedButton must compose one Material surface")
     };
     let (first, second) = (Color::rgba(1, 2, 3, 255), Color::rgba(4, 5, 6, 255));
@@ -104,7 +108,7 @@ pub fn a_filled_button_turned_tonal_under_one_theme_takes_the_tonal_defaults() {
     let theme = Rc::new(theme);
     let surface = |t: &mut Tester<_>| {
         t.frame()
-            .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+            .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
             .expect("FilledButton must compose one Material surface")
     };
 
@@ -155,7 +159,7 @@ pub fn elevated_button_with_text_child_announces_one_labelled_button_node() {
     );
     let node = t.read(&find::text("Increment"));
     let tree = t.snapshot();
-    let shown = outline(&tree.roots);
+    let shown = outline(&tree.nodes);
 
     assert_eq!(node.role, Role::Button, "Tree was:\n{shown}");
     assert!(
@@ -163,7 +167,7 @@ pub fn elevated_button_with_text_child_announces_one_labelled_button_node() {
         "an ElevatedButton with on_pressed set must announce enabled. Tree was:\n{shown}",
     );
     assert!(
-        children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+        children_of(&tree, node.id).is_some_and(|below| below.is_empty()),
         "the child paragraph's label must merge into the button's own node, not form a \
          separate child node. Tree was:\n{shown}",
     );
@@ -184,7 +188,7 @@ pub fn style_button_is_one_button_node_enabled_or_disabled() {
         let save = find::text("Save");
         let node = t.read(&save);
         let tree = t.snapshot();
-        let shown = outline(&tree.roots);
+        let shown = outline(&tree.nodes);
         assert_eq!(node.role, Role::Button, "{name}:\n{shown}");
         assert_eq!(node.disabled, !enabled, "{name}:\n{shown}");
         assert_eq!(
@@ -199,7 +203,7 @@ pub fn style_button_is_one_button_node_enabled_or_disabled() {
             );
         }
         assert!(
-            children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+            children_of(&tree, node.id).is_some_and(|below| below.is_empty()),
             "{name}:\n{shown}"
         );
         let bounds = t.rect(&save);
@@ -327,7 +331,7 @@ pub fn material_controls_publish_their_identifier() {
             failed.push(format!(
                 "{identifier}: {} nodes carry it\n{}",
                 carriers.len(),
-                outline(&tree.roots)
+                outline(&tree.nodes)
             ));
             t.finish();
             continue;
@@ -347,4 +351,70 @@ pub fn material_controls_publish_their_identifier() {
         t.finish();
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A button wider and taller than its label holds it at its centre, whichever kind of button it is, and
+/// where the style says otherwise there: the button's own style first, then the theme's.
+pub fn a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says() {
+    /// Where the painted label's centre is from the centre of the window, which the button fills.
+    fn offset(button: impl IntoView, theme: ThemeData) -> (f64, f64) {
+        let mut t = Tester::mount_in(Theme::new(theme, button), button_window());
+        let commands = t.frame().draw_commands(&find::root()).expect("painted");
+        let drawn = commands.iter().find_map(|command| match &command.op {
+            DrawOp::Paragraph {
+                paragraph, offset, ..
+            } if paragraph.text() == "Save" => {
+                let (x, y) = command.transform.transform_point(offset.dx, offset.dy);
+                let size = paragraph.size();
+                Some((x + size.width / 2.0 - 60.0, y + size.height / 2.0 - 24.0))
+            }
+            _ => None,
+        });
+        t.finish();
+        drawn.expect("the label is painted")
+    }
+    let label = || Text::new("Save");
+    let style = |alignment: AlignmentGeometry| ButtonStyle {
+        alignment: Some(alignment),
+        ..Default::default()
+    };
+    let light = ThemeData::light;
+    for (kind, (x, y)) in [
+        (
+            "elevated",
+            offset(ElevatedButton::new(label()).on_pressed(|_ctx| {}), light()),
+        ),
+        (
+            "filled",
+            offset(FilledButton::new(label()).on_pressed(|_ctx| {}), light()),
+        ),
+        (
+            "outlined",
+            offset(OutlinedButton::new(label()).on_pressed(|_ctx| {}), light()),
+        ),
+        (
+            "text",
+            offset(TextButton::new(label()).on_pressed(|_ctx| {}), light()),
+        ),
+        (
+            "icon",
+            offset(IconButton::new(label()).on_pressed(|_ctx| {}), light()),
+        ),
+    ] {
+        assert!(x.abs() < 0.5 && y.abs() < 0.5, "{kind}: {x}, {y}");
+    }
+    let mut themed = light();
+    themed.elevated_button_theme = Some(ElevatedButtonThemeData {
+        style: Some(style(Alignment::CENTER_RIGHT.into())),
+    });
+    let button = || ElevatedButton::new(label()).on_pressed(|_ctx| {});
+    let (x, y) = offset(button(), themed.clone());
+    assert!(x > 1.0 && y.abs() < 0.5, "the theme's right: {x}, {y}");
+    let (x, y) = offset(button().style(style(Alignment::TOP_LEFT.into())), themed);
+    assert!(x < -1.0 && y < -1.0, "the button's own corner: {x}, {y}");
+    let start = || button().style(style(AlignmentDirectional::CENTER_START.into()));
+    let (x, _) = offset(start(), light());
+    assert!(x < -1.0, "the start, left to right: {x}");
+    let (x, _) = offset(Directionality::new(TextDirection::Rtl, start()), light());
+    assert!(x > 1.0, "the start, right to left: {x}");
 }

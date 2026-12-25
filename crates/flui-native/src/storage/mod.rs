@@ -43,14 +43,7 @@ mod process_store;
 mod headless;
 mod memory_store;
 // Every host but Android and headless keeps its data there.
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "ios",
-    target_arch = "wasm32",
-    wayland_host,
-    x11_host,
-))]
+#[cfg(any(windows, apple_host, target_arch = "wasm32", linux_host))]
 mod user_dirs;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -61,14 +54,7 @@ pub(crate) use memory_store::MemoryStore;
 pub use page_store::FileStore;
 #[cfg(not(target_arch = "wasm32"))]
 use process_store::ProcessStore;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "ios",
-    target_arch = "wasm32",
-    wayland_host,
-    x11_host,
-))]
+#[cfg(any(windows, apple_host, target_arch = "wasm32", linux_host))]
 pub(crate) use user_dirs::UserDataDirs;
 
 /// The two directories a [`FileStore`] writes under.

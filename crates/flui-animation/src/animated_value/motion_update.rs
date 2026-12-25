@@ -1,6 +1,7 @@
 //! Coordinated admission of independently owned property motion.
 
 use super::{Admission, AnimatedValue, Change, Prepared, Terminal};
+use crate::turn::Turn;
 use crate::{AnimationError, MotionSpec, MotionValue};
 use flui_foundation::panic::{PanicRecovery, RecoveryScope};
 use std::rc::Rc;
@@ -260,14 +261,17 @@ impl<'owners> MotionUpdate<'owners> {
             return Err(error.clone());
         }
         self.refusal = Some(AnimationError::AdmissionAborted);
-        let prepared =
-            match owner.prepare_from(&target, &motion, Change::Animate, origin.get().as_ref()) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    self.refusal = Some(error.clone());
-                    return Err(error);
-                }
-            };
+        // The conversion is user code: a caught panic of it leaves the update refused.
+        let change = origin.get().as_ref().map_or(Change::Animate, |origin| {
+            Change::Continue(Turn::resting(origin.to_vector()))
+        });
+        let prepared = match owner.prepare(&target, &motion, change, origin.get().as_ref()) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.refusal = Some(error.clone());
+                return Err(error);
+            }
+        };
         self.plans.push(Terminal::new(Box::new(Retarget {
             owner,
             target,

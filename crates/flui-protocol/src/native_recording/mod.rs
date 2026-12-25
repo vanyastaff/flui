@@ -33,7 +33,8 @@ mod window;
 pub use bounds::{Budget, MAX_LINE_BYTES, MAX_RECORDING_BYTES, MAX_ROWS, Overrun};
 pub use delivery::{Ime, ImeEvent, MemoryPressureLevel, Notice, SessionEndPhase};
 pub use display::{
-    Absence, Color, Display, DisplayColor, DisplayRead, DynamicRange, Gamut, Headroom,
+    Absence, Color, Display, DisplayColor, DisplayRead, DisplayStripes, DynamicRange, Gamut,
+    Headroom, StripeOrder,
 };
 pub use pointer::{
     Action, Angles, CancelReason, Frame, Gesture, GestureComponent, GestureDelta, GesturePhase,
@@ -42,7 +43,7 @@ pub use pointer::{
 };
 pub use preferences::{
     Failure, FailureKind, Gestures, Motion, MouseGeometry, PreferenceRead, Preferences, Regional,
-    ScrollBarVisibility, ScrollTrackClick, TextWeight, TouchGeometry, WheelStep,
+    ScrollBarVisibility, ScrollTrackClick, TextSmoothing, TextWeight, TouchGeometry, WheelStep,
 };
 pub use text_store::{
     Autofill, Capitalization, Correction, EnterAction, InputPurpose, MAX_STORE_STEPS,
@@ -317,13 +318,10 @@ pub enum Line {
     schemars(rename = "NativeRow")
 )]
 #[non_exhaustive]
-#[cfg_attr(
-    target_pointer_width = "32",
-    expect(
-        clippy::large_enum_variant,
-        reason = "with 4-byte pointers the window-state row outweighs the others past the lint's \
-                  ratio; rows are decoded and written one at a time, never held in bulk"
-    )
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the window-state row outweighs the others past the lint's size; rows are decoded and \
+              written one at a time, never held in bulk"
 )]
 pub enum Row {
     /// One reading, decoded.
@@ -377,7 +375,7 @@ pub enum Row {
         /// The wheel message.
         wheel: Wheel,
     },
-    /// An open contact scrolled.
+    /// A contact scrolled at the place its event named, or where its cursor rests.
     Scroll {
         /// The scroll step.
         scroll: Scroll,

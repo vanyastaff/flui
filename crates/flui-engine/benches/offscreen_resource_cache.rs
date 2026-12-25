@@ -20,7 +20,9 @@ use flui_layer::{
     BackdropFilterLayer, Layer, LayerTree, OffsetLayer, PictureLayer, ShaderMaskLayer,
 };
 use flui_painting::{
-    Canvas, paint::BlendMode, paint::ImageFilter, paint::Paint, paint::Shader, styling::Color,
+    Canvas,
+    paint::{BlendMode, FilterLength, ImageFilter, Paint, Shader},
+    styling::Color,
 };
 use std::hint::black_box;
 
@@ -61,7 +63,10 @@ fn backdrops(side: u32, anisotropic: bool) -> LayerTree {
         tree.push_child(
             tree.root(),
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur_directional(3.0, if anisotropic { 0.0 } else { 3.0 }),
+                ImageFilter::blur_directional(
+                    FilterLength::new(3.0),
+                    FilterLength::new(if anisotropic { 0.0 } else { 3.0 }),
+                ),
                 BlendMode::Src,
                 Rect::from_xywh(
                     inset,

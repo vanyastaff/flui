@@ -1,5 +1,5 @@
 //! The wire conventions of ADR-0403 §4 and §5, held over the published schema of the current
-//! version: spelling, units, bounds, journals and the names of events.
+//! version: spelling, units, bounds, trees, journals and the names of events.
 
 #![cfg(feature = "schemars")]
 
@@ -224,11 +224,16 @@ enum Bound {
 fn every_read_names_its_bound_or_is_fixed_size() {
     use Bound::{FixedSize, Parameter, Stream, Unbounded};
     let table: &[(&str, Bound)] = &[
+        ("app.build", FixedSize),
+        ("app.config", FixedSize),
         ("app.process", FixedSize),
+        ("app.trail", Parameter("max_entries")),
         ("audit.accessibility", Unbounded),
         ("audit.screen", Unbounded),
         ("element.actionability", FixedSize),
         ("element.locate", Parameter("max_matches")),
+        // One element: its own text, and at most three scopes of one label each.
+        ("element.locator", FixedSize),
         ("events.subscribe", Stream),
         ("events.unsubscribe", FixedSize),
         ("input.journal", Parameter("max_entries")),
@@ -247,6 +252,8 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         ("wait.settled", FixedSize),
         ("wait.until", FixedSize),
         ("window.announcements", Parameter("max_entries")),
+        // At most `Environment::MAX_LOCALES` languages of `MAX_LOCALE_LEN` bytes.
+        ("window.environment", FixedSize),
         ("window.list", FixedSize),
         ("window.log", Parameter("max_entries")),
         ("window.placement", FixedSize),
@@ -291,7 +298,12 @@ fn every_read_names_its_bound_or_is_fixed_size() {
 #[test]
 fn every_journal_is_read_since_a_sequence_number() {
     let schema = schema();
-    for name in ["input.journal", "window.announcements", "window.log"] {
+    for name in [
+        "app.trail",
+        "input.journal",
+        "window.announcements",
+        "window.log",
+    ] {
         let params = params_of(&schema, name);
         for field in ["since", "max_entries"] {
             assert!(has_property(params, field), "`{name}` takes `{field}`");
@@ -343,4 +355,44 @@ fn every_event_name_has_a_variant_tagged_with_it() {
     tags.sort_unstable();
     names.sort_unstable();
     assert_eq!(tags, names);
+}
+
+/// A tree in an answer is one list whose nodes say their depth, so that no interface is nested deeper
+/// than a reader of JSON follows: no definition holds itself, but for what a caller writes (a locator, a
+/// condition) and a field's own value.
+#[test]
+fn a_tree_is_one_list() {
+    fn refers_to(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                let reference = fields.get("$ref").and_then(Value::as_str);
+                found.extend(
+                    reference
+                        .and_then(|name| name.strip_prefix("#/$defs/"))
+                        .map(str::to_owned),
+                );
+                fields.values().for_each(|value| refers_to(value, found));
+            }
+            Value::Array(values) => values.iter().for_each(|value| refers_to(value, found)),
+            _ => {}
+        }
+    }
+    let schema = schema();
+    let definitions = schema["$defs"].as_object().expect("definitions");
+    let holds_itself = |name: &&String| {
+        let mut below = Vec::new();
+        refers_to(&definitions[*name], &mut below);
+        let mut at = 0;
+        while let Some(next) = below.get(at).cloned() {
+            if below[..at].contains(&next) {
+                below.remove(at);
+                continue;
+            }
+            refers_to(&definitions[&next], &mut below);
+            at += 1;
+        }
+        below.contains(name)
+    };
+    let nested: Vec<&String> = definitions.keys().filter(holds_itself).collect();
+    assert_eq!(nested, ["Condition", "InspectValue", "Locator"]);
 }

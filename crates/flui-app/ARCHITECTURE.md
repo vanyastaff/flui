@@ -248,7 +248,7 @@ the dispatch layer moves there too.
   later window mints a slot on it. Inline, a frame is sent and the executor
   turns at once, so its settlement is in hand before the pump returns; a frame
   that finds the host already turning is answered `Retry`. Threaded (the
-  Wayland host; every other host stays inline, `desktop_placement`,
+  Linux and Win32 hosts; every other host stays inline, `desktop_placement`,
   ADR-0305 §10), a frame is answered `Queued` or `QueuedReplacing`, two may be
   in flight (one for a window whose compositor paces its surface, since only
   the present arms the frame callback that withholds its next frame,
@@ -256,7 +256,10 @@ the dispatch layer moves there too.
   window's wake hands its slot's settlements to `UiRuntime::settle_frame`
   before its frame gate (`RasterSlot::settle`): what they became paces the
   window and counts toward its first reveal, and a panic of the code they ran
-  is resumed at the end of that window's own wake. The host stamps each
+  is resumed at the end of that window's own wake. A step of a live resize on
+  Win32 (`FrameRequest::resize_step`) waits for the window's frames before its
+  turn and for its own after it, each for at most `RESIZE_STEP_BOUND`
+  (ADR-0523 §3). The host stamps each
   frame with the generation the executor's record requires at that moment, and
   makes a window's surface again over its kept `SurfaceTarget` when the record
   asks for one. The context retires with the loop's owner platform
@@ -269,16 +272,19 @@ the dispatch layer moves there too.
   (`runner::run_clock`). A bound on a wait for another thread or the OS reads the wall clock,
   marked `// wall clock:`, and `the_runner_reads_the_run_clock` refuses any other system clock
   read under `src/app/runner/`.
-- **A slot's snapshot carries the frame's cadence, and its ticks wake the owner.** The raster
+- **A slot's snapshot carries the frame's cadence, and a window's frames draw its tracks.** The raster
   host copies the `ScenePublication::cadence` the UI runtime stated onto the `SceneSnapshot` it
-  sends (ADR-0439 §3), so the executor draws a tracked layer at each tick of it. Inline, a turn's
-  `StepOutcome::next_tick` is kept on the slot (`Placed::turn_executor`, cleared before each
-  turn, so a turn that panics leaves no tick in the past), and `RasterHost::track_tick_at` maps
-  the earliest onto the run's clock: the desktop loop's `window_deadline` and the
-  web runner's dirty gate both read it, so the owner turns again at the next tick with no frame
-  from the tree. Each window's settle and pump take `RasterSender::take_track_settled` for its
+  sends (ADR-0439 §3), and a raster thread draws a tracked layer at each tick of it. Inline, the
+  window's own frame draws them (`FrameSink::draw_tracks`): the executor draws the scene again at
+  that frame's time (`Ticks::InFrame`) unless the frame's own scene shows it already, and the
+  runtime asks for the window's next frame while a track moves, as for an animation of the tree.
+  No other turn of the executor draws a tick, so a frame with a
+  scene of its own draws once, and the host paces the tracks at the display's rate.
+  Each window's settle and pump take `RasterSender::take_track_settled` for its
   slot and hand it to `UiRuntime::settle_tracks` (`RasterSlot::settle_tracks`), with no borrow
-  of the host held; the hooks' first panic is resumed with the wake's or the frame's own.
+  of the host held; the hooks' first panic is resumed with the wake's or the frame's own. They take
+  `RasterSender::take_tracks_cut` there too, and where a slot is hidden, and repaint a window whose
+  tracks were cut on their way: a hidden one once it is seen.
 - **The platform owns a window's surface.** Android and iOS take a window's
   native surface away (`TerminateWindow`, a backgrounded scene) and give it
   back; desktop platforms never do. The runner reports both to
@@ -366,8 +372,8 @@ the dispatch layer moves there too.
   `RuntimeDispatcher` carries fonts, host lifecycle and background work by
   `UiRuntimeId`; closing its original window does not revoke runtime authority.
   Both use one FIFO and physical callback budget. `FontsChanged` invalidates all
-  presentations; `PrimarySurfaceRestored`
-  requests a full repaint of the primary, which owns the current UI runtime sink.
+  presentations; `SurfaceRestored`
+  requests a full repaint of the window whose surface came back.
   Native surface callbacks end the raster host's turn before dispatch.
   `TestCallback` exists only under `cfg(test)` for private failure injection.
   The installed driver executes its backend frame protocol; extracting the owner
@@ -430,7 +436,10 @@ the dispatch layer moves there too.
   of a test, and a test runs both
   (`the_runtime_launches_one_host_feed_for_every_ui_runtime`,
   `the_host_feed_runs_off_the_owner_thread_and_wakes_once`,
-  `a_landed_host_feed_wakes_every_ui_runtime_window`).
+  `a_landed_host_feed_wakes_every_ui_runtime_window`). An application a test
+  runs whole (`flui_app::testing::HeadlessRun`) drops the feed unrun
+  (`AppRuntime::leave_out_host_fonts`,
+  `a_headless_run_launches_no_host_font_feed`).
 
 - **State only the loop's thread reaches holds no lock (ADR-0323 §1, §5).**
   The close-request router and the handlers it calls, the host's memory
@@ -592,6 +601,16 @@ a cell of its own, borrowed only for a step that runs none of the
 application's code. Storage, a provider and a window's subscription always
 run with nothing borrowed.
 
+- **A runtime nobody sees is served by the owner's turn (ADR-0507).** A window
+  system gives a window nobody sees no frame, so while a runtime runs none its
+  timers, tasks, commands and posted work run in `serve_unseen_runtimes`, which
+  every runner's `on_wake` calls: one `RuntimeOperation::Background` per such
+  runtime through its frame driver, at most once in `BACKGROUND_TURN_PACE` for
+  the loop. A frame such a window is given all the same (Win32, X11) asks for
+  that turn. A runtime whose window counts as seen and is given no frame for
+  100 ms is served the same way until one comes. A new runner calls it from its `on_wake`; a new piece of per-frame
+  owner work goes into the driver's wake, which both turns run
+  (`runner_unseen`).
 - **The owner's turns come from the turn deadline (ADR-0343 §1).**
   `AppRuntime::turn_deadline` answers `AppHandler::turn_deadline` with the
   placements' next due instant and the main window's read bound (and, on every
@@ -803,7 +822,7 @@ The rule is [ADR-0446](../../docs/adr/ADR-0446-a-window-is-opened-through-a-cont
   `OpenError::Panicked` with its text.
 - An installed window is answered at the owner turn after its first frame (`Mounting`): the
   frame-failure handler beside the configuration's (`install_frame_failure_handler_beside`)
-  keeps a panic its tree recovered from before that frame (`FirstMount`), which fails the open
+  keeps a panic its tree recovered from before that frame ended, or a render object's paint panic of that frame (`FirstMount`, ADR-0478 §5), which fails the open
   as `OpenError::Panicked` and closes the window; otherwise the table hears `installed`, and
   `installed` then `closed` when the window closed first. That frame is the first wake of
   `DesktopFrameDriver::turn` that pumps the window's UI runtime, whether the pump returns or
@@ -813,7 +832,8 @@ The rule is [ADR-0446](../../docs/adr/ADR-0446-a-window-is-opened-through-a-cont
   since no widget frame runs while it draws.
 - A cancel takes the root out of the open's slot and lets the reservation go: a waiting open is
   never started, and an installation that finds the slot empty discards its window.
-- An ask is the window handle's `request_close` (`CloseReason::Owner`); a close without asking
+- An ask is the window handle's `request_close` (`CloseReason::Owner`) or `request_user_close`
+  (`CloseReason::User`); a close without asking
   is the queued `DueClose` a guard lets through. Every close of a runner window reaches
   `WindowTable::closed` from `close_this_window`.
 - A quit, and a development restart that retires the application, fail the opens still waiting,
@@ -856,10 +876,11 @@ attachment lifetime, panic containment and platform limits.
 Every native runner (Windows, macOS, Linux, iOS and Android) asks
 `ScenePlugin::own_frame` (`app/hot_reload.rs`) at the start of each
 presentation's frame, after the owner-inbox drain and before the dirty gate
-(ADR-0391). It answers `None` with no hook installed, while the presentation's
-frames are off, on a window whose executor turns on a raster thread (the
-Wayland desktop host: a lent scene is drawn within the call) and when the hook
-drew nothing or panicked; the widget frame then runs. Its `Some(PluginFrame)`
+(ADR-0391). It answers `None` with no hook installed, with one that draws no
+scenes (`DevReloadHook::draws_scenes`), while the presentation's frames are off
+and when the hook drew nothing or panicked; the widget frame then runs. A lent
+scene is drawn within the call, so an application whose hook draws scenes is
+placed inline on every host (`desktop_placement`). Its `Some(PluginFrame)`
 is spent by `PluginFrame::finish` in place of the widget frame: the runtime's
 background pump consumes the frame request and serves commands, tasks and due
 input deadlines, then the window reports a panic of the lent render. The

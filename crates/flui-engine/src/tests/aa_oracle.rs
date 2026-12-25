@@ -52,7 +52,11 @@ fn inside_rotated_rect(px: f32, py: f32, half_w: f32, half_h: f32, angle_rad: f3
 /// sub-positions within the pixel.
 ///
 /// `inside_fn` returns `true` when the sample point is inside the shape.
-fn analytic_coverage(pixel_x: f32, pixel_y: f32, inside_fn: impl Fn(f32, f32) -> bool) -> f32 {
+pub(super) fn analytic_coverage(
+    pixel_x: f32,
+    pixel_y: f32,
+    inside_fn: impl Fn(f32, f32) -> bool,
+) -> f32 {
     let n = ORACLE_GRID as f32;
     let mut inside_count = 0u32;
     for row in 0..ORACLE_GRID {
@@ -82,7 +86,7 @@ mod gpu_tests {
     use flui_painting::paint::Paint;
     use flui_painting::styling::Color;
 
-    use crate::{frame::RenderTarget, painter::FramePainter};
+    use crate::painter::FramePainter;
 
     use super::{analytic_coverage, inside_rotated_rect};
 
@@ -217,10 +221,10 @@ mod gpu_tests {
         painter.draw_rect(local_rect, &Paint::fill(Color::WHITE));
 
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("O3 Rotated Rect Encoder"));
+            crate::device::encoder::FrameEncoder::new(&device, Some("O3 Rotated Rect Encoder"));
         painter
             .render(
-                RenderTarget::sampleable(&surface_view, &surface_texture),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");
@@ -358,10 +362,10 @@ mod gpu_tests {
             );
         }
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("Pixel-aligned rect encoder"));
+            crate::device::encoder::FrameEncoder::new(&device, Some("Pixel-aligned rect encoder"));
         painter
             .render(
-                RenderTarget::sampleable(&surface_view, &surface_texture),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");
@@ -433,10 +437,10 @@ mod gpu_tests {
         clear_surface(&device, &queue, &surface_view);
         let mut painter = build_painter(Arc::clone(&device), Arc::clone(&queue));
         draw(&mut painter);
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, Some(label));
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, Some(label));
         painter
             .render(
-                RenderTarget::sampleable(&surface_view, &surface_texture),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");

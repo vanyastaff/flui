@@ -330,7 +330,9 @@ pub(super) fn write_duration(f: &mut fmt::Formatter<'_>, duration: Duration) -> 
     }
 }
 
-/// A colour as a description carries it: straight-alpha sRGB channels in `0.0..=1.0`.
+/// A colour as a description carries it: straight-alpha sRGB-encoded channels, alpha in
+/// `0.0..=1.0` and the colour channels finite, outside `0.0..=1.0` for a colour wider than
+/// sRGB (ADR-0470 §1).
 ///
 /// The colour type itself lives above this crate, so a description carries its channels.
 #[derive(Clone, Copy, Debug, PartialEq)]

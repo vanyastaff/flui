@@ -8,8 +8,8 @@
   (the input sequence's id and the mint contract it rests on);
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (a caught panic's owner
   turn may not re-mint a released identity); [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
-  (checked values, the rule the packed keys inherit); the **ID offset** row of `AGENTS.md`
-  ("What the compiler and gates enforce"), which this record's first section states as a type
+  (checked values, the rule the packed keys inherit); the **ID offset** rule of
+  [rust.md](../agents/rust.md), which this record's first section states as a type
 - **Sources:** the workspace on main `1bac2457b` (2026-11-03), whose per-arena bookkeeping this
   record's table lists with its evidence
 

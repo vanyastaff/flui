@@ -8,6 +8,7 @@
 use std::num::NonZeroUsize;
 
 use flui_sdk::animation::Animation;
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{PageController, PageIndicator, PageIndicatorStyle};
@@ -37,17 +38,21 @@ pub struct CupertinoPageControl {
     indicator: PageIndicator,
     current: Color,
     other: Color,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl CupertinoPageControl {
     /// A control that follows `controller` and turns its pages.
     #[must_use]
+    #[track_caller]
     pub fn controlled(controller: &PageController, count: usize) -> Self {
         Self::wrapping(PageIndicator::controlled(controller, count))
     }
 
     /// A control that shows `position`, a fractional page, and nothing more.
     #[must_use]
+    #[track_caller]
     pub fn observed(position: impl Animation<f64> + 'static, count: usize) -> Self {
         Self::wrapping(PageIndicator::observed(position, count))
     }
@@ -66,11 +71,13 @@ impl CupertinoPageControl {
         self
     }
 
+    #[track_caller]
     fn wrapping(indicator: PageIndicator) -> Self {
         Self {
             indicator,
             current: Color::WHITE,
             other: Color::WHITE.with_opacity(0.3),
+            site: CreationSite::here(),
         }
     }
 }

@@ -2,11 +2,11 @@
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Radius;
-use flui_objects::RenderClipRRect;
+use flui_objects::{RRectClip, RenderClipRRect};
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Clips its child to a rounded rectangle whose corners follow `border_radius`.
 ///
@@ -23,14 +23,18 @@ pub struct ClipRRect {
 }
 
 impl Default for ClipRRect {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl ClipRRect {
-    fn at(site: CreationSite) -> Self {
+    /// A rounded-rect clip with zero radius (a sharp rect) and the default
+    /// `AntiAlias` behavior: chain [`border_radius`](Self::border_radius) to
+    /// round the corners.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             border_radius: BorderRadius {
                 top_left: Radius::ZERO,
@@ -40,16 +44,8 @@ impl ClipRRect {
             },
             clip_behavior: Clip::AntiAlias,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// A rounded-rect clip with zero radius (a sharp rect) and the default
-    /// `AntiAlias` behavior — chain [`border_radius`](Self::border_radius) to
-    /// round the corners.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// A rounded-rect clip with the same circular `radius` on all four corners.
@@ -90,26 +86,16 @@ impl ClipRRect {
     }
 }
 
-impl RenderView for ClipRRect {
+impl ConfiguredView for ClipRRect {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderClipRRect;
+    type Render = RenderClipRRect;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderClipRRect::new(self.clip_behavior).with_border_radius(self.clip_source())
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_border_radius(Some(self.clip_source()));
-        impact
+        _: &RenderObjectContext<'_>,
+        _: Option<&RenderClipRRect>,
+    ) -> RenderClipRRect {
+        RenderClipRRect::of(RRectClip(self.clip_source()), self.clip_behavior)
     }
 
     flui_view::single_child_view_children!();

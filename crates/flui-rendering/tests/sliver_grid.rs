@@ -138,7 +138,7 @@ fn build_grid_tree(
 
     let root_id = owner.insert(Box::new(SliverHost { constraints }) as BoxedRenderObject);
     let grid_id = owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             root_id,
             Box::new(RenderSliverGrid::new(delegate, child_count)) as BoxedSliverObject,
         )
@@ -294,4 +294,37 @@ pub(crate) fn sliver_grid_golden_geometry() {
             huge_finite_scroll_has_no_visible_items,
         ),
     ]);
+}
+
+/// A delegate that answers no columns lays its tiles out in one, rather than divide by zero.
+#[test]
+pub(crate) fn a_grid_layout_of_no_columns_reads_as_one_column() {
+    let none = flui_rendering::delegates::SliverGridLayout {
+        cross_axis_count: 0,
+        main_axis_stride: 10.0,
+        cross_axis_stride: 20.0,
+        child_main_axis_extent: 8.0,
+        child_cross_axis_extent: 16.0,
+        reverse_cross_axis: false,
+    };
+    let one = flui_rendering::delegates::SliverGridLayout {
+        cross_axis_count: 1,
+        ..none
+    };
+    for layout in [
+        none,
+        flui_rendering::delegates::SliverGridLayout {
+            reverse_cross_axis: true,
+            ..none
+        },
+    ] {
+        assert_eq!(layout.scroll_offset_of_child(3), 30.0);
+        assert_eq!(layout.cross_axis_offset_of_child(3), 0.0);
+        assert_eq!(layout.min_child_index_for_scroll_offset(25.0), 2);
+        assert_eq!(layout.max_child_index_for_scroll_offset(25.0), 2);
+        assert_eq!(
+            layout.compute_max_scroll_offset(4),
+            one.compute_max_scroll_offset(4)
+        );
+    }
 }

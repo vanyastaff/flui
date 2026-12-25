@@ -59,7 +59,7 @@ Chosen option: 1, because it is the only one with a single checked identity and 
    `AppIdError::TooLong` at `AppId::try_new`. `flui-app` exports it (`flui::app::AppId`,
    `AppIdError`); `flui-log`'s `IdentityError` keeps only the display name's refusals.
 2. **A host is started with the id.** `CurrentHost::start_with(executor, Option<&AppId>)` and
-   `CurrentHost::start_single(executor, &AppId)` take the parsed id; the single-instance name is
+   `CurrentHost::start_single(executor, &AppId, WhenRunning)` take the parsed id; the single-instance name is
    the id itself, with no second check. `flui-app` passes `AppIdentity::app_id`.
 3. **A Linux window carries it.** The host decides its `AppClass` once at start
    (`window::linux::class`): the id, or without one the executable's stem in ASCII

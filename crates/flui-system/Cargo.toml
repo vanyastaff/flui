@@ -19,6 +19,8 @@ flui-foundation = { workspace = true }
 flui-platform = { workspace = true }
 rustc-hash = { workspace = true }
 thiserror = { workspace = true }
+# A clock the Web has too: how long a choice outside the windows brings one forward.
+web-time = { workspace = true }
 
 # The Linux providers: the XDG desktop portal over the session bus, on zbus's
 # own runtime (no Tokio, ADR-0154 §1).
@@ -26,7 +28,9 @@ thiserror = { workspace = true }
 futures-util = { workspace = true }
 libc = { workspace = true }
 raw-window-handle = { workspace = true }
+rustix = { workspace = true, features = ["system"] }
 serde = { workspace = true }
+tracing = { workspace = true }
 zbus = { workspace = true }
 zruntime = { version = "0.2", default-features = false, features = ["runtime", "event", "unblock"] }
 
@@ -37,15 +41,21 @@ windows = { workspace = true, features = [
     # The share sheet: `DataTransferManager` and its `DataPackage`, with the
     # shared files as `StorageFile`s.
     "ApplicationModel_DataTransfer",
+    # A toast's document.
+    "Data_Xml_Dom",
     "Foundation",
     "Foundation_Collections",
     "Storage",
     "Storage_Streams",
+    # Toasts.
+    "UI_Notifications",
     # `RtlGetVersion`: the real OS build, which the manifest does not shim.
     "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    # A secret under the user's key (`CryptProtectData`).
+    "Win32_Security_Cryptography",
     # The jump list's task titles (`PKEY_Title`).
     "Win32_Storage_EnhancedStorage",
     # Opening a file to judge what it is (`CreateFileW`,
@@ -61,6 +71,8 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_System_Variant",
     # A small icon's size at the window's scale, for the taskbar badge.
+    # Whether a contrast theme is on, for the colour of a status icon.
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -86,6 +98,7 @@ objc2-foundation = { workspace = true, features = [
     "std",
     "block2",
     "NSArray",
+    "NSBundle",
     # A pick's bookmark, the grant that outlasts the process.
     "NSData",
     "NSDictionary",
@@ -96,6 +109,7 @@ objc2-foundation = { workspace = true, features = [
     "NSObject",
     "NSPathUtilities",
     "NSProcessInfo",
+    "NSSet",
     "NSString",
     "NSURL",
     "NSValue",
@@ -103,14 +117,20 @@ objc2-foundation = { workspace = true, features = [
 objc2-app-kit = { workspace = true, features = [
     "std",
     "block2",
+    "objc2-core-foundation",
     "NSAlert",
     "NSApplication",
+    "NSBitmapImageRep",
     "NSButton",
+    "NSCell",
     "NSControl",
     "NSDockTile",
     "NSGraphics",
     "NSImage",
+    "NSImageRep",
     "NSImageView",
+    "NSMenu",
+    "NSMenuItem",
     "NSOpenPanel",
     "NSPanel",
     "NSProgressIndicator",
@@ -119,6 +139,9 @@ objc2-app-kit = { workspace = true, features = [
     "NSSavePanel",
     "NSSharingService",
     "NSSharingServicePickerTouchBarItem",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
     "NSView",
     "NSWindow",
     "NSWorkspace",
@@ -134,10 +157,21 @@ objc2-service-management = { workspace = true, features = [
     "SMAppService",
     "SMErrors",
 ] }
+# The application's items in the Keychain.
+objc2-security = { workspace = true, features = ["std", "SecItem"] }
+objc2-core-foundation = { workspace = true, features = [
+    "std",
+    "CFData",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
 block2 = { workspace = true }
 dispatch2 = { workspace = true }
 libc = { workspace = true }
 raw-window-handle = { workspace = true }
+# A pressed notification whose link is refused is logged.
+tracing = { workspace = true }
 
 # The iOS providers: UIKit's document picker, alert and share sheet and
 # `UIApplication`'s `openURL:` on the main thread, a picked document read
@@ -148,12 +182,23 @@ raw-window-handle = { workspace = true }
 # `exception`: UIKit reports a controller it cannot make or present by
 # raising, which the providers catch and answer as a typed failure.
 objc2 = { workspace = true, features = ["exception"] }
-# A popover's anchor: the `CGRect` UIKit takes.
-objc2-core-foundation = { workspace = true, features = ["std", "CFCGTypes"] }
+# A popover's anchor, the `CGRect` UIKit takes, and the values of a Keychain
+# item.
+objc2-core-foundation = { workspace = true, features = [
+    "std",
+    "CFCGTypes",
+    "CFData",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+# The application's items in the Keychain.
+objc2-security = { workspace = true, features = ["std", "SecItem"] }
 objc2-foundation = { workspace = true, features = [
     "std",
     "block2",
     "NSArray",
+    "NSBundle",
     # A pick's bookmark, the grant that outlasts the process.
     "NSData",
     "NSDictionary",
@@ -164,14 +209,14 @@ objc2-foundation = { workspace = true, features = [
     "NSObject",
     "NSPathUtilities",
     "NSProcessInfo",
+    "NSSet",
     "NSString",
     "NSURL",
     # A picked document's declared size, an `NSNumber`.
     "NSValue",
 ] }
-# No `UTType` binding crate: it links UniformTypeIdentifiers, which iOS 13
-# does not have, so a binary linking it would not start there. The class is
-# looked up at run time, behind its gate (`apple::content_types`).
+# No `UTType` binding crate: the class is looked up at run time, by the code
+# macOS shares (`apple::content_types`).
 objc2-ui-kit = { workspace = true, features = [
     "std",
     "block2",
@@ -218,6 +263,7 @@ tracing = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }
 raw-window-handle = { workspace = true }
+tracing = { workspace = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = { workspace = true }
 web-sys = { version = "0.3", features = [
@@ -237,6 +283,9 @@ web-sys = { version = "0.3", features = [
     "HtmlInputElement",
     "Navigator",
     "Node",
+    "Notification",
+    "NotificationOptions",
+    "NotificationPermission",
     "Url",
     "Window",
 ] }
@@ -245,6 +294,8 @@ web-sys = { version = "0.3", features = [
 flui-platform = { workspace = true, features = ["testing"] }
 flui-sdk = { workspace = true }
 flui-testing = { workspace = true }
+# The links a test application declares.
+flui-view = { workspace = true }
 # Reads the crate's own `[package.metadata.flui.capability]` in a test, and
 # its declared dex and their records (`tests/android_dex.rs`).
 toml = { workspace = true }

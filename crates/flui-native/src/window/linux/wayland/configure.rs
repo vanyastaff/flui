@@ -7,10 +7,11 @@
 use flui_foundation::geometry::Size;
 use flui_platform::{
     Availability, CapabilityAbsence, SizeConstraints, WindowCapabilities, WindowCapability,
+    WindowMode,
 };
 
 use crate::owner::linux::wayland::PointerOffer;
-use crate::window::state::ModeFlags;
+use crate::window::state::{ModeFlags, mode_of};
 
 /// `xdg_toplevel.state` values.
 const MAXIMIZED: u32 = 1;
@@ -121,7 +122,12 @@ impl ToplevelStates {
     /// Whether the compositor sizes the window itself: a maximized,
     /// fullscreen or tiled window takes the size it is given.
     pub(crate) const fn sized_by_compositor(self) -> bool {
-        self.maximized || self.fullscreen || self.tiled.any()
+        self.fills_the_output() || self.tiled.any()
+    }
+
+    /// Whether the window is out of normal mode: maximized or fullscreen.
+    pub(crate) const fn fills_the_output(self) -> bool {
+        self.maximized || self.fullscreen
     }
 
     /// Whether the window is tiled against an edge and in no mode it
@@ -131,8 +137,7 @@ impl ToplevelStates {
         self.tiled.any() && !self.maximized && !self.fullscreen
     }
 
-    /// The facts the window's mode is decided from
-    /// ([`mode_of`](crate::window::state::mode_of)). A Wayland client
+    /// The facts the window's mode is decided from ([`mode_of`]). A Wayland client
     /// never hears that its window was minimized, so it never says so.
     pub(crate) const fn mode_flags(self) -> ModeFlags {
         ModeFlags {
@@ -190,10 +195,11 @@ pub(crate) enum Activation {
 /// where it can: its own frame keeps the margins, ADR-0286 §11) and
 /// whether the compositor takes activation requests (`activation`):
 /// the title, the size and its
-/// limits, the modes the compositor offers, and closing. Resizability is
-/// emulated with equal limits; placement, hiding, showing and position
-/// are not the client's on Wayland. Activation is emulated: the window
-/// asks with a token, and the compositor decides from it whether the
+/// limits, the modes the compositor offers, hiding, showing and closing. A
+/// window is hidden by the end of its role and shown with a new one
+/// (`toplevel::role`). Resizability is emulated with equal limits; placement
+/// and position are not the client's on Wayland. Activation is emulated: the
+/// window asks with a token, and the compositor decides from it whether the
 /// window takes the focus or only asks for the user's attention
 /// (`activation`). A window the compositor tiles and neither maximized
 /// nor made fullscreen (`states`) takes the size the compositor gives
@@ -224,10 +230,9 @@ pub(crate) fn capabilities(
     };
     // Each capability the window has is named, so one the contract gains
     // is absent here until this host carries it out. What stays as
-    // `NONE` has it is the platform's: the position, hiding and showing,
-    // a material, the keyboard's geometry (the text-input protocol
-    // reports none) and system gesture edges (a desktop compositor keeps
-    // none), with nothing observed of the position or of a minimized
+    // `NONE` has it is the platform's: the position, a material, the
+    // keyboard's geometry (the text-input protocol reports none) and system
+    // gesture edges (a desktop compositor keeps none), with nothing observed of the position or of a minimized
     // window, no placement at open and no refresh-rate request. The
     // presentation report is the compositor's to offer
     // (`presentation::reported`).
@@ -235,6 +240,8 @@ pub(crate) fn capabilities(
     capabilities.sets_title = Native;
     capabilities.sets_constraints = Native;
     capabilities.closes = Native;
+    capabilities.hides = Native;
+    capabilities.shows = Native;
     capabilities.sets_size = if states.tiled_by_compositor() {
         on_this_device
     } else {
@@ -243,10 +250,14 @@ pub(crate) fn capabilities(
     capabilities.sets_resizable = Emulated;
     capabilities.sets_frame = decoration.map_or(Native, Absent);
     capabilities.app_title_bar = app_title_bar.map_or(Native, Absent);
-    capabilities.activates = match activation {
+    // A token that names no input asks for the user's attention, in the one
+    // way the compositor has.
+    let activates = match activation {
         Activation::Offered => Emulated,
         Activation::Missing => on_this_device,
     };
+    capabilities.activates = activates;
+    capabilities.requests_attention = activates;
     capabilities.minimizes = offered(|announced| announced.minimize);
     capabilities.maximizes = offered(|announced| announced.maximize);
     capabilities.enters_fullscreen = offered(|announced| announced.fullscreen);
@@ -256,8 +267,8 @@ pub(crate) fn capabilities(
         on_this_device
     };
     // xdg-shell has no levels, resize steps or proportion, so those stay
-    // the platform's absence. The cursor image and the grabs are the
-    // compositor's to offer (`pointer_reported`).
+    // the platform's absence. The icon (`icon_reported`), the cursor image and
+    // the grabs are the compositor's to offer (`pointer_reported`).
     capabilities.into_capabilities()
 }
 
@@ -286,6 +297,38 @@ pub(crate) const fn pointer_reported(
         WindowCapability::Native
     } else {
         on_this_device
+    };
+    capabilities.into_capabilities()
+}
+
+/// `capabilities` with an icon of the window's own where the compositor
+/// takes one (`offered`, `xdg-toplevel-icon`); one without the protocol lacks
+/// what the platform has.
+pub(crate) const fn icon_reported(
+    capabilities: WindowCapabilities,
+    offered: bool,
+) -> WindowCapabilities {
+    let mut capabilities = capabilities.into_parts();
+    capabilities.sets_icon = if offered {
+        WindowCapability::Native
+    } else {
+        WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE)
+    };
+    capabilities.into_capabilities()
+}
+
+/// `capabilities` with a screen that stays on: the compositor's to keep where it
+/// inhibits idling for a surface (`offered`, `idle-inhibit`), else asked of the
+/// desktop's session (`desktop_idle`).
+pub(crate) const fn screen_reported(
+    capabilities: WindowCapabilities,
+    offered: bool,
+) -> WindowCapabilities {
+    let mut capabilities = capabilities.into_parts();
+    capabilities.keeps_screen_on = if offered {
+        WindowCapability::Native
+    } else {
+        WindowCapability::Emulated
     };
     capabilities.into_capabilities()
 }
@@ -376,6 +419,9 @@ pub(crate) struct Sizing {
     /// A size asked for while the compositor sized the window, taken
     /// once it stops.
     pending: Option<Size<f64>>,
+    /// The content size the window had as it last became maximized or
+    /// fullscreen: its own, or a tile's.
+    left_at: Size<f64>,
     /// The states of the configure last acknowledged.
     states: ToplevelStates,
     /// Whether the normal size is still the one the window opened at:
@@ -390,6 +436,7 @@ impl Sizing {
         Self {
             content: size,
             normal: size,
+            left_at: size,
             pending: None,
             states: ToplevelStates {
                 maximized: false,
@@ -406,6 +453,27 @@ impl Sizing {
     /// The content size now.
     pub(crate) const fn content(&self) -> Size<f64> {
         self.content
+    }
+
+    /// The content size a maximized or fullscreen window has once it is
+    /// neither: the one asked for meanwhile, else the one it had before, held
+    /// within `constraints` as [`configure`](Self::configure) will hold it.
+    /// Under a tiling compositor that is its tile's, which no limit holds.
+    pub(crate) fn returns_to(&self, constraints: SizeConstraints) -> Size<f64> {
+        match self.pending {
+            None if self.left_at != self.normal => self.left_at,
+            own => clamp(own.unwrap_or(self.normal), constraints),
+        }
+    }
+
+    /// The content size a window that is not resizable is held to: its own, also
+    /// while the compositor sizes it, which no limit holds it from.
+    pub(crate) fn own_size(&self, constraints: SizeConstraints) -> Size<f64> {
+        if self.states.sized_by_compositor() {
+            clamp(self.pending.unwrap_or(self.normal), constraints)
+        } else {
+            self.content
+        }
     }
 
     /// The states of the configure last acknowledged.
@@ -484,6 +552,9 @@ impl Sizing {
             self.normal = self.content;
             self.at_open_size = false;
         }
+        if states.fills_the_output() && !self.states.fills_the_output() {
+            self.left_at = before;
+        }
         self.states = states;
         self.content != before
     }
@@ -503,6 +574,54 @@ impl Sizing {
             self.normal = self.content;
             false
         }
+    }
+
+    /// The window is in `mode` with no compositor to say so: it is hidden, or
+    /// not open yet, and asks for the mode as it is shown. Out of a mode it
+    /// takes the size asked for meanwhile, else its own, held within
+    /// `constraints`.
+    pub(crate) fn keep_mode(&mut self, mode: WindowMode, constraints: SizeConstraints) {
+        let before = self.states;
+        match mode {
+            WindowMode::Normal => {
+                self.states.maximized = false;
+                self.states.fullscreen = false;
+            }
+            WindowMode::Maximized => {
+                self.states.maximized = true;
+                self.states.fullscreen = false;
+            }
+            WindowMode::Fullscreen => self.states.fullscreen = true,
+            _ => {}
+        }
+        if self.states.fills_the_output() && !before.fills_the_output() {
+            self.left_at = self.content;
+        }
+        if before.sized_by_compositor() && !self.states.sized_by_compositor() {
+            self.content = clamp(self.pending.take().unwrap_or(self.normal), constraints);
+            self.normal = self.content;
+        }
+    }
+
+    /// The compositor lets go of the window as it is hidden: it keeps the mode
+    /// it is in, or the one `on_its_way` it had asked for, and nothing else
+    /// of what a configure says. A tile's size is not the window's own.
+    pub(crate) fn unmapped(
+        &mut self,
+        on_its_way: Option<WindowMode>,
+        constraints: SizeConstraints,
+    ) {
+        let mode = on_its_way.unwrap_or_else(|| mode_of(self.states.mode_flags()));
+        let tiled = self.states.tiled.any();
+        self.states = ToplevelStates {
+            maximized: self.states.maximized,
+            fullscreen: self.states.fullscreen,
+            ..ToplevelStates::default()
+        };
+        if tiled && !self.states.fills_the_output() {
+            self.content = clamp(self.pending.take().unwrap_or(self.normal), constraints);
+        }
+        self.keep_mode(mode, constraints);
     }
 
     /// New limits: a window in normal mode is held within them.
@@ -565,6 +684,63 @@ mod tests {
         assert!(ToplevelStates::decode(&torn).activated);
     }
 
+    /// A hidden window keeps the mode it had, or the one on its way, and its own
+    /// size: a tile's is given up, and a mode taken or left meanwhile leaves it
+    /// the size it has in normal mode, or the one asked for.
+    #[test]
+    fn a_hidden_window_keeps_its_mode_and_its_own_size() {
+        let none = SizeConstraints::NONE;
+        let own = Size::new(800.0, 600.0);
+        let shown_as = |states: ToplevelStates, width, height| {
+            let mut sizing = Sizing::new(own);
+            sizing.configure(0, 0, ToplevelStates::default(), none, Bounds::told(0, 0));
+            sizing.configure(width, height, states, none, Bounds::told(0, 0));
+            sizing
+        };
+        let maximized = ToplevelStates {
+            maximized: true,
+            activated: true,
+            ..ToplevelStates::default()
+        };
+        let mode = |sizing: &Sizing| mode_of(sizing.states().mode_flags());
+
+        let mut sizing = shown_as(maximized, 1920, 1080);
+        assert_eq!(
+            sizing.own_size(none),
+            own,
+            "what one not resizable is held to"
+        );
+        sizing.unmapped(None, none);
+        assert_eq!(mode(&sizing), WindowMode::Maximized);
+        assert!(!sizing.states().activated, "no compositor activates it");
+        assert_eq!(sizing.content(), Size::new(1920.0, 1080.0));
+        sizing.keep_mode(WindowMode::Fullscreen, none);
+        assert_eq!(mode(&sizing), WindowMode::Fullscreen);
+        sizing.keep_mode(WindowMode::Normal, none);
+        assert_eq!((mode(&sizing), sizing.content()), (WindowMode::Normal, own));
+        sizing.keep_mode(WindowMode::Maximized, none);
+        assert_eq!(sizing.returns_to(none), own);
+        assert!(sizing.request(Size::new(300.0, 200.0), none));
+        sizing.keep_mode(WindowMode::Normal, none);
+        assert_eq!(sizing.content(), Size::new(300.0, 200.0));
+
+        let mut sizing = shown_as(maximized, 1920, 1080);
+        sizing.unmapped(Some(WindowMode::Normal), none);
+        assert_eq!((mode(&sizing), sizing.content()), (WindowMode::Normal, own));
+
+        let tiled = ToplevelStates {
+            tiled: TiledEdges {
+                left: true,
+                ..TiledEdges::NONE
+            },
+            ..ToplevelStates::default()
+        };
+        let mut sizing = shown_as(tiled, 960, 1080);
+        sizing.unmapped(None, none);
+        assert_eq!(sizing.content(), own, "the tile was the compositor's");
+        assert!(!sizing.states().sized_by_compositor());
+    }
+
     /// The size a window takes from each configure: the compositor's for
     /// a maximized or fullscreen window, the client's own otherwise, a
     /// size asked for while maximized once it is not, and the normal size
@@ -587,12 +763,19 @@ mod tests {
 
         assert!(sizing.configure(1920, 1080, maximized, none, Bounds::default()));
         assert_eq!(sizing.content(), Size::new(1920.0, 1080.0));
+        assert_eq!(sizing.returns_to(none), Size::new(800.0, 600.0));
 
         assert!(
             sizing.request(Size::new(640.0, 480.0), none),
             "leave the mode first"
         );
         assert_eq!(sizing.content(), Size::new(1920.0, 1080.0), "not yet");
+        assert_eq!(sizing.returns_to(none), Size::new(640.0, 480.0));
+        assert_eq!(
+            sizing.returns_to(bounded(None, Some(Size::new(600.0, 500.0)))),
+            Size::new(600.0, 480.0),
+            "within the limits the next configure holds it to"
+        );
         assert!(sizing.configure(1900, 1000, normal, none, Bounds::default()));
         assert_eq!(
             sizing.content(),
@@ -656,6 +839,41 @@ mod tests {
             Size::new(800.0, 300.0),
             "the normal size back"
         );
+    }
+
+    /// A tiled window made fullscreen returns to its tile, not to the size it
+    /// floated at before: that is what its snapshot says, whether it was
+    /// maximized on the way or not.
+    #[test]
+    fn a_tiled_window_returns_to_its_tile() {
+        let none = SizeConstraints::NONE;
+        let tiled = ToplevelStates {
+            tiled: TiledEdges {
+                left: true,
+                ..TiledEdges::NONE
+            },
+            ..ToplevelStates::default()
+        };
+        let maximized = ToplevelStates {
+            maximized: true,
+            ..tiled
+        };
+        let fullscreen = ToplevelStates {
+            fullscreen: true,
+            ..tiled
+        };
+        for through in [&[fullscreen][..], &[maximized, fullscreen]] {
+            let mut sizing = Sizing::new(Size::new(640.0, 480.0));
+            assert!(sizing.configure(960, 1080, tiled, none, Bounds::default()));
+            for &states in through {
+                sizing.configure(1920, 1080, states, none, Bounds::default());
+                assert_eq!(
+                    sizing.returns_to(none),
+                    Size::new(960.0, 1080.0),
+                    "{states:?}"
+                );
+            }
+        }
     }
 
     /// A window asked for larger than the compositor's bounds (the work
@@ -766,8 +984,9 @@ mod tests {
     /// everything, named: a capability the contract gains does not
     /// compile here until this host says whether its window has it, and
     /// none is had for not being taken away. The presentation report is
-    /// the compositor's (`presented::reported`), and so are the cursor
-    /// image and the grabs (`pointer_reported`).
+    /// the compositor's (`presented::reported`), and so are the icon
+    /// (`icon_reported`), the cursor image and the grabs
+    /// (`pointer_reported`) and the screen that stays on (`screen_reported`).
     #[test]
     fn a_wayland_window_has_the_capabilities_it_names() {
         use WindowCapability::{Emulated, Native};
@@ -800,8 +1019,8 @@ mod tests {
                 minimizes: Native,
                 maximizes: Native,
                 enters_fullscreen: Native,
-                hides: WindowCapability::NOT_ON_THIS_PLATFORM,
-                shows: WindowCapability::NOT_ON_THIS_PLATFORM,
+                hides: Native,
+                shows: Native,
                 activates: Emulated,
                 closes: Native,
                 material: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -811,6 +1030,10 @@ mod tests {
                 keeps_on_bottom: WindowCapability::NOT_ON_THIS_PLATFORM,
                 sets_resize_increments: WindowCapability::NOT_ON_THIS_PLATFORM,
                 sets_aspect_ratio: WindowCapability::NOT_ON_THIS_PLATFORM,
+                sets_icon: WindowCapability::NOT_ON_THIS_PLATFORM,
+                requests_attention: Emulated,
+                excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
+                keeps_screen_on: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -824,10 +1047,11 @@ mod tests {
         );
     }
 
-    /// A window's cursor image and grabs are what its compositor offers
+    /// A window's icon, cursor image and grabs are what its compositor offers
     /// the pointer: an image where it has shared memory, a confined
     /// pointer where it has pointer constraints, a locked one where it
-    /// also reports relative motion.
+    /// also reports relative motion. Its screen stays on either way, by the
+    /// compositor or by the desktop's session.
     #[test]
     fn the_pointer_has_what_the_compositor_offers() {
         use WindowCapability::Native;
@@ -884,6 +1108,14 @@ mod tests {
             assert_eq!(reported.confines_cursor, confines, "{case}: confines");
             assert_eq!(reported.locks_cursor, locks, "{case}: locks");
         }
+        for (offered, icon) in [(true, Native), (false, absent)] {
+            let reported = icon_reported(base, offered).into_parts();
+            assert_eq!(reported.sets_icon, icon, "icons offered: {offered}");
+        }
+        for (offered, screen) in [(true, Native), (false, WindowCapability::Emulated)] {
+            let reported = screen_reported(base, offered).into_parts();
+            assert_eq!(reported.keeps_screen_on, screen, "inhibits: {offered}");
+        }
     }
 
     /// The capabilities follow what the compositor announces, and a
@@ -936,10 +1168,6 @@ mod tests {
                     )
                     .expect("a finite point"),
                 ),
-                flui_platform::UnsupportedReason::NotOnThisPlatform,
-            ),
-            (
-                WindowCommand::Hide,
                 flui_platform::UnsupportedReason::NotOnThisPlatform,
             ),
             (

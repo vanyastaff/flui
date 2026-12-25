@@ -223,6 +223,24 @@ pub(crate) fn the_end_reports_what_became_of_the_surface() {
     drop(access);
     assert_eq!(seen(&log), [SurfaceEnd::Refused(SurfaceRefusal::Size)]);
 
+    // Per-device tracking: a surface sampled on device 1 and later refused on
+    // replacement device 2 after recovery reports the refusal so the producer
+    // falls back to CPU frames (ADR-0444 §6).
+    let log = ends();
+    let access =
+        SurfaceAccess::begin(nv12(&log).with_buffer_key(flui_layer::SurfaceBufferKey::new(7, 2)));
+    assert_eq!(
+        access.buffer_key(),
+        Some(flui_layer::SurfaceBufferKey::new(7, 2))
+    );
+    access.mark_sampled_on(1);
+    access.refuse_on(2, SurfaceRefusal::Unsupported);
+    drop(access);
+    assert_eq!(
+        seen(&log),
+        [SurfaceEnd::Refused(SurfaceRefusal::Unsupported)]
+    );
+
     // A surface nobody asked to be told about ends silently.
     drop(SurfaceAccess::begin(ExternalSurface::new(
         (1, 1),

@@ -48,6 +48,7 @@
 //! character per source grapheme cluster.
 
 use flui_foundation::panic::catch;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::panic::resume_unwind;
@@ -58,11 +59,10 @@ use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitTestResult, PressProbe};
 use flui_interaction::text_input::TextInputHandle;
-use flui_interaction::text_input::{
-    CompositionLedger, EditGeneration, LockArbiter, committed_text,
-};
-use flui_objects::{RenderEditable, SubtreeAnchor};
+use flui_interaction::text_input::{CompositionLedger, EditGeneration, LockArbiter};
+use flui_objects::{FieldLines, RenderEditable, SubtreeAnchor};
 use flui_painting::text_boundaries::graphemes;
+use flui_painting::typography::{TextAffinity, TextPosition};
 use flui_platform::text::store::{
     CommitGate, Composition, EditCommand, LockGrant, LockOutcome, LockTiming, OwnerCalls,
     PointMode, PressTarget, RangeRect, Selection, TextChange, TextInputOptions, TextStore,
@@ -74,6 +74,7 @@ use flui_rendering::pipeline::PipelineCell;
 
 use super::controller::{self, ComposingState, SessionWrite, TextEditingController};
 use super::editable_text::{EditObserver, FieldCommands, TextChanged, bounds_from_rect, obscure};
+use super::shared_text::SharedText;
 
 /// The committed `RenderEditable` under `inner_anchor` and its transform to
 /// the render root, handed to `f`; `None` when the field is not mounted or
@@ -108,7 +109,7 @@ pub(super) fn with_editable_global<R>(
 /// in its own UTF-8 bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Doc {
-    text: String,
+    text: SharedText,
     anchor: usize,
     caret: usize,
     composing: Option<(Range<usize>, bool)>,
@@ -146,9 +147,8 @@ impl Doc {
     }
 
     /// The text with the composing range replaced by its origin.
-    fn committed(&self) -> String {
-        committed_text(
-            &self.text,
+    fn committed(&self) -> SharedText {
+        self.text.committed(
             self.composing
                 .as_ref()
                 .map(|(range, _)| (range.clone(), self.origin.as_str())),
@@ -192,7 +192,7 @@ impl Doc {
 
     fn replace(&mut self, range: Utf16Range, text: &str) -> Result<TextChange, TextStoreError> {
         let bytes = utf16::byte_range(&self.text, range)?;
-        self.text.replace_range(bytes.clone(), text);
+        self.text.replace(bytes.clone(), text);
         let end = bytes.start + text.len();
         self.anchor = end;
         self.caret = end;
@@ -255,6 +255,7 @@ pub(super) struct EditableTextStore {
     /// before it is mounted or in a window without an interaction lane.
     press_probe: Rc<RefCell<Option<PressProbe>>>,
     obscure: Rc<Cell<bool>>,
+    lines: Rc<Cell<FieldLines>>,
     text_input: Rc<Cell<TextInputOptions>>,
     obscuring_character: Rc<Cell<char>>,
     edits: EditObserver,
@@ -301,6 +302,7 @@ pub(super) struct FieldParts {
     pub(super) inner_anchor: SubtreeAnchor,
     pub(super) press_probe: Rc<RefCell<Option<PressProbe>>>,
     pub(super) obscure: Rc<Cell<bool>>,
+    pub(super) lines: Rc<Cell<FieldLines>>,
     pub(super) text_input: Rc<Cell<TextInputOptions>>,
     pub(super) obscuring_character: Rc<Cell<char>>,
     pub(super) edits: EditObserver,
@@ -328,6 +330,7 @@ impl EditableTextStore {
             inner_anchor: parts.inner_anchor,
             press_probe: parts.press_probe,
             obscure: parts.obscure,
+            lines: parts.lines,
             text_input: parts.text_input,
             obscuring_character: parts.obscuring_character,
             edits: parts.edits,
@@ -384,7 +387,8 @@ impl EditableTextStore {
         self.flush_now();
     }
 
-    /// The field's obscuring changed, so `status().protected` did.
+    /// What the field is changed (obscured, of one line or of many, what it
+    /// asks of the input method), so `status()` did.
     pub(super) fn status_changed(&self) {
         self.status_dirty.set(true);
         self.flush_now();
@@ -467,7 +471,9 @@ impl EditableTextStore {
             return Err(TextStoreError::Detached);
         }
         if let Some(handle) = &self.handle {
-            handle.ensure_open().map_err(|_| TextStoreError::Detached)?;
+            handle
+                .ensure_serving()
+                .map_err(|_| TextStoreError::Detached)?;
         }
         Ok(self.arbiter.may_commit())
     }
@@ -503,7 +509,7 @@ impl EditableTextStore {
         let (changed, moved, composition_changed) = {
             let old = self.reported.borrow();
             let changed = old.text != doc.text;
-            let moved = changed || old.selection() != doc.selection();
+            let moved = changed || (old.anchor, old.caret) != (doc.anchor, doc.caret);
             let composition_changed = old.composing != doc.composing || old.origin != doc.origin;
             (changed, moved, composition_changed)
         };
@@ -512,7 +518,7 @@ impl EditableTextStore {
         {
             let old = self.reported.borrow().clone();
             let change = if changed {
-                TextStoreChange::Text(text_change(&old.text, &doc.text))
+                TextStoreChange::Text(TextChange::between(&old.text, &doc.text))
             } else if composition_changed {
                 TextStoreChange::Composition
             } else {
@@ -639,6 +645,7 @@ impl EditableTextStore {
             selection: controller::Selection {
                 anchor: doc.anchor,
                 caret: doc.caret,
+                affinity: TextAffinity::Downstream,
             },
             composing: doc.composing.map(|(range, caret_hidden)| ComposingState {
                 range,
@@ -691,11 +698,11 @@ impl EditableTextStore {
     }
 
     /// The text the render object shows for `source`.
-    fn rendered(&self, source: &str) -> String {
+    fn rendered<'a>(&self, source: &'a str) -> Cow<'a, str> {
         if self.obscure.get() {
-            obscure(source, &mut [], self.obscuring_character.get())
+            obscure(source, &mut [], self.obscuring_character.get()).into()
         } else {
-            source.to_owned()
+            source.into()
         }
     }
 
@@ -781,38 +788,13 @@ impl EditableTextStore {
 /// receives it.
 struct Owed {
     controller: TextEditingController,
-    change: Option<(String, TextChanged)>,
-}
-
-/// The smallest change turning `old` into `new`, as `TS_TEXTCHANGE` in
-/// UTF-16 units: the common prefix and suffix (whole scalars) are kept.
-fn text_change(old: &str, new: &str) -> TextChange {
-    let prefix: usize = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    let suffix: usize = old[prefix..]
-        .chars()
-        .rev()
-        .zip(new[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    let units = |text: &str, byte: usize| {
-        utf16::utf16_offset(text, byte).expect("BUG: a whole-scalar prefix ends on a boundary")
-    };
-    TextChange {
-        start: units(old, prefix),
-        old_end: units(old, old.len() - suffix),
-        new_end: units(new, new.len() - suffix),
-    }
+    change: Option<(SharedText, TextChanged)>,
 }
 
 impl TextStore for EditableTextStore {
     fn status(&self) -> TextStoreStatus {
         TextStoreStatus::EDITABLE_SINGLE_LINE
+            .with_single_line(self.lines.get().is_one())
             .with_protected(self.obscure.get())
             .with_text_input(self.text_input.get())
     }
@@ -904,6 +886,10 @@ impl TextStore for EditableTextStore {
         ran
     }
 
+    fn pending_grants(&self) -> usize {
+        self.arbiter.pending()
+    }
+
     fn set_commit_gate(&self, gate: CommitGate) {
         self.arbiter.set_gate(gate);
     }
@@ -970,14 +956,6 @@ impl Session<'_> {
     }
 }
 
-/// The local rect of a rendered byte range: the caret at its start when it
-/// is empty; otherwise the span between the carets at its two ends, as tall
-/// as the range's boxes.
-///
-/// The horizontal extent comes from caret positions, not the glyph boxes, so
-/// a rect query and a point query ([`rendered_offset_at`]) agree even inside
-/// a cluster the shaper drew as several glyphs sharing one byte range, where
-/// the boxes of a sub-range span every glyph of the cluster.
 /// Combine `start` and `end` caret rects with the shaper's `boxes` union.
 ///
 /// On a single line, the horizontal extent comes from caret positions so
@@ -1005,12 +983,21 @@ fn combine_range_rect(start: Rect, end: Rect, boxes: Rect) -> Rect {
     )
 }
 
+/// The local rect of a rendered byte range: the caret at its start when it
+/// is empty; otherwise the span between the carets at its two ends, as tall
+/// as the range's boxes.
+///
+/// The horizontal extent comes from caret positions, not the glyph boxes, so
+/// a rect query and a point query ([`rendered_offset_at`]) agree even inside
+/// a cluster the shaper drew as several glyphs sharing one byte range, where
+/// the boxes of a sub-range span every glyph of the cluster.
 fn local_rect(editable: &RenderEditable, rendered: Range<usize>) -> Option<Rect> {
     let start = editable.local_rect_for_range(rendered.start..rendered.start)?;
     if rendered.is_empty() {
         return Some(start);
     }
-    let end = editable.local_rect_for_range(rendered.end..rendered.end)?;
+    // Upstream, a range that ends where its line wraps ends on that line.
+    let end = editable.caret_rect_at(TextPosition::upstream(rendered.end))?;
     let boxes = editable.local_rect_for_range(rendered).unwrap_or(start);
     Some(combine_range_rect(start, end, boxes))
 }
@@ -1206,13 +1193,6 @@ pub(super) struct FieldPlacement {
     pub(super) visible: Option<Bounds<f64>>,
 }
 
-/// The rendered byte offset at a local point. A point inside a scalar's box
-/// (its caret-to-caret span on the line, where the field shows it:
-/// `visible`) answers the scalar's start, or with
-/// [`PointMode::round_to_nearest_edge`] the nearer of its two boundaries; a
-/// point outside every box answers the nearest scalar boundary with
-/// [`PointMode::nearest_when_outside`], and is outside the text otherwise.
-/// Always a scalar boundary of the rendered text.
 /// Pick the boundary nearest `(x, y)`, prioritising the line whose vertical
 /// band is closest to `y` before comparing horizontal distance to `x`.
 fn nearest_boundary(boundaries: &[(usize, Rect)], x: f64, y: f64) -> usize {
@@ -1236,6 +1216,13 @@ fn nearest_boundary(boundaries: &[(usize, Rect)], x: f64, y: f64) -> usize {
         .map_or(0, |&(byte, _)| byte)
 }
 
+/// The rendered byte offset at a local point. A point inside a scalar's box
+/// (its caret-to-caret span on the line, where the field shows it:
+/// `visible`) answers the scalar's start, or with
+/// [`PointMode::round_to_nearest_edge`] the nearer of its two boundaries; a
+/// point outside every box answers the nearest scalar boundary with
+/// [`PointMode::nearest_when_outside`], and is outside the text otherwise.
+/// Always a scalar boundary of the rendered text.
 fn rendered_offset_at(
     editable: &RenderEditable,
     point: Offset<f64>,
@@ -1243,14 +1230,26 @@ fn rendered_offset_at(
     mode: PointMode,
 ) -> Result<usize, TextStoreError> {
     let text = editable.plain_text();
-    let boundaries: Vec<(usize, Rect)> = text
+    // Only the line under the point can hold it or the boundary nearest to
+    // it, so a query costs one line of a long text. The line's end is asked
+    // upstream: downstream, a wrapped line's is the start of the next.
+    let line = editable
+        .position_at_local_offset(point)
+        .and_then(|position| editable.line_range_at(position))
+        .ok_or(TextStoreError::NoLayout)?;
+    let end = if line.is_empty() {
+        TextPosition::downstream(line.end)
+    } else {
+        TextPosition::upstream(line.end)
+    };
+    let boundaries: Vec<(usize, Rect)> = text[line.clone()]
         .char_indices()
-        .map(|(byte, _)| byte)
-        .chain([text.len()])
-        .map(|byte| {
+        .map(|(byte, _)| TextPosition::downstream(line.start + byte))
+        .chain([end])
+        .map(|position| {
             editable
-                .local_rect_for_range(byte..byte)
-                .map(|caret| (byte, caret))
+                .caret_rect_at(position)
+                .map(|caret| (position.offset, caret))
                 .ok_or(TextStoreError::NoLayout)
         })
         .collect::<Result<_, _>>()?;

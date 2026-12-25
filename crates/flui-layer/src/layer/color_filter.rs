@@ -1,5 +1,7 @@
 //! `ColorFilterLayer` — recolours its subtree with a [`ColorFilter`].
 
+use std::sync::Arc;
+
 use flui_painting::paint::{ColorFilter, ColorMatrix};
 
 /// Layer that applies a [`ColorFilter`] to its children.
@@ -37,23 +39,25 @@ use flui_painting::paint::{ColorFilter, ColorMatrix};
 /// # Performance
 ///
 /// Color filter layers require offscreen rendering and per-pixel computation.
-/// `Matrix`-identity layers are short-circuited in the render impl — they
-/// emit a no-op `save_layer` rather than a full GPU pass.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One whose filter changes nothing ([`ColorFilter::is_identity`]) is drawn with
+/// no group.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ColorFilterLayer {
-    /// The color filter to apply to the layer's children.
-    color_filter: ColorFilter,
+    /// Shared with whoever states it, so a layer built again each frame copies no filter.
+    color_filter: Arc<ColorFilter>,
 }
 
 impl ColorFilterLayer {
     /// Recolours the subtree with `color_filter`.
     #[inline]
     #[must_use]
-    pub const fn new(color_filter: ColorFilter) -> Self {
-        Self { color_filter }
+    pub fn new(color_filter: impl Into<Arc<ColorFilter>>) -> Self {
+        Self {
+            color_filter: color_filter.into(),
+        }
     }
 
-    /// A filter that changes nothing; the engine lowers it to a no-op.
+    /// A filter that changes nothing, which the engine draws with no group.
     #[inline]
     #[must_use]
     pub fn identity() -> Self {
@@ -63,19 +67,8 @@ impl ColorFilterLayer {
     /// The filter applied to the subtree (`ColorFilter` is `Copy`).
     #[inline]
     #[must_use]
-    pub const fn color_filter(&self) -> ColorFilter {
-        self.color_filter
-    }
-
-    /// Whether the filter changes nothing: only a `Matrix` equal to the identity qualifies;
-    /// `Mode` and `Gamma` always affect pixels.
-    #[inline]
-    #[must_use]
-    pub fn is_identity(&self) -> bool {
-        match self.color_filter {
-            ColorFilter::Matrix(m) => m == ColorMatrix::identity(),
-            _ => false,
-        }
+    pub fn color_filter(&self) -> ColorFilter {
+        *self.color_filter
     }
 }
 

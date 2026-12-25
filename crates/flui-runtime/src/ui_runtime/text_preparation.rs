@@ -293,6 +293,11 @@ pub(crate) fn can_run(presentation: &PresentationState) -> bool {
         .is_none_or(|saved| matches!(saved.wait, Wait::Resume))
 }
 
+/// Whether a layout waits here for text sizes, answered or not: no frame has drawn it yet.
+pub(crate) fn holds_layout(presentation: &PresentationState) -> bool {
+    presentation.text_preparation.borrow().segment.is_some()
+}
+
 /// Reject the old receipt and reopen layout without acknowledging its geometry.
 /// Establish replacement custody before retiring the abandoned cohort.
 pub(crate) fn withdraw_for_retry(

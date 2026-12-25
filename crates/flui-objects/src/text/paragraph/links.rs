@@ -81,13 +81,14 @@ impl TextLinkRoute {
         self.key == other.key
             && self.pointer == other.pointer
             && self.activation.target() == other.activation.target()
-            && std::rc::Rc::ptr_eq(self.activation.handler(), other.activation.handler())
+            && self.activation.handler().is(other.activation.handler())
     }
 }
 
-/// Told, after a layout that changed it, which of a paragraph's links have
-/// glyphs: one flag per link, in [`InlineSpan::links`] order. A link that
-/// `max_lines` or an ellipsis cut has none, so nothing should focus it.
+/// Told, after a layout that changed it or that followed a change of the
+/// links, which of a paragraph's links have glyphs: one flag per link, in
+/// [`InlineSpan::links`] order. A link whose glyphs are all left out or cut off
+/// has none, so nothing should focus it.
 ///
 /// It runs inside layout, so it records the flags and schedules work; it
 /// does not change the tree.
@@ -130,6 +131,42 @@ pub struct TextLinkFocus {
     pub ring: Option<FocusRingStyle>,
 }
 
+/// The glyphs of a paragraph's committed layout that are shown: what a pointer finds and
+/// keyboard focus goes to.
+///
+/// The text an ellipsis stands for has none, though its place is the ellipsis, and neither has
+/// what the edge of a clipped box cuts off.
+pub(super) struct ShownGlyphs<'a> {
+    pub(super) painter: &'a TextPainter,
+    /// The paragraph's box, where it clips the text.
+    pub(super) clip: Option<Rect>,
+}
+
+impl ShownGlyphs<'_> {
+    /// The boxes of those of the text in `range`, one per stretch of one direction on one line,
+    /// in reading order.
+    fn boxes(&self, range: &Range<usize>) -> Vec<TextBox> {
+        let mut boxes = Vec::new();
+        let mut start = range.start;
+        let hidden = self.painter.hidden_text();
+        let hidden = hidden.filter(|hidden| hidden.end > range.start && hidden.start < range.end);
+        for hidden in hidden.chain(std::iter::once(range.end..range.end)) {
+            if start < hidden.start {
+                boxes.append(&mut self.painter.boxes_for_selection(start, hidden.start));
+            }
+            start = hidden.end;
+        }
+        if let Some(clip) = self.clip {
+            boxes.retain_mut(|text_box| {
+                let shown = text_box.rect.intersect(&clip);
+                let shown = shown.filter(|shown| !shown.is_empty());
+                shown.map(|shown| text_box.rect = shown).is_some()
+            });
+        }
+        boxes
+    }
+}
+
 /// A stretch of a paragraph's text whose spans share one link and one cursor.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SpanRun {
@@ -149,7 +186,7 @@ pub(super) struct SpanRun {
 }
 
 /// A paragraph's text, cut where its link or its cursor changes.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct SpanRuns {
     runs: Vec<SpanRun>,
     link_count: usize,
@@ -158,6 +195,14 @@ pub(super) struct SpanRuns {
 }
 
 impl SpanRuns {
+    /// Those of a text without a link, a cursor or an accessibility override.
+    pub(super) const NONE: Self = Self {
+        runs: Vec::new(),
+        link_count: 0,
+        override_count: 0,
+        has_cursor: false,
+    };
+
     /// The runs of `text`, which a paragraph shapes as its plain text; none
     /// when no span sets a link, a cursor or an accessibility override, as
     /// for most text.
@@ -168,7 +213,7 @@ impl SpanRuns {
                 || span.semantics_label.is_some()
                 || span.children.iter().any(interactive)
         }
-        let mut runs = Self::default();
+        let mut runs = Self::NONE;
         if let InlineSpan::Text(root) = text
             && interactive(root)
         {
@@ -270,7 +315,7 @@ impl SpanRuns {
             .collect()
     }
 
-    /// The run whose glyphs are under `position`, in the painter's committed
+    /// The run whose shown glyphs are under `position`, in the painter's committed
     /// layout.
     ///
     /// The painter answers the caret nearest the position; the character the
@@ -278,8 +323,8 @@ impl SpanRuns {
     /// an upstream caret. A position past a line's end or between lines has
     /// a nearest caret too, so the run answers only when one of its boxes
     /// holds the position.
-    pub(super) fn run_at(&self, painter: &TextPainter, position: Offset) -> Option<&SpanRun> {
-        let caret = painter.position_for_offset(position);
+    pub(super) fn run_at(&self, shown: &ShownGlyphs<'_>, position: Offset) -> Option<&SpanRun> {
+        let caret = shown.painter.position_for_offset(position);
         let byte = match caret.affinity {
             TextAffinity::Downstream => caret.offset,
             TextAffinity::Upstream => caret.offset.checked_sub(1)?,
@@ -290,16 +335,16 @@ impl SpanRuns {
         if !run.range.contains(&byte) {
             return None;
         }
-        painter
-            .boxes_for_selection(run.range.start, run.range.end)
+        shown
+            .boxes(&run.range)
             .iter()
             .any(|text_box| text_box.rect.contains(position.to_point()))
             .then_some(run)
     }
 
-    /// The boxes of link `link`'s glyphs in the committed layout, one per
+    /// The boxes of link `link`'s shown glyphs in the committed layout, one per
     /// stretch of one direction on one line, in reading order.
-    pub(super) fn link_boxes(&self, painter: &TextPainter, link: usize) -> Vec<TextBox> {
+    pub(super) fn link_boxes(&self, shown: &ShownGlyphs<'_>, link: usize) -> Vec<TextBox> {
         let mut boxes = Vec::new();
         let mut runs = self.runs.iter().peekable();
         while let Some(first) = runs.next() {
@@ -310,23 +355,24 @@ impl SpanRuns {
             while let Some(next) = runs.next_if(|next| next.link == Some(link)) {
                 end = next.range.end;
             }
-            boxes.extend(painter.boxes_for_selection(first.range.start, end));
+            boxes.append(&mut shown.boxes(&(first.range.start..end)));
         }
         boxes
     }
 
-    /// Whether each link has glyphs in the committed layout, in link order.
-    /// Only a layout that `truncated` its text can have cut one.
-    pub(super) fn shown_links(&self, painter: &TextPainter, truncated: bool) -> Vec<bool> {
+    /// Whether each link has a glyph that is shown, in link order.
+    /// Only a text that is cut can hide one.
+    pub(super) fn shown_links(&self, shown: &ShownGlyphs<'_>) -> Vec<bool> {
+        let whole = shown.clip.is_none() && !shown.painter.did_exceed_max_lines();
         (0..self.link_count)
-            .map(|link| !truncated || !self.link_boxes(painter, link).is_empty())
+            .map(|link| whole || !self.link_boxes(shown, link).is_empty())
             .collect()
     }
 
-    /// The bounds of link `link`'s glyphs in the committed layout; `None`
-    /// when it has none (cut by `max_lines` or an ellipsis).
-    pub(super) fn link_bounds(&self, painter: &TextPainter, link: usize) -> Option<Rect<f64>> {
-        self.link_boxes(painter, link)
+    /// The bounds of link `link`'s shown glyphs in the committed layout; `None`
+    /// when none is shown.
+    pub(super) fn link_bounds(&self, shown: &ShownGlyphs<'_>, link: usize) -> Option<Rect<f64>> {
+        self.link_boxes(shown, link)
             .into_iter()
             .map(|text_box| text_box.rect)
             .reduce(|bounds, rect| bounds.union(&rect))
@@ -334,22 +380,24 @@ impl SpanRuns {
 
     /// One accessible node per stretch of text that is a link or is not, in
     /// reading order, bounded by the stretch's glyphs in the committed
-    /// layout.
+    /// layout, an ellipsis among them where it stands for some of the stretch.
     ///
     /// A link with a route is a focusable [`SemanticsRole::Link`] that
     /// assistive technology clicks and focuses through the route's handler,
-    /// focused while it is `focused`. A link without one is read as plain
-    /// text: nothing could run it. A stretch whose glyphs `max_lines` or an
-    /// ellipsis cut publishes nothing, as it paints nothing. A stretch that
-    /// is only a semantics label (a textless span's) has no glyphs of its
-    /// own: it is bounded by the paragraph, `bounds`, so it is still read in
-    /// its place. A selectable paragraph passes its runs' bytes as
+    /// focused while it is `focused`, and bounded by its shown glyphs. A link
+    /// without a route is read as plain text, since nothing could run it, and
+    /// so is one with no glyph that is shown, under the key it has with one. A
+    /// stretch that `max_lines` leaves out with no ellipsis for it publishes
+    /// nothing, as it paints nothing. A stretch that is only a semantics label
+    /// (a textless span's) has no glyphs of its own: it is bounded by the
+    /// paragraph, `bounds`, so it is still read in its place. A selectable
+    /// paragraph passes its runs' bytes as
     /// `run_ranges`, and each region holds the runs in its bytes ([`host_runs`]);
     /// each span whose accessibility override replaces its text is then a
     /// region of its own outside a link, hidden when the override silences it.
     pub(super) fn semantics_regions(
         &self,
-        painter: &TextPainter,
+        shown: &ShownGlyphs<'_>,
         routes: &[TextLinkRoute],
         focused: Option<usize>,
         direction: Option<TextDirection>,
@@ -392,11 +440,18 @@ impl SpanRuns {
                 }
             }
             .key();
-            let boxes = painter
-                .boxes_for_selection(range.start, range.end)
-                .iter()
+            // A link is found by its glyphs that are shown. Where none is, it is read as the text
+            // it is: there is nothing to see it by.
+            let found = routed
+                .map(|_| shown.boxes(&range))
+                .filter(|boxes| range.is_empty() || !boxes.is_empty());
+            let routed = routed.filter(|_| found.is_some());
+            let laid_out = || shown.painter.boxes_for_selection(range.start, range.end);
+            let boxes: Vec<Rect<f64>> = found
+                .unwrap_or_else(laid_out)
+                .into_iter()
                 .map(|text_box| text_box.rect)
-                .collect::<Vec<Rect<f64>>>();
+                .collect();
             let glyphs = boxes
                 .iter()
                 .copied()
@@ -426,8 +481,8 @@ impl SpanRuns {
                 config.set_role(SemanticsRole::Link);
                 config.set_focusable(true);
                 config.set_focused(focused == Some(link));
-                config.add_action(SemanticsAction::Click, std::rc::Rc::clone(handler));
-                config.add_action(SemanticsAction::Focus, std::rc::Rc::clone(handler));
+                config.add_action(SemanticsAction::Click, handler.clone());
+                config.add_action(SemanticsAction::Focus, handler.clone());
             }
             spans.push(range);
             let mut region = SemanticsRegion::new(key, rect, config);

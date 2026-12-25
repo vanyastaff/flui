@@ -131,7 +131,7 @@ impl Probe {
         Rc::clone(self) as Rc<dyn NestedScrollConnection>
     }
 
-    fn set_pre(&self, hook: impl Fn(&ScrollStep) -> Vec2 + 'static) {
+    pub(crate) fn set_pre(&self, hook: impl Fn(&ScrollStep) -> Vec2 + 'static) {
         *self.pre.borrow_mut() = Some(Box::new(hook));
     }
 

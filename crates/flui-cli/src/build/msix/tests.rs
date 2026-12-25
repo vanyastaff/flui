@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use super::Signing;
 use super::identity::{Architecture, identity_name, package_version};
-use super::logo::{PNG_SIGNATURE, project_logo_dir, read_logos};
-use super::manifest::{Extensions, ManifestFacts, appx_manifest};
+use super::logo::{project_logo_dir, read_logos};
+use super::manifest::{Extensions, ManifestFacts, appx_manifest, oldest_build};
 use super::publisher::Publisher;
 use super::signing::{CERTIFICATE_PASSWORD_ENV, Signer, SigningKey, Thumbprint};
 use super::tools::{Packager, ToolSearch};
@@ -16,6 +16,7 @@ use crate::build::error::BuildError;
 #[cfg(unix)]
 use crate::build::error::BuildResult;
 use crate::build::platform::Profile;
+use crate::build::util::png::SIGNATURE;
 use crate::config::{FluiConfig, Project};
 use crate::declarations::Declarations;
 
@@ -45,8 +46,33 @@ fn manifest(identity: &Identity, shown_name: &str, declarations: &Declarations) 
         identity,
         shown_name,
         executable: "notes.exe",
+        oldest_build: oldest_build(0),
         extensions: &Extensions::try_new(declarations).expect("the extensions"),
+        languages: None,
     })
+}
+
+/// The package states each language the application declares, its fallback
+/// first, which Windows takes for the package's default.
+#[test]
+fn the_manifest_states_the_declared_languages() {
+    let languages = crate::languages::Languages::try_from(vec!["fr".to_owned(), "ar".to_owned()])
+        .expect("languages");
+    let text = appx_manifest(&ManifestFacts {
+        identity: &identity(None),
+        shown_name: "Notes",
+        executable: "notes.exe",
+        oldest_build: oldest_build(0),
+        extensions: &Extensions::try_new(&Declarations::default()).expect("the extensions"),
+        languages: Some(&languages),
+    });
+    assert!(
+        text.contains(
+            "  <Resources>\n    <Resource Language=\"fr\"/>\n    <Resource Language=\"ar\"/>\n  \
+             </Resources>\n"
+        ),
+        "{text}"
+    );
 }
 
 /// The whole manifest of a signed package of an application that opens a
@@ -475,7 +501,9 @@ fn a_protocol_name_is_at_most_2048_characters() {
         identity: &identity(None),
         shown_name: "Notes",
         executable: "notes.exe",
+        oldest_build: oldest_build(0),
         extensions: &longest,
+        languages: None,
     });
     assert!(
         text.contains(&format!("<uap:Protocol Name=\"{}\"/>", "a".repeat(2048))),
@@ -516,7 +544,7 @@ fn a_project_logo_is_a_png_file() {
     std::fs::create_dir_all(&own).expect("the logo directory");
     let store = own.join(Logo::Store.file_name());
     // A signature, then an `IHDR` chunk of 13 bytes of data and its CRC.
-    let mut ihdr = PNG_SIGNATURE.to_vec();
+    let mut ihdr = SIGNATURE.to_vec();
     ihdr.extend_from_slice(&13_u32.to_be_bytes());
     ihdr.extend_from_slice(b"IHDR");
     ihdr.extend_from_slice(&[0; 13 + 4]);
@@ -560,18 +588,18 @@ fn a_project_logo_is_a_png_file() {
 
     let mut oversized = largest.clone();
     oversized.push(0);
-    let mut without_ihdr = PNG_SIGNATURE.to_vec();
+    let mut without_ihdr = SIGNATURE.to_vec();
     without_ihdr.extend_from_slice(b"\0\0\0\x0dIDAT");
     without_ihdr.resize(64, 0);
     let mut truncated = ihdr.clone();
-    truncated.truncate(PNG_SIGNATURE.len() + 8 + 5);
+    truncated.truncate(SIGNATURE.len() + 8 + 5);
     let mut length_12 = ihdr.clone();
-    length_12[PNG_SIGNATURE.len()..PNG_SIGNATURE.len() + 4].copy_from_slice(&12_u32.to_be_bytes());
+    length_12[SIGNATURE.len()..SIGNATURE.len() + 4].copy_from_slice(&12_u32.to_be_bytes());
     length_12.resize(64, 0);
     for (case, bytes) in [
         ("empty", Vec::new()),
         ("a GIF", b"GIF89a".to_vec()),
-        ("a signature alone", PNG_SIGNATURE.to_vec()),
+        ("a signature alone", SIGNATURE.to_vec()),
         ("no IHDR", without_ihdr),
         ("an IHDR cut short", truncated),
         ("an IHDR of 12 bytes", length_12),
@@ -1014,6 +1042,53 @@ fn makemsix_on_path_packs_the_layout() {
     .expect("a plan");
     let package = retrying_busy(|| published.package(&executable)).expect("the package");
     assert_eq!(package.signing, Signing::Unsigned);
+}
+
+/// Windows refuses to install a package on a release below the `MinVersion`
+/// its manifest states: the floor `[platforms.windows]` asks for, or the
+/// first release that installs MSIX packages where that is newer.
+#[cfg(unix)]
+#[test]
+fn a_package_installs_from_the_windows_floor_the_project_asks_for() {
+    let bin = tempfile::tempdir().expect("a temporary directory");
+    stand_in(bin.path(), "makemsix", &packing_body("-p"));
+    for (min, oldest, tested) in [
+        ("", 17763, 26100),
+        ("[platforms.windows]\nmin = 17134\n", 17763, 26100),
+        ("[platforms.windows]\nmin = 22621\n", 22621, 26100),
+        ("[platforms.windows]\nmin = 28000\n", 28000, 28000),
+    ] {
+        let project_dir = tempfile::tempdir().expect("a temporary directory");
+        let executable = project_dir.path().join("notes.exe");
+        std::fs::write(&executable, b"MZ").expect("the executable");
+        let output = tempfile::tempdir().expect("a temporary directory");
+        let plan = Plan::try_new(
+            declared(&project(project_dir.path(), min), false, &|_| None),
+            &Declarations::default(),
+            output.path(),
+            &search_in(false, bin.path()),
+        )
+        .expect("a plan");
+        retrying_busy(|| plan.package(&executable)).expect("the package");
+        let manifest = output.path().join("msix/layout/AppxManifest.xml");
+        let manifest = std::fs::read_to_string(manifest).expect("the manifest");
+        let states = format!("MinVersion=\"10.0.{oldest}.0\" MaxVersionTested=\"10.0.{tested}.0\"");
+        assert!(manifest.contains(&states), "{min}\n{manifest}");
+    }
+    for (min, refusal) in [(9600, "below FLUI's floor"), (65536, "is above 65535")] {
+        let project_dir = tempfile::tempdir().expect("a temporary directory");
+        let table = format!("[platforms.windows]\nmin = {min}\n");
+        let refused = DeclaredPackage::try_new(
+            &project(project_dir.path(), &table),
+            Profile::Debug,
+            "x86_64-pc-windows-msvc",
+            false,
+            &|_| None,
+        )
+        .expect_err("refused before the build")
+        .to_string();
+        assert!(refused.contains(refusal), "{min}: {refused}");
+    }
 }
 
 /// An executable whose name is not UTF-8 is refused before anything is

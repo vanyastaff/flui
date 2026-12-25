@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 
 use flui_protocol::version::BREAKING;
 use flui_protocol::{
-    act::ActionRequest, clock::ClockRequest, clock::ClockState, envelope::Greeting,
-    envelope::Request, envelope::RequestId, envelope::ServerLine, error::ErrorCode,
-    error::ErrorObject, error::Retry, events::Event, method::METHODS, method::MethodEffect,
+    act::ActionRequest, clock::ClockRequest, clock::ClockState, envelope::Cancel,
+    envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
+    error::ErrorCode, error::ErrorObject, error::Retry, events::Event, method::Authority,
+    method::Hold, method::Leaves, method::METHODS, method::Method, method::MethodEffect,
     method::ServedBy, method::Tier, session::Hello, session::HelloReply, tree::Node,
     tree::ReadQuery, tree::Tree, version::PROTOCOL_VERSION, version::ProtocolVersion,
 };
@@ -37,7 +38,8 @@ fn golden_path(version: ProtocolVersion) -> PathBuf {
 /// before 0.5 published them. Since 0.5 the method table is there too: each
 /// method's side, effect class, tier and the references of its parameters and
 /// output, into one `$defs` shared by every method, the error object, the
-/// hello and the events.
+/// hello and the events; since 0.48 what each method leaves and what it needs
+/// (ADR-0421 §3), with the `Hold` and `Authority` unions those name.
 fn current_schema() -> Value {
     fn strip_prose(value: &mut Value) {
         match value {
@@ -76,6 +78,7 @@ fn current_schema() -> Value {
     );
     // The lines themselves (ADR-0238 §2): a request's params and a result are each method's own,
     // listed under `methods`.
+    envelope.insert("Cancel".into(), of(generator.subschema_for::<Cancel>()));
     envelope.insert("Greeting".into(), of(generator.subschema_for::<Greeting>()));
     envelope.insert(
         "Request".into(),
@@ -90,19 +93,39 @@ fn current_schema() -> Value {
         of(generator.subschema_for::<ServerLine<Value>>()),
     );
     let mut methods = serde_json::Map::new();
+    // What a row leaves (ADR-0421 §3): `"nothing"`, or its word naming its hold
+    // (`{"makes": "span"}`).
+    let leaves = |leaves: Leaves| {
+        let word = match leaves {
+            Leaves::Nothing => "nothing",
+            Leaves::Plays(_) => "plays",
+            Leaves::Touches(_) => "touches",
+            Leaves::Makes(_) => "makes",
+            _ => panic!("a row leaves what the schema has no word for: {leaves:?}"),
+        };
+        match leaves.hold() {
+            Some(hold) => serde_json::json!({ word: hold.name() }),
+            None => serde_json::json!(word),
+        }
+    };
     macro_rules! method_rows {
         ($(
             $(#[$meta:meta])*
-            $ty:ident = $name:literal, $served:ident $(($scope:ident))?, $effect:ident, $tier:ident,
+            $ty:ident = $name:literal, $served:ident $(($scope:ident))?, $effect:ident, $($leaves:ident)+, $tier:ident,
                 $params:ty => $output:ty;
         )+) => {$(
-            methods.insert($name.to_owned(), serde_json::json!({
+            let mut row = serde_json::json!({
                 "served_by": ServedBy::$served.name(),
                 "effect": MethodEffect::$effect.name(),
+                "leaves": leaves(<flui_protocol::method::$ty as Method>::LEAVES),
                 "tier": Tier::$tier.name(),
                 "params": of(generator.subschema_for::<$params>()),
                 "output": of(generator.subschema_for::<$output>()),
-            }));
+            });
+            if let Some(needs) = <flui_protocol::method::$ty as Method>::NEEDS {
+                row["needs"] = serde_json::json!(needs.name());
+            }
+            methods.insert($name.to_owned(), row);
         )+};
     }
     flui_protocol::for_each_method!(method_rows);
@@ -115,7 +138,9 @@ fn current_schema() -> Value {
     strip_prose(&mut definitions);
     serde_json::json!({
         "ActionRequest": of(schemars::schema_for!(ActionRequest)),
+        "Authority": of(schemars::schema_for!(Authority)),
         "ErrorCode": of(schemars::schema_for!(ErrorCode)),
+        "Hold": of(schemars::schema_for!(Hold)),
         "ClockRequest": of(schemars::schema_for!(ClockRequest)),
         "ClockState": of(schemars::schema_for!(ClockState)),
         "Node": of(schemars::schema_for!(Node)),
@@ -295,12 +320,14 @@ fn union_name(path: &str) -> Option<&str> {
 const OPEN_UNIONS: &[(&str, &str, &str)] = &[
     ("Role", "src/wire.rs", "serde(other)"),
     ("ErrorCode", "src/error.rs", "serde(other)"),
+    ("ArgumentKind", "src/arguments.rs", "serde(other)"),
     ("TreeDiagnostic", "src/tree.rs", "serde(other)"),
     ("ActionName", "src/tree.rs", "fn known_actions"),
     ("ReloadReason", "src/reload.rs", "serde(other)"),
     ("ProcessOutcome", "src/reload.rs", "serde(other)"),
     ("UnappliedSetting", "src/reload.rs", "serde(other)"),
     ("RestartFailureKind", "src/reload.rs", "serde(other)"),
+    ("BuildCause", "src/perf.rs", "serde(other)"),
     ("ProcessFallback", "src/reload.rs", "serde(other)"),
     ("LogEntryKind", "src/log.rs", "serde(other)"),
 ];
@@ -785,8 +812,9 @@ fn the_additivity_check_refuses_a_removed_field_a_respelled_name_and_a_new_requi
 #[test]
 fn an_inspect_snapshot_keeps_its_wire_spelling() {
     use flui_protocol::{
-        geometry::LogicalRect, inspect::InspectField, inspect::InspectLevel, inspect::InspectNode,
-        inspect::InspectUnit, inspect::InspectValue,
+        geometry::LogicalRect, inspect::InspectField, inspect::InspectHandle,
+        inspect::InspectLevel, inspect::InspectNode, inspect::InspectReading,
+        inspect::InspectShown, inspect::InspectUnit, inspect::InspectValue, tree::Preorder,
     };
 
     let mut padding = InspectField::new(
@@ -801,11 +829,16 @@ fn an_inspect_snapshot_keeps_its_wire_spelling() {
     padding.unit = Some(InspectUnit::LogicalPx);
     let mut attached = InspectField::new("attached", InspectValue::Bool(true));
     attached.level = InspectLevel::Debug;
-    let mut text = InspectNode::new("r19", "RenderParagraph");
+    let handle = |name: &str| name.parse::<InspectHandle>().expect("a node of a tree");
+    let mut text = InspectNode::new(handle("r19"), "RenderParagraph");
     text.fields
         .push(InspectField::new("text", InspectValue::Str("Save".into())));
-    text.links.push("s4".into());
-    let mut root = InspectNode::new("r12", "RenderPadding");
+    text.links.push(handle("s4"));
+    let mut faded = InspectShown::new(LogicalRect::new(24.0, 24.0, 40.0, 16.0), 1);
+    faded.visible = Some(LogicalRect::new(24.0, 24.0, 40.0, 8.0));
+    faded.opacity = 0.5;
+    text.shown = Some(faded);
+    let mut root = InspectNode::new(handle("r12"), "RenderPadding");
     root.fields = vec![attached, padding];
     root.rect = Some(LogicalRect {
         x: 8.0,
@@ -813,39 +846,59 @@ fn an_inspect_snapshot_keeps_its_wire_spelling() {
         width: 344.0,
         height: 32.0,
     });
-    root.children.push(text);
     root.omitted_children = 2;
+    let mut cut_away = InspectShown::new(LogicalRect::new(16.0, 408.0, 344.0, 32.0), 0);
+    cut_away.visible = None;
+    root.shown = Some(cut_away);
 
-    let json = serde_json::to_value(&root).expect("a snapshot serializes");
+    let mut reading = InspectReading::default();
+    reading.nodes = Preorder::under(root, [Preorder::leaf(text)]);
+    reading.truncated = true;
+
+    let json = serde_json::to_value(&reading).expect("a snapshot serializes");
     assert_eq!(
         json,
         serde_json::json!({
-            "id": "r12",
-            "kind": "RenderPadding",
-            "fields": [
-                {"name": "attached", "value": {"type": "bool", "value": true}, "level": "debug"},
-                {
-                    "name": "padding",
-                    "value": {
-                        "type": "edge_insets",
-                        "value": {"top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0}
-                    },
-                    "unit": "logical_px"
-                }
-            ],
-            "rect": {"x": 8.0, "y": 8.0, "width": 344.0, "height": 32.0},
-            "children": [{
+            "nodes": [{
+                "id": "r12",
+                "depth": 0,
+                "kind": "RenderPadding",
+                "fields": [
+                    {"name": "attached", "value": {"type": "bool", "value": true}, "level": "debug"},
+                    {
+                        "name": "padding",
+                        "value": {
+                            "type": "edge_insets",
+                            "value": {"top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0}
+                        },
+                        "unit": "logical_px"
+                    }
+                ],
+                "rect": {"x": 8.0, "y": 8.0, "width": 344.0, "height": 32.0},
+                "shown": {
+                    "rect": {"x": 16.0, "y": 408.0, "width": 344.0, "height": 32.0},
+                    "order": 0
+                },
+                "omitted_children": 2
+            }, {
                 "id": "r19",
+                "depth": 1,
                 "kind": "RenderParagraph",
                 "fields": [{"name": "text", "value": {"type": "str", "value": "Save"}}],
+                "shown": {
+                    "rect": {"x": 24.0, "y": 24.0, "width": 40.0, "height": 16.0},
+                    "visible": {"x": 24.0, "y": 24.0, "width": 40.0, "height": 8.0},
+                    "opacity": 0.5,
+                    "order": 1
+                },
                 "links": ["s4"]
             }],
-            "omitted_children": 2
+            "truncated": true
         })
     );
     assert_eq!(
-        serde_json::from_value::<InspectNode>(json).expect("the spelling reads back"),
-        root
+        serde_json::from_value::<InspectReading>(json).expect("the spelling reads back"),
+        reading
     );
     let schema = serde_json::to_value(schemars::schema_for!(InspectNode))
         .expect("the snapshot has a JSON schema");

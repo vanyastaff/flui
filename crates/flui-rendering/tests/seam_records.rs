@@ -2,7 +2,6 @@
 //! `Paint` and `Semantics`, as `flui_rendering::testing::seam` prints them.
 
 use std::num::NonZeroU32;
-use std::rc::Rc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
@@ -18,6 +17,7 @@ use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRe
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::seam::{self, OWED_FACTS};
 use flui_rendering::testing::{
@@ -41,19 +41,19 @@ fn linked(decoy: bool) -> TreeNode {
     };
     column
         .child(
-            box_node(RenderLeaderLayer::new(first))
+            box_node(Mounted::new(RenderLeaderLayer::new(first)))
                 .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
         )
         .child(
-            box_node(RenderLeaderLayer::new(second))
+            box_node(Mounted::new(RenderLeaderLayer::new(second)))
                 .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
         )
         .child(
-            box_node(RenderFollowerLayer::new(second))
+            box_node(Mounted::new(RenderFollowerLayer::new(second)))
                 .child(box_node(RenderColoredBox::red(4.0, 4.0))),
         )
         .child(
-            box_node(RenderFollowerLayer::new(first))
+            box_node(Mounted::new(RenderFollowerLayer::new(first)))
                 .child(box_node(RenderColoredBox::red(4.0, 4.0))),
         )
 }
@@ -198,7 +198,7 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
             "`{name}` is laid out or owed, and only one"
         );
     }
-    for owed in ["needs_layout", "needs_paint", "needs_semantics"] {
+    for owed in ["needs_layout", "needs_paint"] {
         assert!(
             reported.contains(owed),
             "`{owed}` is a fact the tree reports"
@@ -241,12 +241,12 @@ fn named(line: &str) -> String {
 #[test]
 fn the_paint_record_names_boundaries_and_runs_by_their_lines() {
     let run = RenderTester::mount(
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderFlex::column())
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)))
                 .child(
-                    box_node(RenderOpacity::new(0.5)).child(
-                        box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderOpacity::new(0.5))).child(
+                        box_node(Mounted::new(RenderRepaintBoundary))
                             .child(box_node(RenderColoredBox::red(6.0, 6.0))),
                     ),
                 ),
@@ -394,6 +394,34 @@ fn an_image_command_names_its_image_by_size_and_pixels() {
     );
 }
 
+/// A command that draws a `KTX 2.0` image names it by its size and a digest of its format and
+/// blocks: equal blocks in another allocation print the same line, and one changed block or
+/// the same blocks in another format print another.
+///
+/// Red-check: leave the blocks out of the digest and the changed block prints the same line;
+/// leave the format out and the other format does.
+#[test]
+fn a_ktx2_image_command_names_its_image_by_size_format_and_blocks() {
+    use flui_painting::paint::{Ktx2Format, Ktx2Image};
+
+    let image = |format: Ktx2Format, block: u8| {
+        let blocks = [block; 8].repeat(4);
+        let encoded = Ktx2Image::encode(format, 8, 8, &[blocks]).expect("encodes");
+        Image::from_ktx2_bytes(&encoded).expect("parses")
+    };
+    let lines = command_lines(&image_list(&image(Ktx2Format::Bc1RgbaUnorm, 1)));
+    let again = command_lines(&image_list(&image(Ktx2Format::Bc1RgbaUnorm, 1)));
+    let changed = command_lines(&image_list(&image(Ktx2Format::Bc1RgbaUnorm, 2)));
+    let reformatted = command_lines(&image_list(&image(Ktx2Format::Bc1RgbaSrgb, 1)));
+    assert_eq!(lines.len(), 6, "a line a command");
+    assert_eq!(lines, again, "the same blocks are the same image");
+    for (index, line) in lines.iter().enumerate() {
+        assert!(line.contains("image: 8x8 #"), "{line}");
+        assert_ne!(line, &changed[index], "another block is another image");
+        assert_ne!(line, &reformatted[index], "another format is another image");
+    }
+}
+
 /// A list drawing the textures of these ids, in order.
 fn texture_list(ids: [u64; 3]) -> DisplayList {
     let dst = Rect::from_origin_size(Point::ZERO, Size::new(32.0, 32.0));
@@ -433,7 +461,7 @@ fn a_texture_command_names_its_texture_by_where_it_was_met() {
 /// A column of a leader and of boxes that show the textures of these ids, in order.
 fn textured(ids: [u64; 3]) -> TreeNode {
     let column = box_node(RenderFlex::column()).child(
-        box_node(RenderLeaderLayer::new(LayerLink::new()))
+        box_node(Mounted::new(RenderLeaderLayer::new(LayerLink::new())))
             .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
     );
     ids.into_iter().fold(column, |column, id| {
@@ -497,11 +525,11 @@ fn a_texture_box_names_its_texture_by_where_it_was_met() {
 #[test]
 fn the_paint_record_says_what_the_tree_no_longer_holds() {
     let mut run = RenderTester::mount(
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderFlex::column())
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("painter"))
                 .child(
-                    box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderRepaintBoundary))
                         .label("boundary")
                         .child(box_node(RenderColoredBox::red(6.0, 6.0))),
                 ),
@@ -881,18 +909,27 @@ fn the_semantics_record_says_what_a_node_announces() {
     announced.set_position_in_set(3);
     announced.set_level(NonZeroU32::new(2).expect("2 is nonzero"));
     announced.set_multiselectable(true);
-    announced.add_action(SemanticsAction::Click, Rc::new(|_| {}));
-    announced.add_custom_action("Archive", Rc::new(|_| {}));
+    announced.add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
+    announced.add_custom_action(
+        "Archive",
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let mut blocked = SemanticsConfiguration::new();
     blocked.set_label("Blocked");
-    blocked.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    blocked.add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let annotated = || {
         let node = |config: &SemanticsConfiguration, blocks: bool| {
-            box_node(
+            box_node(Mounted::new(
                 RenderSemanticsAnnotations::from_configuration(config.clone())
                     .with_container(true)
                     .with_block_user_actions(blocks),
-            )
+            ))
             .child(box_node(RenderSizedBox::fixed(20.0, 10.0)))
         };
         box_node(RenderFlex::column())
@@ -907,7 +944,8 @@ fn the_semantics_record_says_what_a_node_announces() {
     let expected = [
         concat!(
             "SemanticsNode  rect=0,0 20x600  reveal_rect=0,0 20x600  clips_children=false",
-            "  role=none  label=none  value=none  hint=none  tooltip=none  placeholder=none",
+            "  role=none  label=none  value=none  hint=none  tooltip=none",
+            "  fallback_label=none  placeholder=none",
             "  heading_level=none  toggled=none  selected=none  expanded=none  enabled=none",
             "  read_only=none  focusable=none  focused=none  hidden=none  modal=none",
             "  required=none  busy=none  invalid=none  current=none  has_popup=none",
@@ -917,12 +955,12 @@ fn the_semantics_record_says_what_a_node_announces() {
             "  position_in_set=none  row_index=none  level=none  multiselectable=none",
             "  scroll_position=none  scroll_extent_min=none  scroll_extent_max=none",
             "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
-            "  custom_actions=[]  transform=none",
+            "  custom_actions=[]",
         ),
         concat!(
             "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false",
             "  role=button  label=\"Save\"  value=\"draft\"  hint=\"stores the draft\"",
-            "  tooltip=\"Save the draft\"  placeholder=\"untitled\"  heading_level=none",
+            "  tooltip=\"Save the draft\"  fallback_label=none  placeholder=\"untitled\"  heading_level=none",
             "  toggled=On  selected=true  expanded=false  enabled=none  read_only=none",
             "  focusable=none  focused=none  hidden=none  modal=none  required=none",
             "  busy=none  invalid=Grammar  current=Page  has_popup=Menu  auto_complete=List",
@@ -933,12 +971,12 @@ fn the_semantics_record_says_what_a_node_announces() {
             "  multiselectable=true  scroll_position=none  scroll_extent_min=none",
             "  scroll_extent_max=none  blocks_previous_siblings=false",
             "  makes_document_selections=false  actions=[click, customAction]",
-            "  custom_actions=[\"Archive\"]  transform=none",
+            "  custom_actions=[\"Archive\"]",
         ),
         concat!(
             "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false",
             "  role=none  label=\"Blocked\"  value=none  hint=none  tooltip=none",
-            "  placeholder=none  heading_level=none  toggled=none  selected=none",
+            "  fallback_label=none  placeholder=none  heading_level=none  toggled=none  selected=none",
             "  expanded=none  enabled=none  read_only=none  focusable=none  focused=none",
             "  hidden=none  modal=none  required=none  busy=none  invalid=none",
             "  current=none  has_popup=none  auto_complete=none  orientation=none",
@@ -948,7 +986,7 @@ fn the_semantics_record_says_what_a_node_announces() {
             "  row_index=none  level=none  multiselectable=none  scroll_position=none",
             "  scroll_extent_min=none  scroll_extent_max=none",
             "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
-            "  custom_actions=[]  transform=none",
+            "  custom_actions=[]",
         ),
     ];
     assert_eq!(record.lines().collect::<Vec<&str>>(), expected);

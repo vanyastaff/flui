@@ -5,13 +5,16 @@
 use std::ops::Range;
 
 use crate::typography::{
-    LineMetrics, TextBox, TextDecoration, TextLineLayout, TextPosition, TextRange,
+    LineMetrics, TextBox, TextDecoration, TextLineBounds, TextLineLayout, TextPosition, TextRange,
 };
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Offset, Rect};
 
-use super::decoration::{self, Drawn, Pass};
-use super::{TextLayoutCache, TextPainter};
-use crate::Canvas;
+use super::decoration::{self, Drawn, Fills, Pass};
+use super::footprint::Footprint;
+use super::{TextLayoutCache, TextPainter, built_once};
+use crate::canvas::Canvas;
+use crate::display_list::PlacedFills;
+use crate::text_layout::drawn_fill;
 
 impl TextPainter {
     /// The cached layout a cursor query reads.
@@ -21,7 +24,7 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been called.
     #[expect(clippy::panic, reason = "documented precondition: layout() runs first")]
     fn laid_out(&self, query: &str) -> &TextLayoutCache {
-        self.layout_cache.current().unwrap_or_else(|| {
+        self.layout_cache.as_ref().unwrap_or_else(|| {
             panic!(
                 "BUG: TextPainter::layout() must be called before {query}() — it reads the cached \
                  layout that layout() populates"
@@ -41,7 +44,8 @@ impl TextPainter {
     /// boundary), [`TextAffinity::Downstream`](crate::typography::TextAffinity)
     /// takes the side after it and `Upstream` the side before; after a hard
     /// break the caret starts the next line. An offset past the kept text
-    /// (dropped lines, an ellipsis) answers the kept text's end.
+    /// (dropped lines) answers the kept text's end, and one in the text an ellipsis
+    /// stands for a place in the ellipsis.
     ///
     /// # Panics
     ///
@@ -64,6 +68,44 @@ impl TextPainter {
     pub fn position_for_offset(&self, offset: Offset<f64>) -> TextPosition {
         let cache = self.laid_out("position_for_offset");
         cache.layout.position_at(offset)
+    }
+
+    /// The line the caret at `position` is painted on: at a soft wrap the one
+    /// that ends there upstream and the one that starts there downstream.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    #[must_use]
+    pub fn line_of(&self, position: TextPosition) -> usize {
+        self.laid_out("line_of").layout.line_of(position)
+    }
+
+    /// Where line `line` is and which text it holds, `None` past the last
+    /// one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    #[must_use]
+    pub fn line_bounds(&self, line: usize) -> Option<TextLineBounds> {
+        self.laid_out("line_bounds").layout.line_bounds(line)
+    }
+
+    /// The lines whose boxes reach into `top..bottom` of the painted box:
+    /// what a viewport over the text shows.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    #[must_use]
+    pub fn lines_between(&self, top: f64, bottom: f64) -> Range<usize> {
+        self.laid_out("lines_between")
+            .layout
+            .lines_between(top, bottom)
     }
 
     /// Returns metrics for each kept line of the laid out text.
@@ -105,6 +147,20 @@ impl TextPainter {
         cache.layout.boxes(TextRange::new(start, end))
     }
 
+    /// The ranges of the text an ellipsis stands for, in order: none where all of it
+    /// is laid out, one for each line that is cut.
+    ///
+    /// What the edge of a box clips is laid out, and is in none, and neither is what
+    /// `max_lines` drops where no ellipsis stands for it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    pub fn hidden_text(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.laid_out("hidden_text").layout.hidden_text()
+    }
+
     /// Returns the word boundary at the given text position.
     ///
     /// # Panics
@@ -119,6 +175,22 @@ impl TextPainter {
     }
 
     // ===== Painting =====
+
+    /// The rect, from the text's top left, that [`paint`](Self::paint) stays in: its box and the
+    /// ink its glyphs put outside it. It is read off the lines, and nothing is built for it.
+    ///
+    /// `None` before a layout and where only the painting tells: a span has a background, a
+    /// shadow or a decoration, a line is cut or was taken over from a layout at another width, or
+    /// a face gives no bounds.
+    #[must_use]
+    pub fn ink_bounds(&self) -> Option<Rect<f64>> {
+        let cache = self.layout_cache.as_ref()?;
+        if cache.decor.is_some() || !cache.layout.knows_ink() {
+            return None;
+        }
+        let outline = Footprint::of(&cache.layout).glyphs_at(Offset::ZERO)?;
+        outline.extent.covering_rect()
+    }
 
     /// Paints the text onto the canvas at the given offset: each span's
     /// background, then the shadows spans cast in list order, then the
@@ -137,10 +209,10 @@ impl TextPainter {
     /// Paints the text as [`paint`](Self::paint) does, and draws each
     /// decoration of `ranges` along the bytes of its range as though their
     /// span were styled with it: where the font puts its lines, in the
-    /// colour of the glyphs it runs along unless it names its own, and in the
+    /// fill of the glyphs it runs along unless it names a colour, and in the
     /// same order (ADR-0310 §5). An input method's composing region is drawn
     /// this way. A range's decoration is drawn beside any its span already
-    /// has; the ellipsis is not in any range.
+    /// has, and along an ellipsis that stands for some of the range.
     ///
     /// # Panics
     ///
@@ -167,17 +239,15 @@ impl TextPainter {
 
         let cache = self
             .layout_cache
-            .current()
+            .as_ref()
             .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
 
-        let color = text
-            .style()
-            .and_then(crate::text_layout::paint_color)
-            .unwrap_or(crate::styling::Color::BLACK);
+        let fill = drawn_fill(text.style(), || cache.layout.box_of_text());
         let mut stretches = std::borrow::Cow::Borrowed(&[][..]);
         if let Some(decor) = &cache.decor {
-            decor.paint_backgrounds_and_shadows(canvas, &cache.layout, offset);
-            stretches = decor.decorated(&cache.layout, color);
+            decor.paint_backgrounds(canvas, &cache.layout, offset);
+            decor.paint_shadows(canvas, &cache.layout, offset);
+            stretches = decor.decorated(&cache.layout, &cache.fills, &fill);
         }
         for (range, decoration) in ranges {
             if range.is_empty() || decoration.is_none() {
@@ -186,14 +256,34 @@ impl TextPainter {
             stretches
                 .to_mut()
                 .extend(cache.layout.decorated_stretches(&|site| {
-                    site.text_byte.filter(|byte| range.contains(byte))?;
-                    Drawn::of(*decoration, site.glyph, color)
+                    let drawn = Drawn::of(*decoration, site.span, &cache.fills, &fill);
+                    drawn.filter(|_| site.is_in(range))
                 }));
         }
-        decoration::draw(canvas, &stretches, offset, Pass::UnderGlyphs);
+        let spans = if stretches
+            .iter()
+            .any(|stretch| stretch.value.takes_a_spans_gradient())
+        {
+            cache.fills.placed(&cache.layout)
+        } else {
+            PlacedFills::default()
+        };
+        let fills = Fills {
+            root: &fill,
+            spans,
+            at: offset,
+        };
+        decoration::draw(canvas, &stretches, &fills, offset, Pass::UnderGlyphs);
         // The very paragraph this painter measured: what the engine
-        // rasterises is, by identity, what was laid out.
-        canvas.draw_paragraph(&cache.paragraph, offset, color);
-        decoration::draw(canvas, &stretches, offset, Pass::OverGlyphs);
+        // rasterises is, by identity, what was laid out. Its glyphs are
+        // collected for a drawing alone.
+        canvas.draw_or_measure(
+            || Footprint::of(&cache.layout).glyphs_at(offset),
+            |canvas| {
+                let painted = built_once(&cache.paragraph, || cache.layout.painted(&cache.fills));
+                canvas.draw_paragraph(painted, offset, fill.clone());
+            },
+        );
+        decoration::draw(canvas, &stretches, &fills, offset, Pass::OverGlyphs);
     }
 }

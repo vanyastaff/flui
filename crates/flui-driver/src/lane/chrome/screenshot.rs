@@ -1,4 +1,4 @@
-//! A screenshot Chrome answered (`browsingContext.captureScreenshot`: base64 of a PNG) as an
+//! A screenshot Chrome answered (`Page.captureScreenshot`: base64 of a PNG) as an
 //! image.
 //!
 //! What the browser sends is untrusted, so every size is checked before the work it would cost:

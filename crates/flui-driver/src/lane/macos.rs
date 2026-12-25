@@ -1,23 +1,29 @@
 //! The macOS lane: real input into an app on the user's desktop, what the accessibility API shows
 //! of it, and the window server's capture of its window.
 //!
-//! - **Input.** Quartz events posted to the app's process (`CGEventPostToPid`), each from a
-//!   private event source carrying the lane's tag ([`activity::LANE_TAG`]): the mouse and its
+//! - **Input.** Quartz events, each from a private event source carrying the lane's tag
+//!   ([`activity::LANE_TAG`]). The mouse and its wheel go into the session (`CGEventPost`), where
+//!   the window server gives them to the window under the point and moves the pointer. Keys go to
+//!   the app's process (`CGEventPostToPid`), but for the repeats of a held key and the release
+//!   after them, which go into the session too ([`held::Keystroke::ReleaseRepeated`]): macOS 27
+//!   gives an app no repeat posted to its process. The lane sends the mouse and its
 //!   wheel ([`mod@pointer`], a scroll counted in points), keys with the character they type, and
 //!   text as Unicode runs ([`keys::text_strokes`]). Touch has no Quartz event, and FLUI's AppKit
 //!   host reads a pen's tablet events as the mouse, so neither is sent. Positions are global
 //!   display points; the lane posts inside the device pixel the driver aimed at and inside the
 //!   window, on every display ([`screen`]). An input-method composition goes through the app's own
-//!   input path (`input.inject`). A pause is waited out whole, watching the guard as it waits.
+//!   input path (`input.inject`).
 //! - **One path for keys.** A key event and typed text alike become keystrokes planned against
 //!   what the lane holds ([`held`]): the system-shortcut rule reads those strokes before a
 //!   sequence, and the lane posts them, reading the desktop again before each one. Every event
 //!   carries the modifiers the lane holds as its flags.
 //! - **Safety.** Before every event, and every keystroke, the rules of [`safety`] are read again:
-//!   the window is there and in front with its app taking the keys, the point reaches it, nothing
-//!   physical is held; before a sequence, `Lane::check` refuses a key the lane has no code for, a
-//!   device or button it does not send, a shortcut the system takes, and a run the system has not
-//!   permitted (Accessibility). What the lane pressed is released on every exit.
+//!   the window is there and in front with its app taking the keys, nothing physical is held, and it
+//!   is under the point a move, a press or a turn of the wheel goes to; each of them but a drag also asks
+//!   that it is where the lane located it, and a release goes out whatever covers its point. Before
+//!   a sequence, `Lane::check` refuses a key the lane has no code for, a device or button it does
+//!   not send, a shortcut the system takes, and a run the system has not permitted (Accessibility).
+//!   What the lane pressed is released on every exit.
 //! - **Permissions.** Posting events needs Accessibility, the guard's tap Input Monitoring, a
 //!   capture Screen Recording ([`safety::Permission`]): the lane asks the system before each
 //!   event, release and read that needs one ([`safety::permitted`]), since the person can take one
@@ -28,7 +34,7 @@
 //!   back into runs contained ([`callback`]).
 //! - **Reading.** [`roles`] is the role table the accessibility API is read against; the lane
 //!   projects the window's accessibility tree onto the wire's nodes (`Lane::read_tree`) through
-//!   the bounded walk of `lane::walk`, the window frame's own controls left out
+//!   the bounded walk of `lane::walk`, the window frame's own controls and its title left out
 //!   ([`frame`]), and presses an element by its identifier (`Lane::invoke`, `AXPress`), answered
 //!   as [`press::pressed`] says.
 //! - **Capture.** ScreenCaptureKit's capture of the window alone, from macOS 14 (`capture`).
@@ -41,6 +47,7 @@
 pub mod activity;
 pub mod callback;
 pub mod frame;
+pub mod front;
 pub mod held;
 pub mod keys;
 pub mod pointer;
@@ -108,8 +115,9 @@ mod lane {
     use flui_protocol::session::{Isolation, Placement};
     use flui_protocol::tree::Tree;
 
+    use super::front::{self, Front};
     use super::guard::MacosGuard;
-    use super::held::{HeldKeys, KeyInput};
+    use super::held::{HeldKeys, KeyInput, Keystroke};
     use super::keys::{self, KeyName};
     use super::pointer::{Point, Pointer, Step, Wheel};
     use super::safety::{self, Desk, Landing, Permission, Refusal};
@@ -117,15 +125,19 @@ mod lane {
     use super::{ax, capture, quartz};
     use crate::coordinates::{DevicePoint, WindowGeometry};
     use crate::error::{Error, Result};
-    use crate::lane::pacing::slices;
+    use crate::lane::aim;
     use crate::lane::{
         AccessibilityApi, ActingInput, ActivityGuard, Delivered, Lane, LaneCapabilities,
-        PositionFidelity,
+        PositionFidelity, undisturbed, uninterrupted,
     };
     use crate::steps::OsEvent;
 
-    /// How long the lane waits for the app it brought to the front to be there.
-    const ACTIVATE_WITHIN: Duration = Duration::from_secs(1);
+    /// Between two looks at a desktop the lane waits on.
+    const MOMENT: Duration = Duration::from_millis(20);
+
+    /// How long a repeat of a held key goes before the lane sends anything else. The system drops a
+    /// repeat that another event stands behind when the app comes to read it; an idle app needed 10 ms.
+    const REPEAT_APART: Duration = Duration::from_millis(30);
 
     /// The window the lane sends to: its number, its frame and the content and scale the app
     /// reports.
@@ -157,12 +169,11 @@ mod lane {
         at: Point,
     }
 
-    /// One pointer event as the lane plans it: its step, and where it lands when the event names
-    /// a point (a press or a release lands where the pointer last went).
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    struct PointerStep {
-        step: Step,
-        aim: Option<Aim>,
+    /// Waits until the app has had [`REPEAT_APART`] to read the repeat that went out at `posted`.
+    fn repeat_read(posted: Option<Instant>) {
+        if let Some(posted) = posted {
+            std::thread::sleep(REPEAT_APART.saturating_sub(posted.elapsed()));
+        }
     }
 
     /// The macOS lane for the app whose process is `pid`: see the [module docs](super).
@@ -174,6 +185,8 @@ mod lane {
         keys: HeldKeys,
         pointer: Pointer,
         wheel: Wheel,
+        /// When the last repeat of a key went out.
+        repeated: Option<Instant>,
     }
 
     impl MacosLane {
@@ -195,11 +208,12 @@ mod lane {
                 keys: HeldKeys::new(),
                 pointer: Pointer::new(),
                 wheel: Wheel::new(),
+                repeated: None,
             })
         }
 
         /// The app's window `placement` describes, among the process's ordinary windows.
-        fn find(&mut self, placement: &Placement) -> Result<Target> {
+        fn find(&self, placement: &Placement) -> Result<Target> {
             let windows = quartz::windows(false)?;
             let found: Vec<&WindowInfo> = windows
                 .iter()
@@ -210,16 +224,12 @@ mod lane {
                 })
                 .collect();
             match found.as_slice() {
-                [window] => {
-                    let target = Target {
-                        number: window.number,
-                        frame: window.bounds,
-                        size: placement.size,
-                        scale: placement.scale,
-                    };
-                    self.target = Some(target);
-                    Ok(target)
-                }
+                [window] => Ok(Target {
+                    number: window.number,
+                    frame: window.bounds,
+                    size: placement.size,
+                    scale: placement.scale,
+                }),
                 [] => Err(Error::not_found(format!(
                     "process {} shows no window of {} x {}",
                     self.pid, placement.size.width, placement.size.height
@@ -235,6 +245,51 @@ mod lane {
             }
         }
 
+        /// The app's window `placement` describes, where it stands, which is the lane's target from now on. A
+        /// window where the lane left it is taken to stand; one found elsewhere may be on its way
+        /// ([`front::standing`]).
+        fn locate(&mut self, placement: &Placement) -> Result<Target> {
+            let mut target = self.find(placement)?;
+            if self.target != Some(target) {
+                let began = Instant::now();
+                let rest = || {
+                    // No guard listens yet: it is armed for the events, after the window is located.
+                    undisturbed(safety::LANE, None)?;
+                    std::thread::sleep(MOMENT);
+                    Ok(began.elapsed())
+                };
+                target = front::standing(|| self.find(placement), rest)?;
+                self.target = Some(target);
+            }
+            Ok(target)
+        }
+
+        /// The windows on the screen once the lane's window stands still, for an event with a point: one brought
+        /// to the front from another space arrives there with it. `on_screen` lists them as they were.
+        fn arrived(
+            &mut self,
+            target: Target,
+            on_screen: Vec<WindowInfo>,
+        ) -> Result<Vec<WindowInfo>> {
+            let frame = |windows: &[WindowInfo]| {
+                let window = windows.iter().find(|window| window.number == target.number);
+                window.map(|window| window.bounds)
+            };
+            if frame(&on_screen) == Some(target.frame) {
+                return Ok(on_screen);
+            }
+            let began = Instant::now();
+            let _stands = front::standing(
+                || Ok(frame(&quartz::windows(true)?)),
+                || {
+                    undisturbed(safety::LANE, Some(&mut self.guard))?;
+                    std::thread::sleep(MOMENT);
+                    Ok(began.elapsed())
+                },
+            )?;
+            quartz::windows(true)
+        }
+
         fn target(&self) -> Result<Target> {
             self.target.ok_or_else(|| {
                 quartz::lane_error(
@@ -243,55 +298,54 @@ mod lane {
             })
         }
 
-        /// The desktop as the next event finds it, the app brought to the front once when
-        /// another window is there.
-        fn desk(&self, target: Target) -> Result<(Desk, Vec<WindowInfo>)> {
-            let mut desk = Desk::quiet();
-            desk.window_alive = quartz::windows(false)?
-                .iter()
-                .any(|window| window.number == target.number && window.pid == self.pid);
-            let mut on_screen = quartz::windows(true)?;
-            let in_front = |windows: &[WindowInfo]| {
-                screen::front_window(windows).is_some_and(|front| front.number == target.number)
-                    && ax::focused_pid() == Some(self.pid)
+        /// The safety rules over the desktop as it is now, for an event landing at `aim`, after
+        /// the permission posting needs: the person can take it back mid-run, and an event posted
+        /// without it is dropped with no word. The app is brought to the front where something is ahead of
+        /// it, and a person who used the desktop meanwhile keeps it.
+        fn checked(&mut self, target: Target, aim: Option<Aim>) -> Result<()> {
+            Self::permitted(Permission::Accessibility)?;
+            let mut way = WayToTheFront {
+                pid: self.pid,
+                target,
+                guard: &mut self.guard,
+                on_screen: Vec::new(),
+                began: Instant::now(),
             };
-            if desk.window_alive && !in_front(&on_screen) {
-                // The window server activates an app asynchronously: the order is read again
-                // until the app is in front or the wait is over.
-                ax::bring_to_front(self.pid, target.frame);
-                let deadline = Instant::now() + ACTIVATE_WITHIN;
-                loop {
-                    on_screen = quartz::windows(true)?;
-                    if in_front(&on_screen) || Instant::now() >= deadline {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
+            let front = front::come(&mut way)?;
+            let mut on_screen = way.on_screen;
+            // A drag may move the window itself: it is not waited for with the button down.
+            if aim.is_some() && front == Front::Ours && self.pointer.buttons() == 0 {
+                on_screen = self.arrived(target, on_screen)?;
             }
-            desk.in_front = in_front(&on_screen);
-            desk.foreground = screen::front_window(&on_screen).map(WindowInfo::describe);
             let (buttons, modifiers, other_key) = quartz::physical();
+            let mut desk = Desk::quiet();
+            desk.front = front;
             desk.buttons = buttons;
             desk.modifiers = modifiers;
             desk.other_key = other_key;
-            Ok((desk, on_screen))
+            let landing = aim.map(|aim| {
+                let window = (self.pid, target.number);
+                let reached = screen::reaches(&on_screen, window, aim.at, || ax::hit_pid(aim.at));
+                Landing::new(aim.device, reached.is_ok(), reached.err().flatten())
+            });
+            safety::check_event(&desk, landing.as_ref()).map_err(Refusal::into_error)?;
+            uninterrupted(safety::LANE, &mut self.guard)
         }
 
-        /// The safety rules over the desktop as it is now, for an event landing at `aim`, after
-        /// the permission posting needs: the person can take it back mid-run, and an event posted
-        /// without it is dropped with no word.
-        fn checked(&self, target: Target, aim: Option<Aim>) -> Result<()> {
-            Self::permitted(Permission::Accessibility)?;
-            let (desk, on_screen) = self.desk(target)?;
-            let landing = aim.map(|aim| {
-                let under = screen::window_at(&on_screen, aim.at);
-                Landing::new(
-                    aim.device,
-                    under.is_some_and(|window| window.number == target.number),
-                    under.map(WindowInfo::describe),
-                )
-            });
-            safety::check_event(&desk, landing.as_ref()).map_err(Refusal::into_error)
+        /// The checks of a press, a turn of the wheel or a move with no button held that lands at
+        /// `aim`: those of every event, and the window where the lane located it. They may bring it
+        /// to the front, so where it stands is read after them.
+        fn admits(&mut self, target: Target, aim: Aim) -> Result<()> {
+            self.checked(target, Some(aim))?;
+            let on_screen = quartz::windows(true)?;
+            let now = on_screen
+                .iter()
+                .find(|window| window.number == target.number)
+                .ok_or_else(|| {
+                    Error::busy("the app's window left the screen since the lane located it")
+                })?;
+            aim::unmoved(target.frame, now.bounds)?;
+            uninterrupted(safety::LANE, &mut self.guard)
         }
 
         /// The key event or text `event` is, its key resolved.
@@ -350,48 +404,51 @@ mod lane {
                 self.keys.deliver(stroke, delivered, |stroke, flags| {
                     quartz::keystroke(pid, stroke, flags)
                 })?;
+                if matches!(stroke, Keystroke::Repeat(..)) {
+                    self.repeated = Some(Instant::now());
+                }
             }
             Ok(())
         }
 
-        /// The step a pointer `event` is, and where it lands: a move where it goes, a press or a
-        /// release where the pointer last went.
-        fn step_of(&self, target: Target, event: &OsEvent) -> Result<Option<PointerStep>> {
+        /// The step a pointer `event` is, and where it lands.
+        fn step_of(target: Target, event: &OsEvent) -> Result<Option<(Step, Aim)>> {
+            let aim = |device: DevicePoint| -> Result<Aim> {
+                let at = target.points_of(device)?;
+                Ok(Aim { device, at })
+            };
             Ok(match event {
                 OsEvent::PointerMove { device, to, .. } => {
-                    let at = target.points_of(*to)?;
-                    Some(PointerStep {
-                        step: Step::Move {
-                            device: *device,
-                            to: at,
-                        },
-                        aim: Some(Aim { device: *to, at }),
-                    })
+                    let aim = aim(*to)?;
+                    let step = Step::Move {
+                        device: *device,
+                        to: aim.at,
+                    };
+                    Some((step, aim))
                 }
-                OsEvent::PointerDown { device, button, .. } => Some(PointerStep {
-                    step: Step::Down {
+                OsEvent::PointerDown {
+                    device, button, at, ..
+                } => {
+                    let aim = aim(*at)?;
+                    let step = Step::Down {
                         device: *device,
                         button: *button,
-                    },
-                    aim: self.aim_of(target),
-                }),
-                OsEvent::PointerUp { device, button, .. } => Some(PointerStep {
-                    step: Step::Up {
+                        at: aim.at,
+                    };
+                    Some((step, aim))
+                }
+                OsEvent::PointerUp {
+                    device, button, at, ..
+                } => {
+                    let aim = aim(*at)?;
+                    let step = Step::Up {
                         device: *device,
                         button: *button,
-                    },
-                    aim: self.aim_of(target),
-                }),
+                        at: aim.at,
+                    };
+                    Some((step, aim))
+                }
                 _ => None,
-            })
-        }
-
-        /// Where a press or release lands: where the mouse last went.
-        fn aim_of(&self, target: Target) -> Option<Aim> {
-            let at = self.pointer.position()?;
-            Some(Aim {
-                device: screen::device_of(at, target.scale)?,
-                at,
             })
         }
 
@@ -410,54 +467,89 @@ mod lane {
             } = event
             {
                 let point = target.points_of(*at)?;
-                self.checked(
+                self.admits(
                     target,
-                    Some(Aim {
+                    Aim {
                         device: *at,
                         at: point,
-                    }),
+                    },
                 )?;
                 // The carry moves only once the turn went out; a turn of no whole point posts
                 // nothing and keeps its part of a point for the next.
                 let mut wheel = self.wheel;
                 let (vertical, horizontal) = wheel.turn(*delta_x, *delta_y, target.scale)?;
                 if vertical != 0 || horizontal != 0 {
-                    let (pid, flags) = (self.pid, self.keys.flags());
+                    let flags = self.keys.flags();
                     delivered.send(&ActingInput, || {
-                        quartz::scroll(pid, point, vertical, horizontal, flags)
+                        quartz::scroll(point, vertical, horizontal, flags)
                     })?;
                 }
                 self.wheel = wheel;
                 return Ok(());
             }
-            let Some(PointerStep { step, aim }) = self.step_of(target, event)? else {
+            let Some((step, aim)) = Self::step_of(target, event)? else {
                 return Ok(());
             };
             let events = self.pointer.plan(step)?;
-            self.checked(target, aim)?;
-            let (pid, flags) = (self.pid, self.keys.flags());
-            self.pointer
-                .deliver(&events, delivered, |event| quartz::mouse(pid, event, flags))
-        }
-
-        /// Wait out `pause` whole, looking at the guard between slices: the person's input ends
-        /// the run before the next event, never a pause cut short.
-        fn pause(&mut self, pause: Duration) -> Result<()> {
-            for slice in slices(pause) {
-                if let Some(foreign) = self.guard.foreign_input() {
-                    return Err(Error::InterruptedByUser {
-                        lane: safety::LANE.to_owned(),
-                        event: foreign.description,
-                    });
-                }
-                std::thread::sleep(slice);
+            match step {
+                Step::Down { .. } => self.admits(target, aim)?,
+                // Held back by the desktop's checks, a release would leave the app with the button
+                // down; one posted without the permission is dropped with no word.
+                Step::Up { .. } => Self::permitted(Permission::Accessibility)?,
+                Step::Move { .. } if self.pointer.buttons() == 0 => self.admits(target, aim)?,
+                Step::Move { .. } => self.checked(target, Some(aim))?,
             }
-            Ok(())
+            let flags = self.keys.flags();
+            self.pointer
+                .deliver(&events, delivered, |event| quartz::mouse(event, flags))
         }
 
         /// Refuse a call that needs `permission` when the system has not granted it.
         fn permitted(permission: Permission) -> Result<()> {
             safety::permitted(permission, quartz::granted(permission)).map_err(Refusal::into_error)
+        }
+    }
+
+    /// The desktop while the app is brought to its front.
+    struct WayToTheFront<'a> {
+        pid: i32,
+        target: Target,
+        guard: &'a mut MacosGuard,
+        /// The windows on the screen, as the last look found them.
+        on_screen: Vec<WindowInfo>,
+        began: Instant,
+    }
+
+    impl front::Desktop for WayToTheFront<'_> {
+        fn look(&mut self) -> Result<Front> {
+            let window = (self.pid, self.target.number);
+            let is_there = quartz::windows(false)?
+                .iter()
+                .any(|shown| (shown.pid, shown.number) == window);
+            if !is_there {
+                return Ok(Front::WindowGone);
+            }
+            self.on_screen = quartz::windows(true)?;
+            let front = screen::front_window(&self.on_screen);
+            let is_active = || ax::is_active(self.pid);
+            let ahead = front::ahead(window, front, ax::focused_pid(), is_active);
+            Ok(ahead.map_or(Front::Ours, Front::Behind))
+        }
+
+        fn undisturbed(&mut self) -> Result<()> {
+            undisturbed(safety::LANE, Some(&mut *self.guard))
+        }
+
+        fn ask(&mut self) {
+            ax::bring_to_front(self.pid, self.target.frame);
+        }
+
+        fn rest(&mut self) {
+            std::thread::sleep(MOMENT);
+        }
+
+        fn waited(&self) -> Duration {
+            self.began.elapsed()
         }
     }
 
@@ -483,7 +575,7 @@ mod lane {
         }
 
         fn locate_window(&mut self, placement: &Placement) -> Result<WindowGeometry> {
-            let target = self.find(placement)?;
+            let target = self.locate(placement)?;
             Ok(screen::window_geometry(
                 screen::content_origin(target.frame, target.size),
                 target.size,
@@ -504,15 +596,17 @@ mod lane {
                 let step = match event {
                     OsEvent::PointerMove { device, .. } => Some(Step::Move {
                         device: *device,
-                        to: Point::new(0.0, 0.0),
+                        to: Point::default(),
                     }),
                     OsEvent::PointerDown { device, button, .. } => Some(Step::Down {
                         device: *device,
                         button: *button,
+                        at: Point::default(),
                     }),
                     OsEvent::PointerUp { device, button, .. } => Some(Step::Up {
                         device: *device,
                         button: *button,
+                        at: Point::default(),
                     }),
                     _ => None,
                 };
@@ -540,10 +634,13 @@ mod lane {
             if matches!(event, OsEvent::Composition(_)) {
                 return Err(crate::lane::no_composition(self.name()));
             }
-            if let OsEvent::Pause(duration) = event {
-                return self.pause(*duration);
+            // `send_guarded` waits it out.
+            if matches!(event, OsEvent::Pause(_)) {
+                return Ok(());
             }
             let target = self.target()?;
+            // Whatever comes next, a mouse event too, would drop a repeat still unread.
+            repeat_read(self.repeated.take());
             if let Some(input) = Self::key_input(event)? {
                 return self.type_keys(target, &input, delivered);
             }
@@ -554,6 +651,7 @@ mod lane {
             // A release without Accessibility would be dropped with no word: it is refused, and
             // what it would have released stays held and is named (`Error::ReleaseFailed`).
             let pid = self.pid;
+            repeat_read(self.repeated.take());
             super::release_held(
                 &mut self.keys,
                 &mut self.pointer,
@@ -563,16 +661,16 @@ mod lane {
                 },
                 |event, flags| {
                     Self::permitted(Permission::Accessibility)?;
-                    quartz::mouse(pid, event, flags)
+                    quartz::mouse(event, flags)
                 },
             )
         }
 
         fn read_tree(&mut self, placement: &Placement, _app: &Tree) -> Result<Tree> {
             Self::permitted(Permission::Accessibility)?;
-            let target = self.find(placement)?;
+            let target = self.locate(placement)?;
             let mut tree = ax::read(self.pid, target.frame, target.scale)?;
-            if let Some(root) = tree.roots.first_mut() {
+            if let Some(root) = tree.nodes.iter_mut().next() {
                 root.window = Some(placement.window);
             }
             Ok(tree)
@@ -580,12 +678,12 @@ mod lane {
 
         fn invoke(&mut self, placement: &Placement, identifier: &str, _app: &Tree) -> Result<()> {
             Self::permitted(Permission::Accessibility)?;
-            let target = self.find(placement)?;
+            let target = self.locate(placement)?;
             ax::press(self.pid, target.frame, target.scale, identifier)
         }
 
         fn capture_window(&mut self, placement: &Placement) -> Result<crate::pixels::Image> {
-            let target = self.find(placement)?;
+            let target = self.locate(placement)?;
             capture::capture(target.number, target.frame, target.size, target.scale)
         }
     }

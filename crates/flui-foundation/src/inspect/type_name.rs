@@ -11,6 +11,17 @@ pub fn kind_of(type_name: &'static str) -> &'static str {
     head.rsplit("::").next().unwrap_or(head)
 }
 
+/// The module `type_name` spells: what stands before its last path segment, without type
+/// arguments.
+///
+/// `flui_widgets::basic::Padding` is in `flui_widgets::basic`, `a::Builder<b::C>` in `a`, and a
+/// name with no path is in none: `""`.
+#[must_use]
+pub fn module_of(type_name: &'static str) -> &'static str {
+    let head = type_name.find('<').map_or(type_name, |at| &type_name[..at]);
+    head.rsplit_once("::").map_or("", |(module, _)| module)
+}
+
 /// Calls `args` with each type argument `type_name` spells, in order, as written.
 ///
 /// `a::Builder<b::C, d::E<f::G>>` yields `b::C` and `d::E<f::G>`; a name with no type

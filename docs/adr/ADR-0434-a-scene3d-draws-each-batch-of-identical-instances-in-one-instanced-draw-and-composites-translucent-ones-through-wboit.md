@@ -5,7 +5,7 @@
 - **Supersedes:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   §3 only (per-instance uniforms at dynamic offsets, a bind group per material created each frame)
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
-  (the scene's `RenderGraph` and `CardScene3d`'s WBOIT), [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+  (the scene's `RenderGraph` and `CardScene3d`'s WBOIT), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (the 3D pipelines are one entry of the prebuilt set), [ADR-0404](ADR-0404-the-webs-webgl2-fallback-is-a-feature-an-application-names.md)
   (WebGL2 behind `webgl2`)
 - **Sources:** Bevy 0.16 release notes, "GPU-Driven Rendering" (mesh input uniforms in a storage
@@ -39,7 +39,7 @@ the GPU on every backend FLUI supports, WebGL2 included?
 - Draw count tracks distinct `(mesh, material)` pairs, not instances.
 - The translucent result does not depend on instance order, and reuses the WBOIT targets and
   resolve pipeline `CardScene3d` has.
-- The prebuilt pipeline set (ADR-0420) does not grow for this.
+- The prebuilt pipeline set (ADR-0456) does not grow for this.
 
 ## Considered options
 
@@ -96,9 +96,12 @@ buffer alive. The recording receives clones and creates none.
 
 An instance whose material blends or whose base alpha is below one joins a translucent batch.
 After the opaque pass, a WBOIT accumulation pass draws those batches with the PBR shader's
-`fs_wboit` into `Rgba16Float` accumulation and `R8Unorm` revealage targets, testing the opaque
-depth without writing it, with the weight `CardScene3d` uses; the cards' resolve pipeline
-composites them over the resolved colour. A multisampled scene accumulates at 4x and resolves the
+`fs_wboit` into two targets, testing the opaque depth without writing it, with the weight
+`CardScene3d` uses: `Rgba16Float` holds the summed weighted colour and, in alpha, the share of
+what is behind that still shows; `R16Float` holds the summed weights. Both blend alike (colour
+adds, alpha multiplies by one minus the source's), since GLES 3.0 and WebGL2 have one blend state
+for all of a pass's targets. The cards' resolve pipeline composites them over the resolved colour.
+A multisampled scene accumulates at 4x and resolves the
 two targets; where those formats cannot multisample, a scene with translucent instances draws at
 1x. `PbrPipelineSet { cull, twosided, wboit }` replaces the blend pipelines, one for one.
 

@@ -1,7 +1,7 @@
 # flui
 
 [![crates.io](https://img.shields.io/crates/v/flui-cli.svg)](https://crates.io/crates/flui-cli)
-[![CI](https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg)](https://github.com/vanyastaff/flui/actions/workflows/ci.yml)
+[![CI](https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule)](https://github.com/vanyastaff/flui/actions/workflows/ci.yml)
 [![MSRV](https://img.shields.io/badge/MSRV-1.100-blue.svg)](https://github.com/vanyastaff/flui/blob/main/crates/flui-cli/Cargo.toml)
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](#license)
 
@@ -61,7 +61,7 @@ Requires Rust 1.100 or newer with Cargo, rustup and Git. Platform toolchains
 are only needed for the platforms you build: Xcode command line tools for
 macOS and iOS; for Android the SDK (`ANDROID_HOME`) with `platform-tools`,
 `build-tools` and an NDK, `cargo-ndk`, the `aarch64-linux-android` target,
-and a JDK (only `apksigner` runs on it; no Gradle unless you add a
+and a JDK (only the signing tools run on it; no Gradle unless you add a
 `platforms/android/gradlew`); the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` (the
 version your project's `wasm-bindgen` crate resolves to; the build tells you
 the exact `cargo install` otherwise) for the web. `flui doctor` tells you
@@ -79,8 +79,9 @@ flui build macos --release       # a signed-ready .app, path printed at the end
 
 Until the framework itself is on crates.io, a generated project depends on
 the FLUI git tag that matches the CLI's version (`flui = { git = "…", tag =
-"v0.1.0" }`), which every release creates; the first `cargo build` clones
-it. Inside the FLUI checkout, generate against the local source instead:
+"v0.1.0" }`), which every release creates, or on `branch = "main"` when the
+CLI was built from the repository between releases; the first `cargo build`
+clones it. Inside the FLUI checkout, generate against the local source instead:
 `flui create my_app --local --path ../apps`.
 
 ## Commands
@@ -90,11 +91,15 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui create [NAME]` | Scaffold a project from a template. Prompts when `NAME` is omitted and a terminal is attached. |
 | `flui run` | Build and run with hot reload; hot-keys while running. |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
+| `flui drive <group> <member>` | Make one call of an app started with `flui run --agent`: read its tree, tap, type, wait, audit, reload. See [From the command line](#from-the-command-line). |
+| `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click; with `--trace DIR`, the window of a trace that a session left, step by step. See [Looking into a running app](#looking-into-a-running-app). |
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
-| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build windows --msix` also makes an MSIX package. |
-| `flui test` | `cargo test` with `--unit`, `--integration`, `--release`, and harness args after `--`. |
+| `flui perf views` | Name the views that build while you use an app started with `flui run --agent`, how often and why. See [What rebuilds, and why](#what-rebuilds-and-why). |
+| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `--pgo` has a desktop build [learn from the tests](#a-build-that-learns-from-the-tests). `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
+| `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
+| `flui test` | Runs each test in a process of its own, those that failed last time first: one that hangs is stopped alone, one that aborts is named. `--watch` runs what each save reaches, `--coverage` tells the lines no test ran. `--failed`, `--timeout`, `--retries`, `--shard`, `--fail-fast`, `-j`, `--unit`, `--integration`, `--release`, `--junit`, and harness args after `--`. See [Testing](#testing). |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui skills sync` | Copies the agent skills the app's FLUI dependencies ship (`skills/<skill>/SKILL.md` beside a package's manifest; a FLUI package is one named `flui` or `flui-…`, or one depending on `flui` or `flui-sdk`) into `.agents/skills`, as `<package>-<skill>` where the skill is not named after its package, and removes the copies of packages the app no longer depends on. A copy holds a `.flui-dependency` file naming its package and version; a directory without one is the app's own and is never replaced. `flui analyze` fails on a copy that differs from what the app resolves now. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
@@ -164,6 +169,7 @@ flui run                                    # debug, hot reload
 flui run --release                          # optimized, no hot reload
 flui run --no-hot-reload                    # build and run once
 flui run --no-build-overlay                 # rebuilds reported in the terminal only
+flui run --trail                            # print which handlers, signal writes and builds each input ran
 flui run --device 90D572B1-...              # an iOS simulator UDID from `flui devices`
 flui run --device browser:chrome            # wasm32 build, served on localhost, page reloads on rebuild
 flui run --device browser:firefox --web-port 8080 --no-open   # fixed port, URL printed only
@@ -206,7 +212,7 @@ Hot reload works in two modes, chosen by the project (and by
   sets the library path `cargo run` sets but not its other variables
   (`CARGO_*`, a `.cargo/config.toml` `[env]`) or a configured `runner`; the
   asset root comes from `FLUI_ASSET_ROOT`. A build of the content the app runs
-  leaves it running, so a save and a `flui_reload` of the same edit restart it
+  leaves it running, so a save and an `app_reload` of the same edit restart it
   once, and an edit that builds the same bytes (on Linux, one to a comment
   alone) does not restart it. The changes saved while a build runs are one
   rebuild.
@@ -237,10 +243,10 @@ writes no session file
 ([ADR-0395](../../docs/adr/ADR-0395-a-rebuild-is-shown-over-the-app-it-will-replace.md)),
 so `flui mcp` still finds and drives the run started with `--agent`.
 
-Ctrl-C always stops the app before the CLI exits and reports exit code 130;
-`q` stops it and exits 0, so supervisors can tell the two apart. Hot-keys need
-a Unix terminal; elsewhere the loop still runs, driven by file changes and
-Ctrl-C.
+Ctrl-C, and on Unix a `SIGTERM` to the CLI, always stop the app before the CLI
+exits and report exit code 130; `q` stops it and exits 0, so supervisors can tell
+the two apart. Hot-keys need a Unix terminal; elsewhere the loop still runs,
+driven by file changes and Ctrl-C.
 
 Android scene hot reload (rebuild and push a scene plugin without restarting
 the app): `flui run --scene --scene-crate <crate>`. The plugin goes to the
@@ -257,6 +263,7 @@ flui run --agent                         # debug build, on this desktop
 flui run --agent --release               # release build with the `driver` feature
 flui run --agent --device emulator-5554  # debug build, on an Android device
 flui run --agent --device browser:chrome --headless  # debug build, in a page
+flui run --agent --device 90D572B1-...   # debug build, on an iOS Simulator
 ```
 
 `flui run --agent` gives the app a private local endpoint (a Unix socket in a
@@ -275,8 +282,12 @@ connection to the page: Firefox through WebDriver BiDi (one too old to report a
 navigation's commit is refused with the version the link needs), Chrome,
 Chromium, Edge, Brave and Opera through the DevTools protocol, neither needing a
 driver of its own. A reload ends the page's connections and `flui mcp` connects
-again. It refuses Safari, which has neither protocol without `safaridriver`, and
-the iOS Simulator. With `--json` it emits `run.agent.ready {endpoint, session, run?}`,
+again. On an iOS Simulator, which shares the Mac's file system, the app binds
+the desktop's socket: `simctl launch` hands it the endpoint and the token as
+`SIMCTL_CHILD_` variables, and the command stays with the app, its output and its
+exit, until either ends. That run builds the app once and does not rebuild it on
+saves. The command refuses Safari, which has neither protocol without
+`safaridriver`. With `--json` it emits `run.agent.ready {endpoint, session, run?}`,
 with `forwarded` (the port's address) on Android and `relayed` (the endpoint
 this command serves) in a browser; the token stays out of the stream.
 
@@ -284,33 +295,85 @@ The agent's client launches `flui mcp` in the same project; an application `flui
 made registers it in `.mcp.json`:
 
 ```json
-{ "mcpServers": { "flui": { "command": "flui", "args": ["mcp"] } } }
+{ "mcpServers": { "flui": { "command": "flui", "args": ["mcp", "--caps", "control"] } } }
 ```
 
 `flui mcp` finds the session from the nearest `target/flui-agent.json`
 (`CARGO_TARGET_DIR` is honoured), from `--session <file>`, or from
 `FLUI_AGENT_ENDPOINT` and `FLUI_AGENT_TOKEN`. It connects on the first tool
 call and again if the app restarted, so it can be registered before the app
-runs. Tools:
+runs. It serves MCP 2026-07-28 and the revisions back to 2024-11-05.
 
-| Tool | Does |
-|------|------|
-| `flui_windows` | List the windows that have content. |
-| `flui_read` | Read a window's semantics tree (`root`, `max_depth`, `max_nodes`). |
-| `flui_locate` | Find the elements a locator (`role`, `name`, `state`, …) matches. |
-| `flui_act` | Perform an action a node advertises (`invoke`, `toggle`, `set_value`, …). |
-| `flui_wait` | Hold out until an element appears, goes or matches, the window settles or frames present (`timeout_ms`). |
-| `flui_motion` | Read, pause or step the animation clock. |
-| `window_log` | Read a window's log, the failures it contained (`window.log`): panics in a view's lifecycle hook or a callback, frames dropped by a panic or a layout or paint error, each with its `kind`, `message`, `site` and element `path`; `since` reads only what is new, `max_entries` bounds the answer. |
-| `flui_reload` | Rebuild the app and apply the build (`at_least`: `reassemble`, `restart`, `process_restart`); answers the outcome (`applied` with the tier, `unchanged` when the app already runs the build, or `failed` with the compiler's errors), `elapsed_ms`, `reason`, what the reload built: `edited` with the first `file` saved, relative to the run, or `requested`, and `fallback` when the run replaced the process because the app did not apply the build (`no_outcome`, `unapplied`, `restart_failed`, `agent_gone`, `unrecognized_outcome`). |
-| `app_process` | Read the app's current or last process (`app.process`): `running`, how it ended (`code` or `signal`) and the tail of its standard error (`stderr`, `dropped`). |
+Each tool is a method of the agent protocol, named for it (`window_snapshot` is
+`window.snapshot`), with the method's parameters as its schema. With no flag it
+lists the core ones, and `--caps` adds groups:
 
-`flui_reload` is answered by the `flui run --agent` that started the app, not
-by the app: a run that rebuilds on each save serves it at a run endpoint of its
+| Group | Tools |
+|-------|-------|
+| core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `wait_until` |
+| `control` | `app_reload`, `app_process`, `app_explore` (looks for what nobody tried), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `app_build`, `app_config` and the overlays |
+| `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
+| `inspect` | the widget, render and layer trees |
+| `pixels` | `window_rendered_screenshot` |
+| `record` | `window_announcements` |
+| `perf` | `perf_start` and `perf_stop` |
+| `audit` | `audit_accessibility` |
+
+`--tools` and `--exclude-tools` choose tools by name, and `--read-only` leaves out
+all that change the app. Reads go over an observer's connection, so the driver's
+seat is taken by the first call that acts; a connection with no call for
+`--idle-timeout` (5 minutes) that left nothing in the app is closed, and the seat
+is free again. `flui mcp --help` lists the flags.
+
+Calls are made in the order they came, each once the one before it was answered, so a read finds
+what the act before it did. `wait_until`, `wait_settled` and `wait_frames` hold up none of the calls
+after them, which may bring about what they wait for: a state it leaves is always seen, an event that
+comes once can be missed by a hair. A client that gives a call a `progressToken`
+is told every two seconds that the call goes on.
+
+`--traces <dir>` keeps what the model does as a trace, `mcp-1.flui-trace` in that
+directory for the first connection to the app, `mcp-2.flui-trace` for the one after a
+restart, and [`flui drive trace codegen`](#from-the-command-line) writes it as a Rust
+test, also while the model goes on. The model reads where its trace is in the first answer over
+each connection, and the server prints it on stderr once the connection is closed. Every call
+goes over one connection, which takes the driver's seat at the first call and stays open, and one
+at a time, a wait too.
+`--keep-text` and `--keep-captures` keep in a trace what they keep in a drive session's.
+The trace ends whole when the client leaves or the server is told to end: a call still under way then
+is withdrawn from the app.
+
+An answer that holds elements is text, a line for each
+(`- button "Save" [ref=e12@7f2m] [actions=invoke]`), of at most `max_tokens` (8000 when
+left out): a larger tree loses its deepest elements, and each place says how many
+and under which handle to read them. Any other answer is JSON, as structured
+content its schema describes. A pixel of a screenshot is a point of the window,
+scaled down where a model would not read the image whole
+([ADR-0486](../../docs/adr/ADR-0486-a-tool-answers-a-model-in-lines-of-elements-and-an-image-in-window-points-within-a-budget.md)).
+
+An act answers with what it changed in the tree. The first answer over a connection
+that replaced a broken one says so. A restarted app numbers its elements from the start, so each
+handle carries four characters of the run it is of, `e12@7f2m`, and is passed back whole. One of
+another run is refused `stale`, one without them `invalid_argument`, and nothing is sent
+([ADR-0502](../../docs/adr/ADR-0502-a-handle-a-front-end-shows-carries-a-mark-of-its-run.md)).
+A failure is the protocol's error object (`code`, `message`, `retry`,
+`effect`). `window` may be left out when the app has one, but not beside a point, `since` or `root`,
+which are places in one run of the app. A call the client cancels is withdrawn:
+a press the app had not begun is never made. The token keeps out other
+users and remote callers, not other processes of the same user.
+
+`app_reload` rebuilds the app and applies the build (`at_least`: `reassemble`,
+`restart`, `process_restart`). It answers the outcome (`applied` with the tier,
+`unchanged` when the app already runs the build, or `failed` with the compiler's
+errors), `elapsed_ms`, `reason`, what the reload built (`edited` with the first
+`file` saved, relative to the run, or `requested`), and `fallback` when the run
+replaced the process because the app did not apply the build (`no_outcome`,
+`unapplied`, `restart_failed`, `agent_gone`, `unrecognized_outcome`). The
+`flui run --agent` that started the app answers it, not
+the app: a run that rebuilds on each save serves it at a run endpoint of its
 own, private as the app's and admitting the same token, and names it `run` in
 the session file (ADR-0401) before `run.agent.ready`. A run that does not rebuild on saves
-(`--no-hot-reload`, `--release`) names none, and
-`flui_reload` answers `not_supported` there. No mechanism restarts the app in its
+(`--no-hot-reload`, `--release`, an iOS Simulator) names none, and
+`app_reload` answers `not_supported` there. No mechanism restarts the app in its
 process yet, so `restart` is applied as `process_restart`.
 
 `app_process` is answered there too, so it still answers after the app has
@@ -331,16 +394,210 @@ it on to the terminal: byte for byte on Unix, line by line on Windows, whose
 console refuses bytes that are not UTF-8 (a line over 64 KiB is written as
 several lines there).
 
-`window` may be left out when the app has one. Failures carry the wire's
-error object (`code`, `message`, `retry`, `effect`). The token keeps out other
-users and remote callers, not other processes of the same user.
+### From the command line
+
+`flui drive` makes one call of a running app and exits. Every method of the
+agent protocol is a command, `flui drive <group> <member>`, and its flags are
+the method's parameters:
+
+```bash
+flui drive window snapshot                                  # the accessibility tree, as an outline
+flui drive element locate --role button                     # - button "Increment" [ref=e5@7f2m] …
+flui drive element tap --name Increment                     # by name, role, identifier or value
+flui drive element type-text --identifier email --text a@b.c
+flui drive wait until --appears "role=label,name^=Saved"    # exits 1 when it never does
+flui drive window screenshot -o shot.png                    # what the window presents, as a PNG
+flui drive clock set --step-ms 16
+flui drive app reload
+flui drive call wait.until --params @wait.json              # any method, its parameters as JSON
+```
+
+An element is named by the handle the outline prints (`e5@7f2m`), by its
+parts, or by a locator: criteria joined by commas, `name=Save` for the whole
+text, `name*=Save` for a part of it, `name^=Save` for its start, a text with a
+comma in quotes, and `checked`, `disabled=false`, `focused`, `nth=1`, `first`
+and `last`. A parameter with no short form takes the protocol's JSON, in place,
+from a file (`@FILE`) or from standard input (`@-`). `--window` may be left out
+when the app has one, but not beside a point (`--at`, or one in `--actions`) or a place in a log
+(`--since`): the window's handle says which run of the app the place is in.
+
+Each handle printed ends with a mark of the run it is of (`e5@7f2m`), and a command takes it as it was
+printed. After a restart of the app or a reload of the page the handles read before are refused
+`stale`: read them anew.
+
+The command finds the session as `flui mcp` does. It connects as an observer
+where the call only reads, so it works beside a `flui mcp` or a test that drives
+the app, and as the driver where the call acts. The answer goes to standard
+output, elements as the lines `flui mcp` gives a model and the rest as indented
+JSON, or with `--json` as a `drive.answer` event; the
+app's refusal is a `drive.error` event with the protocol's error object. It
+exits 1 when the app refuses the call, a wait runs out, an audit finds a defect
+or a reload fails to build. Ctrl-C withdraws the call from the app: one it had not
+begun is never made, and the command says which it was and exits 130.
+
+What a call leaves in the app (an animation clock's rate, a frame-time span, a
+key held down) belongs to the connection that made it and goes with it, so a
+command that would only change such a hold is refused, with exit code 2, before
+anything is sent. A drive session keeps one connection for the commands after
+it:
+
+```bash
+flui drive session start &                                  # prints a line once it drives the app
+flui drive clock set --rate 0                               # stopped, and stays stopped
+flui drive window screenshot -o shot.png
+flui drive session holds                                    # what the commands left
+flui drive session stop                                     # lets all of it go
+```
+
+While it runs, every command of the same project goes through it, one after
+another in the order they came, except `flui drive app reload` and `app process`,
+which the run answers. A command that comes while it starts waits up to two
+seconds for it. The app's driver's seat is taken meanwhile. It runs until it is
+stopped, interrupted with Ctrl-C, or the app goes: a restart lets go of
+everything anyway. With `--json` it writes a `drive.session` event when it
+starts and when it ends. Two holds are no use to it, since their events go to
+the connection that asked: `flui record` keeps a recording's rows, and
+`flui drive wait until` waits for a change.
+
+A session writes down what was done in it, and the trace becomes a test:
+
+```bash
+flui drive session start --trace login.flui-trace --keep-text &
+flui drive window snapshot                                  # - button "Sign in" [ref=e12@7f2m] …
+flui drive element tap e12@7f2m
+flui drive wait until --appears "role=label,name^=Welcome"
+flui drive session stop                                     # ends the trace
+flui drive trace show login.flui-trace                      # what each step did, and which failed
+flui drive trace codegen login.flui-trace -o tests/login.rs # the same, as a Rust test
+flui drive trace replay login.flui-trace                    # the same, in the app that runs now
+```
+
+`trace show` reads a trace without the app. Each act, wait and failure is a line:
+
+```text
+ step        at      took
+    4    2.066s    0.071s  element.tap button "Sign in" (e12)
+    6    2.306s    5.001s  wait.until label [name starting with "Welcome"] appears
+                           ! the wait ended unsatisfied after 9 frames
+```
+
+`--step 6` shows one of them: its answer, the elements the window held before it, and
+the lines of those it changed, with a `-` before what was and a `+` before what came. A trace
+that keeps captures has a picture of the window for each, and `--step` says in which file. `--json`
+gives both as one event.
+
+The test is a scenario of `flui::testing`, the form a widget's own test has:
+
+```rust
+fn login<C: Connection>(t: &mut Tester<C>) {
+    t.tap(&find::button("Sign in"));
+    t.expect(&Find::from_locator(…), matcher::exists());
+}
+```
+
+It runs on the package's own binary, which it starts through `flui-driver`, unless
+`--launch` gives another expression. With `--root shop::app`, a function that answers
+the application's view, it runs in memory, with no window and no waiting for real time.
+The test asks for a window of the size and scale the session had.
+
+An element that was named by its handle is found by what tells it from the others in the
+window: its identifier, its role and name, or those of what it stands in, such as the
+"Delete" of the list item with "Alice" in it. A wait that held is an assertion. A
+command that cannot be written, such as one that failed, is a comment with its reason.
+The file is never written over.
+
+A replay does each command again and exits 1 at the first answer that is not the
+trace's, naming both. Start the app again before it: a replay begins where the
+trace did.
+
+Without `--keep-text` a trace holds none of the text the app shows and none that was
+typed, but it keeps the names a command itself gives, as in
+`--appears name=Saved`. An element named by its handle is then found only by its
+identifier or its role. `--keep-captures` keeps the pictures alone: the screenshots that were
+taken, and the window around each act, wait and failure.
+
+#### Finding what nobody tried
+
+`flui drive explore` needs no running app and no test. It builds the project, starts the app and
+taps, types, swipes, presses keys and does what a screen reader is offered in it, led towards the code no
+step has reached yet, until
+something goes wrong: the app panics or hangs, its log tells of a failure, input is left held, or a
+control that offers a press cannot be pressed. A button or a command that takes arguments is given the least and the
+greatest of each, one between, a text that is not ASCII, and what it found names the argument and its value.
+
+```bash
+flui drive explore                                          # 300 steps, until the first failure
+flui drive explore --for 10m --failures 3                   # longer, and past the first
+flui drive explore --avoid 'name="Sign out"' --seed 7       # leaves a button alone
+flui drive explore -o tests/basket.rs                       # writes what it finds as a Rust test
+```
+
+What it finds is shortened first: the app is started again and again, until no step can be left out.
+It prints the steps that are left, how often they fail, the taps that did nothing at all and the operations the app
+refused with all the values they were given, and exits 1
+where it found a failure or the app did not start. With `--json` that is one `drive.exploration` event.
+Ctrl-C ends the search and tells what it found by then. `--example` and `--package` explore another binary
+of the workspace in the directory of its package, with its own identifier, assets and `[platforms]`, and what
+follows `--` is handed to the app.
+
+It opens the app's windows on this desktop and does what the app's buttons do, so start it where that does
+no harm, or name what to leave alone with `--avoid`.
+
+An agent asks a `flui run --agent` of the same project for it: `app_explore` of `flui mcp`, or
+`flui drive app explore`. The run builds the sources as they are and explores processes of its own, one
+exploration at a time, for `seconds` (30) and up to a minute more to shorten what it found. The answer has
+the failure, the steps to it and the source of a Rust test. An exploration nobody waits for any more is
+ended. A run that serves no run endpoint (`--no-hot-reload`, `--release`) has no `app_explore`, and one that
+starts the app on a device, in a simulator or in a page answers `not_supported`. The app the agent is
+connected to goes on as it was, one that keeps a single instance too: a process a driver starts runs beside it.
+
+### Looking into a running app
+
+`flui inspect` opens the inspector beside an app started with `flui run --agent`:
+
+- **The tree** on the left: the widgets, the render objects, the layers or the semantics. The widgets
+  listed are those your code made; "Library widgets" adds what they are built of.
+- **The picture** in the middle, as the app shows it. A click selects the widget in front there, and a
+  second click at the same place the one behind it. The selected node is outlined, and the one under
+  the pointer is tinted, in the tree as well.
+- **The properties** on the right: those of the selected node, with the line of code that made its
+  widget, and those of the render object it became. While the tree lists the layers or the semantics,
+  those of the layer or the semantics node that belongs to it as well. The heading of each leads to it
+  in its own tree. A node stays selected as you go from one tree to another.
+
+It only reads, beside a person, a test or a `flui mcp` that uses the app, and it follows the app's
+frames, and what the app tells a screen reader while the semantics are listed, until "Live" is off. A
+widget that was rebuilt and draws the same is read with the next frame. An app that was closed stays on
+the screen, and its next run is looked into by itself. A web page, a phone and an emulator are looked
+into the same way: the window is on this machine.
+
+`flui inspect --trace DIR` opens a trace in place of an app: the one that `flui drive session start
+--trace`, `flui mcp --traces` or a test left, here or on another machine. It starts at the first step that
+failed.
+
+- **The steps** on the left, each in words with how long it took and why it failed. "Readings" adds those
+  that only read the app, and "Elements" lists the elements of the window in their place.
+- **The window** in the middle as it was before the step or after it, the element the step was about
+  outlined. A trace holds the picture where it was recorded with `--keep-text` or `--keep-captures`; of
+  any other the boxes of the elements are drawn.
+- **The step** on the right: what the app answered, and a line for each element it changed, which leads to
+  that element.
+- **All the steps** at the bottom, as bars that are as high as the step was long, the failed ones in red. A
+  click, a drag or the arrow keys go through them, from before a step to after it and on to the next.
+
+The inspector is built from the FLUI sources the project depends on, so the first call takes as long as
+building an app, into `target/flui-inspector`. A FLUI from a registry has no sources of it. Where no
+window can open, [`flui drive`](#from-the-command-line) reads the same: `window snapshot`,
+`inspect widget-tree` and `window screenshot`.
+
+### Recording
 
 `flui record <file>` writes what a running app's UI runtime applies (its
 input, the gesture decisions it reached and the preference revisions it took)
 to `<file>` as an input recording, the JSON Lines that `flui-testing` reads
 (`RecordingReader`) and replays (`ReplayableRecording`); `-` writes it to
 stdout. It finds the session as `flui mcp` does and connects as an observer,
-so it records beside a `flui mcp` that drives the app. `--window w3` names the
+so it records beside a `flui mcp` that drives the app. `--window w3@7f2m` names the
 window whose runtime is recorded (left out when the app has one). Text the
 rows carry is redacted unless `--keep-text` keeps it, and a replay refuses a
 redacted row. Ctrl-C stops the recording, and closing the window ends it;
@@ -364,11 +621,14 @@ replay refuses the file there.
 presents, from its start until its standard input gives a line or ends: press
 Enter, or close the pipe once a script's steps are done. It finds the session
 as `flui mcp` does and connects as an observer, so it measures beside a
-`flui mcp` that drives the app; `--window w3` names the window (left out when
+`flui mcp` that drives the app; `--window w3@7f2m` names the window (left out when
 the app has one). The window's `perf.stop` report is appended to `<file>` as
 one line of JSON with the scenario, `--run`, `--platform` and `--commit`. A
 frame time there is the work of the thread that builds, lays out and paints the
-frame; raster and present are not in it.
+frame; raster and present are not in it. A window whose animations move only its
+motion tracks shows its scene again with no such work: the line the command
+prints and the report's `track_ticks` count those draws apart, with the ones
+that were due and did not come.
 
 `flui perf trend <file> --history <dir>` judges each of `<file>`'s records
 against the records of the same scenario and platform from earlier runs: every
@@ -382,17 +642,161 @@ cannot be written, never on a frame time:
 a shared machine's frame times move from run to run. The nightly workflow runs
 both on the acceptance application (ADR-0396 §4).
 
+## What rebuilds, and why
+
+`flui perf views` counts what each view of a running app builds, from its start
+until Enter or the end of its standard input, and prints the ones whose builds
+took the longest:
+
+```text
+View           Builds  Skips  Own ms  Why                                  Not compared  Created at
+EditableText        5      0    1.37  parent_update 4, dependency_change 1  controller    src/text_field.rs:308:28
+Notes               4      1    0.54  signal_change 4                      hand_written
+```
+
+- **Builds** and **Skips**: how often it built, and how often its parent handed
+  it an equal view, which built nothing.
+- **Own ms**: the time its builds took, without its children's. Comparing views,
+  `did_update_view` and render objects are in no view's time.
+- **Why**: what asked for the builds: its state, a signal, an inherited value, an
+  animation, or its parent.
+- **Not compared**: what keeps an unchanged view from being skipped when its
+  parent builds. A field's name says that its type has no comparison:
+  `#[derive(ViewValue)]` on the type, or `PartialEq` on the view, gives it one.
+  `hand_written` is a view with its own `impl View`, which overrides
+  `should_skip_rebuild` to be compared, `always_rebuild` one that
+  declines, `enum` an enum without `PartialEq`.
+
+It finds the session as `flui mcp` does and connects as an observer. `--top`
+names more views or fewer (20, at most 64), `--json` prints one `perf.views`
+event, and an agent reads the same from `perf_stop`. A release build of the app
+names no places and no fields.
+
+## Testing
+
+`flui test` builds the project's test programs with cargo and runs each test in a process of its
+own, as many at once as the machine runs threads.
+
+```bash
+flui test                       # every test, those that failed last time first
+flui test --failed              # only those that failed when they last ran
+flui test settings              # the tests whose names hold `settings`
+flui test --unit                # inside the library and the programs; --integration: in tests/
+flui test --timeout 30          # stop a test after 30 s (300 without it) and fail it
+flui test --retries 2           # run a failed test again, and name one that then passes
+flui test --fail-fast -j 4      # four at once, none after the first failure
+flui test --shard 1/3           # the first of three parts, one per machine
+flui test cart -- --nocapture   # what follows `--` goes to the test harness
+flui test --watch               # after each save, the tests it reaches; key a runs all, q ends
+flui test --junit report.xml    # the run as JUnit's XML too, for a CI service
+flui test --coverage            # which lines of the project no test ran
+```
+
+- A test that hangs is stopped at its limit with the processes it started, and the rest go on. One
+  that aborts is named, with how its process ended. A program with `harness = false` has no limit.
+- A failure is printed as it comes, with the last 64 KiB the test printed. The failed tests are
+  listed again at the end.
+- Ctrl-C stops what runs, a build included, and says what ran.
+- A name that no test holds fails the run with exit code 4, so a misspelt one is not a pass. Of the
+  parts of a `--shard` the first says so. `--failed` lets it pass, since the test may be mended.
+- What follows `--` goes to the test harness: `--exact`, `--skip`, `--ignored` and
+  `--include-ignored` choose tests, `--test-threads` is `-j`, `--show-output` shows what a passed
+  test printed, and `--nocapture` runs one test at a time, so their output does not mix. `--list`
+  and `--help` print the harness's answer and run nothing. `--quiet`, `--format`, `--color`,
+  `--logfile` and `--shuffle` change nothing, since the report is the run's own. Any other flag goes
+  to the process of each test.
+- Documentation examples follow the tests, built and run by `rustdoc`: they have no limit and are
+  not retried, and `--fail-fast` ends them after the crate whose example failed.
+- Tests start through the runner cargo's configuration names (`target.<triple>.runner`). Where
+  `build.target` names another machine, cargo runs those tests itself: `--timeout`, `--retries`,
+  `--fail-fast` and `-j` are not for them, and `--failed` and `--shard` are refused.
+- A test reads no input: one that asks for the terminal, as a `sudo` runner that wants a password
+  does, is stopped and fails.
+- A test sees no global another test set. One that starts a server on a fixed port, or writes a
+  fixed file, still meets the tests beside it.
+- `--junit` writes the report of a run that failed too. One whose tests do not build, or that was
+  stopped, holds an `<error>`, so that no CI service shows it as a pass. The report of an earlier run
+  is removed at the start.
+
+### Lines no test runs
+
+`flui test --coverage` tells how many of the project's lines the tests ran, and in which files the
+others are:
+
+```text
+◇  The tests ran 75.0% of the app's 24 lines
+│   85.7%  src/lib.rs   13-15
+│    0.0%  src/main.rs  3-5
+│  Report: /home/me/counter/target/flui-coverage/lcov.info
+```
+
+The report is in the format of `lcov`, which editors and coverage services read. It names files from
+the root of the workspace; `--coverage=FILE` writes it elsewhere.
+
+- It needs the toolchain's own LLVM tools: `rustup component add llvm-tools`. `LLVM_PROFDATA` and
+  `LLVM_COV` name others.
+- The packages of the workspace are built to count, beside their ordinary build. What they depend
+  on, FLUI included, is not built again, and is not in the report. Until the next build the
+  project's program in `target/debug` is the one that counts: started by hand, it writes a
+  `.profraw` file where it runs. A profile's `lto` is off for the run, so where `--release` sets
+  one, what the packages depend on is built for it once.
+- A file that no test comes near is in the report with none of its lines run.
+- What a program that a test starts runs is counted, where the program is the project's.
+- Code for tests alone is left out: what is under `#[cfg(test)]` or `#[test]`, the modules declared
+  so, and the files in `tests/`. So is what a build script writes into cargo's directory.
+- Documentation examples run and are not counted. A procedural macro counts where its own package's
+  tests run it, not where the compiler does. A test that aborts, or is stopped at its limit, counts
+  nothing, since the counts are written as a process ends.
+- With a filter, `--unit`, `--shard` or `--failed` the lines are those of the tests that ran. A run
+  with failed tests reports too, and keeps its exit code; that of a report that cannot be written is
+  1 where the tests passed.
+- `--json` tells `test.coverage`, with the lines of each file that did not run.
+- Tests for another target (`build.target`) are refused.
+
+### Running tests as you edit
+
+`flui test --watch` runs every test, then waits. A save builds the tests, and those of the programs
+cargo wrote anew run: an edit in `tests/cart.rs` runs that file's tests, one in a package the project
+depends on by path runs the tests of whatever is built of it, documentation examples with them. A
+filter and the other options hold for each run.
+
+- The package's own program counts for the tests in `tests/`, which may start it. A test that starts
+  the program of another package is not reached by a save there: `a` runs it.
+- A file that is not built, a snapshot, a picture or a case that shall not compile, runs the tests of
+  its package. A second save of the same content runs none.
+- A save of a source, or `a`, while tests run ends them, a build included, and the sources as they
+  are then are built and run.
+- A test that failed and is out of a save's reach is named after each run until it passes.
+- Another file that changes while tests run may be a save, and starts one run more. If it changes in
+  that run as well, or within a second after it, it is taken for a file the tests write, as a log of
+  the watch inside the project is; so is a file made while they run. That is said, and by `--json` in
+  `test.written`. Save it once the watch has waited for a second, and it starts a run.
+- A source the tests or a build script write with other content each time starts them for ever. Such a
+  file belongs under `target` (`CARGO_TARGET_TMPDIR`, `OUT_DIR`).
+- `a` reads the project again as well: a package that is new under a pattern of `members` is found so.
+- Files under `target`, hidden files and an editor's backups are not watched.
+- Without a terminal it takes no keys, nor on Windows, where Ctrl-C ends it.
+- `--json` tells `test.watch` when it waits and `test.change` when a save starts a run.
+- The tests for another target (`build.target`) all run after each save, since cargo runs them.
+- It goes with neither `--failed`, `--shard`, `--junit` nor `--coverage`.
+
 ## Building
 
 ```bash
 flui build desktop --release                # this machine's binary
+flui build desktop --release --pgo          # the same, optimized for the way its tests use it
 flui build macos --release                  # .app bundle on a Mac, signed with [signing.apple]
+flui build macos --release --notarize       # the same, notarised by Apple, so a downloaded copy opens
 flui build macos --universal                # arm64 + x86_64 binary fused with lipo (not bundled or signed)
+flui build ios --release --ipa              # the archive App Store Connect and TestFlight take
 flui build ios --simulator <UDID>           # native app for one simulator
 flui build ios --lib --universal            # XCFramework instead of an app
 flui build ios --dry-run                    # how the bundle is signed; compiles nothing
 flui build android --release                # APK signed with [signing.android], no Gradle needed
+flui build android --release --aab          # and the app bundle for Google Play
 flui build windows --release --msix         # MSIX package, identity from flui.toml
+flui build linux --release --appimage       # one executable file, started without an installation
+flui build linux --release --flatpak        # a sandboxed package `flatpak install` takes
 flui build web --release
 flui build desktop --example counter   # inside the FLUI checkout
 flui build desktop --package my-app-host
@@ -436,6 +840,13 @@ signed with the debug key, and the build says so: a store refuses it. The result
 `build.target-dir` or an enclosing workspace says otherwise). When the project has a
 `platforms/android/gradlew`, Gradle builds the APK instead, so an app that
 grows Java or Kotlin code keeps working with the same command.
+
+`flui build android --aab` also writes `<name>-<profile>.aab`, the app bundle Google Play takes and
+splits into one APK per device. It holds the APK's manifest, version, libraries and assets, states
+16 KB alignment for the libraries, and is signed with the APK's key by the JDK's `jarsigner`, so it
+needs a JDK where the APK needs only a JRE. `--abi` picks the ABIs both packages carry and may be
+repeated (`arm64-v8a`, the default, `armeabi-v7a`, `x86_64`, `x86`); Google Play takes no bundle
+with 32-bit libraries and not their 64-bit counterpart, so the build refuses one before it compiles.
 
 `flui build windows --msix` packs the application into `<output>/<name>_<version>_<arch>.msix`
 with the Windows SDK's `makeappx` on Windows, or with `makemsix` from Microsoft's
@@ -582,7 +993,109 @@ flui build ios --dry-run
 flui build macos --dry-run --json
 ```
 
-Notarisation is not built.
+### Notarising a macOS application
+
+Gatekeeper opens a downloaded application only when Apple has notarised it. `flui build macos
+--release --notarize` sends the signed bundle to Apple's notary service with `notarytool`, waits for
+it (up to two hours; most bundles take minutes), and staples the ticket to the `.app` before it is
+published. A bundle the service refuses is not published, and the error lists what it found. It
+needs a Mac, a "Developer ID Application" certificate as `[signing.apple] identity`, and an API key:
+
+```toml
+[app_store]
+key = "signing/AuthKey_2X9R4HXF34.p8"            # relative to flui.toml
+key_id = "2X9R4HXF34"
+issuer = "57246542-96fe-1a63-e053-0824d011072a"  # absent for an individual key
+```
+
+The key is the one App Store Connect issues under Users and Access, Integrations; Apple gives its
+file once. Keep the file out of git: in CI, write it from a secret before the build.
+
+### The archive for App Store Connect
+
+`flui build ios --ipa` also writes `<name>.ipa` beside the `.app`: the signed bundle under
+`Payload/`, as Xcode exports it, with no Xcode project. A bundle for a device states the SDK and
+the Xcode that made it, which App Store Connect checks, and carries the icon `[app] icon` names in
+an asset catalog `actool` compiles. App Store Connect refuses an archive without an icon, so name
+one: a PNG of 1024x1024 pixels with no alpha channel, checked before the compile.
+
+The App Store takes a bundle signed with a distribution certificate and an App Store profile. With
+any other signature, or none, the archive is still written and the build says that no store takes
+it. `--ipa` is refused with `--lib` and `--simulator`, which build nothing a device runs.
+
+### Uploading to App Store Connect
+
+```bash
+flui upload ios                    # the .ipa the last `flui build ios --ipa` left
+flui upload ios dist/Notes.ipa     # or this one
+flui upload ios --no-wait          # return once it is sent
+```
+
+The upload speaks the App Store Connect API itself, with the key `[app_store]` names, so it runs on
+any host: build on a Mac, upload from a Linux job. The application must exist in the account; its
+bundle identifier and the build's numbers are read from the archive. What App Store Connect refuses
+of every archive (no signature, no profile, no icon, a Simulator build) is refused before a byte is
+sent. A part of the archive the network loses is sent again.
+
+Then the command waits up to an hour for App Store Connect to read the build and prints its
+warnings, or fails with its reasons. A build it takes is ready for TestFlight; submitting a version
+for review stays on the App Store Connect site.
+
+### Packages for Linux
+
+`flui build linux --appimage` writes `<name>-<arch>.AppImage`, a file a user makes executable and
+starts, and `--flatpak` writes `<id>.flatpak`, which `flatpak install` takes. Both hold the
+executable, its assets, the desktop entry and the icon, so `flui.toml` names `[app] id` and
+`[app] icon`; Flatpak also asks for an id of three labels or more. What is missing, a permission
+`flatpak` does not know and a link or a directory where a package goes are refused before the
+compile. A format that cannot be made leaves the packages of an earlier build as they are.
+
+- An AppImage is made by [`appimagetool`](https://github.com/AppImage/appimagetool), which runs the
+  host's `file` command and downloads the newest runtime an AppImage starts with;
+  `FLUI_APPIMAGE_RUNTIME` names a file to use instead, so that a CI build stays the same. The
+  package carries no libraries. It takes those of the window system,
+  `libxkbcommon` and the graphics driver from the system that starts it, whose glibc has to be as new
+  as the build machine's, so build on the oldest distribution the application supports.
+- A Flatpak is made by `flatpak` itself, without a manifest or `flatpak-builder`, and runs on
+  `org.freedesktop.Platform` 26.08, which `flatpak install` fetches from Flathub. It holds the
+  executable this machine compiled, so a build machine with a glibc newer than that runtime's makes a
+  Flatpak that installs and does not start. The sandbox gives the application its window, on Wayland
+  or X11, and the GPU. Everything else is asked for by name.
+
+`[linux] categories` takes the
+[registered categories](https://specifications.freedesktop.org/menu/latest/) an application may
+name, a main one among them, and your own as `X-Name`. One that `desktop-file-validate` 0.27 does
+not know yet is refused, since `appimagetool` checks the entry with it:
+
+```toml
+[linux]
+categories = ["Office"]                          # the menu sections; `Utility` without it
+flatpak_permissions = ["--share=network"]        # as `flatpak build-finish` takes them
+```
+
+Flathub builds its packages from a manifest of its own and asks for AppStream metadata, which
+`flui build` does not write.
+
+### A build that learns from the tests
+
+`flui build desktop --release --pgo` builds the application's tests first, counting which way the code
+goes, runs them, and then builds the application with the compiler optimizing for that way: what runs
+often is inlined and laid out together, in FLUI's own code as in yours (profile-guided optimization).
+How much it gives and on what is in
+[`ARCHITECTURE.md`](ARCHITECTURE.md#a-build-learns-from-the-tests).
+
+- It needs the toolchain's own LLVM tools: `rustup component add llvm-tools`. `LLVM_PROFDATA` names
+  another `llvm-profdata`.
+- The tests are those of the package that is built, documentation examples left out. The best teacher
+  is a test that opens the screens and uses them; a flow no test comes near is built as it is
+  without `--pgo`, not worse. A test that fails stops the build, and so does a package without tests.
+- It takes about twice as long as `--release` alone, since everything is compiled twice, FLUI
+  included. Both builds are in `flui-pgo` in cargo's directory, and an ordinary build stays as it was.
+- It is for the desktops, on a machine of the target, because the tests run there. It goes with the
+  packages (`--msix`, `--appimage`, `--flatpak`, `--notarize`) and not with `--universal`.
+- A profile with `panic = "abort"` learns less: tests are always built to unwind, and a function that
+  cleans up on the way is another function there.
+- `--json` tells `build.phase` with the name `train`, then the events of `flui test`.
 
 ## Checking the environment
 
@@ -676,18 +1189,23 @@ object with an `event` field; human text, if any, goes to stderr.
 | `device`, `devices.summary` | `devices` |
 | `emulator`, `emulators.summary`, `emulator.launch` | `emulators` |
 | `create.start`, `create.file`, `create.done` | `create` (also with `--dry-run`) |
-| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `flui_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
+| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.explore.build.start`, `run.explore.build.done` (the build an agent's `app_explore` explores), `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `app_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
 | `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
-| `test.start`, `test.done`, `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `test`, `analyze`, `format` |
+| `test.start {captures, every_step}`, `test.plan {tests, at_once}` (the programs are built; documentation examples are not among `tests`), `test.case {package?, target, executable?, name, outcome, reason?, duration_ms?, attempts?}` (a test that ended: `"passed"`, `"failed"`, `"timed_out"` or `"ignored"`, with the reason its attribute gives; `attempts` when it ran more than once; a documentation example and a test for another machine have no `package` and no `duration_ms`), `test.failure {package?, target, executable?, name, output, truncated}` (what a failed test printed, its last 64 KiB), `test.done {ok, exit_code?, overtaken?, duration_ms, targets, passed, failed, ignored, filtered_out, failed_before?}` (`targets` is 0 when the tests did not build, or a save reached none; in a watch there is no `exit_code`, `overtaken` says that a save or a key ended the run, and `failed_before` counts the tests that still fail out of a save's reach), `test.coverage {report, lines, ran, files}` (`--coverage`: how many lines hold code and how many of them ran, and as much of each of `files`, `{file, lines, ran, missed}`, where `missed` is the first and the last line of each stretch that did not), `test.watch {packages}` (a `--watch` waits for a save), `test.change {files}` (a save starts a run), `test.written {files}` (a change of these started none: they are taken for files the tests write) | `test` |
+| `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `analyze`, `format` |
 | `skills.copied`, `skills.removed`, `skills.refused`, `skills.done` | `skills sync` |
+| `drive.answer {method, result, file?}` (`file`: where a screenshot went), `drive.error {method, error}` (the protocol's error object: `code`, `message`, `retry`, …) | `drive` |
 | `clean.removed`, `clean.done` | `clean` |
 | `upgrade.check`, `upgrade.check_dependencies` | `upgrade --check` (crates.io) / `--check --dependencies` (`cargo update --dry-run`) |
 | `platform.added`, `platform.removed`, `platform.list` | `platform` |
 | `completions` | `completions` (the script travels inside the event) |
 | `error` | any command that fails (`message`, `code`) |
+
+Under `--json` a compiler's diagnostics go to standard error, and so does what a test prints under
+`flui test -- --nocapture`.
 
 In `--json` mode `flui run` pipes both of the app's output streams and
 forwards each line as `run.app.log {stream: "stdout"|"stderr", line}` (a line
@@ -704,15 +1222,15 @@ flui devices --json | jq -r 'select(.event=="device" and .platform=="ios") | .id
 
 | Code | Meaning |
 |-----:|---------|
-| 0 | Success (also: a prompt cancelled on purpose) |
-| 1 | Generic failure |
+| 0 | Success (also: a prompt cancelled on purpose, and `flui mcp` or `flui drive session start` told to end) |
+| 1 | Generic failure; for `flui drive`, a call the app refused or a check that does not hold |
 | 2 | Usage error (unknown flag, conflicting selectors) or an unsupported target |
-| 3 | Environment: a required tool is missing or `doctor` found errors |
+| 3 | Environment: a required tool, Rust target, Android SDK part or environment variable is missing, or `doctor` found errors |
 | 4 | The project's build, tests, lints or format check failed |
 | 5 | The requested device or emulator does not exist |
 | 6 | Not a FLUI project (wrong directory, or a library crate given to `run`) |
 | 7 | A prompt was needed but the session is non-interactive |
-| 130 | Interrupted with Ctrl-C |
+| 130 | Interrupted with Ctrl-C, or with `SIGTERM` on Unix or a closed terminal on Linux while `run`, `record` or `test` works or `drive` makes a call |
 
 ## Configuration (`flui.toml`)
 
@@ -723,13 +1241,15 @@ display_name = "My App"    # optional: the name the application is shown by
 version = "0.1.0"
 build = 12                 # optional: the store build number (versionCode, CFBundleVersion)
 id = "com.example.my_app"
+icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; iOS and Linux packages carry it
+languages = ["en-US", "ar"] # optional: the languages it speaks, the one to fall back to first
 
 [build]
 target_platforms = ["macos", "ios", "web"]
 
 # Optional: the lowest release the app runs on, above FLUI's floor.
 [platforms.ios]
-min = "15.0"
+min = "16.4"
 
 [platforms.android]
 min = 26
@@ -757,16 +1277,32 @@ it is the Android package as written, the Apple bundle identifier with `_` as
 `-` (`com.example.my-app`), and it names the application's data directory.
 `flui create` writes it into the project's `.cargo/config.toml` as
 `[env] FLUI_APP_ID`, so every cargo invocation builds the application with it,
-and `flui build` and `flui run` rewrite that one key when `flui.toml` changes,
-leaving the rest of the file alone. A `flui.toml` that still names
-`organization` is refused with the `id` line to write instead.
+and `flui build` and `flui run` rewrite that key and the one of the languages
+(below) to what `flui.toml` says, leaving the rest of the file alone: as they
+start, and while `flui run` runs with each build of the whole application (`R`
+on a desktop, any build on Android; in a browser, start the run again). A
+`flui.toml` that still names `organization` is refused with the `id` line to
+write instead.
+
+`[app].languages` lists the languages the application is translated into. The
+package states them (Android's `localeConfig`, an Apple bundle's
+`CFBundleLocalizations` and `.lproj` directories, the MSIX manifest's
+`Resource`s, the web page's `lang`), so Android 13 and later, iOS and macOS let
+the user pick a language for this application alone, and a store lists them; a
+Linux package states none. The application is compiled with them on every system
+(`[env] FLUI_APP_LANGUAGES`, kept in line as the identifier is, and removed when
+`flui.toml` lists none): they are the `supported_locales` of a `WidgetsApp`,
+`MaterialApp` or `CupertinoApp` that names none of its own, under its tests as
+well. A tag is a language,
+then a script, then a region (`en`, `pt-BR`, `zh-Hant`, `zh-Hant-HK`).
 
 `[platforms.<environment>] min` raises FLUI's floor ([version map](../../docs/version-map.md))
 for `windows` (a build number), `macos` and `ios` (a release in quotes) and
 `android` (an API level); a value below FLUI's, or any `min` for `web` or
 `linux`, fails the build. `flui build` writes the higher of the two into the
-APK, the `Info.plist` and the deployment target rustc links with, and the app
-refuses to start below it. A plain `cargo build` uses FLUI's floor alone.
+APK, the `Info.plist`, the deployment target rustc links with and the MSIX
+manifest (at least 17763, the first Windows that installs a package by itself),
+and the app refuses to start below it. A plain `cargo build` uses FLUI's floor alone.
 
 `flui build web` writes the page (`index.html`) on every build, and puts the
 code it loads (`app.js`, `app_bg.wasm`, `flui.js`, `flui.css`) under
@@ -799,7 +1335,9 @@ navigating to a path that is no file (a deep link into the app's routes) with
 the page; a missing asset, a request that is not a navigation and any path
 outside the build directory get a 404.
 
-Unknown keys are ignored. There is no global configuration file
+An unknown top-level table is ignored, and so is an unknown key of `[app]`, `[build]`, `[signing]` and
+`[web]`; the other tables refuse a key they do not know, and `[platforms]` an environment, so a
+misspelt one is told. There is no global configuration file
 and no telemetry setting, because the CLI stores nothing about you and sends
 nothing anywhere.
 

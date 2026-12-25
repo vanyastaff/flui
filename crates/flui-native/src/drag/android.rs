@@ -9,8 +9,8 @@
 //! crosses JNI at the drop: a request reads one representation, under its
 //! limits, from the held clip. The clip's text, HTML and URI list are in this
 //! process and are read on the requesting thread; a URI's bytes come from
-//! another app's content provider and are read on a thread of their own, at
-//! most `drops::MAX_READS` at once, more waiting their turn. A
+//! another app's content provider and are read on a thread of their own
+//! ([`reads`]), at most [`MAX_TRANSFERS`](crate::host::MAX_TRANSFERS) at once, more waiting their turn. A
 //! read whose offer retires answers [`TransferError::SourceGone`] at once and
 //! keeps its place until its thread ends; what it reads late is discarded.
 //! Concluding the drop retires the offer and lets go of its clip and
@@ -25,9 +25,10 @@
 //! owner thread.
 //!
 //! What a clip offers, how a read answers and what a FLUI drag carries is
-//! decided in [`clip`], and the offers, drops, reads and their conclusions in
-//! [`drops`], with no JNI call, so every host compiles and checks them; the
-//! JNI side around them is Android's alone.
+//! decided in [`clip`], the offers, the drops and their conclusions in
+//! [`drops`], and the order and the deadlines of the reads in [`reads`], with
+//! no JNI call, so every host compiles and checks them; the JNI side around
+//! them is Android's alone.
 
 /// The decidable half of the backend (ADR-0348, ADR-0211): how a
 /// `DragEvent`'s clip maps to an offer, how a read of the held clip answers a
@@ -49,8 +50,8 @@ mod clip {
     use std::sync::Arc;
 
     use flui_platform::transfer::data::{
-        Mime, RepresentationDescriptor, TransferActions, TransferError, TransferFormat,
-        TransferLimits, TransferPayload,
+        DropConclusion, Mime, RepresentationDescriptor, TransferActions, TransferError,
+        TransferFormat, TransferLimits, TransferPayload,
     };
     use flui_platform::transfer::drag::{IDENTITY_ESSENCE, OsDragEnd};
 
@@ -338,19 +339,23 @@ mod clip {
 
     /// How a FLUI drag ended, from `ACTION_DRAG_ENDED`'s result: refused or
     /// cancelled when no target took it; the action FLUI's own target took when
-    /// it landed in this process; otherwise copy when the drag allowed it, since
-    /// another app's drop is a copy, else the one action it allowed first.
+    /// it landed in this process, cancelled when that target did not get the
+    /// data; otherwise copy when the drag allowed it, since another app's drop is
+    /// a copy, else the one action it allowed first.
     #[must_use]
     pub(super) fn source_end(
         result: bool,
-        local_drop: Option<TransferActions>,
+        own_drop: Option<(TransferActions, DropConclusion)>,
         allowed: TransferActions,
     ) -> OsDragEnd {
         if !result {
             return OsDragEnd::Cancelled;
         }
-        if let Some(action) = local_drop {
-            return OsDragEnd::Dropped(action);
+        if let Some((action, conclusion)) = own_drop {
+            return match conclusion {
+                DropConclusion::Taken => OsDragEnd::Dropped(action),
+                DropConclusion::Failed => OsDragEnd::Cancelled,
+            };
         }
         let action = [
             TransferActions::COPY,
@@ -381,21 +386,19 @@ mod clip {
 #[forbid(unsafe_code)]
 mod drops {
     use rustc_hash::FxHashMap;
-    use std::collections::VecDeque;
-    use std::num::NonZeroU64;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
-    use flui_foundation::sync::CrossThreadMutex;
-    use flui_foundation::{DataTransferId, IdMint, geometry::Point, panic::FirstPanic};
+    use flui_foundation::{DataTransferId, geometry::Point};
     use flui_platform::DragDropEvent;
     use flui_platform::transfer::data::{
-        DataTransferOffer, DropFeedback, RepresentationDescriptor, RepresentationIndex,
-        TransferActions, TransferCompleter, TransferError, TransferLimits, TransferRequest,
+        DataTransferOffer, DropConclusion, DropFeedback, RepresentationDescriptor,
+        RepresentationIndex, TransferActions, TransferError, TransferLimits, TransferRequest,
     };
 
     use super::clip::{ClipSource, ViewRead, delivered, incoming_allowed, offered};
     use crate::drag::offers::OfferTable;
+    use crate::drag::reads::{After, HoldsReads, Reads};
 
     /// `DragEvent.ACTION_DRAG_STARTED`.
     pub(super) const ACTION_DRAG_STARTED: i32 = 1;
@@ -407,27 +410,6 @@ mod drops {
     pub(super) const ACTION_DRAG_ENTERED: i32 = 5;
     /// `DragEvent.ACTION_DRAG_EXITED`.
     pub(super) const ACTION_DRAG_EXITED: i32 = 6;
-
-    /// At most this many URIs of drops are read at once, each on a thread of
-    /// its own: the most reads of another application's provider the host
-    /// runs at once ([`MAX_PROVIDER_READS`](crate::host::MAX_PROVIDER_READS)).
-    /// More wait their turn, as the X11 and Wayland targets' fetches do.
-    pub(super) const MAX_READS: usize = crate::host::MAX_PROVIDER_READS;
-
-    /// At most this many reads of URIs wait for a place; a request past them
-    /// is refused [`TransferError::Busy`]. One whose request was dropped gives
-    /// its entry back when the next is asked for.
-    pub(super) const MAX_WAITING: usize = 64;
-
-    /// How long a request for a URI's bytes may take from when it is
-    /// accepted, its wait for a place included, as the X11 and Wayland
-    /// targets give a fetch: past it the request is answered
-    /// [`TransferError::TimedOut`] and a Java read it started is unblocked.
-    pub(super) const READ_TIMEOUT: Duration = Duration::from_secs(5);
-
-    /// How often the watch tries again to start a cancel worker that could
-    /// not start ([`Drops::uncancel`]).
-    pub(super) const CANCEL_RETRY: Duration = Duration::from_secs(1);
 
     /// The key `FluiView` holds a taken drop's clip and URI permissions under:
     /// the offer's whole identity, generation included, so a concluded offer
@@ -455,12 +437,9 @@ mod drops {
         Request(TransferRequest),
     }
 
-    /// A read of a URI's bytes to run on a thread of its own, its result
-    /// handed back to [`Drops::finish_read`] under its `ticket`.
+    /// A read of a URI's bytes, on a thread of its own ([`crate::drag::reads`]).
     #[derive(Debug)]
-    pub(super) struct UriRead {
-        /// The read's place among the [`MAX_READS`].
-        pub(super) ticket: NonZeroU64,
+    pub(in crate::drag) struct UriRead {
         /// The drop's [`java_key`].
         pub(super) key: i64,
         /// The representation as announced.
@@ -469,81 +448,27 @@ mod drops {
         pub(super) limits: TransferLimits,
     }
 
-    /// What a change of the drops leaves to do once they are unlocked: no
-    /// completer is completed, no thread started and no Java call made with
-    /// them locked.
-    #[derive(Debug, Default)]
-    pub(super) struct After {
-        /// Reads that found a place, to start.
-        pub(super) start: Vec<UriRead>,
-        /// Requests to answer [`TransferError::SourceGone`]: their offer
-        /// retired, or their read could not start.
-        pub(super) gone: Vec<TransferCompleter>,
-        /// Requests to answer [`TransferError::TimedOut`]: their read passed
-        /// [`READ_TIMEOUT`].
-        pub(super) timed_out: Vec<TransferCompleter>,
-        /// Whether the cancel worker must start, which unblocks the Java reads
-        /// queued for it ([`Drops::next_cancel`]) off the owner thread and the
-        /// watch.
-        pub(super) cancel_worker: bool,
-        /// Whether a watch must start, which ends the reads that pass their
-        /// deadline ([`Drops::expire`]).
-        pub(super) watch: bool,
-    }
-
-    impl After {
-        /// Whether nothing is left to do.
-        #[must_use]
-        pub(super) fn is_empty(&self) -> bool {
-            self.start.is_empty()
-                && self.gone.is_empty()
-                && self.timed_out.is_empty()
-                && !self.cancel_worker
-                && !self.watch
-        }
-    }
-
-    /// A read of a URI's bytes waiting for a place.
-    #[derive(Debug)]
-    struct Wanted {
+    /// FLUI's own drag dropped on FLUI's own target.
+    struct OwnDrop {
         id: DataTransferId,
-        descriptor: RepresentationDescriptor,
-        limits: TransferLimits,
-        completer: TransferCompleter,
-        /// When the request times out, set when it is accepted: a read that
-        /// takes a place keeps it, so it bounds the whole wait.
-        deadline: Instant,
+        /// What the target took it as.
+        action: TransferActions,
+        conclusion: Option<DropConclusion>,
+        /// `ACTION_DRAG_ENDED` came, which does not wait for the conclusion.
+        ended: bool,
     }
 
-    /// A read of a URI's bytes holding a place until its thread ends; its
-    /// completer is taken when the offer retires or the deadline passes
-    /// first.
-    #[derive(Debug)]
-    struct Reading {
-        id: DataTransferId,
-        completer: Option<TransferCompleter>,
-        /// When the read times out.
-        deadline: Instant,
-        /// Whether its thread entered the Java read ([`Drops::begin_read`]),
-        /// so a cancellation must reach it.
-        entered: bool,
-        /// Whether its Java read was asked to stop.
-        cancelled: bool,
-    }
-
-    impl Reading {
-        /// Stop the read: `true` when its thread is inside the Java read, which
-        /// must be unblocked; one that has not entered it finds nothing
-        /// wanted.
-        fn stop(&mut self) -> bool {
-            let unblock = self.entered && !self.cancelled;
-            self.cancelled = true;
-            unblock
-        }
+    /// What a conclusion leaves the host to do.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct Concluded {
+        /// The view lets go of the drop's clip and URI permissions.
+        pub(super) releases: bool,
+        /// The source of FLUI's own drag hears that it ended.
+        pub(super) ends_own: bool,
     }
 
     #[derive(Default)]
-    pub(super) struct Drops {
+    pub(in crate::drag) struct Drops {
         table: OfferTable,
         /// The answer each live offer's target last cached.
         feedback: FxHashMap<DataTransferId, DropFeedback>,
@@ -558,22 +483,18 @@ mod drops {
         description: Vec<String>,
         /// What FLUI's own running drag advertised.
         own: Option<TransferActions>,
-        /// The action FLUI's target took when FLUI's own drag dropped on it.
-        local_drop: Option<TransferActions>,
-        /// The tickets of the reads of URIs' bytes.
-        tickets: IdMint<NonZeroU64>,
-        /// The reads holding a place, at most [`MAX_READS`].
-        reading: FxHashMap<NonZeroU64, Reading>,
-        /// The reads waiting for a place, in the order they were asked for, at
-        /// most [`MAX_WAITING`].
-        waiting: VecDeque<Wanted>,
-        /// Reads whose Java read the cancel worker is to unblock, at most one
-        /// per read holding a place.
-        cancels: VecDeque<NonZeroU64>,
-        /// Whether the cancel worker runs ([`Self::next_cancel`]).
-        cancelling: bool,
-        /// Whether a watch runs ([`Self::expire`]).
-        watching: bool,
+        /// The drop of FLUI's own drag on FLUI's own target.
+        own_drop: Option<OwnDrop>,
+        /// The reads of URIs' bytes.
+        reads: Reads<UriRead>,
+    }
+
+    impl HoldsReads for Drops {
+        type Job = UriRead;
+
+        fn reads(&mut self) -> &mut Reads<UriRead> {
+            &mut self.reads
+        }
     }
 
     impl Drops {
@@ -685,7 +606,12 @@ mod drops {
             let sources = self.sources.remove(&id).unwrap_or_default();
             self.dropped.insert(id, sources);
             if local && self.own.is_some() {
-                self.local_drop = Some(action);
+                self.own_drop = Some(OwnDrop {
+                    id,
+                    action,
+                    conclusion: None,
+                    ended: false,
+                });
             }
             Some((
                 DragDropEvent::Dropped {
@@ -712,7 +638,7 @@ mod drops {
             index: RepresentationIndex,
             limits: TransferLimits,
             now: Instant,
-            after: &mut After,
+            after: &mut After<UriRead>,
         ) -> Requested {
             let (source, descriptor) = match self.source(id, index) {
                 Ok(found) => found,
@@ -726,36 +652,12 @@ mod drops {
                     limits,
                 ))),
                 ClipSource::UriBytes => {
-                    // A request dropped while it waits gives its entry back
-                    // now, even when every place is held by a read that
-                    // blocks.
-                    let (gone, kept): (VecDeque<Wanted>, VecDeque<Wanted>) =
-                        std::mem::take(&mut self.waiting)
-                            .into_iter()
-                            .partition(|wanted| wanted.completer.is_cancelled());
-                    self.waiting = kept;
-                    after
-                        .gone
-                        .extend(gone.into_iter().map(|wanted| wanted.completer));
-                    if self.waiting.len() >= MAX_WAITING {
-                        return Requested::Request(TransferRequest::ready(Err(
-                            TransferError::Busy,
-                        )));
-                    }
-                    let (request, completer) = TransferRequest::pending();
-                    self.waiting.push_back(Wanted {
-                        id,
+                    let read = UriRead {
+                        key: java_key(id),
                         descriptor,
                         limits,
-                        completer,
-                        deadline: now + READ_TIMEOUT,
-                    });
-                    // The watch times it while it waits too.
-                    self.ensure_watch(after);
-                    self.start_waiting(now, after);
-                    // Cancellations a worker could not start for try again.
-                    self.queue_cancels(Vec::new(), after);
-                    Requested::Request(request)
+                    };
+                    Requested::Request(self.reads.ask(id, read, now, after))
                 }
                 ClipSource::Text | ClipSource::Html | ClipSource::UriList => Requested::Clip {
                     key: java_key(id),
@@ -789,193 +691,6 @@ mod drops {
             Ok((source, descriptor))
         }
 
-        /// A watch starts through `after` when none runs.
-        fn ensure_watch(&mut self, after: &mut After) {
-            if !self.watching {
-                self.watching = true;
-                after.watch = true;
-            }
-        }
-
-        /// Give the waiting reads the places the running ones leave, in
-        /// order, each keeping the deadline its request was accepted with;
-        /// one whose request was dropped meanwhile is let go of, and one past
-        /// its deadline at `now` times out.
-        fn start_waiting(&mut self, now: Instant, after: &mut After) {
-            while self.reading.len() < MAX_READS {
-                let Some(wanted) = self.waiting.pop_front() else {
-                    return;
-                };
-                if wanted.completer.is_cancelled() {
-                    after.gone.push(wanted.completer);
-                    continue;
-                }
-                if wanted.deadline <= now {
-                    after.timed_out.push(wanted.completer);
-                    continue;
-                }
-                let Ok(ticket) = self.tickets.next() else {
-                    after.gone.push(wanted.completer);
-                    continue;
-                };
-                self.reading.insert(
-                    ticket,
-                    Reading {
-                        id: wanted.id,
-                        completer: Some(wanted.completer),
-                        deadline: wanted.deadline,
-                        entered: false,
-                        cancelled: false,
-                    },
-                );
-                after.start.push(UriRead {
-                    ticket,
-                    key: java_key(wanted.id),
-                    descriptor: wanted.descriptor,
-                    limits: wanted.limits,
-                });
-                self.ensure_watch(after);
-            }
-        }
-
-        /// The thread of the read under `ticket` is about to enter the Java
-        /// read: `true` when its request still waits for it (its offer is
-        /// live, its deadline not passed, its request not dropped), from when
-        /// a cancellation is sent to the view; `false` when it should not read.
-        #[must_use]
-        pub(super) fn begin_read(&mut self, ticket: NonZeroU64) -> bool {
-            let Some(reading) = self.reading.get_mut(&ticket) else {
-                return false;
-            };
-            let wanted = !reading.cancelled
-                && reading
-                    .completer
-                    .as_ref()
-                    .is_some_and(|completer| !completer.is_cancelled());
-            reading.entered = wanted;
-            wanted
-        }
-
-        /// The read under `ticket` ended, its thread out of the Java read: its
-        /// place goes to the next waiting read, and its completer is returned
-        /// to answer, `None` when its offer retired or its deadline passed
-        /// first and it was answered already.
-        pub(super) fn finish_read(
-            &mut self,
-            ticket: NonZeroU64,
-            now: Instant,
-            after: &mut After,
-        ) -> Option<TransferCompleter> {
-            let reading = self.reading.remove(&ticket);
-            // Its thread is out of the Java read: nothing is left to unblock.
-            self.cancels.retain(|queued| *queued != ticket);
-            self.start_waiting(now, after);
-            reading.and_then(|reading| reading.completer)
-        }
-
-        /// The watch's turn at `now`: each read past its deadline is answered
-        /// [`TransferError::TimedOut`] and its Java read unblocked, keeping
-        /// its place until its thread ends, and each request still waiting
-        /// for a place past its deadline is answered the same and let go of.
-        /// Returns when to look again, the earliest deadline still to come,
-        /// or [`CANCEL_RETRY`] from `now` while cancellations wait for a
-        /// worker that could not start, which this turn starts again; `None`
-        /// ends the watch, and the next request starts another.
-        pub(super) fn expire(&mut self, now: Instant, after: &mut After) -> Option<Instant> {
-            // Cancellations queued with no worker are left by one that could
-            // not start ([`Self::uncancel`]): the watch stays to try again.
-            let mut next =
-                (!self.cancelling && !self.cancels.is_empty()).then(|| now + CANCEL_RETRY);
-            let mut unblock = Vec::new();
-            for (ticket, reading) in &mut self.reading {
-                if reading.cancelled {
-                    continue;
-                }
-                if reading.deadline <= now {
-                    after.timed_out.extend(reading.completer.take());
-                    if reading.stop() {
-                        unblock.push(*ticket);
-                    }
-                } else {
-                    next = Some(next.map_or(reading.deadline, |next| next.min(reading.deadline)));
-                }
-            }
-            // A waiting request times out where it waits: no read has to end
-            // for it, so reads that block for good hold up no deadline.
-            let (late, kept): (VecDeque<Wanted>, VecDeque<Wanted>) =
-                std::mem::take(&mut self.waiting)
-                    .into_iter()
-                    .partition(|wanted| wanted.deadline <= now);
-            self.waiting = kept;
-            after
-                .timed_out
-                .extend(late.into_iter().map(|wanted| wanted.completer));
-            if let Some(first) = self.waiting.iter().map(|wanted| wanted.deadline).min() {
-                next = Some(next.map_or(first, |next| next.min(first)));
-            }
-            self.watching = next.is_some();
-            self.queue_cancels(unblock, after);
-            next
-        }
-
-        /// Queue `tickets` for the cancel worker, starting it through `after`
-        /// when none runs.
-        fn queue_cancels(&mut self, tickets: Vec<NonZeroU64>, after: &mut After) {
-            self.cancels.extend(tickets);
-            if !self.cancelling && !self.cancels.is_empty() {
-                self.cancelling = true;
-                after.cancel_worker = true;
-            }
-        }
-
-        /// The cancel worker's next read to unblock; `None` ends the worker,
-        /// and the next read stopped inside its Java read starts another.
-        pub(super) fn next_cancel(&mut self) -> Option<NonZeroU64> {
-            let next = self.cancels.pop_front();
-            self.cancelling = next.is_some();
-            next
-        }
-
-        /// The cancel worker could not start: the watch tries again each
-        /// [`CANCEL_RETRY`], a watch starting through `after` when none runs,
-        /// and so does the next read stopped or asked for.
-        pub(super) fn uncancel(&mut self, after: &mut After) {
-            self.cancelling = false;
-            if !self.watching {
-                self.watching = true;
-                after.watch = true;
-            }
-        }
-
-        /// The watch could not start, so nothing would time the accepted
-        /// requests: each waiting one and each running read is refused
-        /// [`TransferError::SourceGone`] through `after`, a running read
-        /// stopped and its thread unblocked when inside its Java read, and
-        /// the next request tries for a watch again.
-        pub(super) fn unwatched(&mut self, after: &mut After) {
-            self.watching = false;
-            after.gone.extend(
-                std::mem::take(&mut self.waiting)
-                    .into_iter()
-                    .map(|wanted| wanted.completer),
-            );
-            let mut unblock = Vec::new();
-            for (ticket, reading) in &mut self.reading {
-                if reading.cancelled {
-                    continue;
-                }
-                after.gone.extend(reading.completer.take());
-                if reading.stop() {
-                    unblock.push(*ticket);
-                }
-            }
-            // Only reads it stopped ask for the worker: a worker and a watch
-            // that both cannot start do not ask for each other in turn.
-            if !unblock.is_empty() {
-                self.queue_cancels(unblock, after);
-            }
-        }
-
         /// The target's answer for the live offer `id`, cached for the drop.
         pub(super) fn update_feedback(&mut self, id: DataTransferId, feedback: DropFeedback) {
             if let Some(cached) = self.feedback.get_mut(&id) {
@@ -984,162 +699,54 @@ mod drops {
         }
 
         /// The target is done with the drop of `id`: its offer retires, its
-        /// reads answer `SourceGone` through `after` (a running one is
-        /// unblocked and keeps its place until its thread ends), and `true`
-        /// when it was a taken drop, whose clip and URI permissions the view
-        /// lets go of. A stale, hovering or repeated conclusion has nothing to
-        /// let go of.
-        pub(super) fn conclude(&mut self, id: DataTransferId, after: &mut After) -> bool {
-            let taken = self.dropped.contains_key(&id);
+        /// reads answer `SourceGone` through `after` ([`Reads::retire`]), and
+        /// the view lets go of the clip and the URI permissions of a taken drop.
+        /// A stale, hovering or repeated conclusion has nothing to let go of.
+        pub(super) fn conclude(
+            &mut self,
+            id: DataTransferId,
+            conclusion: DropConclusion,
+            after: &mut After<UriRead>,
+        ) -> Concluded {
+            let releases = self.dropped.contains_key(&id);
             self.close(id);
-            let mut unblock = Vec::new();
-            for (ticket, reading) in &mut self.reading {
-                if reading.id == id {
-                    after.gone.extend(reading.completer.take());
-                    if reading.stop() {
-                        unblock.push(*ticket);
-                    }
-                }
-            }
-            let (gone, kept): (VecDeque<Wanted>, VecDeque<Wanted>) =
-                std::mem::take(&mut self.waiting)
-                    .into_iter()
-                    .partition(|wanted| wanted.id == id);
-            self.waiting = kept;
-            after
-                .gone
-                .extend(gone.into_iter().map(|wanted| wanted.completer));
-            self.queue_cancels(unblock, after);
-            taken
+            self.reads.retire(id, after);
+            let own = self
+                .own_drop
+                .as_mut()
+                .filter(|drop| drop.id == id && drop.conclusion.is_none());
+            let ends_own = own.is_some_and(|drop| {
+                drop.conclusion = Some(conclusion);
+                drop.ended
+            });
+            Concluded { releases, ends_own }
         }
 
         /// FLUI's own drag started with `allowed`, or ended (`None`).
         pub(super) fn set_own(&mut self, allowed: Option<TransferActions>) {
             self.own = allowed;
-            self.local_drop = None;
+            self.own_drop = None;
         }
 
-        /// The action FLUI's target took when FLUI's own drag dropped on it.
-        pub(super) fn take_local_drop(&mut self) -> Option<TransferActions> {
-            self.local_drop.take()
-        }
-    }
-
-    /// The watch over the running reads, on a thread of its own: at each
-    /// deadline the reads past it time out ([`Drops::expire`]), `run` does
-    /// what that left with the drops unlocked, and `sleep` waits for the next
-    /// deadline read from `now`. It ends when no read is left to time, which
-    /// clears the watch's flag under the lock. A panic in `run` (a waker's,
-    /// a subscriber's) is held while the watch goes on, so no later deadline
-    /// is missed, and raised once it has ended.
-    pub(super) fn watch(
-        drops: &CrossThreadMutex<Drops>,
-        now: impl Fn() -> Instant,
-        sleep: impl Fn(Instant),
-        mut run: impl FnMut(After),
-    ) {
-        let mut failure = FirstPanic::new();
-        loop {
-            let mut after = After::default();
-            let next = drops.lock().expire(now(), &mut after);
-            failure.contain(|| run(after));
-            let Some(next) = next else {
-                break;
+        /// `ACTION_DRAG_ENDED` of FLUI's own drag: whether its source hears it now.
+        /// A drop on FLUI's own target ends the drag once that target concludes it,
+        /// since a source that hears of a move deletes its original; the source
+        /// then hears it from [`Self::conclude`].
+        #[must_use]
+        pub(super) fn own_ended(&mut self) -> bool {
+            let Some(drop) = &mut self.own_drop else {
+                return true;
             };
-            sleep(next);
+            drop.ended = true;
+            drop.conclusion.is_some()
         }
-        failure.resume();
-    }
 
-    /// The cancel worker, on a thread of its own: `cancel` unblocks each read
-    /// queued for it ([`Drops::next_cancel`]), with the drops unlocked, so a
-    /// cancellation that blocks in a content provider delays neither the
-    /// owner thread nor the watch. It ends when the queue is empty, which
-    /// clears its flag under the lock; a panic in `cancel` is held while the
-    /// rest are unblocked and raised once it has ended.
-    pub(super) fn cancel_all(drops: &CrossThreadMutex<Drops>, mut cancel: impl FnMut(NonZeroU64)) {
-        let mut failure = FirstPanic::new();
-        loop {
-            let next = drops.lock().next_cancel();
-            let Some(ticket) = next else {
-                break;
-            };
-            failure.contain(|| cancel(ticket));
+        /// The action FLUI's target took when FLUI's own drag dropped on it, and
+        /// what became of the drop.
+        pub(super) fn take_own_drop(&mut self) -> Option<(TransferActions, DropConclusion)> {
+            let drop = self.own_drop.take()?;
+            Some((drop.action, drop.conclusion?))
         }
-        failure.resume();
-    }
-
-    /// A thread [`settle`] asks to start.
-    #[derive(Debug)]
-    pub(super) enum Spawn {
-        /// The cancel worker ([`cancel_all`]).
-        CancelWorker,
-        /// The watch ([`watch`]).
-        Watch,
-        /// A read of a URI's bytes, which answers through
-        /// [`Drops::finish_read`].
-        Read(UriRead),
-    }
-
-    /// Do what a change of `drops` left, with them unlocked: answer the
-    /// requests whose offer retired or whose read timed out, then start the
-    /// cancel worker, the watch and the reads that found a place through
-    /// `spawn`, at `now`. A thread that cannot start leaves no accepted
-    /// request unanswered: without the watch no request waits with no
-    /// deadline, so every waiting request and running read is refused
-    /// [`TransferError::SourceGone`] ([`Drops::unwatched`]) and none of the
-    /// reads just placed is started; a
-    /// read that cannot start is refused the same and gives its place on;
-    /// the cancel worker that cannot start is tried again by the watch
-    /// ([`Drops::uncancel`]). A waker's panic is raised once everything is
-    /// done.
-    pub(super) fn settle(
-        drops: &CrossThreadMutex<Drops>,
-        mut after: After,
-        now: impl Fn() -> Instant,
-        mut spawn: impl FnMut(Spawn) -> std::io::Result<()>,
-    ) {
-        let mut failure = FirstPanic::new();
-        while !after.is_empty() {
-            for completer in std::mem::take(&mut after.gone) {
-                failure.contain(|| completer.complete(Err(TransferError::SourceGone)));
-            }
-            for completer in std::mem::take(&mut after.timed_out) {
-                failure.contain(|| completer.complete(Err(TransferError::TimedOut)));
-            }
-            if std::mem::take(&mut after.cancel_worker)
-                && let Err(error) = spawn(Spawn::CancelWorker)
-            {
-                failure.contain(|| {
-                    tracing::warn!(target: "flui_native::android", %error, "no thread to cancel dropped URI reads");
-                });
-                drops.lock().uncancel(&mut after);
-            }
-            let mut unwatched = false;
-            if std::mem::take(&mut after.watch)
-                && let Err(error) = spawn(Spawn::Watch)
-            {
-                failure.contain(|| {
-                    tracing::warn!(target: "flui_native::android", %error, "no thread to time dropped URI reads");
-                });
-                drops.lock().unwatched(&mut after);
-                unwatched = true;
-            }
-            for read in std::mem::take(&mut after.start) {
-                let ticket = read.ticket;
-                if !unwatched {
-                    let Err(error) = spawn(Spawn::Read(read)) else {
-                        continue;
-                    };
-                    failure.contain(|| {
-                        tracing::warn!(target: "flui_native::android", %error, "no thread to read a dropped URI");
-                    });
-                }
-                let completer = drops.lock().finish_read(ticket, now(), &mut after);
-                after.gone.extend(completer);
-            }
-        }
-        failure.resume();
     }
     #[cfg(test)]
     mod tests;
@@ -1159,16 +766,13 @@ use std::{
 #[cfg(target_os = "android")]
 use flui_foundation::sync::CrossThreadMutex;
 #[cfg(target_os = "android")]
-use flui_foundation::{
-    DataTransferId,
-    panic::{FirstPanic, catch},
-};
+use flui_foundation::{DataTransferId, panic::catch};
 #[cfg(target_os = "android")]
 use flui_platform::{
     Unsupported, UnsupportedReason,
     transfer::data::{
-        DragTransport, DropFeedback, RepresentationIndex, TransferActions, TransferError,
-        TransferLimits, TransferPayload, TransferRequest,
+        DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferActions,
+        TransferError, TransferLimits, TransferPayload, TransferRequest,
     },
     transfer::drag::{
         DragError, OsDragEndHook, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
@@ -1182,6 +786,7 @@ use jni::{
 
 #[cfg(target_os = "android")]
 use crate::{
+    drag::reads::{self, After, ReadSource},
     owner::android::java_view::{ActivityDragSource, JavaView, ViewEvent, ViewTransfer},
     owner::panic_boundary::contain_owner_callback,
     version::gate::Since,
@@ -1190,7 +795,7 @@ use crate::{
 #[cfg(target_os = "android")]
 use clip::{ClipSource, TypeNames, ViewRead, clip_parts, delivered, read_type_names, source_end};
 #[cfg(target_os = "android")]
-use drops::{ACTION_DRAG_ENDED, After, Drops, Requested, Spawn, UriRead, java_key};
+use drops::{ACTION_DRAG_ENDED, Drops, Requested, UriRead, java_key};
 
 /// The size of the drag shadow, in logical pixels.
 #[cfg(target_os = "android")]
@@ -1243,6 +848,7 @@ impl<'env> TypeNames for JavaTypeNames<'_, 'env, '_> {
 
 /// The platform's drag-and-drop transport (see the module doc).
 #[cfg(target_os = "android")]
+#[derive(Clone)]
 pub struct AndroidTransfer {
     view: Weak<JavaView>,
     /// Shared with the threads that read URIs' bytes.
@@ -1287,7 +893,7 @@ impl ViewTransfer for AndroidTransfer {
         for event in events {
             view.push_drag(event);
         }
-        if action == ACTION_DRAG_ENDED && local {
+        if action == ACTION_DRAG_ENDED && local && self.drops.lock().own_ended() {
             view.push_event(ViewEvent::DragEnded { result });
         }
         answer
@@ -1313,8 +919,8 @@ impl ViewTransfer for AndroidTransfer {
         self.drops.lock().set_own(allowed);
     }
 
-    fn take_local_drop(&self) -> Option<TransferActions> {
-        self.drops.lock().take_local_drop()
+    fn take_own_drop(&self) -> Option<(TransferActions, DropConclusion)> {
+        self.drops.lock().take_own_drop()
     }
 
     fn drag_source(&self, view: Arc<JavaView>, api: AndroidApi) -> Rc<dyn ActivityDragSource> {
@@ -1347,7 +953,7 @@ impl DragTransport for AndroidTransfer {
             self.drops
                 .lock()
                 .request(id, representation, limits, Instant::now(), &mut after);
-        run(&self.drops, &self.view, after);
+        reads::run(self, after);
         match requested {
             Requested::Request(request) => request,
             Requested::Clip {
@@ -1370,121 +976,74 @@ impl DragTransport for AndroidTransfer {
         self.drops.lock().update_feedback(id, feedback);
     }
 
-    fn conclude_drop(&self, id: DataTransferId) {
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
+        // Another application's source was told as ACTION_DROP returned; FLUI's own
+        // hears it here.
         let mut after = After::default();
-        let taken = self.drops.lock().conclude(id, &mut after);
-        if taken && let Some(view) = self.view.upgrade() {
-            let offer = java_key(id);
-            view.post(move |env, view| {
-                env.call_method(
-                    view,
-                    jni_str!("releaseDrop"),
-                    jni_sig!("(J)V"),
-                    &[JValue::Long(offer)],
-                )
-                .map(drop)
-            });
+        let concluded = self.drops.lock().conclude(id, conclusion, &mut after);
+        if let Some(view) = self.view.upgrade() {
+            if concluded.ends_own {
+                view.push_event(ViewEvent::DragEnded { result: true });
+            }
+            if concluded.releases {
+                let offer = java_key(id);
+                view.post(move |env, view| {
+                    env.call_method(
+                        view,
+                        jni_str!("releaseDrop"),
+                        jni_sig!("(J)V"),
+                        &[JValue::Long(offer)],
+                    )
+                    .map(drop)
+                });
+            }
         }
-        run(&self.drops, &self.view, after);
+        reads::run(self, after);
     }
 }
 
-/// Do what a change of `drops` left, with them unlocked ([`drops::settle`]),
-/// on the real clock and real threads.
+/// The bytes of a taken drop's URIs, read through the view, whose content
+/// resolver opens them.
 #[cfg(target_os = "android")]
-fn run(drops: &Arc<CrossThreadMutex<Drops>>, view: &Weak<JavaView>, after: After) {
-    drops::settle(drops, after, Instant::now, |job| spawn(drops, view, job));
-}
+impl ReadSource for AndroidTransfer {
+    type Held = Drops;
 
-/// Start the thread `job` names.
-#[cfg(target_os = "android")]
-fn spawn(
-    drops: &Arc<CrossThreadMutex<Drops>>,
-    view: &Weak<JavaView>,
-    job: Spawn,
-) -> std::io::Result<()> {
-    let (drops, view) = (Arc::clone(drops), Weak::clone(view));
-    let thread = std::thread::Builder::new();
-    match job {
-        Spawn::CancelWorker => thread
-            .name("flui-drop-cancel".to_owned())
-            .spawn(move || drops::cancel_all(&drops, |ticket| cancel_read(&view, ticket))),
-        Spawn::Watch => thread
-            .name("flui-drop-watch".to_owned())
-            .spawn(move || watch(&drops, &view)),
-        Spawn::Read(read) => thread
-            .name("flui-drop-read".to_owned())
-            .spawn(move || read_on_thread(&drops, &view, read)),
+    fn held(&self) -> &CrossThreadMutex<Drops> {
+        &self.drops
     }
-    .map(drop)
-}
 
-/// The watch over the running reads ([`drops::watch`]), on the real clock.
-#[cfg(target_os = "android")]
-fn watch(drops: &Arc<CrossThreadMutex<Drops>>, view: &Weak<JavaView>) {
-    drops::watch(
-        drops,
-        Instant::now,
-        |next| std::thread::sleep(next.saturating_duration_since(Instant::now())),
-        |after| run(drops, view, after),
-    );
-}
-
-/// Unblock the Java read under `ticket` (`FluiView.cancelDropRead`): an open
-/// in progress is cancelled and an open stream closed, which makes a blocked
-/// read throw. On the cancel worker, which may block here.
-#[cfg(target_os = "android")]
-fn cancel_read(view: &Weak<JavaView>, ticket: NonZeroU64) {
-    let Some(view) = view.upgrade() else {
-        return;
-    };
-    let Some(target) = view.view() else {
-        return;
-    };
-    let cancelled = view.attached(|env| {
-        env.call_method(
-            target.as_ref(),
-            jni_str!("cancelDropRead"),
-            jni_sig!("(J)V"),
-            &[JValue::Long(ticket.get().cast_signed())],
-        )
-        .map(drop)
-    });
-    if let Err(error) = cancelled {
-        tracing::warn!(target: "flui_native::android", %error, "a dropped URI read was not cancelled");
+    fn read(&self, ticket: NonZeroU64, read: UriRead) -> Result<TransferPayload, TransferError> {
+        let bytes = self
+            .view
+            .upgrade()
+            .map_or(ViewRead::Stopped { read: 0 }, |view| {
+                read_bytes(&view, read.key, ticket, read.limits)
+            });
+        delivered(ClipSource::UriBytes, &read.descriptor, bytes, read.limits)
     }
-}
 
-/// Read the bytes of `read`'s URI, unless its request is gone, and answer it
-/// unless its offer retired or its deadline passed first; then hand its place
-/// on.
-#[cfg(target_os = "android")]
-fn read_on_thread(drops: &Arc<CrossThreadMutex<Drops>>, view: &Weak<JavaView>, read: UriRead) {
-    let mut failure = FirstPanic::new();
-    let wanted = drops.lock().begin_read(read.ticket);
-    let result = if wanted {
-        failure
-            .contain(|| {
-                let bytes = view
-                    .upgrade()
-                    .map_or(ViewRead::Stopped { read: 0 }, |view| {
-                        read_bytes(&view, read.key, read.ticket, read.limits)
-                    });
-                delivered(ClipSource::UriBytes, &read.descriptor, bytes, read.limits)
-            })
-            .unwrap_or(Err(TransferError::SourceGone))
-    } else {
-        Err(TransferError::SourceGone)
-    };
-    let mut after = After::default();
-    let completer = drops
-        .lock()
-        .finish_read(read.ticket, Instant::now(), &mut after);
-    if let Some(completer) = completer {
-        failure.contain(|| completer.complete(result));
+    /// `FluiView.cancelDropRead`: an open in progress is cancelled and an open
+    /// stream closed, which makes a blocked read throw.
+    fn cancel(&self, ticket: NonZeroU64) {
+        let Some(view) = self.view.upgrade() else {
+            return;
+        };
+        let Some(target) = view.view() else {
+            return;
+        };
+        let cancelled = view.attached(|env| {
+            env.call_method(
+                target.as_ref(),
+                jni_str!("cancelDropRead"),
+                jni_sig!("(J)V"),
+                &[JValue::Long(ticket.get().cast_signed())],
+            )
+            .map(drop)
+        });
+        if let Err(error) = cancelled {
+            tracing::warn!(target: "flui_native::android", %error, "a dropped URI read was not cancelled");
+        }
     }
-    failure.contain(|| run(drops, view, after));
-    failure.resume();
 }
 
 /// Representation `source` of the drop the view holds under `key`, read on
@@ -1660,9 +1219,9 @@ impl ActivityDragSource for AndroidDragSource {
         let Some(Running { allowed, on_end }) = self.running.borrow_mut().take() else {
             return;
         };
-        let local = self.view.transfer().take_local_drop();
+        let own_drop = self.view.transfer().take_own_drop();
         self.view.transfer().set_own(None);
-        let end = source_end(result, local, allowed);
+        let end = source_end(result, own_drop, allowed);
         contain_owner_callback(|| on_end(end));
     }
 

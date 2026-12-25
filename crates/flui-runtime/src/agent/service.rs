@@ -2,16 +2,20 @@
 
 use flui_foundation::panic::catch;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use flui_foundation::AtomicIdMint;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_protocol::app::AppConfigReading;
 use flui_protocol::events::{Event, ReloadEvent};
-use flui_protocol::session::AppDescription;
+use flui_protocol::session::{AppDescription, Epoch};
 use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
 
+use super::description::Described;
 use super::process_events::ProcessEvents;
 use super::registry::{self, Registry};
 use super::session::Session;
@@ -25,6 +29,9 @@ pub struct Limits {
     /// How long a new conversation has to present its hello.
     pub handshake_timeout: Duration,
     /// How many conversations are served at once; [`Service::accept`] refuses one beyond it.
+    /// The default leaves room for what one development session opens: `flui run` holds two,
+    /// each `flui mcp` two and at most three more for its waits, and `flui drive` and `flui perf`
+    /// one each.
     pub max_connections: usize,
     /// How many requests one conversation holds: waiting, running, and answered but not yet
     /// transmitted. One beyond it is answered `busy`. At least one is always held.
@@ -39,7 +46,7 @@ impl Default for Limits {
         Self {
             reply_timeout: Duration::from_secs(5),
             handshake_timeout: Duration::from_secs(5),
-            max_connections: 4,
+            max_connections: 16,
             queue: 32,
             subscriptions: 16,
         }
@@ -51,8 +58,15 @@ pub struct ServiceConfig {
     /// The token a driver presents in its hello. Where the launch is read, it is refused
     /// shorter than [`MIN_TOKEN_LEN`](flui_protocol::launch::MIN_TOKEN_LEN) bytes.
     pub token: String,
-    /// What the hello's answer says of the app.
+    /// The run of the app this service is, drawn as the host starts it.
+    pub epoch: Epoch,
+    /// What the hello's answer and `app.build` say of the app. The service cuts its texts to
+    /// [`AppDescription::MAX_TEXT`] bytes and names the FLUI it was built with.
     pub app: AppDescription,
+    /// What the app was configured with, which `app.config` answers. `None` where the host
+    /// composed no configuration: the method is refused `not_supported` then, and no hello lists
+    /// it.
+    pub config: Option<AppConfigReading>,
     /// The bounds the service serves within.
     pub limits: Limits,
     /// Runs once when the app's driver goes: the conversation admitted as its driver ends while
@@ -63,16 +77,23 @@ pub struct ServiceConfig {
     /// Whether the app's windows journal their backend, so a recording may hold the `native`
     /// layer: the hello lists it in `capabilities.record` then (ADR-0288 §11).
     pub records_native: bool,
+    /// Whether the host draws pixels and serves `window.screenshot` (ADR-0472 §4).
+    /// Headless hosts set this to `false` so `window.screenshot` is neither
+    /// advertised in `capabilities.methods` nor dispatched.
+    pub serves_window_screenshot: bool,
 }
 
 impl fmt::Debug for ServiceConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServiceConfig")
             .field("token", &"<redacted>")
+            .field("epoch", &self.epoch)
             .field("app", &self.app)
+            .field("config", &self.config.is_some())
             .field("limits", &self.limits)
             .field("on_driver_gone", &self.on_driver_gone.is_some())
             .field("records_native", &self.records_native)
+            .field("serves_window_screenshot", &self.serves_window_screenshot)
             .finish()
     }
 }
@@ -105,7 +126,7 @@ impl std::error::Error for Refused {}
 /// conversations while the host hands it windows through another.
 #[derive(Clone)]
 pub struct Service {
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
 }
 
 /// The app's driver seat (ADR-0288 §8): one conversation drives the app at a time.
@@ -134,10 +155,15 @@ pub(super) struct Shared {
     /// The application's events, which no window streams.
     pub(super) process_events: ProcessEvents,
     pub(super) token: String,
+    pub(super) epoch: Epoch,
+    /// The numbers of the subscriptions to the app's events, across the conversations: a number
+    /// one conversation printed never names another's.
+    pub(super) app_subscriptions: AtomicIdMint<NonZeroU32>,
     pub(super) limits: Limits,
-    pub(super) app: AppDescription,
+    pub(super) described: Described,
     on_driver_gone: Option<Box<dyn Fn() + Send + Sync>>,
     pub(super) records_native: bool,
+    pub(super) serves_window_screenshot: bool,
     /// Taken by the conversation admitted as the driver, and given back when it ends. Locked
     /// only to read or swap the state, never across user code.
     driver: CrossThreadMutex<Seat>,
@@ -204,26 +230,42 @@ impl Service {
     pub fn new(config: ServiceConfig) -> Self {
         let ServiceConfig {
             token,
+            epoch,
             app,
+            config,
             limits,
             on_driver_gone,
             records_native,
+            serves_window_screenshot,
         } = config;
         Self {
             shared: Arc::new(Shared {
                 registry: Registry::default(),
                 process_events: ProcessEvents::default(),
                 token,
+                epoch,
+                app_subscriptions: AtomicIdMint::new(),
                 limits,
-                app,
+                described: Described::new(app, config),
                 on_driver_gone,
                 records_native,
+                serves_window_screenshot,
                 driver: CrossThreadMutex::new(Seat::Free),
                 stopped: AtomicBool::new(false),
                 live: AtomicUsize::new(0),
                 next_conversation: AtomicU64::new(0),
             }),
         }
+    }
+
+    /// Replace what `app.build` and `app.config` answer, whole: a host calls it when another
+    /// application takes over.
+    ///
+    /// A conversation's hello keeps what stood when it was admitted, the methods it listed too. A client
+    /// that hears `app.reloaded` asks `app.build` and `app.config` again, and each answers what stands
+    /// then.
+    pub fn describe(&self, app: AppDescription, config: Option<AppConfigReading>) {
+        self.shared.described.replace(app, config);
     }
 
     /// Serve `window` to the conversations, those already open included. A stopped service
@@ -286,7 +328,7 @@ impl Service {
 impl fmt::Debug for Service {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Service")
-            .field("app", &self.shared.app)
+            .field("app", &self.shared.described.app())
             .field("limits", &self.shared.limits)
             .field("live", &self.shared.live.load(Ordering::SeqCst))
             .field("stopped", &self.shared.is_stopped())

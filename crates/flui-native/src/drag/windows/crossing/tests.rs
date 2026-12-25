@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use super::{
     DragContinuation, NativeFormat, actions_of, continue_drag, decode, effect_bits, encode,
-    encode_file_drop, encode_html, encode_text, identity_descriptor, native_format,
-    offer_representations, os_loop_buttons, transfer_format,
+    encode_file_drop, encode_text, identity_descriptor, native_format, offer_representations,
+    os_loop_buttons, transfer_format,
 };
 use flui_platform::transfer::data::{
     Mime, TransferActions, TransferError, TransferFormat, TransferPayload,
@@ -176,7 +176,7 @@ fn payloads_round_trip_through_their_clipboard_formats() {
 }
 
 /// Foreign allocations: text with no terminator ends at the allocation,
-/// CF_HTML is read between its fragment offsets (or its HTML offsets), ANSI
+/// CF_HTML whose offsets name no bytes there are fails to decode, ANSI
 /// file lists are read, and malformed bytes fail to decode.
 fn foreign_allocations_decode_within_their_bounds() {
     let text: Vec<u8> = "abc".encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -196,15 +196,6 @@ fn foreign_allocations_decode_within_their_bounds() {
         Err(TransferError::Decode { .. })
     ));
 
-    let html = encode_html("<i>x</i>");
-    let header = String::from_utf8_lossy(&html[..html.len().min(105)]).into_owned();
-    assert!(header.starts_with("Version:0.9\r\nStartHTML:"), "{header}");
-    let without_fragment = b"Version:0.9\r\nStartHTML:0000000055\r\nEndHTML:0000000063\r\n<i>y</i>";
-    let decoded = decode(&NativeFormat::Html, &TransferFormat::Html, without_fragment);
-    assert!(
-        matches!(&decoded, Ok(TransferPayload::Html(html)) if html == "<i>y</i>"),
-        "{decoded:?}"
-    );
     let out_of_range = b"Version:0.9\r\nStartFragment:0000009999\r\nEndFragment:0000099999\r\n";
     assert!(decode(&NativeFormat::Html, &TransferFormat::Html, out_of_range).is_err());
 

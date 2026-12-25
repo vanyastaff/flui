@@ -17,6 +17,14 @@ use crate::foreign_image::{
 /// A 4x2 PNG.
 const TINY_PNG: &[u8] = include_bytes!("fixtures/tiny.png");
 
+/// The RGBA8 pixels a PNG, JPEG or GIF decodes to.
+fn pixels(image: &Image) -> &[u8] {
+    image
+        .content()
+        .pixel_bytes()
+        .expect("an encoded raster image decodes to pixels")
+}
+
 /// [`TINY_PNG`] with its header declaring `width` by `height` RGBA pixels of
 /// `bit_depth` bits a channel, the header's checksum restated so the decoder
 /// reads past it.
@@ -65,7 +73,229 @@ pub(crate) fn each_format_decodes_to_its_pixels() {
     for (format, bytes) in fixtures {
         let image = Image::decode(bytes).expect("the fixture decodes");
         assert_eq!((image.width(), image.height()), (4, 2), "{format}");
-        assert_eq!(image.data().len(), 4 * 2 * 4, "{format}");
+        assert_eq!(pixels(&image).len(), 4 * 2 * 4, "{format}");
+    }
+}
+
+/// A JPEG decodes to the pixels the `image` crate reads from it, opaque, at each width a
+/// row of blocks may end in: colour, grey, colour at half the resolution in a progressive
+/// file, and CMYK, which takes another route.
+pub(crate) fn a_jpeg_decodes_to_its_pixels_at_any_width() {
+    let expected = |bytes: &[u8]| {
+        image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
+            .expect("the image crate decodes it")
+            .into_rgba8()
+    };
+    let check = |what: &str, bytes: &[u8]| {
+        let decoded = Image::decode(bytes).expect("the JPEG decodes");
+        let expected = expected(bytes);
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            expected.dimensions(),
+            "{what}"
+        );
+        assert!(
+            pixels(&decoded) == expected.as_raw(),
+            "{what}: its pixels differ"
+        );
+        assert!(
+            pixels(&decoded)
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .all(|&alpha| alpha == 255),
+            "{what}: a JPEG is opaque"
+        );
+    };
+    check(
+        "half-resolution colour",
+        include_bytes!("fixtures/subsampled.jpg"),
+    );
+    check("CMYK", include_bytes!("fixtures/cmyk.jpg"));
+    for width in 1..=35 {
+        for height in [1, 8, 17] {
+            let photo = image::RgbImage::from_fn(width, height, |x, y| {
+                image::Rgb([x * 7, y * 14, (x * y) % 251].map(|level| level.to_le_bytes()[0]))
+            });
+            let grey = image::DynamicImage::ImageRgb8(photo.clone()).into_luma8();
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
+                .encode_image(&photo)
+                .expect("a small JPEG encodes");
+            check(&format!("{width}x{height} colour"), &bytes);
+            bytes.clear();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
+                .encode_image(&grey)
+                .expect("a small JPEG encodes");
+            check(&format!("{width}x{height} grey"), &bytes);
+        }
+    }
+}
+
+/// A JPEG cut short keeps the rows it has and shows the rest in an opaque grey.
+pub(crate) fn a_jpeg_cut_short_stays_opaque() {
+    let photo = image::RgbImage::from_fn(40, 80, |x, y| {
+        image::Rgb([x * 6, y * 3, (x * y) % 251].map(|level| level.to_le_bytes()[0]))
+    });
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
+        .encode_image(&photo)
+        .expect("a small JPEG encodes");
+    bytes.truncate(bytes.len() * 2 / 3);
+    let decoded = Image::decode(&bytes).expect("a JPEG cut short decodes");
+    let last = pixels(&decoded).last_chunk::<4>().expect("it has pixels");
+    assert_eq!(last, &[128, 128, 128, 255], "the last row was cut off");
+    assert!(
+        pixels(&decoded)
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .all(|&alpha| alpha == 255),
+        "a JPEG is opaque"
+    );
+}
+
+/// Each PNG colour type and depth decodes to its straight RGBA8 pixels: a palette
+/// with a `tRNS` alpha per entry, grey below eight bits scaled to eight, a `tRNS`
+/// colour made transparent, sixteen-bit samples read big-endian (a sample whose
+/// bytes swap reads as another), and Adam7's passes put back in place.
+pub(crate) fn each_png_form_decodes_to_its_pixels() {
+    use crate::png_chunks::{PngHeader, png_of_rows};
+
+    let header = |bit_depth, colour_type| PngHeader {
+        bit_depth,
+        colour_type,
+        adam7: false,
+    };
+    let sixteen = |samples: &[u16]| {
+        let mut row = vec![0_u8];
+        for sample in samples {
+            row.extend_from_slice(&sample.to_be_bytes());
+        }
+        row
+    };
+    let palette: &[u8] = &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+    /// What a case is, its PNG, and the RGBA8 pixels it decodes to.
+    type Case<'a> = (&'a str, Vec<u8>, &'a [[u8; 4]]);
+    let cases: [Case<'_>; 9] = [
+        (
+            "a two-bit palette with an alpha per entry",
+            png_of_rows(
+                (4, 1),
+                header(2, 3),
+                &[(b"PLTE", palette), (b"tRNS", &[255, 128])],
+                &[0, 0b00_01_10_11],
+            ),
+            &[
+                [255, 0, 0, 255],
+                [0, 255, 0, 128],
+                [0, 0, 255, 255],
+                [255, 255, 255, 255],
+            ],
+        ),
+        (
+            "two-bit grey",
+            png_of_rows((4, 1), header(2, 0), &[], &[0, 0b00_01_10_11]),
+            &[
+                [0, 0, 0, 255],
+                [85, 85, 85, 255],
+                [170, 170, 170, 255],
+                [255, 255, 255, 255],
+            ],
+        ),
+        (
+            "eight-bit grey with a transparent grey",
+            png_of_rows(
+                (2, 1),
+                header(8, 0),
+                &[(b"tRNS", &[0, 0x80])],
+                &[0, 0x80, 0x40],
+            ),
+            &[[128, 128, 128, 0], [64, 64, 64, 255]],
+        ),
+        (
+            "eight-bit RGB with a transparent colour",
+            png_of_rows(
+                (2, 1),
+                header(8, 2),
+                &[(b"tRNS", &[0, 10, 0, 20, 0, 30])],
+                &[0, 10, 20, 30, 10, 20, 31],
+            ),
+            &[[10, 20, 30, 0], [10, 20, 31, 255]],
+        ),
+        (
+            "sixteen-bit grey",
+            png_of_rows((2, 1), header(16, 0), &[], &sixteen(&[0x4000, 0xC000])),
+            &[[64, 64, 64, 255], [191, 191, 191, 255]],
+        ),
+        (
+            "sixteen-bit grey and alpha",
+            png_of_rows(
+                (2, 1),
+                header(16, 4),
+                &[],
+                &sixteen(&[0x4000, 0xFFFF, 0xC000, 0x8000]),
+            ),
+            &[[64, 64, 64, 255], [191, 191, 191, 128]],
+        ),
+        (
+            "sixteen-bit RGBA",
+            png_of_rows(
+                (1, 1),
+                header(16, 6),
+                &[],
+                &sixteen(&[0x4000, 0x8000, 0xC000, 0xFFFF]),
+            ),
+            &[[64, 128, 191, 255]],
+        ),
+        (
+            "sixteen-bit RGB",
+            png_of_rows(
+                (1, 1),
+                header(16, 2),
+                &[],
+                &sixteen(&[0xC000, 0x4000, 0x0100]),
+            ),
+            &[[191, 64, 1, 255]],
+        ),
+        (
+            // A 2x2 image keeps pass one's (0, 0), pass six's (1, 0) and pass seven's
+            // whole second row.
+            "Adam7 RGBA",
+            png_of_rows(
+                (2, 2),
+                PngHeader {
+                    adam7: true,
+                    ..header(8, 6)
+                },
+                &[],
+                &[
+                    0, 255, 0, 0, 255, //
+                    0, 0, 255, 0, 255, //
+                    0, 0, 0, 255, 255, 255, 255, 255, 128,
+                ],
+            ),
+            &[
+                [255, 0, 0, 255],
+                [0, 255, 0, 255],
+                [0, 0, 255, 255],
+                [255, 255, 255, 128],
+            ],
+        ),
+    ];
+    for (what, png, expected) in cases {
+        let image = Image::decode(&png).unwrap_or_else(|error| panic!("{what}: {error}"));
+        let decoded = pixels(&image).as_chunks::<4>().0;
+        assert_eq!(decoded.len(), expected.len(), "{what}");
+        for (pixel, wanted) in decoded.iter().zip(expected) {
+            assert!(
+                pixel
+                    .iter()
+                    .zip(wanted)
+                    .all(|(got, want)| got.abs_diff(*want) <= 1),
+                "{what}: decoded {decoded:?}, not {expected:?}"
+            );
+        }
     }
 }
 
@@ -209,8 +439,8 @@ pub(crate) fn a_decode_at_a_size_keeps_it_and_reports_its_source() {
 
     let full = Image::decode_at(&png, |size| size).expect("the source decodes");
     assert_eq!(
-        full.pixels.data(),
-        Image::decode(&png).expect("decodes").data()
+        pixels(&full.pixels),
+        pixels(&Image::decode(&png).expect("decodes"))
     );
 
     let dot = png_of(&image::RgbaImage::from_pixel(
@@ -243,7 +473,7 @@ pub(crate) fn a_reduction_weighs_each_colour_by_its_alpha() {
     let png = png_of(&checker);
     for target in [(3, 3), (9, 9)] {
         let kept = Image::decode_at(&png, |_| target).expect("the checker decodes");
-        for pixel in kept.pixels.data().as_chunks::<4>().0 {
+        for pixel in pixels(&kept.pixels).as_chunks::<4>().0 {
             assert!(pixel[3] > 0, "{target:?}: every kept pixel covers some red");
             assert!(
                 pixel[0] >= 250 && pixel[1] <= 2 && pixel[2] == 0,
@@ -266,9 +496,7 @@ pub(crate) fn a_slight_reduction_filters_instead_of_picking() {
     let rows = image::RgbaImage::from_fn(8, 100, |_, y| across(y));
     for (stripes, target) in [(&columns, (84, 8)), (&columns, (84, 4)), (&rows, (4, 84))] {
         let kept = Image::decode_at(&png_of(stripes), |_| target).expect("the stripes decode");
-        let reds: Vec<u8> = kept
-            .pixels
-            .data()
+        let reds: Vec<u8> = pixels(&kept.pixels)
             .as_chunks::<4>()
             .0
             .iter()
@@ -332,7 +560,7 @@ pub(crate) fn a_translucent_colour_survives_a_reduction() {
         for target in [(2, 2), (3, 3)] {
             let kept = Image::decode_at(&png, |_| target).expect("the image decodes");
             assert_eq!((kept.pixels.width(), kept.pixels.height()), target);
-            for pixel in kept.pixels.data().as_chunks::<4>().0 {
+            for pixel in pixels(&kept.pixels).as_chunks::<4>().0 {
                 assert_eq!(pixel[3], 128, "{colour:?} at {target:?}: alpha kept");
                 for (channel, (&got, &wanted)) in pixel[..3].iter().zip(&colour.0[..3]).enumerate()
                 {
@@ -354,9 +582,9 @@ pub(crate) fn a_translucent_colour_survives_a_reduction() {
         }
     });
     let kept = Image::decode_at(&png_of(&half), |_| (2, 1)).expect("the image decodes");
-    let pixels = kept.pixels.data().as_chunks::<4>().0;
-    assert_eq!(pixels[0][3], 64, "the mixed block covers half as much");
-    for pixel in pixels {
+    let texels = pixels(&kept.pixels).as_chunks::<4>().0;
+    assert_eq!(texels[0][3], 64, "the mixed block covers half as much");
+    for pixel in texels {
         assert!(
             pixel[..3]
                 .iter()
@@ -365,7 +593,7 @@ pub(crate) fn a_translucent_colour_survives_a_reduction() {
             "a block keeps its translucent pixels' straight colour, got {pixel:?}"
         );
     }
-    assert_eq!(pixels[1][3], 128);
+    assert_eq!(texels[1][3], 128);
 }
 
 /// A reduction by two or more on both axes averages whole blocks: an edge on
@@ -377,7 +605,7 @@ pub(crate) fn a_halving_averages_whole_blocks() {
         image::Rgba([level, level, level, 255])
     });
     let kept = Image::decode_at(&png_of(&edge), |_| (4, 4)).expect("the edge decodes");
-    for row in kept.pixels.data().as_chunks::<4>().0.chunks(4) {
+    for row in pixels(&kept.pixels).as_chunks::<4>().0.chunks(4) {
         let reds: Vec<u8> = row.iter().map(|pixel| pixel[0]).collect();
         assert_eq!(
             reds,
@@ -396,7 +624,7 @@ pub(crate) fn a_reduction_of_a_large_block_keeps_its_colour() {
     let white = image::RgbaImage::from_pixel(4200, 4200, image::Rgba([255, 255, 255, 255]));
     let png = png_of(&white);
     let kept = Image::decode_at(&png, |_| (1, 1)).expect("the image decodes");
-    assert_eq!(kept.pixels.data(), [255, 255, 255, 255]);
+    assert_eq!(pixels(&kept.pixels), [255, 255, 255, 255]);
 
     let (largest, kept) = largest_allocation_during(|| Image::decode_at(&png, |_| (4000, 4000)));
     let kept = kept.expect("the image decodes");

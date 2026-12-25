@@ -11,7 +11,7 @@ use flui_sdk::animation::{
     AnimatedValue, AnimatedValueView, Animation, AnimationController, AnimationError,
     AnimationStatus, Curve, DrivenController, MotionSpec, Vsync, curves,
 };
-use flui_sdk::foundation::{ChangeNotifier, Listenable, Subscription};
+use flui_sdk::foundation::{ChangeNotifier, CreationSite, Listenable, Subscription};
 use flui_sdk::geometry::{Point, Rect, Size};
 use flui_sdk::painting::paint::{Clip, ClipOp, Paint};
 use flui_sdk::painting::styling::Color;
@@ -148,15 +148,18 @@ pub struct RippleConfiguration {
 pub struct RippleScope {
     configuration: Option<RippleConfiguration>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl RippleScope {
     /// Provide `configuration` to `child`'s subtree.
     #[must_use]
+    #[track_caller]
     pub fn new(configuration: Option<RippleConfiguration>, child: impl IntoView) -> Self {
         Self {
             configuration,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -193,7 +196,7 @@ impl InheritedView for RippleScope {
     }
 }
 
-impl_inherited_view!(RippleScope);
+impl_inherited_view!(RippleScope, site = site);
 
 /// State-layer fade into hover.
 const HOVER_ENTER: Duration = Duration::from_millis(15);

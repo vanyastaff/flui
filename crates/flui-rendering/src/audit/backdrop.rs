@@ -23,7 +23,7 @@ use flui_foundation::geometry::{Matrix4, Point, RRect, Rect};
 use flui_layer::{Chunk, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId, SceneVersion};
 use flui_painting::paint::{BlendMode, ClipOp, Paint, PaintStyle};
 use flui_painting::styling::Color;
-use flui_painting::{DrawOp, ShapedParagraph};
+use flui_painting::{BoxShadowSide, DamageExtent, DrawOp, GlyphFill, ShapedParagraph};
 use smallvec::SmallVec;
 
 use super::ContrastUnknown;
@@ -41,8 +41,8 @@ const MAX_SURE_RECTS: usize = 8;
 /// generous bound on the blur a shadow of that elevation spreads.
 const SHADOW_SPREAD_PER_ELEVATION: f64 = 4.0;
 
-/// How far past its glyphs' box a text shadow may darken, per unit of blur sigma: three sigma
-/// hold all but a negligible part of a Gaussian.
+/// How far past its glyphs' box a text shadow, or past its silhouette a box shadow, may darken,
+/// per unit of blur sigma: three sigma hold all but a negligible part of a Gaussian.
 const SHADOW_SPREAD_PER_SIGMA: f64 = 3.0;
 
 /// Whether a paragraph's spans are bold for the large-text threshold.
@@ -59,8 +59,8 @@ pub(super) enum Boldness {
 /// One glyph run of a painted text.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RunFacts {
-    /// The colour its glyphs paint in.
-    pub(super) color: Color,
+    /// The colour its glyphs paint in, `None` for a gradient.
+    pub(super) color: Option<Color>,
     /// Its font size in logical pixels, with the scale it is painted under.
     pub(super) font_size: f64,
 }
@@ -282,14 +282,15 @@ impl Region {
         Self { may, sure, exact }
     }
 
-    /// `rrect` under `transform`: the box may be touched, and the two bands clear of the
-    /// corners are surely covered.
+    /// `rrect` under `transform`: the box may be touched, and the two bands clear of the corners it
+    /// is drawn with ([`RRect::normalized`]) are surely covered.
     fn of_rrect(transform: &Matrix4, rrect: &RRect) -> Self {
         let rect = rrect.rect;
         let may = transform.transform_rect(&rect);
         let exact = keeps_rects(transform);
         let mut sure = SmallVec::new();
         if exact {
+            let rrect = rrect.normalized();
             let left = rrect.top_left.x.max(rrect.bottom_left.x).max(0.0);
             let right = rrect.top_right.x.max(rrect.bottom_right.x).max(0.0);
             let top = rrect.top_left.y.max(rrect.top_right.y).max(0.0);
@@ -497,7 +498,7 @@ impl Walk<'_> {
         }
         let mut inner = scope.clone();
         if let Layer::Transform(transform) = layer {
-            inner.transform *= transform.transform();
+            inner.transform *= transform.transform().flattened();
         } else {
             let offset = layer.local_translation();
             if !offset.is_zero() {
@@ -534,8 +535,13 @@ impl Walk<'_> {
                 }
             }
             Layer::Opacity(opacity) => {
-                let identity = opacity.alpha() >= 1.0 && opacity.blend() == BlendMode::SrcOver;
-                if !identity {
+                let composite = opacity.composite();
+                if composite.reaches_past_its_content() {
+                    // It changes what is painted wherever its clips allow, where the group is
+                    // empty too. Under any other mode the marks inside tell where.
+                    self.push(None, Mark::Other(ContrastUnknown::UnresolvedEffect), scope);
+                }
+                if !composite.draws_as_recorded() {
                     inner.effect = inner.effect.unresolved();
                 }
             }
@@ -631,12 +637,12 @@ impl Walk<'_> {
                 DrawOp::Paragraph {
                     paragraph,
                     offset,
-                    color,
+                    fill,
                 } => self.text(
                     chunk.owner(),
                     paragraph,
                     *offset,
-                    *color,
+                    fill,
                     &transform,
                     &current,
                 ),
@@ -646,9 +652,9 @@ impl Walk<'_> {
                     sigma,
                     ..
                 } => {
+                    let glyphs = text_box(paragraph, *offset);
                     let spread = SHADOW_SPREAD_PER_SIGMA * f64::from(sigma.get());
-                    let local = text_box(paragraph, *offset).inflate(spread, spread);
-                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                    self.paint_blurred(&transform, glyphs, spread, &current);
                 }
                 DrawOp::Rect { rect, paint } => {
                     self.fill(
@@ -737,16 +743,26 @@ impl Walk<'_> {
                 DrawOp::Shadow {
                     path, elevation, ..
                 } => {
+                    let outline = command.payload(*path).compute_bounds();
                     let spread = SHADOW_SPREAD_PER_ELEVATION * elevation.abs();
-                    let local = command
-                        .payload(*path)
-                        .compute_bounds()
-                        .inflate(spread, spread);
-                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                    self.paint_blurred(&transform, outline, spread, &current);
                 }
-                DrawOp::InsetShadow { silhouette, .. } => {
-                    let local = command.payload(*silhouette).bounding_rect();
-                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                DrawOp::BoxShadow {
+                    silhouette,
+                    side,
+                    offset,
+                    sigma,
+                    ..
+                } => {
+                    let silhouette = command.payload(*silhouette).bounding_rect();
+                    let (cast, spread) = match side {
+                        BoxShadowSide::Outer => (
+                            silhouette.translate_offset(*offset),
+                            SHADOW_SPREAD_PER_SIGMA * f64::from(sigma.get()),
+                        ),
+                        BoxShadowSide::Inset { .. } => (silhouette, 0.0),
+                    };
+                    self.paint_blurred(&transform, cast, spread, &current);
                 }
                 DrawOp::Image { dst, .. }
                 | DrawOp::ImageRepeat { dst, .. }
@@ -835,6 +851,23 @@ impl Walk<'_> {
         );
     }
 
+    /// A shadow of `silhouette`, in the space `transform` maps from, whose blur reaches `spread`
+    /// past it. The renderer blurs by the transform's largest scale the same along both device
+    /// axes, so the reach grows the mapped silhouette and not the local one.
+    fn paint_blurred(
+        &mut self,
+        transform: &Matrix4,
+        silhouette: Rect<f64>,
+        spread: f64,
+        current: &Scope,
+    ) {
+        let extent = DamageExtent::Bounded {
+            rect: silhouette,
+            spread,
+        };
+        self.paint_other(extent.transformed(transform).covering_rect(), current);
+    }
+
     /// Keeps a paint touching `may` (`None`: anywhere) under `current`: inside its clip, or
     /// anywhere its clip leaves under a spreading effect or when its extent is not finite. A
     /// paint nothing of which shows is not kept.
@@ -853,13 +886,13 @@ impl Walk<'_> {
         self.paints.push(Painted { may, mark });
     }
 
-    /// A paragraph `painter` painted at `offset` in `color`, under `transform` and `current`.
+    /// A paragraph `painter` painted at `offset` with `fill`, under `transform` and `current`.
     fn text(
         &mut self,
         painter: RenderId,
         paragraph: &ShapedParagraph,
         offset: flui_foundation::geometry::Offset<f64>,
-        color: Color,
+        fill: &GlyphFill,
         transform: &Matrix4,
         current: &Scope,
     ) {
@@ -876,11 +909,11 @@ impl Walk<'_> {
             .runs()
             .filter(|run| !run.glyphs().is_empty())
             .map(|run| RunFacts {
-                color: run.color().unwrap_or(color),
+                color: run.fill().unwrap_or(fill).color(),
                 font_size: f64::from(run.font_size()) * scale,
             })
             // A transparent run paints nothing to read; a text with no other run is not judged.
-            .filter(|run| !run.color.is_transparent())
+            .filter(|run| run.color.is_none_or(|color| !color.is_transparent()))
             .collect();
         let judged = !runs.is_empty() && !paragraph.text().trim().is_empty();
         let backdrop = if !judged {
@@ -1066,7 +1099,7 @@ mod tests {
             ],
         );
 
-        // Radii wider than the rectangle leave no band between left and right.
+        // Radii wider than the rectangle are fitted to it, which leaves no band between left and right.
         let narrow = RRect::from_rect_and_corners(
             Rect::from_ltrb(0.0, 0.0, 10.0, 100.0),
             Radius::new(8.0, 5.0),
@@ -1077,10 +1110,10 @@ mod tests {
         let region = Region::of_rrect(&Matrix4::IDENTITY, &narrow);
         assert_eq!(
             region.sure.to_vec(),
-            [Rect::from_ltrb(0.0, 5.0, 10.0, 95.0)]
+            [Rect::from_ltrb(0.0, 3.125, 10.0, 96.875)]
         );
 
-        // Radii taller than the rectangle leave no band between top and bottom.
+        // Radii taller than the rectangle are fitted to it, which leaves no band between top and bottom.
         let short = RRect::from_rect_and_corners(
             Rect::from_ltrb(0.0, 0.0, 100.0, 10.0),
             Radius::new(5.0, 8.0),
@@ -1091,8 +1124,19 @@ mod tests {
         let region = Region::of_rrect(&Matrix4::IDENTITY, &short);
         assert_eq!(
             region.sure.to_vec(),
-            [Rect::from_ltrb(5.0, 0.0, 95.0, 10.0)]
+            [Rect::from_ltrb(3.125, 0.0, 96.875, 10.0)]
         );
+
+        // A corner without a radius on both axes is square, whatever it states on one.
+        let square = RRect::from_rect_and_corners(
+            Rect::from_ltrb(0.0, 0.0, 100.0, 40.0),
+            Radius::new(200.0, 0.0),
+            Radius::new(0.0, 200.0),
+            Radius::ZERO,
+            Radius::ZERO,
+        );
+        let region = Region::of_rrect(&Matrix4::IDENTITY, &square);
+        assert_eq!(region.sure.to_vec(), [square.rect; 2]);
 
         // A transform that does not keep rectangles leaves nothing surely covered.
         let region = Region::of_rrect(&Matrix4::rotation_z(0.3), &rrect);

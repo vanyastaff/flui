@@ -2,11 +2,12 @@
 
 Welcome! The rules for a change live in two places:
 
-- [`AGENTS.md`](AGENTS.md) — the codebase map, how to work (worktrees, commits, PRs, what not
-  to touch), the local gate commands, the architecture-constraint table, and the Definition of
-  Done. Written for humans and agents alike; `CLAUDE.md` imports it.
-- [`docs/adr/`](docs/adr/) — the architecture decision records: the cross-crate decisions the
-  code follows.
+- [`AGENTS.md`](AGENTS.md): how to work (worktrees, commits, pull requests), the local checks, the
+  recurring defects to read a change against, and the Definition of Done. It points to the file under
+  [`docs/agents/`](docs/agents/) with the rules of the area you change. Written for humans and agents
+  alike; `CLAUDE.md` imports it.
+- [`docs/adr/`](docs/adr/): the architecture decision records, the cross-crate decisions the code
+  follows.
 
 This page covers what those two don't: planning a large change, git hygiene beyond the worktree
 rule, and how to report a bug.
@@ -26,12 +27,12 @@ code, in this order:
    proves it (see [`AGENTS.md`](AGENTS.md)'s Design stance).
 5. **Plan** — the dependency-ordered steps, each one shippable.
 
-Put the record where the change is: an ADR under `docs/adr/` for a protocol-level or cross-crate
-contract, the crate's `ARCHITECTURE.md` for a local one. Either way the record states the current
-rule: a change to an existing decision rewrites its entry rather than adding a new one below it,
-and a change that replaces a form removes the old form and what documents it (`AGENTS.md`,
-"Working here"). A design document with no code, and a code change with no record, are both
-incomplete.
+Put the record where the change is: a feature's design in `docs/plans/specs/<feature>/design.md` while
+it is in work, an ADR under `docs/adr/` for a protocol-level or cross-crate contract, the crate's
+`ARCHITECTURE.md` for a local one. An `ARCHITECTURE.md` entry is rewritten when its rule changes; a
+changed ADR decision is a new ADR that supersedes the old ([`docs/adr/README.md`](docs/adr/README.md)).
+A design is read before its code, so it may land on its own; code that makes a decision does not land
+without its record.
 
 ## Git Hygiene
 
@@ -61,8 +62,6 @@ incomplete.
 - At release the fragments are merged into the `## [Unreleased]` region by hand, as
   `changelog.d/README.md` describes. Renaming `[Unreleased]` to the version stays a manual edit;
   add a fresh, empty `## [Unreleased]` above it in the same commit.
-- A pull request that already edits `CHANGELOG.md` directly can land as it is; the merge never
-  touches existing lines.
 
 ## Reporting Bugs
 

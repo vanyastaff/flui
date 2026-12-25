@@ -1,18 +1,16 @@
-//! A render element mounted under an element-tree parent that carries an
-//! active `PipelineOwner` but has no render ancestor in its chain must be
-//! refused at mount, not silently adopted parentless.
+//! A render element built under an element-tree parent that carries an
+//! active `PipelineOwner` but has no render object anywhere above it must be
+//! refused, not silently adopted parentless.
 //!
 //! The shape this refuses: a component (render-less) root mounted directly
-//! through `mount_root_with_pipeline_owner` propagates its `PipelineOwner` to
-//! children but answers `child_render_id()` with `None` (it has no render
-//! ancestor to pass through), so a render child mounted under it reached
-//! `RenderBehavior::on_mount` with an owner but no render parent and its
-//! render object was inserted into the render tree with no parent link.
-//! Production roots are wrapped in `RootRenderView`, which owns a render id —
-//! the shape is reachable only through the low-level attach primitive, which
-//! is exactly where the refusal belongs.
+//! through `mount_root_with_pipeline_owner` hands its `PipelineOwner` to its
+//! children but owns no render object, and neither does anything above it, so
+//! a render child built under it would enter the render tree with no parent
+//! link. Production roots are wrapped in `RootRenderView`, which owns a render
+//! object: the shape is reachable only through the low-level attach primitive,
+//! which is exactly where the refusal belongs.
 //!
-//! The legal bare-mount root (render element mounted as the element-tree
+//! The legal bare root (render element mounted as the element-tree
 //! root, no element-tree parent) is pinned by flui-testing's
 //! `the_mount_frame_installs_the_render_root_at_the_window_size_and_paints`
 //! (`tests/mount_bootstrap.rs`) and is untouched.
@@ -21,13 +19,13 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_view::__runtime::{BuildOwner, ElementTree};
-use flui_view::{BuildContext, IntoView, RenderView, StatelessView, View, ViewExt};
+use flui_view::{BuildContext, IntoView, RebuildReason, RenderView, StatelessView, View, ViewExt};
 
 // ============================================================================
 // Fixtures
 // ============================================================================
 
-/// Minimal render leaf: creates a real render object on mount.
+/// Minimal render leaf: creates a real render object at its first build.
 #[derive(Clone)]
 struct OrphanProbeLeaf;
 
@@ -57,9 +55,8 @@ impl View for OrphanProbeLeaf {
     }
 }
 
-/// A component (render-less) root: propagates its `PipelineOwner` but answers
-/// `child_render_id()` with `None`, so a render child under it mounts with an
-/// owner and no render parent — the shape the mount refusal exists for.
+/// A component (render-less) root: hands its `PipelineOwner` to its child and
+/// owns no render object, so the render child it builds has no render parent.
 #[derive(Clone)]
 struct OrphanProbeRoot;
 
@@ -99,20 +96,14 @@ fn misuse_tree() -> (
 // ============================================================================
 
 // Debug-only: the refusal is the `debug_assert!` arm, which release compiles
-// out — there the mount succeeds and the tracing::error event is the only
-// signal, which no test here asserts.
+// out: there the render object enters the tree and the tracing::error event is
+// the only signal, which no test here asserts.
 #[test]
 #[should_panic(expected = "orphan the render object")]
-fn a_render_child_mounted_under_a_renderless_owner_carrying_parent_is_refused() {
-    // Direct insert: the mount's containment window converts the refusal
-    // panic into a `ChildHookPanic`, and the infallible public `insert`
-    // resumes the unwind from its payload — so the debug refusal surfaces
-    // here as this panic.
+fn a_render_child_built_under_a_renderless_owner_carrying_parent_is_refused() {
+    // The error view the drain puts in the leaf's place has no render parent
+    // either, so the refusal reaches the caller of the build.
     let (_pipeline, mut tree, mut build_owner, root_id) = misuse_tree();
-    tree.insert(
-        &OrphanProbeLeaf.boxed(),
-        root_id,
-        0,
-        &mut build_owner.element_owner_mut(),
-    );
+    build_owner.schedule_build_for(root_id, 0, RebuildReason::InitialMount);
+    build_owner.build_scope(&mut tree);
 }

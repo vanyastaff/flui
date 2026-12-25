@@ -24,7 +24,7 @@ receiver actions, blocked/custom actions, unchanged publication and subsequent
 retry through the real frame pipeline. `registered_action_handlers` lends all raw
 handler ownership to assembly, independent of dispatch authorization. Rendering
 pins those handles before any fold can overwrite or filter them, through the
-complete pass verdict and across a graft fallback. Healthy temporary pins retire
+complete pass verdict and across a second walk. Healthy temporary pins retire
 after publication and phase completion; arbitrary description before return and
 old published-tree destruction retain their existing boundaries (ADR-0223).
 The public
@@ -215,7 +215,10 @@ A node offers any number of custom actions, each added with its label and
 its own handler, and two sets of them share a node. Their `CustomActionId` is the action's place
 in the node's list: a merge appends the contributor's after the receiver's and so renumbers them,
 but a handler always receives the id its own configuration gave the action, so a widget that
-registered several actions behind one route still knows which ran. A request runs only while its
+registered several actions behind one route still knows which ran. A handler answers whether what it was
+asked for is so (`ActionOutcome`), and that answer is what whoever asked is told. A focus already held and an
+element already in view are `Performed`; an action that is off, a step on from the end, a focus that was refused
+and a field that has gone are `NotPerformed`, which an agent reads as `declined`. A request runs only while its
 id still names the action the last delivered update offered there, compared by identity — the
 same handler allocation, held weakly, the same own id and the same label — never by label alone,
 so two same-labelled actions that trade places are told apart; an id whose place now holds
@@ -257,7 +260,7 @@ and `a_forced_merge_keeps_custom_actions_with_their_handler` in `configuration.r
 conflict rows; `nested_merge_semantics_keeps_its_own_node` in
 `crates/flui-rendering/tests/semantics_assembly.rs`.
 
-### 3. Semantics assembly is mark-scoped with a whole-tree fallback, and the tree reaches the OS through AccessKit
+### 3. Semantics assembly is one walk that keeps what did not change, and the tree reaches the OS through AccessKit
 
 **Rule.** The `SemanticsOwner` lives on `PipelineOwner` as `Option<SemanticsOwner>`, created
 when semantics is enabled and disposed when it is disabled.
@@ -270,35 +273,27 @@ Assembly runs in the existing post-paint semantics phase (`run_semantics`,
   into one node; `excludes_semantics_subtree` and a per-child `visits_child_for_semantics`
   drop children from the walk.
 - Geometry composes each parent edge through `RenderNode::apply_paint_transform`,
-  using its committed child offset and current paint transform. Full assembly
-  and graft ancestor reconstruction use the same operation. Node bounds,
+  using its committed child offset and current paint transform. Node bounds,
   unclipped reveal bounds and parent clips are projected into root coordinates
   before clipping; there is no second source of node geometry.
-- A pass re-assembles only the subtrees that can observe the frame's semantics marks, grafting
-  each into the persistent semantics arena under its **anchor** — the nearest unmarked ancestor
-  that formed a node last pass. A formed node absorbs every pending fragment below it and its
-  own forming decision does not depend on its descendants, so re-assembling the anchor's subtree
-  reproduces everything a mark could influence. Anything the graft preconditions cannot prove
-  falls back to the whole-tree rebuild, which is the correctness baseline.
-- A mark that only moves a subtree (`RenderUpdateImpact::SEMANTICS_GEOMETRY`, reported by a
-  transform or translation setter) re-assembles the semantics nodes **inside** the moved
-  subtree, each in its own slot, instead of grafting under the anchor above it. The pass walks
-  the moved subtree to its outermost formed nodes; when a render node on that walk could
-  contribute to its parent (a boundary, a merge boundary, an annotation, a sibling barrier,
-  authored regions) or a moved node sits in a document that orders by geometry, the mark
-  becomes an ordinary semantics mark. In debug builds with the `testing` feature every
-  re-placing pass is compared with a full assembly and a difference panics;
-  `a_moved_transform_re_places_the_semantics_inside_it` is the widget table of the cases.
+- A node's rects are in a coordinate space of its own, whose place in its parent's is its
+  `origin` ([ADR-0483](../../docs/adr/ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §1).
+  Content that moves as a whole changes the origin of one node, and `SemanticsTree::window_rect`,
+  `window_reveal_rect` and `window_origin` give a reader window coordinates.
+- A pass walks from the root and keeps every subtree nothing changed in: its nodes stay in the
+  arena under their ids. A change that is not seen from above replaces the changed nodes in place
+  and leaves the rest of the tree unread (ADR-0483 §2). In debug builds with the `testing` feature
+  a pass that kept anything is compared with a walk that keeps nothing, and a difference panics.
 - `accesskit_translation.rs` maps the owner's tree to AccessKit updates with stable
   `AccessibilityNodeId`s; `flui-native` hosts the AccessKit adapters per backend.
 - `platform.rs` holds `PlatformAccessibility`, the capability those adapters implement and the
   UI runtime holds per window (ADR-0082 §2). It names only AccessKit types, never a semantics type:
   what crosses it is already translated.
 
-**Incrementality.** The observable `SemanticsNode` tree is the contract; incrementality is
-anchor-scoped re-assembly over the classic merge model, not a per-node fragment state machine.
-Freshness is mark-driven: geometry outside re-assembled subtrees keeps its last published
-value.
+**Incrementality.** The observable `SemanticsNode` tree is the contract; incrementality is what a
+walk of the render tree may leave out, decided from a record of what each subtree was computed
+from, not a per-node fragment state machine. Freshness is mark-driven: what is neither marked, laid
+out again nor under something that changed keeps its last published value.
 
 **Publication is a tree or nothing.** AccessKit assumes a tree, requires one node per id, and
 rejects a full update with a node no parent lists; the public node APIs can build a cycle, a
@@ -307,19 +302,22 @@ identity. The published set is the root's walk over addressable nodes: a node wi
 identity is not published and neither is its subtree, since its parent lists none of its
 children. A full update built from that walk refuses a node reached twice and two of its nodes
 sharing an identity; an unattached node is simply left out, even when it shares a published
-node's identity. An incremental flush carries content changes only. A change that reshapes the
-tree (a node the adapter does not hold, or changed children) escalates to the validated full
-publish, and so does every flush while any identity is aliased, since a diff could carry the
-unattached alias's payload under the published id. Content changes stay O(dirty); a reshaping
-change pays one full publish. Everything an update names stays inside the set it carries:
-focus is resolved among published nodes, a relation names only published targets, and a clean
-relation source the adapter does not hold is not re-translated.
+node's identity. An incremental flush carries every node that changed, those a change adds or
+whose children list it changes included, and resolves what they name against the tree the adapter
+holds once the update is applied (ADR-0483 §6). A tree with an edge its own operations did not
+make, an unaddressable node or an aliased identity takes the validated full publish, since a diff
+could carry the unattached alias's payload under the published id; so does a changed root. Every
+other change costs what is dirty, the children of the dirty nodes and those of the clipping nodes a
+dirty one moved in, gone over for the ones that came into reach (ADR-0483 §7). Everything an update
+names stays inside the set the adapter holds: focus is resolved among published nodes, a relation
+names only published targets, and neither a dirty node nor a clean relation source the root does not
+reach is translated.
 
 **Actions resolve over the set publication carries.** `resolve_action` walks the same rooted,
 addressable nodes of the current tree, so a request naming a node that left that set
 (unattached, or moved under a node with no identity) is `NodeNotFound` and reaches no handler.
 Two rooted nodes with the requested identity are `AmbiguousNode`, even while the adapter still
-shows the last update that held one of them: the arena is rebuilt every pass, so nothing ties
+shows the last update that held one of them: a pass forms the nodes it describes anew, so nothing ties
 the published identity back to either node, and running one would be a guess. The refusal
 lasts until the alias clears and the next flush publishes again.
 
@@ -431,6 +429,21 @@ number is refused; on a text-only range every `RangeValue` number is. Either ref
 after the adapter reported the write accepted. Marking the node read-only would hide the write
 that works, which is the worse failure.
 
+**Commands.** What the author offers by `custom_action` and the like is on the wire as `Node::commands`, the
+labels an assistive technology offers them under, and `ActionName::Command` names one of them by its label.
+It takes the route a screen reader's choice takes (`ActionData::CustomAction` with the node's own id), so a
+row that a swipe archives is archived for an agent by the same binding, with no gesture to aim. A gate that
+says no takes the label out of the list, and a label that is not in it is refused as `action_unsupported`
+before any handler runs. Two commands of one label are listed twice and refused as `ambiguous`, since whoever
+reads them cannot tell which is which. No id is on the wire: it says something to one run alone. A node that
+is nothing else, with no role and no label, is a `Group` while it offers one (`resolve_role`): the filter
+leaves a `GenericContainer` out, and nobody would be offered what it has. A group is not named by what is in
+it, so whoever makes one of content it did not write gives it a `fallback_label`, published when neither the
+content merged into the node nor a relation names it; a `GestureAlternatives` gives its `target`
+(`a_row_is_named_by_its_target_unless_its_content_names_it` in the widget contracts). With its last command it is looked
+through again, and a request for it then is refused as one of an element that is gone
+(`a_command_is_read_and_done_by_its_label` in `src/agent/tests.rs`; `commands.rs` in the driver's tests).
+
 **Test.** `every_wire_action_routes_to_a_semantics_action` (one row per `ActionName::ALL`) in
 `src/agent/tests.rs`; `every_action_round_trips_through_accesskit` and `platform_requests_decode_to_their_typed_call` in
 `accesskit_translation.rs`; `disclosure_requests_follow_the_expanded_state` in
@@ -466,7 +479,7 @@ sources from dirty nodes, like the focus claimants, and an incremental flush re-
 clean relation source against the fresh index. Targets are published sorted, so an unchanged
 relation diffs as unchanged.
 
-**Why the clean sources are re-translated.** A mark-scoped graft can remount a target under a new
+**Why the clean sources are re-translated.** A pass can form a target anew under another
 identity and leave its source's subtree untouched; diffing only dirty nodes would keep the old id.
 Sources are few, and the mirror diff discards the ones that did not change; an incremental flush is
 O(dirty + anchors + relation sources), and the scaling oracle counts all three
@@ -570,9 +583,11 @@ in one direction of at most 256 AccessKit characters (`u8` byte lengths on `char
 covering the value from its first byte, on lines that never go back, and a `TextRunSelection` in
 `(run, character)` positions. `TextRun::try_new` and `TextContent::try_new` check that model. The
 pipeline moves the runs' geometry into the window's space and gives each run a synthetic
-identity keyed by its whole identity: the node, its place, its start and its text. An unchanged
-run keeps its identity, a changed one takes a new one, and a rebuilt field forgets the runs it
-no longer has. A text field publishes its runs as `TextRun` children after its own, linked
+identity, which it keeps through an edit
+([ADR-0487](../../docs/adr/ADR-0487-a-text-run-keeps-its-identity-through-an-edit.md)): the runs are
+matched with the ones the field had by a diff of their texts and the edited ones between them in
+order, so only a run the edit added takes a new identity and only one it took away gives its own
+back. A text field publishes its runs as `TextRun` children after its own, linked
 `next_on_line`/`previous_on_line` within a line, and its selection as `text_selection`; other
 roles publish none. Content without identities, as when the identity space is exhausted, is
 withheld whole, runs and selection together, and reported as `TextRunsWithheld`; the value
@@ -581,13 +596,14 @@ still reads. A platform `SetTextSelection` names run positions, so the owner dec
 both ends must lie in the target field's current runs, else `ActionDecodeError::InvalidTextPosition`,
 and the handler receives a `TextSelection` in bytes of the value. A request on a run goes to its
 field. An agent reads the value, not the runs. `RenderEditable` builds the runs from
-`TextPainter::line_layouts`, cutting a cluster longer than 255 bytes into pieces and a run at 256
+the lines its painter laid out, cutting a cluster longer than 255 bytes into pieces and a run at 256
 characters, with the word starts the caret steps between (`text_boundaries::word_starts`);
 `EditableText` takes a selection or a replacement through its keyboard edit path, on the source
 behind its mask.
 
 **Why.** AccessKit reads text only through `TextRun` children, and a `TextPosition` is a bare
-node id: a reissued identity would point an old selection at other text. Separate types for run
+node id: a reissued identity would point an old selection at other text, and one that ends with an
+edit fails a reader whose next call is on its way. Separate types for run
 positions and editor bytes make a mix-up a type error.
 
 **Test.** `a_field_reads_by_character_word_and_line`,
@@ -595,7 +611,7 @@ positions and editor bytes make a mix-up a type error.
 `a_selection_is_read_only_from_the_fields_own_runs`,
 `runs_without_identities_are_withheld_and_reported`,
 `a_run_is_checked_against_accesskits_model` in `tests/text_runs.rs`;
-`a_fields_runs_keep_their_identities_until_their_text_changes` in
+`a_fields_runs_keep_their_identities_through_an_edit` in
 `crates/flui-widgets/tests/semantics.rs`; for `EditableText`, `a_screen_reader_moves_by_word_where_the_caret_steps`,
 `a_screen_reader_types_into_an_empty_field_and_selects_in_it`, `a_long_cluster_and_a_long_line_read_whole` and
 `a_password_field_publishes_only_its_mask` in `crates/flui-widgets/tests/editable_text.rs`.
@@ -677,7 +693,8 @@ in `src/accesskit_translation/coverage_matrix.rs`; `collection_places_conflict_o
 ### 7. The in-process wire read projects the published AccessKit node; roles fold to what UIA reports
 
 **Rule.** `SemanticsOwner::read_wire` (`src/agent.rs`) answers an agent with ADR-0080 wire
-nodes projected from `to_accesskit_tree_update`, the update the platform adapter is handed,
+nodes projected from the tree the platform adapter is handed (built from
+`to_accesskit_tree_update`, then kept up to date, below),
 read through `accesskit_consumer`: `common_filter` without its clip rule decides which nodes
 appear (a hidden node drops its subtree, a `GenericContainer` is lifted into its parent, a
 focused node is kept), so an agent reads every built node, a row a scrollable keeps past its
@@ -713,6 +730,33 @@ its children, so a tap on it fails with `not_actionable` (`visible`). Test: `tes
 `a_reader_stops_past_a_scroll_views_edge_and_an_agent_reads_every_row`; `flui-testing`
 `a_row_past_a_lists_viewport_is_found_and_a_tap_on_it_is_not_visible`.
 
+**One tree per publication.** Every read runs over an `accesskit_consumer` tree, and building one
+translates and copies each node of the window. The owner keeps the tree the last read built
+(`agent::kept`) and applies each publication after it as the adapter does, so bringing it up to
+date costs what the frame changed; a publication told whole (another root, a reconnect) builds it
+again. A publication that changes the tree and finds no read since the one before drops it, and so
+does the end of a lease on the window (`SemanticsOwner::release_agent_tree`): an idle window holds
+the copy an attached agent read last until that agent leaves. While something waits for the next
+flush, and where the tree cannot be published, the reads of that one state of the window share a
+tree, or the finding that there is none, built for it. A message that waits to be announced is no
+part of what an agent reads and builds nothing. The owner holds what is kept
+behind a trait only a read implements (`agent::kept::Follows`), so a binary that serves no agent links
+no `accesskit_consumer` for its publications (ADR-0402).
+
+A search walks the kept tree once (`agent::outline`), so its time grows with the window, and
+copies no node but its matches: a criterion reads the one field it compares (`WireFields`, the
+derivation `wire_node` writes out). A parked wait is a `Watch`, which walks the tree once for each
+state it is in (`stamped::Stamp`, ended by any mutable borrow of the tree, a frame's that assembles
+an equal tree included) and decides any other turn from what it read last. A tree that cannot be
+read (two nodes under one identity) shows a wait nothing, not even that an element is gone, until a
+frame mends it. Tests:
+`tests/agent_tree.rs`, `a_kept_tree_reads_as_one_built_anew`, `a_watch_follows_the_frames`,
+`a_watch_reads_a_waiting_change_once`, `a_parked_wait_copies_the_nodes_a_frame_changed`,
+`a_window_nobody_reads_drops_its_tree`, `the_waits_of_one_turn_share_a_tree_no_flush_delivered`,
+`a_waiting_announcement_builds_no_tree`,
+`a_tree_that_breaks_the_contract_is_malformed_until_a_frame_mends_it`; the `agent_read` bench times
+a window of 9,981 nodes.
+
 **Geometry and dialog roles.** The rectangles are
 surface-relative physical pixels, reported as `surface_rect` with no screen `rect`: the UI runtime
 knows no window position, and a client that reads `rect` as screen pixels must find none rather
@@ -732,8 +776,8 @@ adapter and desktop sources, and checked to cover every role FLUI publishes),
 `read_honours_max_depth_and_max_nodes_and_says_truncated`,
 `a_read_tree_round_trips_through_json`, `a_read_carries_the_heading_level_the_selection_and_the_context_menu`
 and `a_changed_level_or_selection_is_a_change_of_state`. `every_wire_action_routes_to_a_semantics_action` pins
-`semantics_action_for_wire` to the Windows adapter's route row by row, and `show_context_menu`, which
-that adapter does not route, to AccessKit's `ShowContextMenu`.
+`semantics_action_for_wire` to the Windows adapter's route row by row, and `show_context_menu` and `command`, which
+that adapter does not route, to AccessKit's `ShowContextMenu` and `CustomAction`.
 
 
 ### The coverage matrix reads every attribute back through `accesskit_consumer`
@@ -935,7 +979,9 @@ paragraph, on its glyph boxes alone when it wraps, and nowhere for a run with no
 `SemanticsRegion::hit_rects`), else its own node, whose id is the render object's id. The regions of
 the path's render objects are read from the tree the published read is translated from, by the
 host each region node names.
-`SemanticsOwner::revision` grows with each publication that delivered something, and matches and
+`SemanticsOwner::revision` counts what an agent may read differently: it grows with each publication
+that delivered something, and with one that delivered nothing where a click or a command takes other arguments
+than before, which AccessKit has no word for (ADR-0526). Matches and
 facts carry it.
 
 **Why.** The hit-test is render-tree code and user code (a render object's hit test), so it must
@@ -949,6 +995,23 @@ is shown, and the pointer is aimed at the first shown: `visible` never holds whe
 reaches.
 
 **Test.** `locate.rs` and `actionability.rs` in `tests/`.
+
+### A locator is derived by the outline it is searched in
+
+**Rule.** `SemanticsOwner::derive_locator_wire` answers a locator that one element alone matches
+([ADR-0497](../../docs/adr/ADR-0497-the-app-writes-a-locator-for-an-element-and-a-trace-holds-one-beside-the-handle-an-act-is-aimed-at.md)
+§2). `agent::derive` lists the entries of `agent::outline` by each criterion a locator has, in tree
+order, and reads them through the `WireFields` a search reads. A subtree is a range of that order, so
+whether an element is the only one of its kind under an ancestor is a binary search, and the climb
+ends at the first ancestor that holds another like it. Nothing the tree shows only for the focus
+enters a locator (`needs_the_focus`).
+
+**Why.** A second walk with a filter of its own would write locators a search does not resolve. What
+enters a locator has to be there in another run, where the focus is elsewhere.
+
+**Test.** `derive.rs` in `tests/`: the rules as a table, and generated trees whose every element is
+found by its own locator and by no other. Debug builds resolve each answer before they give it. The
+`agent_read` bench times a derivation beside a search.
 
 ### Accessibility rules read the published tree and name its elements
 

@@ -11,14 +11,14 @@
 //!
 //! The headless app behaves as a native one does at its edges:
 //!
-//! - a failure a frame contained (a handler that panicked) is contained here too: the headless
-//!   host raises it out of its pump, as a test host does, and the app drops it and serves on, as a
-//!   runner logs it and goes on (`docs/PANIC-POLICY.md`);
-//! - when its window closes, the app exits with the frame that closed it, as a runner whose last
-//!   window closed does: what its agent had not written goes with it, and the call waiting, and
-//!   every later one, fails as the app's process gone;
-//! - a panic outside a frame (in the root's construction, in the agent's service) ends the app
-//!   the same way, naming the panic.
+//! - a failure in a frame (a handler that panicked) does not end the app: it is told in the window's
+//!   log, and the next frame runs, as a runner logs it and goes on (`docs/PANIC-POLICY.md`);
+//! - the app is its primary window: when that closes, whatever else the app opened, it exits with the
+//!   frame that closed it and the code 0. What its agent had not written goes with it, and the call
+//!   waiting, and every later one, fails as the app's process gone;
+//! - a panic outside a frame (in the root's construction, in the agent's service) or in the turn
+//!   that closed the primary window (a `dispose`) ends the app the same way, naming the panic, with the
+//!   code 101 a process ends with.
 
 use flui_foundation::panic::catch;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -26,13 +26,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use flui_protocol::events::Event;
-use flui_protocol::session::{AppDescription, HelloReply};
+use flui_protocol::framing::Frame;
+use flui_protocol::session::{AppDescription, ClientRole, HelloReply};
 use flui_testing::agent_service::{HeadlessAgentService, HeadlessConversation};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use serde_json::Value;
 use web_time::Instant;
 
-use super::{Call, Events, Heard, Transport};
+use super::{Call, Events, Heard, PendingReply, Reply, Requests, Transport};
 use crate::error::{Error, Result};
 use crate::launch::HeadlessLaunch;
 
@@ -55,12 +55,36 @@ enum ToApp {
 
 /// What the app's thread sends back.
 enum FromApp {
-    /// A line the agent wrote, without its newline.
-    Line(Vec<u8>),
+    /// A frame the agent wrote.
+    Frame(Frame),
     /// The frames asked for ran, and every line they produced was sent before this.
     Ran,
-    /// The app ended: why.
-    Ended(String),
+    /// The app ended.
+    Ended(End),
+}
+
+/// The code a process exits with whose main thread panicked.
+const PANICKED: i32 = 101;
+
+/// How the app ended.
+#[derive(Debug, Clone)]
+struct End {
+    why: String,
+    /// The code a process that ended so exits with; none where its agent alone went.
+    exit: Option<i32>,
+}
+
+impl End {
+    fn of(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            exit: None,
+        }
+    }
+
+    fn to_error(&self) -> Error {
+        Error::process_gone(self.why.clone(), self.exit)
+    }
 }
 
 /// The conversation with a headless app.
@@ -68,11 +92,10 @@ pub(crate) struct InProcess {
     to_app: Option<Sender<ToApp>>,
     from_app: Receiver<FromApp>,
     thread: Option<JoinHandle<()>>,
-    hello: HelloReply,
-    next_id: u64,
+    requests: Requests,
     events: Events,
-    /// Why the app ended, once it did.
-    ended: Option<String>,
+    /// How the app ended, once it did.
+    ended: Option<End>,
     /// How far each frame moves the app's clock.
     frame: Duration,
     /// The virtual time the app's frames have advanced since it started serving.
@@ -81,7 +104,7 @@ pub(crate) struct InProcess {
 
 impl InProcess {
     /// Start `launch`'s app on a thread of its own and greet its agent.
-    pub(crate) fn start(launch: HeadlessLaunch) -> Result<Self> {
+    pub(crate) fn start(launch: HeadlessLaunch) -> Result<(Self, HelloReply)> {
         let token = crate::launch::launch_token()?;
         let (to_app, inbox) = mpsc::channel();
         let (outbox, from_app) = mpsc::channel();
@@ -94,17 +117,16 @@ impl InProcess {
             to_app: Some(to_app),
             from_app,
             thread: Some(thread),
-            hello: HelloReply::new(flui_protocol::version::PROTOCOL_VERSION),
-            next_id: 1,
+            requests: Requests::default(),
             events: Events::default(),
             ended: None,
             frame,
             elapsed: Duration::ZERO,
         };
-        connection.send(ToApp::Line(super::hello_line(&token)?))?;
+        connection.send(ToApp::Line(super::hello_line(&token, ClientRole::Driver)?))?;
         let mut hello = None;
         let mut refused = None;
-        connection.run(0, None, |heard| match heard {
+        connection.run(0, &mut PendingReply::default(), |heard| match heard {
             Heard::Hello(reply) => hello = Some(reply),
             Heard::Answer(Err(error)) => refused = Some(error),
             Heard::Answer(Ok(_)) | Heard::Event(_) | Heard::Other => {}
@@ -112,15 +134,16 @@ impl InProcess {
         if let Some(error) = refused.or_else(|| connection.gone()) {
             return Err(error);
         }
-        connection.hello = *hello.ok_or_else(|| Error::Protocol {
+        let hello = *hello.ok_or_else(|| Error::Protocol {
             message: "the headless app's agent did not answer the hello".into(),
         })?;
-        Ok(connection)
+        connection.requests.greeted(&hello);
+        Ok((connection, hello))
     }
 
     fn send(&mut self, message: ToApp) -> Result<()> {
-        if let Some(why) = &self.ended {
-            return Err(Error::process_gone(why.clone(), None));
+        if let Some(gone) = self.gone() {
+            return Err(gone);
         }
         let sent = self
             .to_app
@@ -130,25 +153,25 @@ impl InProcess {
             Ok(())
         } else {
             // The thread is gone: why it went is waiting on the channel, after the lines it sent.
-            let why = self
+            let end = self
                 .from_app
                 .try_iter()
                 .find_map(|message| match message {
-                    FromApp::Ended(why) => Some(why),
-                    FromApp::Line(_) | FromApp::Ran => None,
+                    FromApp::Ended(end) => Some(end),
+                    FromApp::Frame(_) | FromApp::Ran => None,
                 })
-                .unwrap_or_else(|| "the headless app's thread ended".to_owned());
-            Err(self.end(why))
+                .unwrap_or_else(|| End::of("the headless app's thread ended"));
+            Err(self.end(end))
         }
     }
 
     /// Ask for `frames` frames and hand `heard` every line until they ran or the app ended,
-    /// reading answers for request `waiting`. Once the app ended, [`Self::ended`] says why: the
+    /// reading the answer `awaited` waits for. Once the app ended, [`Self::ended`] says why: the
     /// lines it sent before are heard first.
     fn run(
         &mut self,
         frames: u32,
-        waiting: Option<u64>,
+        awaited: &mut PendingReply,
         mut heard: impl FnMut(Heard),
     ) -> Result<()> {
         self.send(ToApp::Run { frames })?;
@@ -157,52 +180,46 @@ impl InProcess {
             .saturating_add(self.frame.saturating_mul(frames));
         loop {
             match self.from_app.recv() {
-                Ok(FromApp::Line(line)) => match super::hear(&line, waiting)? {
+                Ok(FromApp::Frame(frame)) => match awaited.hear(frame)? {
                     Heard::Event(event) => self.events.push(event),
                     other => heard(other),
                 },
                 Ok(FromApp::Ran) => return Ok(()),
-                Ok(FromApp::Ended(why)) => {
-                    self.end(why);
+                Ok(FromApp::Ended(end)) => {
+                    self.end(end);
                     return Ok(());
                 }
                 Err(_) => {
-                    self.end("the headless app's thread ended".to_owned());
+                    self.end(End::of("the headless app's thread ended"));
                     return Ok(());
                 }
             }
         }
     }
 
-    /// The app ended for `why`: this call and every later one fail as its process gone.
-    fn end(&mut self, why: String) -> Error {
-        let why = self.ended.get_or_insert(why).clone();
-        Error::process_gone(why, None)
+    /// The app came to `end`: this call and every later one fail as its process gone.
+    fn end(&mut self, end: End) -> Error {
+        self.ended.get_or_insert(end).to_error()
     }
 
     /// The error of an app that ended, when it has.
     fn gone(&self) -> Option<Error> {
-        self.ended
-            .as_ref()
-            .map(|why| Error::process_gone(why.clone(), None))
+        self.ended.as_ref().map(End::to_error)
     }
 }
 
 impl Transport for InProcess {
-    fn hello(&self) -> &HelloReply {
-        &self.hello
-    }
-
-    fn call(&mut self, call: Call) -> Result<Value> {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(ToApp::Line(super::request_line(id, &call)?))?;
+    fn call(&mut self, call: Call) -> Result<Reply> {
+        let (id, line) = self.requests.line(&call)?;
+        let mut awaited = PendingReply::answer_to(id);
+        self.send(ToApp::Line(line))?;
         let mut waited = Duration::ZERO;
         let mut frames = 0;
+        let mut is_withdrawn = false;
         loop {
             let mut answer = None;
             let mut broken = None;
-            self.run(frames, Some(id), |heard| match heard {
+            self.run(frames, &mut awaited, |heard| match heard {
                 Heard::Answer(outcome) => answer = Some(outcome),
                 Heard::Hello(_) => {
                     broken = Some(Error::Protocol {
@@ -218,15 +235,31 @@ impl Transport for InProcess {
             if let Some(answer) = answer {
                 return answer;
             }
-            if let Some(gone) = self.gone() {
-                return Err(gone);
+            if let Some(End { why, .. }) = &self.ended {
+                return Err(super::broken_off(&call, why.clone()));
             }
-            if waited >= call.budget {
+            if is_withdrawn {
                 return Err(super::unanswered(&call));
+            }
+            if waited >= call.budget || (!call.outlasts_interrupts && call.is_interrupted()) {
+                // The agent answers as it hears this, and the turn after hands the answer over.
+                self.send(ToApp::Line(super::cancel_line(id)?))
+                    .map_err(|why| super::broken_off(&call, why))?;
+                is_withdrawn = true;
+                frames = 0;
+                continue;
             }
             waited += self.frame;
             frames = 1;
         }
+    }
+
+    fn ended(&mut self) -> Option<String> {
+        self.ended.as_ref().map(|end| end.why.clone())
+    }
+
+    fn exit_code(&self) -> Option<i32> {
+        self.ended.as_ref()?.exit
     }
 
     fn take_events(&mut self) -> (Vec<Event>, u64) {
@@ -255,14 +288,17 @@ fn run_app(launch: HeadlessLaunch, token: &str, inbox: &Receiver<ToApp>, outbox:
     let ran = catch(|| serve(launch, token, inbox, outbox));
     let ended = match ran {
         Ok(Ok(())) => return,
-        Ok(Err(why)) => why,
+        Ok(Err(end)) => end,
         Err(payload) => {
             let why = format!(
                 "the headless app panicked: {}",
                 payload.text().unwrap_or("a payload that is not text")
             );
             drop(payload);
-            why
+            End {
+                why,
+                exit: Some(PANICKED),
+            }
         }
     };
     let _ = outbox.send(FromApp::Ended(ended));
@@ -273,12 +309,13 @@ fn serve(
     token: &str,
     inbox: &Receiver<ToApp>,
     outbox: &Sender<FromApp>,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<(), End> {
     let HeadlessLaunch {
         name,
         width,
         height,
         insets,
+        platform,
         reply_timeout,
         frame: period,
         attach,
@@ -290,9 +327,10 @@ fn serve(
     // it does there.
     let window = HeadlessWindow::new(width, height)
         .with_text_input()
-        .with_insets(insets);
+        .with_insets(insets)
+        .with_platform(platform);
     let mut host = HeadlessHost::new(window).with_dev_agent(&mut agent);
-    attach(&host)?;
+    attach(&host).map_err(End::of)?;
     for _ in 0..STARTUP_FRAMES {
         frame(&mut host, period);
     }
@@ -300,7 +338,7 @@ fn serve(
     let mut elapsed = Duration::ZERO;
     let mut conversation = service
         .connect(start + elapsed)
-        .map_err(|refused| refused.to_string())?;
+        .map_err(|refused| End::of(refused.to_string()))?;
     while let Ok(message) = inbox.recv() {
         let ran = matches!(message, ToApp::Run { .. });
         match message {
@@ -324,7 +362,10 @@ fn serve(
                 if host.is_closed(host.primary_window()) {
                     // The process exits with the frame that closed its window: what the agent had
                     // not written yet goes with it, as with a process that ends.
-                    return Err("the app's window closed, and the app exited".to_owned());
+                    return Err(End {
+                        why: "the app's window closed, and the app exited".to_owned(),
+                        exit: Some(0),
+                    });
                 }
                 conversation.poll(start + elapsed);
             }
@@ -333,7 +374,7 @@ fn serve(
             break;
         }
         if conversation.is_closed() {
-            return Err("the headless app's agent closed the conversation".to_owned());
+            return Err(End::of("the headless app's agent closed the conversation"));
         }
         if ran && outbox.send(FromApp::Ran).is_err() {
             break;
@@ -348,22 +389,17 @@ fn serve(
     Ok(())
 }
 
-/// Run one frame `dt` after the last. A failure the frame contained, which the headless host
-/// raises out of its pump, is dropped, as a runner logs it and goes on: the panic hook has
-/// printed it, and the next frame runs.
+/// Run one frame `dt` after the last. The app goes on past what failed in it and its window's log
+/// tells of it, as a runner's does, unless it was the primary window's end that failed, which ends the
+/// app; the panic hook has printed a panic's text.
 fn frame(host: &mut HeadlessHost, dt: Duration) {
-    drop(catch(|| {
-        let _ = host.pump(dt);
-    }));
+    let _ = host.pump_past_failures(dt);
 }
 
-/// Send every line the conversation has; whether the driver is still there to take them.
+/// Send every frame the conversation has; whether the driver is still there to take them.
 fn flush(conversation: &mut HeadlessConversation, outbox: &Sender<FromApp>) -> bool {
-    while let Some(mut line) = conversation.transmit() {
-        if line.last() == Some(&b'\n') {
-            line.pop();
-        }
-        if outbox.send(FromApp::Line(line)).is_err() {
+    while let Some(frame) = conversation.transmit() {
+        if outbox.send(FromApp::Frame(frame)).is_err() {
             return false;
         }
     }

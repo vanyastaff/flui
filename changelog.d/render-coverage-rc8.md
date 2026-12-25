@@ -12,8 +12,8 @@
   answer, a panicking delegate or a viewport pass stopped by a failed sibling.
 - `SliverVariedExtentList` in `flui-view` (the lazy adaptor alias) and in `flui-widgets` (a view
   with `builder` and `semantics_label`), and `ListView::varied_extent(item_count, extents,
-  builder)`. An `ItemCount::Unknown` count is probed to a finite count at mount, and only an
-  endless builder is windowed. A focusable `ListView::varied_extent` reaches an unbuilt row at
+  builder)`. An `ItemCount::Unknown` count is probed to a finite count in the list's first build,
+  and only an endless builder is windowed. A focusable `ListView::varied_extent` reaches an unbuilt row at
   the offset the list's index holds for it.
 
 ### Fixed

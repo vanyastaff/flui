@@ -38,7 +38,7 @@ use flui_rendering::testing::{
 use flui_rendering::traits::{RenderBox, TextBaseline};
 use flui_rendering::{RenderError, RenderResult};
 
-use super::{announced_labels, labelled};
+use super::{annotated, announced_labels, labelled};
 
 /// The size of every chip unless a row says otherwise.
 const CHIP: Size = Size::new(30.0, 20.0);
@@ -255,7 +255,7 @@ impl Chips {
 
 /// `leaf` inside a semantics container that publishes `label`, the node labelled `label`.
 fn seen(label: &'static str, leaf: TreeNode) -> TreeNode {
-    box_node(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
+    annotated(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
         .label(label)
         .child(leaf)
 }

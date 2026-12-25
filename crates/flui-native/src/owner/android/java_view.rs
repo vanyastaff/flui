@@ -31,7 +31,7 @@ use std::sync::{Arc, Weak};
 use android_activity::AndroidApp;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_platform::DragDropEvent;
+use flui_platform::{DragDropEvent, EventTime};
 use jni::objects::{JClass, JObject, JObjectArray, JString};
 use jni::refs::Global;
 use jni::sys::{jboolean, jfloat, jint, jlong};
@@ -105,8 +105,14 @@ pub(crate) trait ViewTransfer:
     /// of this activity, or has ended (`None`).
     fn set_own(&self, allowed: Option<flui_platform::transfer::data::TransferActions>);
 
-    /// The action FLUI's target took when FLUI's own drag dropped on it, once.
-    fn take_local_drop(&self) -> Option<flui_platform::transfer::data::TransferActions>;
+    /// The action FLUI's target took when FLUI's own drag dropped on it and what
+    /// became of the drop, once.
+    fn take_own_drop(
+        &self,
+    ) -> Option<(
+        flui_platform::transfer::data::TransferActions,
+        flui_platform::transfer::data::DropConclusion,
+    )>;
 
     /// The system drag source of a window over `view`, at `api`: the drags
     /// that window starts are the view's (`View.startDragAndDrop`).
@@ -168,6 +174,8 @@ pub(crate) enum ViewEvent {
     /// A drag over the view.
     Drag(DragDropEvent),
     /// The drag this view started ended; `result` is whether a target took it.
+    /// One that dropped on this activity's own target ends once the target
+    /// concludes the drop.
     DragEnded {
         /// `DragEvent.getResult()`.
         result: bool,
@@ -209,7 +217,7 @@ pub(crate) enum CaptureCommand {
 pub(crate) struct KeyboardReport {
     pub(crate) from: i32,
     pub(crate) to: i32,
-    pub(crate) start: Option<flui_platform::EventTime>,
+    pub(crate) start: Option<EventTime>,
     pub(crate) duration_millis: i64,
     pub(crate) values: [f32; 3],
 }
@@ -231,8 +239,8 @@ pub(crate) trait InputMethod: std::any::Any + Send + Sync {
     fn edited(&self, state: EditorState) -> Option<InputMethodReply>;
 
     /// `nativeImeAction`: the input method performed its editor action
-    /// (`EditorInfo.IME_ACTION_*`) at `uptime_ms` on the event clock.
-    fn editor_action(&self, action: i32, uptime_ms: i64) -> InputMethodReply;
+    /// (`EditorInfo.IME_ACTION_*`) at `time`.
+    fn editor_action(&self, action: i32, time: EventTime) -> InputMethodReply;
 
     /// `nativeImeCursorUpdates`: `requestCursorUpdates` with this mode.
     fn cursor_updates(&self, mode: i32) -> InputMethodReply;
@@ -1060,7 +1068,9 @@ extern "system" fn native_ime_action<'local>(
         |()| (),
         |_| {
             if let Some(view) = bridge(handle) {
-                view.reply(view.input_method.editor_action(action, uptime_ms));
+                let time = event_time(uptime_ms.saturating_mul(1_000_000));
+                let time = time.unwrap_or_else(EventTime::now);
+                view.reply(view.input_method.editor_action(action, time));
             }
             Ok(())
         },
@@ -1164,7 +1174,7 @@ extern "system" fn native_keyboard_motion<'local>(
                 view.push_event(ViewEvent::KeyboardMotion(KeyboardReport {
                     from,
                     to,
-                    start: rebased_start(start_nanos),
+                    start: event_time(start_nanos),
                     duration_millis,
                     values: [q1, q2, q3],
                 }));
@@ -1313,10 +1323,10 @@ extern "system" fn native_accessibility_services<'local>(
     );
 }
 
-/// `start_nanos`, a `System.nanoTime()` reading (`CLOCK_MONOTONIC`), on the
+/// `uptime_nanos`, a `System.nanoTime()` reading (`CLOCK_MONOTONIC`), on the
 /// event timeline: as far from this reading of the event clock as it is from
 /// this reading of the monotonic one.
-fn rebased_start(start_nanos: jlong) -> Option<flui_platform::EventTime> {
+fn event_time(uptime_nanos: jlong) -> Option<EventTime> {
     let nanos = |value: i64| {
         u64::try_from(value)
             .ok()
@@ -1325,6 +1335,6 @@ fn rebased_start(start_nanos: jlong) -> Option<flui_platform::EventTime> {
     let platform_now = nanos(super::frame_clock::monotonic_nanos())?;
     Some(crate::owner::frame_timing::rebased(
         platform_now,
-        nanos(start_nanos)?,
+        nanos(uptime_nanos)?,
     ))
 }

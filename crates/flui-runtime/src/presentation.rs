@@ -19,7 +19,7 @@ use flui_interaction::{
     binding::GestureBinding,
     focus::FocusManager,
     pointer::InteractionDispatchHandle,
-    text_input::{TextInputBackend, TextInputHandle, TextInputOwner},
+    text_input::{TextInputBackend, TextInputHandle, TextInputOwner, WrittenText},
 };
 #[cfg(any(test, feature = "testing"))]
 use flui_platform::PlatformTextInput;
@@ -41,11 +41,14 @@ use crate::held_input::HeldPointerQueue;
 use crate::occluded_frame::{AskedFrame, OccludedFrame};
 use crate::renderer_binding::RenderingBinding;
 use crate::semantics_host::SemanticsHost;
+use crate::ui_runtime::SettledFrame;
 use crate::ui_runtime::text_preparation::TextPreparation;
 
 mod accessibility;
 mod assembly;
+mod background;
 mod close;
+mod debug_overlays;
 mod embedded_surfaces;
 mod frame_demand;
 mod frame_failure;
@@ -54,6 +57,9 @@ mod lost_content;
 mod motion;
 mod segment;
 mod tracks;
+pub(crate) mod window_pace;
+
+pub(crate) use frame_failure::RECENT_SHOWN_CAP;
 
 fn format_millis(duration: Duration) -> String {
     format!("{:.1}ms", duration.as_secs_f64() * 1_000.0)
@@ -215,6 +221,7 @@ pub struct PresentationWindow {
     gesture_profiles: flui_interaction::gesture::GestureProfiles,
     platform: flui_platform::TargetPlatform,
     occluded_surface: flui_platform::OccludedSurface,
+    background: flui_painting::styling::OpaqueColor,
 }
 
 impl std::fmt::Debug for PresentationWindow {
@@ -227,6 +234,7 @@ impl std::fmt::Debug for PresentationWindow {
             .field("gesture_profiles", &self.gesture_profiles)
             .field("platform", &self.platform)
             .field("occluded_surface", &self.occluded_surface)
+            .field("background", &self.background)
             .finish()
     }
 }
@@ -247,6 +255,7 @@ impl PresentationWindow {
             ),
             platform: flui_platform::TargetPlatform::Unknown,
             occluded_surface: flui_platform::OccludedSurface::Discarded,
+            background: flui_painting::styling::OpaqueColor::WHITE,
         }
     }
 
@@ -269,6 +278,16 @@ impl PresentationWindow {
     #[must_use]
     pub fn with_platform(mut self, platform: flui_platform::TargetPlatform) -> Self {
         self.platform = platform;
+        self
+    }
+
+    /// The colour the window's frames clear to under its content from its
+    /// open, white by default: the window's handle takes it when the window
+    /// is installed, and `WindowHandle::set_background` changes it later
+    /// (ADR-0469 §1).
+    #[must_use]
+    pub fn with_background(mut self, background: flui_painting::styling::OpaqueColor) -> Self {
+        self.background = background;
         self
     }
 
@@ -313,14 +332,15 @@ impl PresentationWindow {
         &self.window
     }
 
-    /// How this window takes text input: through its host if it has one,
-    /// else through its push capability, else not at all.
+    /// How this window takes text input: through its host if it has one, what the platform writes
+    /// through it counted by `written`, else through its push capability, else not at all.
     fn text_input_backend(
         window: &dyn PlatformWindow,
         text_store_host: Option<Rc<dyn TextStoreHost>>,
+        written: &WrittenText,
     ) -> TextInputBackend {
         match (text_store_host, window.text_input()) {
-            (Some(host), _) => TextInputBackend::Pull(host),
+            (Some(host), _) => TextInputBackend::Pull(written.counting(host)),
             (None, Some(platform)) => TextInputBackend::Push(platform),
             (None, None) => TextInputBackend::Unsupported,
         }
@@ -409,11 +429,11 @@ impl ContentPlacement {
 
 /// What a segment probe runs, handed the presentation whose segment entered
 /// the probed phase.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 type SegmentProbeCallback = Box<dyn Fn(&PresentationState)>;
 
 /// Phase-addressed frame fault injection used by the containment tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 struct SegmentProbe {
     phase: SegmentPhase,
     callback: SegmentProbeCallback,
@@ -450,14 +470,14 @@ pub struct PresentationState {
     pub(crate) frame_rate: Cell<crate::frame_rate_demand::DemandGovernor>,
     pub(super) window_visible: Cell<bool>,
     pub(super) window_focused: Cell<bool>,
-    /// The display this presentation's window is on, as the host last derived it
-    /// from the platform's snapshot (ADR-0236). `None` is an unknown display.
-    /// Shared with the haptics host, whose frame deadline reads its period.
-    pub(super) window_display: Rc<Cell<Option<flui_platform::WindowDisplay>>>,
-    /// The cadence this presentation's last submitted frame stated, which the raster side
-    /// samples its tracks on and a pointer event's time is mapped through (ADR-0439 §3, §4).
-    /// `None` until a frame is submitted: every track then reads at rest, as it is drawn.
-    pub(super) track_cadence: Cell<Option<flui_layer::TrackCadence>>,
+    /// The display this presentation's window is on, and how often its frames
+    /// follow one another.
+    pub(super) pace: Rc<window_pace::WindowPace>,
+    /// Where the raster side shows the tracks of this presentation's scene, which a pointer
+    /// event's time is mapped through (ADR-0439 §4).
+    tracks_shown: Cell<tracks::TracksShown>,
+    /// What the scene submitted last stated of its tracks; `None` for one with none.
+    tracks_stated: Cell<Option<tracks::TracksStated>>,
     pub(super) window_execution: Cell<flui_platform::WindowExecutionState>,
     pub(super) closing_requested: Cell<bool>,
     /// Tells the providers that answer this window later (a dialog modal to
@@ -467,6 +487,10 @@ pub struct PresentationState {
     /// (`HostInput::Frame`): the interaction layer samples motion at its vsync and the pump takes
     /// the frame's time from it (ADR-0347).
     pub(super) frame_request: Cell<Option<flui_platform::FrameRequest>>,
+    /// When the frame that runs, or ran last, is seen, where its request named it
+    /// (`FrameRequest::target_present`): how long its tracks are drawn as of its own time
+    /// (ADR-0439 §3).
+    pub(super) frame_seen_at: Cell<Option<flui_platform::EventTime>>,
     /// The soft keyboard's occlusion as the window last reported it: sampled
     /// at each frame's vsync into `MediaQueryData::view_insets` while it moves
     /// (ADR-0277 §3).
@@ -529,6 +553,8 @@ pub struct PresentationState {
     published_input_regions: RefCell<Rc<[flui_platform::input::regions::InputRegion]>>,
     focus: Rc<FocusManager>,
     text_input: Rc<TextInputOwner>,
+    /// How much text the platform wrote into the fields' stores itself, for a development agent.
+    pub(crate) written: WrittenText,
     /// This presentation's semantics enablement gate and platform
     /// accessibility delivery. `close()` clears its announce/event
     /// callbacks unconditionally (production write); attaching the platform
@@ -561,6 +587,14 @@ pub struct PresentationState {
     /// target is ready or their timeout passes. Answered `gone` when the presentation closes
     /// first. Owner thread only.
     pub(crate) agent_acts: RefCell<crate::ui_runtime::HeldActs>,
+    /// The focus transition ([`FocusManager::transitions`]) the last frame that completed began at,
+    /// so its tree shows the focus unless a later move took it: equal to the live count while no move
+    /// came since. `focus_is_drawn` reads it. Owner thread only.
+    pub(crate) focus_drawn: Cell<u64>,
+    /// The semantics actions that reached a handler of this presentation, an agent's or an assistive
+    /// technology's: an act that types at a point tells by it whose move of the focus it sees. Owner
+    /// thread only.
+    pub(crate) semantics_actions: Cell<u64>,
     /// Waits an agent parked: conditions held out for until a frame makes them hold or
     /// their deadline passes. Answered `gone` when the presentation closes first. Owner
     /// thread only.
@@ -614,6 +648,9 @@ pub struct PresentationState {
     frames_rendered: Cell<u64>,
     /// Frames dropped due to surface errors. See [`Self::frames_rendered`].
     frames_dropped: Cell<u64>,
+    /// The frames that are in both counts: rendered by their verdict, and lost by a fault the GPU
+    /// reported after it.
+    frames_counted_twice: Cell<u64>,
     /// Consecutive frames this presentation produced and handed to the
     /// backend that the backend could not put on screen, reset by a frame
     /// that presents or finds no damage and when the window is shown again
@@ -653,9 +690,17 @@ pub struct PresentationState {
     /// Whether the performance overlay is drawn. Its numbers come from the
     /// clock's frame history, which is kept either way.
     performance_overlay: Cell<bool>,
+    /// The overlays the raster side draws over this presentation's frames
+    /// (ADR-0459 §4). The host forwards them to the window's slot before each
+    /// frame; nothing of the scene reads them.
+    debug_overlays: Cell<flui_foundation::DebugOverlays>,
+    /// Whether changing [`Self::debug_overlays`] owes the window a frame
+    /// ([`DebugOverlayDebt`](debug_overlays::DebugOverlayDebt)).
+    debug_overlay_debt: Cell<debug_overlays::DebugOverlayDebt>,
     /// The build a development tool reported last, drawn over the scene
-    /// (`overlay.show_build_status`): the one state of the presentation an annotating
-    /// agent method reaches. Owner thread only.
+    /// (`overlay.show_build_status`): reached alongside [`Self::debug_overlays`]
+    /// through the presentation's `Annotations`, which the development agent serves the call with.
+    /// Owner thread only.
     pub(crate) build_banner: crate::build_overlay::BuildBanner,
     /// This presentation's own wake-only redraw mark (ADR-0043 §3's pump
     /// segment). Set alongside the UI runtime's own coalesced `needs_redraw` flag
@@ -684,6 +729,13 @@ pub struct PresentationState {
     /// Set by the first platform redraw request this presentation makes for
     /// the next frame; reopened when a pump samples the presentation.
     redraw_poked: Arc<AtomicBool>,
+    /// Asks for a frame as a mark of the tree does: the scheduler's visual
+    /// update and the window's redraw, one poke per frame. What a change of
+    /// what the window's frames clear to runs (`UiRuntime::install_window`).
+    pub(crate) request_frame: Rc<dyn Fn()>,
+    /// The colour the window clears to from its open, which its handle
+    /// takes when the window is installed (`UiRuntime::install_window`).
+    pub(crate) opening_background: flui_painting::styling::OpaqueColor,
     /// The driver of this presentation's controller registry; its tree holds
     /// only handles, and the presentation keeps the binding for its whole lifetime.
     vsync_driver: VsyncDriver,
@@ -741,6 +793,10 @@ pub struct PresentationState {
     /// commits the current tree (ADR-0334 §2). Presentation-local on
     /// purpose: one window's streak must never color a sibling's reports.
     frame_failure_streak: Cell<u32>,
+    /// Recent frames settled as shown, so a late GPU fault answer (browser
+    /// WebGPU error scopes, ADR-0460 §1) corrects a settled frame once and
+    /// carries consecutive fault runs across optimistic commits.
+    recent_shown_frames: Cell<frame_failure::RecentShownFrames>,
     /// When this presentation may next try a frame it dropped, and whether a
     /// key or button press already tried early in this interval. See
     /// [`FAILURE_RETRY_CAP`](crate::frame_failure::FAILURE_RETRY_CAP).
@@ -758,7 +814,7 @@ pub struct PresentationState {
     /// so a panic reaches the UI runtime's per-presentation `catch` with
     /// accurate attribution. The closure stays installed across retries and
     /// must arrange its own one-shot behavior when a clean retry is expected.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     segment_probe: RefCell<Option<SegmentProbe>>,
     /// Test-only oracle: how many times this presentation's own
     /// build+layout+paint segment actually ran (`UiRuntime::
@@ -862,8 +918,8 @@ impl PresentationState {
     /// so a frame that never reached the host leaves it for the next. A
     /// target change owes nothing here: the repaint it causes carries the
     /// update, and a repaint that fails leaves no texture work to spin on.
-    /// The one predicate the runner's gate, sampling admission and the
-    /// frame's republish read; `false` while a frame holds the scene.
+    /// The frame gates read it through [`Self::owes_publication`]; `false`
+    /// while a frame holds the scene.
     pub(crate) fn owes_texture_frame(&self) -> bool {
         let target = self.pipeline.with(|owner| {
             owner.root_constraints().map(|constraints| {
@@ -925,14 +981,42 @@ impl PresentationState {
         self.frames_dropped.get()
     }
 
-    /// Record a successfully presented frame.
-    pub(crate) fn record_frame_rendered(&self) {
+    /// Record a successfully presented frame, and tell the agents what it came to.
+    pub(crate) fn record_frame_rendered(&self, settled: &SettledFrame) {
         self.frames_rendered.set(self.frames_rendered.get() + 1);
+        self.tell_agents_of_frame(true, Some(settled));
     }
 
-    /// Record a frame dropped due to a surface error.
-    pub(crate) fn record_frame_dropped(&self) {
+    /// Record a frame dropped due to a surface error, and tell the agents what it came to.
+    pub(crate) fn record_frame_dropped(&self, settled: &SettledFrame) {
         self.frames_dropped.set(self.frames_dropped.get() + 1);
+        self.tell_agents_of_frame(false, Some(settled));
+    }
+
+    /// Record that a frame was lost after its verdict said it was shown: the one that was counted
+    /// as `number`, or one that had changed nothing and was not counted.
+    pub(crate) fn record_frame_lost(&self, number: Option<u64>) {
+        self.frames_dropped.set(self.frames_dropped.get() + 1);
+        let Some(number) = number else {
+            self.tell_agents_of_frame(false, None);
+            return;
+        };
+        self.frames_counted_twice
+            .set(self.frames_counted_twice.get() + 1);
+        if let Some(agent) = self.agent_side.get() {
+            agent.frame_lost(self, number);
+        }
+    }
+
+    /// The number of the last frame that was presented or dropped.
+    pub(crate) fn last_frame_number(&self) -> u64 {
+        self.frames_rendered() + self.frames_dropped() - self.frames_counted_twice.get()
+    }
+
+    fn tell_agents_of_frame(&self, presented: bool, settled: Option<&SettledFrame>) {
+        if let Some(agent) = self.agent_side.get() {
+            agent.frame_counted(self, presented, settled);
+        }
     }
 
     /// Record a frame the backend could not put on screen, returning the new

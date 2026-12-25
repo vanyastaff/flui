@@ -7,15 +7,21 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_native::input::assembly::{
-    ContactRegistry, NativeClock, NativeContact, NativeReading, ReadingAction, ReadingTime, decode,
+    ClickSettings, ContactRegistry, ContactScroll, NativeClock, NativeContact, NativeReading,
+    NativeSurface, RawPoint, ReadingAction, ReadingTime, decode,
 };
 use flui_native::journal::capture::{CaptureGuard, CaptureSource, Captured, capture};
-use flui_platform::EventTime;
-use flui_platform::input::pointer::{PointerButton, PointerEvent, PointerKind};
+use flui_platform::input::keyboard::Modifiers;
+use flui_platform::input::pointer::{
+    PointerButton, PointerEvent, PointerKind, ScrollDelta, ScrollInversion, ScrollPrecision,
+    ScrollUnit,
+};
+use flui_platform::{EventTime, PlatformInput};
 
 use super::codec::{Backend, NativeRecording, Row, Stream};
 use super::{RECORDINGS, recording};
@@ -353,6 +359,109 @@ pub fn a_captured_registry_journals_the_recording_it_replays() {
     }
 }
 
+/// A scroll happens where its event says the cursor is, else where its contact
+/// last was; a cursor that has not moved yet scrolls as the primary mouse once
+/// its event places it. The recording holds the step as one row, written and
+/// read back, that replays the same scroll.
+pub fn a_scroll_is_recorded_with_the_place_its_event_names() {
+    const MOUSE: NativeContact = NativeContact(9);
+    let registry = |hovers: bool| {
+        let clock = NativeClock::epoch_only();
+        let mut registry = ContactRegistry::new(clock).with_reserved_contact(MOUSE);
+        if hovers {
+            let time = ReadingTime::epoch(EventTime::from_nanos(1));
+            let hover = NativeReading::new(MOUSE, PointerKind::Mouse, ReadingAction::Move, time)
+                .at_device(10.0, 20.0, DevicePixelRatio::ONE);
+            decode(&mut registry, &hover).expect("valid");
+        }
+        registry
+    };
+    let step = |position| ContactScroll {
+        surface: NativeSurface(0),
+        device: None,
+        contact: MOUSE,
+        position,
+        phase: None,
+        delta: ScrollDelta::try_new(ScrollUnit::Lines, 0.0, 3.0).expect("finite"),
+        precision: ScrollPrecision::Notched,
+        inversion: ScrollInversion::Unknown,
+        time: EventTime::from_nanos(2),
+        modifiers: Modifiers::NONE,
+    };
+    // The pointer and the place of the scroll among `inputs`.
+    let scrolled = |inputs: &[PlatformInput]| {
+        inputs.iter().find_map(|input| match input.as_pointer()? {
+            PointerEvent::Scroll(scroll) => {
+                let at = scroll.position.get();
+                Some((
+                    scroll.pointer.id.get().get(),
+                    scroll.pointer.kind,
+                    at.x,
+                    at.y,
+                ))
+            }
+            _ => None,
+        })
+    };
+    let mouse = |x: f64, y: f64| Some((1_u64, PointerKind::Mouse, x, y));
+    let named = Some(RawPoint { x: 30.0, y: 40.0 });
+    let unreadable = Some(RawPoint {
+        x: f64::NAN,
+        y: 40.0,
+    });
+    for (case, hovers, position, expected) in [
+        ("the event's place", true, named, mouse(30.0, 40.0)),
+        ("no place named", true, None, mouse(10.0, 20.0)),
+        ("no cursor yet", false, named, mouse(30.0, 40.0)),
+        ("neither", false, None, None),
+        (
+            "a place that is not finite",
+            true,
+            unreadable,
+            mouse(10.0, 20.0),
+        ),
+    ] {
+        let (input, recorded) =
+            record(Backend::AppKit, || registry(hovers).scroll(&step(position)));
+        assert_eq!(scrolled(input.as_slice()), expected, "{case}");
+        let mut text = Vec::new();
+        recorded[0].write(&mut text).expect("a recording writes");
+        let read = NativeRecording::read(text.as_slice()).expect("what was written reads");
+        let replayed = read.replay().expect("a registry's recording replays");
+        assert_eq!(scrolled(&replayed), expected, "{case}: replayed");
+    }
+}
+
+/// The click thresholds an OS gives again unchanged, as Windows does on every settings
+/// message, are journaled once; ones that differ are a row.
+pub fn click_thresholds_read_again_unchanged_are_journaled_once() {
+    let settings = |ms: u64| {
+        Some(ClickSettings {
+            interval: Duration::from_millis(ms),
+            area: (4.0, 4.0),
+        })
+    };
+    let ((), captured) = record(Backend::Win32, || {
+        let mut registry = ContactRegistry::new(NativeClock::epoch_only());
+        registry.set_click_settings(settings(500));
+        decode(&mut registry, &touch(PRESS, 1)).expect("valid");
+        for ms in [500, 500, 300, 300, 500] {
+            registry.set_click_settings(settings(ms));
+        }
+    });
+    let [recording] = &captured[..] else {
+        panic!("one registry: {captured:?}");
+    };
+    assert_eq!(recording.header.click_settings, settings(500));
+    assert_eq!(
+        recording.rows[1..],
+        [
+            Row::ClickSettings(settings(300)),
+            Row::ClickSettings(settings(500)),
+        ]
+    );
+}
+
 /// A registry reports to the capture installed when it was created, for as
 /// long as that capture's guard lives; a stale guard does not uninstall a
 /// newer capture.
@@ -534,7 +643,7 @@ pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_aske
     }
 }
 
-pub const CASES: [(&str, fn()); 5] = [
+pub const CASES: [(&str, fn()); 7] = [
     (
         "a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_asked",
         a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_asked,
@@ -542,6 +651,14 @@ pub const CASES: [(&str, fn()); 5] = [
     (
         "a_captured_registry_journals_the_recording_it_replays",
         a_captured_registry_journals_the_recording_it_replays,
+    ),
+    (
+        "a_scroll_is_recorded_with_the_place_its_event_names",
+        a_scroll_is_recorded_with_the_place_its_event_names,
+    ),
+    (
+        "click_thresholds_read_again_unchanged_are_journaled_once",
+        click_thresholds_read_again_unchanged_are_journaled_once,
     ),
     (
         "a_registry_reports_to_its_own_capture_while_it_lives",

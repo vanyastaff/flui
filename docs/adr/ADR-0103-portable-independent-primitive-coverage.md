@@ -8,6 +8,13 @@
 - **Supersedes:** [ADR-0057](ADR-0057-coverage-correct-blending-is-capability-gated.md) for its
   capability gate only (a device without `DUAL_SOURCE_BLENDING` draws a direct primitive through
   the portable path; the dual-source channel stays the linear fast path)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
+  for its sentences on the SSAA tile only (SSAA `Plus`, the tile skipped before admission, SSAA
+  destinations); a path draws in its target's pass, at four samples unless ADR-0454 §3 downgrades
+  the pass, and the portable isolation of a direct primitive stays
+- **Superseded-by:** [ADR-0528](ADR-0528-text-takes-the-stripes-of-its-display-where-its-place-is-opaque.md)
+  §3 for one exception to its first rule only: text takes the stripes of its display on a device that
+  blends from two sources, and is grayscale on another
 - **Related:** [ADR-0100](ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)
 
 ## Context
@@ -32,9 +39,7 @@ R8 coverage `C`. A cropped destination copy supplies `D`. The composite evaluate
 the operator without dividing by coverage. For example, Clear is `(1-C)*D`,
 Src is `P+(1-C)*D`, and Plus is `min(vec4(C), P+C*D)+(1-C)*D`.
 Optional dual-source blending retains equivalent linear fast paths; fractional
-Plus uses the portable composite on either device. SSAA Plus resolves an
-independent geometry plane through the same rasterization and downsample mapping
-as its paint plane. Overlapping primitives remain separate ordered operations;
+Plus uses the portable composite on either device. Overlapping primitives remain separate ordered operations;
 a shared blend mode does not authorize combining them into one coverage mask.
 
 Scratch extents are conservative integer geometry bounds intersected with the
@@ -46,14 +51,12 @@ retire with submission completion. Lazy isolation layouts preserve ordinary
 drawing on devices requesting fewer resources than the portable path requires.
 Crop origins align with the attachment's 2×2 derivative grid; the original
 scissor bounds both isolation and composite writes despite this alignment.
-An SSAA tile with no attachment intersection is skipped before admission.
 
 `FramePainter::render_to_texture` accepts the backing texture and creates its view
 itself. It validates format, extent, dimension, layers, sample count and usages.
 This avoids an unverifiable public texture/view pair. The view-only entry point
 remains usable for operations whose accepted result does not require reading the
-destination; otherwise it returns a typed capability error. Framework window,
-headless, filter and SSAA destinations carry their actual backing textures.
+destination; otherwise it returns a typed capability error. Framework window, headless and filter destinations carry their actual backing textures.
 
 The baseline path requires two color attachments, three bind groups, sufficient
 uniform bindings and sampled textures, and attachment-byte limits computed from

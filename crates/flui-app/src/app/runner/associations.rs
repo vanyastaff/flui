@@ -37,12 +37,17 @@ fn registers(chosen: Option<bool>, requested: bool, debug_build: bool) -> bool {
 }
 
 /// Whether `arguments`, the process's own without its name, ask for the
-/// registration to be removed.
+/// registration to be removed: the argument alone does. The commands
+/// registration writes pass the link or the file the system opens as an
+/// argument (`"<executable>" "%1"`), and a link with a quote in it splits
+/// into several, so an argument beside another may be a web page's.
 #[cfg(any(windows, test))]
 fn unregister_requested(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    let mut arguments = arguments.into_iter();
     arguments
-        .into_iter()
-        .any(|argument| argument == UNREGISTER_ARGUMENT)
+        .next()
+        .is_some_and(|argument| argument == UNREGISTER_ARGUMENT)
+        && arguments.next().is_none()
 }
 
 /// The registration a run makes once its main window shows its first frame.
@@ -216,19 +221,20 @@ mod tests {
         }
     }
 
-    /// The argument asks for the removal wherever it is; a link or a file in
-    /// its place does not.
+    /// The argument asks for the removal on its own and whole: beside a link
+    /// or a file it came with the link, which a page may have written.
     #[test]
-    fn the_unregister_argument_is_read_whole() {
-        let arguments = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
-        assert!(unregister_requested(arguments(&[UNREGISTER_ARGUMENT])));
-        assert!(unregister_requested(arguments(&[
-            "notes://3",
-            UNREGISTER_ARGUMENT
-        ])));
-        assert!(!unregister_requested(arguments(&[
-            "--flui-unregister-associations=1"
-        ])));
-        assert!(!unregister_requested(arguments(&["notes://3"])));
+    fn only_the_unregister_argument_alone_asks_for_the_removal() {
+        for (list, expected) in [
+            (&[UNREGISTER_ARGUMENT][..], true),
+            (&[], false),
+            (&["notes://3"], false),
+            (&["--flui-unregister-associations=1"], false),
+            (&["notes://3", UNREGISTER_ARGUMENT], false),
+            (&[UNREGISTER_ARGUMENT, "notes://3"], false),
+        ] {
+            let arguments = list.iter().map(OsString::from);
+            assert_eq!(unregister_requested(arguments), expected, "{list:?}");
+        }
     }
 }

@@ -27,7 +27,7 @@ A candidate is adopted when all four hold:
 
 | Candidate | Verdict | Item | Reason in one line |
 |-----------|---------|------|--------------------|
-| Geometry and visibility observers | Adopt (visibility gated) | W19 | A leader watch already reports a change of placement; visibility needs two more fields on it; answers `SizeChangedLayoutNotifier` without notifications |
+| Geometry and visibility observers | Adopt | W19 | A leader watch reports its leader's size, origin, transform into the window and paint clip; answers `SizeChangedLayoutNotifier` without notifications |
 | Sticky rows in a lazy list; group-scoped pinning | Adopt | W20, R7 rows | The most asked-for list feature; rides the offset index and one index the lazy element keeps outside the band |
 | Grid over a shared track module | Adopt (subset) | W21 | The largest layout primitive Flutter lacks; `RenderTable` already holds half the algorithm |
 | Wrap that stops, with an indicator | Adopt | W22 | `RenderToolbarItems` already has the rule; the shown answer hides the rest |
@@ -63,12 +63,13 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **What exists.** `LeaderWatch`
   (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`): `PipelineCell::watch_leader`
   returns a watch on the leader that publishes under a `LayerLink`. The pipeline owner
-  compares every live watch against each applied `SceneVersion` and, when the leader's
-  `LeaderGeometry { size, origin }` changed, queues one post-frame delivery to the watch's
+  reads the watches whose leader an applied `SceneVersion` may have moved and, when the leader's
+  `LeaderGeometry` (its size, origin, transform into the window and paint clip) changed by more
+  than rounding, queues one post-frame delivery to the watch's
   listeners. A leader is a `RenderLeaderLayer` (`flui-objects`, `proxy/leader.rs`). The
   selection handles of both text widgets and a plugin hook listen to one. There is no public
   leader widget.
-- **Shape** *(proposed, `crates/flui-widgets/src/observe/`)*. Both observers wrap their child
+- **Shape** (`crates/flui-widgets/src/observe/`). Both observers wrap their child
   in a leader of their own and hold a watch on it, taken in `create_state`:
   - `GeometryObserver::new(on_change, child)` reports `ObservedGeometry { size, origin }`:
     the child's size and its top-left corner in the window in logical pixels, the watch's origin
@@ -81,32 +82,35 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
     against, so a list can start loading before a row appears. This is the report an
     intersection observer gives, and it cannot fire once per frame of a scroll unless the
     application asks for a threshold per frame.
-- **What the visibility observer waits for.** The fraction needs the transform of the
-  leader's chain and the clip that chain resolves, and `LeaderGeometry` carries neither. The
-  scene already resolves both for a follower (ADR-0276's `LeaderClip::Hide`). One gated
-  change adds them to `LeaderGeometry`, which is `#[non_exhaustive]`, with a read on
-  `SceneVersion`, and rewrites the record "A follower's build hears its leader's geometry
-  after paint" ([design.md](design.md), "Decisions for the owner", 17). `GeometryObserver`
-  does not wait.
+- **What the visibility observer reads.** `LeaderGeometry` carries the transform of the
+  leader's chain into the window and its paint clip, cut by the window, in logical pixels,
+  every value the device value divided by the ratio. `SceneVersion::leader_placement` reads
+  them over the chain a follower resolves (ADR-0276's `LeaderClip::Hide`), and gives no
+  placement where a clip on the chain has no rect on the surface (not finite, or partly behind
+  the eye of a perspective), so the observer reports zero there rather than an unclipped
+  child ([design.md](design.md), "Decisions for the owner", 17).
 - **Delivery.** The watch's listener holds a `Weak` to the state's cell and reads the current
   `on_change` there, so a rebuilt observer calls what it was rebuilt with, and runs it through
   `flui_foundation::panic::commit`. The watch clears its queued mark before its listeners run,
   so a callback that panics is contained and the next change is delivered; the panic stops
   that frame's post-frame lane, and the deliveries queued after it run in the next frame,
-  which the lane asks for. A delivery reads the watch when it runs, so the observer keeps the
-  geometry it last reported and runs nothing when a delivery the panic put off finds that
-  geometry again (`crates/flui-widgets/ARCHITECTURE.md`, "An observer keeps the geometry it
-  last reported"). Dropping the watch with the state ends delivery. An observer whose
-  child does not move runs no callback in a frame; its leader is still a layer an
-  animation's composited-layer update in the same boundary copies, with a pass over every live
-  watch on each applied scene, a cost that grows with the observers ([gaps.md](../../../gaps.md),
-  "A composited-layer update copies every observer's leader in its boundary").
+  which the lane asks for. A delivery reads the watch when it runs, so the geometry observer
+  keeps the geometry it last reported and the visibility observer the fraction it last
+  reported, and each runs nothing when a delivery the panic put off finds the same report again
+  (`crates/flui-widgets/ARCHITECTURE.md`, "An observer keeps what it last reported"). Dropping
+  the watch with the state ends delivery. An observer whose
+  child does not move runs no callback in a frame, and its leader is read only where the
+  frame changed something over it.
 - **The fraction.** The child's box is mapped through the chain's transform; the fraction is
   the area of that shape's bounding rectangle inside the clip, grown by the margin, over the
   bounding rectangle's area. Under a rotation it is therefore a bounding fraction, which the
-  report's documentation says. A leader that is not in the scene (offstage, not painted)
-  reports zero. Siblings painted over the child are not counted: the documentation says "not
-  clipped away", never "seen".
+  report's documentation says. A leader no frame has painted yet reports nothing, one that was
+  painted and then is taken offstage reports zero, and a row a lazy list drops disposes its
+  observer, which reports nothing more. An edge of the clip within rounding of an edge of the
+  child is that edge, so a child flush with its clip reads whole and one that only meets it
+  reads nothing at any ratio. Siblings painted over the child are not counted: the
+  documentation says "not clipped away", never "seen". A rebuild with other thresholds or
+  another margin queues a read after its frame.
 - **A hidden window.** A presentation that is minimised or hidden draws no frame, so no
   scene is applied and the last report stands; the frame drawn when it shows again reports only
   what changed meanwhile. The documentation says so and names what to combine it with, the
@@ -136,10 +140,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   pins. Recollection, for the visibility observer: the `visibility_detector` package's 500 ms
   timer, which leaks into tests; a fraction that ignores occlusion read as "seen".
 - **Alternative: read `presented_placement` after every frame and compare.** Ungated, and a
-  read per observer on each frame of an animation, about what the owner's pass costs each
-  watch on each applied scene; what differs is a registration per observer on every frame,
-  where the owner's pass queues a delivery only for a leader that changed
-  ([design.md](design.md), "A value a frame decided reaches a widget on a change").
+  registration and a read per observer on each frame of an animation, where the owner's pass
+  reads only the leaders under what the frame changed and queues a delivery only for one that
+  moved ([design.md](design.md), "A value a frame decided reaches a widget on a change").
   Rejected.
 - **Alternative: a render proxy that records its size into a cell in layout,** like
   `LayoutConstraintsCell`. Cheap for size; it cannot see a position that changes without its

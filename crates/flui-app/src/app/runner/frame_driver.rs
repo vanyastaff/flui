@@ -280,6 +280,10 @@ impl FrameDriver {
                 if let Some(prelude) = driver.prelude.as_mut() {
                     prelude();
                 }
+                if !runtime.runs_frames() {
+                    runtime.pump_background();
+                    return;
+                }
                 let now = crate::app::runner::run_now();
                 let _ = runtime.pump(&mut flui_runtime::pump::SampledClock(now), &mut driver.sink);
             }
@@ -394,6 +398,10 @@ impl FrameDrivers {
             .iter()
             .filter(|record| record.admission.get() == FrameAdmission::Open)
             .filter_map(|record| {
+                // Frames that are only withheld stay asked for at these
+                // deadlines (a device to build again, a present to retry):
+                // that request is the way back to them (ADR-0507), and is made
+                // once for each, as the runtime answers for its window.
                 let enabled = logical
                     .runtime_status(record.binding.0.ui_runtime_id)
                     .is_ok_and(|status| status.frames_enabled);
@@ -401,9 +409,13 @@ impl FrameDrivers {
                 // display with another refresh rate, or none, is not paced by
                 // the display it left.
                 let period = logical
-                    .presentation_refresh_interval(record.binding.0)
+                    .presentation_frame_interval(record.binding.0)
                     .unwrap_or(flui_runtime::ui_runtime::DEFAULT_REFRESH_PERIOD);
-                record.deadlines.as_ref()?.next_wake(enabled, period)
+                let at = record.deadlines.as_ref()?.next_wake(enabled, period)?;
+                (logical
+                    .frame_due_for(record.binding.0.ui_runtime_id, at)
+                    .ok())
+                .flatten()
             })
             .min()
     }
@@ -432,6 +444,20 @@ impl FrameDrivers {
     pub(super) fn publish_prepared(&mut self, frame: PreparedFrame) {
         frame.0.admission.set(FrameAdmission::Open);
         self.records.push(frame.0);
+    }
+
+    /// The first presentation of runtime `id` whose driver is here to lease.
+    pub(super) fn address_of_runtime(
+        &self,
+        id: flui_foundation::UiRuntimeId,
+    ) -> Option<PresentationAddress> {
+        self.records
+            .iter()
+            .find(|record| {
+                record.binding.0.ui_runtime_id == id
+                    && matches!(*record.state.borrow(), DriverState::Ready(_))
+            })
+            .map(|record| record.binding.0)
     }
 
     pub(super) fn checkout_presentation(

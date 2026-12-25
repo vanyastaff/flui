@@ -23,8 +23,9 @@
 //! the dialog allowing every type ([`ContentFilter::restricts_by_type`]) and
 //! each item to the contract's rule (ADR-0374).
 //!
-//! `UTType` is macOS 11 and iOS 14, in a framework the floors lack, so the
-//! class is looked up at run time behind `HasContentTypes`, never linked.
+//! `UTType` is macOS 11 and iOS 14, in a framework the x86_64 macOS floor
+//! lacks, so the class is looked up at run time behind `HasContentTypes`,
+//! never linked. The iOS floor has it, and the evidence there is unconditional.
 
 use flui_platform::{Unsupported, UnsupportedReason};
 
@@ -173,18 +174,6 @@ impl super::version::Gate for ContentTypesOnMacOS {
     const SINCE: (u32, u32, u32) = (11, 0, 0);
 }
 
-/// `UTType` and the document picker's initializers that take content
-/// types, iOS 14: below it an open without filters shows the picker of
-/// every document, and one with filters answers `NotOnThisDevice`.
-#[cfg(any(target_os = "ios", test))]
-pub(crate) enum ContentTypesOnIOS {}
-
-#[cfg(any(target_os = "ios", test))]
-impl super::version::Gate for ContentTypesOnIOS {
-    type System = super::version::OnIOS;
-    const SINCE: (u32, u32, u32) = (14, 0, 0);
-}
-
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) use foundation::{HasContentTypes, NameRule, ut_type};
 
@@ -228,11 +217,10 @@ mod foundation {
 
     #[cfg(target_os = "ios")]
     impl HasContentTypes {
-        /// The evidence on iOS at `version`.
-        pub(crate) fn on(version: super::super::version::IOSVersion) -> Option<Self> {
-            version
-                .since::<super::ContentTypesOnIOS>()
-                .map(|_| Self(()))
+        /// The evidence on iOS, whose floor is above the release `UTType`
+        /// came with (iOS 14).
+        pub(crate) const fn on_ios() -> Self {
+            Self(())
         }
     }
 
@@ -344,7 +332,7 @@ mod foundation {
         #[cfg(target_os = "ios")]
         #[expect(
             deprecated,
-            reason = "its successor, NSURLContentTypeKey, is iOS 14 and a symbol the floor's Foundation lacks"
+            reason = "NameRule::conforms takes the identifier; its successor, NSURLContentTypeKey, is not read yet (docs/gaps.md#version-floors-and-the-gpu-fallback-not-run-on-devices)"
         )]
         pub(crate) fn type_conforms(&self, item: &NSURL) -> Option<bool> {
             if self.mime_types.is_empty() {
@@ -578,23 +566,6 @@ mod tests {
         assert!(
             MacOSVersion::new(11, 0, 0)
                 .since::<ContentTypesOnMacOS>()
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn content_types_are_there_from_ios_14_on() {
-        use super::super::version::IOSVersion;
-        use super::ContentTypesOnIOS;
-
-        assert!(
-            IOSVersion::new(13, 7, 0)
-                .since::<ContentTypesOnIOS>()
-                .is_none()
-        );
-        assert!(
-            IOSVersion::new(14, 0, 0)
-                .since::<ContentTypesOnIOS>()
                 .is_some()
         );
     }

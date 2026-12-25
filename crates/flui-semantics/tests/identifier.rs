@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{DevicePixelRatio, Rect};
-use flui_protocol::{tree::ElementId, tree::ReadQuery, tree::WindowId};
+use flui_protocol::tree::{ElementId, Place, ReadQuery, WindowId};
 use flui_semantics::{
     AccessibilityNodeId, DuplicateIdentifier, Placement, SemanticsConfiguration,
     SemanticsDiagnostic, SemanticsNode, SemanticsOwner, SemanticsRole, TreeUpdate,
@@ -74,15 +74,16 @@ fn wire_button(owner: &SemanticsOwner) -> flui_protocol::tree::Node {
         ElementId::from_u64(button_id().as_u64()).expect("an accessibility id is non-zero");
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("1 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     );
     owner
         .read_wire(&ReadQuery::new().root(element), placement)
         .expect("the published tree reads")
-        .roots
-        .into_iter()
-        .next()
+        .nodes
+        .first()
         .expect("one root")
+        .node()
+        .clone()
 }
 
 /// A configuration that names its node and says `label`.
@@ -209,7 +210,7 @@ fn the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins() {
                 row.set_label("Row 7");
                 row.add_action(
                     flui_semantics::SemanticsAction::Click,
-                    std::rc::Rc::new(|_| {}),
+                    flui_semantics::SemanticsActionHandler::new(|_| {}),
                 );
                 let mut toggle = SemanticsConfiguration::new();
                 toggle.set_label("Wi-Fi");
@@ -279,7 +280,7 @@ fn siblings_sharing_an_identifier_are_reported_and_published_as_written() {
     };
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("1 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     );
     let clash = vec![flui_protocol::tree::TreeDiagnostic::DuplicateIdentifier {
         identifier: "delete".into(),
@@ -291,10 +292,11 @@ fn siblings_sharing_an_identifier_are_reported_and_published_as_written() {
         .read_wire(&ReadQuery::new(), placement)
         .expect("the published tree reads");
     assert_eq!(tree.diagnostics, clash, "the whole read");
-    let published: Vec<Option<&str>> = tree.roots[0]
-        .children
-        .iter()
-        .map(|child| child.identifier.as_deref())
+    let published: Vec<Option<&str>> = tree
+        .nodes
+        .roots()
+        .flat_map(Place::children)
+        .map(|child| child.node().identifier.as_deref())
         .collect();
     assert_eq!(
         published,
@@ -441,7 +443,7 @@ fn an_identifier_on_a_node_that_publishes_nothing_else_is_reported() {
     };
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("1 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     );
     let tree = owner
         .read_wire(&ReadQuery::new(), placement)
@@ -454,10 +456,11 @@ fn an_identifier_on_a_node_that_publishes_nothing_else_is_reported() {
             unpublished("save", 2),
         ]
     );
-    let shown: Vec<Option<&str>> = tree.roots[0]
-        .children
-        .iter()
-        .map(|node| node.identifier.as_deref())
+    let shown: Vec<Option<&str>> = tree
+        .nodes
+        .roots()
+        .flat_map(Place::children)
+        .map(|child| child.node().identifier.as_deref())
         .collect();
     assert_eq!(shown, [None, Some("legend")], "the button and the group");
 }
@@ -488,7 +491,7 @@ fn unpublished_identifiers_are_reported_once_per_parent_and_bounded() {
 
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("1 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     );
     let tree = owner
         .read_wire(&ReadQuery::new(), placement)
@@ -538,7 +541,7 @@ fn an_identifier_lifted_under_many_parents_leaves_room_for_the_rest() {
 
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("1 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     );
     let tree = owner
         .read_wire(&ReadQuery::new(), placement)

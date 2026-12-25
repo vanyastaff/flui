@@ -21,38 +21,42 @@
 //!   then semantic; a fallback never takes the OS path, so a session that did not ask for OS input
 //!   never gets it. The answer names the path taken.
 //! - **OS input** is admitted by the isolation rule, takes the desktop's lock, is announced before
-//!   its first event, is sent through the lane's guard, and is `ran` only when the app's input
-//!   journal saw it; otherwise `may_have_run`.
+//!   its first event, is sent through the lane's guard, and answers what the app says it was
+//!   delivered ([`os`]).
 
 use std::time::Duration;
 
 use flui_protocol::act::{
-    ActOutcome, ActParams, Actionability, ActionabilityParams, Effect, EffectKind, JournalSpan,
+    ActOutcome, ActParams, Actionability, ActionabilityCheck, ActionabilityParams, Effect,
+    EffectKind,
 };
 use flui_protocol::error::{ErrorCode, HandleKind};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::gestures::{self, Aim as Landing, Defaults};
 use flui_protocol::input::{
-    ActionSequence, DragParams, GestureOptions, InputKind, InputParams, InputPath, InputPolicy,
-    InputSource, Journal, JournalParams, LongPressParams, PinchParams, PointerButton,
-    PointerDevice, PressKeysParams, ScrollIntoViewParams, ScrollUntilVisibleParams, SwipeParams,
-    TapParams, TypeTextParams,
+    ActionSequence, DragParams, GestureOptions, InputParams, InputPath, InputPolicy,
+    LongPressParams, PinchParams, PressKeysParams, ScrollIntoViewParams, ScrollUntilVisibleParams,
+    SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Matches, Pick, Target};
 use flui_protocol::method::{self, Addressed, Method};
-use flui_protocol::session::{Empty, Isolation, Placement, WindowParams};
+use flui_protocol::session::{Empty, Platform, WindowParams};
 use flui_protocol::snapshot::Snapshot;
 use flui_protocol::tree::{ElementRef, WindowId};
 use flui_protocol::wait::{Condition, WaitEnd, WaitOutcome, WaitParams};
+use flui_protocol::window::Environment;
 use flui_protocol::wire::ActionName;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use self::focus::{Focus, FocusBy};
 use crate::driver::Driver;
 use crate::error::{Error, Result};
-use crate::os_input::{Announcement, OsDevice};
-use crate::steps::{self, OsEvent};
+
+mod os;
+
+mod focus;
 
 /// The wire names of the methods composed here.
 const COMPOSED: &[&str] = &[
@@ -204,7 +208,7 @@ where
             M::NAME
         ))
     })?;
-    let output = driver.agent_value(M::NAME, M::EFFECT, value, params.holds_for())?;
+    let output = driver.agent_value(M::NAME, M::repeats(&params), value, params.holds_for())?;
     crate::driver::decode::<ActOutcome>(M::NAME, output).map(Some)
 }
 
@@ -345,16 +349,12 @@ fn resolve_locator(
 }
 
 fn not_found(locator: &Locator) -> Error {
-    Error::not_found(format!("nothing matches {locator:?}"))
+    Error::not_found(format!("nothing matches {locator}"))
 }
 
 /// The app's first window.
 pub(crate) fn main_window(driver: &mut Driver) -> Result<WindowId> {
-    driver
-        .windows()?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::not_found("the app has no window with content"))
+    driver.main_window().map(|window| window.id())
 }
 
 /// Wait in `window` for `condition`, at most `timeout` of the app's clock.
@@ -370,20 +370,47 @@ pub(crate) fn wait_until(
     driver.agent::<method::WaitUntil>(params, holds)
 }
 
-/// The facts of `element` once it is actionable, read again after each frame the window presents,
-/// until `timeout` has passed on the connection's clock (the virtual one on the headless target).
-/// A window that presents no frame before the deadline ends the wait there. The answer is always
-/// read after the last wait: an element that became actionable on the frame that ended it is
-/// actionable.
+/// What `read` gives: read until it is `Ok`, again after each frame `window` presents, until
+/// `deadline` on the connection's clock (the virtual one on the headless target). A window that
+/// presents no frame before the deadline ends the wait there. The answer is always read after the
+/// last wait: what came true on the frame that ended it counts. `Err` is why the last reading did
+/// not pass.
+pub(crate) fn until<T, W>(
+    driver: &mut Driver,
+    window: WindowId,
+    deadline: Duration,
+    mut read: impl FnMut(&mut Driver) -> Result<std::result::Result<T, W>>,
+) -> Result<std::result::Result<T, W>> {
+    let mut expired = false;
+    let mut frames = 1;
+    loop {
+        let reading = read(driver)?;
+        if expired || reading.is_ok() {
+            return Ok(reading);
+        }
+        let asked = driver.clock();
+        let left = deadline.saturating_sub(asked);
+        let presented = !left.is_zero()
+            && wait_until(driver, window, Condition::Frames(frames), left)?.end
+                == WaitEnd::Satisfied;
+        let now = driver.clock();
+        // Past the deadline, or no frame to wait for: the next reading is the last.
+        expired = !presented || now >= deadline;
+        // The headless app presents a frame in the turn that takes the request, before any time
+        // passes: the one after it moves the clock, so the deadline is reached.
+        frames = if now > asked { 1 } else { 2 };
+    }
+}
+
+/// The facts of `element` once it is actionable, read again after each frame until `deadline`
+/// ([`until`]); `timeout` is how long the act was given, for its refusal.
 fn actionable(
     driver: &mut Driver,
     element: ElementRef,
     force: bool,
-    timeout: Duration,
+    (deadline, timeout): (Duration, Duration),
 ) -> Result<Actionability> {
-    let deadline = driver.clock().saturating_add(timeout);
-    let mut expired = false;
-    loop {
+    let facts = until(driver, element.window, deadline, |driver| {
         let facts = driver.agent::<method::ElementActionability>(
             ActionabilityParams::new(element),
             Duration::ZERO,
@@ -396,45 +423,52 @@ fn actionable(
                 format!("{element} is no longer in its window's tree"),
             ));
         }
-        let Some(failed) = facts.first_failed() else {
-            return Ok(facts);
-        };
-        if force {
-            return Ok(facts);
-        }
-        if expired {
-            let covered_by = facts.covered_by;
-            return Err(Error::NotActionable {
-                failed: Some(failed),
-                message: format!(
-                    "{element} was not {} within {} ms{}",
-                    failed.name(),
-                    timeout.as_millis(),
-                    covered_by
-                        .as_deref()
-                        .map_or_default(|cover| format!("; the point reached {cover}"))
-                ),
-                covered_by,
-                effect: None,
-                retry: ErrorCode::NotActionable.default_retry(),
-            });
-        }
-        let left = deadline.saturating_sub(driver.clock());
-        let presented = !left.is_zero()
-            && wait_until(driver, element.window, Condition::Frames(1), left)?.end
-                == WaitEnd::Satisfied;
-        // Past the deadline, or no frame to wait for: the next reading is the last.
-        expired = !presented || driver.clock() >= deadline;
-    }
+        Ok(match facts.first_failed() {
+            Some(failed) if !force => Err((failed, facts.covered_by)),
+            _ => Ok(facts),
+        })
+    })?;
+    facts.map_err(|(failed, covered_by)| Error::NotActionable {
+        failed: Some(failed),
+        message: format!(
+            "{element} was not {} within {} ms{}",
+            failed.name(),
+            timeout.as_millis(),
+            covered_by
+                .as_deref()
+                .map_or_default(|cover| format!("; the point reached {cover}"))
+        ),
+        covered_by,
+        effect: None,
+        retry: ErrorCode::NotActionable.default_retry(),
+    })
 }
 
-/// Where `target` lands, after the checks its options ask for. The driver reads the element over
+/// Where `target` lands, after the checks its options ask for, within the act's timeout from now
+/// ([`aim_by`]).
+fn aim(driver: &mut Driver, target: &Target, options: &GestureOptions) -> Result<Aim> {
+    let within = within(driver, options);
+    aim_by(driver, target, options, within)
+}
+
+/// The deadline on the connection's clock of an act that starts now with `options`, and the timeout
+/// it counts.
+fn within(driver: &Driver, options: &GestureOptions) -> (Duration, Duration) {
+    let timeout = timeout_of(driver, options);
+    (driver.clock().saturating_add(timeout), timeout)
+}
+
+/// Where `target` lands, found and checked by `deadline`. The driver reads the element over
 /// the wire, which carries its whole bounds and not the part the window shows, so a composed
 /// gesture takes its extent from the whole bounds; the agent in the application aims at the shown
 /// part. A composed gesture also takes the windowless [`Defaults`]: the driver does not read the
 /// window's gesture settings.
-fn aim(driver: &mut Driver, target: &Target, options: &GestureOptions) -> Result<Aim> {
-    let timeout = timeout_of(driver, options);
+fn aim_by(
+    driver: &mut Driver,
+    target: &Target,
+    options: &GestureOptions,
+    (deadline, timeout): (Duration, Duration),
+) -> Result<Aim> {
     if let Target::Point { window, at } = target {
         return Ok(Aim {
             window: *window,
@@ -443,24 +477,28 @@ fn aim(driver: &mut Driver, target: &Target, options: &GestureOptions) -> Result
             rect: None,
         });
     }
-    let element = resolve(driver, target, timeout)?;
-    let facts = actionable(driver, element, options.force, timeout)?;
-    let point = facts
-        .point
-        .or_else(|| facts.rect.map(|rect| rect.center()))
-        .ok_or_else(|| Error::NotActionable {
-            failed: Some(flui_protocol::act::ActionabilityCheck::Visible),
-            covered_by: None,
-            message: format!("{element} shows no point to aim at"),
-            effect: None,
-            retry: ErrorCode::NotActionable.default_retry(),
-        })?;
+    let left = deadline.saturating_sub(driver.clock());
+    let element = resolve(driver, target, left)?;
+    let facts = actionable(driver, element, options.force, (deadline, timeout))?;
+    let point = landing_point(&facts).ok_or_else(|| Error::NotActionable {
+        failed: Some(ActionabilityCheck::Visible),
+        covered_by: None,
+        message: format!("{element} shows no point to aim at"),
+        effect: None,
+        retry: ErrorCode::NotActionable.default_retry(),
+    })?;
     Ok(Aim {
         window: element.window,
         element: Some(element),
         point,
         rect: facts.rect,
     })
+}
+
+/// The point a pointer lands at on an element with `facts`: the one the app tried, else the middle
+/// of its bounds.
+fn landing_point(facts: &Actionability) -> Option<LogicalPoint> {
+    facts.point.or_else(|| facts.rect.map(|rect| rect.center()))
 }
 
 /// How long a composed act locates and checks: the timeout it names, as
@@ -528,6 +566,17 @@ fn act(
     sequence: ActionSequence,
     semantic: Option<ActionName>,
 ) -> Result<ActOutcome> {
+    act_through(driver, (aim, &[]), options, sequence, semantic)
+}
+
+/// [`act`], for a gesture whose pointer goes on from `aim` to land at each of `then`.
+fn act_through(
+    driver: &mut Driver,
+    (aim, then): (Aim, &[Aim]),
+    options: &GestureOptions,
+    sequence: ActionSequence,
+    semantic: Option<ActionName>,
+) -> Result<ActOutcome> {
     let path = choose_path(
         driver,
         options.via,
@@ -540,7 +589,14 @@ fn act(
                 ActParams::new(element, action).snapshot(options.snapshot),
                 Duration::ZERO,
             )?,
-        (InputPath::Os, ..) => perform_os(driver, aim.window, sequence)?,
+        (InputPath::Os, ..) => {
+            let mut checked = Vec::new();
+            if !options.force {
+                checked.push(aim);
+                checked.extend_from_slice(then);
+            }
+            os::perform(driver, aim.window, &checked, &sequence, options.snapshot)?
+        }
         _ => inject(driver, aim.window, sequence, options.snapshot)?,
     };
     if outcome.element.is_none() {
@@ -560,153 +616,6 @@ fn inject(
     params.snapshot = snapshot;
     let holds = params.holds_for();
     driver.agent::<method::InputInject>(params, holds)
-}
-
-/// Send `sequence` into `window` through the session's OS lane: see the [module docs](self).
-fn perform_os(
-    driver: &mut Driver,
-    window: WindowId,
-    sequence: ActionSequence,
-) -> Result<ActOutcome> {
-    // The same admission `send_guarded` holds, asked before anything is locked or announced.
-    lane_run(driver, crate::lane::admit)??;
-    let (isolation, composes, name) = driver
-        .lane()
-        .map(|lane| {
-            let capabilities = lane.capabilities();
-            (
-                capabilities.isolation,
-                capabilities.compositions,
-                lane.name().to_owned(),
-            )
-        })
-        .ok_or_else(no_lane)?;
-    // What no lane sends, and a composition this lane cannot send, are refused before the desktop
-    // is locked, the window located or the run announced, as `send_guarded` refuses a
-    // composition again before any event.
-    let admitted = steps::admit(&sequence)?;
-    let composition = sequence
-        .sources
-        .iter()
-        .any(|source| matches!(source, InputSource::Ime { .. }));
-    if composition && !composes {
-        return Err(crate::lane::no_composition(&name));
-    }
-    // A headless browser is the session's own: its input lands on no desktop another session's
-    // could interleave with.
-    if isolation != Isolation::HeadlessBrowser {
-        driver.lock_os_input()?;
-    }
-    let placement: Placement =
-        driver.agent::<method::WindowPlacement>(WindowParams::new(window), Duration::ZERO)?;
-    let geometry = lane_run(driver, move |lane| lane.locate_window(&placement))??;
-    let events = steps::events_of(&admitted, &geometry)?;
-    let announcement = match driver.scenario() {
-        Some(scenario) if !scenario.devices().is_empty() => {
-            Announcement::new(scenario.devices().to_vec(), scenario.duration(), isolation)
-        }
-        _ => Announcement::new(devices_of(&events), played(&events), isolation),
-    };
-    driver.announce_once(|| announcement.to_string());
-    let before = journal(driver, window, None)?;
-    let since = before.span.map(|span| span.to);
-    let sent = events.clone();
-    lane_run(driver, move |lane| crate::lane::send_guarded(lane, &sent))??;
-    // The input went out: from here on, a failure to read what it did leaves its effect unknown,
-    // never not run.
-    Ok(match journal(driver, window, since) {
-        Ok(after) => observed(&events, &after),
-        Err(error) => ActOutcome::new(
-            InputPath::Os,
-            Effect::new(EffectKind::MayHaveRun).detail(format!(
-                "the OS accepted the input, and the app's journal could not be read after it: \
-                 {error}"
-            )),
-        ),
-    })
-}
-
-fn no_lane() -> Error {
-    Error::not_supported("os_input", "the session has no OS lane")
-}
-
-fn lane_run<R: Send + 'static>(
-    driver: &Driver,
-    job: impl FnOnce(&mut dyn crate::lane::Lane) -> R + Send + 'static,
-) -> Result<R> {
-    driver.lane().ok_or_else(no_lane)?.run(job)
-}
-
-fn journal(driver: &mut Driver, window: WindowId, since: Option<u64>) -> Result<Journal> {
-    let mut params = JournalParams::new(window);
-    params.since = since;
-    driver.agent::<method::InputJournal>(params, Duration::ZERO)
-}
-
-/// What OS input did, by what the app's journal saw after it: `ran` when every kind of input
-/// sent reached the app, `may_have_run` otherwise.
-fn observed(events: &[OsEvent], journal: &Journal) -> ActOutcome {
-    let kinds_sent = events.iter().filter_map(|event| match event {
-        OsEvent::PointerDown { .. } => Some(InputKind::PointerDown),
-        OsEvent::PointerUp { .. } => Some(InputKind::PointerUp),
-        OsEvent::KeyDown(_) => Some(InputKind::KeyDown),
-        OsEvent::KeyUp(_) => Some(InputKind::KeyUp),
-        OsEvent::Text(_) => Some(InputKind::Text),
-        OsEvent::Scroll { .. } => Some(InputKind::Scroll),
-        OsEvent::Composition(_) => Some(InputKind::Composition),
-        _ => None,
-    });
-    let seen = |kind: InputKind| journal.entries.iter().any(|entry| entry.kind == kind);
-    let mut kinds_sent = kinds_sent.peekable();
-    let ran = kinds_sent.peek().is_some() && kinds_sent.all(seen);
-    let effect = if ran {
-        Effect::new(EffectKind::Ran)
-    } else {
-        Effect::new(EffectKind::MayHaveRun)
-            .detail("the OS accepted the input, and the app's journal did not show all of it")
-    };
-    let mut outcome = ActOutcome::new(InputPath::Os, effect);
-    outcome.observed = journal.span.map(|span| JournalSpan {
-        from: span.from,
-        to: span.to,
-    });
-    outcome
-}
-
-/// How long sending `events` takes: the sum of their pauses, which end at the plan's end.
-fn played(events: &[OsEvent]) -> Duration {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            OsEvent::Pause(pause) => Some(*pause),
-            _ => None,
-        })
-        .fold(Duration::ZERO, Duration::saturating_add)
-}
-
-fn devices_of(events: &[OsEvent]) -> Vec<OsDevice> {
-    let mut devices = Vec::new();
-    for event in events {
-        let device = match event {
-            OsEvent::PointerMove { device, .. }
-            | OsEvent::PointerDown { device, .. }
-            | OsEvent::PointerUp { device, .. } => match device {
-                PointerDevice::Touch => OsDevice::Touch,
-                PointerDevice::Pen => OsDevice::Pen,
-                _ => OsDevice::Mouse,
-            },
-            OsEvent::Scroll { .. } => OsDevice::Mouse,
-            OsEvent::KeyDown(_)
-            | OsEvent::KeyUp(_)
-            | OsEvent::Text(_)
-            | OsEvent::Composition(_) => OsDevice::Keyboard,
-            _ => continue,
-        };
-        if !devices.contains(&device) {
-            devices.push(device);
-        }
-    }
-    devices
 }
 
 impl Aim {
@@ -761,8 +670,9 @@ pub(crate) fn drag_to(driver: &mut Driver, params: DragParams) -> Result<ActOutc
     if let Some(answer) = answered_by_agent::<method::ElementDragTo>(driver, &params, forms)? {
         return Ok(answer);
     }
-    let from = aim(driver, &params.target, &params.options)?;
-    let to = aim(driver, &params.to, &params.options)?;
+    let within = within(driver, &params.options);
+    let from = aim_by(driver, &params.target, &params.options, within)?;
+    let to = aim_by(driver, &params.to, &params.options, within)?;
     if from.window != to.window {
         return Err(Error::invalid_argument(format!(
             "a drag starts in {} and ends in {}: a pointer stays in one window",
@@ -771,7 +681,7 @@ pub(crate) fn drag_to(driver: &mut Driver, params: DragParams) -> Result<ActOutc
     }
     let sequence = gestures::drag(from.point, to.point, &Defaults::WINDOWLESS)
         .map_err(|error| invalid_gesture(&error))?;
-    act(driver, from, &params.options, sequence, None)
+    act_through(driver, (from, &[to]), &params.options, sequence, None)
 }
 
 /// `element.swipe` (`fling` false) and `element.fling`.
@@ -834,7 +744,26 @@ pub(crate) fn scroll_into_view(
     Ok(outcome)
 }
 
-/// `element.type_text`: tap the field to focus it, then commit the text.
+/// `element.perform_action` for the action or the command `params` name, once the element is there: it need not be
+/// actionable, as it need not be for an assistive technology. It has no other path, so a call that
+/// requires one is refused by [`choose_path`].
+pub(crate) fn semantics_action(
+    driver: &mut Driver,
+    mut params: ActParams,
+    options: &GestureOptions,
+) -> Result<ActOutcome> {
+    choose_path(driver, options.via, Forms::SEMANTIC, Player::Driver)?;
+    let within = timeout_of(driver, options);
+    params.target = resolve(driver, &params.target, within)?.into();
+    driver.agent::<method::ElementPerformAction>(params, Duration::ZERO)
+}
+
+/// `element.type_text`: give the field the focus, select what it holds when the text replaces it,
+/// then commit the text.
+///
+/// Composed here, it holds for the focus by the agent's own rule ([`focus`]): nothing is typed until
+/// the app says that the focus is on the target and that a field there takes text, and a field that
+/// has the focus is not tapped, so its caret stays. Its answer names no `value`.
 pub(crate) fn type_text(driver: &mut Driver, params: TypeTextParams) -> Result<ActOutcome> {
     // The focus has a semantic form; the text has none, and the agent refuses a call that
     // requires the semantic path for it, as the composition below does.
@@ -842,26 +771,59 @@ pub(crate) fn type_text(driver: &mut Driver, params: TypeTextParams) -> Result<A
     if let Some(answer) = answered_by_agent::<method::ElementTypeText>(driver, &params, forms)? {
         return Ok(answer);
     }
-    let aim = aim(driver, &params.target, &params.options)?;
-    focus(driver, aim, &params.options)?;
-    act(
-        driver,
-        aim,
-        &params.options,
-        gestures::text(&params.text),
-        None,
-    )
+    let within = within(driver, &params.options);
+    let aim = aim_by(driver, &params.target, &params.options, within)?;
+    let replace = (params.mode == TypeMode::Replace)
+        .then(|| select_all(driver, aim.window))
+        .transpose()?;
+    let mut focus = Focus::new(driver, aim, ActionabilityCheck::Editable, within);
+    focus.give(driver, &params.options, FocusBy::Tap)?;
+    let mut selected = true;
+    if let Some(select_all) = replace {
+        // Committing no text leaves the selection as it is, so an empty text is a deletion.
+        if params.text.is_empty() {
+            let clear = gestures::chords(&[select_all.to_owned(), "Backspace".to_owned()]);
+            let clear = clear.map_err(|error| invalid_gesture(&error))?;
+            return act(driver, aim, &params.options, clear, None)
+                .map_err(|error| focus.failed(error));
+        }
+        let select =
+            gestures::chords(&[select_all.to_owned()]).map_err(|error| invalid_gesture(&error))?;
+        let select = act(driver, aim, &quiet(&params.options), select, None)
+            .map_err(|error| focus.failed(error))?;
+        selected = select.effect.kind == EffectKind::Ran;
+        focus.check_again(driver)?;
+    }
+    let text = gestures::text(&params.text);
+    let mut typed =
+        act(driver, aim, &params.options, text, None).map_err(|error| focus.failed(error))?;
+    if !selected && typed.effect.kind == EffectKind::Ran {
+        typed.effect = Effect::new(EffectKind::MayHaveRun).detail(
+            "the text went out whole; the keys that select what it replaces were not seen to arrive",
+        );
+    }
+    Ok(typed)
 }
 
-/// Tap `aim` to focus it, reading nothing back.
-fn focus(driver: &mut Driver, aim: Aim, options: &GestureOptions) -> Result<ActOutcome> {
+/// The chord that selects all a field of `window` holds, by the conventions the window follows.
+fn select_all(driver: &mut Driver, window: WindowId) -> Result<&'static str> {
+    let environment: Environment =
+        driver.agent::<method::WindowEnvironment>(WindowParams::new(window), Duration::ZERO)?;
+    Ok(match environment.platform {
+        Some(Platform::Macos | Platform::Ios) => "Meta+a",
+        _ => "Control+a",
+    })
+}
+
+/// `options`, reading nothing back.
+fn quiet(options: &GestureOptions) -> GestureOptions {
     let mut quiet = *options;
     quiet.snapshot = Snapshot::None;
-    let sequence = gestures::tap(aim.point, PointerButton::Primary, &Defaults::WINDOWLESS);
-    act(driver, aim, &quiet, sequence, Some(ActionName::Focus))
+    quiet
 }
 
-/// `element.press_keys`: focus the target when there is one, then each chord in turn.
+/// `element.press_keys`: give the target the focus when there is one ([`focus`]), then press each
+/// chord in turn.
 pub(crate) fn press_keys(driver: &mut Driver, params: PressKeysParams) -> Result<ActOutcome> {
     let forms = Forms::input(
         params
@@ -873,24 +835,26 @@ pub(crate) fn press_keys(driver: &mut Driver, params: PressKeysParams) -> Result
         return Ok(answer);
     }
     let sequence = gestures::chords(&params.keys).map_err(|error| invalid_gesture(&error))?;
-    let aim = if let Some(target) = &params.target {
-        let aim = aim(driver, target, &params.options)?;
-        focus(driver, aim, &params.options)?;
-        aim
-    } else {
-        let window = match params.window {
-            Some(window) => window,
-            None => main_window(driver)?,
-        };
-        // Keys go to whatever holds focus in the window: no point is aimed at.
-        Aim {
-            window,
-            element: None,
-            point: LogicalPoint::new(0.0, 0.0),
-            rect: None,
-        }
+    if let Some(target) = &params.target {
+        let within = within(driver, &params.options);
+        let aim = aim_by(driver, target, &params.options, within)?;
+        let mut focus = Focus::new(driver, aim, ActionabilityCheck::Focused, within);
+        focus.give(driver, &params.options, FocusBy::Action)?;
+        return act(driver, aim, &params.options, sequence, None)
+            .map_err(|error| focus.failed(error));
+    }
+    let window = match params.window {
+        Some(window) => window,
+        None => main_window(driver)?,
     };
-    act(driver, aim, &params.options, sequence, None)
+    // Keys go to whatever holds focus in the window: no point is aimed at.
+    let nowhere = Aim {
+        window,
+        element: None,
+        point: LogicalPoint::new(0.0, 0.0),
+        rect: None,
+    };
+    act(driver, nowhere, &params.options, sequence, None)
 }
 
 /// `element.scroll_until_visible`: played by the app's agent alone, a step at a frame, so it takes the path
@@ -910,7 +874,7 @@ pub(crate) fn scroll_until_visible(
 /// semantic form.
 pub(crate) fn perform(driver: &mut Driver, params: InputParams) -> Result<ActOutcome> {
     match choose_path(driver, params.via, Forms::input(false), Player::Driver)? {
-        InputPath::Os => perform_os(driver, params.window, params.actions),
+        InputPath::Os => os::perform(driver, params.window, &[], &params.actions, params.snapshot),
         _ => inject(driver, params.window, params.actions, params.snapshot),
     }
 }

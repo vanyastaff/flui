@@ -29,7 +29,7 @@ objects store the returned `PointerTarget`, and dispatch resolves those targets
 through the active `InteractionLane`.
 
 An entry's `pointer_target` and `cursor` come from the render object's
-node-wide hooks unless its `hit_test` chose them for the part hit
+`RenderObject::targets` unless its `hit_test` chose them for the part hit
 (`HitTestContext::set_self_hit_pointer_target`, `set_self_hit_cursor`): a
 paragraph routes a hit on a link to that link's target and asks for its cursor.
 
@@ -192,54 +192,23 @@ path and whether it blocks targets visually behind it:
 Typical render-object hit testing still checks children before self so the path
 is leaf-first.
 
-## Ctx-level transform pushes (box protocol)
+## A render object's own transform around a child (box protocol)
 
-`BoxHitTestContext`'s `push_offset`/`push_transform`/`with_transform`/
-`with_offset` (`crates/flui-rendering/src/context/hit_test.rs`) let a render
-object record a FORWARD (paint-direction) transform before recursing into a
-child via `hit_test_child`/`hit_test_child_at_layout_offset`. That push used
-to feed a per-node `RawBoxHitTestContext` stack that `hit_test_raw`
-(`crates/flui-rendering/src/traits/render_box.rs`) discarded when the
-context went out of scope, so `RenderFractionalTranslation`
-(`crates/flui-objects/src/layout/fractional_translation.rs`) and
-`RenderFlow` (`crates/flui-objects/src/layout/flow.rs`) delivered
-un-localized positions.
+A `RenderBox::hit_test` that tests a child in another frame than its own opens a scope of its
+`BoxHitTestContext` (`crates/flui-rendering/src/context/hit_test.rs`): `with_transform` for a matrix,
+`with_offset` for a move, `hit_test_child_at_offset` for one child at an offset of the parent's choosing.
+A scope takes the FORWARD (paint-direction) transform. Scopes nest, and each ends with its closure, so
+no transform can be left behind or taken off twice.
 
-The ctx now hands its accumulated forward transform to the driver's
-`HitTestChildCallback` on every `hit_test_child`/`hit_test_child_at_layout_offset`
-call (`crates/flui-rendering/src/protocol/box_protocol.rs`,
-`RawBoxHitTestContext::local_transform_for_driver`); the driver pushes its inverse
-onto the SAME `HitTestResult` this document describes, scoped to that one
-recursive call, via `with_paint_transform` — the identical mechanism the
-walk already uses for `hit_test_transform` and resolved follower offsets
-(`crates/flui-rendering/src/pipeline/owner/hit_test.rs`). The sliver
-protocol's ctx-level stack stays a permanent no-op (main-axis position
-covers its needs); its own transform-stack gap (sliver→box edges skipping
-the push) was fixed separately — see "Sliver child transforms" above.
+The composed transform goes to the driver with each child call. The driver pushes its inverse onto the
+same `HitTestResult` this document describes, through `with_paint_transform`, for that one recursive
+call: the mechanism the walk uses for `hit_test_transform` and for resolved follower offsets
+(`crates/flui-rendering/src/pipeline/owner/hit_test.rs`). So a gesture under such a child gets
+positions in the child's own space.
 
-Two more gaps in the same family, found by auditing every caller of every
-`hit_test_child*` variant once the mechanism above started actually
-reaching the driver:
-
-- `HitTestContext::hit_test_child_at_offset` (the box-specific convenience
-  wrapper that subtracts a caller-supplied offset before delegating to
-  `hit_test_child`) computed the child-local position but never pushed the
-  offset it consumed — a bug in the wrapper itself, distinct from the
-  `RawBoxHitTestContext`-discarded-on-scope-exit bug fixed above. Its only
-  nonzero-offset caller, `RenderFractionallySizedBox::hit_test`
-  (`crates/flui-objects/src/layout/fractionally_sized_box.rs`), delivered
-  un-localized positions to a fractionally-sized, off-center-aligned child.
-  Fixed by pushing the consumed offset unconditionally (mirroring
-  `hit_test_child_at_layout_offset`): the method always moves the position
-  into the child's frame, so per the rule above it must always push.
-- `RenderFittedBox::hit_test` (`crates/flui-objects/src/layout/fitted_box.rs`)
-  computed a child position through the inverse of its own scale/align
-  matrix and called the raw `hit_test_child` directly, recording nothing —
-  it has no `hit_test_transform` override (the driver-level mechanism
-  `RenderTransform`/`RenderRotatedBox` use) and never pushed a ctx-level
-  transform either (the mechanism `RenderFlow` uses). Fixed by wrapping the
-  child call in `ctx.with_transform`, the same pattern `RenderFlow` already
-  used.
+`hit_test_child(index, position)` alone records nothing: a render object that computed the child's
+position itself opens a scope around the call, as `RenderFlow` and `RenderFittedBox` do. A sliver places
+its children along the main axis and has no such scope.
 
 ## Tests
 

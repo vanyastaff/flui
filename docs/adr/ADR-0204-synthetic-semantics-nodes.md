@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-10-12)
 - **Superseded-by:** [ADR-0223](ADR-0223-authored-semantics-regions.md), §1 identity authority and authored-region action routing
-- **Superseded-by:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) for §1's id range (`1..2^32`) and its never-reissued release policy; the run identity keyed by text remains in force
+- **Superseded-by:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) for §1's id range (`1..2^32`) and its never-reissued release policy
+- **Superseded-by:** [ADR-0487](ADR-0487-a-text-run-keeps-its-identity-through-an-edit.md) for §1's run identity keyed by text: a run keeps its identity through an edit
 - **Date:** 2026-10-12
 - **Amended by:** [ADR-0214](ADR-0214-selection-area-text-runs.md) (§2: text runs for static text
   inside a `SelectionArea`); amended 2026-10-31 (§5: route changes)
@@ -37,11 +38,10 @@ an index that is never reused).
 ## Decision
 
 1. **Id range.** Synthetic nodes take ids in `1..2^32`, allocated by the `SemanticsOwner` that
-   publishes them. A run keeps its id while it is the same run: same owner node, same
-   ordinal, same starting character in the field and same text. Any other run takes the next
-   value, so an edit re-mints the edited run and every later run whose start moved, and an
-   outstanding `TextPosition` into a changed run is refused as stale rather than resolving to
-   other text. A released value is never reissued during the owner's life. When the range is exhausted, the
+   publishes them. A run keeps its id through an edit, as
+   [ADR-0487](ADR-0487-a-text-run-keeps-its-identity-through-an-edit.md) matches it with the runs
+   published before.
+   A released value is never reissued during the owner's life. When the range is exhausted, the
    owner refuses permanently: no further synthetic node is published, and it reports
    `tracing::error!` once, queued with the publication and emitted after the owner releases its
    borrows (a subscriber is user code and may re-enter). An inbound action addressed to a synthetic id resolves to its owner

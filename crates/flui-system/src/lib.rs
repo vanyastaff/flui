@@ -20,6 +20,8 @@
 //!   documents, downloads and the rest.
 //! - **Jump list**: [`jump_list::JumpList`], Windows only.
 //! - **The OS**: [`os::Os`], what the system is.
+//! - **Secrets**: [`secrets::Secrets`], tokens and passwords the system keeps
+//!   for the application under the user's key.
 //!
 //! An application registers [`SystemPlugin`]; a scenario registers
 //! `testing::ScriptedSystem` instead (feature `testing`).
@@ -45,8 +47,11 @@ pub mod grant;
 #[cfg(any(target_os = "ios", test))]
 mod ios;
 pub mod jump_list;
+#[cfg(not(target_arch = "wasm32"))]
+mod lane;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+pub mod notifications;
 mod off_owner;
 pub mod os;
 #[cfg(any(target_os = "android", test))]
@@ -55,8 +60,11 @@ mod owner;
 mod portal;
 mod providers;
 pub mod sandbox;
+pub mod secrets;
 pub mod share;
 pub mod shortcuts;
+pub mod status_icon;
+mod stored_name;
 pub mod taskbar;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -87,7 +95,11 @@ impl SystemPlugin {
 
 impl Plugin for SystemPlugin {
     fn register(&self, registrar: &mut CapabilityRegistrar) {
-        platform_providers().register(registrar);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let providers = platform_providers(registrar.app_links());
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let providers = platform_providers();
+        providers.register(registrar);
     }
 }
 
@@ -115,7 +127,7 @@ use web::providers as platform_providers;
 /// naming the application as the composition root does.
 #[cfg(target_os = "linux")]
 fn platform_providers() -> providers::Providers {
-    portal::providers(None, None)
+    portal::providers(portal::Reach::default())
 }
 
 /// A platform FLUI has no provider on yet refuses every service with
@@ -144,5 +156,8 @@ fn platform_providers() -> providers::Providers {
         jump_list: Refused(NotOnThisPlatform),
         os: Refused(NotYetOnThisHost),
         grants: Refused(NotYetOnThisHost),
+        secrets: Refused(NotYetOnThisHost),
+        notifications: Refused(NotYetOnThisHost),
+        status_icons: Refused(NotYetOnThisHost),
     }
 }

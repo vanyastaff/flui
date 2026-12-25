@@ -19,6 +19,7 @@ use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
 use crate::frame::damage::FramePlan;
+use crate::frame::region_cost::RegionShape;
 use crate::headless::RetainedCapture;
 use crate::record::cache::admission::DRAWS_TO_ADMIT;
 
@@ -314,14 +315,14 @@ fn a_boundary_in_the_last_partly_damaged_pixel_draws_its_share() {
     );
 }
 
-/// The root's content: a hard clip of `clip` over one chunk that multiplies
+/// The root's content: a hard clip of `clip` over one chunk that darkens by
 /// `color` over a square larger than the clip.
-fn clipped_multiply(writer: &mut SceneWriter<'_>, clip: Rect<f64>, color: Color) {
+fn clipped_darken(writer: &mut SceneWriter<'_>, clip: Rect<f64>, color: Color) {
     let version = writer.next_content_version().expect("a content version");
     let mut canvas = Canvas::new();
     canvas.draw_rect(
         clip.expand(10.0),
-        &Paint::fill(color).with_blend_mode(flui_painting::paint::BlendMode::Multiply),
+        &Paint::fill(color).with_blend_mode(flui_painting::paint::BlendMode::Darken),
     );
     let mut content = BoundaryContent::builder();
     content.push_effect(
@@ -356,7 +357,7 @@ fn a_clipped_destination_reading_chunk_redraws_inside_its_clip() {
     let mut flattened = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     let clip = Rect::from_xywh(40.0, 40.0, 24.0, 24.0);
     let mut owner = SceneOwner::new();
-    clipped_multiply(&mut owner.writer(), clip, Color::rgba(0, 128, 255, 255));
+    clipped_darken(&mut owner.writer(), clip, Color::rgba(0, 128, 255, 255));
     owner.apply(SURFACE).expect("the scene applies");
     let version = owner.current().clone();
     both(
@@ -373,7 +374,7 @@ fn a_clipped_destination_reading_chunk_redraws_inside_its_clip() {
             .expect("the warm-up renders");
     }
 
-    clipped_multiply(&mut owner.writer(), clip, Color::rgba(255, 0, 128, 255));
+    clipped_darken(&mut owner.writer(), clip, Color::rgba(255, 0, 128, 255));
     owner.apply(SURFACE).expect("a recolour applies");
     let damage = owner.patch_damage();
     let DamageRegion::Region(region) = damage else {
@@ -490,6 +491,7 @@ fn region_frames_match_a_full_frame() {
         return;
     };
     let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    partial.pin_region_shape(Some(RegionShape::Rects));
     let mut corners = Corners::new();
     apply(
         &mut partial,
@@ -567,18 +569,10 @@ fn region_frames_match_a_full_frame() {
 
 /// Two tall boxes of `color` over stripes and, when `root_too`, the root:
 /// the stripes, the boxes' slots and between them a backdrop filter that
-/// reaches below them, which neither box's damage meets. `heavy` more 2×2
-/// squares, the background's colour, make the root's chunk one that costs
-/// a pass per rect it meets.
-fn gap_reader(
-    writer: &mut SceneWriter<'_>,
-    boxes: [SceneNodeId; 2],
-    color: Color,
-    root_too: bool,
-    heavy: usize,
-) {
+/// reaches below them, which neither box's damage meets.
+fn gap_reader(writer: &mut SceneWriter<'_>, boxes: [SceneNodeId; 2], color: Color, root_too: bool) {
     use flui_layer::{BackdropFilterLayer, Effect};
-    use flui_painting::paint::{BlendMode, ImageFilter};
+    use flui_painting::paint::{BlendMode, FilterLength, ImageFilter};
 
     for (index, (&node, x)) in boxes.iter().zip([0.0, 70.0]).enumerate() {
         let version = writer.next_content_version().expect("a content version");
@@ -613,10 +607,6 @@ fn gap_reader(
         Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
         &Paint::fill(Color::GREEN),
     );
-    for index in 0..heavy {
-        let (x, y) = ((index % 64) as f64 * 2.0, ((index / 64) % 64) as f64 * 2.0);
-        canvas.draw_rect(Rect::from_xywh(x, y, 2.0, 2.0), &Paint::fill(Color::GREEN));
-    }
     for x in (0..SIDE).step_by(8) {
         canvas.draw_rect(
             Rect::from_xywh(f64::from(x), 0.0, 4.0, f64::from(SIDE)),
@@ -634,7 +624,7 @@ fn gap_reader(
     }
     content.push_effect(
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(3.0),
+            ImageFilter::blur(FilterLength::new(3.0)),
             BlendMode::SrcOver,
             Rect::from_ltrb(45.0, 60.0, 55.0, 120.0),
         )),
@@ -659,11 +649,12 @@ fn a_backdrop_effect_in_the_gap_between_a_regions_rects_is_left_alone() {
         return;
     };
     let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    partial.pin_region_shape(Some(RegionShape::Rects));
     let mut owner = SceneOwner::new();
     let boxes: [SceneNodeId; 2] = {
         let mut writer = owner.writer();
         let boxes = std::array::from_fn(|_| writer.mint_node());
-        gap_reader(&mut writer, boxes, Color::RED, true, 0);
+        gap_reader(&mut writer, boxes, Color::RED, true);
         boxes
     };
     owner.apply(SURFACE).expect("the scene applies");
@@ -680,7 +671,7 @@ fn a_backdrop_effect_in_the_gap_between_a_regions_rects_is_left_alone() {
         .expect("the warm-up renders");
     let retained = partial.read_retained_rgba().expect("readback");
 
-    gap_reader(&mut owner.writer(), boxes, Color::WHITE, false, 0);
+    gap_reader(&mut owner.writer(), boxes, Color::WHITE, false);
     owner.apply(SURFACE).expect("a recolour applies");
     let damage = owner.patch_damage();
     let DamageRegion::Region(region) = damage else {
@@ -765,7 +756,7 @@ fn grouped_readers(
     root_too: bool,
 ) {
     use flui_layer::{BackdropFilterLayer, Effect};
-    use flui_painting::paint::{BlendMode, ImageFilter};
+    use flui_painting::paint::{BlendMode, FilterLength, ImageFilter};
 
     let picture = |writer: &mut SceneWriter<'_>, id: usize, paint: &dyn Fn(&mut Canvas)| {
         let mut canvas = Canvas::new();
@@ -794,8 +785,12 @@ fn grouped_readers(
     });
     let member = |bounds: Rect<f64>| {
         Effect::from(
-            BackdropFilterLayer::new(ImageFilter::blur(3.0), BlendMode::SrcOver, bounds)
-                .with_group(Some(group.clone())),
+            BackdropFilterLayer::new(
+                ImageFilter::blur(FilterLength::new(3.0)),
+                BlendMode::SrcOver,
+                bounds,
+            )
+            .with_group(Some(group.clone())),
         )
     };
     let first = member(Rect::from_ltrb(8.0, 8.0, 24.0, 24.0));
@@ -904,6 +899,7 @@ fn a_backdrop_group_outside_the_damage_still_captures_at_its_first_member() {
     ] {
         let group = flui_layer::BackdropGroupKey::new();
         let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        partial.pin_region_shape(Some(RegionShape::Rects));
         let mut owner = SceneOwner::new();
         let nodes: [SceneNodeId; 2] = {
             let mut writer = owner.writer();
@@ -1015,7 +1011,7 @@ fn clipped_reader(
     root_too: bool,
 ) {
     use flui_layer::{BackdropFilterLayer, ClipRectLayer, Effect, ImageFilterLayer, OpacityLayer};
-    use flui_painting::paint::{BlendMode, Clip, ImageFilter};
+    use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter};
 
     let picture = |writer: &mut SceneWriter<'_>, id: usize, paint: &dyn Fn(&mut Canvas)| {
         let mut canvas = Canvas::new();
@@ -1086,7 +1082,9 @@ fn clipped_reader(
         )))],
         LayerClip::SaveLayerOverImageFilter => vec![
             Effect::from(ClipRectLayer::new(window, Clip::AntiAliasWithSaveLayer)),
-            Effect::from(ImageFilterLayer::new(ImageFilter::blur(1.0))),
+            Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                1.0,
+            )))),
         ],
     };
     let depth = layers.len();
@@ -1097,7 +1095,7 @@ fn clipped_reader(
     content.slot(nodes[1]);
     content.push_effect(
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(3.0),
+            ImageFilter::blur(FilterLength::new(3.0)),
             BlendMode::SrcOver,
             Rect::from_ltrb(90.0, 8.0, 110.0, 24.0),
         )),
@@ -1329,7 +1327,7 @@ fn clipped_stripes(
     backdrop: Option<Rect<f64>>,
 ) -> Vec<u8> {
     use flui_layer::{BackdropFilterLayer, ClipRectLayer, Effect, ImageFilterLayer};
-    use flui_painting::paint::{BlendMode, Clip, ImageFilter};
+    use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter};
 
     let mut owner = SceneOwner::new();
     {
@@ -1373,7 +1371,9 @@ fn clipped_stripes(
         }
         if let Some(sigma) = spread {
             content.push_effect(
-                Effect::from(ImageFilterLayer::new(ImageFilter::blur(sigma))),
+                Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                    sigma,
+                )))),
                 RenderId::new(4),
                 0,
             );
@@ -1382,7 +1382,7 @@ fn clipped_stripes(
         if let Some(bounds) = backdrop {
             content.push_effect(
                 Effect::from(BackdropFilterLayer::new(
-                    ImageFilter::blur(3.0),
+                    ImageFilter::blur(FilterLength::new(3.0)),
                     BlendMode::SrcOver,
                     bounds,
                 )),
@@ -1484,8 +1484,9 @@ fn a_backdrop_filter_filters_the_pixel_a_clip_edge_shows_in_part() {
 }
 
 /// A frame counts what its walk and recording did (ADR-0304 §9): a full
-/// frame enters every boundary and records every chunk without asking the
-/// cull, a partial frame over one box enters the root and that box, asks the
+/// frame whose surface holds every box enters every boundary and records
+/// every chunk, asking the cull once for each, a partial frame over one box
+/// enters the root and that box, asks the
 /// cull about the root's four slots and the box's chunk, and records that
 /// chunk alone in one pass, and a frame with nothing to draw counts nothing.
 #[test]
@@ -1504,9 +1505,20 @@ fn a_frame_counts_the_chunks_it_records() {
         .render_scene(&Scene::from_version(row.version()))
         .expect("the first frame renders");
     let counters = capture.counters();
+    assert_eq!(
+        counters
+            .memory
+            .holder(flui_foundation::MemoryHolderKind::Recordings),
+        0,
+        "a full frame keeps no chunk it drew once"
+    );
     let mut expected_full = RasterCounters::default();
     expected_full.nodes_entered = 5;
+    // A full frame is culled by the surface: each of the four boxes' slots
+    // and each of their chunks is tested once, and every one lands on it.
+    expected_full.cull_tests = 8;
     expected_full.chunks_recorded = 4;
+    expected_full.memory = counters.memory;
     expected_full.pipeline_builds = counters.pipeline_builds;
     expected_full.glyph_atlas_occupancy_permille = counters.glyph_atlas_occupancy_permille;
     expected_full.texture_atlas_occupancy_permille = counters.texture_atlas_occupancy_permille;
@@ -1537,7 +1549,7 @@ fn a_frame_counts_the_chunks_it_records() {
     expected_partial.cull_tests = 5;
     expected_partial.chunks_recorded = 1;
     expected_partial.region_passes = 1;
-    expected_partial.recording_cache_bytes = counters.recording_cache_bytes;
+    expected_partial.memory = counters.memory;
     expected_partial.pipeline_builds = counters.pipeline_builds;
     expected_partial.glyph_atlas_occupancy_permille = counters.glyph_atlas_occupancy_permille;
     expected_partial.texture_atlas_occupancy_permille = counters.texture_atlas_occupancy_permille;
@@ -1548,8 +1560,16 @@ fn a_frame_counts_the_chunks_it_records() {
         .render_scene(&Scene::from_version(row.version()))
         .expect("the frame with no damage renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::Skip));
+    let skipped = capture.counters();
+    assert_ne!(
+        skipped.memory,
+        flui_foundation::EngineMemory::default(),
+        "a skipped frame carries what the ledger holds"
+    );
+    let mut drew = skipped;
+    drew.memory = flui_foundation::EngineMemory::default();
     assert_eq!(
-        capture.counters(),
+        drew,
         RasterCounters::default(),
         "a skipped frame keeps no count of the frame before it"
     );
@@ -1558,13 +1578,13 @@ fn a_frame_counts_the_chunks_it_records() {
 /// A frame tallies what its encoding asks of the GPU (`GpuWork`). Four
 /// boxes of one colour are one instanced run: one pipeline, the viewport's
 /// and the run's bind groups, one draw. A direct frame folds its clear into
-/// that content pass; a retained full frame also blits the target to the
+/// that content pass; a retained full frame also creates the target and blits it to the
 /// surface; a partial frame over one box clears inside the box within its one
 /// pass, and copies twice, seeding the target from the committed image and
 /// blitting it to the surface; a skipped frame asks nothing.
 #[test]
 fn a_frame_counts_the_gpu_work_it_encodes() {
-    use crate::frame::encoder::GpuWork;
+    use crate::device::encoder::GpuWork;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -1583,17 +1603,31 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         .render_scene(&Scene::from_version(row.version()))
         .expect("the first frame renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
-    assert_eq!(capture.counters().gpu, one_run, "a direct frame");
+    let direct_gpu = capture.counters().gpu;
+    assert!(direct_gpu.uploaded_bytes > 0);
+    assert_eq!(
+        direct_gpu,
+        one_run
+            .texture_creations(1)
+            .bind_group_creations(1)
+            .uploaded_bytes(direct_gpu.uploaded_bytes),
+        "a direct cold frame creates its Early-Z depth attachment and viewport bind group"
+    );
 
     capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     capture
         .render_scene(&Scene::from_version(row.version()))
         .expect("the warm-up renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::RetainedFull));
+    let full_gpu = capture.counters().gpu;
+    assert!(full_gpu.uploaded_bytes > 0);
     assert_eq!(
-        capture.counters().gpu,
-        one_run.texture_copies(1),
-        "a retained full frame blits its target"
+        full_gpu,
+        one_run
+            .texture_copies(1)
+            .texture_creations(1)
+            .uploaded_bytes(full_gpu.uploaded_bytes),
+        "a retained full frame creates its target and blits it"
     );
 
     let damage = row.recolor(1, Color::BLUE);
@@ -1606,10 +1640,20 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         "{:?}",
         capture.last_plan()
     );
+    let partial_gpu = capture.counters().gpu;
+    assert!(partial_gpu.uploaded_bytes > 0);
     assert_eq!(
-        capture.counters().gpu,
-        one_run.render_passes(1).texture_copies(2),
-        "a partial frame seeds and blits its target around one pass"
+        partial_gpu,
+        GpuWork::default()
+            .render_passes(2)
+            .pipeline_binds(2)
+            .bind_group_binds(2)
+            .draws(2)
+            .texture_copies(1)
+            .bind_group_creations(1)
+            .uploaded_bytes(partial_gpu.uploaded_bytes),
+        "a partial frame draws into its single retained target in place, clears its damage to the \
+         background in a pass of its own, draws one pass and blits its target (ADR-0464 §1)"
     );
 
     capture
@@ -1628,62 +1672,13 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
 /// without an index buffer.
 #[test]
 fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
-    use crate::frame::encoder::GpuWork;
-    use flui_layer::{BackdropFilterLayer, Effect};
-    use flui_painting::paint::{BlendMode, ImageFilter};
+    use flui_painting::paint::{FilterLength, ImageFilter};
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let frame_work = |filtered: bool| -> GpuWork {
-        let mut owner = SceneOwner::new();
-        {
-            let mut writer = owner.writer();
-            let root = writer.current().root();
-            let version = writer.next_content_version().expect("a content version");
-            let mut canvas = Canvas::new();
-            canvas.draw_rect(
-                Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
-                &Paint::fill(Color::GREEN),
-            );
-            let mut content = BoundaryContent::builder();
-            content.chunk(Arc::new(Chunk::new(
-                RenderId::new(2),
-                0,
-                version,
-                canvas.finish(),
-            )));
-            if filtered {
-                content.push_effect(
-                    Effect::from(BackdropFilterLayer::new(
-                        ImageFilter::blur(3.0),
-                        BlendMode::SrcOver,
-                        Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
-                    )),
-                    RenderId::new(3),
-                    0,
-                );
-                content.pop_effect();
-            }
-            writer.push(SceneOp::Publish {
-                node: root,
-                content: Arc::new(content.finish()),
-            });
-        }
-        owner.apply(SURFACE).expect("the scene applies");
-        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
-        apply(
-            &mut capture,
-            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
-        );
-        capture
-            .render_scene(&Scene::from_version(owner.current().clone()))
-            .expect("the frame renders");
-        assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
-        capture.counters().gpu
-    };
-    let plain = frame_work(false);
-    let filtered = frame_work(true);
+    let plain = backdrop_frame_work(&renderer, None);
+    let filtered = backdrop_frame_work(&renderer, Some(ImageFilter::blur(FilterLength::new(3.0))));
     let passes = filtered.render_passes - plain.render_passes;
     assert!(
         passes > 0,
@@ -1699,15 +1694,108 @@ fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
     );
 }
 
-/// A rounded clip whose interior holds every pixel its draws can write
-/// resolves no mask, and the frame is the frame of the inner clip alone: a
-/// rounded rectangle and a superellipse on the surface, and a rounded
-/// rectangle inside a bounded layer, which draws into an offscreen attachment
-/// of its own. One whose draws reach a corner still resolves its mask and cuts
-/// the corner.
+/// A backdrop chain reads its backdrop once: a colour step, a blur and a
+/// dilation over one copy take the texture copies of a lone blur, and each
+/// of their passes draws (ADR-0468 §2).
+#[test]
+fn a_backdrop_chain_records_one_copy() {
+    use flui_painting::paint::{ColorMatrix, FilterLength, ImageFilter};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let blur = backdrop_frame_work(&renderer, Some(ImageFilter::blur(FilterLength::new(3.0))));
+    let chain = backdrop_frame_work(
+        &renderer,
+        Some(ImageFilter::Compose(vec![
+            ImageFilter::Matrix(ColorMatrix::new([
+                0.0, 1.0, 0.0, 0.0, 0.0, //
+                1.0, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0, 0.0,
+            ])),
+            ImageFilter::blur(FilterLength::new(3.0)),
+            ImageFilter::Dilate {
+                radius: FilterLength::new(1.0),
+            },
+        ])),
+    );
+    assert_eq!(
+        chain.texture_copies, blur.texture_copies,
+        "one copy feeds every step: {blur:?} then {chain:?}"
+    );
+    // The colour step and the dilation's two passes draw beside the blur's.
+    assert!(
+        chain.render_passes >= blur.render_passes + 3,
+        "each step draws over the copy: {blur:?} then {chain:?}"
+    );
+}
+
+/// The GPU work of one frame of a green surface under `filter` as a backdrop
+/// filter over 20..60 on both axes, or of the surface alone.
+fn backdrop_frame_work(
+    renderer: &crate::headless::HeadlessRenderer,
+    filter: Option<flui_painting::paint::ImageFilter>,
+) -> crate::device::encoder::GpuWork {
+    use flui_layer::{BackdropFilterLayer, Effect};
+    use flui_painting::paint::BlendMode;
+
+    let mut owner = SceneOwner::new();
+    {
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let version = writer.next_content_version().expect("a content version");
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+            &Paint::fill(Color::GREEN),
+        );
+        let mut content = BoundaryContent::builder();
+        content.chunk(Arc::new(Chunk::new(
+            RenderId::new(2),
+            0,
+            version,
+            canvas.finish(),
+        )));
+        if let Some(filter) = filter {
+            content.push_effect(
+                Effect::from(BackdropFilterLayer::new(
+                    filter,
+                    BlendMode::SrcOver,
+                    Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
+                )),
+                RenderId::new(3),
+                0,
+            );
+            content.pop_effect();
+        }
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: Arc::new(content.finish()),
+        });
+    }
+    owner.apply(SURFACE).expect("the scene applies");
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    apply(
+        &mut capture,
+        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    );
+    capture
+        .render_scene(&Scene::from_version(owner.current().clone()))
+        .expect("the frame renders");
+    assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
+    capture.counters().gpu
+}
+
+/// Two nested rounded clips whose interiors hold every pixel their draws can
+/// write resolve no mask, and the frame is the frame of the inner clip alone:
+/// rounded rectangles and superellipses on the surface, and rounded
+/// rectangles inside a bounded layer, which draws into an offscreen
+/// attachment of its own. Where a draw reaches a corner they still resolve
+/// their mask and cut the corner.
 #[test]
 fn a_clip_that_contains_its_draws_resolves_no_mask() {
-    use crate::frame::encoder::GpuWork;
+    use crate::device::encoder::GpuWork;
     use flui_foundation::geometry::{RRect, RSuperellipse};
 
     /// The shape around the inner clip, if any.
@@ -1735,14 +1823,20 @@ fn a_clip_that_contains_its_draws_resolves_no_mask() {
             } else {
                 canvas.save();
             }
-            match outer {
-                Outer::Alone => {}
-                Outer::Rounded => {
-                    canvas.clip_rrect(RRect::from_rect_circular(outer_bounds, 24.0));
-                }
-                Outer::Squircle => {
-                    canvas
-                        .clip_rsuperellipse(RSuperellipse::from_rect_circular(outer_bounds, 24.0));
+            // Two nested shapes, which no slot holds together: their mask is
+            // what an interior spares.
+            for inset in [0.0, 2.0] {
+                let bounds = outer_bounds.inset(inset);
+                let radius = 24.0 - inset;
+                match outer {
+                    Outer::Alone => {}
+                    Outer::Rounded => {
+                        canvas.clip_rrect(RRect::from_rect_circular(bounds, radius));
+                    }
+                    Outer::Squircle => {
+                        canvas
+                            .clip_rsuperellipse(RSuperellipse::from_rect_circular(bounds, radius));
+                    }
                 }
             }
             canvas.clip_rect(inner);
@@ -1799,20 +1893,18 @@ fn a_clip_that_contains_its_draws_resolves_no_mask() {
         );
     }
 
-    // In the layer the clip maps into the layer's attachment. The one mask
-    // the frame resolves is the layer's own: its composite reads the clip of
-    // its bounds over the whole surface's footprint, so the clip does not
-    // contain it.
+    // In the layer the clip maps into the layer's attachment, and a scissor
+    // holds the clip of the layer's own bounds.
     let (layer_alone, layer_alone_pixels) = frame(Outer::Alone, inside, true);
     let (layered, layered_pixels) = frame(Outer::Rounded, inside, true);
     assert_eq!(
-        layer_alone.clip_masks, 1,
-        "the layer composites through its bounds' mask: {layer_alone:?}"
+        layer_alone.clip_masks, 0,
+        "the layer composites through a scissor: {layer_alone:?}"
     );
     assert_eq!(
-        layered.clip_masks, layer_alone.clip_masks,
+        layered.clip_masks, 0,
         "draws inside the rounded clip's interior need no mask in a layer: \
-         {layer_alone:?} then {layered:?}"
+         {layered:?}"
     );
     assert_eq!(px(&layered_pixels, 64, 64), [255, 127, 127, 255]);
     assert!(
@@ -1825,7 +1917,7 @@ fn a_clip_that_contains_its_draws_resolves_no_mask() {
         frame(Outer::Rounded, Rect::from_ltrb(8.0, 8.0, 60.0, 60.0), false);
     assert_eq!(
         corner.clip_masks, 1,
-        "draws that reach a corner resolve the rounded clip's mask: {corner:?}"
+        "draws that reach a corner resolve the rounded clips' mask: {corner:?}"
     );
     assert_eq!(
         px(&corner_pixels, 9, 9),
@@ -2007,14 +2099,12 @@ fn a_caret_blink_records_as_many_chunks_at_any_list_size() {
     );
 }
 
-/// Three list rows, each a background and a label, painted in one chunk:
-/// the replay follows paint order (ARCHITECTURE.md, "Adjacent geometry
-/// shares a render pass"), so the rows' runs alternate between the rect and
-/// the glyph pipelines and each run is its own pipeline bind and draw, though
-/// no row's label overlaps another row's background.
+/// Three list rows, each a background and a label, painted in one chunk: no
+/// row's label overlaps another row's background, so the runs of each kind join
+/// (ADR-0510) and each kind is one pipeline bind and one draw.
 #[test]
-fn rows_of_background_and_label_bind_a_pipeline_per_run() {
-    use crate::frame::encoder::GpuWork;
+fn rows_of_background_and_label_draw_each_kind_once() {
+    use crate::device::encoder::GpuWork;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -2040,27 +2130,32 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
     );
     capture.render_scene(&scene).expect("the rows render");
     assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
+    let gpu = capture.counters().gpu;
     assert_eq!(
-        capture.counters().gpu,
+        gpu,
         GpuWork::default()
             .render_passes(1)
             .pipeline_binds(2)
             .bind_group_binds(2)
-            .draws(2),
+            .draws(2)
+            // The glyph page's texture beside the pass's depth, and its group.
+            .texture_creations(2)
+            .bind_group_creations(2)
+            .uploaded_bytes(gpu.uploaded_bytes),
         "one Early-Z content pass with folded clear: all opaque row backgrounds in 1 draw + all labels in 1 draw"
     );
 }
 
 /// Rows of a background, a dot and a label under a rounded clip draw rect,
-/// circle, glyph, rect, and so on through the clipped pipelines. Each clipped
-/// rect after a glyph run binds the empty group 1 of its layout
-/// (`PipelineSet::shape_group_one`): with no group there, wgpu-core does not
-/// rebind the clip table after the glyph layout, and on D3D12 the rect reads
-/// the glyph atlas's descriptor table as its clip table (WARP removes the
-/// device).
+/// circle, glyph, rect, and so on through the clipped pipelines, for each
+/// background lies over the row before it. Each clipped rect after a glyph run
+/// binds the empty group 1 of its layout (`PipelineSet::shape_group_one`): with
+/// no group there, wgpu-core does not rebind the clip table after the glyph
+/// layout, and on D3D12 the rect reads the glyph atlas's descriptor table as its
+/// clip table (WARP removes the device).
 #[test]
 fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
-    use crate::frame::encoder::GpuWork;
+    use crate::device::encoder::GpuWork;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -2069,21 +2164,21 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
         let mut writer = owner.writer();
         chunk_of(&mut writer, 2, |canvas| {
             for row in 0..3_u8 {
-                let top = 8.0 + 40.0 * f64::from(row);
+                let top = 8.0 + 16.0 * f64::from(row);
                 canvas.draw_rect(
                     Rect::from_xywh(4.0, top, 112.0, 32.0),
                     &Paint::fill(Color::rgba(230, 230, 240, 200)),
                 );
                 canvas.draw_circle(
-                    flui_foundation::geometry::Point::new(100.0, top + 16.0),
+                    flui_foundation::geometry::Point::new(122.0, top + 16.0),
                     6.0,
                     &Paint::fill(Color::rgba(40, 120, 200, 200)),
                 );
-                paint_text(canvas, "Row", Offset::new(12.0, top + 6.0));
+                paint_text(canvas, "Row", Offset::new(-4.0, top + 6.0));
             }
         })
     };
-    let scene = Scene::from_version(publish_root(&mut owner, &[rows], Some((0, 12.0))));
+    let scene = Scene::from_version(publish_root(&mut owner, &[rows], Some((0, 64.0))));
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     apply(
         &mut capture,
@@ -2092,15 +2187,20 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
     capture.render_scene(&scene).expect("the rows render");
     // Each rect binds the empty group 1 and the circle after it, which finds
     // it bound, binds no group: without that group the frame binds three
-    // groups fewer (11), and binding it for each circle too binds three more.
+    // groups fewer (10), and binding it for each circle too binds three more.
+    // The rounded clip is each draw's slot: no mask, no pass and no texture of its own. The
+    // texture is the glyph page's.
+    let gpu = capture.counters().gpu;
     assert_eq!(
-        capture.counters().gpu,
+        gpu,
         GpuWork::default()
-            .render_passes(2)
-            .pipeline_binds(10)
-            .bind_group_binds(14)
-            .draws(10)
-            .clip_masks(1),
+            .render_passes(1)
+            .pipeline_binds(9)
+            .bind_group_binds(13)
+            .draws(9)
+            .texture_creations(1)
+            .bind_group_creations(3)
+            .uploaded_bytes(gpu.uploaded_bytes),
         "a rect after a label binds the empty group 1 of the clipped shape layout"
     );
 }
@@ -2158,19 +2258,35 @@ fn publish_root(
     owner.current().clone()
 }
 
-fn paint_text(canvas: &mut Canvas, word: &str, at: Offset<f64>) {
-    use flui_foundation::TextDirection;
-    use flui_painting::TextPainter;
+pub(super) fn paint_text(canvas: &mut Canvas, word: &str, at: Offset<f64>) {
     use flui_painting::typography::{TextSpan, TextStyle};
 
+    let style = TextStyle::new()
+        .with_font_size(14.0)
+        .with_color(Color::BLACK);
+    paint_span(canvas, TextSpan::styled(word.to_owned(), style), at);
+}
+
+/// Two words, the first in the text's colour and the second in a gradient of its own.
+fn paint_gradient_text(canvas: &mut Canvas, word: &str, at: Offset<f64>) {
+    use flui_painting::styling::LinearGradient;
+    use flui_painting::typography::{TextSpan, TextStyle};
+
+    let gradient = LinearGradient::horizontal([Color::RED, Color::GREEN, Color::BLUE]);
+    let style = TextStyle::new()
+        .with_font_size(14.0)
+        .with_color(Color::BLACK);
+    let word = TextSpan::styled(word.to_owned(), TextStyle::new().with_gradient(gradient));
+    let text = TextSpan::styled("a ", style).with_child(word);
+    paint_span(canvas, text, at);
+}
+
+fn paint_span(canvas: &mut Canvas, text: flui_painting::typography::TextSpan, at: Offset<f64>) {
+    use flui_foundation::TextDirection;
+    use flui_painting::TextPainter;
+
     let mut painter = TextPainter::new()
-        .with_text(
-            TextSpan::new(word.to_owned()).with_style(
-                TextStyle::new()
-                    .with_font_size(14.0)
-                    .with_color(Color::BLACK),
-            ),
-        )
+        .with_text(text)
         .with_text_direction(TextDirection::Ltr);
     painter
         .layout(
@@ -2190,24 +2306,44 @@ fn paint_gradient(canvas: &mut Canvas, rect: Rect<f64>, [from, to]: [Color; 2]) 
         &Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(
             Offset::new(rect.left(), rect.top()),
             Offset::new(rect.right(), rect.top()),
-            vec![from, to],
-            None,
+            [from, to],
             TileMode::Clamp,
         )),
     );
 }
 
-/// A small triangle, tessellated rather than drawn supersampled.
+/// A small triangle, tessellated.
 fn paint_triangle(canvas: &mut Canvas, at: Offset<f64>) {
-    use flui_foundation::geometry::Point;
-    use flui_painting::paint::Path;
+    canvas.draw_path(
+        &triangle_at(at),
+        &Paint::fill(Color::GREEN).with_shared_edges(true),
+    );
+}
 
-    let mut path = Path::new();
+fn triangle_at(at: Offset<f64>) -> flui_painting::paint::Path {
+    use flui_foundation::geometry::Point;
+
+    let mut path = flui_painting::paint::Path::new();
     path.move_to(Point::new(at.dx, at.dy));
     path.line_to(Point::new(at.dx + 14.0, at.dy));
     path.line_to(Point::new(at.dx + 7.0, at.dy + 12.0));
     path.close();
-    canvas.draw_path(&path, &Paint::fill(Color::GREEN));
+    path
+}
+
+/// The triangle of [`paint_triangle`] in a gradient, whose mesh lies in the arena a fill by a
+/// shader draws its triangles from.
+fn paint_gradient_triangle(canvas: &mut Canvas, at: Offset<f64>) {
+    use flui_painting::paint::{Shader, TileMode};
+
+    let gradient = Shader::linear_gradient(
+        at,
+        Offset::new(at.dx + 14.0, at.dy),
+        [Color::RED, Color::BLUE],
+        TileMode::Clamp,
+    );
+    let paint = Paint::fill(Color::WHITE).with_shader(gradient);
+    canvas.draw_path(&triangle_at(at), &paint);
 }
 
 /// A 4×4 image of two colours, small enough for the shared atlas.
@@ -2220,10 +2356,187 @@ fn paint_image(canvas: &mut Canvas, rect: Rect<f64>) {
     );
 }
 
-/// The chunks of [`mixed_scene`].
-const MIXED_CHUNKS: u64 = 8;
+fn paint_shadow(canvas: &mut Canvas, card: Rect<f64>) {
+    use flui_foundation::geometry::RRect;
+    use flui_painting::{BlurSigma, BoxShadowSide};
 
-/// A root of text, rects, a gradient, a path and an image, then text, a
+    canvas.draw_box_shadow(
+        RRect::from_rect_circular(card, 4.0),
+        BoxShadowSide::Outer,
+        Offset::new(1.0, 2.0),
+        BlurSigma::try_new(3.0).expect("a finite sigma"),
+        Color::BLACK,
+    );
+}
+
+/// What a shader fills in each way it can: a box, a path and a textured mesh by an image, and a
+/// stroke by a program.
+fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
+    use flui_foundation::geometry::Point;
+    use flui_painting::{
+        VertexMesh,
+        paint::{
+            FragmentProgram, Image, ImageShader, Path, Shader, TileMode, VertexBlendMode,
+            VertexMode,
+        },
+    };
+
+    let texels = [RED, BLUE].concat();
+    let image = ImageShader::from_image(
+        Image::from_rgba8(2, 1, texels),
+        TileMode::Repeat,
+        TileMode::Repeat,
+    )
+    .with_transform([[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 1.0]]);
+    let tiled = Paint::fill(Color::WHITE).with_shader(Shader::image(image));
+    canvas.draw_rect(Rect::from_xywh(at.dx, at.dy, 14.0, 10.0), &tiled);
+
+    let corner = |x: f64, y: f64| Point::new(at.dx + x, at.dy + y);
+    let mut triangle = Path::new();
+    triangle.move_to(corner(16.0, 0.0));
+    triangle.line_to(corner(30.0, 2.0));
+    triangle.line_to(corner(20.0, 10.0));
+    triangle.close();
+    canvas.draw_path(&triangle, &tiled);
+
+    let quad = VertexMesh::new(
+        VertexMode::TriangleFan,
+        vec![
+            corner(0.0, 12.0),
+            corner(12.0, 12.0),
+            corner(14.0, 22.0),
+            corner(2.0, 22.0),
+        ],
+        Some(vec![Color::WHITE; 4]),
+        Some(
+            [(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)]
+                .map(Point::from)
+                .to_vec(),
+        ),
+        vec![0, 1, 2, 3],
+    );
+    canvas.draw_vertices(quad, VertexBlendMode::Modulate, &tiled);
+
+    // The same shape in two gradients, whose stops lie one after the other's.
+    for (x, end) in [(6.0, Color::GREEN), (10.0, Color::WHITE)] {
+        let ramp = Shader::linear_gradient(
+            Offset::ZERO,
+            Offset::new(0.0, 8.0),
+            [Color::RED, end],
+            TileMode::Clamp,
+        );
+        let points = [(x, 2.0), (x + 4.0, 2.0), (x + 4.0, 8.0), (x, 8.0)];
+        let mesh = VertexMesh::new(
+            VertexMode::TriangleFan,
+            points.map(|(x, y)| corner(x, y)).to_vec(),
+            Some(vec![Color::rgba(255, 255, 255, 200); 4]),
+            Some(points.map(Point::from).to_vec()),
+            vec![0, 1, 2, 3],
+        );
+        let paint = Paint::fill(Color::WHITE).with_shader(ramp);
+        canvas.draw_vertices(mesh, VertexBlendMode::Modulate, &paint);
+    }
+
+    let program = FragmentProgram::try_new(
+        "kept_stroke",
+        "fn flui_fragment(_at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(uv, 0.5, 0.5);
+        }",
+        0,
+    )
+    .expect("the stroke's program is valid");
+    let mut hook = Path::new();
+    hook.move_to(corner(18.0, 14.0));
+    hook.line_to(corner(30.0, 14.0));
+    hook.line_to(corner(22.0, 22.0));
+    canvas.draw_path(
+        &hook,
+        &Paint::stroke(Color::WHITE, 3.0).with_shader(Shader::fragment(program.shader())),
+    );
+}
+
+/// Pairs of rectangles that lie over each other, which a rounded clip at the corner cuts, each
+/// pair in a mode whose coverage no pipeline folds, or none of a device with one blend source.
+fn paint_overlapping_modes(canvas: &mut Canvas) {
+    use flui_painting::paint::BlendMode;
+
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 60.0, 60.0),
+        &Paint::fill(Color::rgba(0, 128, 0, 200)),
+    );
+    let translucent = Color::rgba(90, 60, 200, 100);
+    for (row, mode) in [BlendMode::Plus, BlendMode::DstIn, BlendMode::Modulate]
+        .into_iter()
+        .enumerate()
+    {
+        let paint = Paint::fill(translucent).with_blend_mode(mode);
+        for left in [0.0, 8.0] {
+            let top = 12.0 * row as f64;
+            canvas.draw_rect(Rect::from_xywh(left, top, 24.0, 10.0), &paint);
+        }
+    }
+}
+
+/// Fills by images and programs over a green box, in modes that write where a draw covers nothing:
+/// boxes that stand on whole pixels, which a rounded clip at the corner cuts, and a rounded one, with
+/// a fill in the plain mode after the first two.
+fn paint_replacing_fills(canvas: &mut Canvas) {
+    use flui_foundation::geometry::RRect;
+    use flui_painting::paint::{BlendMode, FragmentProgram, Image, ImageShader, Shader, TileMode};
+
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 60.0, 60.0),
+        &Paint::fill(Color::GREEN),
+    );
+    let program = FragmentProgram::try_new(
+        "kept_replacing",
+        "fn flui_fragment(_at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(uv, 0.5, 0.5);
+        }",
+        0,
+    )
+    .expect("the fill's program is valid");
+    let image = ImageShader::from_image(
+        Image::from_rgba8(2, 1, [RED, BLUE].concat()),
+        TileMode::Repeat,
+        TileMode::Repeat,
+    );
+    let tiled = |mode| {
+        Paint::fill(Color::WHITE)
+            .with_shader(Shader::image(image.clone()))
+            .with_blend_mode(mode)
+    };
+    let programmed = |mode| {
+        Paint::fill(Color::WHITE)
+            .with_shader(Shader::fragment(program.shader()))
+            .with_blend_mode(mode)
+    };
+    canvas.draw_rect(
+        Rect::from_xywh(2.0, 2.0, 12.0, 10.0),
+        &tiled(BlendMode::Src),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(16.0, 2.0, 12.0, 10.0),
+        &programmed(BlendMode::Plus),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(30.0, 2.0, 12.0, 10.0),
+        &programmed(BlendMode::SrcOver),
+    );
+    canvas.draw_rrect(
+        RRect::from_rect_circular(Rect::from_xywh(2.0, 14.0, 12.0, 10.0), 4.0),
+        &tiled(BlendMode::Src),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(16.0, 14.0, 12.0, 10.0),
+        &programmed(BlendMode::DstIn),
+    );
+}
+
+/// The chunks of [`mixed_scene`].
+const MIXED_CHUNKS: u64 = 9;
+
+/// A root of text, rects, a gradient, a path, an image and what shaders fill, then text, a
 /// gradient and a path again, one chunk each: the later ones replay onto
 /// arenas the earlier ones filled.
 fn mixed_scene() -> SceneVersion {
@@ -2256,6 +2569,9 @@ fn mixed_scene() -> SceneVersion {
             }),
             chunk_of(&mut writer, 6, |canvas| {
                 paint_image(canvas, Rect::from_xywh(4.0, 70.0, 16.0, 16.0));
+            }),
+            chunk_of(&mut writer, 10, |canvas| {
+                paint_shader_fills(canvas, Offset::new(90.0, 70.0));
             }),
             chunk_of(&mut writer, 7, |canvas| {
                 paint_text(canvas, "again", Offset::new(30.0, 70.0));
@@ -2348,7 +2664,10 @@ fn a_chunk_drawn_once_is_not_captured() {
             (
                 drawn.counters.chunks_recorded,
                 drawn.counters.recording_cache_hits,
-                drawn.counters.recording_cache_bytes,
+                drawn
+                    .counters
+                    .memory
+                    .holder(flui_foundation::MemoryHolderKind::Recordings),
             ),
             (MIXED_CHUNKS, 0, 0),
             "frame {frame} records every chunk and keeps none"
@@ -2423,6 +2742,86 @@ fn a_cached_chunk_replays_the_command_stream_it_recorded() {
     assert_eq!(pixels_differing(&first.pixels, &second.pixels), 0);
 }
 
+/// A chunk holding a path draws it in a four-sample pass whether the frame
+/// records it or replays it from the recording cache: both frames report the
+/// same `multisample_passes` and draw the same pixels (ADR-0454 §3).
+#[test]
+fn a_cached_chunk_draws_its_paths_at_four_samples() {
+    use flui_layer::FullReason;
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let version = mixed_scene();
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    capture.keep_recorded_ir();
+    draw_until_admitted(&mut capture, &version);
+    let recorded = full_frame(&mut capture, &version, FullReason::FirstFrame);
+    let replayed = full_frame(&mut capture, &version, FullReason::FirstFrame);
+    assert_eq!(
+        (
+            recorded.counters.chunks_recorded,
+            replayed.counters.recording_cache_hits
+        ),
+        (MIXED_CHUNKS, MIXED_CHUNKS),
+        "precondition: the first frame records every chunk and the second replays each"
+    );
+    assert!(
+        recorded.counters.gpu.multisample_passes > 0,
+        "the recorded paths draw at four samples"
+    );
+    assert_eq!(
+        replayed.counters.gpu.multisample_passes, recorded.counters.gpu.multisample_passes,
+        "the replayed paths draw at four samples too"
+    );
+    assert_eq!(replayed.counters.gpu.sample_downgrades, 0);
+    assert_eq!(pixels_differing(&recorded.pixels, &replayed.pixels), 0);
+
+    // Reintegrated layer: an `OpacityLayer(1.0)` holding a path reintegrates
+    // into its parent segment and still draws the path at four samples with
+    // pixels identical to the path drawn directly without the wrapper.
+    let build_layer_scene = |wrap_opacity_one: bool| {
+        let mut canvas = Canvas::new();
+        paint_triangle(&mut canvas, Offset::new(24.0, 24.0));
+        let mut builder = flui_layer::SceneBuilder::new();
+        if wrap_opacity_one {
+            builder.push_opacity(1.0);
+        }
+        builder.add_picture(canvas.finish());
+        if wrap_opacity_one {
+            builder.pop();
+        }
+        builder.build()
+    };
+    let direct_scene = build_layer_scene(false);
+    let reintegrated_scene = build_layer_scene(true);
+    let mut direct_cap = renderer.retained_capture((SIDE, SIDE)).expect("direct");
+    direct_cap
+        .render_scene(&direct_scene)
+        .expect("direct scene renders");
+    let direct_pixels = direct_cap.read_rgba().expect("direct readback");
+    let direct_gpu = direct_cap.counters().gpu;
+
+    let mut reintegrated_cap = renderer
+        .retained_capture((SIDE, SIDE))
+        .expect("reintegrated");
+    reintegrated_cap
+        .render_scene(&reintegrated_scene)
+        .expect("reintegrated scene renders");
+    let reintegrated_pixels = reintegrated_cap.read_rgba().expect("reintegrated readback");
+    let reintegrated_gpu = reintegrated_cap.counters().gpu;
+
+    assert!(
+        direct_gpu.multisample_passes > 0,
+        "precondition: direct path draws at four samples"
+    );
+    assert_eq!(
+        reintegrated_gpu.multisample_passes, direct_gpu.multisample_passes,
+        "reintegrated layer draws its path at four samples"
+    );
+    assert_eq!(reintegrated_gpu.sample_downgrades, 0);
+    assert_eq!(pixels_differing(&direct_pixels, &reintegrated_pixels), 0);
+}
+
 /// A boundary the pipeline repaints for one render object keeps the
 /// recordings of the others' chunks (ADR-0304 §2), so the next full frame
 /// replays every one of them from the cache, records the changed chunk alone,
@@ -2436,6 +2835,7 @@ fn a_repainted_boundary_replays_the_chunks_that_did_not_change() {
     use flui_objects::{RenderColoredBox, RenderFlex, RenderRepaintBoundary};
     use flui_rendering::{
         constraints::BoxConstraints,
+        layout::Mounted,
         pipeline::PipelineOwner,
         testing::{SceneHost, box_node, tree, update_render_object},
     };
@@ -2448,13 +2848,15 @@ fn a_repainted_boundary_replays_the_chunks_that_did_not_change() {
     let mut pipeline = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut pipeline,
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(RenderFlex::row())
-                .child(square(red))
-                .child(square([0.0, 1.0, 0.0, 1.0]).label("changing"))
-                .child(square(red))
-                .child(square(red)),
-        ),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
+            .child(
+                box_node(RenderFlex::row())
+                    .child(square(red))
+                    .child(square([0.0, 1.0, 0.0, 1.0]).label("changing"))
+                    .child(square(red))
+                    .child(square(red)),
+            ),
     );
     pipeline.set_root_id(Some(root));
     pipeline.set_root_constraints(Some(BoxConstraints::tight(Size::new(
@@ -2560,30 +2962,39 @@ fn a_frame_beside_the_chunks(capture: &mut RetainedCapture, version: &SceneVersi
     );
 }
 
-/// A kept recording names glyph and image texels, so each event that moves
-/// them misses every one (ADR-0304 §9, `ResourceEpoch`): after a critical
-/// reclaim, a switch of font source or an image-atlas reset, the next full
-/// frame records every chunk anew and draws what a fresh renderer draws. The
-/// first row, a frame between that moves nothing, replays every chunk.
+/// A kept recording names glyph and image texels, so an event that moves
+/// them misses the recordings that name them, and the next full frame draws
+/// what a fresh renderer draws. A critical reclaim drops every recording
+/// with the caches, and a switch of font source advances the recording
+/// epoch (ADR-0304 §9): every chunk records anew. An image-atlas repack
+/// places the image again under a new generation (ADR-0461 §3): its one
+/// chunk records anew and the other seven replay. The first row, a frame
+/// between that moves nothing, replays every chunk.
 #[test]
-fn an_atlas_reset_misses_every_cached_recording() {
+fn an_atlas_reset_misses_the_recordings_that_name_its_texels() {
     use flui_foundation::memory::MemoryPressureLevel;
     use flui_layer::FullReason;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     // (row, what happens between the frames, whether the second frame and
-    // the fresh one draw through the plugin font source, whether it hits)
+    // the fresh one draw through the plugin font source, the chunks it
+    // records and replays)
     type Between = fn(&mut RetainedCapture, &SceneVersion);
-    let rows: [(&str, Between, bool, bool); 4] = [
-        ("a frame between", a_frame_beside_the_chunks, false, true),
+    let rows: [(&str, Between, bool, (u64, u64)); 4] = [
+        (
+            "a frame between",
+            a_frame_beside_the_chunks,
+            false,
+            (0, MIXED_CHUNKS),
+        ),
         (
             "a critical reclaim",
             |capture, _| capture.reclaim(MemoryPressureLevel::Critical),
             false,
-            false,
+            (MIXED_CHUNKS, 0),
         ),
-        ("a font-source switch", |_, _| {}, true, false),
+        ("a font-source switch", |_, _| {}, true, (MIXED_CHUNKS, 0)),
         (
             "an image-atlas reset",
             |capture, version| {
@@ -2591,7 +3002,7 @@ fn an_atlas_reset_misses_every_cached_recording() {
                 a_frame_beside_the_chunks(capture, version);
             },
             false,
-            false,
+            (1, MIXED_CHUNKS - 1),
         ),
     ];
     let version = mixed_scene();
@@ -2606,7 +3017,7 @@ fn an_atlas_reset_misses_every_cached_recording() {
         .expect("the second frame renders");
         drawn(capture)
     };
-    for (row, between, plugin, hits) in rows {
+    for (row, between, plugin, expected) in rows {
         let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
         capture.keep_recorded_ir();
         capture.require_intermediate();
@@ -2618,11 +3029,6 @@ fn an_atlas_reset_misses_every_cached_recording() {
         );
         between(&mut capture, &version);
         let second = second_frame(&mut capture, plugin);
-        let expected = if hits {
-            (0, MIXED_CHUNKS)
-        } else {
-            (MIXED_CHUNKS, 0)
-        };
         assert_eq!(
             (
                 second.counters.chunks_recorded,
@@ -2773,22 +3179,22 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
     };
     let text: Painting = |canvas| paint_text(canvas, "ab", Offset::new(10.0, 80.0));
     // (row, first chunk in frame one, in frame two, the kept chunk, its
-    // rounded clip's radius in each frame)
-    type Radii = Option<(f64, f64)>;
-    let rows: [(&str, Painting, Painting, Painting, Radii); 10] = [
+    // rounded clip's radius in each frame, where there is one)
+    type Radii = [Option<f64>; 2];
+    let rows: [(&str, Painting, Painting, Painting, Radii); 20] = [
         (
             "a rect after a path, then after a rect",
             path,
             rect,
             other_rect,
-            None,
+            [None; 2],
         ),
         (
             "a rect after a rect, then after a path",
             rect,
             path,
             other_rect,
-            None,
+            [None; 2],
         ),
         (
             "a path, a rect and a path after a rect, then after a path",
@@ -2802,14 +3208,14 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                 );
                 paint_triangle(canvas, Offset::new(90.0, 40.0));
             },
-            None,
+            [None; 2],
         ),
         (
             "a path after a path, then after a rect",
             path,
             rect,
             |canvas| paint_triangle(canvas, Offset::new(40.0, 40.0)),
-            None,
+            [None; 2],
         ),
         (
             "a path, a rect and a path after a path, then after a rect",
@@ -2823,7 +3229,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                 );
                 paint_triangle(canvas, Offset::new(90.0, 40.0));
             },
-            None,
+            [None; 2],
         ),
         (
             "a gradient after a rect, then after a gradient",
@@ -2840,7 +3246,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                     &Paint::fill(Color::GREEN),
                 );
             },
-            None,
+            [None; 2],
         ),
         (
             "text after a rect, then after text",
@@ -2853,14 +3259,41 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                     &Paint::fill(Color::GREEN),
                 );
             },
-            None,
+            [None; 2],
+        ),
+        (
+            "text in a gradient after a rect, then after a gradient",
+            rect,
+            gradient,
+            |canvas| {
+                paint_gradient_text(canvas, "cd", Offset::new(60.0, 80.0));
+                canvas.draw_rect(
+                    Rect::from_xywh(70.0, 100.0, 10.0, 10.0),
+                    &Paint::fill(Color::GREEN),
+                );
+            },
+            [None; 2],
+        ),
+        (
+            "text in a gradient after text, then after text in a gradient",
+            text,
+            |canvas| paint_gradient_text(canvas, "ab", Offset::new(10.0, 80.0)),
+            |canvas| {
+                paint_gradient_text(canvas, "cd", Offset::new(60.0, 80.0));
+                paint_gradient(
+                    canvas,
+                    Rect::from_xywh(60.0, 60.0, 40.0, 8.0),
+                    [Color::GREEN, Color::BLACK],
+                );
+            },
+            [None; 2],
         ),
         (
             "a rect after a gradient, then after text",
             gradient,
             text,
             other_rect,
-            None,
+            [None; 2],
         ),
         (
             "a rect under a rounded clip whose radius changes",
@@ -2873,7 +3306,67 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                 );
                 paint_triangle(canvas, Offset::new(2.0, 2.0));
             },
-            Some((4.0, 12.0)),
+            [Some(4.0), Some(12.0)],
+        ),
+        (
+            "what shaders fill after a rect, then after fills of its own kind",
+            rect,
+            |canvas| paint_shader_fills(canvas, Offset::new(10.0, 10.0)),
+            |canvas| paint_shader_fills(canvas, Offset::new(60.0, 40.0)),
+            [None; 2],
+        ),
+        (
+            "what shaders fill after a gradient's mesh, under a rounded clip whose radius changes",
+            rect,
+            |canvas| paint_gradient_triangle(canvas, Offset::new(10.0, 60.0)),
+            |canvas| paint_shader_fills(canvas, Offset::new(1.0, 1.0)),
+            [Some(4.0), Some(12.0)],
+        ),
+        (
+            "fills that write where they cover nothing, entered as they were recorded",
+            rect,
+            other_rect,
+            paint_replacing_fills,
+            [None; 2],
+        ),
+        (
+            "fills that write where they cover nothing, entered under a rounded clip",
+            rect,
+            other_rect,
+            paint_replacing_fills,
+            [None, Some(12.0)],
+        ),
+        (
+            "fills that write where they cover nothing, entered from under a rounded clip",
+            rect,
+            other_rect,
+            paint_replacing_fills,
+            [Some(12.0), None],
+        ),
+        (
+            "shadows after a rect, then after a shadow, under a rounded clip whose radius changes",
+            rect,
+            |canvas| paint_shadow(canvas, Rect::from_xywh(80.0, 80.0, 20.0, 20.0)),
+            |canvas| {
+                paint_shadow(canvas, Rect::from_xywh(2.0, 2.0, 30.0, 20.0));
+                paint_shadow(canvas, Rect::from_xywh(40.0, 2.0, 30.0, 20.0));
+            },
+            [Some(4.0), Some(12.0)],
+        ),
+        (
+            "shapes that lie over each other, mixed apart where a clip leaves parts of pixels, \
+             entered under a rounded clip",
+            rect,
+            other_rect,
+            paint_overlapping_modes,
+            [None, Some(12.0)],
+        ),
+        (
+            "shapes that lie over each other, entered from under a rounded clip",
+            rect,
+            other_rect,
+            paint_overlapping_modes,
+            [Some(12.0), None],
         ),
         (
             "a path, text the clip's scissor hides whole and a path",
@@ -2884,10 +3377,15 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                 paint_text(canvas, "cd", Offset::new(60.0, 126.0));
                 paint_triangle(canvas, Offset::new(70.0, 40.0));
             },
-            Some((4.0, 4.0)),
+            [Some(4.0), Some(4.0)],
         ),
     ];
-    for (row, before, after, kept, radius) in rows {
+    let one_source = pollster::block_on(renderer.without_dual_source_blending())
+        .expect("a device with one blend source");
+    let cases = [&renderer, &one_source]
+        .into_iter()
+        .flat_map(|renderer| rows.map(|row| (renderer, row)));
+    for (renderer, (row, before, after, kept, [radius_one, radius_two])) in cases {
         let mut owner = SceneOwner::new();
         let (first, shared) = {
             let mut writer = owner.writer();
@@ -2897,17 +3395,9 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
             )
         };
         let clip = |radius: Option<f64>| radius.map(|radius| (1, radius));
-        let one = publish_root(
-            &mut owner,
-            &[first, Arc::clone(&shared)],
-            clip(radius.map(|(one, _)| one)),
-        );
+        let one = publish_root(&mut owner, &[first, Arc::clone(&shared)], clip(radius_one));
         let second = chunk_of(&mut owner.writer(), 2, after);
-        let two = publish_root(
-            &mut owner,
-            &[second, shared],
-            clip(radius.map(|(_, two)| two)),
-        );
+        let two = publish_root(&mut owner, &[second, shared], clip(radius_two));
 
         let mut cached = renderer.retained_capture((SIDE, SIDE)).expect("capture");
         cached.keep_recorded_ir();
@@ -2949,6 +3439,138 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
             pixels_differing(&cached_two.pixels, &recorded_two.pixels),
             0,
             "{row}: the spliced frame draws as the recorded one"
+        );
+    }
+}
+
+/// Opaque strokes that cross themselves on the arc of `publish_root`'s clip of radius 12 in the
+/// corner: in a colour, in a colour that replaces what is under it, and in a gradient.
+fn paint_crossing_strokes(canvas: &mut Canvas) {
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::{BlendMode, Path, Shader, TileMode};
+
+    let looped = |[x, y]: [f64; 2]| {
+        let mut path = Path::new();
+        path.move_to(Point::new(x - 8.0, y));
+        path.line_to(Point::new(x + 20.0, y));
+        path.line_to(Point::new(x + 20.0, y + 20.0));
+        path.line_to(Point::new(x, y + 20.0));
+        path.line_to(Point::new(x, y - 8.0));
+        path
+    };
+    let stroke = Paint::stroke(Color::RED, 4.0).with_shared_edges(true);
+    let ends = [Offset::ZERO, Offset::new(40.0, 0.0)];
+    let gradient =
+        Shader::linear_gradient(ends[0], ends[1], [Color::RED, Color::BLUE], TileMode::Clamp);
+    canvas.draw_path(&looped([5.5, 5.5]), &stroke);
+    let replacing = stroke.clone().with_blend_mode(BlendMode::Src);
+    canvas.draw_path(&looped([4.0, 7.4]), &replacing);
+    canvas.draw_path(&looped([7.4, 4.0]), &stroke.with_shader(gradient));
+}
+
+/// An opaque stroke that crosses itself takes a depth step under a clip that cuts pixels and none
+/// under another (ADR-0481 §1), so a recording with one is made again where the clip it is entered
+/// under cuts pixels otherwise than its own did, and is kept for it. A recording whose strokes take
+/// their steps under every clip is replayed.
+///
+/// Red-check: let `ChunkRecording::stands_under` always answer `true`: the crossing blends twice.
+#[test]
+fn a_stroke_is_recorded_again_where_its_clip_begins_to_cut_pixels() {
+    use flui_foundation::geometry::Point;
+    use flui_layer::FullReason;
+    use flui_painting::paint::PointMode;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let crossing_lines: fn(&mut Canvas) = |canvas| {
+        let ends =
+            [[0.0, 5.5], [40.0, 5.5], [5.5, 0.0], [5.5, 40.0]].map(|[x, y]| Point::new(x, y));
+        canvas.draw_points_with_mode(
+            PointMode::Lines,
+            ends.to_vec(),
+            &Paint::stroke(Color::RED, 4.0),
+        );
+    };
+    let translucent: fn(&mut Canvas) = |canvas| {
+        let paint = Paint::stroke(Color::RED.with_alpha(100), 4.0).with_shared_edges(true);
+        let mut path = flui_painting::paint::Path::new();
+        path.move_to(Point::new(0.0, 5.5));
+        path.line_to(Point::new(30.0, 5.5));
+        path.line_to(Point::new(5.5, 30.0));
+        path.line_to(Point::new(5.5, 0.0));
+        canvas.draw_path(&path, &paint);
+    };
+    type Painting = fn(&mut Canvas);
+    type Radii = [Option<f64>; 2];
+    let rows: [(&str, Painting, Radii, bool); 5] = [
+        (
+            "strokes entered under a clip",
+            paint_crossing_strokes,
+            [None, Some(12.0)],
+            true,
+        ),
+        (
+            "strokes entered from under one",
+            paint_crossing_strokes,
+            [Some(12.0), None],
+            true,
+        ),
+        (
+            "strokes under another clip",
+            paint_crossing_strokes,
+            [Some(12.0), Some(9.0)],
+            false,
+        ),
+        (
+            "crossing lines entered under a clip",
+            crossing_lines,
+            [None, Some(12.0)],
+            true,
+        ),
+        (
+            "a translucent stroke entered under one",
+            translucent,
+            [None, Some(12.0)],
+            false,
+        ),
+    ];
+    for (row, painting, radii, is_made_again) in rows {
+        let mut owner = SceneOwner::new();
+        let chunk = chunk_of(&mut owner.writer(), 2, painting);
+        let [one, two] = radii.map(|radius| {
+            let clip = radius.map(|radius| (0, radius));
+            publish_root(&mut owner, &[Arc::clone(&chunk)], clip)
+        });
+        let mut cached = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        cached.keep_recorded_ir();
+        let mut recorded = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        recorded.keep_recorded_ir();
+        draw_until_admitted(&mut cached, &one);
+        full_frame(&mut cached, &one, FullReason::FirstFrame);
+
+        let expected = full_frame(&mut recorded, &two, FullReason::DamageOff);
+        let entered = full_frame(&mut cached, &two, FullReason::FirstFrame);
+        let made_and_kept = |drawn: &Drawn| {
+            let counters = &drawn.counters;
+            (counters.chunks_recorded, counters.recording_cache_hits)
+        };
+        assert_eq!(
+            pixels_differing(&entered.pixels, &expected.pixels),
+            0,
+            "{row}: the frame is the one recorded in place"
+        );
+        assert!(entered.ir == expected.ir, "{row}: and so are its draws");
+        let again = if is_made_again { (1, 0) } else { (0, 1) };
+        assert_eq!(made_and_kept(&entered), again, "{row}");
+
+        draw_until_admitted(&mut cached, &two);
+        let kept = full_frame(&mut cached, &two, FullReason::FirstFrame);
+        assert_eq!(made_and_kept(&kept), (0, 1), "{row}: kept under its clip");
+        assert_eq!(
+            pixels_differing(&kept.pixels, &expected.pixels),
+            0,
+            "{row}: replayed"
         );
     }
 }
@@ -3071,14 +3693,31 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
             (12.0, 29.0),
         ),
         row(
+            "text in a gradient",
+            |canvas| paint_gradient_text(canvas, "Moved", Offset::new(2.0, 2.0)),
+            (10.0, 20.0),
+            (13.0, 17.0),
+        ),
+        row(
+            "rotated text in a gradient",
+            |canvas| {
+                canvas.save();
+                canvas.translate(8.0, 4.0);
+                canvas.rotate(0.5);
+                paint_gradient_text(canvas, "Moved", Offset::ZERO);
+                canvas.restore();
+            },
+            (20.0, 20.0),
+            (17.0, 26.0),
+        ),
+        row(
             "a gradient on a rounded rect and on a path",
             |canvas| {
                 let rect = Rect::from_xywh(0.0, 0.0, 40.0, 12.0);
                 let shader = Shader::linear_gradient(
                     Offset::new(0.0, 0.0),
                     Offset::new(40.0, 0.0),
-                    vec![Color::RED, Color::BLUE],
-                    None,
+                    [Color::RED, Color::BLUE],
                     TileMode::Clamp,
                 );
                 canvas.draw_rrect(
@@ -3090,7 +3729,11 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
                 path.line_to(Point::new(30.0, 16.0));
                 path.line_to(Point::new(15.0, 34.0));
                 path.close();
-                canvas.draw_path(&path, &Paint::fill(Color::WHITE).with_shader(shader));
+                let paint = Paint::fill(Color::WHITE).with_shader(shader);
+                canvas.draw_path(&path, &paint);
+                // From triangles, which one that shares its edges is drawn from.
+                canvas.translate(4.0, 3.0);
+                canvas.draw_path(&path, &paint.with_shared_edges(true));
             },
             (10.0, 20.0),
             (13.0, 26.0),
@@ -3103,8 +3746,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
                     &Paint::fill(Color::WHITE).with_shader(Shader::radial_gradient(
                         Offset::new(12.0, 12.0),
                         12.0,
-                        vec![Color::RED, Color::BLUE],
-                        None,
+                        [Color::RED, Color::BLUE],
                         TileMode::Clamp,
                         None,
                         None,
@@ -3114,8 +3756,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
                     Rect::from_xywh(30.0, 0.0, 24.0, 24.0),
                     &Paint::fill(Color::WHITE).with_shader(Shader::sweep_gradient(
                         Offset::new(42.0, 12.0),
-                        vec![Color::RED, Color::GREEN, Color::BLUE],
-                        None,
+                        [Color::RED, Color::GREEN, Color::BLUE],
                         TileMode::Clamp,
                         0.0,
                         std::f64::consts::TAU,
@@ -3536,9 +4177,11 @@ fn a_cache_over_its_budget_looks_only_at_what_each_frame_evicts() {
         }
         let first = first.expect("every chunk is kept within a few frames");
         // Full from here on: each recording the cell adds pushes one out.
-        capture.set_recording_cache_budget(
-            usize::try_from(first.recording_cache_bytes).expect("bytes fit"),
-        );
+        // The budget bounds every class, the frame's own targets included:
+        // the first frames' bytes and the two retained images the frames
+        // from the warm-up on keep, which no order evicts.
+        let retained_images = 2 * u64::from(SIDE) * u64::from(SIDE) * 4;
+        capture.set_memory_budget(first.memory.total() + retained_images);
         capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
         capture
             .render_scene(&Scene::from_version(owner.current().clone()))
@@ -3752,12 +4395,14 @@ impl ScrolledList {
     }
 }
 
-/// A list scrolled by whole pixels under a fixed clip replays every row
-/// from the recording cache, the rows the clip's edges cut included: the
-/// scissor is applied at the splice, not keyed (ADR-0306 §2). Each frame
-/// draws, pixel for pixel, what a capture that records every chunk draws,
-/// the glyphs of a row captured while the clip cut it or hid it whole and
-/// scrolled into view since included.
+/// A list scrolled by whole pixels under a fixed clip replays every row it
+/// kept from the recording cache, the rows the clip's edges cut included:
+/// the scissor is applied at the splice, not keyed (ADR-0306 §2). A frame,
+/// full or partial, enters no row the clip hides whole, so a row records
+/// only on the draws that admit it after the scroll brings it under the
+/// clip. Each frame draws, pixel for pixel, what a capture that records
+/// every chunk draws, the glyphs of a row captured while the clip cut it
+/// and scrolled into view since included.
 ///
 /// Red-check: with the scissor in the key, the rows each frame brings under
 /// an edge record again; with the glyphs a captured chunk's scissor hides
@@ -3786,6 +4431,11 @@ fn scroll_one_row_under_fixed_clip() {
                 .render_scene(&Scene::from_version(first.clone()))
                 .expect("the first frame renders");
         }
+        // At most one row enters under the clip's bottom edge a frame, and a
+        // row records on the draws that admit it and never after.
+        let admit = u64::from(DRAWS_TO_ADMIT);
+        let entered = (FRAMES as f64 * step / ROW_HEIGHT).ceil() as u64 + 1;
+        let mut recorded_after_capture = 0;
         for frame in 1..=FRAMES {
             let damage = list.scroll_to(frame as f64 * step);
             let version = list.version();
@@ -3795,27 +4445,30 @@ fn scroll_one_row_under_fixed_clip() {
                 .expect("a scrolled frame renders");
             full_frame(&mut recorded, &version, flui_layer::FullReason::DamageOff);
             // The full frame after the first draws, and so captures, every
-            // row: the ones below the clip with their labels wholly outside
-            // it, which a capture that culls by its scissor would keep none
-            // of. From then on every row the clip shows replays and none is
-            // recorded again.
+            // row the clip shows or cuts, the cut ones with part of their
+            // labels outside it, which a capture that culls by its scissor
+            // would keep none of. From then on those rows replay, and a row
+            // the scroll brings under the clip records until it is admitted.
             let counters = cached.counters();
             if frame + 1 == usize::from(DRAWS_TO_ADMIT) {
                 assert_eq!(
-                    counters.chunks_recorded, rows as u64,
-                    "{row}: precondition: the capture frame draws the rows the clip hides"
+                    counters.chunks_recorded,
+                    VISIBLE as u64 + 1,
+                    "{row}: precondition: the capture frame draws the rows the clip shows or cuts"
                 );
             }
             if frame >= usize::from(DRAWS_TO_ADMIT) {
                 assert!(
-                    counters.recording_cache_hits > VISIBLE as u64,
+                    counters.recording_cache_hits + counters.chunks_recorded > VISIBLE as u64,
                     "{row}, frame {frame}: precondition: every row the clip shows is drawn \
                      ({counters:?})"
                 );
-                assert_eq!(
-                    counters.chunks_recorded, 0,
-                    "{row}, frame {frame}: every row replays, the cut ones included"
+                assert!(
+                    counters.chunks_recorded <= admit,
+                    "{row}, frame {frame}: only the rows the scroll brought in record \
+                     ({counters:?})"
                 );
+                recorded_after_capture += counters.chunks_recorded;
             }
             let pixels = cached.read_rgba().expect("readback");
             assert_eq!(
@@ -3824,6 +4477,11 @@ fn scroll_one_row_under_fixed_clip() {
                 "{row}, frame {frame}: the scrolled frame draws as one that records every row"
             );
         }
+        assert!(
+            recorded_after_capture <= admit * entered,
+            "{row}: every row replays once admitted, the cut ones included \
+             ({recorded_after_capture} recorded for {entered} rows brought in)"
+        );
     }
 }
 
@@ -3924,22 +4582,22 @@ fn a_chunk_under_two_clips_draws_each_from_one_recording() {
     );
 }
 
-/// A version whose root chunk is heavy redraws a region of two distant boxes
-/// under their bounding box, which replays the chunk once instead of once per
-/// box (ADR-0304 §9): the closure then reaches the filter in the gap, and the
+/// A region of two distant boxes redrawn under their bounding box (ADR-0304 §9)
+/// covers the gap between them: the closure then reaches the filter in the gap, and the
 /// frame still draws as a full one, and outside its one pass the bytes are
 /// the last frame's.
 #[test]
-fn a_heavy_chunk_redraws_a_region_under_its_bounding_box() {
+fn a_region_redrawn_under_its_bounding_box_matches_a_full_frame() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    partial.pin_region_shape(Some(RegionShape::Bounds));
     let mut owner = SceneOwner::new();
     let boxes: [SceneNodeId; 2] = {
         let mut writer = owner.writer();
         let boxes = std::array::from_fn(|_| writer.mint_node());
-        gap_reader(&mut writer, boxes, Color::RED, true, 20_000);
+        gap_reader(&mut writer, boxes, Color::RED, true);
         boxes
     };
     owner.apply(SURFACE).expect("the scene applies");
@@ -3956,7 +4614,7 @@ fn a_heavy_chunk_redraws_a_region_under_its_bounding_box() {
         .expect("the warm-up renders");
     let before = partial.read_rgba().expect("readback");
 
-    gap_reader(&mut owner.writer(), boxes, Color::WHITE, false, 0);
+    gap_reader(&mut owner.writer(), boxes, Color::WHITE, false);
     owner.apply(SURFACE).expect("a recolour applies");
     let damage = owner.patch_damage();
     let DamageRegion::Region(region) = damage else {

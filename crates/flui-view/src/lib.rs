@@ -32,6 +32,7 @@
 //! - [`StatefulView`] - Views with persistent mutable state
 //! - [`InheritedView`] - Views that provide data to descendants
 //! - [`RenderView`] - Views that create RenderObjects
+//! - [`ConfiguredView`] - Views that say what their render object is configured with
 //! - [`ProxyView`] - Single-child wrapper Views
 //! - [`ParentDataView`] - Views that configure parent data on RenderObjects
 //!
@@ -101,6 +102,7 @@ pub mod dev_agent;
 pub mod dev_reload;
 pub mod element;
 pub mod environment;
+pub mod handler;
 mod inspect;
 mod key;
 pub mod navigation;
@@ -124,9 +126,8 @@ mod table_test;
 // Runtime seam for flui-runtime, flui-testing and flui-app (ADR-0081 §4)
 #[doc(hidden)]
 pub mod __runtime;
-/// The paths this crate's exported macros expand to. No semver promise: only
-/// the expansions of `impl_render_view!` and `impl_stateful_render_view!`
-/// name it.
+/// The paths this crate's exported macros and the view derives expand to. No semver promise:
+/// only their expansions name it.
 #[doc(hidden)]
 pub mod __private {
     pub use flui_foundation::CreationSite;
@@ -138,7 +139,7 @@ mod window_handle;
 pub use lifecycle::{
     HostNoticeSubscription, LifecycleClosed, LifecycleHandle, LifecycleSubscription,
 };
-pub use window_handle::{WindowClosed, WindowHandle, WindowSubscription};
+pub use window_handle::{ScreenHold, WindowClosed, WindowHandle, WindowSubscription};
 // Opening windows beyond the first, owned by the code that opens them
 mod windows;
 pub use windows::{NewWindow, OpenChanged, OpenError, OpenState, OpenWindow, Windows};
@@ -182,8 +183,8 @@ pub use tree::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};
 #[doc(hidden)]
 pub use view::equal as __equal;
 pub use view::{
-    AnimatedView, BoxedElement, BoxedView, ChildViews, ElementBase, ElementDepth, ErrorView,
-    ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView,
+    AnimatedView, BoxedElement, BoxedView, ChildViews, ConfiguredView, ElementBase, ElementDepth,
+    ErrorView, ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView,
     IntoElement, IntoView, Memo, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
     RenderObjectContextError, RenderView, RenderViewState, StatefulRenderView, StatefulView,
     StatelessView, View, ViewExt, ViewState, ViewValue,
@@ -216,10 +217,11 @@ pub mod prelude {
     // the source a widget opens it from, the outcome a callback reports, and
     // the helpers that fix a `let`-bound callback's signature (ADR-0086).
     pub use crate::{
-        AnimatedView, AppLifecycleState, BoxedView, Child, Children, GlobalKey, InheritedView,
-        IntoView, LayoutChangedNotification, Memo, Notification, ObjectKey, ParentDataConfig,
-        ParentDataView, ProxyView, RebuildHandle, RebuildReason, RenderObjectContext,
-        RenderObjectContextError, RenderView, ValueKey, View, ViewExt, ViewState,
+        AnimatedView, AppLifecycleState, BoxedView, Child, Children, ConfiguredView, GlobalKey,
+        InheritedView, IntoView, LayoutChangedNotification, Memo, Notification, ObjectKey,
+        ParentDataConfig, ParentDataView, ProxyView, RebuildHandle, RebuildReason,
+        RenderObjectContext, RenderObjectContextError, RenderView, ValueKey, View, ViewExt,
+        ViewState,
         environment::{GestureArenaScope, GesturePolicy, MediaQuery, MediaQueryData, VsyncScope},
     };
     pub use crate::{

@@ -2,7 +2,7 @@
 
 > When FLUI code is allowed to panic, what a panic message must say, and how
 > the `clippy::unwrap_used` gate enforces the boundary. Applies to every crate
-> in the workspace. Companion to the error-handling split in `AGENTS.md`
+> in the workspace. Companion to the error-handling split in [rust.md](agents/rust.md)
 > (`thiserror` in libraries, `anyhow` in applications).
 
 ## The rule
@@ -15,7 +15,8 @@ A panic is a **bug report**, never a control-flow mechanism.
 | Internal invariant that the module itself maintains (slab index handed out by this arena, ID minted by this tree, state machine transition guarded upstream) | `expect("BUG: <invariant that was violated>")` |
 | Test code, benches, examples | `unwrap()`/`expect()` freely — a panic *is* the failure report there. |
 | Convenience twin over a fallible form (`get` over `try_get`, `with` over `try_with`, `signal` over `try_signal`) | Allowed when the failure is a **programming error with a stale or misused handle** — the same class as `RefCell::borrow` over `try_borrow` or slice indexing over `get`. The `# Panics` section documents it, the message **names the `try_` form**, and the `try_` form exists with a typed error. Never for caller-triggerable failures that a `Result` should carry. |
-| Compile-time-checkable invariant | Prefer the type system (`NonZeroUsize` IDs, Arity system) over any runtime check. This is the house style — see the ID offset pattern in `AGENTS.md`. |
+| A contract the caller's code keeps, whose break costs no more than a wrong picture (`Canvas::draw_within`: the ink stays in the stated bound) | `debug_assert!`, or a `#[cfg(debug_assertions)]` check that panics. The `# Panics` section documents it and the message names the method and what the caller did, without `BUG: `, which would report the fault as FLUI's. A release build goes on by the rule the method documents. |
+| Compile-time-checkable invariant | Prefer the type system (`NonZeroUsize` IDs, Arity system) over any runtime check. See the ID offset rule in [rust.md](agents/rust.md). |
 
 ### The `BUG:` message convention
 
@@ -90,7 +91,8 @@ the AppKit and UIKit entries that have none, the end of the process
 | Ordinary close of the last window, including a flush that misses its deadline with the file still whole | exit 0, within `EXIT_BUDGET` (6 s) of the framework's exit work |
 | `build` | the subtree becomes an `ErrorView`; the process runs on |
 | An input handler, post-frame callback, lifecycle observer, command, or close-request handler | one `CallbackPanic` report; the UI runtime and the process run on |
-| Layout or paint | one `frame_failure` report per failure; the frame is retried with backoff, at most one attempt per `FAILURE_RETRY_CAP` (1 s) once the streak is long |
+| Layout, or a frame segment around paint | one `frame_failure` report per failure; the frame is retried with backoff, at most one attempt per `FAILURE_RETRY_CAP` (1 s) once the streak is long |
+| A render object's `paint` or `paint_effects` | the frame is presented with the object's box filled and its subtree left out; one `PaintPanic` report per streak of panics; the object is painted again on its own invalidation (ADR-0478) |
 | Closing a UI runtime that is not the last | one `CallbackPanic` report; the rest is destroyed without further `dispose` calls, each destructor contained |
 | `dispose` or a `Drop` while the last window closes, or at loop exit | the flush registry is written, services and pools stop, then exit 101 with the panic's text |
 | Application code at exit (a destructor, `on_quit`) that blocks until `EXIT_WATCHDOG` (15 s from the start of the exit) | the watchdog writes the flush registry, then ends the process with 124 (`EXIT_CODE_HUNG`), without destructors |
@@ -126,8 +128,9 @@ modules are exempt automatically. No crate opts out.
 `expect()` is deliberately **not** linted (`expect_used` stays off): with the
 `BUG:` convention it is the sanctioned invariant idiom, and the bar is the
 message, not the call. `panic!()` is held to the same bar: its message
-starts with `BUG: ` (an invariant) or names the `try_` twin it is the
-convenience form of.
+starts with `BUG: ` (an invariant), names the `try_` twin it is the
+convenience form of, or, in a debug check of a caller's contract, names what
+the caller did.
 
 No program holds that bar before the first release
 ([ADR-0371](adr/ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)): the

@@ -87,7 +87,6 @@ impl<K: Hash + Eq, V> TalliedMap<K, V> {
     }
 
     /// Every value: a walk that reaches every entry, counted as such.
-    #[cfg(test)]
     pub(crate) fn values(&mut self) -> impl Iterator<Item = &V> {
         let entries = self.map.len();
         self.visit(entries);

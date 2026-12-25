@@ -1,12 +1,15 @@
 //! GPU readback and `FilterOp` bounds tests for `CubicResampler` and `ImageSampling::Cubic`.
 
-use flui_foundation::geometry::{Point, Rect};
+use flui_foundation::{
+    geometry::{Point, Rect},
+    half_float,
+};
 use flui_layer::{BackdropFilterLayer, Layer, LayerTree, PictureLayer, SceneBuilder};
 use flui_painting::{
     Canvas,
     paint::{
-        BlendMode, CubicResampler, Image, ImageFilter, ImageSampling, ImageTransform, Paint,
-        TileMode,
+        BlendMode, CubicResampler, FilterLength, Image, ImageFilter, ImageSampling, ImageTransform,
+        Paint, TileMode,
     },
     styling::Color,
 };
@@ -211,55 +214,13 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
     // Direct `Rgba16Float` readback over transparent clear (no 8-bit target saturation,
     // no opaque backdrop) pins both `clamp(acc.a, 0.0, 1.0)` and `clamp(acc.rgb, 0.0, alpha)`.
     {
-        fn f32_to_f16_bits(val: f32) -> u16 {
-            let bits = val.to_bits();
-            let sign = ((bits >> 16) & 0x8000) as u16;
-            let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-            let mant = bits & 0x7f_ffff;
-            if exp <= 0 {
-                return sign;
-            }
-            if exp >= 31 {
-                return sign | 0x7c00;
-            }
-            let round = ((mant >> 12) & 1) + 0x0fff;
-            let h_mant = (mant + round) >> 13;
-            if h_mant >= 0x0400 {
-                sign | (((exp + 1) as u16) << 10)
-            } else {
-                sign | ((exp as u16) << 10) | (h_mant as u16)
-            }
-        }
-        fn f16_bits_to_f32(h: u16) -> f32 {
-            let sign = u32::from(h & 0x8000) << 16;
-            let exp = i32::from((h >> 10) & 0x1f);
-            let mant = u32::from(h & 0x03ff);
-            if exp == 0 {
-                if mant == 0 {
-                    return f32::from_bits(sign);
-                }
-                let mut m = mant;
-                let mut e = -14_i32;
-                while (m & 0x0400) == 0 {
-                    m <<= 1;
-                    e -= 1;
-                }
-                m &= 0x03ff;
-                return f32::from_bits(sign | (((e + 127) as u32) << 23) | (m << 13));
-            }
-            if exp == 31 {
-                return f32::from_bits(sign | 0x7f80_0000 | (mant << 13));
-            }
-            f32::from_bits(sign | (((exp - 15 + 127) as u32) << 23) | (mant << 13))
-        }
-
         let domain = std::sync::Arc::clone(renderer.context().domain());
         let device = std::sync::Arc::clone(domain.device());
         let queue = std::sync::Arc::clone(domain.queue());
         let mut resources = crate::resources::GpuResources::new(domain);
         let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = crate::filters::resample::ResamplePipeline::new(
-            crate::pipelines::PipelineDevice::uncached(&device),
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba16Float,
             &filter_samplers,
         );
@@ -290,7 +251,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
                 };
                 let base = (y * 8 + x) * 4;
                 for ch in 0..4 {
-                    src_f16[base + ch] = f32_to_f16_bits(rgba[ch]);
+                    src_f16[base + ch] = half_float::encode(rgba[ch]);
                 }
             }
         }
@@ -317,7 +278,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
         // and output pixel `(0, 1)` (center `(0.5, 1.5)`) -> `(2.75, 5.5)` (bottom band).
         let map = glam::DAffine2::from_cols_array(&[1.0, 0.0, 0.0, 4.0, 2.25, -0.5]);
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("f16 cubic clamp test"));
+            crate::device::encoder::FrameEncoder::new(&device, Some("f16 cubic clamp test"));
         let out_tex =
             resources
                 .layer_texture_pool_mut()
@@ -342,7 +303,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
             std::array::from_fn(|c| {
                 let lo = raw_out[off + c * 2];
                 let hi = raw_out[off + c * 2 + 1];
-                f16_bits_to_f32(u16::from_le_bytes([lo, hi]))
+                half_float::decode(u16::from_le_bytes([lo, hi]))
             })
         };
         let top_ring = read_f16_px(0, 0);
@@ -472,8 +433,8 @@ fn periodic_blur_without_transform_keeps_viewport_bounded_offscreen() {
     let huge_w = f64::from(renderer.max_texture_dimension()) * 2.0;
     let mut builder = SceneBuilder::new();
     builder.push_image_filter(ImageFilter::Blur {
-        sigma_x: 4.0,
-        sigma_y: 4.0,
+        sigma_x: FilterLength::new(4.0),
+        sigma_y: FilterLength::new(4.0),
         tile_mode: TileMode::Repeat,
     });
     let mut canvas = Canvas::new();
@@ -498,4 +459,50 @@ fn periodic_blur_without_transform_keeps_viewport_bounded_offscreen() {
         .expect("periodic blur over wide banner must stay within viewport-bounded offscreen");
     }
     painter.finish_frame();
+}
+
+/// A layer that is moved and then blurred with its edges carried on (`TileMode::Clamp`) keeps its
+/// colour past them, moved by whole pixels or by half of one: the blur's input is filled up to the
+/// far edge of the moved layer, the pixel whose centre lies on that edge included.
+///
+/// Red-check: let `inside` of `resample.wgsl` leave the far edge out, and the row fades to half.
+#[test]
+fn a_clamped_blur_after_a_move_carries_on_the_edge_of_the_layer() {
+    use flui_painting::paint::{FilterLength, TileMode};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let moves = [
+        (ImageSampling::Nearest, 0.5),
+        (ImageSampling::Linear, 0.0),
+        (ImageSampling::Linear, 0.5),
+    ];
+    for (sampling, by) in moves {
+        let mut builder = SceneBuilder::new();
+        builder.push_image_filter(ImageFilter::Compose(vec![
+            ImageFilter::Transform {
+                transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, by, by)
+                    .expect("a move by half a pixel"),
+                sampling,
+            },
+            ImageFilter::Blur {
+                sigma_x: FilterLength::new(1.0),
+                sigma_y: FilterLength::new(1.0),
+                tile_mode: TileMode::Clamp,
+            },
+        ]));
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
+            &Paint::fill(Color::BLACK),
+        );
+        builder.add_picture(canvas.finish());
+        builder.pop();
+        let pixels = renderer
+            .render_scene(&builder.build(), (24, 24))
+            .expect("the blurred layer renders");
+        let row: Vec<u8> = (0..24).map(|x| pixel_at(&pixels, 24, x, 8)[0]).collect();
+        assert_eq!(row, [0; 24], "{sampling:?} moved by {by}");
+    }
 }

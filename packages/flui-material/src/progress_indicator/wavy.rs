@@ -7,7 +7,7 @@
 //! variant's: the linear bars, or the circular arc of
 //! [`ActivityArc`].
 
-use flui_sdk::foundation::Subscription;
+use flui_sdk::foundation::{CreationSite, Subscription};
 use std::f64::consts::TAU;
 use std::rc::Rc;
 use std::time::Duration;
@@ -91,6 +91,8 @@ fn amplitude_target(fraction: Option<f64>) -> f64 {
 pub struct LinearWavyProgressIndicator {
     value: Option<f64>,
     label: String,
+    #[view(site)]
+    site: CreationSite,
 }
 
 /// A Material 3 Expressive circular progress indicator, 48 dp across, whose active arc is a
@@ -106,11 +108,14 @@ pub struct LinearWavyProgressIndicator {
 pub struct CircularWavyProgressIndicator {
     value: Option<f64>,
     label: String,
+    #[view(site)]
+    site: CreationSite,
 }
 
 macro_rules! wavy_builders {
     ($name:ident) => {
         impl Default for $name {
+            #[track_caller]
             fn default() -> Self {
                 Self::new()
             }
@@ -119,10 +124,12 @@ macro_rules! wavy_builders {
         impl $name {
             /// An indeterminate indicator labelled "Loading".
             #[must_use]
+            #[track_caller]
             pub fn new() -> Self {
                 Self {
                     value: None,
                     label: "Loading".to_owned(),
+                    site: CreationSite::here(),
                 }
             }
 

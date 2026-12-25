@@ -11,27 +11,35 @@
 //! selection, line metrics, hit-testing and word boundaries read that same
 //! layout (flui-painting `ARCHITECTURE.md`, mapping decision 15).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use crate::typography::{InlineSpan, TextAlign, TextBaseline};
+use crate::typography::{InlineSpan, TextAlign, TextBaseline, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::ParagraphLayout;
+use crate::parley_text::{GlyphFills, Moved, ParagraphLayout};
 
+mod constraints;
 mod decor;
 mod decoration;
+mod footprint;
+mod long_text;
 mod measure;
 mod measurement;
 mod paint;
+mod probe;
 mod sizing;
 
+use probe::NextShaping;
+
+pub use constraints::TextConstraints;
+pub use long_text::{LineLayouts, LongTextPainter};
 pub use measurement::TextMeasurement;
 pub use sizing::{
     RetiredTextSizingCohort, TextMeasurementError, TextPreparationPendingError, TextResolvedSize,
     TextSizing, TextSizingAdmission, TextSizingAdmissionError, TextSizingCohort,
-    TextSizingConflict, TextSizingSource,
+    TextSizingConflict, TextSizingKind, TextSizingSource,
 };
 
 /// Default font size when none is specified.
@@ -40,13 +48,11 @@ pub(crate) const DEFAULT_FONT_SIZE: f64 = 14.0;
 /// What a property change invalidates — the shaped/paint split.
 ///
 /// [`TextPainter::set_text`] diffs the old and new span trees
-/// ([`InlineSpan::layout_affecting_eq`] and the span colours the shaped runs
-/// carry) and reports which half actually changed. A paint-only change KEEPS
-/// the shaped layout: metrics, baselines, and cursor geometry stay valid, and
-/// the next paint re-emits draw commands at zero reshape cost. Root and span
-/// recolours are paint-only; the exception is a recolour that splits a glyph
-/// run (two adjacent spans of one colour given different colours), which
-/// reports [`Invalidation::Layout`].
+/// ([`InlineSpan::layout_affecting_eq`]) and reports which half actually
+/// changed. A paint-only change KEEPS the shaped layout: metrics, baselines,
+/// and cursor geometry stay valid, and the next paint re-emits draw commands
+/// at zero reshape cost. Every recolour is one, of the root or of any span: the
+/// shaping holds no colour.
 ///
 /// The variants are ordered by severity, so a prop-diff over several
 /// properties can fold with `max`.
@@ -58,9 +64,9 @@ pub(crate) const DEFAULT_FONT_SIZE: f64 = 14.0;
 pub enum Invalidation {
     /// Nothing observable changed.
     None,
-    /// Only colours that keep every glyph run, or a field shaping does not
-    /// read (background, shadows, a span's link, cursor or semantics label),
-    /// changed: repaint with the existing shaped layout.
+    /// Only colours, or a field shaping does not read (background, shadows, a
+    /// span's link, cursor or semantics label), changed: repaint with the
+    /// existing shaped layout.
     Paint,
     /// Glyph geometry changed: re-shape before the next paint.
     Layout,
@@ -98,98 +104,19 @@ pub struct TextPainter {
     /// Maximum number of lines before truncation.
     pub(super) max_lines: Option<u32>,
 
-    /// Ellipsis string for overflow.
-    pub(super) ellipsis: Option<String>,
+    /// Whether lines break where the box is too narrow for them.
+    pub(super) wrap: bool,
 
-    /// Cached layout result, or the buffers of the one an invalidation dropped.
-    pub(super) layout_cache: LayoutSlot,
-}
+    /// What is left out where the box is too small, and what stands for it.
+    pub(super) overflow: TextOverflow,
 
-/// A painter's one layout slot: the cached layout, or the buffers of the one
-/// an invalidation dropped.
-///
-/// An invalidation keeps only the dropped layout's buffers, in the same slot:
-/// the next layout hands them to the shaping to build into, so a painter
-/// whose text changes reshapes without reallocating them, and a painter holds
-/// room for one layout, not two.
-#[derive(Debug, Default)]
-pub(super) enum LayoutSlot {
-    /// Never laid out, or the dropped layout's buffers were handed on.
-    #[default]
-    Empty,
-    /// The layout every query reads.
-    Current(TextLayoutCache),
-    /// Invalidated: the dropped layout, kept for its buffers; no query reads it.
-    Stale(ParagraphLayout),
-    /// Laid out at other widths than the next layout's, every other input
-    /// unchanged: the dropped layout, whose shaping the next layout breaks
-    /// into lines again; no query reads it.
-    Resized(ParagraphLayout),
-}
+    /// The layout every query reads, once the text is laid out as it stands.
+    pub(super) layout_cache: Option<TextLayoutCache>,
 
-/// What a dropped layout gives the next one.
-pub(super) enum Dropped {
-    /// Its buffers, to shape into.
-    Buffers(ParagraphLayout),
-    /// Its shaping, of the text and styles the next layout lays out, to break
-    /// into lines at the new widths.
-    Shaping(ParagraphLayout),
-}
-
-impl LayoutSlot {
-    /// The current layout, if the painter has one.
-    pub(super) fn current(&self) -> Option<&TextLayoutCache> {
-        match self {
-            Self::Current(cache) => Some(cache),
-            Self::Empty | Self::Stale(_) | Self::Resized(_) => None,
-        }
-    }
-
-    /// The current layout, mutably.
-    pub(super) fn current_mut(&mut self) -> Option<&mut TextLayoutCache> {
-        match self {
-            Self::Current(cache) => Some(cache),
-            Self::Empty | Self::Stale(_) | Self::Resized(_) => None,
-        }
-    }
-
-    /// Drops the current layout and keeps its buffers; the rest of the cache
-    /// (its paragraph, decor and answers) goes now. A layout kept for a new
-    /// width is kept only for its buffers from now on: what it shaped may no
-    /// longer be what the next layout lays out.
-    fn invalidate(&mut self) {
-        match std::mem::take(self) {
-            Self::Current(TextLayoutCache { layout, .. }) | Self::Resized(layout) => {
-                *self = Self::Stale(layout);
-            }
-            kept @ (Self::Empty | Self::Stale(_)) => *self = kept,
-        }
-    }
-
-    /// Drops the current layout for one at other widths, keeping its
-    /// shaping for the next layout to break into lines again. The caller
-    /// asserts that nothing else the layout depends on has changed: the
-    /// text, styles and settings, the fonts and the sizing.
-    pub(super) fn resize(&mut self) {
-        if let Self::Current(_) = self
-            && let Self::Current(cache) = std::mem::take(self)
-        {
-            *self = Self::Resized(cache.layout);
-        }
-    }
-
-    /// Whatever layout the slot holds, for the next layout to start from,
-    /// leaving the slot empty: its shaping after a resize, else its buffers;
-    /// `None` when the slot holds none.
-    pub(super) fn take_dropped(&mut self) -> Option<Dropped> {
-        match std::mem::take(self) {
-            Self::Empty => None,
-            Self::Current(TextLayoutCache { layout, .. }) | Self::Stale(layout) => {
-                Some(Dropped::Buffers(layout))
-            }
-            Self::Resized(layout) => Some(Dropped::Shaping(layout)),
-        }
-    }
+    /// What the next shaping starts from: a text measured before it is laid out, or the buffers of
+    /// an outdated layout. A painter holds this or `layout_cache`, not both, unless it is asked
+    /// under fonts or a sizing its layout is not of, or in a box its label does not answer for.
+    next_shaping: NextShaping,
 }
 
 /// Cached layout information.
@@ -199,41 +126,74 @@ pub(super) struct TextLayoutCache {
     /// layout from another UI runtime's fonts, or from before a registration, is
     /// measured again.
     pub(super) fonts: crate::text_layout::FontsKey,
-    pub(super) sizing: TextSizing,
+    /// How its sizes were resolved, without the attempt that asked: only the policy is compared.
+    sizing: sizing::Policy,
     /// Live resolved answers remain authoritative after warm-cache eviction.
     pub(super) answers: Box<[TextResolvedSize]>,
-    /// The min width constraint used for layout.
-    pub(super) min_width: f64,
-    /// The max width constraint used for layout.
-    pub(super) max_width: f64,
+    /// The box it is laid out in.
+    pub(super) constraints: TextConstraints,
     /// Computed size after layout.
     pub(super) size: Size<f64>,
-    /// Distance to alphabetic baseline.
-    pub(super) alphabetic_baseline: f64,
-    /// Distance to ideographic baseline.
-    pub(super) ideographic_baseline: f64,
-    /// Whether layout did overflow.
-    pub(super) did_exceed_max_lines: bool,
-    /// The paragraph `paint` records: the runs of the layout that gave
-    /// `size`, so what is painted is, by identity, what was measured. A
-    /// span recolour replaces it with one built from the same layout and the
-    /// new colours; a root-only recolour keeps it.
-    pub(super) paragraph: Arc<ShapedParagraph>,
+    /// The paragraph `paint` records, built from the layout that gave `size` the
+    /// first time it is painted, so what is painted is, by identity, what was
+    /// measured, and a paragraph nobody sees collects no glyph. A span recolour
+    /// leaves it to be built again from the same layout and the new colours; a
+    /// root-only recolour keeps it.
+    pub(super) paragraph: OnceLock<Arc<ShapedParagraph>>,
     /// The layout that measured and painted, which carets, selection, line
     /// metrics, hit-testing and word boundaries read.
     pub(super) layout: ParagraphLayout,
+    /// What the current text's spans paint their glyphs with: a paint-only
+    /// `set_text` replaces them with the layout kept.
+    pub(super) fills: GlyphFills,
     /// The span backgrounds and shadows `paint` records under the paragraph,
     /// for the current text: a paint-only `set_text` replaces them with the
     /// layout kept. `None` when the text paints neither.
     pub(super) decor: Option<Box<decor::SpanDecor>>,
+}
 
-    /// Precomputed min intrinsic width (narrowest unbreakable run).
-    /// Computed once during `layout()` — O(1) access for intrinsics queries.
-    /// Parley-inspired: shape-once, query-many.
-    pub(super) min_intrinsic_width: f64,
-    /// Precomputed max intrinsic width (single-line width).
-    /// Computed once during `layout()` — O(1) access for intrinsics queries.
-    pub(super) max_intrinsic_width: f64,
+impl TextLayoutCache {
+    /// Takes the box `constraints`, `shaped` as the shaper takes it, where the
+    /// layout's own shaping tells the lines it has there, and drops what was
+    /// painted of them where one moves. `false` where the text is to be laid
+    /// out again.
+    pub(super) fn move_to_box(
+        &mut self,
+        constraints: TextConstraints,
+        shaped: constraints::ShapedBox,
+    ) -> bool {
+        let moved = self
+            .layout
+            .move_to_box(shaped.min_width, shaped.max_width, shaped.max_height);
+        if moved == Moved::Unknown {
+            return false;
+        }
+        let metrics = TextPainter::metrics_from(&self.layout.metrics(), constraints.min_width);
+        self.constraints = constraints;
+        self.size = metrics.size;
+        if moved == Moved::Lines {
+            self.paragraph = OnceLock::new();
+            if let Some(decor) = &mut self.decor {
+                decor.lines_moved();
+            }
+            // Last, with everything said of the new box: it runs Parley.
+            self.layout.place_read_lines();
+        }
+        true
+    }
+}
+
+/// What `cell` holds, or what `build` makes where it holds nothing yet.
+///
+/// The cell is free while `build` runs. Collecting glyphs reports through
+/// `tracing`, whose subscriber may paint the same text, and `OnceLock::get_or_init`
+/// entered again from its own closure never returns.
+fn built_once<T>(cell: &OnceLock<T>, build: impl FnOnce() -> T) -> &T {
+    if let Some(held) = cell.get() {
+        return held;
+    }
+    let built = build();
+    cell.get_or_init(|| built)
 }
 
 /// The box metrics one measurement gives under a pair of width constraints.
@@ -241,7 +201,6 @@ pub(super) struct LayoutMetrics {
     pub(super) size: Size<f64>,
     pub(super) alphabetic_baseline: f64,
     pub(super) ideographic_baseline: f64,
-    pub(super) did_exceed_max_lines: bool,
 }
 
 impl Default for TextPainter {
@@ -261,8 +220,10 @@ impl TextPainter {
             text_sizing: None,
             font_weight_adjustment: 0,
             max_lines: None,
-            ellipsis: None,
-            layout_cache: LayoutSlot::Empty,
+            wrap: true,
+            overflow: TextOverflow::Visible,
+            layout_cache: None,
+            next_shaping: NextShaping::default(),
         }
     }
 
@@ -311,10 +272,17 @@ impl TextPainter {
         self
     }
 
-    /// Sets the ellipsis string.
+    /// Sets whether lines break where the box is too narrow for them.
     #[must_use]
-    pub fn with_ellipsis(mut self, ellipsis: Option<String>) -> Self {
-        self.set_ellipsis(ellipsis);
+    pub fn with_wrap(mut self, wrap: bool) -> Self {
+        self.set_wrap(wrap);
+        self
+    }
+
+    /// Sets what is left out where the box is too small, and what stands for it.
+    #[must_use]
+    pub fn with_overflow(mut self, overflow: TextOverflow) -> Self {
+        self.set_overflow(overflow);
         self
     }
 
@@ -333,7 +301,7 @@ impl TextPainter {
     #[inline]
     #[must_use]
     pub fn has_layout(&self) -> bool {
-        self.layout_cache.current().is_some()
+        self.layout_cache.is_some()
     }
 
     /// Returns the text alignment.
@@ -373,11 +341,19 @@ impl TextPainter {
         self.max_lines
     }
 
-    /// Returns the ellipsis string.
+    /// Whether lines break where the box is too narrow for them, and not at hard
+    /// breaks alone.
     #[inline]
     #[must_use]
-    pub fn ellipsis(&self) -> Option<&str> {
-        self.ellipsis.as_deref()
+    pub fn wrap(&self) -> bool {
+        self.wrap
+    }
+
+    /// What is left out where the box is too small, and what stands for it.
+    #[inline]
+    #[must_use]
+    pub fn overflow(&self) -> TextOverflow {
+        self.overflow
     }
 
     // ===== Setters =====
@@ -391,9 +367,7 @@ impl TextPainter {
     /// [`paint`](TextPainter::paint) emits the new attributes with zero
     /// reshape cost. A root-only recolour keeps the painted paragraph
     /// itself (the same `Arc`); a span recolour rebuilds it from the kept
-    /// layout (ADR-0065). The one paint-only change that shapes again is a
-    /// recolour that gives two adjacent spans of one colour different
-    /// colours, which splits their glyph run. A layout-affecting change
+    /// layout (ADR-0065). A layout-affecting change
     /// (text content, font selection, sizes, spacing) drops the cache, and
     /// only then must [`layout`](TextPainter::layout) run again before
     /// painting. The caller (a render object) routes the returned
@@ -402,48 +376,28 @@ impl TextPainter {
         if self.text == text {
             return Invalidation::None;
         }
-        let recolor = match (&self.text, &text) {
-            (Some(old), Some(new)) if old.layout_affecting_eq(new) => {
-                let styles = measure::authored_styles(new);
-                let root = new.style().and_then(crate::text_layout::paint_color);
-                let colors = Self::paint_colors_of(new, &styles);
-                let old_root = old.style().and_then(crate::text_layout::paint_color);
-                // The cached paragraph paints each span in its own colour or,
-                // where that is the root's, in the command's: it already
-                // paints `new` when the colours agree relative to each root.
-                let painted =
-                    Self::paint_alike(&Self::span_paint_colors(old), old_root, &colors, root);
-                let decor = decor::SpanDecor::of(styles.iter().map(Option::as_ref));
-                Some((root, colors, painted, decor))
-            }
-            // Appearing/disappearing text, or new geometry, is a layout change.
+        let paints_alone = match (&self.text, &text) {
+            (Some(old), Some(new)) => old.layout_affecting_eq(new).then_some(new),
+            // Text that appears or goes is laid out.
             _ => None,
         };
-        // Computed before anything is committed; `recolor` replaces the
-        // layout's run colours only once the paragraph is built.
-        let invalidation = match (recolor, self.layout_cache.current_mut()) {
-            (Some((_, colors, true, decor)), Some(cache)) => {
-                if cache.layout.recolor_runs(&colors) {
-                    cache.decor = decor;
-                    Invalidation::Paint
-                } else {
-                    Invalidation::Layout
+        let invalidation = if let Some(new) = paints_alone {
+            let authored = measure::authored_styles(new);
+            let styles = authored.iter().map(Option::as_ref);
+            let ellipsis = self.ellipsis_style(new.style());
+            if let Some(cache) = &mut self.layout_cache {
+                let fills = GlyphFills::of(new);
+                // The painting stands while its spans' fills do beside the one it is
+                // drawn with.
+                if cache.fills != fills {
+                    cache.fills = fills;
+                    cache.paragraph = OnceLock::new();
                 }
+                cache.decor = decor::SpanDecor::of(styles, ellipsis);
             }
-            (Some((root, colors, false, decor)), Some(cache)) => {
-                match cache.layout.recolor(root, &colors) {
-                    Some(paragraph) => {
-                        cache.paragraph = Arc::new(paragraph);
-                        cache.decor = decor;
-                        Invalidation::Paint
-                    }
-                    // Spans that shared a paint run now differ: only a new
-                    // layout splits the run.
-                    None => Invalidation::Layout,
-                }
-            }
-            (Some((_, _, true, _)), None) => Invalidation::Paint,
-            _ => Invalidation::Layout,
+            Invalidation::Paint
+        } else {
+            Invalidation::Layout
         };
         self.text = text;
         if invalidation == Invalidation::Layout {
@@ -515,22 +469,58 @@ impl TextPainter {
         }
     }
 
-    /// Sets the ellipsis string.
-    pub fn set_ellipsis(&mut self, ellipsis: Option<String>) {
-        if self.ellipsis != ellipsis {
-            self.ellipsis = ellipsis;
-            self.mark_needs_layout();
+    /// Sets whether lines break where the box is too narrow for them.
+    pub fn set_wrap(&mut self, wrap: bool) -> Invalidation {
+        if self.wrap == wrap {
+            return Invalidation::None;
         }
+        self.wrap = wrap;
+        self.mark_needs_layout();
+        Invalidation::Layout
+    }
+
+    /// Sets what is left out where the box is too small, and what stands for it.
+    ///
+    /// `Visible` and `Clip` lay a text out alike: whoever paints it clips it to its
+    /// box.
+    pub fn set_overflow(&mut self, overflow: TextOverflow) -> Invalidation {
+        if self.overflow == overflow {
+            return Invalidation::None;
+        }
+        let laid_out_alike = !self.overflow.is_ellipsis() && !overflow.is_ellipsis();
+        self.overflow = overflow;
+        if laid_out_alike {
+            return Invalidation::Paint;
+        }
+        self.mark_needs_layout();
+        Invalidation::Layout
+    }
+
+    /// The style an ellipsis paints with, `root`, the text's own, where one may stand for
+    /// some of the text; nothing where none may.
+    fn ellipsis_style<'a>(
+        &self,
+        root: Option<&'a TextStyle>,
+    ) -> impl Iterator<Item = Option<&'a TextStyle>> + Clone + use<'a> {
+        self.overflow.is_ellipsis().then_some(root).into_iter()
     }
 
     // ===== Lifecycle =====
 
     /// Invalidates the layout cache.
     ///
-    /// The dropped layout's buffers are kept for the next layout to build
+    /// The dropped layout's buffers are kept for the next shaping to build
     /// into, so a painter whose text changes reshapes without reallocating
     /// them.
     pub fn mark_needs_layout(&mut self) {
-        self.layout_cache.invalidate();
+        // Both are taken out before either goes, so nothing of the old text is left to answer for the new.
+        let (cache, start) = (
+            self.layout_cache.take(),
+            std::mem::take(&mut self.next_shaping),
+        );
+        self.next_shaping = match cache {
+            Some(cache) => NextShaping::of_buffers(cache.layout),
+            None => start.outdated(),
+        };
     }
 }

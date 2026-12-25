@@ -11,8 +11,9 @@ use flui_cupertino::{CupertinoApp, CupertinoButton};
 use flui_objects::{RenderAnimatedTransform, RenderDecoratedBox};
 use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::animation::{Curve, curves};
-use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::{BlurSigma, DrawOp};
+use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{ColoredBox, Routable, Router, RouterHandle, Text};
 use flui_testing::frame::{DrawList, RenderGeometry};
@@ -126,12 +127,12 @@ pub fn cupertino_route_does_not_slide_under_reduced_motion() {
     t.finish();
 }
 
-/// The blur of every shadow among `drawn`.
+/// The sigma of every box shadow among `drawn`.
 fn edge_shadows(drawn: &DrawList) -> Vec<f64> {
     drawn
         .iter()
         .filter_map(|command| match command.op {
-            DrawOp::Shadow { elevation, .. } => Some(elevation),
+            DrawOp::BoxShadow { sigma, .. } => Some(f64::from(sigma.get())),
             _ => None,
         })
         .collect()
@@ -155,11 +156,20 @@ pub fn cupertino_route_casts_its_edge_shadow_only_while_moving() {
     t.pump_for(TRANSITION / 2);
     let shadows = edge_shadows(&t.frame().draw_list());
     assert_eq!(shadows.len(), 1, "the moving page casts one edge shadow");
-    // The full shadow blurs over 12 logical pixels; it grows in from none.
+    // The full shadow blurs over 12 logical pixels; it grows in from none. The margin is a
+    // twentieth of a pixel of blur radius, so the full shadow's own sigma does not pass.
+    let sigma = |blur_radius| {
+        f64::from(
+            BlurSigma::from_blur_radius(blur_radius)
+                .expect("a finite radius has a sigma")
+                .get(),
+        )
+    };
     assert!(
-        shadows[0] > 0.0 && shadows[0] < 12.0,
-        "half way the shadow has grown part way in: blur {}",
-        shadows[0]
+        shadows[0] > 0.0 && shadows[0] < sigma(11.95),
+        "half way the shadow has grown part way in: sigma {} of {}",
+        shadows[0],
+        sigma(12.0)
     );
 
     drop(t.settle());
@@ -189,7 +199,7 @@ fn pushed_primary_slide_dx(t: &mut Tester<Headless<Unobserved>>) -> f64 {
         "the home page and the pushed page each mount a primary and a secondary SlideTransition"
     );
     let page = *frame
-        .render_all::<RenderDecoratedBox>()
+        .render_all::<Mounted<RenderDecoratedBox>>()
         .last()
         .expect("the pushed page's fill is laid out");
     let placed = |geometry: &RenderGeometry| {

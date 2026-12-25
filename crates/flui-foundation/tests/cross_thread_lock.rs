@@ -111,6 +111,10 @@ fn the_condvar_wakes_a_waiter_on_another_thread_and_times_out_otherwise() {
         changed.wait_until(&mut state, Instant::now() + Duration::from_millis(10)),
         WaitEnd::TimedOut
     );
+    assert_eq!(
+        changed.wait_for(&mut state, Duration::from_millis(10)),
+        WaitEnd::TimedOut
+    );
 }
 
 /// `{:?}` prints the value, never blocks on a held lock, and names the

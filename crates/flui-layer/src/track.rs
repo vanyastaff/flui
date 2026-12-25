@@ -6,16 +6,20 @@
 //! lock between them.
 
 mod bezier;
+mod blur;
 mod spring;
+mod transform;
 
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use flui_foundation::geometry::Offset;
 use flui_foundation::{FrameStamp, MonotonicClock};
 
 pub use bezier::{CubicBezier, CubicBezierTrack};
+pub use blur::BlurTrack;
 pub use spring::{Spring, SpringTrack};
+pub use transform::TransformTrack;
+pub(crate) use transform::{Moves, scaled_about};
 
 /// A time on the frame clock: nanoseconds since the clock's epoch
 /// ([`MonotonicClock::epoch`]), the numbering an input event's time uses (ADR-0207 §2).
@@ -204,6 +208,17 @@ impl MotionTrack {
         }
     }
 
+    /// The least and the greatest value of the whole motion, its first and its resting value
+    /// included: every [`evaluate`](Self::evaluate) answers one between them. They are a spring's
+    /// own; a curve that took over a velocity may stay short of them.
+    #[must_use]
+    pub fn extent(&self) -> (f64, f64) {
+        match self {
+            Self::Spring(track) => track.extent(),
+            Self::CubicBezier(track) => track.extent(),
+        }
+    }
+
     /// The same motion with every value and velocity multiplied by `factor`, at rest within
     /// `rest_distance` of its scaled rest: a track stated in one unit (a fraction of a size)
     /// drawn in another (logical pixels). A spring's settle time is computed again for
@@ -249,103 +264,15 @@ impl From<CubicBezierTrack> for MotionTrack {
     }
 }
 
-/// The motion of a transform layer: a translation in its parent's space, one track an axis
-/// (ADR-0439 §2).
-///
-/// ```rust
-/// use flui_foundation::geometry::Offset;
-/// use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime, TransformTrack};
-/// use std::time::Duration;
-///
-/// let start = TrackTime::from_nanos(0);
-/// let slide = |to: f64| {
-///     CubicBezierTrack::try_new(CubicBezier::LINEAR, start, Duration::from_millis(100), 0.0, to)
-///         .map(MotionTrack::from)
-/// };
-/// let track = TransformTrack::translation(slide(80.0)?, slide(0.0)?);
-///
-/// let half = track.offset_at(start.saturating_add(Duration::from_millis(50)));
-/// assert!((half.dx - 40.0).abs() < 1e-9);
-/// assert_eq!(track.rest(), Offset::new(80.0, 0.0));
-/// # Ok::<(), flui_layer::TrackError>(())
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TransformTrack {
-    x: MotionTrack,
-    y: MotionTrack,
-}
-
-impl TransformTrack {
-    /// A translation by `x` and `y`, in the layer's parent's space.
-    #[must_use]
-    pub const fn translation(x: MotionTrack, y: MotionTrack) -> Self {
-        Self { x, y }
-    }
-
-    /// The translation at `at`.
-    #[must_use]
-    pub fn offset_at(&self, at: TrackTime) -> Offset<f64> {
-        Offset::new(self.x.evaluate(at).value, self.y.evaluate(at).value)
-    }
-
-    /// The translation's velocity at `at`, per second.
-    #[must_use]
-    pub fn velocity_at(&self, at: TrackTime) -> Offset<f64> {
-        Offset::new(self.x.evaluate(at).velocity, self.y.evaluate(at).velocity)
-    }
-
-    /// The translation the track comes to rest at.
-    #[must_use]
-    pub fn rest(&self) -> Offset<f64> {
-        Offset::new(self.x.rest(), self.y.rest())
-    }
-
-    /// The first time from which both axes hold their resting value.
-    #[must_use]
-    pub fn settles_at(&self) -> TrackTime {
-        self.x.settles_at().max(self.y.settles_at())
-    }
-
-    /// Whether both axes hold their resting value at `at`.
-    #[must_use]
-    pub fn is_settled(&self, at: TrackTime) -> bool {
-        at >= self.settles_at()
-    }
-
-    /// This translation with its x axis multiplied by `sx` and its y axis by `sy`, each at
-    /// rest within `rest_distance` ([`MotionTrack::try_scaled`]): a slide stated in fractions
-    /// of a box, drawn in the box's logical pixels.
-    ///
-    /// # Errors
-    /// As [`MotionTrack::try_scaled`], for either axis.
-    pub fn try_scaled(&self, sx: f64, sy: f64, rest_distance: f64) -> Result<Self, TrackError> {
-        Ok(Self {
-            x: self.x.try_scaled(sx, rest_distance)?,
-            y: self.y.try_scaled(sy, rest_distance)?,
-        })
-    }
-
-    /// The track that takes this one's place at `at` and goes to `to`, each axis from its
-    /// value and velocity at `at` ([`MotionTrack::try_retarget`]).
-    ///
-    /// # Errors
-    /// As [`MotionTrack::try_retarget`], for either axis.
-    pub fn try_retarget(&self, at: TrackTime, to: Offset<f64>) -> Result<Self, TrackError> {
-        Ok(Self {
-            x: self.x.try_retarget(at, to.dx)?,
-            y: self.y.try_retarget(at, to.dy)?,
-        })
-    }
-}
-
 /// The times the raster side samples a scene's tracks at: `anchor`, then every `interval`
-/// after it (ADR-0439 §4).
+/// after it (ADR-0439 §3).
 ///
-/// The UI side states it with the frame, from the frame's time and the display's refresh
-/// interval. The raster side draws, at any time, the scene sampled at the last tick at or
-/// before that time, and the UI side maps an event's time to the same tick
-/// ([`tick_at_or_before`](Self::tick_at_or_before)), so a hit test reads the track at the
-/// time of the frame on screen.
+/// The UI side states it with the frame: the frame's own time, which its animations show, the
+/// display's refresh interval, and when the frame is seen ([`seen_at`](Self::seen_at)). A
+/// picture is as far behind the refresh it is seen at as the frame is behind its own, so the
+/// tracks move on by whole refreshes beside the frame's animations, whenever within a refresh
+/// it is drawn. The UI side maps an event's time to the same tick
+/// ([`tick_drawn_at`](Self::tick_drawn_at)), so a hit test reads the track as it is drawn.
 ///
 /// ```rust
 /// use std::time::Duration;
@@ -354,26 +281,56 @@ impl TransformTrack {
 ///
 /// let anchor = TrackTime::from_nanos(1_000);
 /// let cadence = TrackCadence::try_new(anchor, Duration::from_nanos(100)).expect("an interval");
-/// assert_eq!(cadence.tick_at_or_before(TrackTime::from_nanos(1_250)).as_nanos(), 1_200);
+/// assert_eq!(cadence.tick_drawn_at(TrackTime::from_nanos(1_250)).as_nanos(), 1_200);
 /// assert_eq!(cadence.tick_after(TrackTime::from_nanos(1_200)).as_nanos(), 1_300);
-/// assert_eq!(cadence.tick_at_or_before(TrackTime::ZERO), anchor);
+/// assert_eq!(cadence.tick_drawn_at(TrackTime::ZERO), anchor);
+///
+/// // A frame seen three refreshes after its time is drawn as of its time until then.
+/// let cadence = cadence.seen_at(TrackTime::from_nanos(1_300));
+/// assert_eq!(cadence.tick_drawn_at(TrackTime::from_nanos(1_250)), anchor);
+/// assert_eq!(cadence.tick_drawn_at(TrackTime::from_nanos(1_300)).as_nanos(), 1_100);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TrackCadence {
     anchor: TrackTime,
     interval: NonZeroU64,
+    /// How long after its own time each tick is drawn from: nothing for a frame seen within
+    /// an interval of its time.
+    held: u64,
 }
 
 impl TrackCadence {
-    /// Ticks at `anchor` and every `interval` after it; `None` for an interval of no time or
-    /// one past the end of the timeline.
+    /// The most intervals a tick is held for. A frame said to be seen later than one more
+    /// than that would hold its tracks still for as long.
+    const MOST_HELD: u64 = 4;
+
+    /// Ticks at `anchor` and every `interval` after it, for a frame seen within one of them;
+    /// `None` for an interval of no time or one past the end of the timeline.
     #[must_use]
     pub fn try_new(anchor: TrackTime, interval: Duration) -> Option<Self> {
         let interval = NonZeroU64::new(u64::try_from(interval.as_nanos()).ok()?)?;
-        Some(Self { anchor, interval })
+        Some(Self {
+            anchor,
+            interval,
+            held: 0,
+        })
     }
 
-    /// The first tick.
+    /// The frame at the anchor is seen at `seen`: a picture drawn before then is that frame, and
+    /// one drawn within an interval from then on is seen an interval later.
+    #[must_use]
+    pub const fn seen_at(mut self, seen: TrackTime) -> Self {
+        let interval = self.interval.get();
+        let held = seen
+            .0
+            .saturating_sub(self.anchor.0)
+            .saturating_sub(interval);
+        let most = interval.saturating_mul(Self::MOST_HELD);
+        self.held = if held < most { held } else { most };
+        self
+    }
+
+    /// The first tick: the time of the frame the cadence was stated with.
     #[must_use]
     pub const fn anchor(&self) -> TrackTime {
         self.anchor
@@ -385,24 +342,44 @@ impl TrackCadence {
         Duration::from_nanos(self.interval.get())
     }
 
-    /// The last tick at or before `at`; the first tick for a time before it.
+    /// The tick a picture drawn at `now` shows; the first one until its frame is seen.
     #[must_use]
-    pub const fn tick_at_or_before(&self, at: TrackTime) -> TrackTime {
-        let since = at.0.saturating_sub(self.anchor.0);
+    pub const fn tick_drawn_at(&self, now: TrackTime) -> TrackTime {
+        let since = now
+            .0
+            .saturating_sub(self.held)
+            .saturating_sub(self.anchor.0);
         TrackTime(self.anchor.0 + since / self.interval.get() * self.interval.get())
     }
 
-    /// The first tick after `at`; the end of the timeline when none is left.
+    /// The first tick after the time `at`; the end of the timeline when none is left.
     #[must_use]
     pub const fn tick_after(&self, at: TrackTime) -> TrackTime {
         if at.0 < self.anchor.0 {
             return self.anchor;
         }
+        let since = at.0 - self.anchor.0;
         TrackTime(
-            self.tick_at_or_before(at)
-                .0
+            (self.anchor.0 + since / self.interval.get() * self.interval.get())
                 .saturating_add(self.interval.get()),
         )
+    }
+
+    /// From when on `tick` is drawn: its own time, later by as much as a tick is held.
+    #[must_use]
+    pub const fn drawn_from(&self, tick: TrackTime) -> TrackTime {
+        TrackTime(tick.0.saturating_add(self.held))
+    }
+
+    /// The ticks nobody saw of a scene that was drawn at `before` and next at `at`, its last
+    /// track settling at `settles`: one tick lies an interval after another, and a draw stands
+    /// for the tick nearest to it, since a display's refreshes are not on the grid of the anchor.
+    #[must_use]
+    pub const fn passed_over(&self, before: TrackTime, at: TrackTime, settles: TrackTime) -> u64 {
+        let interval = self.interval.get();
+        let steps = (at.0.saturating_sub(before.0)).saturating_add(interval / 2) / interval;
+        let moving = settles.0.saturating_sub(before.0).div_ceil(interval);
+        (if steps < moving { steps } else { moving }).saturating_sub(1)
     }
 }
 
@@ -420,16 +397,72 @@ pub struct TrackSettled {
     pub at: TrackTime,
 }
 
+/// How a window's motion tracks moved on without a scene of its own: a tick is a draw of the
+/// scene the window shows at a later time of its tracks (ADR-0439 §3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrackTicks {
+    /// The ticks the window presented.
+    pub shown: u64,
+    /// The ticks of the cadence between two draws of the window that show tracks, each a tick or
+    /// a frame with a scene of its own, that were not drawn while a track moved.
+    pub passed_over: u64,
+}
+
+impl TrackTicks {
+    /// Both counts together.
+    #[must_use]
+    pub const fn and(self, other: Self) -> Self {
+        Self {
+            shown: self.shown.saturating_add(other.shown),
+            passed_over: self.passed_over.saturating_add(other.passed_over),
+        }
+    }
+
+    /// What was counted after `earlier`.
+    #[must_use]
+    pub const fn since(self, earlier: Self) -> Self {
+        Self {
+            shown: self.shown.saturating_sub(earlier.shown),
+            passed_over: self.passed_over.saturating_sub(earlier.passed_over),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Red-check: count a tick drawn a little late as one passed over, or none passed over; leave
+    /// the settle time out of [`TrackCadence::passed_over`], and refreshes of a scene at rest
+    /// count as missed.
+    #[test]
+    fn ticks_that_came_between_two_draws_of_a_moving_scene_are_passed_over() {
+        let at = TrackTime::from_nanos;
+        let cadence = TrackCadence::try_new(at(100), Duration::from_nanos(8)).expect("an interval");
+        let passed = |before, now| cadence.passed_over(at(before), at(now), at(160));
+        assert_eq!(passed(100, 108), 0);
+        // A frame's own time, a little after the refresh.
+        assert_eq!(passed(108, 119), 0);
+        assert_eq!(passed(119, 148), 3);
+        assert_eq!(passed(148, 148), 0, "drawn twice at one time");
+        assert_eq!(passed(148, 164), 1, "at 156; it rests from 160 on");
+        assert_eq!(passed(148, 9_000), 1, "none is missed at rest");
+        assert_eq!(cadence.passed_over(at(148), at(9_000), at(164)), 1);
+    }
+
+    #[test]
+    fn a_span_counts_the_ticks_after_its_start() {
+        let ticks = |shown, passed_over| TrackTicks { shown, passed_over };
+        assert_eq!(ticks(5, 4).since(ticks(3, 4)), ticks(2, 0));
+        assert_eq!(ticks(3, 4).and(ticks(2, 1)), ticks(5, 5));
+    }
 
     #[test]
     fn a_time_before_the_anchor_reads_the_first_tick() {
         let cadence = TrackCadence::try_new(TrackTime::from_nanos(500), Duration::from_nanos(8))
             .expect("an interval");
         assert_eq!(
-            cadence.tick_at_or_before(TrackTime::from_nanos(3)),
+            cadence.tick_drawn_at(TrackTime::from_nanos(3)),
             cadence.anchor()
         );
         assert_eq!(
@@ -438,5 +471,35 @@ mod tests {
         );
         assert_eq!(cadence.tick_after(TrackTime::REST), TrackTime::REST);
         assert!(TrackCadence::try_new(TrackTime::ZERO, Duration::ZERO).is_none());
+    }
+
+    /// A frame drawn late within its time shows what one drawn at once does, and the ticks after
+    /// it go on from the refresh that shows it, each as far behind its own.
+    #[test]
+    fn a_frame_shows_its_own_time_until_it_is_seen() {
+        let at = |nanos| TrackTime::from_nanos(nanos);
+        let one = TrackCadence::try_new(at(500), Duration::from_nanos(8)).expect("an interval");
+        for (seen, held) in [
+            // Within an interval, or before the frame: as a cadence that says nothing.
+            (0, 0),
+            (507, 0),
+            (508, 0),
+            (516, 8),
+            // The frame's time need not be on a refresh.
+            (521, 13),
+            // No plan is that long.
+            (5_000, 32),
+        ] {
+            let cadence = one.seen_at(at(seen));
+            for (now, tick) in [(500, 500), (507, 500), (508, 508), (515, 508), (516, 516)] {
+                assert_eq!(
+                    cadence.tick_drawn_at(at(now + held)),
+                    at(tick),
+                    "{seen}, {now}"
+                );
+                assert_eq!(cadence.drawn_from(at(tick)), at(tick + held), "{seen}");
+            }
+            assert_eq!(cadence.tick_drawn_at(at(500)), at(500), "{seen}");
+        }
     }
 }

@@ -21,6 +21,11 @@ pub const MAX_OPENED_ITEMS: usize = 64;
 /// a longer one is dropped whole, never cut.
 pub const MAX_OPENED_URL_LEN: usize = 8192;
 
+/// The action a desktop's notification names for a press that opens a link of
+/// the application, the action's one parameter: the instance that runs serves
+/// it (`org.freedesktop.Application.ActivateAction`), and nothing else is one.
+pub const OPEN_LINK_ACTION: &str = "open-link";
+
 /// URLs and files the operating system opened the application with.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]

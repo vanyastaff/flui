@@ -19,7 +19,7 @@
 //! factor pair, not of `Clear`: `Clear`, `Src`, `SrcIn`, `SrcOut`, `Modulate`,
 //! `DstIn` and `DstAtop` all fail it, while `DstOut`, the other erase-by-alpha
 //! mode — passes, because `(Zero, OneMinusSrcAlpha)` has exactly the absorbing
-//! shape. `crate::pipelines::variants::destination_alpha_scale_for` is the classification
+//! shape. `crate::pipelines::variants::coverage_must_not_fold` is the classification
 //! under test; the exhaustive cross-check that it agrees with
 //! `blend_state_for`'s own factor table lives beside it.
 //!
@@ -45,16 +45,19 @@ use flui_layer::SceneBuilder;
 use flui_painting::{Canvas, paint::BlendMode, paint::Paint};
 use flui_painting::{
     paint::{Clip, ClipOp, Shader, TileMode},
-    styling::Color,
+    styling::{Color, ColorRamp},
 };
 
 use crate::{
     headless::HeadlessRenderer,
+    pipelines::effects::GradientKind,
+    shaders::keys::BlendSources,
     tests::blend_oracle::{
         CLIP_HEIGHT, CLIP_LEFT, CLIP_RADIUS, CLIP_TOP, CLIP_WIDTH, EdgeSamples, FRINGE_COVERAGE,
         SIDE, assert_pixel, coverage_correct as coverage_correct_for,
         coverage_folded as coverage_folded_for, premultiplied, sample_the_clip_edge, to_rgba8,
     },
+    tests::support::straight_srgb,
 };
 
 /// The destination every oracle blends into: opaque, and distinct in all three
@@ -67,6 +70,20 @@ const DESTINATION: Color = Color::rgba(200, 120, 60, 255);
 /// blender.
 const SOURCE: Color = Color::rgba(0, 220, 40, 128);
 
+/// What gives a draw the coverage of the rounded clip these oracles blend
+/// through. Both leave the partly covered pixel its area, [`FRINGE_COVERAGE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EdgeClip {
+    /// The slot each instance carries (ADR-0489): the clip is the shape alone.
+    Slot,
+    /// A coverage mask: the shape stands inside a wider rounded one.
+    Mask,
+}
+
+impl EdgeClip {
+    const ALL: [Self; 2] = [Self::Slot, Self::Mask];
+}
+
 /// Takes `canvas` off the device grid: under a shear an edge parallel to the
 /// axes keeps the partial coverage these oracles read (ADR-0425 §3), where on
 /// the grid it fits to a pixel boundary. The shear moves `y` by a ten-thousandth
@@ -78,17 +95,79 @@ fn off_the_grid(canvas: &mut Canvas) {
 }
 
 /// Paints `DESTINATION` over the surface, then `SOURCE` with `mode` through an
-/// anti-aliased rounded clip whose left edge falls mid-column.
-fn blend_through_an_anti_aliased_clip(renderer: &HeadlessRenderer, mode: BlendMode) -> EdgeSamples {
-    try_blend_through_an_anti_aliased_clip(renderer, mode)
+/// anti-aliased rounded clip whose left edge falls mid-column, held as `clip` says.
+fn blend_through_an_anti_aliased_clip(
+    renderer: &HeadlessRenderer,
+    clip: EdgeClip,
+    mode: BlendMode,
+) -> EdgeSamples {
+    try_blend_through_an_anti_aliased_clip(renderer, clip, mode, None)
+        .expect("the admitted capture must rasterize the scene")
+}
+
+/// [`blend_through_an_anti_aliased_clip`] with `SOURCE` drawn as a gradient
+/// of `kind` whose every stop is `SOURCE`, so the gradient pipeline of that
+/// kind blends it.
+fn gradient_through_an_anti_aliased_clip(
+    renderer: &HeadlessRenderer,
+    clip: EdgeClip,
+    mode: BlendMode,
+    kind: GradientKind,
+) -> EdgeSamples {
+    let ramp = ColorRamp::from([SOURCE, SOURCE]);
+    let centre = Offset::new(f64::from(SIDE) / 2.0, f64::from(SIDE) / 2.0);
+    let shader = match kind {
+        GradientKind::Linear => Shader::LinearGradient {
+            from: Offset::new(0.0, 0.0),
+            to: Offset::new(f64::from(SIDE), 0.0),
+            ramp,
+            tile_mode: TileMode::Clamp,
+        },
+        GradientKind::Radial => Shader::RadialGradient {
+            center: centre,
+            radius: f64::from(SIDE),
+            ramp,
+            tile_mode: TileMode::Clamp,
+            focal: None,
+            focal_radius: None,
+        },
+        GradientKind::Sweep => Shader::SweepGradient {
+            center: centre,
+            ramp,
+            tile_mode: TileMode::Clamp,
+            start_angle: 0.0,
+            end_angle: f64::from(std::f32::consts::TAU),
+        },
+    };
+    try_blend_through_an_anti_aliased_clip(renderer, clip, mode, Some(shader))
         .expect("the admitted capture must rasterize the scene")
 }
 
 fn try_blend_through_an_anti_aliased_clip(
     renderer: &HeadlessRenderer,
+    clip: EdgeClip,
     mode: BlendMode,
+    shader: Option<Shader>,
 ) -> crate::Result<EdgeSamples> {
+    let mut source = Paint::fill(SOURCE)
+        .with_anti_alias(false)
+        .with_blend_mode(mode);
+    if let Some(shader) = shader {
+        // `Paint::color` alpha scales its gradient stops; an opaque paint
+        // draws the `[SOURCE, SOURCE]` gradient at `SOURCE`.
+        source.color = Color::WHITE;
+        source = source.with_shader(shader);
+    }
     let full_surface = Rect::from_xywh(0.0, 0.0, f64::from(SIDE as f32), f64::from(SIDE as f32));
+    let edge = RRect::from_rect_circular(
+        Rect::from_xywh(
+            f64::from(CLIP_LEFT),
+            f64::from(CLIP_TOP),
+            f64::from(CLIP_WIDTH),
+            f64::from(CLIP_HEIGHT),
+        ),
+        f64::from(CLIP_RADIUS),
+    );
 
     let tree = {
         let mut builder = SceneBuilder::new();
@@ -99,25 +178,11 @@ fn try_blend_through_an_anti_aliased_clip(
             &Paint::fill(DESTINATION).with_anti_alias(false),
         );
         canvas.save();
-        canvas.clip_rrect_with(
-            RRect::from_rect_circular(
-                Rect::from_xywh(
-                    f64::from(CLIP_LEFT),
-                    f64::from(CLIP_TOP),
-                    f64::from(CLIP_WIDTH),
-                    f64::from(CLIP_HEIGHT),
-                ),
-                f64::from(CLIP_RADIUS),
-            ),
-            ClipOp::Intersect,
-            Clip::AntiAlias,
-        );
-        canvas.draw_rect(
-            full_surface,
-            &Paint::fill(SOURCE)
-                .with_anti_alias(false)
-                .with_blend_mode(mode),
-        );
+        if clip == EdgeClip::Mask {
+            canvas.clip_rrect_with(edge.inflate(6.0), ClipOp::Intersect, Clip::AntiAlias);
+        }
+        canvas.clip_rrect_with(edge, ClipOp::Intersect, Clip::AntiAlias);
+        canvas.draw_rect(full_surface, &source);
         canvas.restore();
         builder.add_picture(canvas.finish());
         builder.build()
@@ -143,6 +208,7 @@ fn coverage_folded(mode: BlendMode, coverage: f32) -> [f32; 4] {
 
 /// The whole contract for one blend mode, asserted against both devices.
 fn assert_partial_coverage_feathers(
+    clip: EdgeClip,
     mode: BlendMode,
     feathering: &HeadlessRenderer,
     folded: &HeadlessRenderer,
@@ -152,7 +218,7 @@ fn assert_partial_coverage_feathers(
     assert_ne!(
         to_rgba8(feathered_fringe),
         to_rgba8(folded_fringe),
-        "{mode:?}: the corrected and folded predictions agree at coverage \
+        "{mode:?} under {clip:?}: the corrected and folded predictions agree at coverage \
          {FRINGE_COVERAGE}, so this scene cannot tell them apart — pick a source \
          colour, destination, or coverage that separates them before trusting a \
          pass here"
@@ -161,7 +227,7 @@ fn assert_partial_coverage_feathers(
     let untouched_destination = premultiplied(DESTINATION, 1.0);
     let at_full_coverage = coverage_correct(mode, 1.0);
 
-    let portable_samples = blend_through_an_anti_aliased_clip(folded, mode);
+    let portable_samples = blend_through_an_anti_aliased_clip(folded, clip, mode);
     assert_pixel(
         portable_samples.outside_the_clip,
         untouched_destination,
@@ -181,17 +247,17 @@ fn assert_partial_coverage_feathers(
         return;
     }
 
-    let feathered_samples = blend_through_an_anti_aliased_clip(feathering, mode);
+    let feathered_samples = blend_through_an_anti_aliased_clip(feathering, clip, mode);
     assert_pixel(
         feathered_samples.outside_the_clip,
         untouched_destination,
-        &format!("{mode:?}, outside the clip"),
+        &format!("{mode:?} under {clip:?}, outside the clip"),
     );
     assert_pixel(
         feathered_samples.fully_covered,
         at_full_coverage,
         &format!(
-            "{mode:?}, fully covered: the correction must not change a pixel the \
+            "{mode:?} under {clip:?}, fully covered: the correction must not change a pixel the \
              clip admits whole"
         ),
     );
@@ -199,7 +265,7 @@ fn assert_partial_coverage_feathers(
         feathered_samples.partially_covered,
         feathered_fringe,
         &format!(
-            "{mode:?}, partially covered: the pixel must read as the mode applied \
+            "{mode:?} under {clip:?}, partially covered: the pixel must read as the mode applied \
              at full strength and then mixed with the untouched destination by \
              coverage {FRINGE_COVERAGE}"
         ),
@@ -224,15 +290,87 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
         BlendMode::DstAtop,
         BlendMode::Modulate,
     ] {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            assert_partial_coverage_feathers(mode, feathering, folded);
-        }))
-        .is_err()
-        {
-            failures.push(mode);
+        for clip in EdgeClip::ALL {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                assert_partial_coverage_feathers(clip, mode, feathering, folded);
+            }))
+            .is_err()
+            {
+                failures.push((mode, clip));
+            }
         }
     }
     assert!(failures.is_empty(), "coverage modes failed: {failures:?}");
+}
+
+/// Each mode a device with a second blend source draws in place (ADR-0527 §1) reads back
+/// as the coverage-correct definition at every sampled coverage, on that device and on one
+/// without the feature.
+///
+/// Under the clip's partial coverage a shape and a gradient of each kind take the weighted
+/// pipeline of the mode's source factor where it has one, so the mode a batch's uniform or an
+/// instance's flags carry is read back, and a pipeline of one source where the coverage folds
+/// into the colour. `Plus`, whose clamp no blend factor undoes, composites through the portable
+/// path on both devices.
+///
+/// Red-check: take the coverage out of a mode's weight in `fragment_weighted.wgsl`.
+fn every_mode_drawn_in_place_matches_the_coverage_correct_definition(
+    native: &HeadlessRenderer,
+    portable: &HeadlessRenderer,
+) {
+    if !native.supports_dual_source_blending() {
+        eprintln!("skipping: this adapter does not expose DUAL_SOURCE_BLENDING");
+        return;
+    }
+    let mut failures = Vec::new();
+    let fills = [
+        None,
+        Some(GradientKind::Linear),
+        Some(GradientKind::Radial),
+        Some(GradientKind::Sweep),
+    ];
+    for mode in flui_painting::testing::EVERY_BLEND_MODE
+        .iter()
+        .copied()
+        .filter(|mode| BlendSources::Two.draws_in_place(*mode))
+    {
+        for (device, renderer) in [("two sources", native), ("one source", portable)] {
+            for (clip, fill) in EdgeClip::ALL
+                .into_iter()
+                .flat_map(|clip| fills.map(|fill| (clip, fill)))
+            {
+                let samples = match fill {
+                    None => blend_through_an_anti_aliased_clip(renderer, clip, mode),
+                    Some(kind) => gradient_through_an_anti_aliased_clip(renderer, clip, mode, kind),
+                };
+                if std::panic::catch_unwind(|| {
+                    assert_pixel(
+                        samples.outside_the_clip,
+                        coverage_correct(mode, 0.0),
+                        "outside the clip",
+                    );
+                    assert_pixel(
+                        samples.partially_covered,
+                        coverage_correct(mode, FRINGE_COVERAGE),
+                        "partially covered",
+                    );
+                    assert_pixel(
+                        samples.fully_covered,
+                        coverage_correct(mode, 1.0),
+                        "fully covered",
+                    );
+                })
+                .is_err()
+                {
+                    failures.push((mode, clip, device, fill));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "modes drawn in place failed: {failures:?}"
+    );
 }
 
 /// `DstOut` is the erase-by-alpha mode one would expect to break alongside
@@ -240,12 +378,10 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
 /// on its own.
 ///
 /// The assertion is that the two devices agree pixel-for-pixel, rather than a
-/// predicted value, because `DstOut` is tile-safe and therefore renders through
-/// the SSAA tile path (`pipelines::variants::is_ssaa_eligible`), whose 2× supersampled
-/// edge reports a different coverage for the same column than the tessellated
-/// path does. Predicting that number would pin this test to the SSAA sample
-/// grid; agreeing across devices pins what actually matters — that nothing in
-/// this change reached a mode it was not meant to.
+/// predicted value, because the four-sample pass a tessellated `DstOut` edge
+/// draws in gives it a coverage a prediction would pin to the sample pattern;
+/// agreeing across devices pins what matters, that a mode's coverage does
+/// not depend on dual-source blending.
 fn dst_out_renders_the_same_with_and_without_a_second_blend_source(
     feathering: &HeadlessRenderer,
     folded: &HeadlessRenderer,
@@ -255,34 +391,37 @@ fn dst_out_renders_the_same_with_and_without_a_second_blend_source(
         return;
     }
 
-    let feathered_samples = blend_through_an_anti_aliased_clip(feathering, BlendMode::DstOut);
-    let folded_samples = blend_through_an_anti_aliased_clip(folded, BlendMode::DstOut);
+    for clip in EdgeClip::ALL {
+        let feathered_samples =
+            blend_through_an_anti_aliased_clip(feathering, clip, BlendMode::DstOut);
+        let folded_samples = blend_through_an_anti_aliased_clip(folded, clip, BlendMode::DstOut);
 
-    // Premise: the sampled column really is a partially covered one. Between
-    // the untouched destination and the mode at full strength, and equal to
-    // neither — otherwise the equality below would hold trivially.
-    let untouched = to_rgba8(premultiplied(DESTINATION, 1.0));
-    let at_full_coverage = to_rgba8(coverage_correct(BlendMode::DstOut, 1.0));
-    let fringe = feathered_samples.partially_covered;
-    assert!(
-        (at_full_coverage[0]..untouched[0]).contains(&fringe[0]),
-        "premise: the sampled column must be partially covered — expected a red \
+        // Premise: the sampled column really is a partially covered one. Between
+        // the untouched destination and the mode at full strength, and equal to
+        // neither: otherwise the equality below would hold trivially.
+        let untouched = to_rgba8(premultiplied(DESTINATION, 1.0));
+        let at_full_coverage = to_rgba8(coverage_correct(BlendMode::DstOut, 1.0));
+        let fringe = feathered_samples.partially_covered;
+        assert!(
+            (at_full_coverage[0]..untouched[0]).contains(&fringe[0]),
+            "premise, {clip:?}: the sampled column must be partially covered, expected a red \
          channel strictly between {} (full strength) and {} (untouched), got {}",
-        at_full_coverage[0],
-        untouched[0],
-        fringe[0],
-    );
+            at_full_coverage[0],
+            untouched[0],
+            fringe[0],
+        );
 
-    assert_eq!(
-        feathered_samples.partially_covered, folded_samples.partially_covered,
-        "DstOut's destination factor already absorbs 1 - coverage, so a second \
+        assert_eq!(
+            feathered_samples.partially_covered, folded_samples.partially_covered,
+            "{clip:?}: DstOut's destination factor already absorbs 1 - coverage, so a second \
          blend source must not reach it: correcting it would apply the \
          correction twice"
-    );
-    assert_eq!(
-        feathered_samples.fully_covered, folded_samples.fully_covered,
-        "DstOut at full coverage must be untouched by this change"
-    );
+        );
+        assert_eq!(
+            feathered_samples.fully_covered, folded_samples.fully_covered,
+            "{clip:?}: DstOut at full coverage must be untouched by a second blend source"
+        );
+    }
 }
 
 /// Independent coverage survives transparent source paint and sequential operations.
@@ -401,8 +540,7 @@ fn portable_fractional_src_gradient_preserves_destination(
             .with_shader(Shader::LinearGradient {
                 from: Offset::new(0.0, 0.0),
                 to: Offset::new(0.0, 8.0),
-                colors: vec![Color::rgba(255, 0, 0, 0), Color::rgba(255, 0, 0, 255)],
-                stops: Some(vec![0.0, 1.0]),
+                ramp: straight_srgb([Color::rgba(255, 0, 0, 0), Color::rgba(255, 0, 0, 255)]),
                 tile_mode: TileMode::Clamp,
             }),
     );
@@ -441,29 +579,25 @@ fn portable_intrinsic_gradient_clear_ignores_source_alpha(
                 Clip::HardEdge,
             );
         }
-        let colors = vec![color, color];
-        let stops = Some(vec![0.0, 1.0]);
+        let ramp = ColorRamp::from([color, color]);
         let shader = match family {
             0 => Shader::LinearGradient {
                 from: Offset::ZERO,
                 to: Offset::new(16.0, 0.0),
-                colors,
-                stops,
+                ramp,
                 tile_mode: TileMode::Clamp,
             },
             1 => Shader::RadialGradient {
                 center: Offset::new(8.0, 8.0),
                 radius: 16.0,
-                colors,
-                stops,
+                ramp,
                 tile_mode: TileMode::Clamp,
                 focal: None,
                 focal_radius: None,
             },
             _ => Shader::SweepGradient {
                 center: Offset::new(8.0, 8.0),
-                colors,
-                stops,
+                ramp,
                 tile_mode: TileMode::Clamp,
                 start_angle: 0.0,
                 end_angle: std::f64::consts::TAU,
@@ -531,81 +665,6 @@ fn portable_intrinsic_gradient_clear_ignores_source_alpha(
     }
 }
 
-/// SSAA must clamp Plus at full strength before resolving geometric coverage.
-fn ssaa_saturated_plus_clamps_before_coverage(
-    renderer: &HeadlessRenderer,
-    _portable: &HeadlessRenderer,
-) {
-    let render = |mode, source, destination| {
-        let mut canvas = Canvas::new();
-        canvas.draw_rect(
-            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-            &Paint::fill(destination).with_anti_alias(false),
-        );
-        // Invisible AA paths must not prevent the following visible operation
-        // or a subsequent frame, including paths exactly at the target edge.
-        for (x, y) in [
-            (80.0, 8.0),
-            (8.0, 80.0),
-            (64.0, 8.0),
-            (8.0, 64.0),
-            (-80.0, 8.0),
-            (8.0, -80.0),
-        ] {
-            let mut outside = flui_painting::paint::Path::new();
-            outside.add_rect(Rect::from_xywh(x, y, 32.0, 32.0));
-            canvas.draw_path(
-                &outside,
-                &Paint::fill(source)
-                    .with_anti_alias(true)
-                    .with_blend_mode(mode),
-            );
-        }
-        let mut path = flui_painting::paint::Path::new();
-        path.add_rect(Rect::from_xywh(8.5, 8.0, 47.0, 48.0));
-        canvas.draw_path(
-            &path,
-            &Paint::fill(source)
-                .with_anti_alias(true)
-                .with_blend_mode(mode),
-        );
-        let mut builder = SceneBuilder::new();
-        builder.add_picture(canvas.finish());
-        renderer
-            .render_scene(&builder.build(), (64, 64))
-            .expect("SSAA Plus witness render")
-    };
-    let reference = render(BlendMode::SrcOver, Color::BLACK, Color::WHITE);
-    let plus = render(
-        BlendMode::Plus,
-        Color::rgb(204, 204, 204),
-        Color::rgb(204, 204, 204),
-    );
-    #[cfg(feature = "testing")]
-    crate::tests::readback_dump::dump_rgba_png("portable-plus-ssaa", 64, 64, &plus);
-    let offset = (32 * 64 + 8) * 4;
-    let coverage = 1.0 - f32::from(reference[offset]) / 255.0;
-    assert!(
-        (0.2..0.8).contains(&coverage),
-        "SSAA edge must be fractional: {coverage}"
-    );
-    let actual = plus[offset..offset + 4].try_into().expect("RGBA pixel");
-    assert_pixel(
-        actual,
-        [
-            0.8 + 0.2 * coverage,
-            0.8 + 0.2 * coverage,
-            0.8 + 0.2 * coverage,
-            1.0,
-        ],
-        "SSAA saturated Plus fringe",
-    );
-    for (x, expected) in [(2, [204, 204, 204, 255]), (32, [255; 4])] {
-        let offset = (32 * 64 + x) * 4;
-        assert_eq!(&plus[offset..offset + 4], &expected);
-    }
-}
-
 /// Two cropped gradient operations keep their order around an ordinary draw.
 fn cropped_gradient_clear_runs_preserve_barrier_and_order(
     _native: &HeadlessRenderer,
@@ -624,8 +683,7 @@ fn cropped_gradient_clear_runs_preserve_barrier_and_order(
         .with_shader(Shader::LinearGradient {
             from: Offset::ZERO,
             to: Offset::new(32.0, 0.0),
-            colors: vec![Color::rgba(0, 0, 0, 0), Color::rgba(0, 0, 0, 0)],
-            stops: Some(vec![0.0, 1.0]),
+            ramp: ColorRamp::from([Color::rgba(0, 0, 0, 0), Color::rgba(0, 0, 0, 0)]),
             tile_mode: TileMode::Clamp,
         });
     let bounds = RRect::from_rect_circular(Rect::from_xywh(2.5, 2.0, 20.0, 28.0), 1.0);
@@ -668,30 +726,26 @@ fn cropped_fragment_clip_origin_matches_attachment(
     portable: &HeadlessRenderer,
 ) {
     let color = Color::rgba(0, 0, 255, 128);
-    let colors = vec![color, color];
-    let stops = Some(vec![0.0, 1.0]);
+    let ramp = ColorRamp::from([color, color]);
     let shaders = [
         None,
         Some(Shader::LinearGradient {
             from: Offset::ZERO,
             to: Offset::new(32.0, 0.0),
-            colors: colors.clone(),
-            stops: stops.clone(),
+            ramp: ramp.clone(),
             tile_mode: TileMode::Clamp,
         }),
         Some(Shader::RadialGradient {
             center: Offset::new(16.0, 16.0),
             radius: 32.0,
-            colors: colors.clone(),
-            stops: stops.clone(),
+            ramp: ramp.clone(),
             tile_mode: TileMode::Clamp,
             focal: None,
             focal_radius: None,
         }),
         Some(Shader::SweepGradient {
             center: Offset::new(16.0, 16.0),
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
             start_angle: 0.0,
             end_angle: std::f64::consts::TAU,
@@ -713,7 +767,10 @@ fn cropped_fragment_clip_origin_matches_attachment(
             .with_anti_alias(false)
             .with_blend_mode(BlendMode::Src);
         let bounds = if let Some(shader) = shader {
+            // The paint's alpha scales its shader: an opaque paint draws the
+            // gradient's `color` as the solid family draws it.
             paint = paint.with_shader(shader);
+            paint.color = Color::WHITE;
             Rect::from_xywh(9.0, 7.0, 12.0, 12.0)
         } else {
             Rect::from_xywh(10.0, 8.0, 10.0, 10.0)
@@ -744,62 +801,59 @@ fn cropped_fragment_clip_origin_matches_attachment(
     }
 }
 
-/// Translucent destination alpha discriminates destination-dependent factors.
-fn portable_porter_duff_translucent_destination(
-    _native: &HeadlessRenderer,
+/// Over a destination of alpha one half, which tells a factor of the destination's alpha from
+/// one, a partly covered pixel holds the mode at full strength mixed with what was there by its
+/// coverage: on a device that blends from two sources and on one that does not.
+///
+/// Red-check: draw `SourceFactor::DestinationAlpha` with the state of `SourceFactor::One`.
+fn a_fringe_over_a_translucent_destination_is_mixed_by_its_coverage(
+    native: &HeadlessRenderer,
     portable: &HeadlessRenderer,
 ) {
     let destination = Color::rgba(200, 120, 60, 128);
     let source = Color::rgba(30, 220, 80, 128);
     let mut failures = Vec::new();
-    for mode in [
-        BlendMode::Clear,
-        BlendMode::Src,
-        BlendMode::SrcIn,
-        BlendMode::SrcOut,
-        BlendMode::DstIn,
-        BlendMode::DstAtop,
-        BlendMode::Modulate,
-    ] {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let full = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
-            let mut canvas = Canvas::new();
-            off_the_grid(&mut canvas);
-            canvas.draw_rect(
-                full,
-                &Paint::fill(Color::rgba(0, 0, 0, 0))
-                    .with_anti_alias(false)
-                    .with_blend_mode(BlendMode::Clear),
-            );
-            canvas.draw_rect(full, &Paint::fill(destination).with_anti_alias(false));
-            canvas.clip_rect_with(
-                Rect::from_xywh(2.5, 0.0, 5.5, 8.0),
-                ClipOp::Intersect,
-                Clip::AntiAlias,
-            );
-            canvas.draw_rect(
-                full,
-                &Paint::fill(source)
-                    .with_anti_alias(false)
-                    .with_blend_mode(mode),
-            );
-            let mut builder = SceneBuilder::new();
-            builder.add_picture(canvas.finish());
-            let pixels = portable
-                .render_scene(&builder.build(), (8, 8))
+    for mode in flui_painting::testing::EVERY_BLEND_MODE
+        .iter()
+        .copied()
+        .filter(|mode| BlendSources::Two.draws_in_place(*mode))
+    {
+        let full = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
+        let mut canvas = Canvas::new();
+        off_the_grid(&mut canvas);
+        canvas.draw_rect(
+            full,
+            &Paint::fill(Color::rgba(0, 0, 0, 0))
+                .with_anti_alias(false)
+                .with_blend_mode(BlendMode::Clear),
+        );
+        canvas.draw_rect(full, &Paint::fill(destination).with_anti_alias(false));
+        canvas.clip_rect_with(
+            Rect::from_xywh(2.5, 0.0, 5.5, 8.0),
+            ClipOp::Intersect,
+            Clip::AntiAlias,
+        );
+        canvas.draw_rect(
+            full,
+            &Paint::fill(source)
+                .with_anti_alias(false)
+                .with_blend_mode(mode),
+        );
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        let scene = builder.build();
+        for (device, renderer) in [("two sources", native), ("one source", portable)] {
+            let pixels = renderer
+                .render_scene(&scene, (8, 8))
                 .expect("translucent destination render");
             for (x, coverage) in [(0usize, 0.0), (2, 0.5), (4, 1.0)] {
                 let offset = (4 * 8 + x) * 4;
                 let actual = pixels[offset..offset + 4].try_into().expect("RGBA pixel");
-                assert_pixel(
-                    actual,
-                    coverage_correct_for(mode, source, destination, coverage),
-                    &format!("{mode:?} translucent destination C={coverage}"),
-                );
+                let expected = coverage_correct_for(mode, source, destination, coverage);
+                if std::panic::catch_unwind(|| assert_pixel(actual, expected, "")).is_err() {
+                    failures.push((mode, device, coverage, actual, to_rgba8(expected)));
+                }
             }
-        }));
-        if result.is_err() {
-            failures.push(mode);
         }
     }
     assert!(
@@ -820,8 +874,12 @@ fn coverage_blend_reads_back_as_specified() {
     type CoverageCase = fn(&HeadlessRenderer, &HeadlessRenderer);
     let cases: [(&str, CoverageCase); 9] = [
         (
+            "folded Porter-Duff modes",
+            every_mode_drawn_in_place_matches_the_coverage_correct_definition,
+        ),
+        (
             "translucent destination Porter-Duff",
-            portable_porter_duff_translucent_destination,
+            a_fringe_over_a_translucent_destination_is_mixed_by_its_coverage,
         ),
         (
             "cropped fragment clip origin",
@@ -830,10 +888,6 @@ fn coverage_blend_reads_back_as_specified() {
         (
             "cropped gradient ordering",
             cropped_gradient_clear_runs_preserve_barrier_and_order,
-        ),
-        (
-            "SSAA saturated Plus",
-            ssaa_saturated_plus_clamps_before_coverage,
         ),
         (
             "intrinsic gradient transparent Clear",

@@ -212,7 +212,15 @@ mutants() {
   # heli schedules the run on a shared host; a host without it (a cloud session) runs cargo directly.
   local scheduler=()
   if cargo heli --version >/dev/null 2>&1; then scheduler=(cargo heli --output full exec --); fi
-  (cd "$tree" && ${scheduler[@]+"${scheduler[@]}"} \
+  # cargo-gamma asks rustc which `cfg`s are set, and rustc does not know those a build script sets:
+  # it takes a module behind one for code the build leaves out and says nothing of its lines. They
+  # are set for it here: those of a debug build (flui-app's build.rs), and on Linux those of its
+  # hosts (flui-native's).
+  local flags="${RUSTFLAGS:-} --cfg driver_agent --cfg native_journal"
+  if [ "$(uname -s)" = Linux ]; then
+    flags="$flags --cfg linux_host --cfg wayland_host --cfg x11_host --cfg native_loop"
+  fi
+  (cd "$tree" && RUSTFLAGS="$flags" ${scheduler[@]+"${scheduler[@]}"} \
       cargo gamma run --workspace --in-diff change.diff ${judges[@]+"${judges[@]}"} ${test_packages[@]+"${test_packages[@]}"}) > "$log" 2>&1 || status=$?
   echo "The whole change's \`src/\` lines, in \`$tree\` (review-before-merge's \`mutants\`); the log is \`$log\`."
   echo

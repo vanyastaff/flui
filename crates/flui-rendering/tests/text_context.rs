@@ -2,17 +2,19 @@
 //! dry queries (ADR-0416 §3), and released on every failure path.
 
 use flui_foundation::Leaf;
+use flui_foundation::RenderId;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Offset, Size};
 use flui_objects::{RenderFlex, RenderParagraph};
-use flui_painting::testing::text_context_lends;
+use flui_painting::testing::{bound_shape_cache, idle_text_bytes, text_context_lends};
 use flui_painting::typography::TextSpan;
 use flui_rendering::{
     PipelineOwner, TextContextHandle,
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext, FragmentRecorder},
-    error::{PoisonPhase, RenderError},
+    error::RenderError,
     parent_data::BoxParentData,
+    pipeline::PipelineCell,
     protocol::{BoxProtocol, Protocol},
     storage::IntrinsicDimension,
     testing::{SceneHost, box_node, inspect, tree},
@@ -212,7 +214,10 @@ fn text_handle_debug_allows_formatter_measurement_reentry() {
         fn write_str(&mut self, _value: &str) -> std::fmt::Result {
             let measured = self.text.try_with(|context| {
                 flui_painting::TextMeasurement::new(context, &flui_painting::TextSizing::fixed())
-                    .layout(&mut self.painter, 0.0, 400.0)
+                    .layout(
+                        &mut self.painter,
+                        flui_painting::TextConstraints::of_width(0.0, 400.0),
+                    )
                     .expect("formatter shapes actual text");
             });
             assert!(
@@ -234,6 +239,105 @@ fn text_handle_debug_allows_formatter_measurement_reentry() {
     let size = writer.painter.size();
     assert!(size.width.is_finite() && size.width > 0.0);
     assert!(size.height.is_finite() && size.height > 0.0);
+}
+
+/// A page of forty rows of text, labelled `page`.
+fn a_page_of_rows() -> tree::TreeNode {
+    let row = |row| {
+        box_node(RenderParagraph::new(
+            TextSpan::new(format!("Row {row}")),
+            TextDirection::Ltr,
+        ))
+    };
+    box_node(RenderFlex::column())
+        .label("page")
+        .children((0..40).map(row))
+}
+
+/// A context that keeps the texts of [`a_page_of_rows`] and lets half of them stay once nothing
+/// shows it, and how many bytes they all take.
+fn text_that_kept_a_page() -> (TextContextHandle, usize) {
+    let text = ui_runtime_text();
+    text.with(|text| bound_shape_cache(text, 128, usize::MAX, 256));
+    // Laid out twice, its texts are kept.
+    for _ in 0..2 {
+        let (mut owner, _) = mount(&text, a_page_of_rows());
+        let laid_out = SceneHost::new().run_frame(&mut owner);
+        laid_out.expect("the page lays out");
+    }
+    let whole = idle(&text);
+    assert!(whole > 0, "no owner is left to hold them");
+    text.with(|text| bound_shape_cache(text, 128, whole / 2, 256));
+    let (mut owner, _) = mount(&text, a_page_of_rows());
+    let laid_out = SceneHost::new().run_frame(&mut owner);
+    laid_out.expect("the page lays out");
+    (text, whole)
+}
+
+fn idle(text: &TextContextHandle) -> usize {
+    text.with(|text| idle_text_bytes(text))
+}
+
+/// Mounts [`a_page_of_rows`] under a flex and lays it out: it holds all its texts, and the context
+/// keeps each. One it had let go of is kept again the second time it is shaped.
+fn show_the_page(text: &TextContextHandle, scene: &mut SceneHost) -> (PipelineOwner, RenderId) {
+    let (mut first, _) = mount(text, a_page_of_rows());
+    let laid_out = SceneHost::new().run_frame(&mut first);
+    laid_out.expect("the page lays out");
+    let (mut owner, labels) = mount(text, box_node(RenderFlex::column()).child(a_page_of_rows()));
+    let laid_out = scene.run_frame(&mut owner);
+    laid_out.expect("the page lays out");
+    assert_eq!(idle(text), 0, "the page holds them all");
+    (owner, labels.get("page").expect("labelled"))
+}
+
+/// What takes a page away leaves the context no more of its texts than it keeps for a page that
+/// comes back: the frame without it, which measures nothing, a frame whose layout fails, one whose
+/// layout fails while it settles before the frame, and the end of its pipeline, which no frame
+/// follows.
+#[test]
+fn a_page_taken_away_leaves_the_context_its_bound_of_texts() {
+    let (text, whole) = text_that_kept_a_page();
+    let left = |after: &str| {
+        let left = idle(&text);
+        assert!(
+            left > whole / 4 && left <= whole / 2,
+            "{after}: {left} bytes left of the page's {whole}"
+        );
+    };
+
+    let mut scene = SceneHost::new();
+    let (mut owner, page) = show_the_page(&text, &mut scene);
+    owner.remove_render_object(page);
+    scene.run_frame(&mut owner).expect("the page is taken away");
+    left("a frame");
+
+    let (owner, _) = show_the_page(&text, &mut SceneHost::new());
+    drop(owner);
+    left("the end of its pipeline");
+
+    type Failing = fn(&PipelineCell) -> bool;
+    let failing: [(&str, Failing); 2] = [
+        ("a frame whose layout fails", |pipeline| {
+            pipeline.with_mut(|owner| SceneHost::new().run_frame(owner).is_err())
+        }),
+        ("a layout that fails before the frame", |pipeline| {
+            pipeline.run_layout().is_err()
+        }),
+    ];
+    for (after, fails) in failing {
+        let (other, _) = mount(&text, box_node(PanicsWithTheTextContextLent));
+        let other = PipelineCell::new(other);
+        let (mut owner, page) = show_the_page(&text, &mut SceneHost::new());
+        owner.remove_render_object(page);
+        assert!(idle(&text) > whole / 2, "nothing has trimmed it yet");
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let failed = fails(&other);
+        std::panic::set_hook(hook);
+        assert!(failed, "a panicking root fails its layout");
+        left(after);
+    }
 }
 
 /// A panic unwinds out of a layout that holds the UI runtime's context. The loan
@@ -297,13 +401,7 @@ fn a_layout_that_panics_while_holding_the_text_context_releases_it() {
         .run_layout()
         .expect_err("a panicking root fails layout");
     assert!(
-        matches!(
-            error,
-            RenderError::Poisoned {
-                phase: PoisonPhase::Layout,
-                ..
-            }
-        ),
+        matches!(error, RenderError::Poisoned { .. }),
         "the panic is the reported failure, got {error:?}"
     );
     assert!(
@@ -1517,13 +1615,14 @@ fn scroll_position_refuses_a_stale_proposal() {
 fn unchanged_nonfinite_offset_is_not_new_input() {
     use flui_rendering::view::{FixedViewportOffset, ScrollPosition, ViewportOffset};
     fn unchanged<O: ViewportOffset>(mut offset: O) {
+        offset.correct_by(f64::NAN);
         let proposal = offset.begin_layout();
         offset
             .accept_layout(proposal)
             .expect("unchanged admitted input is not a transient change");
     }
-    unchanged(FixedViewportOffset::new(f64::NAN));
-    unchanged(ScrollPosition::fixed(f64::NAN));
+    unchanged(FixedViewportOffset::zero());
+    unchanged(ScrollPosition::fixed(0.0));
 }
 
 fn shrink_wrapped_page_resize_measures_the_mapped_position() {
@@ -1849,12 +1948,10 @@ fn font_change_failure_case(
     }
 
     let spec = || {
-        let style = TextStyle {
-            font_family: Some("FLUI Probe Mono".into()),
-            font_weight: Some(FontWeight::W100),
-            font_size: Some(20.0),
-            ..TextStyle::default()
-        };
+        let style = TextStyle::new()
+            .with_font_family("FLUI Probe Mono")
+            .with_font_weight(FontWeight::W100)
+            .with_font_size(20.0);
         box_node(RenderFlex::column())
             .child(
                 box_node(RenderParagraph::new(

@@ -13,6 +13,15 @@
 //! reads and injects faults into. [`HeadlessRunHandle::join`] tears the loop
 //! down as the end of [`Application::run`] does and reports how it ended.
 //!
+//! The run's text shapes over the bundled faces and those registered: the
+//! host's fonts, which a desktop application loads on a thread of its own, are
+//! left out, so no frame of the test waits on that thread and no text measures
+//! by the machine it runs on. The font collection is the thread's. A later run
+//! on the thread has the faces an earlier one registered, and an application
+//! that runs on it after a headless run has no host fonts either. A headless
+//! run started after such an application keeps the host faces it loaded, and
+//! takes those its font thread is still loading.
+//!
 //! One run at a time per thread: the runner keeps its loop in thread-local
 //! state, as it does on a desktop.
 
@@ -22,21 +31,24 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_native::testing::{
-    HeadlessExitReevaluation, HeadlessHostEvents, HeadlessHostWindow, HeadlessOpenWindows,
-    HeadlessOwnerTurns, HeadlessPlatform,
+    HeadlessExitReevaluation, HeadlessHostEvents, HeadlessOpenWindows, HeadlessOwnerTurns,
 };
 use flui_platform::{SessionEndAnswer, SessionEndPhase};
 use flui_view::View;
 
 use crate::app::application::{DesktopRun, StartupWindow};
 use crate::app::runner::{
-    RasterFactory, StandInRenderers, StartedLoop, loop_turn_deadline, loop_wake_deadline,
-    start_loop,
+    RasterFactory, StandInRenderers, StartedLoop, forget_unreported_panic, loop_turn_deadline,
+    loop_wake_deadline, start_loop,
 };
 use crate::app::{AppHandle, Application, LaunchError};
 
 pub use crate::app::runner::{StandInRenderer, TeardownStep};
 
+mod app_run;
+pub use app_run::AppRun;
+/// The platform an application under test runs on, and a window of it as its user has it.
+pub use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 mod reload;
 pub use reload::{RestartReason, ScriptedOutcome, ScriptedReload};
 
@@ -175,6 +187,7 @@ impl HeadlessRun {
         V: View + Clone + 'static,
         F: FnMut(&AppHandle) -> V + 'static,
     {
+        forget_unreported_panic();
         let turns = platform.owner_turns();
         let host_events = platform.host_events();
         let windows = platform.open_windows();
@@ -280,6 +293,16 @@ impl HeadlessRunHandle {
     pub fn run_owner_turn_at(&self, now: std::time::Instant) {
         self.turns.drive_at(now);
         self.exit_reevaluation.drive();
+    }
+
+    /// Refresh the screen of a run on a platform with
+    /// [paced frames](HeadlessPlatform::with_paced_frames), at `vsync`: each
+    /// window that asked for a frame since the last refresh is given one. On a
+    /// manual clock `vsync` is the time the clock has
+    /// [counted](flui_foundation::ManualClock::elapsed), which event times are
+    /// read on there.
+    pub fn refresh(&self, vsync: flui_platform::EventTime) {
+        self.windows.refresh(vsync);
     }
 
     /// Every window the application holds open, in the order it opened: a

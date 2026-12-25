@@ -3,8 +3,8 @@
 //!
 //! The low-level primitives ([`Viewport`], [`SliverToBoxAdapter`],
 //! [`SliverFixedExtentList`]) compose the cross-protocol box→sliver→box layout
-//! path; [`SingleChildScrollView`] and [`ListView`] are the common user-facing
-//! widgets.
+//! path, and [`ListView`] is the common user-facing widget over it;
+//! [`SingleChildScrollView`] scrolls one box, over a viewport of its own.
 //!
 //! The user-facing views scroll themselves (see [`ScrollView`]): give one a
 //! [`ScrollController`] to read or move its offset, and wrap it in a
@@ -73,6 +73,7 @@ mod sliver_visibility;
 mod snap_trigger;
 mod tree_sliver;
 mod viewport;
+mod way;
 
 pub use anchored_drag::{
     AnchorIntent, AnchoredDrag, AnchoredDragController, AnchoredDragState, AnchorsError,

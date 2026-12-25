@@ -13,7 +13,9 @@ use flui_engine::testing::{
 use flui_engine::wgpu;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Radius, Rect};
 use flui_layer::{BackdropFilterLayer, BackdropGroupKey, Scene, SceneBuilder, TransformLayer};
-use flui_painting::paint::{BlendMode, Clip, ImageFilter, Paint, Path, Shader, TileMode};
+use flui_painting::paint::{
+    BlendMode, Clip, FilterLength, ImageFilter, Paint, Path, Shader, TileMode,
+};
 use flui_painting::{Canvas, styling::Color};
 
 #[cfg(target_os = "windows")]
@@ -112,8 +114,8 @@ fn submit_and_wait(
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
 }
 
-/// Pure-CPU `RenderGraph` lowering, DAG compilation, dead-pass culling, clear
-/// folding, transient aliasing, and `TexturePool` materialize/release on NOOP.
+/// Pure-CPU `RenderGraph` lowering, DAG compilation, dead-pass culling,
+/// transient aliasing, and `TexturePool` materialize/release on NOOP.
 fn bench_render_graph(c: &mut Criterion) {
     let device = noop_device();
     let mut group = c.benchmark_group("render_graph");
@@ -205,7 +207,7 @@ fn bench_clipped_replay(c: &mut Criterion) {
     let grad_paint = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 0.0),
         Offset::new(80.0, 40.0),
-        vec![Color::rgb(240, 80, 90), Color::rgb(90, 120, 240)],
+        [Color::rgb(240, 80, 90), Color::rgb(90, 120, 240)],
     ));
 
     let mut group = c.benchmark_group("clipped_replay");
@@ -283,8 +285,8 @@ fn bench_backdrop_blur(c: &mut Criterion) {
         builder.add_picture(bg.finish());
 
         let filter = ImageFilter::Blur {
-            sigma_x: 8.0,
-            sigma_y: 8.0,
+            sigma_x: FilterLength::new(8.0),
+            sigma_y: FilterLength::new(8.0),
             tile_mode: TileMode::Clamp,
         };
         let group_key = BackdropGroupKey::new();
@@ -345,7 +347,7 @@ fn bench_heavy_mixed_frame(c: &mut Criterion) {
     let grad_paint = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 0.0),
         Offset::new(120.0, 48.0),
-        vec![Color::rgb(80, 200, 140), Color::rgb(60, 120, 220)],
+        [Color::rgb(80, 200, 140), Color::rgb(60, 120, 220)],
     ));
     let stroke_paint = Paint::stroke(Color::rgb(240, 240, 240), 2.0).with_anti_alias(false);
     let mut wave = Path::new();

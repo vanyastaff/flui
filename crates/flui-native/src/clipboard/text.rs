@@ -54,7 +54,7 @@ impl TextForm {
 
     /// The form `name` names; `None` for a form that is not text, or not one
     /// a reader asks for.
-    #[cfg(any(wayland_host, x11_host))]
+    #[cfg(linux_host)]
     pub(crate) fn named(name: &str) -> Option<Self> {
         Self::OFFERED.into_iter().find(|form| {
             // MIME type parameters are case-insensitive, and `utf-8` is
@@ -66,7 +66,7 @@ impl TextForm {
     /// The form a reader asks for among the `offered` names: the first of
     /// [`Self::OFFERED`] that the owner offers; `None` when it offers no
     /// text.
-    #[cfg(any(wayland_host, x11_host))]
+    #[cfg(linux_host)]
     pub(crate) fn preferred<'a>(offered: impl IntoIterator<Item = &'a str>) -> Option<Self> {
         offered
             .into_iter()

@@ -41,7 +41,7 @@ nominal CSS range. No authored span tree is rewritten.
 
 `TextPainter` invalidates its layout cache when the adjustment changes. Its
 `ParagraphSpec` carries the policy into committed layout, intrinsic measurement
-and ellipsis reshaping. Paint, caret, selection and hit queries continue to use
+and the shaping of the ellipsis. Paint, caret, selection and hit queries continue to use
 the layout that produced the glyphs. The authored W100..W900 `FontWeight`
 convenience enum stays unchanged; resolved weights remain continuous.
 

@@ -28,11 +28,11 @@ use std::time::Duration;
 use flui_animation::{
     Animation, AnimationStatus, ConstantAnimation, ProxyAnimation, SharedCurve, StatusObserver,
 };
-use flui_foundation::InputSequenceId;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, DevicePixelRatio, Offset, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver, Subscription};
+use flui_foundation::{CreationSite, InputSequenceId};
 use flui_interaction::haptics::HapticsHandle;
 use flui_platform::HapticFeedback;
 use flui_platform::haptics::{HapticRequest, HapticTiming};
@@ -51,7 +51,7 @@ use super::nested::{
     AnchorSnap, ChainNode, FlingHandoff, FlingStep, NestedScrollConnection, NestedScrollScope,
     Participant, PlaneSource, ScrollCause, ScrollDevice, ScrollEndReason, ScrollStep,
 };
-use super::scroll_owner::{MotionHook, MoveOutcome, ScrollOwner, SharedSnapPolicy};
+use super::scroll_owner::{MotionHook, ScrollOwner, SharedSnapPolicy};
 use super::{ClampingScrollPhysics, ScrollController, Scrollable, SharedScrollPhysics};
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::raw_gesture_detector::ContactAdmission;
@@ -645,6 +645,7 @@ pub struct AnchoredDrag<K> {
     cancelled: Option<Rc<dyn Fn()>>,
     /// `None` inside a widget whose own alternatives perform its outcomes.
     alternatives: Option<GestureAlternatives>,
+    site: CreationSite,
 }
 
 /// What assistive technology sees of an [`AnchoredDrag`].
@@ -691,6 +692,7 @@ impl<K: Copy + Eq + 'static> AnchoredDrag<K> {
     /// Drag `child` along `axis` between `controller`'s anchors, moved
     /// between them without a drag through `alternatives`, whose commands
     /// name [`AnchorIntent`].
+    #[track_caller]
     pub fn new(
         controller: AnchoredDragController<K>,
         axis: Axis,
@@ -705,12 +707,14 @@ impl<K: Copy + Eq + 'static> AnchoredDrag<K> {
             admission: None,
             cancelled: None,
             alternatives: Some(alternatives),
+            site: CreationSite::here(),
         }
     }
 
     /// The drag of a widget that reaches its outcomes by assistive
     /// technology, the keyboard and one pointer itself (a swiped row): no
     /// slider and no alternatives of its own.
+    #[track_caller]
     pub(crate) fn inside(
         controller: AnchoredDragController<K>,
         axis: Axis,
@@ -724,6 +728,7 @@ impl<K: Copy + Eq + 'static> AnchoredDrag<K> {
             admission: None,
             cancelled: None,
             alternatives: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -1034,16 +1039,6 @@ impl<K: Copy + Eq + 'static> AnchoredDragState<K> {
         node
     }
 
-    /// Move to the anchor at `target` for an assistive action.
-    fn assistive_move(slot: &LeafSlot, pipeline: &RefCell<Option<WeakPipelineCell>>, target: f64) {
-        let Some(owner) = slot.owner() else {
-            return;
-        };
-        let ratio = presentation_device_pixel_ratio(pipeline.borrow().as_ref());
-        // The owner ends the move's activity.
-        let _: MoveOutcome = owner.move_to(target, ScrollCause::UserInput, ratio);
-    }
-
     /// `drag` as assistive technology's slider: increment and decrement move
     /// to the next and the previous anchor by offset.
     fn slider(
@@ -1052,7 +1047,6 @@ impl<K: Copy + Eq + 'static> AnchoredDragState<K> {
         assistive: &Assistive<K>,
         drag: BoxedView,
     ) -> BoxedView {
-        let anchors = controller.anchors();
         let semantics = match assistive {
             Assistive::Named { label, describe } => Semantics::new()
                 .label(label)
@@ -1060,22 +1054,19 @@ impl<K: Copy + Eq + 'static> AnchoredDragState<K> {
             Assistive::Unnamed | Assistive::Withheld => Semantics::new(),
         };
         let mut semantics = semantics.container(true).role(SemanticsRole::Slider);
-        let from = anchors
-            .offset(controller.current())
-            .unwrap_or_else(|| controller.offset());
-        if let Some(target) = anchors.after(from) {
-            let slot = Rc::clone(&controller.inner.slot);
-            let pipeline = Rc::clone(&self.pipeline);
-            semantics = semantics.on_increment(move |_ctx| {
-                Self::assistive_move(&slot, &pipeline, target);
-            });
+        let step = |intent| {
+            let action = AnchorAction {
+                controller: controller.clone(),
+                pipeline: Rc::clone(&self.pipeline),
+            };
+            let offered = action.target(intent).is_some();
+            offered.then_some(move |_: &mut EventContext<'_>| action.step(intent))
+        };
+        if let Some(next) = step(AnchorIntent::Next) {
+            semantics = semantics.on_increment(next);
         }
-        if let Some(target) = anchors.before(from) {
-            let slot = Rc::clone(&controller.inner.slot);
-            let pipeline = Rc::clone(&self.pipeline);
-            semantics = semantics.on_decrement(move |_ctx| {
-                Self::assistive_move(&slot, &pipeline, target);
-            });
+        if let Some(previous) = step(AnchorIntent::Previous) {
+            semantics = semantics.on_decrement(previous);
         }
         semantics.child(drag).boxed()
     }
@@ -1120,6 +1111,17 @@ impl<K: Copy + Eq + 'static> AnchorAction<K> {
             AnchorIntent::Previous => anchors.before(from),
         }
     }
+
+    /// Move to that anchor, as the anchors stand now.
+    fn step(&self, intent: AnchorIntent) -> ActionOutcome {
+        let Some((target, owner)) = self.target(intent).zip(self.controller.inner.slot.owner())
+        else {
+            return ActionOutcome::NotPerformed;
+        };
+        let ratio = presentation_device_pixel_ratio(self.pipeline.borrow().as_ref());
+        // The owner ends the move's activity.
+        owner.move_to(target, ScrollCause::UserInput, ratio)
+    }
 }
 
 impl<K: Copy + Eq + 'static> Action<AnchorIntent> for AnchorAction<K> {
@@ -1134,11 +1136,7 @@ impl<K: Copy + Eq + 'static> Action<AnchorIntent> for AnchorAction<K> {
     }
 
     fn invoke(&self, _ctx: &mut EventContext<'_>, intent: &AnchorIntent) -> ActionOutcome {
-        let Some(target) = self.target(*intent) else {
-            return ActionOutcome::NotPerformed;
-        };
-        AnchoredDragState::<K>::assistive_move(&self.controller.inner.slot, &self.pipeline, target);
-        ActionOutcome::Performed
+        self.step(*intent)
     }
 }
 
@@ -1188,6 +1186,10 @@ impl<K: Copy + Eq + 'static> View for AnchoredDrag<K> {
 
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::animated(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

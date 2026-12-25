@@ -6,34 +6,41 @@
 //! `gone`: the connection is not moved to another window.
 //!
 //! A call goes the way [`Driver::call`] sends it, through the session's input policy and lanes.
-//! A call the app's agent left unanswered asks the agent to release the window's held input, and
-//! says whether it answered that it did. A tool on the host that hung is the lane's failure,
-//! answered with its message. An OS lane releases what it pressed on every exit of each send, so
-//! between calls it holds nothing.
+//! A call the app had no time left for, its agent silent or answering `timeout`, asks the agent to
+//! release the window's held input, and says whether it answered that it did. A tool on the host that
+//! hung is the lane's failure, answered with its message. An OS lane releases what it pressed on
+//! every exit of each send, so between calls it holds nothing.
 
 use std::any::{Any, TypeId};
 use std::time::Duration;
 
 use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Performed};
 use flui_protocol::error::HandleKind;
-use flui_protocol::input::ActionSequence;
-use flui_protocol::method::{Addressed, WindowMethod};
+use flui_protocol::input::{ActionSequence, InputParams, InputPolicy};
+use flui_protocol::method::{Addressed, InputPerformActions, Method as _, WindowMethod};
 use flui_protocol::report::{Check, UnpassedCheck};
+use flui_protocol::snapshot::Snapshot;
 use flui_protocol::tree::WindowId;
 use flui_protocol::wait::{Condition, WaitOutcome};
+use serde_json::{Value, json};
 
 use crate::compose;
 use crate::driver::Driver;
 use crate::error::{Awaited, Error, Result};
 
 impl Connection for Driver {
+    fn window(&mut self) -> Result<WindowId, CallError> {
+        self.connection_window()
+            .map_err(|error| call_error(self, None, error))
+    }
+
     fn call<M: WindowMethod>(&mut self, mut params: M::Params) -> Result<M::Output, CallError> {
         let window = self
             .connection_window()
             .map_err(|error| call_error(self, None, error))?;
         params.address(window);
         if let Some(named) = params.window().filter(|named| *named != window) {
-            return Err(CallError::failed(
+            return Err(CallError::Failed(
                 Error::invalid_argument(format!(
                     "the connection drives window {window}, and the call names window {named}"
                 ))
@@ -51,6 +58,11 @@ impl Connection for Driver {
             .map_err(|error| call_error(self, Some(window), error))
     }
 
+    /// The session's own timeout ([`Driver::set_timeout`]).
+    fn expect_limit(&self) -> Duration {
+        self.timeout
+    }
+
     fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
         let window = self
             .connection_window()
@@ -64,6 +76,12 @@ impl Connection for Driver {
     fn now(&self) -> ClockReading {
         // The driver reads no frame number it could hold exact.
         ClockReading::new(self.clock(), self.virtual_clock())
+    }
+
+    /// None of them: a device holds no exact frame to settle or audit at, and its ledger and its
+    /// runtime are the application's own. A test's end there releases the input it held.
+    fn end_checks(&self) -> EndChecks {
+        EndChecks::none()
     }
 
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
@@ -108,13 +126,13 @@ impl Connection for Driver {
     }
 }
 
-/// What a call that failed with `error` answers. A call the app's agent left unanswered releases
-/// the held input of the connection's window, when one was resolved (`window`), and says whether
-/// the agent answered that it did; every other failure, a host tool's timeout included, is
-/// answered as it stands.
+/// What a call that failed with `error` answers. One the app had no time left for, whether its agent
+/// said so or nothing, releases the held input of the connection's window, when one was resolved
+/// (`window`), and says whether the agent answered that it did; every other failure, a host tool's
+/// timeout included, is answered as it stands.
 fn call_error(driver: &mut Driver, window: Option<WindowId>, error: Error) -> CallError {
     if let Error::Timeout {
-        awaited: Awaited::Agent,
+        awaited: Awaited::Agent | Awaited::App,
         ..
     } = error
     {
@@ -124,13 +142,14 @@ fn call_error(driver: &mut Driver, window: Option<WindowId>, error: Error) -> Ca
             released,
         };
     }
-    CallError::failed(error.to_wire())
+    CallError::Failed(error.to_wire())
 }
 
 /// Ask the agent to release the input `window`'s lease holds. A window that closed holds none:
-/// its lease went with it, so the agent's `gone` for it is a release.
+/// its lease went with it, so the agent's `gone` for it is a release. It is asked also when the caller
+/// waits for the driver's calls no longer, since what is held would stay pressed for the next one.
 fn release(driver: &mut Driver, window: WindowId) -> Result<()> {
-    match driver.window(window).release_input() {
+    match driver.outlasting_interrupts(|driver| driver.window(window).release_input()) {
         Ok(_)
         | Err(Error::Gone {
             kind: Some(HandleKind::Window),
@@ -145,7 +164,7 @@ fn release(driver: &mut Driver, window: WindowId) -> Result<()> {
 fn typed_call<M: WindowMethod>(driver: &mut Driver, params: M::Params) -> Result<M::Output> {
     let params: Box<dyn Any> = Box::new(params);
     macro_rules! window_methods {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             $(
                 if TypeId::of::<M>() == TypeId::of::<flui_protocol::method::$ty>() {
                     let params = *params
@@ -162,4 +181,78 @@ fn typed_call<M: WindowMethod>(driver: &mut Driver, params: M::Params) -> Result
     }
     flui_protocol::for_each_window_method!(window_methods);
     panic!("BUG: every window method is a row of the sealed method table")
+}
+
+/// Whether [`call_by_name`] calls `method`.
+pub(crate) fn is_called_by_name(method: &str) -> bool {
+    macro_rules! window_methods {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
+            matches!(method, InputPerformActions::NAME $(| $name)+)
+        };
+    }
+    flui_protocol::for_each_window_method!(window_methods)
+}
+
+/// Call `method` of the protocol, by its name, with `params` as the protocol writes them, in the window
+/// `connection` drives: what a test sends a recorded command by, whose verbs do not say it. `method` is
+/// one of a window, or `input.perform_actions`, whose sequence the connection performs by its input path.
+///
+/// # Errors
+///
+/// As [`Connection::call`]; [`ErrorCode::InvalidArgument`] for a method that is not of a window, and for
+/// parameters it does not read. A field it does not have is passed over, as the protocol does.
+///
+/// [`ErrorCode::InvalidArgument`]: flui_protocol::error::ErrorCode::InvalidArgument
+pub fn call_by_name<C: Connection>(
+    connection: &mut C,
+    method: &str,
+    params: Value,
+) -> Result<Value, CallError> {
+    let refused = |why: String| CallError::Failed(Error::invalid_argument(why).to_wire());
+    let unread = |error| {
+        refused(format!(
+            "the parameters are not those of `{method}`: {error}"
+        ))
+    };
+    let answered = |answer: serde_json::Result<Value>| {
+        answer.map_err(|error| refused(format!("the answer of `{method}` is no JSON: {error}")))
+    };
+    if method == InputPerformActions::NAME {
+        let InputParams {
+            window,
+            actions,
+            via,
+            snapshot,
+            ..
+        } = serde_json::from_value(params).map_err(unread)?;
+        if via.is_some_and(|via| via != InputPolicy::default()) || snapshot != Snapshot::None {
+            return Err(refused(format!(
+                "the connection chooses the path of `{method}`, and reads no tree after it"
+            )));
+        }
+        let driven = connection.window()?;
+        if window != driven {
+            return Err(refused(format!(
+                "the connection drives window {driven}, and the call names window {window}"
+            )));
+        }
+        let performed = connection.perform(&actions)?;
+        return answered(serde_json::to_value(json!({
+            "via": performed.via, "effect": performed.effect, "observed": performed.observed,
+        })));
+    }
+    macro_rules! window_methods {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
+            match method {
+                $($name => {
+                    let params: $params = serde_json::from_value(params).map_err(unread)?;
+                    answered(serde_json::to_value(
+                        connection.call::<flui_protocol::method::$ty>(params)?,
+                    ))
+                })+
+                _ => Err(refused(format!("`{method}` is not a method of a window"))),
+            }
+        };
+    }
+    flui_protocol::for_each_window_method!(window_methods)
 }

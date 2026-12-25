@@ -6,6 +6,7 @@
 //! The headless host's wake cannot fail, so these drive [`Rig`], a runtime of their own whose wake
 //! panics while the test says so.
 
+use flui_foundation::trail::Trail;
 use flui_protocol::session::ClientRole;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -246,7 +247,7 @@ fn a_wake_that_panics_as_a_scroll_step_is_queued_answers_the_search_and_plays_no
         .call::<method::ElementScrollUntilVisible>(until)
         .expect("the inbox has room");
     // Served, held, and its first step queued and played while the wake holds.
-    for _ in 0..3 {
+    for _ in 0..4 {
         rig.frame();
     }
     assert!(until.try_take().is_none(), "the search holds");
@@ -328,7 +329,7 @@ fn a_wake_that_panics_for_one_window_leaves_the_next_windows_waits_answered() {
         .expect("mount the second window");
     let other = rig
         .runtime
-        .dev_agent_window(second)
+        .dev_agent_window(second, &Trail::new())
         .expect("the runtime hosts its second presentation");
     for _ in 0..4 {
         rig.frame();

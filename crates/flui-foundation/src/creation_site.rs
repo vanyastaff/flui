@@ -11,9 +11,11 @@ use std::panic::Location;
 /// Where a value was created.
 ///
 /// Constructors and builders that are the documented way to make a value take
-/// `#[track_caller]` and call [`CreationSite::here`]. A value made by struct literal has
+/// `#[track_caller]` and call [`CreationSite::here`]; so does the `default` of an
+/// `impl Default`. There is no default site: a derived `Default` would make a value that does
+/// not say where it was made, and does not compile. A value with no constructor to call has
 /// [`CreationSite::unknown`].
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct CreationSite(
     #[cfg(any(debug_assertions, feature = "creation-site"))] Option<&'static Location<'static>>,
 );
@@ -26,7 +28,7 @@ impl CreationSite {
     /// function's caller.
     #[must_use]
     #[track_caller]
-    pub fn here() -> Self {
+    pub const fn here() -> Self {
         #[cfg(any(debug_assertions, feature = "creation-site"))]
         {
             Self(Some(Location::caller()))
@@ -152,7 +154,6 @@ mod tests {
         let site = CreationSite::unknown();
         assert_eq!(site.location(), None);
         assert_eq!(site.to_string(), "");
-        assert_eq!(CreationSite::default().location(), None);
     }
 
     #[test]

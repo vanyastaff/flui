@@ -10,7 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use flui_animation::__runtime::VsyncDriver;
 use flui_animation::MotionClock;
 use flui_foundation::PresentationId;
-use flui_interaction::{binding::GestureBinding, focus::FocusManager, text_input::TextInputOwner};
+use flui_interaction::{
+    binding::GestureBinding,
+    focus::FocusManager,
+    text_input::{TextInputOwner, WrittenText},
+};
 use flui_platform::PlatformWindow;
 use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::pipeline::PipelineOwner;
@@ -22,7 +26,7 @@ use flui_view::__runtime::{CloseGuardSource, WidgetsBinding};
 use super::test_platform_window;
 use super::{
     FailureRetry, PointerResampling, PresentationLifecycle, PresentationState, PresentationWindow,
-    RuntimeCapabilities, show_cursor,
+    RuntimeCapabilities, show_cursor, window_pace::WindowPace,
 };
 use crate::epoch::TreeRevision;
 use crate::frame_failure::SegmentPhase;
@@ -75,23 +79,17 @@ impl PresentationState {
     /// window (ADR-0210 §4, ADR-0236 §6).
     fn build_haptics(
         window: &Rc<dyn PlatformWindow>,
-        display: &Rc<Cell<Option<flui_platform::WindowDisplay>>>,
+        pace: &Rc<WindowPace>,
         gestures: &GestureBinding,
         request_frame: impl Fn() + 'static,
     ) -> flui_interaction::haptics::HapticsHost {
         let actuator = Rc::downgrade(window);
-        let display = Rc::downgrade(display);
+        let pace = Rc::downgrade(pace);
         let haptics = flui_interaction::haptics::HapticsHost::builder(gestures, move || {
             actuator.upgrade().and_then(|window| window.haptics())
         })
         .frame_requester(request_frame)
-        .refresh_period(move || {
-            display
-                .upgrade()
-                .and_then(|display| display.get())
-                .and_then(|display| display.refresh_period)
-                .map(flui_platform::RefreshPeriod::get)
-        })
+        .refresh_period(move || pace.upgrade()?.interval())
         .deadline_factor(gestures.default_profiles().haptic_frame_deadline_factor())
         .build();
         let snapshot = window.state();
@@ -126,6 +124,7 @@ impl PresentationState {
             gesture_profiles,
             platform,
             occluded_surface,
+            background: opening_background,
         } = window.into();
         let pipeline = PipelineCell::new(PipelineOwner::new(capabilities.text));
         pipeline.withdraw_layout();
@@ -141,9 +140,11 @@ impl PresentationState {
         let frame_clock = FrameClock::with_source(capabilities.clock.clone());
         let alive = Rc::new(());
         let focus = FocusManager::new();
+        let written = WrittenText::default();
         let text_input = TextInputOwner::new(PresentationWindow::text_input_backend(
             window.as_ref(),
             text_store_host,
+            &written,
         ));
 
         // Frames and retirements wake the runtime so the raster executor applies them.
@@ -247,6 +248,10 @@ impl PresentationState {
         vsync_driver.set_build_phase(Some(
             widgets.with_build_owner(flui_view::__runtime::BuildOwner::build_phase),
         ));
+        let presentation_request_frame: Rc<dyn Fn()> = {
+            let request_frame = Arc::clone(&request_frame);
+            Rc::new(move || request_frame())
+        };
         let request_animation_frame = Arc::clone(&request_frame);
         let animation_owner = Rc::downgrade(&alive);
         vsync_driver.set_frame_requester(Some(Rc::new(move || {
@@ -265,8 +270,8 @@ impl PresentationState {
             let request_frame = Arc::clone(&request_frame);
             widgets.set_on_need_frame(move || request_frame());
         }
-        let window_display = Rc::new(Cell::new(None));
-        let haptics = Self::build_haptics(&window, &window_display, &gestures, {
+        let pace = Rc::<WindowPace>::default();
+        let haptics = Self::build_haptics(&window, &pace, &gestures, {
             let request_frame = Arc::clone(&request_frame);
             move || request_frame()
         });
@@ -334,8 +339,9 @@ impl PresentationState {
             )),
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
-            window_display,
-            track_cadence: Cell::new(None),
+            pace,
+            tracks_shown: Cell::default(),
+            tracks_stated: Cell::default(),
             window_execution: Cell::new(snapshot.execution),
             closing_requested: Cell::new(false),
             window_closer,
@@ -347,6 +353,7 @@ impl PresentationState {
             close_mode: Cell::new(flui_interaction::__runtime::CloseMode::Ordinary),
             withdrawn_dispatch: RefCell::new(None),
             frame_request: Cell::new(None),
+            frame_seen_at: Cell::new(None),
             keyboard: Cell::new(snapshot.insets.keyboard()),
             pipeline,
             completion_scope: Some(capabilities.completion_scope),
@@ -369,6 +376,7 @@ impl PresentationState {
             published_input_regions: RefCell::default(),
             focus,
             text_input,
+            written,
             semantics,
             dev_agent: RefCell::new(None),
             agent_side: Cell::new(None),
@@ -376,6 +384,8 @@ impl PresentationState {
             agent_reads: RefCell::default(),
             agent_input: RefCell::default(),
             agent_acts: RefCell::default(),
+            focus_drawn: Cell::new(0),
+            semantics_actions: Cell::new(0),
             agent_waits: RefCell::default(),
             url_owner,
             agent_layer_reads: RefCell::default(),
@@ -389,6 +399,7 @@ impl PresentationState {
             renderer,
             frames_rendered: Cell::new(0),
             frames_dropped: Cell::new(0),
+            frames_counted_twice: Cell::new(0),
             not_shown_streak: Cell::new(0),
             withheld_reported: Cell::new(false),
             occluded_frame: Cell::new(OccludedFrame::NotOwed),
@@ -397,6 +408,8 @@ impl PresentationState {
             lost_content: Cell::default(),
             occluded_surface,
             performance_overlay: Cell::new(false),
+            debug_overlays: Cell::default(),
+            debug_overlay_debt: Cell::default(),
             build_banner: crate::build_overlay::BuildBanner::default(),
             redraw_pending: Cell::new(false),
             agent_frame_asked: Cell::new(false),
@@ -407,15 +420,18 @@ impl PresentationState {
             motion_clock: RefCell::new(MotionClock::new()),
             clock: frame_clock,
             redraw_poked,
+            request_frame: presentation_request_frame,
+            opening_background,
             last_segment_span: Cell::new(None),
             segment_phases: Cell::new(FramePhaseDurations::default()),
             tree_revision: Cell::new(TreeRevision::ZERO),
             presented_revision: Cell::new(TreeRevision::ZERO),
             frame_failure_streak: Cell::new(0),
+            recent_shown_frames: Cell::default(),
             failure_retry: Cell::new(FailureRetry::default()),
             device_recovery: Cell::new(None),
             segment_phase: FramePhaseMarker::new(SegmentPhase::Build),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             segment_probe: RefCell::new(None),
             #[cfg(test)]
             flush_count: Cell::new(0),
@@ -424,6 +440,7 @@ impl PresentationState {
         // pipeline's ratio store, which takes the window's ratio, or ONE when it
         // reports none.
         state.share_device_pixel_ratio();
+        state.tell_real_time();
         state.set_device_pixel_ratio(device_pixel_ratio);
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
@@ -453,13 +470,15 @@ impl PresentationState {
             &ClockSource::Platform,
             flui_interaction::gesture::GestureSettings::default().into(),
         );
-        let window_display = Rc::new(Cell::new(None));
-        let haptics = Self::build_haptics(&window, &window_display, &gestures, || {});
+        let pace = Rc::<WindowPace>::default();
+        let haptics = Self::build_haptics(&window, &pace, &gestures, || {});
         let alive = Rc::new(());
         let focus = FocusManager::new();
+        let written = WrittenText::default();
         let text_input = TextInputOwner::new(PresentationWindow::text_input_backend(
             window.as_ref(),
             None,
+            &written,
         ));
 
         let textures = flui_layer::TextureRegistry::new(Arc::new(|| {}));
@@ -499,8 +518,9 @@ impl PresentationState {
             )),
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
-            window_display,
-            track_cadence: Cell::new(None),
+            pace,
+            tracks_shown: Cell::default(),
+            tracks_stated: Cell::default(),
             window_execution: Cell::new(snapshot.execution),
             closing_requested: Cell::new(false),
             window_closer: flui_platform::capability::WindowCloser::new().0,
@@ -512,6 +532,7 @@ impl PresentationState {
             close_mode: Cell::new(flui_interaction::__runtime::CloseMode::Ordinary),
             withdrawn_dispatch: RefCell::new(None),
             frame_request: Cell::new(None),
+            frame_seen_at: Cell::new(None),
             keyboard: Cell::new(snapshot.insets.keyboard()),
             pipeline,
             completion_scope: None,
@@ -534,6 +555,7 @@ impl PresentationState {
             published_input_regions: RefCell::default(),
             focus,
             text_input,
+            written,
             semantics,
             dev_agent: RefCell::new(None),
             agent_side: Cell::new(None),
@@ -541,6 +563,8 @@ impl PresentationState {
             agent_reads: RefCell::default(),
             agent_input: RefCell::default(),
             agent_acts: RefCell::default(),
+            focus_drawn: Cell::new(0),
+            semantics_actions: Cell::new(0),
             agent_waits: RefCell::default(),
             url_owner,
             agent_layer_reads: RefCell::default(),
@@ -557,6 +581,7 @@ impl PresentationState {
             renderer,
             frames_rendered: Cell::new(0),
             frames_dropped: Cell::new(0),
+            frames_counted_twice: Cell::new(0),
             not_shown_streak: Cell::new(0),
             withheld_reported: Cell::new(false),
             occluded_frame: Cell::new(OccludedFrame::NotOwed),
@@ -565,6 +590,8 @@ impl PresentationState {
             lost_content: Cell::default(),
             occluded_surface: flui_platform::OccludedSurface::Discarded,
             performance_overlay: Cell::new(false),
+            debug_overlays: Cell::default(),
+            debug_overlay_debt: Cell::default(),
             build_banner: crate::build_overlay::BuildBanner::default(),
             redraw_pending: Cell::new(false),
             agent_frame_asked: Cell::new(false),
@@ -575,21 +602,25 @@ impl PresentationState {
             motion_clock: RefCell::new(MotionClock::new()),
             clock: FrameClock::new(),
             redraw_poked: Arc::new(AtomicBool::new(false)),
+            request_frame: Rc::new(|| {}),
+            opening_background: flui_painting::styling::OpaqueColor::WHITE,
             last_segment_span: Cell::new(None),
             segment_phases: Cell::new(FramePhaseDurations::default()),
             tree_revision: Cell::new(TreeRevision::ZERO),
             presented_revision: Cell::new(TreeRevision::ZERO),
             frame_failure_streak: Cell::new(0),
+            recent_shown_frames: Cell::default(),
             failure_retry: Cell::new(FailureRetry::default()),
             device_recovery: Cell::new(None),
             segment_phase: FramePhaseMarker::new(SegmentPhase::Build),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             segment_probe: RefCell::new(None),
             #[cfg(test)]
             flush_count: Cell::new(0),
         };
         // The registry reads the ratio store of the given pipeline.
         state.share_device_pixel_ratio();
+        state.tell_real_time();
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
         state

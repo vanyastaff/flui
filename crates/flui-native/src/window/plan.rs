@@ -14,8 +14,8 @@
 use flui_foundation::geometry::{DevicePixelRatio, Point, Size};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
-    DisplaySnapshot, WindowCapabilities, WindowGeometry, WindowMode, WindowOptions, WindowPosition,
-    WindowReveal,
+    DisplaySnapshot, NormalGeometry, WindowCapabilities, WindowGeometry, WindowMode, WindowOptions,
+    WindowPosition, WindowReveal,
 };
 
 use crate::window::desktop::DisplayFrame;
@@ -41,51 +41,27 @@ pub(crate) struct OpenPlan {
     /// Whether the window is created hidden, to be shown after its first
     /// frame.
     pub hidden_until_first_frame: bool,
-    /// Whether the window is created hidden and mapped as soon as it is set
-    /// up: a window that opens maximized or fullscreen is mapped only after
-    /// its mode is written into its properties, which a window manager reads
-    /// when it maps a window, so it never appears in normal mode first.
-    pub map_after_setup: bool,
-    /// Whether the application asked for the window hidden (`visible: false`),
-    /// which leaves it unmapped. Its opening mode is written into
-    /// its properties like any other unmapped window's, and it stays unmapped
-    /// until the application shows it.
-    pub hidden_by_application: bool,
-    /// The rectangle the window returns to from `mode`, as the window state
-    /// publishes it (its position on its own display), when it opens
-    /// maximized or fullscreen with one remembered.
-    pub normal_geometry: Option<WindowGeometry>,
+    /// Where the window returns to when it opens maximized or fullscreen, as
+    /// the window state publishes it: its content at its position, in the frame
+    /// measured so far. The first window of a run knows no frame yet, and its
+    /// outer rectangle is the content's until it has been in normal mode.
+    pub normal_geometry: Option<NormalGeometry>,
 }
 
 impl OpenPlan {
-    /// Whether the window is created unmapped, to be mapped by the host: after
-    /// its first frame, or once its opening mode is set.
-    pub(crate) const fn created_unmapped(&self) -> bool {
-        self.hidden_until_first_frame || self.map_after_setup
-    }
-
-    /// Whether the window is unmapped at creation for any reason, the
-    /// application's included.
-    #[cfg(any(target_os = "linux", test))]
-    pub(super) const fn unmapped_until_shown(&self) -> bool {
-        self.created_unmapped() || self.hidden_by_application
-    }
-
     /// Plan the creation of a window with `capabilities` from `options`, on
     /// the displays of `snapshot`.
     ///
-    /// The window opens on the display its position names (the position of
-    /// the rectangle it returns to, for a window that opens maximized or
-    /// fullscreen), converted through that display's origin and scale
+    /// The window opens on the display its position names, converted through
+    /// that display's origin and scale
     /// ([`DisplayFrame`]); a position on a display the snapshot does not hold,
     /// or past the desktop's coordinates, places nothing, and the window
     /// manager places the window. Its content is sized at that display's
     /// scale, else the primary display's. `inset` is the frame around the
-    /// content of a decorated window at a scale, which turns a remembered
-    /// outer size into a content size.
+    /// content of a decorated window at a scale.
     ///
-    /// A window that opens maximized or fullscreen is created with the
-    /// rectangle it returns to, so un-maximizing it later goes there; the
+    /// A window that opens maximized or fullscreen is created at the size and
+    /// position it has in normal mode, so un-maximizing it later goes there; the
     /// window manager keeps that rectangle as the window's normal one. A mode
     /// the window cannot enter opens it normal, and a window that cannot be
     /// placed at open is left to the window manager.
@@ -105,14 +81,7 @@ impl OpenPlan {
             }
             _ => WindowMode::Normal,
         };
-        let returns_to = match mode {
-            WindowMode::Maximized | WindowMode::Fullscreen => options.normal_geometry,
-            _ => None,
-        };
-        let at = match returns_to {
-            Some(geometry) => geometry.position(),
-            None => opening.position,
-        };
+        let at = opening.position;
         let frame_of = |position: WindowPosition| {
             snapshot.and_then(|snapshot| DisplayFrame::find(snapshot, position.display()))
         };
@@ -125,19 +94,13 @@ impl OpenPlan {
             },
             DisplayFrame::scale,
         );
-        // A window without the system's frame has none to take from a remembered
-        // outer size, whatever the framed windows before it measured.
+        let content = opening.content.get();
+        // A window without the system's frame has none, whatever the framed
+        // windows before it measured.
         let inset = if options.frame.at_open(capabilities).has_system_title_bar() {
             inset(scale)
         } else {
             Size::new(0.0, 0.0)
-        };
-        let content_size = match returns_to {
-            Some(geometry) => Size::new(
-                (geometry.size().width - inset.width).max(1.0),
-                (geometry.size().height - inset.height).max(1.0),
-            ),
-            None => opening.content.get(),
         };
         let hidden_until_first_frame =
             options.visible && options.reveal == WindowReveal::AfterFirstFrame;
@@ -149,20 +112,24 @@ impl OpenPlan {
         } else {
             None
         };
+        let normal_geometry = if mode == WindowMode::Normal {
+            None
+        } else {
+            WindowGeometry::try_new(
+                placed.map(|(_, position)| position),
+                Size::new(content.width + inset.width, content.height + inset.height),
+            )
+            .ok()
+            .map(|outer| NormalGeometry::new(outer, opening.content))
+        };
         Self {
             position: placed.map(|(pixel, _)| pixel),
             placed: placed.map(|(_, position)| position),
-            content_size,
+            content_size: content,
             scale,
             mode,
             hidden_until_first_frame,
-            map_after_setup: options.visible
-                && !hidden_until_first_frame
-                && mode != WindowMode::Normal,
-            hidden_by_application: !options.visible,
-            // Its position is already measured on its own display, as the
-            // window state publishes it.
-            normal_geometry: returns_to,
+            normal_geometry,
         }
     }
 }
@@ -186,12 +153,6 @@ impl FrameInset {
             return;
         }
         *self.measured.lock() = Some(frame);
-    }
-
-    /// Whether any frame was measured.
-    #[cfg(any(target_os = "linux", test))]
-    pub(super) fn is_known(&self) -> bool {
-        self.measured.lock().is_some()
     }
 
     /// The frame in logical pixels on a display of `scale_factor`; zero before
@@ -262,10 +223,6 @@ mod tests {
         WindowOptions::default()
             .size(WindowExtent::try_new(Size::new(800.0, 600.0)).expect("an extent"))
             .position(Some(on(DESK.right, 100.0, 50.0)))
-    }
-
-    fn geometry(position: Option<WindowPosition>, size: Size<f64>) -> WindowGeometry {
-        WindowGeometry::try_new(position, size).expect("a finite rectangle")
     }
 
     /// The plan of `options` on the desk, with `capabilities` and a frame of
@@ -422,135 +379,58 @@ mod tests {
     }
 
     #[test]
-    fn open_plan_opens_a_maximized_window_at_the_rectangle_it_returns_to() {
-        let returns_to = geometry(Some(on(DESK.right, 300.0, 200.0)), Size::new(1000.0, 700.0));
+    fn open_plan_opens_a_maximized_window_where_a_normal_one_would_be() {
         let frame = Size::new(2.0, 30.0);
-        let maximized = options()
-            .mode(WindowMode::Maximized)
-            .normal_geometry(Some(returns_to));
-
-        let planned = plan_with(&maximized, &ALL, frame);
-        assert_eq!(planned.position, Some(Point::new(2220, 200)));
-        assert_eq!(
-            planned.content_size,
-            Size::new(998.0, 670.0),
-            "outer less the frame"
-        );
-        // The state publishes the rectangle on its own display, as the
-        // options gave it.
-        assert_eq!(planned.normal_geometry, Some(returns_to));
-
-        // On a scaled display the rectangle's position converts through that
-        // display's scale, and its content is sized at it.
-        let on_scaled = options()
-            .mode(WindowMode::Maximized)
-            .normal_geometry(Some(geometry(
-                Some(on(DESK.primary, 100.0, 50.0)),
-                Size::new(1000.0, 700.0),
-            )));
-        let planned = plan(&on_scaled);
-        assert_eq!(planned.position, Some(Point::new(200, 100)));
-        assert_eq!(planned.scale, ratio(2.0));
-
-        // A normal window ignores the rectangle it has no use for.
-        let normal = options().normal_geometry(Some(returns_to));
-        let planned = plan_with(&normal, &ALL, frame);
-        assert_eq!(planned.position, Some(Point::new(2020, 50)));
-        assert_eq!(planned.content_size, Size::new(800.0, 600.0));
-        assert_eq!(planned.normal_geometry, None);
-
-        // A rectangle smaller than the frame still has a content area.
-        let tiny = options()
-            .mode(WindowMode::Fullscreen)
-            .normal_geometry(Some(geometry(None, Size::new(1.0, 1.0))));
-        let planned = plan_with(&tiny, &ALL, frame);
-        assert_eq!(planned.content_size, Size::new(1.0, 1.0));
-        assert_eq!(
-            planned.position, None,
-            "its rectangle has no position either"
-        );
-    }
-
-    #[test]
-    fn open_plan_takes_no_frame_from_a_window_without_the_systems() {
-        let returns_to = geometry(Some(on(DESK.right, 300.0, 200.0)), Size::new(1000.0, 700.0));
-        let frame = Size::new(2.0, 30.0);
-        // (case, frame asked for, content size)
-        let table = [
-            ("system", WindowFrame::System, Size::new(998.0, 670.0)),
+        for (case, at, pixel) in [
             (
-                "app title bar, drawn without decorations",
-                WindowFrame::AppTitleBar(AppTitleBar::new()),
-                Size::new(1000.0, 700.0),
+                "a display at scale 1",
+                on(DESK.right, 100.0, 50.0),
+                Point::new(2020, 50),
             ),
-            ("none", WindowFrame::None, Size::new(1000.0, 700.0)),
-        ];
-        for (case, frame_asked, expected) in table {
-            let options = options()
-                .frame(frame_asked)
-                .mode(WindowMode::Maximized)
-                .normal_geometry(Some(returns_to));
-            let planned = plan_with(&options, &ALL, frame);
-            assert_eq!(planned.content_size, expected, "{case}");
+            (
+                "a display at scale 2",
+                on(DESK.primary, 100.0, 50.0),
+                Point::new(200, 100),
+            ),
+        ] {
+            let normal = plan_with(&options().position(Some(at)), &ALL, frame);
+            assert_eq!(normal.normal_geometry, None, "{case}: it is there already");
+            for mode in [WindowMode::Maximized, WindowMode::Fullscreen] {
+                let planned = plan_with(&options().position(Some(at)).mode(mode), &ALL, frame);
+                assert_eq!(planned.position, Some(pixel), "{case}, {mode:?}");
+                assert_eq!(planned.position, normal.position, "{case}, {mode:?}");
+                assert_eq!(
+                    planned.content_size, normal.content_size,
+                    "{case}, {mode:?}"
+                );
+                // The state publishes what the window returns to: the content
+                // with the frame around it, on the display the options named.
+                let returns_to = planned.normal_geometry.expect("it leaves normal mode");
+                assert_eq!(returns_to.position(), Some(at), "{case}, {mode:?}");
+                assert_eq!(returns_to.content_size().get(), Size::new(800.0, 600.0));
+                assert_eq!(returns_to.outer().size(), Size::new(802.0, 630.0));
+            }
         }
     }
 
     #[test]
-    fn open_plan_maps_a_window_that_opens_in_a_mode_after_setting_it_up() {
-        // (case, visible, reveal, mode, hidden until first frame, mapped after setup)
+    fn open_plan_adds_no_frame_to_a_window_without_the_systems() {
+        let frame = Size::new(2.0, 30.0);
+        // (case, frame asked for, outer size it returns to)
         let table = [
+            ("system", WindowFrame::System, Size::new(802.0, 630.0)),
             (
-                "normal at open",
-                true,
-                WindowReveal::AtOpen,
-                WindowMode::Normal,
-                false,
-                false,
+                "app title bar, drawn without decorations",
+                WindowFrame::AppTitleBar(AppTitleBar::new()),
+                Size::new(800.0, 600.0),
             ),
-            (
-                "maximized at open",
-                true,
-                WindowReveal::AtOpen,
-                WindowMode::Maximized,
-                false,
-                true,
-            ),
-            (
-                "fullscreen at open",
-                true,
-                WindowReveal::AtOpen,
-                WindowMode::Fullscreen,
-                false,
-                true,
-            ),
-            (
-                "maximized after the first frame",
-                true,
-                WindowReveal::AfterFirstFrame,
-                WindowMode::Maximized,
-                true,
-                false,
-            ),
-            (
-                "maximized, opened hidden",
-                false,
-                WindowReveal::AtOpen,
-                WindowMode::Maximized,
-                false,
-                false,
-            ),
+            ("none", WindowFrame::None, Size::new(800.0, 600.0)),
         ];
-        for (case, visible, reveal, mode, hidden, mapped) in table {
-            let options = options().visible(visible).reveal(reveal).mode(mode);
-            let planned = plan(&options);
-            assert_eq!(planned.hidden_until_first_frame, hidden, "{case}");
-            assert_eq!(planned.map_after_setup, mapped, "{case}");
-            assert_eq!(planned.hidden_by_application, !visible, "{case}");
-            assert_eq!(
-                planned.unmapped_until_shown(),
-                hidden || mapped || !visible,
-                "{case}"
-            );
+        for (case, frame_asked, expected) in table {
+            let options = options().frame(frame_asked).mode(WindowMode::Maximized);
+            let planned = plan_with(&options, &ALL, frame);
+            let returns_to = planned.normal_geometry.expect("it leaves normal mode");
+            assert_eq!(returns_to.outer().size(), expected, "{case}");
         }
     }
 
@@ -581,19 +461,22 @@ mod tests {
             Size::new(0.0, 0.0),
             "nothing recorded yet"
         );
-        assert!(!inset.is_known());
+
         for (case, frame) in [
             ("a frame of nothing", Size::new(0, 0)),
             ("a negative width", Size::new(-1, 10)),
             ("a negative height", Size::new(10, -1)),
         ] {
             inset.record(frame);
-            assert!(!inset.is_known(), "{case}");
+            assert_eq!(
+                inset.logical(DevicePixelRatio::ONE),
+                Size::new(0.0, 0.0),
+                "{case}"
+            );
         }
 
         inset.record(Size::new(20, 60));
         assert_eq!(inset.logical(DevicePixelRatio::ONE), Size::new(20.0, 60.0));
-        assert!(inset.is_known());
         assert_eq!(
             inset.logical(ratio(2.0)),
             Size::new(10.0, 30.0),

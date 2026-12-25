@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use flui_foundation::CreationSite;
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 
@@ -57,12 +58,15 @@ pub struct Visibility {
     maintain_interactivity: bool,
     replacement: BoxedView,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Visibility {
     /// A `Visibility` that shows `child` by default.
     ///
     /// Toggle visibility with [`.visible()`](Self::visible).
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             visible: true,
@@ -74,6 +78,7 @@ impl Visibility {
             maintain_interactivity: false,
             replacement: SizedBox::shrink().boxed(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

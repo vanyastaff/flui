@@ -1,8 +1,8 @@
-//! The Chrome lane on every host: its tables (keys, actions, input-method steps, screenshots)
-//! and, against a stand-in BiDi session
+//! The Chrome lane on every host: its tables (keys, the commands of each event in the state before it,
+//! input-method steps, screenshots) and, against a stand-in browser behind a pair of pipes
 //! (`ScriptedBrowser`), the session, the lane and the page's connection: one step a move, held
-//! input released or named, answers matched by id, untrusted sizes refused, the canvas located
-//! and captured.
+//! input released or named, answers matched by id, a browser that stops reading or goes heard of in bounded
+//! time, the canvas located and captured.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,153 +10,536 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use flui_driver::coordinates::DevicePoint;
-use flui_driver::lane::chrome::{PAGE_ROOM, actions, ime, keys, screenshot};
+use flui_driver::lane::chrome::devices::Devices;
+use flui_driver::lane::chrome::{PAGE_ROOM, ime, keys, screenshot};
 use flui_driver::protocol::act::EffectKind;
 use flui_driver::protocol::geometry::LogicalPoint;
 use flui_driver::protocol::input::{
     ActionSequence, ImeAction, InputSource, KeyAction, PointerAction, PointerButton, PointerDevice,
+    TapParams,
 };
+use flui_driver::protocol::locator::{Locator, Target};
 use flui_driver::protocol::method::{self, Method};
 use flui_driver::protocol::tree::WindowId;
-use flui_driver::protocol::window::CaptureSource;
+use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot};
 use flui_driver::steps::OsEvent;
-use flui_driver::testing::{BrowserReply, Reply, Script, ScriptedBrowser};
+use flui_driver::testing::{BrowserReply, BrowserScript, Reply, Script, ScriptedBrowser};
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Isolation};
 use serde_json::{Value, json};
 
 // --- Tables ---
 
 #[test]
-fn a_key_name_is_its_webdriver_value_and_text_its_grapheme_clusters() {
-    for (name, value) in [
-        ("Enter", Some("\u{E007}")),
-        ("Tab", Some("\u{E004}")),
-        ("Control", Some("\u{E009}")),
-        ("Meta", Some("\u{E03D}")),
-        ("ArrowLeft", Some("\u{E012}")),
-        ("F12", Some("\u{E03C}")),
-        ("a", Some("a")),
-        ("A", Some("A")),
-        (" ", Some(" ")),
-        ("日", Some("日")),
-        ("e\u{301}", Some("e\u{301}")),
-        ("CapsLock", None),
+fn a_key_is_named_as_a_us_keyboard_has_it() {
+    // The name, then the key, its code, its virtual key and its text.
+    for (name, key) in [
+        ("Enter", Some(("Enter", "Enter", 13, Some("\r")))),
+        ("Tab", Some(("Tab", "Tab", 9, None))),
+        ("Control", Some(("Control", "ControlLeft", 17, None))),
+        ("Meta", Some(("Meta", "MetaLeft", 91, None))),
+        ("ArrowLeft", Some(("ArrowLeft", "ArrowLeft", 37, None))),
+        ("F12", Some(("F12", "F12", 123, None))),
+        ("a", Some(("a", "KeyA", 65, Some("a")))),
+        ("A", Some(("A", "KeyA", 65, Some("A")))),
+        ("!", Some(("!", "Digit1", 49, Some("!")))),
+        (" ", Some((" ", "Space", 32, Some(" ")))),
+        ("日", Some(("日", "", 0, Some("日")))),
+        ("CapsLock", Some(("CapsLock", "CapsLock", 20, None))),
         ("F13", None),
         ("ab", None),
         ("\u{7}", None),
         ("", None),
     ] {
-        assert_eq!(keys::key_value(name).as_deref(), value, "{name:?}");
+        let found = keys::Key::named(name);
+        let found = found
+            .as_ref()
+            .map(|key| (&*key.name, key.code, key.virtual_key, key.text.as_deref()));
+        assert_eq!(found, key, "{name:?}");
     }
-    assert_eq!(
-        keys::text_keys("Grüße e\u{301}\r\n\t日").expect("typable"),
-        [
-            "G", "r", "ü", "ß", "e", " ", "e\u{301}", "\u{E007}", "\u{E004}", "日"
-        ]
-    );
-    assert_eq!(keys::text_keys("a\u{1b}b"), Err('\u{1b}'));
 }
 
-fn single(actions: &Value) -> (&Value, &Value) {
-    let sources = actions.as_array().expect("a source list");
-    assert_eq!(sources.len(), 1, "one source: {actions}");
-    let steps = sources[0]["actions"].as_array().expect("its actions");
-    (&sources[0], &steps[0])
+fn mouse(to: (i32, i32)) -> OsEvent {
+    OsEvent::PointerMove {
+        pointer: "m".into(),
+        device: PointerDevice::Mouse,
+        to: DevicePoint::new(to.0, to.1),
+    }
+}
+
+fn down(pointer: &str, device: PointerDevice, at: (i32, i32)) -> OsEvent {
+    OsEvent::PointerDown {
+        pointer: pointer.into(),
+        device,
+        button: PointerButton::Primary,
+        at: DevicePoint::new(at.0, at.1),
+    }
+}
+
+fn up(pointer: &str, device: PointerDevice, at: (i32, i32)) -> OsEvent {
+    OsEvent::PointerUp {
+        pointer: pointer.into(),
+        device,
+        button: PointerButton::Primary,
+        at: DevicePoint::new(at.0, at.1),
+    }
+}
+
+fn key_down(name: &str) -> OsEvent {
+    OsEvent::KeyDown(name.into())
+}
+
+fn key_up(name: &str) -> OsEvent {
+    OsEvent::KeyUp(name.into())
+}
+
+/// The fields of `value` that `expected` names.
+fn named(value: &Value, expected: &Value) -> Value {
+    expected
+        .as_object()
+        .expect("the fields expected")
+        .keys()
+        .map(|field| (field.clone(), value[field].clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The commands of `event` after the events `before` it, all of which Chrome answered.
+fn after(before: &[OsEvent], event: &OsEvent, ratio: f64) -> Vec<(&'static str, Value)> {
+    let mut devices = Devices::new();
+    for event in before {
+        devices.commands(event, ratio).expect("an event before");
+        devices.record(event, ratio);
+    }
+    devices.commands(event, ratio).expect("the event")
+}
+
+/// Each event as its commands in the state the events before it left.
+#[test]
+fn an_event_is_its_commands_in_the_state_before_it() {
+    use PointerDevice::{Mouse, Pen, Touch};
+
+    const MOUSE: &str = "Input.dispatchMouseEvent";
+    const KEY: &str = "Input.dispatchKeyEvent";
+    const TOUCH: &str = "Input.dispatchTouchEvent";
+    let pause = |ms| OsEvent::Pause(Duration::from_millis(ms));
+    let text = |text: &str| OsEvent::Text(text.into());
+    let click = |at| [down("m", Mouse, at), up("m", Mouse, at)];
+    let row = |method: &'static str, fields: Value| vec![(method, fields)];
+    // What the row shows, the events before, the event, and each of its commands with fields of it.
+    type Row = (
+        &'static str,
+        Vec<OsEvent>,
+        OsEvent,
+        Vec<(&'static str, Value)>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "a position is a fraction of a CSS pixel",
+            vec![],
+            mouse((201, 101)),
+            row(
+                MOUSE,
+                json!({ "type": "mouseMoved", "x": 100.5, "y": 50.5, "button": "none", "buttons": 0, "pointerType": "mouse", "force": null }),
+            ),
+        ),
+        (
+            "a wheel turns by fractions too",
+            vec![],
+            OsEvent::Scroll {
+                at: DevicePoint::new(301, 41),
+                delta_x: 0,
+                delta_y: 81,
+            },
+            row(
+                MOUSE,
+                json!({ "type": "mouseWheel", "x": 150.5, "y": 20.5, "deltaX": 0.0, "deltaY": 40.5 }),
+            ),
+        ),
+        (
+            "a press",
+            vec![mouse((20, 20))],
+            down("m", Mouse, (20, 20)),
+            row(
+                MOUSE,
+                json!({ "type": "mousePressed", "x": 10.0, "button": "left", "buttons": 1, "clickCount": 1 }),
+            ),
+        ),
+        (
+            "a drag names the button that is down",
+            vec![down("m", Mouse, (20, 20))],
+            mouse((60, 20)),
+            row(
+                MOUSE,
+                json!({ "type": "mouseMoved", "x": 30.0, "button": "left", "buttons": 1 }),
+            ),
+        ),
+        (
+            "a release has the count of its press",
+            [&click((20, 20))[..], &[down("m", Mouse, (20, 20))]].concat(),
+            up("m", Mouse, (20, 20)),
+            row(
+                MOUSE,
+                json!({ "type": "mouseReleased", "button": "left", "buttons": 0, "clickCount": 2 }),
+            ),
+        ),
+        (
+            "a press near the last, within half a second, counts on",
+            [&click((20, 20))[..], &[pause(500)]].concat(),
+            down("m", Mouse, (24, 20)),
+            row(MOUSE, json!({ "clickCount": 2 })),
+        ),
+        (
+            "one too far is the first",
+            click((20, 20)).to_vec(),
+            down("m", Mouse, (25, 20)),
+            row(MOUSE, json!({ "clickCount": 1 })),
+        ),
+        (
+            "one too late is the first",
+            [&click((20, 20))[..], &[pause(501)]].concat(),
+            down("m", Mouse, (20, 20)),
+            row(MOUSE, json!({ "clickCount": 1 })),
+        ),
+        (
+            "one of another button is the first",
+            click((20, 20)).to_vec(),
+            OsEvent::PointerDown {
+                pointer: "m".into(),
+                device: Mouse,
+                button: PointerButton::Secondary,
+                at: DevicePoint::new(20, 20),
+            },
+            row(
+                MOUSE,
+                json!({ "button": "right", "buttons": 2, "clickCount": 1 }),
+            ),
+        ),
+        (
+            "a pen is a mouse of its own kind",
+            vec![],
+            down("p", Pen, (20, 20)),
+            row(
+                MOUSE,
+                json!({ "type": "mousePressed", "pointerType": "pen", "force": 0.5 }),
+            ),
+        ),
+        (
+            "a release of what is not down is nothing",
+            vec![],
+            up("m", Mouse, (20, 20)),
+            vec![],
+        ),
+        (
+            "a contact",
+            vec![],
+            down("t", Touch, (20, 20)),
+            row(
+                TOUCH,
+                json!({ "type": "touchStart", "touchPoints": [{ "id": 0, "x": 10.0, "y": 10.0 }] }),
+            ),
+        ),
+        (
+            "a second contact beside the first",
+            vec![down("t", Touch, (20, 20))],
+            down("u", Touch, (40, 40)),
+            row(
+                TOUCH,
+                json!({ "type": "touchStart", "touchPoints": [{ "id": 0, "x": 10.0, "y": 10.0 }, { "id": 1, "x": 20.0, "y": 20.0 }] }),
+            ),
+        ),
+        (
+            "one contact lifted, the other down",
+            vec![down("t", Touch, (20, 20)), down("u", Touch, (40, 40))],
+            up("t", Touch, (20, 20)),
+            row(
+                TOUCH,
+                json!({ "type": "touchEnd", "touchPoints": [{ "id": 0, "x": 10.0, "y": 10.0 }] }),
+            ),
+        ),
+        (
+            "a finger that touches nothing is nowhere",
+            vec![],
+            OsEvent::PointerMove {
+                pointer: "t".into(),
+                device: Touch,
+                to: DevicePoint::new(1, 1),
+            },
+            vec![],
+        ),
+        (
+            "a key types its text",
+            vec![],
+            key_down("a"),
+            row(
+                KEY,
+                json!({ "type": "keyDown", "key": "a", "code": "KeyA", "text": "a", "modifiers": 0, "autoRepeat": null }),
+            ),
+        ),
+        (
+            "a second press is a repeat",
+            vec![key_down("a")],
+            key_down("a"),
+            row(
+                KEY,
+                json!({ "type": "keyDown", "text": "a", "autoRepeat": true }),
+            ),
+        ),
+        (
+            "under Shift a key has its other character",
+            vec![key_down("Shift")],
+            key_down("1"),
+            row(
+                KEY,
+                json!({ "type": "keyDown", "key": "!", "code": "Digit1", "text": "!", "modifiers": 8 }),
+            ),
+        ),
+        (
+            "a capital carries Shift's bit",
+            vec![],
+            key_down("A"),
+            row(
+                KEY,
+                json!({ "key": "A", "code": "KeyA", "text": "A", "modifiers": 8 }),
+            ),
+        ),
+        (
+            "under Control a key is a shortcut",
+            vec![key_down("Control")],
+            key_down("c"),
+            row(
+                KEY,
+                json!({ "type": "rawKeyDown", "key": "c", "text": null, "modifiers": 2 }),
+            ),
+        ),
+        (
+            "a modifier's release carries its bit no more",
+            vec![key_down("Control")],
+            key_up("Control"),
+            row(
+                KEY,
+                json!({ "type": "keyUp", "key": "Control", "modifiers": 0 }),
+            ),
+        ),
+        (
+            "a click under Control",
+            vec![key_down("Control")],
+            down("m", Mouse, (20, 20)),
+            row(MOUSE, json!({ "modifiers": 2 })),
+        ),
+        (
+            "text is its keys, and a cluster no key types is inserted",
+            vec![],
+            text("hé👨\u{200d}👩\n"),
+            vec![
+                (KEY, json!({ "type": "keyDown", "text": "h" })),
+                (KEY, json!({ "type": "keyUp", "key": "h" })),
+                (KEY, json!({ "type": "keyDown", "text": "é" })),
+                (KEY, json!({ "type": "keyUp", "key": "é" })),
+                ("Input.insertText", json!({ "text": "👨\u{200d}👩" })),
+                (
+                    KEY,
+                    json!({ "type": "keyDown", "key": "Enter", "text": "\r" }),
+                ),
+                (KEY, json!({ "type": "keyUp", "key": "Enter" })),
+            ],
+        ),
+        ("a pause is waited out", vec![], pause(16), vec![]),
+        // The empty composition would delete what the field has selected.
+        (
+            "nor is a composition of no text",
+            vec![],
+            composing(""),
+            vec![],
+        ),
+        (
+            "a cancel with nothing composed is nothing",
+            vec![],
+            OsEvent::Composition(ImeAction::Cancel),
+            vec![],
+        ),
+        (
+            "a cancel of what is composed",
+            vec![composing("に")],
+            OsEvent::Composition(ImeAction::Cancel),
+            row("Input.imeSetComposition", json!({ "text": "" })),
+        ),
+    ];
+    for (what, before, event, expected) in rows {
+        let commands = after(&before, &event, 2.0);
+        assert_eq!(commands.len(), expected.len(), "{what}: {commands:?}");
+        for ((method, params), (expected_method, fields)) in commands.iter().zip(&expected) {
+            assert_eq!(method, expected_method, "{what}");
+            assert_eq!(&named(params, fields), fields, "{what}");
+        }
+    }
+}
+
+fn composing(text: &str) -> OsEvent {
+    OsEvent::Composition(ImeAction::SetComposition {
+        text: text.into(),
+        cursor: None,
+        caret_hidden: false,
+    })
 }
 
 #[test]
-fn each_event_is_one_command_of_one_instant_action() {
-    let mouse = |to: DevicePoint| OsEvent::PointerMove {
-        pointer: "m".into(),
-        device: PointerDevice::Mouse,
-        to,
-    };
-    let moved = actions::perform_actions(&mouse(DevicePoint::new(200, 101)), 2.0)
-        .expect("a move")
-        .expect("a command");
-    let (source, step) = single(&moved);
-    assert_eq!(source["type"], "pointer");
-    assert_eq!(source["parameters"]["pointerType"], "mouse");
-    assert_eq!(
-        step,
-        &json!({ "type": "pointerMove", "x": 100, "y": 50.5, "duration": 0, "origin": "viewport" })
-    );
-    for (device, kind) in [(PointerDevice::Touch, "touch"), (PointerDevice::Pen, "pen")] {
-        let down = actions::perform_actions(
-            &OsEvent::PointerDown {
-                pointer: "p".into(),
-                device,
-                button: PointerButton::Primary,
+fn what_no_device_can_do_is_refused_by_name() {
+    let back = PointerButton::Secondary;
+    for (before, event, named) in [
+        (None, key_down("F13"), "os_key_F13"),
+        (
+            None,
+            OsEvent::Text("a\u{1b}b".into()),
+            "os_text_control_character",
+        ),
+        // Half of the text would be shortcuts.
+        (
+            Some("Control"),
+            OsEvent::Text("ab".into()),
+            "os_text_under_a_modifier",
+        ),
+        (
+            Some("Alt"),
+            OsEvent::Text("ab".into()),
+            "os_text_under_a_modifier",
+        ),
+        (
+            None,
+            OsEvent::PointerDown {
+                pointer: "t".into(),
+                device: PointerDevice::Touch,
+                button: back,
+                at: DevicePoint::new(1, 1),
             },
-            1.0,
-        )
-        .expect("a press")
-        .expect("a command");
-        let (source, step) = single(&down);
-        assert_eq!(source["parameters"]["pointerType"], kind);
-        assert_eq!(step, &json!({ "type": "pointerDown", "button": 0 }));
-    }
-    for (button, number) in [
-        (PointerButton::Primary, 0),
-        (PointerButton::Middle, 1),
-        (PointerButton::Secondary, 2),
-        (PointerButton::Back, 3),
-        (PointerButton::Forward, 4),
+            "os_button_secondary",
+        ),
+        (None, OsEvent::KeyUp("F13".into()), "os_key_F13"),
     ] {
-        assert_eq!(actions::button_number(button).expect("numbered"), number);
+        let mut devices = Devices::new();
+        if let Some(held) = before {
+            devices.record(&key_down(held), 1.0);
+        }
+        let refused = devices.commands(&event, 1.0);
+        assert!(
+            matches!(&refused, Err(Error::NotSupported { capability: Some(capability), .. }) if capability == named),
+            "{event:?}: {refused:?}"
+        );
     }
-    let scrolled = actions::perform_actions(
-        &OsEvent::Scroll {
-            at: DevicePoint::new(301, 41),
-            delta_x: 0,
-            delta_y: 81,
-        },
-        2.0,
-    )
-    .expect("a scroll")
-    .expect("a command");
-    let (source, step) = single(&scrolled);
-    assert_eq!(source["type"], "wheel");
-    assert_eq!(
-        step,
-        &json!({ "type": "scroll", "x": 150, "y": 20, "deltaX": 0, "deltaY": 41, "duration": 0, "origin": "viewport" })
-    );
-    let typed = actions::perform_actions(&OsEvent::Text("hé".into()), 1.0)
-        .expect("text")
-        .expect("a command");
-    assert_eq!(
-        typed[0]["actions"],
-        json!([
-            { "type": "keyDown", "value": "h" }, { "type": "keyUp", "value": "h" },
-            { "type": "keyDown", "value": "é" }, { "type": "keyUp", "value": "é" },
-        ])
-    );
-    let key = actions::perform_actions(&OsEvent::KeyDown("Shift".into()), 1.0)
-        .expect("a key")
-        .expect("a command");
-    assert_eq!(
-        key[0]["actions"],
-        json!([{ "type": "keyDown", "value": "\u{E008}" }])
-    );
-    assert_eq!(
-        actions::perform_actions(&OsEvent::Pause(Duration::from_millis(16)), 1.0).expect("a pause"),
-        None,
-        "a pause is the lane's own wait"
-    );
-    let refused = actions::perform_actions(&OsEvent::KeyDown("CapsLock".into()), 1.0);
-    assert!(
-        matches!(refused, Err(Error::NotSupported { capability: Some(ref c), .. }) if c == "os_key_CapsLock"),
-        "{refused:?}"
-    );
+    // An input method takes what is typed or pressed while it composes; what lets go is let through.
+    let mut devices = Devices::new();
+    devices.record(&key_down("Shift"), 1.0);
+    devices.record(&composing("に"), 1.0);
+    let press = down("m", PointerDevice::Mouse, (1, 1));
+    for event in [key_down("a"), OsEvent::Text("a".into()), press] {
+        let refused = devices.commands(&event, 1.0);
+        assert!(
+            matches!(&refused, Err(Error::NotSupported { capability: Some(capability), .. }) if capability == "os_input_while_composing"),
+            "{event:?}: {refused:?}"
+        );
+    }
+    let lifted = devices.commands(&key_up("Shift"), 1.0);
+    assert_eq!(lifted.expect("a release").len(), 1);
     for ratio in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert!(
             matches!(
-                actions::perform_actions(&mouse(DevicePoint::new(1, 1)), ratio),
+                Devices::new().commands(&mouse((1, 1)), ratio),
                 Err(Error::InvalidArgument { .. })
             ),
             "ratio {ratio}"
         );
     }
+}
+
+/// A release lets go of what is recorded, each by its own command, and forgets it as Chrome takes it.
+#[test]
+fn a_release_lets_go_of_what_is_recorded_and_of_nothing_else() {
+    use PointerDevice::{Mouse, Touch};
+
+    let mut devices = Devices::new();
+    assert!(devices.releases().is_empty(), "nothing is held");
+    for event in [
+        key_down("Shift"),
+        key_down("a"),
+        mouse((4, 6)),
+        down("m", Mouse, (4, 6)),
+        down("t", Touch, (8, 8)),
+        down("u", Touch, (9, 9)),
+        composing("に"),
+    ] {
+        devices.record(&event, 2.0);
+    }
+    devices.record_unanswered(&key_down("b"), 2.0);
+    devices.record(&composing("に"), 2.0);
+    let releases = devices.releases();
+    let summary: Vec<(Vec<String>, &str, Value)> = releases
+        .iter()
+        .map(|release| {
+            let (method, params) = &release.command;
+            (release.what.clone(), *method, params.clone())
+        })
+        .collect();
+    for ((what, method, params), (expected_what, expected_method, fields)) in summary.iter().zip([
+        (
+            vec!["an input-method composition"],
+            "Input.imeSetComposition",
+            json!({ "text": "" }),
+        ),
+        (
+            vec!["possibly b"],
+            "Input.dispatchKeyEvent",
+            json!({ "type": "keyUp", "code": "KeyB", "modifiers": 8 }),
+        ),
+        (
+            vec!["a"],
+            "Input.dispatchKeyEvent",
+            json!({ "type": "keyUp", "code": "KeyA", "modifiers": 8 }),
+        ),
+        (
+            vec!["Shift"],
+            "Input.dispatchKeyEvent",
+            json!({ "type": "keyUp", "key": "Shift", "modifiers": 0 }),
+        ),
+        (
+            vec!["m primary"],
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseReleased", "x": 2.0, "y": 3.0, "buttons": 0, "modifiers": 0 }),
+        ),
+        (
+            vec!["t primary", "u primary"],
+            "Input.dispatchTouchEvent",
+            json!({ "type": "touchCancel", "touchPoints": [] }),
+        ),
+    ]) {
+        assert_eq!(what, &expected_what);
+        assert_eq!(*method, expected_method);
+        assert_eq!(named(params, &fields), fields, "{what:?}");
+    }
+    assert_eq!(releases.len(), 6);
+    for release in &releases {
+        devices.let_go(release);
+    }
+    assert!(devices.releases().is_empty(), "all of it was let go of");
+
+    // A document that ends takes all of it along but the contact, which is Chrome's own.
+    devices.record(&key_down("a"), 1.0);
+    devices.record(&down("t", Touch, (8, 8)), 1.0);
+    devices.end_document();
+    devices.end_document();
+    let [left] = &*devices.releases() else {
+        panic!("the contact alone: {devices:?}");
+    };
+    assert_eq!(left.command.1["type"], "touchCancel");
+    devices.let_go(left);
+    assert_eq!(devices, Devices::new());
+
+    // One whose answer never came is named once, and left.
+    devices.record_unanswered(&composing("に"), 2.0);
+    assert_eq!(devices.releases(), Vec::new());
+    assert_eq!(
+        devices.leave_open().as_deref(),
+        Some("possibly an input-method composition")
+    );
+    assert_eq!(devices.leave_open(), None);
 }
 
 #[test]
@@ -285,11 +668,16 @@ fn a_screenshot_is_decoded_to_rgba_within_its_bounds() {
 
 const WINDOW: &str = "w1";
 
-/// The agent of a page with one 800 by 600 window at scale 1, whose journal shows every kind of
-/// input once it was asked for once.
+/// The agent of a page with one 800 by 600 window at scale 1, which is delivered nothing.
 fn page_agent() -> Script {
-    let mut reads = 0_u64;
-    Box::new(move |name, _| match name {
+    page_delivered(&[])
+}
+
+/// The agent of the same page, delivered `input`: a wait is satisfied when it names all of it, as
+/// the parts of its condition in order.
+fn page_delivered(input: &[Value]) -> Script {
+    let delivered = json!({ "all": input });
+    Box::new(move |name, params| match name {
         "window.placement" => Reply::Result(json!({
             "window": WINDOW,
             "size": { "width": 800.0, "height": 600.0 },
@@ -297,32 +685,66 @@ fn page_agent() -> Script {
             "visible": true,
             "focused": true,
         })),
-        "input.journal" => {
-            reads += 1;
-            if reads == 1 {
-                return Reply::Result(json!({ "entries": [] }));
-            }
-            let entry = |seq: u64, device: &str, kind: &str| json!({ "seq": seq, "device": device, "kind": kind, "time_us": seq });
-            Reply::Result(json!({ "entries": [
-                entry(1, "mouse", "pointer_down"), entry(2, "mouse", "pointer_up"),
-                entry(3, "keyboard", "key_down"), entry(4, "keyboard", "key_up"),
-                entry(5, "keyboard", "composition"),
-            ] }))
-        }
+        "input.journal" => Reply::Result(json!({ "entries": [] })),
+        "wait.until" => Reply::Result(json!({
+            "end": if params["condition"] == delivered { "satisfied" } else { "unsatisfied" },
+            "frames": 0,
+            "observation": { "revision": 1, "count": 0 },
+        })),
         _ => Reply::Result(json!({ "windows": [WINDOW] })),
     })
 }
 
-const METHODS: [&str; 3] = [
+const METHODS: [&str; 4] = [
     method::WindowList::NAME,
     method::WindowPlacement::NAME,
     method::InputJournal::NAME,
+    method::WaitUntil::NAME,
 ];
 
-fn attach(browser: &ScriptedBrowser) -> Driver {
-    Driver::attach_page(browser.url(), browser.token(), Duration::from_secs(5))
+/// A browser that plays its part.
+fn playing() -> BrowserScript {
+    Box::new(|_, _| BrowserReply::Played)
+}
+
+/// A page whose agent answers by `agent` and is delivered nothing, in a browser that answers by `browser`.
+fn browser_of(browser: BrowserScript) -> ScriptedBrowser {
+    ScriptedBrowser::start(&METHODS, page_agent(), browser).expect("the stand-in starts")
+}
+
+fn attach(browser: &mut ScriptedBrowser) -> Driver {
+    browser
+        .attach(Duration::from_secs(5))
         .expect("the driver attaches to the page")
         .with_input_policy(InputPolicy::require(InputPath::Os))
+}
+
+fn is_lookup(method: &str, params: &Value) -> bool {
+    method == "Runtime.evaluate"
+        && params["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("getBoundingClientRect"))
+}
+
+/// Whether the command calls `what` on the page's connection.
+fn is_call_of(what: &str, method: &str, params: &Value) -> bool {
+    method == "Runtime.callFunctionOn"
+        && params["functionDeclaration"]
+            .as_str()
+            .is_some_and(|function| function.contains(what))
+}
+
+/// The commands of the input domain a browser took, by what each did.
+fn input_of(browser: &ScriptedBrowser) -> Vec<String> {
+    browser
+        .log()
+        .input()
+        .into_iter()
+        .map(|(method, params)| match params["type"].as_str() {
+            Some(kind) => kind.to_owned(),
+            None => format!("{method} {}", params["text"]),
+        })
+        .collect()
 }
 
 fn window() -> WindowId {
@@ -365,23 +787,22 @@ fn press(at: LogicalPoint) -> ActionSequence {
 
 #[test]
 fn a_page_is_reached_through_its_export_and_driven_one_step_a_move() {
-    let browser = ScriptedBrowser::start(
+    let mut browser = ScriptedBrowser::start(
         &METHODS,
-        page_agent(),
+        page_delivered(&[
+            json!({ "input": { "kind": "pointer_down", "count": 1 } }),
+            json!({ "input": { "kind": "pointer_up", "count": 1 } }),
+        ]),
         Box::new(|method, params| {
             // The canvas sits 10 CSS pixels down the viewport, as under a page's header.
-            if method == "script.callFunction"
-                && params["functionDeclaration"]
-                    .as_str()
-                    .is_some_and(|f| f.contains("getBoundingClientRect"))
-            {
+            if is_lookup(method, params) {
                 return BrowserReply::Result(ScriptedBrowser::canvas(0.0, 10.0, 800.0, 600.0, 1.0));
             }
             BrowserReply::Played
         }),
     )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
+    .expect("the stand-in starts");
+    let mut driver = attach(&mut browser);
     assert_eq!(driver.lane_name(), Some("chrome"));
     assert_eq!(driver.isolation(), Isolation::HeadlessBrowser);
     let compositions = driver.lane_capabilities().is_some_and(|c| c.compositions);
@@ -394,55 +815,55 @@ fn a_page_is_reached_through_its_export_and_driven_one_step_a_move() {
     assert_eq!(outcome.effect.kind, EffectKind::Ran, "{outcome:?}");
 
     let log = browser.log();
-    // The page's export was connected with a channel of the session's own.
-    let connect = &log.of("script.callFunction")[0];
-    let channel = connect
-        .pointer("/arguments/1/value/channel")
-        .and_then(Value::as_str)
-        .expect("a channel");
-    assert!(channel.starts_with("flui-driver-"), "{channel}");
-    // The token went in the hello, as a line without its newline.
-    let hello = &log.of("script.callFunction")[1];
-    let line = hello
-        .pointer("/arguments/0/value")
-        .and_then(Value::as_str)
-        .expect("a line");
+    // The launch object is installed before the page loads, in a document of the app's origin alone.
+    let methods: Vec<String> = log.commands().into_iter().map(|(name, _)| name).collect();
+    let at = |name: &str| methods.iter().position(|method| method == name);
+    assert!(at("Page.addScriptToEvaluateOnNewDocument") < at("Page.navigate"));
+    let preload = &log.of("Page.addScriptToEvaluateOnNewDocument")[0]["source"];
     assert!(
-        line.contains(browser.token()) && !line.ends_with('\n'),
-        "{line}"
+        preload
+            .as_str()
+            .is_some_and(|source| source.contains("location.origin !== \"http://127.0.0.1:1\"")),
+        "{preload}"
     );
-    let performed: Vec<Value> = log
-        .of("input.performActions")
-        .into_iter()
-        .map(|params| params["actions"][0]["actions"].clone())
-        .collect();
+    // What the driver calls in the page, it calls in the app's own document.
+    assert!(
+        log.of("Runtime.evaluate")
+            .iter()
+            .all(|params| params["contextId"] == 1)
+    );
+    // The hello went as a line without its newline.
+    let hello = &log.of("Runtime.callFunctionOn")[0];
+    let line = hello["arguments"][0]["value"].as_str().expect("a line");
+    assert!(line.contains("hello") && !line.ends_with('\n'), "{line}");
     // Two steps of the 32 ms move (from where it starts, which is where it ends), the press and
-    // the release, each its own command of one action of no duration.
+    // the release, each its own command.
+    let sent: Vec<Value> = log
+        .input()
+        .into_iter()
+        .map(|(_, params)| json!([params["type"], params["x"], params["y"]]))
+        .collect();
     assert_eq!(
-        performed,
+        sent,
         [
-            json!([{ "type": "pointerMove", "x": 100, "y": 60, "duration": 0, "origin": "viewport" }]),
-            json!([{ "type": "pointerMove", "x": 100, "y": 60, "duration": 0, "origin": "viewport" }]),
-            json!([{ "type": "pointerDown", "button": 0 }]),
-            json!([{ "type": "pointerUp", "button": 0 }]),
-        ]
-    );
-    assert_eq!(
-        log.of("input.releaseActions").len(),
-        1,
-        "the browser's input state is released at the sequence's end whatever the lane recorded"
+            json!(["mouseMoved", 100.0, 60.0]),
+            json!(["mouseMoved", 100.0, 60.0]),
+            json!(["mousePressed", 100.0, 60.0]),
+            json!(["mouseReleased", 100.0, 60.0]),
+        ],
+        "and nothing was held at the end"
     );
 }
 
 #[test]
-fn a_composition_goes_through_the_devtools_input_method() {
-    let browser = ScriptedBrowser::start(
+fn a_composition_goes_through_the_input_method() {
+    let mut browser = ScriptedBrowser::start(
         &METHODS,
-        page_agent(),
-        Box::new(|_, _| BrowserReply::Played),
+        page_delivered(&[json!({ "typed": 2 })]),
+        playing(),
     )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
+    .expect("the stand-in starts");
+    let mut driver = attach(&mut browser);
     let composition = ActionSequence::new(vec![InputSource::Ime {
         actions: vec![
             ImeAction::SetComposition {
@@ -460,38 +881,22 @@ fn a_composition_goes_through_the_devtools_input_method() {
         .perform(composition)
         .expect("the composition goes out");
     assert_eq!(outcome.via, InputPath::Os);
-    // The journal shows a composition, so the input ran; the run announced the keyboard.
+    // The app was delivered the text committed, and the run announced the keyboard.
     assert_eq!(outcome.effect.kind, EffectKind::Ran, "{outcome:?}");
     let announced = driver.take_announcements();
     assert!(
         announced.iter().any(|line| line.contains("keyboard")),
         "{announced:?}"
     );
-    let log = browser.log();
     assert_eq!(
-        log.of("goog:cdp.getSession").len(),
-        1,
-        "one DevTools session for the tab"
-    );
-    let sent: Vec<(Value, Value)> = log
-        .of("goog:cdp.sendCommand")
-        .into_iter()
-        .map(|params| (params["method"].clone(), params["params"].clone()))
-        .collect();
-    assert_eq!(
-        sent,
+        browser.log().input(),
         [
             (
-                json!("Input.imeSetComposition"),
+                "Input.imeSetComposition".to_owned(),
                 json!({ "text": "にほん", "selectionStart": 3, "selectionEnd": 3 })
             ),
-            (json!("Input.insertText"), json!({ "text": "日本" })),
+            ("Input.insertText".to_owned(), json!({ "text": "日本" })),
         ]
-    );
-    assert!(
-        log.of("goog:cdp.sendCommand")
-            .iter()
-            .all(|params| params["session"] == "devtools-1")
     );
 }
 
@@ -504,125 +909,81 @@ fn held_keys() -> ActionSequence {
     }])
 }
 
-#[test]
-fn held_input_is_released_and_a_refused_release_names_what_stays_held() {
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|_, _| BrowserReply::Played),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
-    driver
-        .window(window())
-        .perform(held_keys())
-        .expect("the key goes down");
-    assert_eq!(
-        browser.log().of("input.releaseActions").len(),
-        1,
-        "released at the sequence's end"
-    );
-
-    let refusing = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|method, _| match method {
-            "input.releaseActions" => BrowserReply::Error {
-                error: "unknown error".into(),
-                message: "the tab is busy".into(),
-            },
-            _ => BrowserReply::Played,
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&refusing);
-    let refused = driver.window(window()).perform(held_keys());
-    assert!(
-        matches!(release_failure(&refused), Some(Error::ReleaseFailed { lane, held, message, .. }) if lane == "chrome" && held == &["Control".to_owned()] && message.contains("the tab is busy")),
-        "{refused:?}"
-    );
+fn open_composition() -> ActionSequence {
+    ActionSequence::new(vec![InputSource::Ime {
+        actions: vec![ImeAction::SetComposition {
+            text: "に".into(),
+            cursor: None,
+            caret_hidden: false,
+        }],
+    }])
 }
 
-/// A composition left open is cancelled by the release, and a cancel the browser refuses names it
-/// as held beside whatever else stays down, the keys still let go of.
+/// What is held at a sequence's end is let go of, and one Chrome refuses to let go of is named.
 #[test]
-fn an_open_composition_is_cancelled_by_the_release() {
-    let open = || {
-        ActionSequence::new(vec![InputSource::Ime {
-            actions: vec![ImeAction::SetComposition {
-                text: "に".into(),
-                cursor: None,
-                caret_hidden: false,
-            }],
-        }])
-    };
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|_, _| BrowserReply::Played),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
-    driver
-        .window(window())
-        .perform(open())
-        .expect("the composition opens and is cancelled");
-    let sent: Vec<Value> = browser
-        .log()
-        .of("goog:cdp.sendCommand")
-        .into_iter()
-        .map(|params| params["params"].clone())
-        .collect();
-    assert_eq!(
-        sent,
-        [
-            json!({ "text": "に", "selectionStart": 1, "selectionEnd": 1 }),
-            json!({ "text": "", "selectionStart": 0, "selectionEnd": 0 }),
-        ]
-    );
+fn held_input_is_released_and_a_refused_release_names_what_stays_held() {
+    for (sequence, sent, name) in [
+        (held_keys(), ["rawKeyDown", "keyUp"], "Control"),
+        (
+            open_composition(),
+            [
+                "Input.imeSetComposition \"に\"",
+                "Input.imeSetComposition \"\"",
+            ],
+            "an input-method composition",
+        ),
+    ] {
+        let mut browser = browser_of(playing());
+        let mut driver = attach(&mut browser);
+        driver
+            .window(window())
+            .perform(sequence.clone())
+            .expect("it is held, then let go of");
+        assert_eq!(input_of(&browser), sent);
 
-    let refusing = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|method, params| match method {
-            "goog:cdp.sendCommand" if params["params"]["text"] == "" => BrowserReply::Error {
-                error: "unknown error".into(),
-                message: "no composition to cancel".into(),
-            },
-            _ => BrowserReply::Played,
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&refusing);
-    let refused = driver.window(window()).perform(open());
-    assert!(
-        matches!(release_failure(&refused), Some(Error::ReleaseFailed { held, .. }) if held == &["an input-method composition".to_owned()]),
-        "{refused:?}"
-    );
+        let mut refusing = browser_of(Box::new(|method, params| {
+            if params["type"] == "keyUp"
+                || (method == "Input.imeSetComposition" && params["text"] == "")
+            {
+                return BrowserReply::Error("the tab is busy".into());
+            }
+            BrowserReply::Played
+        }));
+        let mut driver = attach(&mut refusing);
+        let refused = driver.window(window()).perform(sequence);
+        assert!(
+            matches!(release_failure(&refused), Some(Error::ReleaseFailed { lane, held, message, .. })
+                if lane == "chrome" && held == &[name.to_owned()] && message.contains("the tab is busy")),
+            "{refused:?}"
+        );
+    }
 }
 
 /// A press the browser never answers, released after, is the browser's timeout: a tool on the
-/// host that hung, never the app's agent leaving a call unanswered.
+/// host that hung, never the app's agent leaving a call unanswered. It may have gone down, so it is let go
+/// of, and named where Chrome refuses that.
 #[test]
-fn a_press_the_browser_does_not_answer_is_the_hosts_timeout() {
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|method, params| match method {
-            "input.performActions"
-                if params["actions"][0]["actions"][0]["type"] == "pointerDown" =>
-            {
-                BrowserReply::Silent
-            }
+fn a_press_the_browser_does_not_answer_is_the_hosts_timeout_and_is_let_go_of() {
+    let silent = |is_refused: bool| {
+        browser_of(Box::new(move |_, params| match params["type"].as_str() {
+            Some("mousePressed") => BrowserReply::Silent,
+            Some("mouseReleased") if is_refused => BrowserReply::Error("refused".into()),
             _ => BrowserReply::Played,
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
-    let timed_out = driver
-        .window(window())
-        .perform(press(LogicalPoint::new(10.0, 10.0)))
-        .expect_err("the press had no answer");
+        }))
+    };
+    let mut browser = silent(false);
+    let mut refusing = silent(true);
+    let unanswered = |browser: &mut ScriptedBrowser| {
+        attach(browser)
+            .window(window())
+            .perform(press(LogicalPoint::new(10.0, 10.0)))
+            .expect_err("the press had no answer")
+    };
+    let (timed_out, refused) = std::thread::scope(|threads| {
+        let first = threads.spawn(|| unanswered(&mut browser));
+        let second = unanswered(&mut refusing);
+        (first.join().expect("the first press"), second)
+    });
     assert!(
         matches!(
             timed_out,
@@ -634,35 +995,18 @@ fn a_press_the_browser_does_not_answer_is_the_hosts_timeout() {
         "{timed_out:?}"
     );
     assert!(timed_out.may_have_run(), "{timed_out:?}");
-}
+    let sent = ["mouseMoved", "mouseMoved", "mousePressed", "mouseReleased"];
+    assert_eq!(input_of(&browser), sent);
+    // The driver tries again as it leaves.
+    let tried = input_of(&refusing);
+    assert_eq!(tried[..4], sent);
+    assert!(
+        tried[4..].iter().all(|kind| kind == "mouseReleased"),
+        "{tried:?}"
+    );
 
-/// A press the browser never answers may have gone down: it is named as possibly held, and the
-/// release still runs.
-#[test]
-fn a_press_the_browser_does_not_answer_is_released_as_possibly_held() {
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|method, params| match method {
-            "input.performActions"
-                if params["actions"][0]["actions"][0]["type"] == "pointerDown" =>
-            {
-                BrowserReply::Silent
-            }
-            "input.releaseActions" => BrowserReply::Error {
-                error: "unknown error".into(),
-                message: "refused".into(),
-            },
-            _ => BrowserReply::Played,
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
-    let refused = driver
-        .window(window())
-        .perform(press(LogicalPoint::new(10.0, 10.0)));
     match &refused {
-        Err(Error::ReleaseFailed { held, message, .. }) => {
+        Error::ReleaseFailed { held, message, .. } => {
             assert_eq!(held, &["possibly scenario.mouse primary".to_owned()]);
             assert!(
                 message.contains("did not answer"),
@@ -671,56 +1015,115 @@ fn a_press_the_browser_does_not_answer_is_released_as_possibly_held() {
         }
         other => panic!("the unanswered press is possibly held: {other:?}"),
     }
-    assert_eq!(browser.log().of("input.releaseActions").len(), 1);
     assert!(
-        browser
-            .log()
-            .of("input.performActions")
-            .iter()
-            .all(|params| params["actions"][0]["actions"][0]["type"] != "pointerUp"),
-        "nothing after the unanswered press was sent"
+        refused.may_have_run(),
+        "the unanswered press may have run: {refused:?}"
+    );
+    assert_eq!(
+        refused.effect().map(|effect| effect.kind),
+        Some(EffectKind::MayHaveRun)
+    );
+    assert!(
+        !refused.is_cannot_verify(),
+        "a timeout is a failure: {refused:?}"
     );
 }
 
+/// The requests of a page's connection are answered whatever comes between: an answer to an earlier command, a
+/// message too long to read.
 #[test]
-fn an_answer_is_matched_by_its_id_and_a_message_past_the_bound_ends_the_session() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&calls);
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(move |method, _| {
-            if method != "script.callFunction" {
-                return BrowserReply::Played;
-            }
-            // The connect and the hello, then a stale answer before the windows' request, then a
-            // message past the bound.
-            match counted.fetch_add(1, Ordering::SeqCst) {
-                2 => BrowserReply::StaleFirst,
-                3 => BrowserReply::Oversized,
-                _ => BrowserReply::Played,
-            }
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
-    assert_eq!(
-        driver.windows().expect("the windows, past a stale answer"),
-        [window()]
-    );
+fn an_answer_is_matched_by_its_id_and_a_message_past_the_bound_is_skipped() {
+    let sends = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&sends);
+    let mut browser = browser_of(Box::new(move |method, params| {
+        if !is_call_of("this.send(line)", method, params) {
+            return BrowserReply::Played;
+        }
+        // The hello is first.
+        match counted.fetch_add(1, Ordering::SeqCst) {
+            1 => BrowserReply::StaleFirst,
+            2 => BrowserReply::OversizedFirst,
+            _ => BrowserReply::Played,
+        }
+    }));
+    let mut driver = attach(&mut browser);
+    for what in ["a stale answer", "a message past the bound", "nothing"] {
+        assert_eq!(
+            driver.windows().expect(what),
+            [window()],
+            "the windows, past {what}"
+        );
+    }
+    assert_eq!(sends.load(Ordering::SeqCst), 4);
+}
+
+/// A browser that goes answers every caller at once, and says so to every later one.
+#[test]
+fn a_browser_that_goes_ends_the_session_at_once() {
+    let mut browser = browser_of(Box::new(|_, params| {
+        if params["type"] == "mousePressed" {
+            return BrowserReply::Gone;
+        }
+        BrowserReply::Played
+    }));
+    let mut driver = attach(&mut browser);
     let started = Instant::now();
-    let gone = driver.windows();
+    let gone = driver
+        .window(window())
+        .perform(press(LogicalPoint::new(10.0, 10.0)));
     assert!(
-        matches!(&gone, Err(Error::Gone { .. })),
-        "a message past the bound breaks the session: {gone:?}"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(9),
-        "it fails as soon as the frame is read"
+        matches!(&gone, Err(error) if error.to_string().contains("the browser ended")),
+        "{gone:?}"
     );
     assert!(
         matches!(driver.windows(), Err(Error::Gone { .. })),
         "and every call after"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// A browser that stops reading is found out by the first caller that gives up, every later one hears of it at
+/// once, and the driver leaves it in bounded time.
+#[test]
+fn a_browser_that_stops_reading_is_heard_of_and_left() {
+    let mut browser = ScriptedBrowser::start(
+        &[method::WindowList::NAME, method::ElementTap::NAME],
+        page_agent(),
+        Box::new(|method, params| {
+            let is_list = is_call_of("this.send(line)", method, params)
+                && params["arguments"][0]["value"]
+                    .as_str()
+                    .is_some_and(|line| line.contains("window.list"));
+            if is_list {
+                BrowserReply::Deaf
+            } else {
+                BrowserReply::Played
+            }
+        }),
+    )
+    .expect("the stand-in starts");
+    let mut driver = browser
+        .attach(Duration::from_secs(5))
+        .expect("the driver attaches to the page");
+    driver.windows().expect("the last command it takes");
+    // More than a pipe holds, so its write goes on for as long as nobody reads.
+    let long = Target::Locator(Locator::named("x".repeat(4 << 20)));
+    let tapped = driver.call::<method::ElementTap>(TapParams::new(long));
+    assert!(
+        matches!(&tapped, Err(error) if error.may_have_run()),
+        "{tapped:?}"
+    );
+    let started = Instant::now();
+    let gone = driver.windows();
+    assert!(
+        matches!(&gone, Err(Error::Gone { message, .. }) if message.contains("stopped reading")),
+        "{gone:?}"
+    );
+    drop(driver);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
     );
 }
 
@@ -730,7 +1133,7 @@ fn a_page_that_sends_more_lines_than_the_driver_reads_breaks_its_connection() {
         .map(|frame| json!({ "event": "window.frame", "params": { "window": WINDOW, "frame": frame, "presented": true } }))
         .collect();
     let mut first = true;
-    let browser = ScriptedBrowser::start(
+    let mut browser = ScriptedBrowser::start(
         &METHODS,
         Box::new(move |_, _| {
             if std::mem::take(&mut first) {
@@ -742,10 +1145,10 @@ fn a_page_that_sends_more_lines_than_the_driver_reads_breaks_its_connection() {
             }
             Reply::Result(json!({ "windows": [WINDOW] }))
         }),
-        Box::new(|_, _| BrowserReply::Played),
+        playing(),
     )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
+    .expect("the stand-in starts");
+    let mut driver = attach(&mut browser);
     driver.windows().expect("the answer came before the flood");
     // Give the session's thread time to hand the flood over.
     std::thread::sleep(Duration::from_millis(500));
@@ -756,15 +1159,53 @@ fn a_page_that_sends_more_lines_than_the_driver_reads_breaks_its_connection() {
     );
 }
 
+/// A page's app hands its pixels over as one more message behind the answer, and the driver reads
+/// them as it does from a socket. Fails if the page's payload is taken for a line.
+#[test]
+fn a_pages_own_capture_is_the_message_behind_its_answer() {
+    let rows = [[10, 20, 30, 255], [0, 0, 0, 0]].concat();
+    let drawn = rows.clone();
+    let mut agent = page_agent();
+    let mut browser = ScriptedBrowser::start(
+        &[
+            method::WindowList::NAME,
+            method::WindowPlacement::NAME,
+            method::WindowScreenshot::NAME,
+        ],
+        Box::new(move |name, params| match name {
+            "window.screenshot" => Reply::Screenshot(Screenshot::new(
+                CaptureSource::Presented,
+                2,
+                1,
+                1.0,
+                Pixels::rgba8(drawn.clone()),
+            )),
+            _ => agent(name, params),
+        }),
+        playing(),
+    )
+    .expect("the stand-in starts");
+    let mut driver = attach(&mut browser);
+    for _ in 0..2 {
+        let capture = driver
+            .main_window()
+            .expect("the page's window")
+            .capture(CaptureSource::Presented)
+            .expect("the app's own capture");
+        assert_eq!(capture.image().rgba(), rows);
+        assert_eq!(capture.backend(), "app");
+    }
+}
+
 #[test]
 fn the_app_closing_its_connection_ends_the_conversation() {
-    let browser = ScriptedBrowser::start(
+    let mut browser = ScriptedBrowser::start(
         &METHODS,
         Box::new(|_, _| Reply::ResultThenClose(json!({ "windows": [WINDOW] }))),
-        Box::new(|_, _| BrowserReply::Played),
+        playing(),
     )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
+    .expect("the stand-in starts");
+    let mut driver = attach(&mut browser);
     driver.windows().expect("the answer before the close");
     let gone = driver.windows();
     assert!(
@@ -775,45 +1216,206 @@ fn the_app_closing_its_connection_ends_the_conversation() {
 
 #[test]
 fn a_wrong_token_is_refused_at_the_hello() {
-    let browser = ScriptedBrowser::start(
+    // The page of another launch.
+    let mut agent = page_agent();
+    let mut browser = ScriptedBrowser::start(
         &METHODS,
-        page_agent(),
-        Box::new(|_, _| BrowserReply::Played),
+        Box::new(move |name, params| agent(name, params)),
+        Box::new(|method, params| {
+            if is_call_of("this.send(line)", method, params) {
+                return BrowserReply::EventsFirst(vec![(
+                    "Runtime.bindingCalled",
+                    json!({ "name": "__flui_driver_report", "payload": "", "executionContextId": 1 }),
+                )]);
+            }
+            BrowserReply::Played
+        }),
     )
-    .expect("the stand-in binds");
-    let refused = Driver::attach_page(browser.url(), "not the token", Duration::from_secs(5));
+    .expect("the stand-in starts");
+    let refused = browser.attach(Duration::from_secs(5));
     assert!(
-        matches!(refused, Err(Error::Protocol { .. })),
+        matches!(&refused, Err(Error::Protocol { message, .. }) if message.contains("the token is wrong")),
         "{refused:?}"
-    );
-    let off_loopback =
-        Driver::attach_page("ws://192.0.2.1:9222/session/x", "t", Duration::from_secs(1));
-    assert!(
-        matches!(off_loopback, Err(Error::InvalidArgument { .. })),
-        "{off_loopback:?}"
     );
 }
 
+/// What another document of the tab reports is not the app's: only the app's own context counts.
+#[test]
+fn a_line_from_another_context_is_not_the_apps() {
+    let foreign = |name: &str, context: u64| {
+        (
+            "Runtime.bindingCalled",
+            json!({ "name": name, "payload": "", "executionContextId": context }),
+        )
+    };
+    let mut browser = browser_of(Box::new(move |method, params| {
+        if is_call_of("this.send(line)", method, params) {
+            return BrowserReply::EventsFirst(vec![
+                foreign("__flui_driver_report", 7),
+                foreign("another", 1),
+            ]);
+        }
+        BrowserReply::Played
+    }));
+    let mut driver = attach(&mut browser);
+    assert_eq!(driver.windows().expect("the app answers"), [window()]);
+}
+
+/// The app is the default world of the tab's top frame at its origin: what else the tab makes a context for
+/// is not, and neither is another tab.
+#[test]
+fn a_context_or_a_tab_beside_the_apps_changes_nothing() {
+    let made = |frame: &str, is_default: bool| {
+        (
+            "Runtime.executionContextCreated",
+            json!({ "context": {
+                "id": 9,
+                "origin": "http://127.0.0.1:1",
+                "name": "",
+                "auxData": { "isDefault": is_default, "type": "default", "frameId": frame },
+            } }),
+        )
+    };
+    let closed = |tab: &str| {
+        (
+            "Target.detachedFromTarget",
+            json!({ "sessionId": tab, "targetId": "tab" }),
+        )
+    };
+    for (event, ended) in [
+        (made("frame-2", true), None),
+        (made("frame-1", false), None),
+        (closed("tab-session-2"), None),
+        (closed("tab-session-1"), Some("the page's tab closed")),
+        (made("frame-1", true), Some("loaded again")),
+    ] {
+        // The page's first line is the hello.
+        let mut lines = 0;
+        let sent = event.clone();
+        let mut browser = browser_of(Box::new(move |method, params| {
+            lines += u32::from(is_call_of("this.send(line)", method, params));
+            if lines == 2 {
+                lines += 1;
+                return BrowserReply::EventsFirst(vec![sent.clone()]);
+            }
+            BrowserReply::Played
+        }));
+        let mut driver = attach(&mut browser);
+        let answer = driver.windows();
+        match ended {
+            None => assert_eq!(answer.expect("the app answers"), [window()], "{event:?}"),
+            Some(why) => assert!(
+                matches!(&answer, Err(Error::Gone { message, .. }) if message.contains(why)),
+                "{event:?}: {answer:?}"
+            ),
+        }
+    }
+}
+
+/// A page that loads itself again as it is connected to is connected to once more; one that crashed is told of.
+#[test]
+fn a_page_replaced_as_it_is_connected_to_is_asked_again() {
+    let made = json!({ "context": {
+        "id": 1,
+        "origin": "http://127.0.0.1:1",
+        "name": "",
+        "auxData": { "isDefault": true, "type": "default", "frameId": "frame-1" },
+    } });
+    let replaced = vec![
+        ("Runtime.executionContextsCleared", json!({})),
+        ("Runtime.executionContextCreated", made),
+    ];
+    let crashed = vec![("Inspector.targetCrashed", json!({}))];
+    for (events, is_connected) in [(replaced, true), (crashed, false)] {
+        let mut events = Some(events);
+        let mut browser = browser_of(Box::new(move |method, params| {
+            let is_connect = method == "Runtime.evaluate"
+                && params["expression"]
+                    .as_str()
+                    .is_some_and(|expression| expression.contains("page.connect"));
+            match is_connect.then(|| events.take()).flatten() {
+                Some(events) => BrowserReply::Events(events),
+                None => BrowserReply::Played,
+            }
+        }));
+        let started = Instant::now();
+        let attached = browser.attach(Duration::from_secs(5));
+        if is_connected {
+            let mut driver = attached.expect("the page is connected to");
+            assert_eq!(driver.windows().expect("the app answers"), [window()]);
+        } else {
+            let refused = attached.expect_err("the page is gone");
+            assert!(refused.to_string().contains("crashed"), "{refused}");
+            assert!(started.elapsed() < Duration::from_secs(4), "at once");
+        }
+    }
+}
+
+/// What a sequence has left to press is meant for the document it began in, not for the one that took its
+/// place while no input was on its way.
+#[test]
+fn a_sequence_is_not_carried_into_the_next_document() {
+    let mut browser = browser_of(Box::new(|method, params| {
+        if method.starts_with("Input.") && params["key"] == "Control" {
+            return BrowserReply::EventsAfter(ScriptedBrowser::reloaded());
+        }
+        BrowserReply::Played
+    }));
+    let mut driver = attach(&mut browser);
+    let ended = driver
+        .window(window())
+        .perform(ActionSequence::new(vec![InputSource::Keys {
+            id: "keys".into(),
+            actions: vec![
+                KeyAction::Down {
+                    key: "Control".into(),
+                },
+                KeyAction::Pause { duration_ms: 500 },
+                KeyAction::Down { key: "a".into() },
+            ],
+        }]));
+    assert!(
+        matches!(&ended, Err(Error::PartlySent { first, .. }) if first.to_string().contains("loaded again")),
+        "{ended:?}"
+    );
+    assert_eq!(input_of(&browser), ["rawKeyDown"]);
+}
+
+/// A dialog would block the page with nobody there to close it.
+#[test]
+fn a_dialog_the_page_opens_is_dismissed() {
+    let mut browser = browser_of(Box::new(|method, params| {
+        if is_call_of("this.send(line)", method, params) {
+            return BrowserReply::EventsFirst(vec![(
+                "Page.javascriptDialogOpening",
+                json!({ "message": "sure?", "type": "alert" }),
+            )]);
+        }
+        BrowserReply::Played
+    }));
+    let mut driver = attach(&mut browser);
+    driver.windows().expect("the page answers");
+    assert_eq!(
+        browser.log().of("Page.handleJavaScriptDialog").first(),
+        Some(&json!({ "accept": false }))
+    );
+}
+
+/// The canvas is captured where it is in the document, however far that is scrolled.
 #[test]
 fn the_canvas_is_captured_clipped_to_itself() {
     let pixels = base64(&png(2, 2, png::ColorType::Rgba, &[255; 16]));
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(move |method, params| match method {
-            "browsingContext.captureScreenshot" => BrowserReply::Result(json!({ "data": pixels })),
-            "script.callFunction"
-                if params["functionDeclaration"]
-                    .as_str()
-                    .is_some_and(|f| f.contains("getBoundingClientRect")) =>
-            {
-                BrowserReply::Result(ScriptedBrowser::canvas(0.0, 24.0, 800.0, 600.0, 1.0))
-            }
-            _ => BrowserReply::Played,
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
+    let mut browser = browser_of(Box::new(move |method, params| {
+        if method == "Page.captureScreenshot" {
+            return BrowserReply::Result(json!({ "data": pixels }));
+        }
+        if is_lookup(method, params) {
+            let scrolled = json!([5.0, 24.0, 800.0, 600.0, 1.0, 10.0, 300.0]);
+            return BrowserReply::Result(ScriptedBrowser::value(&scrolled));
+        }
+        BrowserReply::Played
+    }));
+    let mut driver = attach(&mut browser);
     let capture = driver
         .window(window())
         .capture(CaptureSource::Os)
@@ -821,12 +1423,10 @@ fn the_canvas_is_captured_clipped_to_itself() {
     let capture = capture.image();
     assert_eq!((capture.width(), capture.height()), (2, 2));
     assert_eq!(capture.pixel(1, 1), Some([255; 4]));
-    let shot = &browser.log().of("browsingContext.captureScreenshot")[0];
     assert_eq!(
-        shot["clip"],
-        json!({ "type": "box", "x": 0.0, "y": 24.0, "width": 800.0, "height": 600.0 })
+        browser.log().of("Page.captureScreenshot")[0]["clip"],
+        json!({ "x": 15.0, "y": 324.0, "width": 800.0, "height": 600.0, "scale": 1 })
     );
-    assert_eq!(shot["origin"], "viewport");
 }
 
 #[test]
@@ -834,24 +1434,15 @@ fn a_canvas_of_another_size_or_ratio_is_refused_before_any_input() {
     for canvas in [
         ScriptedBrowser::canvas(0.0, 0.0, 640.0, 480.0, 1.0),
         ScriptedBrowser::canvas(0.0, 0.0, 800.0, 600.0, 2.0),
-        json!({ "type": "success", "realm": "realm-1", "result": { "type": "null" } }),
+        ScriptedBrowser::value(&Value::Null),
     ] {
-        let browser = ScriptedBrowser::start(
-            &METHODS,
-            page_agent(),
-            Box::new(move |method, params| {
-                if method == "script.callFunction"
-                    && params["functionDeclaration"]
-                        .as_str()
-                        .is_some_and(|f| f.contains("getBoundingClientRect"))
-                {
-                    return BrowserReply::Result(canvas.clone());
-                }
-                BrowserReply::Played
-            }),
-        )
-        .expect("the stand-in binds");
-        let mut driver = attach(&browser);
+        let mut browser = browser_of(Box::new(move |method, params| {
+            if is_lookup(method, params) {
+                return BrowserReply::Result(canvas.clone());
+            }
+            BrowserReply::Played
+        }));
+        let mut driver = attach(&mut browser);
         let refused = driver
             .window(window())
             .perform(press(LogicalPoint::new(10.0, 10.0)));
@@ -862,63 +1453,52 @@ fn a_canvas_of_another_size_or_ratio_is_refused_before_any_input() {
             ),
             "{refused:?}"
         );
-        assert!(
-            browser.log().of("input.performActions").is_empty(),
-            "nothing was sent"
-        );
+        assert!(browser.log().input().is_empty(), "nothing was sent");
     }
 }
 
 /// A canvas laid out in fractions of a pixel, or at a ratio the OS rounded, is still the window.
 #[test]
 fn a_canvas_within_a_pixel_and_a_rounded_ratio_is_the_window() {
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|method, params| {
-            if method == "script.callFunction"
-                && params["functionDeclaration"]
-                    .as_str()
-                    .is_some_and(|f| f.contains("getBoundingClientRect"))
-            {
-                return BrowserReply::Result(ScriptedBrowser::canvas(
-                    0.0, 0.0, 800.75, 599.25, 1.0005,
-                ));
-            }
-            BrowserReply::Played
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
+    let mut browser = browser_of(Box::new(|method, params| {
+        if is_lookup(method, params) {
+            return BrowserReply::Result(ScriptedBrowser::canvas(0.0, 0.0, 800.75, 599.25, 1.0005));
+        }
+        BrowserReply::Played
+    }));
+    let mut driver = attach(&mut browser);
     driver
         .window(window())
         .perform(press(LogicalPoint::new(10.0, 10.0)))
         .expect("the canvas is the window");
-    assert_eq!(browser.log().of("input.performActions").len(), 4);
+    assert_eq!(input_of(&browser).len(), 4);
 }
 
 /// What the lane holds follows what it pressed and released, button by button and key by key:
 /// a refused release names exactly what is still down.
 #[test]
 fn a_refused_release_names_the_buttons_and_keys_still_down() {
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|method, _| match method {
-            "input.releaseActions" => BrowserReply::Error {
-                error: "unknown error".into(),
-                message: "refused".into(),
-            },
-            _ => BrowserReply::Played,
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
+    let is_releasing = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&is_releasing);
+    let mut browser = browser_of(Box::new(move |_, params| {
+        // The sequence lets go of one button and one key itself.
+        let is_release = matches!(params["type"].as_str(), Some("keyUp" | "mouseReleased"));
+        if is_release && counted.fetch_add(1, Ordering::SeqCst) >= 2 {
+            return BrowserReply::Error("refused".into());
+        }
+        BrowserReply::Played
+    }));
+    let mut driver = attach(&mut browser);
     let sequence = ActionSequence::new(vec![
         InputSource::Pointer {
             id: "scenario.mouse".into(),
             device: PointerDevice::Mouse,
             actions: vec![
+                PointerAction::Move {
+                    to: LogicalPoint::new(10.0, 10.0),
+                    duration_ms: 0,
+                    pressure: None,
+                },
                 PointerAction::Down {
                     button: PointerButton::Secondary,
                     pressure: None,
@@ -956,97 +1536,86 @@ fn a_refused_release_names_the_buttons_and_keys_still_down() {
 /// The driver leaving closes the page's connection and lets go of its handle.
 #[test]
 fn a_driver_that_leaves_closes_the_pages_connection() {
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|_, _| BrowserReply::Played),
-    )
-    .expect("the stand-in binds");
-    let driver = attach(&browser);
+    let mut browser = browser_of(playing());
+    let driver = attach(&mut browser);
     drop(driver);
     let log = browser.log();
     assert!(
-        log.of("script.callFunction").iter().any(|params| {
-            params["functionDeclaration"]
-                .as_str()
-                .is_some_and(|f| f.contains("this.close()"))
-                && params["this"]["handle"] == "page-connection"
+        log.of("Runtime.callFunctionOn").iter().any(|params| {
+            is_call_of("this.close()", "Runtime.callFunctionOn", params)
+                && params["objectId"] == "page-connection"
         }),
         "the page's connection was closed"
     );
     assert_eq!(
-        log.of("script.disown")
-            .first()
-            .map(|params| params["handles"].clone()),
-        Some(json!(["page-connection"]))
+        log.of("Runtime.releaseObject"),
+        [json!({ "objectId": "page-connection" })]
     );
 }
 
-/// Another tab closing leaves the conversation alone; the page's own tab closing ends it.
+/// The app's document ending ends the conversation at once, whatever was awaited of it, and with it what was
+/// held in it: a release into another document would press nothing up.
 #[test]
-fn only_the_pages_own_tab_closing_ends_the_conversation() {
-    let destroyed = |context: &str| {
-        json!({
-            "type": "event",
-            "method": "browsingContext.contextDestroyed",
-            "params": { "context": context, "url": "about:blank", "children": [] },
-        })
-    };
-    let sends = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&sends);
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(move |method, params| {
-            let send = method == "script.callFunction"
-                && params["functionDeclaration"]
-                    .as_str()
-                    .is_some_and(|f| f.contains("this.send(line)"));
-            if !send {
-                return BrowserReply::Played;
+fn a_document_that_ends_takes_the_conversation_and_what_it_held() {
+    for (events, why) in [
+        (ScriptedBrowser::reloaded(), "loaded again"),
+        (
+            vec![("Inspector.targetCrashed", json!({}))],
+            "renderer crashed",
+        ),
+        (
+            vec![("Inspector.detached", json!({ "reason": "target_closed" }))],
+            "tab was detached",
+        ),
+    ] {
+        let mut browser = browser_of(Box::new(move |_, params| {
+            // Control is down by then, and the crash leaves the key without an answer.
+            if params["key"] == "a" {
+                return BrowserReply::Events(events.clone());
             }
-            // The hello, then the first request with another tab gone, then the page's own.
-            match counted.fetch_add(1, Ordering::SeqCst) {
-                1 => BrowserReply::EventFirst(destroyed("tab-2")),
-                2 => BrowserReply::EventFirst(destroyed("tab-1")),
-                _ => BrowserReply::Played,
-            }
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
-    assert_eq!(
-        driver
-            .windows()
-            .expect("another tab closing changes nothing"),
-        [window()]
-    );
-    let gone = driver.windows();
-    assert!(
-        matches!(&gone, Err(Error::Gone { message, .. }) if message.contains("tab closed")),
-        "{gone:?}"
-    );
+            BrowserReply::Played
+        }));
+        let mut driver = attach(&mut browser);
+        let started = Instant::now();
+        let ended = driver
+            .window(window())
+            .perform(ActionSequence::new(vec![InputSource::Keys {
+                id: "keys".into(),
+                actions: vec![
+                    KeyAction::Down {
+                        key: "Control".into(),
+                    },
+                    KeyAction::Down { key: "a".into() },
+                ],
+            }]));
+        assert!(
+            matches!(&ended, Err(Error::PartlySent { first, .. }) if first.to_string().contains(why)),
+            "{ended:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "nobody waited an answer out: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(input_of(&browser), ["rawKeyDown", "rawKeyDown"]);
+        let gone = driver.windows();
+        assert!(
+            matches!(&gone, Err(Error::Gone { message, .. }) if message.contains(why)),
+            "{gone:?}"
+        );
+    }
 }
 
-/// A text whose command the browser never answers may have left a key down: the release is sent
-/// all the same, names it as possibly held when the browser refuses it, and the call still says it
-/// may have run.
+/// A text the browser never answers may have left keys down: each is let go of, and named as possibly held
+/// when the browser refuses that, and the call still says it may have run.
 #[test]
 fn an_unanswered_text_is_released_and_named_as_possibly_held() {
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|method, params| match method {
-            "input.performActions" if params["actions"][0]["type"] == "key" => BrowserReply::Silent,
-            "input.releaseActions" => BrowserReply::Error {
-                error: "unknown error".into(),
-                message: "refused".into(),
-            },
-            _ => BrowserReply::Played,
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
+    let mut browser = browser_of(Box::new(|_, params| match params["type"].as_str() {
+        Some("keyDown") => BrowserReply::Silent,
+        Some("keyUp") => BrowserReply::Error("refused".into()),
+        _ => BrowserReply::Played,
+    }));
+    let mut driver = attach(&mut browser);
     let refused = driver
         .window(window())
         .perform(ActionSequence::new(vec![InputSource::Text {
@@ -1054,7 +1623,7 @@ fn an_unanswered_text_is_released_and_named_as_possibly_held() {
         }]));
     match &refused {
         Err(error @ Error::ReleaseFailed { held, .. }) => {
-            assert_eq!(held, &["possibly a key typing \"hi\"".to_owned()]);
+            assert_eq!(held, &vec!["possibly a key typing the text".to_owned(); 2]);
             assert!(
                 error.may_have_run(),
                 "the unanswered text may have run: {error:?}"
@@ -1062,14 +1631,33 @@ fn an_unanswered_text_is_released_and_named_as_possibly_held() {
         }
         other => panic!("the text's keys are possibly held: {other:?}"),
     }
-    assert_eq!(browser.log().of("input.releaseActions").len(), 1);
+}
+
+/// A long text goes out in the order it is typed, more of it at once than may wait for answers.
+#[test]
+fn a_long_text_is_typed_in_order() {
+    let mut browser = browser_of(playing());
+    let mut driver = attach(&mut browser);
+    let text: String = "typed in order. ".repeat(20);
+    driver
+        .window(window())
+        .perform(ActionSequence::new(vec![InputSource::Text {
+            text: text.clone(),
+        }]))
+        .expect("the text goes out");
+    let typed: String = browser
+        .log()
+        .input()
+        .iter()
+        .filter_map(|(_, params)| params["text"].as_str())
+        .collect();
+    assert_eq!(typed, text);
 }
 
 /// A release that fails keeps what the failure before it said: the input the user interrupted is
-/// still cannot-verify (the scripted lane, guarded), and input the browser did not answer still
-/// may have run (the Chrome lane).
+/// still cannot-verify.
 #[test]
-fn a_failed_release_keeps_the_verdict_and_effect_of_what_stopped_the_input() {
+fn a_failed_release_keeps_the_verdict_of_what_stopped_the_input() {
     use flui_driver::coordinates::DevicePoint;
     use flui_driver::lane::send_guarded;
     use flui_driver::protocol::report::Check;
@@ -1103,42 +1691,6 @@ fn a_failed_release_keeps_the_verdict_and_effect_of_what_stopped_the_input() {
         "{check:?}"
     );
     assert_eq!(check.outcome.verdict(), Verdict::CannotVerify);
-
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|method, params| match method {
-            "input.performActions"
-                if params["actions"][0]["actions"][0]["type"] == "pointerDown" =>
-            {
-                BrowserReply::Silent
-            }
-            "input.releaseActions" => BrowserReply::Error {
-                error: "unknown error".into(),
-                message: "refused".into(),
-            },
-            _ => BrowserReply::Played,
-        }),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
-    let refused = driver
-        .window(window())
-        .perform(press(LogicalPoint::new(10.0, 10.0)));
-    let error = refused.expect_err("the release was refused");
-    assert!(matches!(error, Error::ReleaseFailed { .. }), "{error:?}");
-    assert!(
-        error.may_have_run(),
-        "the unanswered press may have run: {error:?}"
-    );
-    assert_eq!(
-        error.effect().map(|effect| effect.kind),
-        Some(EffectKind::MayHaveRun)
-    );
-    assert!(
-        !error.is_cannot_verify(),
-        "a timeout is a failure: {error:?}"
-    );
 }
 
 /// A composition for a lane that does not compose is refused before the desktop is locked or the
@@ -1147,16 +1699,12 @@ fn a_failed_release_keeps_the_verdict_and_effect_of_what_stopped_the_input() {
 fn a_composition_for_a_lane_that_does_not_compose_is_refused_before_the_lock() {
     use flui_driver::testing::ScriptedLane;
 
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|_, _| BrowserReply::Played),
-    )
-    .expect("the stand-in binds");
+    let mut browser =
+        ScriptedBrowser::start(&METHODS, page_agent(), playing()).expect("the stand-in starts");
     let dir = tempfile::tempdir().expect("a temporary directory");
     let lock = dir.path().join("os-input.lock");
     let (lane, log) = ScriptedLane::new(Isolation::Xvfb);
-    let mut driver = attach(&browser)
+    let mut driver = attach(&mut browser)
         .with_os_input_lock(&lock)
         .with_lane(lane)
         .expect("the scripted lane takes over");
@@ -1183,22 +1731,19 @@ fn a_composition_for_a_lane_that_does_not_compose_is_refused_before_the_lock() {
 /// timeout for each of its two commands.
 #[test]
 fn closing_the_pages_connection_is_bounded_when_the_browser_stops_answering() {
-    let browser = ScriptedBrowser::start(
+    let mut browser = ScriptedBrowser::start(
         &METHODS,
         page_agent(),
         Box::new(|method, params| {
-            let closing = method == "script.callFunction"
-                && params["functionDeclaration"]
-                    .as_str()
-                    .is_some_and(|f| f.contains("this.close()"));
-            if closing || method == "script.disown" {
+            let closing = is_call_of("this.close()", method, params);
+            if closing || method == "Runtime.releaseObject" {
                 return BrowserReply::Silent;
             }
             BrowserReply::Played
         }),
     )
-    .expect("the stand-in binds");
-    let driver = attach(&browser);
+    .expect("the stand-in starts");
+    let driver = attach(&mut browser);
     let started = Instant::now();
     drop(driver);
     assert!(
@@ -1216,13 +1761,9 @@ fn a_trace_of_a_page_session_names_the_chrome_lane_and_holds_its_input() {
     use flui_driver::protocol::report::Report;
     use flui_driver::trace::{Positions, Trace, TraceOptions};
 
-    let browser = ScriptedBrowser::start(
-        &METHODS,
-        page_agent(),
-        Box::new(|_, _| BrowserReply::Played),
-    )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
+    let mut browser =
+        ScriptedBrowser::start(&METHODS, page_agent(), playing()).expect("the stand-in starts");
+    let mut driver = attach(&mut browser);
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = root.path().join("page.flui-trace");
     driver
@@ -1313,7 +1854,7 @@ fn a_trace_of_a_page_session_holds_the_pages_native_layer() {
     capabilities.record = vec![RecordLayer::Input, RecordLayer::Native];
     let mut page = page_agent();
     let mut asked_native = false;
-    let browser = ScriptedBrowser::start_with(
+    let mut browser = ScriptedBrowser::start_with(
         capabilities,
         Box::new(move |name, params| match name {
             "recording.start" => {
@@ -1339,10 +1880,10 @@ fn a_trace_of_a_page_session_holds_the_pages_native_layer() {
             },
             _ => page(name, params),
         }),
-        Box::new(|_, _| BrowserReply::Played),
+        playing(),
     )
-    .expect("the stand-in binds");
-    let mut driver = attach(&browser);
+    .expect("the stand-in starts");
+    let mut driver = attach(&mut browser);
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = root.path().join("page-native.flui-trace");
     driver

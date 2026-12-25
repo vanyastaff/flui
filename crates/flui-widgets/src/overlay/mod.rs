@@ -80,7 +80,7 @@ use std::fmt;
 use std::rc::Rc;
 
 pub use entry::{OverlayEntry, OverlayEntryId};
-use flui_foundation::{RenderId, ViewKey};
+use flui_foundation::{CreationSite, RenderId, ViewKey};
 use flui_objects::SubtreeAnchor;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
@@ -92,6 +92,7 @@ pub use placement::{
 
 use self::theater::Theater;
 use crate::anchored_box::AnchoredBox;
+use crate::interaction::hidden_scope::HiddenScope;
 
 /// Where [`OverlayHandle::insert`] places a new entry in the bottom → top list.
 ///
@@ -574,6 +575,7 @@ impl OverlayHandle {
 }
 
 impl Default for OverlayHandle {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -669,6 +671,7 @@ pub(crate) fn onstage_plan(entries: &[OverlayEntry]) -> OnstagePlan {
 #[derive(Clone)]
 pub struct Overlay {
     handle: OverlayHandle,
+    site: CreationSite,
 }
 
 impl Overlay {
@@ -683,12 +686,17 @@ impl Overlay {
     /// **One handle, one mounted `Overlay`.** A second `Overlay` mounted with a
     /// handle another live `Overlay` already serves builds nothing until that
     /// one is disposed, and then takes the handle over and builds its entries
+    /// in the same frame
     /// (a navigator's new element mounting before its old one, kept by a
     /// global key, leaves). Rebuilding this view with a *different* handle
     /// moves the mounted overlay onto that handle's list.
     #[must_use]
+    #[track_caller]
     pub fn new(handle: OverlayHandle) -> Self {
-        Self { handle }
+        Self {
+            handle,
+            site: CreationSite::here(),
+        }
     }
 
     /// The nearest ancestor [`Overlay`]'s handle, registering a dependency so
@@ -742,13 +750,17 @@ impl fmt::Debug for Overlay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Overlay")
             .field("entries", &self.handle.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl View for Overlay {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -860,7 +872,11 @@ impl ViewState<Overlay> for OverlayState {
         };
         let children: Vec<BoxedView> = selected
             .into_iter()
-            .map(|entry| OverlayEntryView::new(entry, handle.clone()).boxed())
+            .enumerate()
+            .map(|(index, entry)| {
+                let entry = OverlayEntryView::new(entry, handle.clone()).boxed();
+                HiddenScope::covered(index < skip_count, entry).boxed()
+            })
             .collect();
         AnchoredBox::new(
             self.shared.anchor.clone(),
@@ -938,6 +954,10 @@ impl View for OverlayEntryView {
 
     fn should_skip_rebuild(&self, previous: &Self) -> bool {
         self.entry.is_same(&previous.entry) && self.overlay.is_same(&previous.overlay)
+    }
+
+    fn uncompared(&self) -> Option<&'static str> {
+        None
     }
 }
 

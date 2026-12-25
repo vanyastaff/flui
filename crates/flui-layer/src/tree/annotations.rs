@@ -71,7 +71,7 @@ impl LayerTree {
                 return (local.x.is_finite() && local.y.is_finite()).then_some(local);
             }
         };
-        let inverse = transform.try_inverse()?;
+        let inverse = transform.flattened().try_inverse()?;
         let (x, y) = inverse.unproject_to_plane(point.x, point.y)?;
         (x.is_finite() && y.is_finite()).then_some(Point::new(x, y))
     }

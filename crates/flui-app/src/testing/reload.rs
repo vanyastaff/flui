@@ -88,6 +88,10 @@ impl ScriptedReload {
 }
 
 impl DevReloadHook for ScriptedReload {
+    fn draws_scenes(&self) -> bool {
+        false
+    }
+
     fn attach(&mut self, wake: ReloadWake) {
         let mut script = self.0.lock();
         script.attached = true;

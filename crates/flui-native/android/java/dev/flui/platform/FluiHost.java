@@ -2,8 +2,10 @@ package dev.flui.platform;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -66,7 +68,7 @@ public final class FluiHost {
      * calls, the entries of the queue, and what each means. Raised with every
      * change to any of them, together with the library's constant.
      */
-    public static final int PROTOCOL = 12;
+    public static final int PROTOCOL = 13;
 
     /** An entry for {@code onTrimMemory}; its value is the level. */
     static final int TRIM_MEMORY = 1;
@@ -104,6 +106,24 @@ public final class FluiHost {
 
     /** The numbers of one answer in {@link #peekAnswers}: epoch, token, kind, result code. */
     static final int ANSWER_NUMBERS = 4;
+
+    /**
+     * The action of a request that asks the user for the permissions {@link #EXTRA_PERMISSIONS}
+     * names, in place of starting an activity; the library's {@code REQUEST_PERMISSIONS_ACTION}.
+     */
+    static final String ACTION_REQUEST_PERMISSIONS = "dev.flui.action.REQUEST_PERMISSIONS";
+
+    /** The {@code String[]} of permissions; the library's {@code REQUEST_PERMISSIONS_EXTRA}. */
+    static final String EXTRA_PERMISSIONS = "dev.flui.extra.PERMISSIONS";
+
+    /** The answer to a dropped question; the library's {@code REQUEST_PERMISSIONS_NOT_ASKED}. */
+    static final int RESULT_NOT_ASKED = 1;
+
+    /**
+     * The tag of the notification whose press sent an intent, shown under the number 0; the
+     * library's {@code NOTIFICATION_EXTRA}.
+     */
+    static final String EXTRA_NOTIFICATION = "dev.flui.extra.NOTIFICATION";
 
     /** The epoch of a request restored from the saved state of a process that died. */
     static final long EARLIER_PROCESS = 0;
@@ -460,7 +480,11 @@ public final class FluiHost {
             return;
         }
         try {
-            activity.startActivityForResult(intent, code);
+            if (ACTION_REQUEST_PERMISSIONS.equals(intent.getAction())) {
+                activity.requestPermissions(intent.getStringArrayExtra(EXTRA_PERMISSIONS), code);
+            } else {
+                activity.startActivityForResult(intent, code);
+            }
         } catch (RuntimeException error) {
             // `ActivityNotFoundException`, `SecurityException`: nothing started.
             synchronized (LOCK) {
@@ -512,6 +536,42 @@ public final class FluiHost {
         }
         if (request != null) {
             answer(new Answer(request, ANSWER_RESULT, resultCode, data));
+        }
+    }
+
+    /**
+     * {@link FluiActivity#onRequestPermissionsResult}: the answer of a request started with {@link
+     * #ACTION_REQUEST_PERMISSIONS}, {@code RESULT_OK} when the user granted each. Android answers
+     * with no permission at all when it dropped the question, as it does while another one is open:
+     * nobody was asked, so that is {@link #RESULT_NOT_ASKED} and no refusal of the user's.
+     */
+    static void permissionsResult(int code, int[] granted) {
+        if (granted.length == 0) {
+            activityResult(code, RESULT_NOT_ASKED, null);
+            return;
+        }
+        boolean all = true;
+        for (int answer : granted) {
+            all &= answer == PackageManager.PERMISSION_GRANTED;
+        }
+        activityResult(code, all ? Activity.RESULT_OK : Activity.RESULT_CANCELED, null);
+    }
+
+    /**
+     * {@code intent} opened the application: when a notification sent it, that notification goes.
+     * Android takes one down when it is pressed itself, and not when one of its buttons is.
+     */
+    static void pressed(Context context, Intent intent) {
+        try {
+            String tag = intent.getStringExtra(EXTRA_NOTIFICATION);
+            if (tag != null) {
+                NotificationManager shown =
+                        (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                shown.cancel(tag, 0);
+            }
+        } catch (RuntimeException error) {
+            // The extras come from the sender, and may not read at all.
+            Log.w(TAG, "a pressed notification stays shown", error);
         }
     }
 

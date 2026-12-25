@@ -4,13 +4,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{RenderId, SurfaceGeneration};
 use flui_layer::{
-    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, DamageRegion, Effect, Motion,
-    MotionTrack, OpacityLayer, SceneOp, SceneOwner, Spring, SpringTrack, SurfaceKey, TrackError,
-    TrackSample, TrackTime, TransformLayer, TransformTrack,
+    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, Effect, Motion, MotionTrack,
+    OpacityLayer, SceneOp, SceneOwner, Spring, SpringTrack, SurfaceKey, TrackError, TrackSample,
+    TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
@@ -334,6 +334,18 @@ pub(crate) fn a_refused_track_names_its_reason() {
         moving.try_retarget(after(10.0), f64::NAN),
         Err(TrackError::NonFinite)
     );
+    // Every number of the scaled track is finite but what its velocity adds over four seconds.
+    let fast = TrackSample {
+        value: 0.0,
+        velocity: 1.0,
+    };
+    let length = Duration::from_secs(4);
+    let carried =
+        CubicBezierTrack::try_continuing_from(CubicBezier::EASE, START, length, fast, 0.0);
+    assert_eq!(
+        MotionTrack::from(carried.expect("a curve track")).try_scaled(1e308, 0.5),
+        Err(TrackError::NonFinite)
+    );
 }
 
 fn slide(to: Offset<f64>) -> TransformTrack {
@@ -361,12 +373,12 @@ pub(crate) fn a_tracked_layer_samples_its_matrix_and_alpha() {
     let mid = after(40.0);
     let (matrix, motion) = layer.sample(mid);
     assert_eq!(motion, Motion::Moving);
-    let offset = track.offset_at(mid);
-    assert!(offset.dx > 1.0 && offset.dx < 299.0, "{offset:?}");
+    let (dx, dy) = track.matrix_at(mid).transform_point(0.0, 0.0);
+    assert!(dx > 1.0 && dx < 299.0, "{dx}");
     // The translation is in the parent's space: the base's scale does not scale it.
     let (x, y) = matrix.transform_point(10.0, 10.0);
-    assert!((x - (20.0 + offset.dx)).abs() < 1e-9, "{x}");
-    assert!((y - (20.0 + offset.dy)).abs() < 1e-9, "{y}");
+    assert!((x - (20.0 + dx)).abs() < 1e-9, "{x}");
+    assert!((y - (20.0 + dy)).abs() < 1e-9, "{y}");
 
     assert_eq!(layer.sample(START).1, Motion::Moving);
     let (first, _) = layer.sample(START);
@@ -383,13 +395,6 @@ pub(crate) fn a_tracked_layer_samples_its_matrix_and_alpha() {
     let fixed = TransformLayer::moving(base);
     assert_eq!(fixed.sample(mid), (base, Motion::Moving));
     assert_eq!(fixed.track(), None);
-    let retargeted = track
-        .try_retarget(mid, Offset::new(0.0, 0.0))
-        .expect("a retarget");
-    assert_eq!(retargeted.rest(), Offset::new(0.0, 0.0));
-    assert!((retargeted.offset_at(mid).dx - offset.dx).abs() < 1e-9);
-    assert!((retargeted.velocity_at(mid).dx - track.velocity_at(mid).dx).abs() < 1e-6);
-    assert!(!retargeted.is_settled(mid));
 
     // An under-damped spring from 0 to 1 overshoots 1: the alpha is held to its range.
     let bouncy = Spring::try_with_damping_ratio(1.0, 900.0, 0.2).expect("a spring");
@@ -399,14 +404,14 @@ pub(crate) fn a_tracked_layer_samples_its_matrix_and_alpha() {
     let opacity = OpacityLayer::tracked(fade, Offset::ZERO);
     assert_eq!(opacity.alpha(), 1.0);
     assert_eq!(opacity.track(), Some(&fade));
-    assert_eq!(opacity.alpha_at(START), 0.0);
-    let rising = opacity.alpha_at(after(20.0));
+    assert_eq!(opacity.composite_at(START).alpha(), 0.0);
+    let rising = opacity.composite_at(after(20.0)).alpha();
     assert!(rising > 0.0 && rising < 1.0, "{rising}");
     let peak = after(105.0);
     assert!(fade.evaluate(peak).value > 1.0, "{:?}", fade.evaluate(peak));
-    assert_eq!(opacity.alpha_at(peak), 1.0);
-    assert_eq!(opacity.alpha_at(fade.settles_at()), 1.0);
-    assert_eq!(OpacityLayer::new(0.3).alpha_at(START), 0.3);
+    assert_eq!(opacity.composite_at(peak).alpha(), 1.0);
+    assert_eq!(opacity.composite_at(fade.settles_at()).alpha(), 1.0);
+    assert_eq!(OpacityLayer::new(0.3).composite_at(START).alpha(), 0.3);
 }
 
 fn chunk(owner: usize, version: flui_layer::ContentVersion) -> Arc<Chunk> {
@@ -481,11 +486,6 @@ pub(crate) fn a_scene_reports_when_its_last_track_settles() {
     });
     owner.apply(SURFACE).expect("the transform is tracked");
     assert_eq!(owner.current().tracks_settle_at(), Some(moved.settles_at()));
-    assert!(
-        matches!(owner.patch_damage(), DamageRegion::Full(_)),
-        "a track can land its subtree anywhere: {:?}",
-        owner.patch_damage()
-    );
 
     // A second track that settles later is the scene's last.
     let mut writer = owner.writer();
@@ -563,7 +563,7 @@ pub(crate) fn sampling_a_track_allocates_nothing() {
             let at = START.saturating_add(Duration::from_nanos(tick * 8_333_333));
             let (matrix, _motion) = layer.sample(at);
             sum += matrix.transform_point(0.0, 0.0).0;
-            sum += opacity.alpha_at(at);
+            sum += opacity.composite_at(at).alpha();
             sum += curve.evaluate(at).value;
             sum += f64::from(u8::from(scene.tracks_settle_at() > Some(at)));
         }
@@ -642,9 +642,65 @@ pub(crate) fn a_scaled_track_draws_its_motion_in_the_new_unit() {
         fraction.try_scaled(240.0, 0.0),
         Err(TrackError::RestDistance)
     );
-    let track = TransformTrack::translation(fraction, curve);
-    let scaled = track.try_scaled(240.0, 2.0, 0.25).expect("scaled");
-    let at = after(30.0);
-    assert!((scaled.offset_at(at).dx - track.offset_at(at).dx * 240.0).abs() < 1e-9);
-    assert!((scaled.offset_at(at).dy - track.offset_at(at).dy * 2.0).abs() < 1e-9);
+}
+
+/// A track of a scale or a turn moves the plane about its point, over the layer's own matrix;
+/// a scale that rests at nothing leaves the matrix it had before that; one stated in a space is
+/// the same motion where that space's origin stands elsewhere.
+pub(crate) fn a_scale_and_a_turn_go_about_their_point() {
+    let linear = |from: f64, to: f64| {
+        let length = Duration::from_millis(100);
+        CubicBezierTrack::try_new(CubicBezier::LINEAR, START, length, from, to)
+            .map(MotionTrack::from)
+            .expect("a curve track")
+    };
+    let near = |(x, y): (f64, f64), at: (f64, f64)| {
+        assert!(
+            (x - at.0).abs() < 1e-9 && (y - at.1).abs() < 1e-9,
+            "({x}, {y}), not {at:?}"
+        );
+    };
+    let about = Point::new(20.0, 10.0);
+    let base = Matrix4::translation(5.0, 0.0, 0.0);
+
+    let shrink = TransformLayer::tracked(base, TransformTrack::scale(linear(2.0, 0.0), about));
+    let (half, motion) = shrink.sample(after(75.0));
+    assert_eq!(motion, Motion::Moving);
+    near(half.transform_point(15.0, 10.0), (20.0, 10.0));
+    near(half.transform_point(35.0, 30.0), (30.0, 20.0));
+    near(shrink.transform().transform_point(35.0, 30.0), (20.0, 10.0));
+    let aside = Matrix4::translation(100.0, 0.0, 0.0);
+    let elsewhere = TransformLayer::tracked(aside, *shrink.track().expect("a track"));
+    assert_eq!(shrink.transform(), elsewhere.transform());
+    assert_ne!(shrink, elsewhere, "one place at rest, another on the way");
+
+    // Ten turns and a quarter: a whole one is none.
+    let turn = TransformTrack::rotation(linear(10.0, 10.5), about);
+    near(
+        turn.matrix_at(START).transform_point(30.0, 10.0),
+        (30.0, 10.0),
+    );
+    near(
+        turn.matrix_at(after(50.0)).transform_point(30.0, 10.0),
+        (20.0, 20.0),
+    );
+    near(
+        turn.matrix_at(TrackTime::REST).transform_point(30.0, 10.0),
+        (10.0, 10.0),
+    );
+    assert_eq!(turn.settles_at(), after(100.0));
+
+    let origin = Offset::new(100.0, 200.0);
+    for track in [
+        turn,
+        TransformTrack::scale(linear(2.0, 0.0), about),
+        TransformTrack::translation(linear(0.0, 9.0), linear(3.0, 0.0)),
+    ] {
+        let placed = Arc::new(track).placed_at(origin);
+        let (x, y) = track.matrix_at(after(30.0)).transform_point(7.0, 8.0);
+        near(
+            placed.matrix_at(after(30.0)).transform_point(107.0, 208.0),
+            (x + 100.0, y + 200.0),
+        );
+    }
 }

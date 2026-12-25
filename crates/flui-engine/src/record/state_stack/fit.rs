@@ -3,7 +3,7 @@
 //! A pipeline that bakes a rectangle parallel to the axes takes a [`Fitted`], and only
 //! [`GpuStateStack::fit_edges`] makes one, so no such pipeline can draw a rectangle that skipped
 //! the grid. A pipeline that draws between pixels takes the [`NotSnapped`] that sent the draw
-//! there. A bound that must never lose a partly covered pixel goes through
+//! there. A bound that keeps every pixel its geometry reaches goes through
 //! [`GpuStateStack::fit_cover`].
 
 use flui_foundation::geometry::{DeviceCoord, Point, Rect};
@@ -222,9 +222,12 @@ impl GpuStateStack {
         Fitted { local, device }
     }
 
-    /// A bound, under every grid: the `f64` bounding box of `rect`'s corners under the drawing
+    /// A bound, under every grid: the bounding box of `rect`'s corners under the drawing
     /// transform, floor of the minimum and ceiling of the maximum. Conservative under a
     /// rotation, where the box around a rotated box is larger than the box.
+    ///
+    /// The corners are read at the `f32` step geometry is packed at: under a scale of 1.1 an
+    /// edge at 100 is 110.00000000000001 in `f64`, and covers no pixel past column 109.
     pub(crate) fn fit_cover(&self, rect: Rect<f64>) -> Rect<DeviceCoord> {
         let draw = self.ctm.draw();
         let corners = [
@@ -233,7 +236,11 @@ impl GpuStateStack {
             (rect.right(), rect.bottom()),
             (rect.left(), rect.bottom()),
         ]
-        .map(|(x, y)| draw.transform_point3(glam::dvec3(x, y, 0.0)));
+        .map(|(x, y)| {
+            draw.transform_point3(glam::dvec3(x, y, 0.0))
+                .as_vec3()
+                .as_dvec3()
+        });
         let fold = |pick: fn(&glam::DVec3) -> f64, start: f64, join: fn(f64, f64) -> f64| {
             corners.iter().map(pick).fold(start, join)
         };

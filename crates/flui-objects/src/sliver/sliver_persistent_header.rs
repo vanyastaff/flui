@@ -30,7 +30,7 @@
 //!   around the floating state, which lives in `floating_header_state.rs`
 //!   and which the child-sized
 //!   [`RenderSliverFloatingHeader`](super::RenderSliverFloatingHeader) keeps
-//!   too. This pair follows the `RenderClip<S: ClipGeometry>` pattern:
+//!   too:
 //!   [`RenderSliverFloatingExtentHeader<M>`] is generic over the sealed
 //!   [`FloatingHeaderMode`] trait, which carries only the `update_geometry`
 //!   formula difference between the two. [`RenderSliverFloatingPersistentHeader`]
@@ -67,8 +67,7 @@
 //!    FloatingPinned variants even though nothing inside this render object
 //!    consumes it: it feeds `RenderViewport::max_scroll_obstruction_extent_before`
 //!    (`crates/flui-objects/src/sliver/viewport/viewport.rs`), which
-//!    `RenderViewport::offset_to_reveal`-style scroll-into-view machinery
-//!    would use. It does **not** feed the *next sibling's*
+//!    scrolling a child into view would use. It does **not** feed the *next sibling's*
 //!    `SliverConstraints.overlap`: the viewport computes `overlap` from an
 //!    accumulated paint offset built from `paint_extent`
 //!    (`layout_child_sequence` in `viewport/core.rs`), not from the obstruction extent. Its real
@@ -98,8 +97,7 @@ use flui_rendering::{
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     parent_data::SliverPhysicalParentData,
     pipeline::LocalRenderInvalidationHandle,
-    protocol::SliverProtocol,
-    traits::{RenderObject, RenderSliver},
+    traits::RenderSliver,
     view::ScrollDirection,
 };
 
@@ -279,7 +277,7 @@ impl PersistentHeaderCore {
     /// the module docs); conflating them is an easy bug.
     fn stretch_offset_for_geometry(&self, constraints: &SliverConstraints) -> f64 {
         if self.stretch_configuration.is_some() {
-            constraints.overlap.abs()
+            over_scroll(constraints)
         } else {
             0.0
         }
@@ -298,7 +296,7 @@ impl PersistentHeaderCore {
     /// child).
     /// Attaches the build-during-layout mailbox this header publishes into.
     ///
-    /// Set once by the element that owns the delegate, at mount. A header with
+    /// Set once by the element that owns the delegate, in its first build. A header with
     /// a static child never calls this and publishes nothing.
     /// Record the core's fields shared by every header variant.
     fn inspect_core(&self, out: &mut Fields<'_>) {
@@ -368,7 +366,7 @@ impl PersistentHeaderCore {
         // same formula `update_geometry` uses.
         let stretch_offset =
             if self.stretch_configuration.is_some() && constraints.scroll_offset == 0.0 {
-                constraints.overlap.abs()
+                over_scroll(constraints)
             } else {
                 0.0
             };
@@ -402,6 +400,12 @@ impl PersistentHeaderCore {
 
         Ok(child_extent)
     }
+}
+
+/// How far the viewport is scrolled past its start, which reaches a header as a negative overlap.
+/// A positive one is a pinned sliver before it, which stretches nothing.
+fn over_scroll(constraints: &SliverConstraints) -> f64 {
+    (-constraints.overlap).max(0.0)
 }
 
 fn layout_impact(changed: bool) -> flui_rendering::RenderUpdateImpact {
@@ -515,9 +519,6 @@ macro_rules! header_core_accessors {
 #[derive(Debug)]
 pub struct RenderSliverScrollingPersistentHeader {
     core: PersistentHeaderCore,
-    /// Cached return value of `update_geometry` — read back by
-    /// `child_main_axis_position`.
-    child_position: f64,
 }
 
 header_core_accessors!(impl RenderSliverScrollingPersistentHeader);
@@ -528,7 +529,6 @@ impl RenderSliverScrollingPersistentHeader {
     pub fn new(min_extent: f64, max_extent: f64) -> Self {
         Self {
             core: PersistentHeaderCore::new(min_extent, max_extent, None),
-            child_position: 0.0,
         }
     }
 
@@ -588,7 +588,6 @@ impl RenderSliver for RenderSliverScrollingPersistentHeader {
             |_, _| {},
         )?;
         let (geometry, child_position) = self.update_geometry(&constraints, child_extent);
-        self.child_position = child_position;
         position_persistent_header_child(
             ctx,
             &constraints,
@@ -597,14 +596,6 @@ impl RenderSliver for RenderSliverScrollingPersistentHeader {
             child_extent,
         );
         Ok(geometry)
-    }
-
-    fn child_main_axis_position(
-        &self,
-        _constraints: &SliverConstraints,
-        _child: &dyn RenderObject<SliverProtocol>,
-    ) -> f64 {
-        self.child_position
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
@@ -678,10 +669,14 @@ impl RenderSliver for RenderSliverPinnedPersistentHeader {
             (max_extent - constraints.scroll_offset).clamp(0.0, effective_remaining_paint_extent);
         let stretch_offset = self.core.stretch_offset_for_geometry(&constraints);
 
-        let paint_extent = child_extent.min(effective_remaining_paint_extent);
-        // `paint_origin` is `constraints.overlap` UNMODIFIED here — unlike the
-        // scrolling/floating variants, which clamp it with `.min(0.0)`. That
-        // is the pinned contract, not a slip.
+        // A child that stands shorter than the room it takes from the layout still paints that
+        // room: a sliver never consumes more than it paints.
+        let paint_extent = child_extent
+            .max(layout_extent)
+            .min(effective_remaining_paint_extent);
+        // `paint_origin` is `constraints.overlap` as it is: a pinned header stands below what a
+        // preceding pinned sliver paints over the content, as the floating variants do. Only the
+        // scrolling variant clamps it with `.min(0.0)`, since it leaves under that sliver.
         //
         // `layout_extent` is deliberately narrower than `paint_extent`: a
         // pinned header keeps painting at the edge after it has stopped
@@ -700,15 +695,6 @@ impl RenderSliver for RenderSliverPinnedPersistentHeader {
 
         position_persistent_header_child(ctx, &constraints, &geometry, 0.0, child_extent);
         Ok(geometry)
-    }
-
-    fn child_main_axis_position(
-        &self,
-        _constraints: &SliverConstraints,
-        _child: &dyn RenderObject<SliverProtocol>,
-    ) -> f64 {
-        // The defining "pinned" behavior — always at the leading edge.
-        0.0
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
@@ -802,16 +788,18 @@ impl FloatingHeaderMode for FloatingMode {
     ) -> (SliverGeometry, f64) {
         let stretch_offset = core.stretch_offset_for_geometry(constraints);
         let max_extent = core.max_extent();
+        // The header paints below what a preceding pinned sliver covers, in the room left there.
+        let room = (constraints.remaining_paint_extent - constraints.overlap.max(0.0)).max(0.0);
         // Trap #2: paint_extent uses `effective_scroll_offset`, layout_extent
         // uses the RAW `constraints.scroll_offset` — do not conflate.
         let raw_paint_extent = max_extent - effective_scroll_offset;
         let raw_layout_extent = max_extent - constraints.scroll_offset;
-        let paint_extent = raw_paint_extent.clamp(0.0, constraints.remaining_paint_extent);
-        let layout_extent = raw_layout_extent.clamp(0.0, constraints.remaining_paint_extent);
+        let paint_extent = raw_paint_extent.clamp(0.0, room);
+        let layout_extent = raw_layout_extent.clamp(0.0, paint_extent);
         // `visible` and `hit_test_extent` take `new`'s constructor defaults.
         // The cache extent follows `layout_extent`, which is narrower than
         // `new`'s `paint_extent` default — hence the explicit setter.
-        let geometry = SliverGeometry::new(max_extent, paint_extent, constraints.overlap.min(0.0))
+        let geometry = SliverGeometry::new(max_extent, paint_extent, constraints.overlap)
             .with_layout_extent(layout_extent)
             .with_max_paint_extent(max_extent + stretch_offset)
             .with_cache_extent(layout_extent)
@@ -839,25 +827,22 @@ impl FloatingHeaderMode for FloatingPinnedMode {
         let _ = child_extent; // Always pinned at 0.0 — unlike Floating, which can be negative.
         let min_extent = core.min_extent();
         let max_extent = core.max_extent();
-        let remaining = constraints.remaining_paint_extent.max(0.0);
-        let min_allowed_extent = min_extent.clamp(0.0, remaining);
+        // As above: below a preceding pinned sliver, in the room left there.
+        let room = (constraints.remaining_paint_extent - constraints.overlap.max(0.0)).max(0.0);
+        let min_allowed_extent = min_extent.clamp(0.0, room);
         let paint_extent = max_extent - effective_scroll_offset;
-        let clamped_paint_extent = paint_extent.clamp(min_allowed_extent, remaining);
+        let clamped_paint_extent = paint_extent.clamp(min_allowed_extent, room);
         let layout_extent =
             (max_extent - constraints.scroll_offset).clamp(0.0, clamped_paint_extent.max(0.0));
         let stretch_offset = core.stretch_offset_for_geometry(constraints);
         // As above: `visible` and `hit_test_extent` take `new`'s defaults;
         // the cache extent follows `layout_extent`.
-        let geometry = SliverGeometry::new(
-            max_extent,
-            clamped_paint_extent,
-            constraints.overlap.min(0.0),
-        )
-        .with_layout_extent(layout_extent)
-        .with_max_paint_extent(max_extent + stretch_offset)
-        .with_max_scroll_obstruction(min_extent)
-        .with_cache_extent(layout_extent)
-        .with_visual_overflow(true);
+        let geometry = SliverGeometry::new(max_extent, clamped_paint_extent, constraints.overlap)
+            .with_layout_extent(layout_extent)
+            .with_max_paint_extent(max_extent + stretch_offset)
+            .with_max_scroll_obstruction(min_extent)
+            .with_cache_extent(layout_extent)
+            .with_visual_overflow(true);
         (geometry, 0.0)
     }
 }
@@ -893,8 +878,6 @@ pub type RenderSliverFloatingPinnedPersistentHeader =
 pub struct RenderSliverFloatingExtentHeader<M: FloatingHeaderMode> {
     core: PersistentHeaderCore,
     floating: FloatingHeaderState,
-    /// Cached return value of `update_geometry`.
-    child_position: Option<f64>,
     _mode: PhantomData<M>,
 }
 
@@ -908,7 +891,6 @@ impl<M: FloatingHeaderMode> RenderSliverFloatingExtentHeader<M> {
         Self {
             core: PersistentHeaderCore::new(min_extent, max_extent, None),
             floating: FloatingHeaderState::new(controller),
-            child_position: None,
             _mode: PhantomData,
         }
     }
@@ -1041,18 +1023,16 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
         }
     }
 
-    /// Advances the floating state (traps #3 and #4, see the module docs),
-    /// then lays the child out at the shrink that state leaves and computes
-    /// this mode's geometry (trap #2).
+    /// Computes the floating step (traps #3 and #4, see the module docs),
+    /// lays the child out at the shrink that step leaves, commits it once the child is laid out,
+    /// and computes this mode's geometry (trap #2).
     fn perform_layout(
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Single, Self::ParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-        let effective_scroll_offset = self.floating.advance(&constraints, self.core.max_extent);
-        if let Some(direction) = self.floating.take_owed_settle() {
-            self.maybe_start_snap_animation(direction);
-        }
+        let step = self.floating.step(&constraints, self.core.max_extent);
+        let effective_scroll_offset = step.effective;
         let overlaps_content = effective_scroll_offset < constraints.scroll_offset;
 
         let child_extent = self.core.layout_child(
@@ -1069,8 +1049,10 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
             effective_scroll_offset,
             child_extent,
         );
-        self.child_position = Some(child_position);
-        self.floating.finish_layout(constraints.scroll_offset);
+        self.floating.commit(step);
+        if let Some(direction) = self.floating.take_owed_settle() {
+            self.maybe_start_snap_animation(direction);
+        }
 
         position_persistent_header_child(
             ctx,
@@ -1080,14 +1062,6 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
             child_extent,
         );
         Ok(geometry)
-    }
-
-    fn child_main_axis_position(
-        &self,
-        _constraints: &SliverConstraints,
-        _child: &dyn RenderObject<SliverProtocol>,
-    ) -> f64 {
-        self.child_position.unwrap_or(0.0)
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {

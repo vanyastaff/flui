@@ -8,6 +8,9 @@ use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts, Profile};
 use crate::build::util::{check_command_exists, environment, process};
 
+/// The ABIs Android names that FLUI builds for.
+pub(crate) const ABIS: [&str; 4] = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
+
 fn rust_target(abi: &str) -> &str {
     match abi {
         "arm64-v8a" => "aarch64-linux-android",
@@ -38,6 +41,14 @@ struct PackageFacts {
     version_code: u32,
     version_name: String,
     signing: SigningKey,
+}
+
+/// What the build puts into a package beside its libraries.
+struct PackageContents<'a> {
+    declarations: &'a crate::declarations::Declarations,
+    assets: &'a [crate::build::assets::PackagedAsset],
+    /// The resource naming the application's languages, where it declares any.
+    locales: Option<&'a Path>,
 }
 
 impl AndroidBuilder {
@@ -318,15 +329,20 @@ fn scene_push_commands(
 }
 
 impl AndroidBuilder {
-    /// Refuse a build with `profile` for `abi` that cannot run here, before
-    /// anything compiles: no `cargo ndk`, no JDK for `apksigner`, no Rust
-    /// target for the ABI, a version with no `versionCode`, a key that cannot
-    /// sign.
+    /// Refuse a build of `packages` with `profile` for `abis` that cannot run
+    /// here, before anything compiles: no `cargo ndk`, no JDK for `apksigner`
+    /// (or, for an app bundle, no `jarsigner`), no Rust target for an ABI, a
+    /// version with no `versionCode`, a key that cannot sign.
     ///
     /// # Errors
     ///
     /// The first of those refusals.
-    pub(crate) fn validate_environment(&self, abi: &str, profile: Profile) -> BuildResult<()> {
+    pub(crate) fn validate_environment(
+        &self,
+        abis: &[String],
+        profile: Profile,
+        packages: PackageFormats,
+    ) -> BuildResult<()> {
         check_command_exists("cargo")?;
 
         let cargo_ndk_ok = crate::proc::probe_stdout(
@@ -354,8 +370,10 @@ impl AndroidBuilder {
             });
         }
 
-        // The compiler target cargo-ndk will actually use.
-        environment::require_rust_target(&self.workspace_root, rust_target(abi))?;
+        // The compiler targets cargo-ndk will actually use.
+        for abi in abis {
+            environment::require_rust_target(&self.workspace_root, rust_target(abi))?;
+        }
 
         // The packager without Gradle needs build-tools and an Android
         // platform at FLUI's targetSdk: a missing one is named now, not after
@@ -373,6 +391,9 @@ impl AndroidBuilder {
             .exists()
         {
             super::android_package::BuildTools::locate(&self.android_home, None)?;
+            if packages.has_bundle() {
+                super::android_bundle::Jarsigner::locate(self.java_home.as_deref())?;
+            }
         }
 
         if self.workspace_root.join("flui.toml").is_file() {
@@ -484,11 +505,13 @@ impl AndroidBuilder {
         })
     }
 
-    /// Package the APK of `artifacts`, and say how it was signed.
+    /// Package `artifacts` in the formats `packages` names, and say how they
+    /// were signed.
     pub(crate) async fn build_platform(
         &self,
         ctx: &BuilderContext,
         artifacts: &BuildArtifacts,
+        packages: PackageFormats,
     ) -> BuildResult<AndroidPackage> {
         let android_dir = self.workspace_root.join("platforms").join("android");
 
@@ -509,7 +532,7 @@ impl AndroidBuilder {
         let assets = crate::build::assets::of_project(&self.workspace_root)?;
         if facts.signing.is_debug_for_release() {
             let _ = crate::ui::warning(format!(
-                "this release APK is signed with the debug key ({}), which a store refuses; \
+                "this release is signed with the debug key ({}), which a store refuses; \
                  name the release key in flui.toml under [signing.android]",
                 facts.signing.keystore().display()
             ));
@@ -521,24 +544,40 @@ impl AndroidBuilder {
         let by_gradle = gradle_wrapper_path.exists();
         let declarations = self.declarations(ctx)?;
         self.write_manifest(&facts.config, &declarations, by_gradle)?;
-        // Both packagers write the same file, so a Gradle wrapper added later
-        // replaces the APK rather than leaving a second one beside it.
-        let output = ctx.output_dir.join(format!(
-            "{}-{}.apk",
-            facts.config.app.name,
-            ctx.profile.as_str()
-        ));
+        let locales = super::android_locales::sync(
+            &self.workspace_root,
+            facts.config.app.languages.as_ref(),
+        )?;
+        // Both packagers write the same files, so a Gradle wrapper added later
+        // replaces a package rather than leaving a second one beside it.
+        let output = |extension: &str| {
+            ctx.output_dir.join(format!(
+                "{}-{}.{extension}",
+                facts.config.app.name,
+                ctx.profile.as_str()
+            ))
+        };
+        let outputs = PackagePaths {
+            apk: output("apk"),
+            bundle: packages.has_bundle().then(|| output("aab")),
+        };
 
         if !by_gradle {
-            let apk = self
-                .package_with_build_tools(ctx, artifacts, &facts, &declarations, &assets, &output)
-                .await?;
-            return Ok(AndroidPackage {
-                apk,
-                signing: facts.signing.package_signing(),
-            });
+            self.package_with_build_tools(
+                ctx,
+                artifacts,
+                &facts,
+                &PackageContents {
+                    declarations: &declarations,
+                    assets: &assets,
+                    locales: locales.as_deref(),
+                },
+                &outputs,
+            )
+            .await?;
+            return outputs.delivered(&facts.signing);
         }
-        crate::ui::debug("Building APK with Gradle...".to_string());
+        crate::ui::debug("Packaging with Gradle...".to_string());
         // Gradle adds this directory to the main source set's assets, so the APK
         // carries `assets/flui_assets/<key>` (ADR-0384 §3).
         // Absolute: Gradle resolves a relative source directory against the
@@ -572,49 +611,128 @@ impl AndroidBuilder {
                 assets_dir: (!assets.is_empty()).then_some(gradle_assets.as_path()),
             },
         )?;
-        let gradle_task = match ctx.profile {
-            Profile::Debug => "assembleDebug",
-            Profile::Release => "assembleRelease",
-        };
-        process::run(
-            Command::new(&gradle_wrapper_path)
-                .args(&command_properties)
-                .arg(gradle_task)
-                .env("JAVA_HOME", java_home)
-                .current_dir(&android_dir),
+        package_with_gradle(
+            &gradle_wrapper_path,
+            &android_dir,
+            java_home,
+            &command_properties,
+            ctx.profile,
+            &outputs,
         )
         .await?;
-
-        let apk_path = gradle_apk(
-            &android_dir
-                .join("app")
-                .join("build")
-                .join("outputs")
-                .join("apk")
-                .join(ctx.profile.as_str()),
-            ctx.profile,
-        )?;
-        std::fs::copy(&apk_path, &output)?;
-        let size_bytes = std::fs::metadata(&output)?.len();
-        crate::ui::debug(format!("APK copied to: {}", output.display()));
-
-        Ok(AndroidPackage {
-            apk: FinalArtifacts {
-                app_binary: output,
-                size_bytes,
-            },
-            signing: facts.signing.package_signing(),
-        })
+        outputs.delivered(&facts.signing)
     }
 }
 
-/// An APK the build delivered, and how it was signed.
+/// The formats an Android build packages the application in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PackageFormats {
+    /// An APK, which a device installs.
+    Apk,
+    /// The APK and the app bundle, which Google Play takes.
+    ApkAndBundle,
+}
+
+impl PackageFormats {
+    fn has_bundle(self) -> bool {
+        self == Self::ApkAndBundle
+    }
+}
+
+/// The packages an Android build delivered, and how they were signed.
 #[derive(Debug)]
 pub(crate) struct AndroidPackage {
     /// The APK and its size.
     pub(crate) apk: FinalArtifacts,
-    /// The key it was signed with.
+    /// The app bundle and its size, when the build made one.
+    pub(crate) bundle: Option<FinalArtifacts>,
+    /// The key they were signed with.
     pub(crate) signing: crate::build::android_signing::PackageSigning,
+}
+
+/// Where a build delivers its packages.
+struct PackagePaths {
+    apk: PathBuf,
+    /// `None` when the build makes no app bundle.
+    bundle: Option<PathBuf>,
+}
+
+impl PackagePaths {
+    /// The packages at these paths, measured, both signed with `signing`.
+    fn delivered(self, signing: &SigningKey) -> BuildResult<AndroidPackage> {
+        let measured = |path: PathBuf| -> BuildResult<FinalArtifacts> {
+            Ok(FinalArtifacts {
+                size_bytes: std::fs::metadata(&path)?.len(),
+                app_binary: path,
+            })
+        };
+        Ok(AndroidPackage {
+            apk: measured(self.apk)?,
+            bundle: self.bundle.map(measured).transpose()?,
+            signing: signing.package_signing(),
+        })
+    }
+}
+
+/// Have the project's own Gradle, `wrapper` in `android_dir`, build the
+/// packages `outputs` names, with `properties` on its command line, and copy
+/// each to its path there.
+///
+/// # Errors
+///
+/// Gradle fails, or it leaves no signed package of `profile`.
+async fn package_with_gradle(
+    wrapper: &Path,
+    android_dir: &Path,
+    java_home: &Path,
+    properties: &[OsString],
+    profile: Profile,
+    outputs: &PackagePaths,
+) -> BuildResult<()> {
+    let (assemble, make_bundle) = match profile {
+        Profile::Debug => ("assembleDebug", "bundleDebug"),
+        Profile::Release => ("assembleRelease", "bundleRelease"),
+    };
+    process::run(
+        Command::new(wrapper)
+            .args(properties)
+            .arg(assemble)
+            .args(outputs.bundle.is_some().then_some(make_bundle))
+            .env("JAVA_HOME", java_home)
+            .current_dir(android_dir),
+    )
+    .await?;
+
+    let built = android_dir.join("app").join("build").join("outputs");
+    let built_apk = gradle_apk(&built.join("apk").join(profile.as_str()), profile)?;
+    std::fs::copy(&built_apk, &outputs.apk)?;
+    if let Some(bundle) = &outputs.bundle {
+        let built_bundle = gradle_bundle(&built.join("bundle").join(profile.as_str()), profile)?;
+        std::fs::copy(&built_bundle, bundle)?;
+    }
+    Ok(())
+}
+
+/// The app bundle the Gradle build of `profile` wrote in `bundle_dir`.
+///
+/// # Errors
+///
+/// [`BuildError::PathNotFound`] without one, and
+/// [`BuildError::UnsignedPackage`] for one with no signature: the Android
+/// Gradle plugin names both the same.
+fn gradle_bundle(bundle_dir: &Path, profile: Profile) -> BuildResult<PathBuf> {
+    let bundle = bundle_dir.join(format!("app-{}.aab", profile.as_str()));
+    if !bundle.is_file() {
+        return Err(BuildError::path_not_found(
+            bundle,
+            "the app bundle Gradle should have written",
+        ));
+    }
+    if super::android_bundle::is_signed(&bundle)? {
+        Ok(bundle)
+    } else {
+        Err(BuildError::UnsignedPackage { package: bundle })
+    }
 }
 
 /// The APK the Gradle build of `profile` wrote in `apk_dir`: the module's
@@ -626,7 +744,7 @@ pub(crate) struct AndroidPackage {
 ///
 /// # Errors
 ///
-/// [`BuildError::UnsignedApk`] when this build's APK is the unsigned one,
+/// [`BuildError::UnsignedPackage`] when this build's APK is the unsigned one,
 /// [`BuildError::PathNotFound`] when there is neither.
 fn gradle_apk(apk_dir: &Path, profile: Profile) -> BuildResult<PathBuf> {
     let signed = apk_dir.join(format!("app-{}.apk", profile.as_str()));
@@ -639,10 +757,10 @@ fn gradle_apk(apk_dir: &Path, profile: Profile) -> BuildResult<PathBuf> {
     };
     match (modified(&signed), modified(&unsigned)) {
         (Some(signed_at), Some(unsigned_at)) if unsigned_at > signed_at => {
-            Err(BuildError::UnsignedApk { apk: unsigned })
+            Err(BuildError::UnsignedPackage { package: unsigned })
         }
         (Some(_), _) => Ok(signed),
-        (None, Some(_)) => Err(BuildError::UnsignedApk { apk: unsigned }),
+        (None, Some(_)) => Err(BuildError::UnsignedPackage { package: unsigned }),
         (None, None) => Err(BuildError::PathNotFound {
             path: signed,
             context: "the APK Gradle should have written".to_string(),
@@ -718,6 +836,7 @@ impl AndroidBuilder {
                 } else {
                     super::android_manifest::ApplicationId::Written(config.app.id.android_package())
                 },
+                names_languages: config.app.languages.is_some(),
             },
             declarations,
         )
@@ -728,12 +847,12 @@ impl AndroidBuilder {
         ctx: &BuilderContext,
         artifacts: &BuildArtifacts,
         facts: &PackageFacts,
-        declarations: &crate::declarations::Declarations,
-        assets: &[crate::build::assets::PackagedAsset],
-        output: &Path,
-    ) -> BuildResult<FinalArtifacts> {
+        contents: &PackageContents<'_>,
+        outputs: &PackagePaths,
+    ) -> BuildResult<()> {
         let manifest = super::android_manifest::path_in(&self.workspace_root);
-        let dex: Vec<PathBuf> = declarations
+        let dex: Vec<PathBuf> = contents
+            .declarations
             .android_dex()
             .map(|(_, path)| path.to_path_buf())
             .collect();
@@ -752,31 +871,33 @@ impl AndroidBuilder {
             .collect();
         let tools =
             super::android_package::BuildTools::locate(&self.android_home, self.java_home.clone())?;
+        let spec = super::android_package::PackageSpec {
+            manifest: &manifest,
+            package: facts.config.app.id.android_package(),
+            native_libs: &native_libs,
+            dex: &dex,
+            min_sdk: ctx.floors.android_api(),
+            version_code: facts.version_code,
+            version_name: &facts.version_name,
+            signing: &facts.signing,
+            assets: contents.assets,
+            locales: contents.locales,
+        };
         tools
-            .package(&super::android_package::ApkSpec {
-                manifest: &manifest,
-                package: facts.config.app.id.android_package(),
-                native_libs: &native_libs,
-                dex: &dex,
-                work_dir: &ctx.output_dir.join("apk-work"),
-                output,
-                min_sdk: ctx.floors.android_api(),
-                version_code: facts.version_code,
-                version_name: &facts.version_name,
-                signing: &facts.signing,
-                assets,
-            })
+            .package(&spec, &ctx.output_dir.join("apk-work"), &outputs.apk)
             .await?;
-        let size_bytes = std::fs::metadata(output)?.len();
         crate::ui::debug(format!(
             "APK {} ({} entries)",
-            output.display(),
-            super::android_package::archive_entries(output)?.len()
+            outputs.apk.display(),
+            super::android_package::archive_entries(&outputs.apk)?.len()
         ));
-        Ok(FinalArtifacts {
-            app_binary: output.to_path_buf(),
-            size_bytes,
-        })
+        if let Some(bundle) = &outputs.bundle {
+            let jarsigner = super::android_bundle::Jarsigner::locate(self.java_home.as_deref())?;
+            tools
+                .bundle(&spec, &jarsigner, &ctx.output_dir.join("aab-work"), bundle)
+                .await?;
+        }
+        Ok(())
     }
 }
 
@@ -785,7 +906,9 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{app_build_args, gradle_apk, scene_build_args, scene_push_commands};
+    #[cfg(unix)]
+    use super::{PackagePaths, package_with_gradle};
+    use super::{app_build_args, gradle_apk, gradle_bundle, scene_build_args, scene_push_commands};
     use crate::app_id::AppId;
     use crate::build::error::BuildError;
     use crate::build::platform::Profile;
@@ -941,12 +1064,12 @@ mod tests {
         }
         write(&unsigned, 0);
         match gradle_apk(dir.path(), Profile::Release) {
-            Err(BuildError::UnsignedApk { apk }) if apk == unsigned => {}
+            Err(BuildError::UnsignedPackage { package }) if package == unsigned => {}
             other => failures.push(format!("only the unsigned APK: {other:?}")),
         }
         write(&signed, 60);
         match gradle_apk(dir.path(), Profile::Release) {
-            Err(BuildError::UnsignedApk { apk }) if apk == unsigned => {}
+            Err(BuildError::UnsignedPackage { package }) if package == unsigned => {}
             other => failures.push(format!("an older signed APK beside it: {other:?}")),
         }
         write(&signed, 0);
@@ -956,5 +1079,118 @@ mod tests {
             other => failures.push(format!("a newer signed APK: {other:?}")),
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// Gradle writes a bundle under one name whether a signing config signed
+    /// it or not, so the signature in it decides.
+    #[test]
+    fn a_gradle_bundle_that_is_not_signed_is_refused() {
+        let dir = tempfile::tempdir().expect("bundle dir");
+        let bundle = dir.path().join("app-release.aab");
+        let write = |entries: &[&str]| {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&bundle).expect("bundle"));
+            for entry in entries {
+                zip.start_file(*entry, zip::write::SimpleFileOptions::default())
+                    .expect("entry");
+            }
+            zip.finish().expect("finished");
+        };
+        assert!(matches!(
+            gradle_bundle(dir.path(), Profile::Release),
+            Err(BuildError::PathNotFound { .. })
+        ));
+        write(&[
+            "BundleConfig.pb",
+            "META-INF/MANIFEST.MF",
+            "base/assets/flui_assets/UPLOAD.SF",
+        ]);
+        assert!(matches!(
+            gradle_bundle(dir.path(), Profile::Release),
+            Err(BuildError::UnsignedPackage { package }) if package == bundle
+        ));
+        write(&[
+            "BundleConfig.pb",
+            "META-INF/UPLOAD.SF",
+            "META-INF/UPLOAD.RSA",
+        ]);
+        assert_eq!(
+            gradle_bundle(dir.path(), Profile::Release).expect("signed"),
+            bundle
+        );
+        std::fs::write(&bundle, "no archive").expect("a file cut short");
+        assert!(gradle_bundle(dir.path(), Profile::Release).is_err());
+    }
+
+    /// A project's own Gradle is asked for the packages of the profile by
+    /// their tasks, and each is delivered from where the Android Gradle plugin
+    /// writes it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_projects_own_gradle_makes_the_packages_asked_for() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (profile, bundled, ran) in [
+            (Profile::Debug, false, "-Pabi=arm64 assembleDebug"),
+            (
+                Profile::Debug,
+                true,
+                "-Pabi=arm64 assembleDebug bundleDebug",
+            ),
+            (
+                Profile::Release,
+                true,
+                "-Pabi=arm64 assembleRelease bundleRelease",
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a project");
+            let name = profile.as_str();
+            let outputs = dir.path().join("app/build/outputs");
+            let written = |path: String| {
+                let path = outputs.join(path);
+                std::fs::create_dir_all(path.parent().expect("a parent")).expect("directory");
+                path
+            };
+            std::fs::write(written(format!("apk/{name}/app-{name}.apk")), "an APK").expect("APK");
+            let bundle = written(format!("bundle/{name}/app-{name}.aab"));
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&bundle).expect("bundle"));
+            zip.start_file(
+                "META-INF/UPLOAD.SF",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .expect("a signature");
+            zip.finish().expect("finished");
+            let wrapper = dir.path().join("gradlew");
+            std::fs::write(&wrapper, "#!/bin/sh\necho \"$JAVA_HOME $*\" > ran\n").expect("gradlew");
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
+                .expect("executable");
+
+            let delivered = PackagePaths {
+                apk: dir.path().join("notes.apk"),
+                bundle: bundled.then(|| dir.path().join("notes.aab")),
+            };
+            package_with_gradle(
+                &wrapper,
+                dir.path(),
+                Path::new("/jdk"),
+                &["-Pabi=arm64".into()],
+                profile,
+                &delivered,
+            )
+            .await
+            .expect("packaged");
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("ran")).expect("Gradle ran"),
+                format!("/jdk {ran}\n")
+            );
+            assert_eq!(
+                std::fs::read_to_string(&delivered.apk).expect("the APK"),
+                "an APK"
+            );
+            if let Some(delivered) = &delivered.bundle {
+                assert_eq!(
+                    std::fs::read(delivered).expect("the bundle"),
+                    std::fs::read(&bundle).expect("Gradle's bundle")
+                );
+            }
+        }
     }
 }

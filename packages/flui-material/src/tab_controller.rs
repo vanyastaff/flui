@@ -12,8 +12,8 @@ use flui_sdk::animation::{
 };
 use flui_sdk::foundation::panic::{FirstPanic, PanicRecovery, RecoveryScope};
 use flui_sdk::foundation::{
-    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, MutatedDuringBuild,
-    Subscription,
+    ChangeNotifier, CreationSite, Listenable, ListenerCallback, ListenerObserver,
+    MutatedDuringBuild, Subscription,
 };
 use flui_sdk::pipeline::ScrollDirection;
 use flui_sdk::semantics::SemanticsAnchor;
@@ -282,7 +282,8 @@ impl Shared {
             }
             Change::Animate => pager_motion(&self.motion.borrow()),
         };
-        pager.animate_to_page(index, duration, curve);
+        // The index is committed either way; a pager that is building stays where it is.
+        let _ = pager.animate_to_page(index, duration, curve);
         // A pager before its first layout or with a collapsed viewport moves
         // its page without publishing pixels.
         self.position_listeners.notify_listeners();
@@ -815,6 +816,7 @@ impl TabController {
     /// `flui_testing::gesture_alternatives::assert_gesture_alternatives` can check the pair against
     /// a mounted view and bar.
     #[must_use]
+    #[track_caller]
     pub fn step_alternatives(&self) -> GestureAlternatives {
         GestureAlternatives::try_new(Alternative::Companion(
             CompanionSpec::new(
@@ -1097,18 +1099,22 @@ pub struct DefaultTabController {
     initial_index: usize,
     motion: MotionSpec,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl DefaultTabController {
     /// A `DefaultTabController` over `length` tabs (starting at index `0`)
     /// wrapping `child`.
     #[must_use]
+    #[track_caller]
     pub fn new(length: usize, child: impl IntoView) -> Self {
         Self {
             length,
             initial_index: 0,
             motion: default_motion(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

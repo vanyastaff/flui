@@ -51,6 +51,7 @@ mod lane {
     use crate::error::{Error, Result};
     use crate::lane::atspi::client::{A11yBus, WindowTarget};
     use crate::lane::screen;
+    use crate::lane::x11::held::lower_case;
     use crate::lane::x11::keys::{self, Keysym};
     use crate::lane::{AccessibilityApi, ActivityGuard, Lane, LaneCapabilities, PositionFidelity};
     use crate::steps::OsEvent;
@@ -95,6 +96,12 @@ mod lane {
                 .field("connected", &self.connected.is_some())
                 .finish_non_exhaustive()
         }
+    }
+
+    /// Whether one key types both: a letter in its two cases is on one.
+    fn same_key(one: Keysym, other: Keysym) -> bool {
+        let letter = |keysym| lower_case(keysym).unwrap_or(keysym);
+        letter(one) == letter(other)
     }
 
     fn unsent(what: String) -> Error {
@@ -229,6 +236,9 @@ mod lane {
         }
 
         fn key(&mut self, keysym: Keysym, pressed: bool) -> Result<()> {
+            // A key pressed for its capital may be released by its lower case: the release names the press.
+            let held = self.keys.iter().find(|held| same_key(**held, keysym));
+            let keysym = held.copied().unwrap_or(keysym);
             let session = self.session()?;
             let (text, device, _) = session.interface::<ei::Text>()?;
             text.keysym(
@@ -316,6 +326,7 @@ mod lane {
 
         fn check(&mut self, events: &[OsEvent]) -> Result<()> {
             let mut texts = false;
+            let mut held = self.keys.clone();
             for event in events {
                 match event {
                     OsEvent::PointerDown { device, .. }
@@ -329,8 +340,20 @@ mod lane {
                         mapping::button_code(*button)
                             .ok_or_else(|| unsent(format!("the mouse button {button:?}")))?;
                     }
-                    OsEvent::KeyDown(name) | OsEvent::KeyUp(name) => {
-                        Self::keysym(name)?;
+                    OsEvent::KeyDown(name) => {
+                        let keysym = Self::keysym(name)?;
+                        if held.iter().any(|key| same_key(*key, keysym)) {
+                            return Err(unsent(format!(
+                                "a second press of {name}, which is held: a compositor may drop it, and an app \
+                                 repeats a held key by itself"
+                            )));
+                        }
+                        held.push(keysym);
+                        texts = true;
+                    }
+                    OsEvent::KeyUp(name) => {
+                        let keysym = Self::keysym(name)?;
+                        held.retain(|key| !same_key(*key, keysym));
                         texts = true;
                     }
                     OsEvent::Text(_) => texts = true,
@@ -347,13 +370,20 @@ mod lane {
 
         fn send(&mut self, event: &OsEvent) -> Result<()> {
             match event {
-                OsEvent::Pause(duration) => {
-                    std::thread::sleep(*duration);
-                    Ok(())
-                }
+                // `send_guarded` waits it out.
+                OsEvent::Pause(_) => Ok(()),
                 OsEvent::PointerMove { to, .. } => self.motion(*to),
-                OsEvent::PointerDown { button, .. } => self.button(*button, true),
-                OsEvent::PointerUp { button, .. } => self.button(*button, false),
+                // A client is not told where the pointer is, so it is put back at the point: a scroll
+                // elsewhere in the sequence, or the person, moves the compositor's one pointer.
+                OsEvent::PointerDown { button, at, .. } => {
+                    self.motion(*at)?;
+                    self.button(*button, true)
+                }
+                // The app took the press and waits for its end, wherever the pointer is.
+                OsEvent::PointerUp { button, at, .. } => {
+                    let moved = self.motion(*at);
+                    self.button(*button, false).and(moved)
+                }
                 OsEvent::Scroll {
                     at,
                     delta_x,
@@ -406,7 +436,7 @@ mod lane {
         fn read_tree(&mut self, placement: &Placement, _app: &Tree) -> Result<Tree> {
             let bus = A11yBus::connect(self.session_bus.as_deref(), LANE)?;
             let mut tree = bus.read(WindowTarget::of(self.pid, placement))?;
-            if let Some(root) = tree.roots.first_mut() {
+            if let Some(root) = tree.nodes.iter_mut().next() {
                 root.window = Some(placement.window);
             }
             Ok(tree)

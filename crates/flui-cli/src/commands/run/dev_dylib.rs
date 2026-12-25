@@ -39,6 +39,7 @@ use super::launch;
 use crate::build::source_paths;
 use crate::build::util::cargo_config;
 use crate::build::util::cargo_messages::BuiltLibrary;
+use crate::interrupt::Stop;
 
 pub(crate) mod image_compile;
 mod manifest;
@@ -571,13 +572,22 @@ impl Builds<'_> {
     ///
     /// # Errors
     ///
-    /// When a build fails, the workspace cannot be written, or a crate's units differ.
+    /// When `flui.toml` cannot be honoured, a build fails, the workspace cannot be written, or a
+    /// crate's units differ.
     pub(crate) fn dev_dylib(&self, plan: &Plan) -> Result<DevDylib, DevDylibError> {
+        // The dylib holds the runtime, which is compiled with the project's languages.
+        let package = self
+            .library_manifest
+            .parent()
+            .unwrap_or(self.workspace_root);
+        crate::config::sync_app_env_of_project_at(package)
+            .map_err(|error| DevDylibError::Project(error.to_string()))?;
         let library = self.library("build")?;
-        let application = launch::messages(library).map_err(|errors| DevDylibError::Build {
-            what: "application's library",
-            errors,
-        })?;
+        let application =
+            launch::messages(library, &Stop::default()).map_err(|errors| DevDylibError::Build {
+                what: "application's library",
+                errors,
+            })?;
         let target_output = self.target_dir().join(self.host);
         let features = units::target_features(&application.libraries, &target_output);
         if plan
@@ -603,9 +613,11 @@ impl Builds<'_> {
             .arg("--manifest-path")
             .arg(dir.join("Cargo.toml"))
             .args(["-p", LAUNCHER_PACKAGE]);
-        let built = launch::messages(launcher).map_err(|errors| DevDylibError::Build {
-            what: DYLIB_BUILD,
-            errors,
+        let built = launch::messages(launcher, &Stop::default()).map_err(|errors| {
+            DevDylibError::Build {
+                what: DYLIB_BUILD,
+                errors,
+            }
         })?;
         units::check(
             &application.libraries,
@@ -691,9 +703,11 @@ impl Builds<'_> {
         search.push(units);
         rustc.extend(["-L".into(), search]);
         let built =
-            launch::messages_passing(image, &rustc).map_err(|errors| DevDylibError::Build {
-                what: "application's image",
-                errors,
+            launch::messages_passing(image, &rustc, &Stop::default()).map_err(|errors| {
+                DevDylibError::Build {
+                    what: "application's image",
+                    errors,
+                }
             })?;
         let suffix = std::env::consts::DLL_SUFFIX;
         built

@@ -14,9 +14,11 @@ use flui_driver::protocol::geometry::LogicalPoint;
 use flui_driver::protocol::input::{ActionSequence, InputSource, TapParams};
 use flui_driver::protocol::method::{self, Method};
 use flui_driver::protocol::tree::{ElementRef, WindowId};
+use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot, ScreenshotParams};
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::{AfterLines, Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Isolation, Launch};
+use flui_foundation::sync::CrossThreadMutex;
 use serde_json::json;
 
 #[test]
@@ -95,6 +97,44 @@ fn one_window_agent() -> ScriptedAgent {
 fn attach(agent: &ScriptedAgent) -> Driver {
     Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
         .expect("the driver attaches")
+}
+
+/// An observer reads beside whoever drives the app, and what would act is refused to it: the
+/// role reaches the app in the hello, and `attach` keeps asking for the driver's.
+#[test]
+fn an_observer_reads_and_is_refused_what_acts() {
+    let methods = [method::WindowList::NAME, method::ElementTap::NAME];
+    let agent = || {
+        ScriptedAgent::start(
+            &methods,
+            Box::new(|name, _| match name {
+                "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                _ => Reply::Result(json!({ "via": "semantic", "effect": { "kind": "ran" } })),
+            }),
+        )
+        .expect("the stand-in binds its endpoint")
+    };
+    let tap = json!({ "target": { "point": { "window": "w1", "at": { "x": 1.0, "y": 1.0 } } } });
+
+    let watched = agent();
+    let mut observer = Driver::observe(
+        &watched.endpoint(),
+        watched.token(),
+        Duration::from_secs(10),
+    )
+    .expect("the observer attaches");
+    assert_eq!(observer.windows().expect("the windows").len(), 1);
+    let refused = observer.call_value(method::ElementTap::NAME, tap.clone());
+    assert!(
+        matches!(refused, Err(Error::NotDriver { .. })),
+        "{refused:?}"
+    );
+
+    let driven = agent();
+    let mut driver = attach(&driven);
+    driver
+        .call_value(method::ElementTap::NAME, tap)
+        .expect("the driver acts");
 }
 
 #[test]
@@ -548,15 +588,14 @@ fn actionability_is_waited_for_by_the_clock_on_a_window_that_draws_nothing() {
 
 #[test]
 fn os_input_whose_effect_cannot_be_read_back_may_have_run() {
-    let journal_reads = Arc::new(AtomicUsize::new(0));
-    let reads = Arc::clone(&journal_reads);
     let agent = ScriptedAgent::start(
         &[
             method::WindowList::NAME,
             method::WindowPlacement::NAME,
             method::InputJournal::NAME,
+            method::WaitUntil::NAME,
         ],
-        Box::new(move |name, _| match name {
+        Box::new(|name, _| match name {
             "window.placement" => Reply::Result(json!({
                 "window": "w1",
                 "size": { "width": 800.0, "height": 600.0 },
@@ -564,10 +603,8 @@ fn os_input_whose_effect_cannot_be_read_back_may_have_run() {
                 "visible": true,
                 "focused": true,
             })),
-            "input.journal" if reads.fetch_add(1, Ordering::SeqCst) == 0 => {
-                Reply::Result(json!({ "entries": [] }))
-            }
-            "input.journal" => Reply::Error(
+            "input.journal" => Reply::Result(json!({ "entries": [] })),
+            "wait.until" => Reply::Error(
                 ErrorObject::new(ErrorCode::Timeout, "the window did not answer")
                     .retry(Retry::Soon),
             ),
@@ -593,7 +630,6 @@ fn os_input_whose_effect_cannot_be_read_back_may_have_run() {
         matches!(log.sent().first(), Some(OsEvent::PointerMove { .. })),
         "the lane sent the tap"
     );
-    assert_eq!(journal_reads.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -722,52 +758,6 @@ fn an_app_that_exits_before_its_agent_answers_reports_its_exit_code() {
         started.elapsed() < Duration::from_secs(15),
         "the driver stopped waiting once the app had exited"
     );
-}
-
-/// What a launched app started dies with its session on Linux, even after the app itself exited:
-/// the session kills the app's whole process group before it reaps the app.
-#[cfg(target_os = "linux")]
-#[test]
-fn what_an_app_started_ends_with_its_session_after_the_app_exited() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let pid_file = dir.path().join("grandchild");
-    // The app starts a long sleep in its own group and exits before any agent answers.
-    let launch = Launch::executable("/bin/sh")
-        .arg("-c")
-        .arg("sleep 60 & echo $! > \"$0\"; exit 0")
-        .arg(&pid_file)
-        .connect_wait(Duration::from_secs(30));
-    let launched = Driver::launch(launch);
-    assert!(
-        matches!(
-            launched,
-            Err(Error::Gone {
-                kind: Some(HandleKind::Process),
-                ..
-            })
-        ),
-        "{launched:?}"
-    );
-    let grandchild: u32 = std::fs::read_to_string(&pid_file)
-        .expect("the app wrote its child's id")
-        .trim()
-        .parse::<u32>()
-        .expect("a process id");
-    let alive = |pid: u32| {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-            stat.rsplit_once(')')
-                .and_then(|(_, rest)| rest.split_whitespace().next())
-                .is_some_and(|state| state != "Z")
-        })
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while alive(grandchild) {
-        assert!(
-            Instant::now() < deadline,
-            "process {grandchild}, which the app started, outlived the session"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 #[test]
@@ -987,4 +977,101 @@ fn a_lane_that_panics_as_it_drops_ends_its_worker_quietly() {
     assert_eq!(worker.run(|_| 7).expect("the worker serves"), 7);
     drop(worker);
     assert_eq!(log.releases(), 1, "the worker's release at its end ran");
+}
+
+/// A request larger than the connection's buffers reaches an app that is still sending and reads
+/// nothing until it is done: the driver takes what comes while it writes. Fails if the write waits
+/// for room alone, when each side waits for the other to read.
+#[test]
+fn a_request_reaches_an_app_that_is_still_sending() {
+    // More than a socket or a pipe buffers in each direction.
+    const LATE: usize = 256;
+    const TEXT: usize = 4 << 20;
+    let late = json!({ "id": 9999, "result": { "text": "x".repeat(32 << 10) } });
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME, method::ElementPerformAction::NAME],
+        Box::new(move |name, params| {
+            if name == "window.list" {
+                return Reply::ResultThenLines {
+                    result: json!({ "windows": ["w1"] }),
+                    lines: vec![late.clone(); LATE],
+                    then: AfterLines::Serve,
+                };
+            }
+            let sent = params["value"].as_str().map(str::len);
+            Reply::Result(json!({ "ran": sent == Some(TEXT) }))
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = attach(&agent);
+    driver.windows().expect("the windows");
+    let answer = driver
+        .call_value(
+            method::ElementPerformAction::NAME,
+            json!({
+                "target": { "element": "w1/e1" }, "action": "set_value",
+                "value": "y".repeat(TEXT),
+            }),
+        )
+        .expect("the request goes through");
+    assert_eq!(answer["ran"], json!(true), "whole");
+}
+
+/// Captures one after another are each taken off what waits for the caller: two that together
+/// pass the most the connection keeps both arrive. Fails if a taken frame still counts, when the
+/// connection stops reading for good.
+#[test]
+fn captures_in_a_row_are_not_held_to_the_bytes_of_one() {
+    // 48 MiB each; a connection keeps 80.
+    let (width, height) = (4096, 3072);
+    let agent = ScriptedAgent::start(
+        &[method::WindowScreenshot::NAME],
+        Box::new(move |_, _| {
+            Reply::Screenshot(Screenshot::new(
+                CaptureSource::Presented,
+                width,
+                height,
+                1.0,
+                Pixels::rgba8(vec![7; 48 << 20]),
+            ))
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = attach(&agent);
+    let window = "w1".parse::<WindowId>().expect("a window handle");
+    for _ in 0..2 {
+        let shot = driver
+            .call::<method::WindowScreenshot>(ScreenshotParams::new(window))
+            .expect("a capture");
+        assert_eq!(shot.pixels.as_rgba8().len(), 48 << 20);
+    }
+}
+
+/// A drive session's hello lists what its own driver composes, and is asked for it whole. The answer
+/// has as long as the call itself holds past the budget that was set, and no longer: a gesture is
+/// not called unanswered while it plays.
+#[test]
+fn a_method_the_other_end_composes_is_sent_to_it_and_waited_for_as_long_as_it_plays() {
+    let asked = Arc::new(CrossThreadMutex::new(Vec::new()));
+    let heard = Arc::clone(&asked);
+    let agent = ScriptedAgent::start(
+        &[method::InputPerformActions::NAME, method::WindowList::NAME],
+        Box::new(move |name, _| {
+            heard.lock().push(name.to_owned());
+            std::thread::sleep(Duration::from_millis(400));
+            Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } }))
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = attach(&agent);
+    driver.set_reply_budget(Duration::from_millis(100));
+    let pause = json!({ "window": "w1", "actions": { "sources": [
+        { "type": "keys", "id": "keys", "actions": [{ "type": "pause", "duration_ms": 5000 }] },
+    ] } });
+    driver
+        .call_value(method::InputPerformActions::NAME, pause)
+        .expect("the other end plays it");
+    let late = driver.call_value(method::WindowList::NAME, json!({}));
+    assert!(matches!(late, Err(Error::Timeout { .. })), "{late:?}");
+    assert_eq!(*asked.lock(), ["input.perform_actions", "window.list"]);
 }

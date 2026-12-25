@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::{CancelToken, PREVIOUS_OUTPUT, Publication, scratch_of};
 #[cfg(unix)]
-use super::{ToolRunner, check_destination, tree_bytes};
+use super::{OutputKind, ToolRunner, check_destination, tree_bytes};
 #[cfg(unix)]
 use crate::build::error::BuildError;
 
@@ -82,15 +82,21 @@ fn publication_rolls_back_and_retains_backup_when_rollback_fails() {
         }
     }
 
-    let dir = tempfile::tempdir().expect("temp");
-    let output = earlier_output(dir.path(), "Notes.app");
-    let work = Publication::begin(dir.path(), "Notes.app", None).expect("work");
-    let staged = work.path().join("Notes.app");
-    fs::create_dir(&staged).expect("staged");
-    fs::write(staged.join("sentinel"), "new").expect("new sentinel");
-    work.publish(&staged).expect("published");
-    assert_eq!(fs::read(output.join("sentinel")).expect("new"), b"new");
-    assert_eq!(entries_but(dir.path(), "Notes.app"), Vec::<String>::new());
+    // Over an earlier output, and where there is none.
+    for earlier in [true, false] {
+        let dir = tempfile::tempdir().expect("temp");
+        let output = dir.path().join("Notes.app");
+        if earlier {
+            earlier_output(dir.path(), "Notes.app");
+        }
+        let work = Publication::begin(dir.path(), "Notes.app", None).expect("work");
+        let staged = work.path().join("Notes.app");
+        fs::create_dir(&staged).expect("staged");
+        fs::write(staged.join("sentinel"), "new").expect("new sentinel");
+        work.publish(&staged).expect("published");
+        assert_eq!(fs::read(output.join("sentinel")).expect("new"), b"new");
+        assert_eq!(entries_but(dir.path(), "Notes.app"), Vec::<String>::new());
+    }
 }
 
 /// A cancelled build publishes nothing and leaves the earlier output; a
@@ -139,7 +145,7 @@ fn a_link_or_a_file_at_the_output_is_refused() {
         (&link, "must not be a symbolic link"),
         (&file, "is not a directory"),
     ] {
-        let refused = check_destination(path).expect_err("refused");
+        let refused = check_destination(path, OutputKind::Directory).expect_err("refused");
         assert!(refused.to_string().contains(refusal), "{refused}");
         let name = path
             .file_name()
@@ -150,8 +156,9 @@ fn a_link_or_a_file_at_the_output_is_refused() {
             "{name}"
         );
     }
-    check_destination(&target).expect("a directory is replaced");
-    check_destination(&dir.path().join("New.app")).expect("nothing is replaced");
+    check_destination(&target, OutputKind::Directory).expect("a directory is replaced");
+    check_destination(&dir.path().join("New.app"), OutputKind::Directory)
+        .expect("nothing is replaced");
 
     // The output becomes a link while the build runs.
     let work = Publication::begin(dir.path(), "Late.app", None).expect("work");
@@ -161,6 +168,59 @@ fn a_link_or_a_file_at_the_output_is_refused() {
     let refused = work.publish(&staged).expect_err("refused");
     assert!(refused.to_string().contains("symbolic link"), "{refused}");
     assert_eq!(entries_but(&target, ""), Vec::<String>::new());
+}
+
+/// A package replaces the file an earlier build left, and nothing else: a
+/// directory and a link are refused, and what a killed build of the package
+/// left is removed.
+#[cfg(unix)]
+#[test]
+fn a_file_is_published_over_a_file_alone() {
+    let dir = tempfile::tempdir().expect("temp");
+    let name = "notes-x86_64.AppImage";
+    let output = dir.path().join(name);
+    fs::write(&output, b"old").expect("an earlier package");
+    // What a killed build leaves: a scratch, and its lock that no one holds.
+    let ended = dir
+        .path()
+        .join(format!(".flui-stage-0123456789abcdef-{name}"));
+    fs::create_dir(&ended).expect("a scratch");
+    fs::write(ended.with_added_extension("lock"), b"").expect("its lock");
+
+    let mut work = Publication::begin_file(dir.path(), name, None).expect("work");
+    assert!(!ended.exists());
+    let staged = work.path().join("made");
+    fs::write(&staged, b"new").expect("staged");
+    // The one rename that fails is the only one: at no moment is there no
+    // package at the output.
+    let mut renames = Vec::new();
+    let refused = work.swap(&staged, |from, to| {
+        renames.push((from.to_path_buf(), to.to_path_buf()));
+        Err(std::io::Error::other("a full disk"))
+    });
+    assert!(refused.is_err());
+    assert_eq!(renames, [(staged.clone(), output.clone())]);
+    assert_eq!(fs::read(&output).expect("the earlier package"), b"old");
+    work.publish(&staged).expect("published");
+    assert_eq!(fs::read(&output).expect("the package"), b"new");
+    assert_eq!(entries_but(dir.path(), name), Vec::<String>::new());
+
+    let directory = dir.path().join("directory");
+    fs::create_dir(&directory).expect("a directory");
+    std::os::unix::fs::symlink(&output, dir.path().join("link")).expect("a link");
+    for (name, refusal) in [
+        ("directory", "is not a file"),
+        ("link", "must not be a symbolic link"),
+    ] {
+        for refused in [
+            Publication::begin_file(dir.path(), name, None).err(),
+            Publication::check_file(&dir.path().join(name)).err(),
+        ] {
+            let refused = refused.expect("refused").to_string();
+            assert!(refused.contains(refusal), "{refused}");
+        }
+    }
+    assert!(Publication::check_file(&dir.path().join("none/made")).is_ok());
 }
 
 /// The size of a staged output counts its files and the links inside it
@@ -226,6 +286,11 @@ fn the_tool_runner_answers_fails_and_stops() {
         }
         other => panic!("not CommandFailed: {other:?}"),
     }
+    let missing = runner.run("no-such-program", &[]).expect_err("no program");
+    assert!(
+        matches!(missing, BuildError::ToolNotFound { .. }),
+        "{missing:?}"
+    );
 
     runner.deadline = Duration::from_millis(200);
     let started = Instant::now();

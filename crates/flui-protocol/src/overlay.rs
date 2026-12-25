@@ -1,5 +1,6 @@
-//! What a development tool tells a window about the build that will replace the running code
-//! (`overlay.show_build_status`, ADR-0395).
+//! What a development tool tells a window to draw over it: the build that will replace the running
+//! code (`overlay.show_build_status`, ADR-0395) and the frame overlays (`overlay.set_debug_overlays`,
+//! ADR-0459 §4).
 //!
 //! `flui run` reports each rebuild of the application to every window of the running build: that
 //! one started, that it succeeded, or that it failed and with which diagnostics. A window draws
@@ -8,6 +9,38 @@
 //! observer may call it.
 
 use crate::tree::WindowId;
+
+/// `overlay.set_debug_overlays`: which overlays one window's frames carry, as plain flags, so the
+/// wire names no type of the application.
+///
+/// Every flag is written: a call that leaves one `false` turns that overlay off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct DebugOverlaysParams {
+    /// The window.
+    pub window: WindowId,
+    /// The region each frame repainted.
+    pub damage: bool,
+    /// What each frame recorded.
+    pub recorded: bool,
+    /// The bounds of each layer.
+    pub layer_bounds: bool,
+}
+
+impl DebugOverlaysParams {
+    /// The overlays `window` draws: each `true` flag is shown, each `false` one is not.
+    #[must_use]
+    pub const fn new(window: WindowId, damage: bool, recorded: bool, layer_bounds: bool) -> Self {
+        Self {
+            window,
+            damage,
+            recorded,
+            layer_bounds,
+        }
+    }
+}
 
 /// The most diagnostics one report carries. A build that failed with more says how many it left
 /// out ([`Diagnostics::omitted`]).

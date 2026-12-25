@@ -35,9 +35,12 @@ use super::{
 };
 use crate::owner::linux::x11::{KeysAsTyped, LoopText, WindowRef, WindowScale, X11Key};
 use crate::text::TextInput;
-use crate::text::linux::input_context::ANSWER_TIMEOUT;
 use crate::text::linux::x11::bus::{Bus, Reach};
 use crate::text::linux::x11::{WindowText, X11Ime};
+
+/// How long a key waits for its answer here: less than an application's, as
+/// one case waits it out.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The key the stand-in commits "あ" for, and swallows.
 const COMMITS: u8 = 38;
@@ -97,14 +100,19 @@ async fn stand_in(listener: Listener, heard: Heard, mut control: mpsc::Unbounded
     loop {
         let received = tokio::select! {
             control = control.recv() => {
-                match control {
+                let goes = match control {
                     Some(Control::Go) | None => {
                         link.close();
-                        return;
+                        true
                     }
                     Some(Control::Raw(bytes)) => {
                         link.send_raw(b"_XIM_PROTOCOL", bytes);
+                        false
                     }
+                };
+                heard.lock().push("obeyed".to_owned());
+                if goes {
+                    return;
                 }
                 continue;
             }
@@ -354,7 +362,10 @@ impl Rig {
             display: None,
             name,
         });
-        let ime = X11Ime::with_bus(None, Bus::start(runtime.handle(), reach, Box::new(|| {})));
+        let ime = X11Ime::with_bus(
+            None,
+            Bus::start(runtime.handle(), reach, ANSWER_TIMEOUT, Box::new(|| {})),
+        );
         let window = WindowRef {
             xid,
             id: WindowId::try_from_raw(1).expect("a nonzero window id"),
@@ -535,6 +546,8 @@ fn a_server_gone_or_misbehaving_leaves_keys_typed() {
             return;
         };
         rig.control(control);
+        // A key typed before that is the server's to commit.
+        rig.settle(case, || rig.heard_any("obeyed"));
         rig.settle(case, || {
             rig.press(COMMITS);
             !rig.delivered().is_empty()

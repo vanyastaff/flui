@@ -11,6 +11,7 @@
 //! Those names are at the crate root. What one operating system's windows
 //! are created with is in [`os_options`] (ADR-0254 §8).
 
+pub(crate) mod attention;
 pub(crate) mod brightness;
 pub(crate) mod capabilities;
 pub(crate) mod cursor;
@@ -18,7 +19,9 @@ pub(crate) mod frame;
 pub(crate) mod frame_request;
 pub(crate) mod geometry;
 pub(crate) mod handler;
+pub(crate) mod icon;
 pub(crate) mod insets;
+pub(crate) mod layers;
 pub(crate) mod options;
 pub mod os_options;
 pub(crate) mod placement;
@@ -26,3 +29,4 @@ pub(crate) mod platform_window;
 pub(crate) mod portal_parent;
 pub(crate) mod state;
 pub(crate) mod surface_target;
+pub(crate) mod swap_chain;

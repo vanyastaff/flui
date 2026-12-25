@@ -2,12 +2,12 @@
 //!
 //! Implementation notes: the chain's two leading entries, `"-apple-system"`
 //! and `"system-ui"`, are deliberately not mapped to a generic family.
-//! `flui_painting`'s family resolution walks the style's own family and then
-//! each `font_family_fallback` entry in order, and a generic terminates the
-//! walk, so mapping `"-apple-system"` would resolve to sans-serif on every
-//! non-Apple host and `"Segoe UI"` would never be reached. Left as ordinary
-//! names the host does not carry, they fall through and the rest of the chain
-//! does its job.
+//! `flui_painting` looks for each character in the style's own family and then
+//! in each `font_family_fallback` entry, in order, and a generic holds every
+//! letter of ordinary text, so mapping `"-apple-system"` would draw it in
+//! sans-serif on every non-Apple host and `"Segoe UI"` would never be reached.
+//! Left as ordinary names the host does not carry, they are passed over and the
+//! rest of the chain does its job.
 //!
 //! Each default role's constant cites, by line, its counterpart in
 //! `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/text_theme.dart`.
@@ -44,7 +44,7 @@ use crate::colors::{ColorResolver, CupertinoColor, CupertinoColors};
 /// The default roles take the label colour (the general and title roles), the
 /// inactive gray (the tab label) or the primary colour (the three action
 /// roles), each resolved for the context's brightness and contrast. A set
-/// role keeps its own colour: FLUI's `TextStyle::color` is a concrete
+/// role keeps its own colour: the fill of FLUI's `TextStyle` holds a concrete
 /// [`Color`], so it was already resolved when it was written (Flutter's
 /// `resolveFrom` also resolves a dynamic colour inside a set style, which a
 /// FLUI style cannot hold).
@@ -59,10 +59,7 @@ use crate::colors::{ColorResolver, CupertinoColor, CupertinoColors};
 ///
 /// let mut theme = CupertinoThemeData::default();
 /// theme.text_theme.primary_color = Some(CupertinoColors::SYSTEM_RED.into());
-/// theme.text_theme.picker_text_style = Some(TextStyle {
-///     font_size: Some(19.0),
-///     ..TextStyle::default()
-/// });
+/// theme.text_theme.picker_text_style = Some(TextStyle::new().with_font_size(19.0));
 /// assert_eq!(theme.text_theme.text_style, None);
 /// ```
 #[non_exhaustive]
@@ -181,19 +178,17 @@ enum Family {
 
 impl RoleDefault {
     fn style(&self, fonts: &DefaultFonts, color: Color) -> TextStyle {
-        TextStyle {
-            sizing: Some(TextSizingIntent::Profile(self.profile)),
-            font_family: Some(match self.family {
+        TextStyle::new()
+            .with_sizing(TextSizingIntent::Profile(self.profile))
+            .with_font_family(match self.family {
                 Family::Text => fonts.text.clone(),
                 Family::Display => fonts.display.clone(),
-            }),
-            font_family_fallback: fonts.fallback.clone(),
-            font_size: Some(self.font_size),
-            font_weight: self.font_weight,
-            letter_spacing: Some(self.letter_spacing),
-            color: Some(color),
-            ..TextStyle::default()
-        }
+            })
+            .with_font_family_fallback(fonts.fallback.clone())
+            .with_font_size(self.font_size)
+            .with_font_weight(self.font_weight)
+            .with_letter_spacing(self.letter_spacing)
+            .with_color(color)
     }
 }
 

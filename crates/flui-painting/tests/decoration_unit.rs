@@ -5,14 +5,14 @@
 //! All assertions are sans-IO over the recorded display list — the
 //! same contract the fragment paint model relies on.
 
-use flui_foundation::geometry::{Offset, Point, Rect};
-use flui_painting::BoxShape;
+use flui_foundation::geometry::{Offset, Point, RRect, Radius, Rect, Size};
+use flui_painting::{BlurSigma, BoxShadowSide, BoxShape};
 use flui_painting::{Canvas, DrawOp, styling::DecorationPaintOptions};
 use flui_painting::{
     paint::PaintStyle,
     styling::{
         Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
-        Color, TableBorder,
+        Color, Gradient, LinearGradient, TableBorder,
     },
 };
 
@@ -105,7 +105,13 @@ pub(crate) fn paint_order_is_shadow_background_border() {
     let cmds = commands(&decoration);
     assert_eq!(cmds.len(), 3, "shadow + background + border");
     assert!(
-        matches!(cmds[0], DrawOp::Shadow { .. }),
+        matches!(
+            cmds[0],
+            DrawOp::BoxShadow {
+                side: BoxShadowSide::Outer,
+                ..
+            }
+        ),
         "shadows paint FIRST (behind everything)"
     );
     assert!(matches!(cmds[1], DrawOp::Rect { .. }));
@@ -325,7 +331,7 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
         .iter()
         .filter_map(|op| match op {
             DrawOp::Save => Some("save"),
-            DrawOp::ClipRRect { .. } => Some("clip"),
+            DrawOp::ClipPath { .. } => Some("clip"),
             DrawOp::SaveLayer { .. } => Some("layer"),
             DrawOp::Image { .. } | DrawOp::ImageRegion { .. } | DrawOp::ImageRepeat { .. } => {
                 Some("image")
@@ -576,14 +582,9 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
     );
 
     // A blend keeps its images when its gradient is replaced.
-    let gradient =
-        flui_painting::styling::Gradient::Linear(flui_painting::styling::LinearGradient::new(
-            flui_painting::Alignment::CENTER_LEFT,
-            flui_painting::Alignment::CENTER_RIGHT,
-            vec![Color::RED, Color::BLUE],
-            None,
-            flui_painting::paint::TileMode::Clamp,
-        ));
+    let gradient = flui_painting::styling::Gradient::Linear(
+        flui_painting::styling::LinearGradient::horizontal([Color::RED, Color::BLUE]),
+    );
     let regraded = crossfaded.clone().set_gradient(Some(gradient));
     assert_eq!(
         painted(&regraded).len(),
@@ -669,13 +670,19 @@ pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
         4,
         "outer shadow + background + inset shadow + border"
     );
-    assert!(matches!(cmds[0].op, DrawOp::Shadow { .. }));
+    assert!(matches!(
+        cmds[0].op,
+        DrawOp::BoxShadow {
+            side: BoxShadowSide::Outer,
+            ..
+        }
+    ));
     assert!(matches!(cmds[1].op, DrawOp::RRect { .. }));
     match cmds[2].op {
-        DrawOp::InsetShadow {
+        DrawOp::BoxShadow {
             silhouette,
             offset,
-            spread,
+            side: BoxShadowSide::Inset { spread },
             ..
         } => {
             let padding_rrect = cmds[2].payload(*silhouette);
@@ -692,7 +699,827 @@ pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
             assert_eq!(*offset, Offset::new(2.0, 3.0));
             assert_eq!(*spread, 1.0);
         }
-        other => panic!("expected DrawOp::InsetShadow before border, got {other:?}"),
+        other => panic!("expected an inset DrawOp::BoxShadow before border, got {other:?}"),
     }
     assert!(matches!(cmds[3].op, DrawOp::DRRect { .. }));
+}
+
+/// A silhouette drawn by itself is a shape, whose corners are fitted to its sides; the one a
+/// border leaves is recorded with the corners of the border's hole
+/// (`overlapping_radii_are_fitted_once_for_every_edge`).
+pub(crate) fn an_inset_silhouette_drawn_by_itself_is_fitted_to_its_sides() {
+    let rect = Rect::from_ltrb(0.0, 0.0, 100.0, 40.0);
+    let (round, square) = (Radius::circular(50.0), Radius::circular(0.0));
+    let silhouette = RRect::from_rect_and_corners(rect, round, round, square, square);
+    let mut canvas = Canvas::new();
+    canvas.draw_box_shadow(
+        silhouette,
+        BoxShadowSide::Inset { spread: 1.0 },
+        Offset::ZERO,
+        flui_painting::BlurSigma::ZERO,
+        Color::BLACK,
+    );
+    let list = canvas.finish();
+    let commands: Vec<_> = list.iter().collect();
+    let [command] = &commands[..] else {
+        panic!("one shadow, not {}", commands.len());
+    };
+    let DrawOp::BoxShadow { silhouette, .. } = command.op else {
+        panic!("a box shadow, not {:?}", command.op);
+    };
+    let recorded = command.payload(*silhouette);
+    assert_eq!(recorded.rect, rect);
+    assert_eq!(recorded.top_left, Radius::circular(40.0));
+    assert_eq!(recorded.top_right, Radius::circular(40.0));
+}
+
+pub(crate) fn decoration_image_filter_quality_propagates_to_display_list() {
+    use flui_painting::paint::{FilterQuality, Image};
+    use flui_painting::styling::DecorationImage;
+
+    let image = Image::solid_color(4, 4, Color::BLUE);
+    let default_dec = DecorationImage::new(image.clone());
+    assert_eq!(default_dec.filter_quality, FilterQuality::Low);
+
+    let recorded_quality = |decoration: &BoxDecoration| -> Vec<Option<FilterQuality>> {
+        commands(decoration)
+            .into_iter()
+            .filter_map(|op| match op {
+                DrawOp::ImageRegion { paint, .. } => Some(paint.map(|paint| paint.filter_quality)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        recorded_quality(&BoxDecoration::with_image(default_dec)),
+        vec![None],
+        "default FilterQuality::Low at full opacity omits an extra Paint allocation"
+    );
+
+    for quality in [
+        FilterQuality::None,
+        FilterQuality::Medium,
+        FilterQuality::High,
+    ] {
+        let dec = BoxDecoration::with_image(
+            DecorationImage::new(image.clone()).with_filter_quality(quality),
+        );
+        assert_eq!(
+            recorded_quality(&dec),
+            vec![Some(quality)],
+            "DecorationImage::with_filter_quality({quality:?}) reaches DrawOp::ImageRegion"
+        );
+    }
+
+    // Two layers with distinct `filter_quality` stay distinct during `BoxDecoration::lerp`.
+    let medium = BoxDecoration::with_image(
+        DecorationImage::new(image.clone()).with_filter_quality(FilterQuality::Medium),
+    );
+    let high = BoxDecoration::with_image(
+        DecorationImage::new(image).with_filter_quality(FilterQuality::High),
+    );
+    let blended = BoxDecoration::lerp(&medium, &high, 0.5);
+    assert_eq!(
+        recorded_quality(&blended),
+        vec![Some(FilterQuality::Medium), Some(FilterQuality::High)],
+        "lerp keeps distinct filter_quality layers apart"
+    );
+}
+
+/// A circle's image is cut to the circle's own path, which a renderer clips where it stands as
+/// it draws the circle's fill (ADR-0425 §4), and not to a rounded rectangle of the same bounds,
+/// whose edges it fits to the device grid.
+///
+/// Red-check: clip with `clip_rrect` and no path clips.
+pub(crate) fn a_circle_cuts_its_image_where_it_stands() {
+    use flui_painting::paint::{ClipOp, Image};
+    use flui_painting::styling::DecorationImage;
+
+    let image = DecorationImage::new(Image::solid_color(4, 4, Color::RED));
+    let mut canvas = Canvas::new();
+    BoxDecoration::with_image(image)
+        .set_shape(BoxShape::Circle)
+        .paint(
+            &mut canvas,
+            Rect::from_xywh(10.5, 20.0, 60.0, 40.0),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
+            DecorationPaintOptions::default(),
+        );
+    let list = canvas.finish();
+    let cuts: Vec<_> = list
+        .iter()
+        .filter_map(|command| match command.op {
+            DrawOp::ClipPath { path, clip_op, .. } => {
+                Some((command.payload(*path).oval_hint(), *clip_op))
+            }
+            DrawOp::ClipRRect { clip_op, .. } => Some((None, *clip_op)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cuts,
+        [(
+            Some(Rect::from_xywh(20.5, 20.0, 40.0, 40.0)),
+            ClipOp::Intersect
+        )]
+    );
+}
+
+/// One recorded box shadow.
+#[derive(Debug, PartialEq)]
+struct Cast {
+    silhouette: RRect,
+    side: BoxShadowSide,
+    offset: Offset<f64>,
+    sigma: BlurSigma,
+    color: Color,
+}
+
+/// Every box shadow `decoration` records over `rect`, in paint order.
+fn cast_in(rect: Rect<f64>, decoration: &BoxDecoration) -> Vec<Cast> {
+    let mut canvas = Canvas::new();
+    decoration.paint(
+        &mut canvas,
+        rect,
+        flui_foundation::geometry::DevicePixelRatio::ONE,
+        DecorationPaintOptions::default(),
+    );
+    canvas
+        .finish()
+        .iter()
+        .filter_map(|command| match command.op {
+            DrawOp::BoxShadow {
+                silhouette,
+                side,
+                offset,
+                sigma,
+                color,
+            } => Some(Cast {
+                silhouette: *command.payload(*silhouette),
+                side: *side,
+                offset: *offset,
+                sigma: *sigma,
+                color: *color,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The outer and inner edge of the one ring `decoration` records over `rect`.
+fn ring_in(rect: Rect<f64>, decoration: &BoxDecoration) -> (RRect, RRect) {
+    let mut canvas = Canvas::new();
+    decoration.paint(
+        &mut canvas,
+        rect,
+        flui_foundation::geometry::DevicePixelRatio::ONE,
+        DecorationPaintOptions::default(),
+    );
+    let list = canvas.finish();
+    let rings: Vec<(RRect, RRect)> = list
+        .iter()
+        .filter_map(|command| match command.op {
+            DrawOp::DRRect { rrects, .. } => {
+                let nested = command.payload(*rrects);
+                Some((nested.outer, nested.inner))
+            }
+            _ => None,
+        })
+        .collect();
+    let [ring] = rings[..] else {
+        panic!("expected one ring, got {rings:?}");
+    };
+    ring
+}
+
+fn side(color: Color, width: f64) -> BorderSide {
+    BorderSide::new(color, width, BorderStyle::Solid)
+}
+
+/// An outer shadow is recorded at its own offset and in its own colour, blurred
+/// by the sigma its blur radius has in Flutter and Skia (0.57735 r + 0.5, none
+/// for a radius of zero or below) and never lifted as an elevation, whatever
+/// the box's shape. Without a blur a circle's is the circle at the offset and
+/// no box shadow, which a renderer fits to the device grid (ADR-0425 §4).
+///
+/// Red-check: record `draw_shadow` with the blur radius as the elevation and
+/// no row casts a box shadow; record the circle's sharp shadow as a box
+/// shadow and its row finds no circle.
+pub(crate) fn an_outer_shadow_keeps_its_offset_blur_and_color() {
+    let rect = square_rect();
+    let color = Color::rgba(10, 20, 30, 77);
+    let shapes = [
+        (
+            "rectangle",
+            BoxDecoration::new(),
+            RRect::from_rect_circular(rect, 0.0),
+        ),
+        (
+            "rounded rectangle",
+            BoxDecoration::new().set_border_radius(Some(BorderRadius::circular(12.0))),
+            RRect::from_rect_circular(rect, 12.0),
+        ),
+        (
+            "circle",
+            BoxDecoration::new().set_shape(BoxShape::Circle),
+            RRect::from_rect_circular(rect, 50.0),
+        ),
+    ];
+    for (shape, decoration, silhouette) in shapes {
+        for (blur_radius, sigma) in [
+            (0.0, 0.0),
+            (-3.0, 0.0),
+            (0.05, 0.05 * 0.577_35 + 0.5),
+            (1.0, 0.577_35 + 0.5),
+            (15.0, 15.0 * 0.577_35 + 0.5),
+        ] {
+            let offset = Offset::new(-3.0, 5.0);
+            let decoration = decoration.clone().set_box_shadow(Some(vec![BoxShadow::new(
+                color,
+                offset,
+                blur_radius,
+                0.0,
+            )]));
+            if decoration.shape == BoxShape::Circle && sigma == 0.0 {
+                let ops = commands_in(rect, &decoration);
+                let [
+                    DrawOp::Circle {
+                        center,
+                        radius,
+                        paint,
+                    },
+                ] = &ops[..]
+                else {
+                    panic!("{shape}, blur radius {blur_radius}: one circle, got {ops:?}");
+                };
+                assert_eq!(
+                    (*center, *radius, paint.color, paint.style),
+                    (Point::new(47.0, 55.0), 50.0, color, PaintStyle::Fill),
+                    "{shape}, blur radius {blur_radius}"
+                );
+                continue;
+            }
+            assert_eq!(
+                cast_in(rect, &decoration),
+                [Cast {
+                    silhouette,
+                    side: BoxShadowSide::Outer,
+                    offset,
+                    sigma: BlurSigma::try_new(sigma).expect("a sigma in range"),
+                    color,
+                }],
+                "{shape}, blur radius {blur_radius}"
+            );
+            assert!(
+                !commands_in(rect, &decoration)
+                    .iter()
+                    .any(|op| matches!(op, DrawOp::Shadow { .. })),
+                "{shape}: a box shadow is no elevation"
+            );
+        }
+    }
+}
+
+/// The spread moves a shadow's edges out and its corners with them by the outset-adjusted radius
+/// of CSS Backgrounds 3: with `coverage` twice the smaller of `rx / width` and `ry / height`, a
+/// radius of at most the spread grows by
+/// `spread * (1 - (1 - r / spread)^3 * (1 - coverage^3))`, a wider one, or any corner of a
+/// coverage past one, by the spread. So a square corner stays square and a round box, whose
+/// coverage is one, casts the circle a `BoxShape::Circle` of its size casts. A negative spread
+/// moves both in, a corner to square at least, and a box spread to nothing casts nothing.
+///
+/// Red-check: leave `coverage` out and the round box of 20 casts corners of 31.11; grow the radii
+/// by `RRect::inflate` and the square corner comes out with the spread as its radius.
+pub(crate) fn a_shadow_spread_shapes_its_corners_by_the_css_curve() {
+    let rect = square_rect();
+    let spread_by = |rect: Rect<f64>, radii: BorderRadius, spread: f64| {
+        cast_in(
+            rect,
+            &BoxDecoration::new()
+                .set_border_radius(Some(radii))
+                .set_box_shadow(Some(vec![BoxShadow::new(
+                    Color::BLACK,
+                    Offset::ZERO,
+                    0.0,
+                    spread,
+                )])),
+        )
+    };
+    let sized = |width: f64, height: f64| Rect::from_xywh(5.0, 7.0, width, height);
+    let round = |radius: f64| Radius::circular(radius);
+    for (what, rect, radius, spread, expected) in [
+        ("a square corner", rect, round(0.0), 8.0, round(0.0)),
+        (
+            "a small corner",
+            rect,
+            round(1.0),
+            8.0,
+            round(3.640_667_875),
+        ),
+        ("half the spread", rect, round(4.0), 8.0, round(11.000_512)),
+        ("the spread", rect, round(8.0), 8.0, round(16.0)),
+        ("past the spread", rect, round(16.0), 8.0, round(24.0)),
+        ("no spread", rect, round(16.0), 0.0, round(16.0)),
+        ("moved in", rect, round(16.0), -6.0, round(10.0)),
+        ("moved in to square", rect, round(4.0), -6.0, round(0.0)),
+        (
+            "an elliptical corner, each axis by itself",
+            rect,
+            Radius::new(4.0, 16.0),
+            8.0,
+            Radius::new(11.000_512, 24.0),
+        ),
+        (
+            "a round box",
+            sized(20.0, 20.0),
+            round(10.0),
+            30.0,
+            round(40.0),
+        ),
+        (
+            "an elliptical box",
+            sized(60.0, 20.0),
+            Radius::new(30.0, 10.0),
+            40.0,
+            Radius::new(70.0, 50.0),
+        ),
+        ("a pill", sized(200.0, 40.0), round(20.0), 10.0, round(30.0)),
+        (
+            "a pill spread past its radius",
+            sized(200.0, 40.0),
+            round(20.0),
+            30.0,
+            round(48.897_777_777_777_78),
+        ),
+    ] {
+        let [cast] = &spread_by(rect, BorderRadius::all(radius), spread)[..] else {
+            panic!("{what}: one shadow");
+        };
+        assert_eq!(cast.silhouette.rect, rect.inflate(spread, spread), "{what}");
+        let silhouette = &cast.silhouette;
+        for corner in [
+            silhouette.top_left,
+            silhouette.top_right,
+            silhouette.bottom_right,
+            silhouette.bottom_left,
+        ] {
+            assert!(
+                (corner.x - expected.x).abs() < 1e-9 && (corner.y - expected.y).abs() < 1e-9,
+                "{what}: {corner:?}, not {expected:?}"
+            );
+        }
+    }
+    // One corner past the middle of both its sides, the others square.
+    let lone = BorderRadius::only(round(15.0), Radius::ZERO, Radius::ZERO, Radius::ZERO);
+    let [cast] = &spread_by(sized(20.0, 20.0), lone, 30.0)[..] else {
+        panic!("one shadow");
+    };
+    assert_eq!(
+        (cast.silhouette.top_left, cast.silhouette.bottom_right),
+        (round(45.0), Radius::ZERO),
+        "a corner past the middle of its box"
+    );
+    // Fully rounded corners and `BoxShape::Circle` are one shape, and cast one shadow.
+    let shadow = BoxShadow::new(Color::BLACK, Offset::new(3.0, -2.0), 6.0, 30.0);
+    let box_shadow = |shape: BoxDecoration| {
+        cast_in(sized(20.0, 20.0), &shape.set_box_shadow(Some(vec![shadow])))
+    };
+    let rounded = BoxDecoration::new().set_border_radius(Some(BorderRadius::circular(10.0)));
+    assert_eq!(
+        box_shadow(rounded),
+        box_shadow(BoxDecoration::new().set_shape(BoxShape::Circle)),
+        "a round box and a circle"
+    );
+    assert!(
+        spread_by(rect, BorderRadius::all(Radius::ZERO), -50.0).is_empty(),
+        "a box spread to nothing casts nothing"
+    );
+    // A circle stays a circle at any spread, one far past its radius included.
+    for (spread, radius) in [(8.0, Some(58.0)), (200.0, Some(250.0)), (-60.0, None)] {
+        let ring = |blur| {
+            BoxDecoration::new()
+                .set_shape(BoxShape::Circle)
+                .set_box_shadow(Some(vec![BoxShadow::new(
+                    Color::BLACK,
+                    Offset::ZERO,
+                    blur,
+                    spread,
+                )]))
+        };
+        let blurred: Vec<RRect> = cast_in(rect, &ring(2.0))
+            .into_iter()
+            .map(|cast| cast.silhouette)
+            .collect();
+        let expected: Vec<RRect> = radius
+            .map(|radius| RRect::from_rect_circular(rect.inflate(spread, spread), radius))
+            .into_iter()
+            .collect();
+        assert_eq!(blurred, expected, "a blurred circle, spread {spread}");
+        let sharp: Vec<f64> = commands_in(rect, &ring(0.0))
+            .iter()
+            .map(|op| match op {
+                DrawOp::Circle { radius, .. } => *radius,
+                other => panic!("a sharp circle, spread {spread}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            sharp,
+            Vec::from_iter(radius),
+            "a sharp circle, spread {spread}"
+        );
+    }
+}
+
+/// Radii that overlap are fitted to the box once, and everything else is
+/// derived from the fitted ones: the fill, the border's outer and inner edge,
+/// the padding box an inset shadow is cast in, an outer shadow's spread and a
+/// table's border.
+///
+/// Red-check: derive the inner edge from the authored radii and its corner is
+/// the authored 98.
+pub(crate) fn overlapping_radii_are_fitted_once_for_every_edge() {
+    // A side of 40 holds one radius of 100 as 40, and 100 beside 50 as two
+    // thirds and one third.
+    let rect = Rect::from_ltrb(0.0, 0.0, 200.0, 40.0);
+    let corners = |top: f64, bottom: f64| {
+        BorderRadius::only(
+            Radius::circular(top),
+            Radius::circular(top),
+            Radius::circular(bottom),
+            Radius::circular(bottom),
+        )
+    };
+    let near = |radius: Radius<f64>, x: f64, y: f64| {
+        (radius.x - x).abs() < 1e-9 && (radius.y - y).abs() < 1e-9
+    };
+    let shadow =
+        |inset: bool| BoxShadow::new(Color::BLACK, Offset::ZERO, 0.0, 4.0).with_inset(inset);
+    for (authored, top, bottom) in [
+        (corners(100.0, 0.0), 40.0, 0.0),
+        (corners(100.0, 50.0), 80.0 / 3.0, 40.0 / 3.0),
+    ] {
+        let decoration = BoxDecoration::with_color(Color::WHITE)
+            .set_border_radius(Some(authored))
+            .set_border(Some(Border::all(BorderSide::new(
+                Color::RED,
+                2.0,
+                BorderStyle::Solid,
+            ))))
+            .set_box_shadow(Some(vec![shadow(false), shadow(true)]));
+        let (outer, inner) = ring_in(rect, &decoration);
+        let inner_bottom = (bottom - 2.0_f64).max(0.0);
+        assert!(
+            near(outer.top_left, top, top) && near(outer.bottom_right, bottom, bottom),
+            "{authored:?}: outer {outer:?}"
+        );
+        assert!(
+            near(inner.top_left, top - 2.0, top - 2.0)
+                && near(inner.bottom_right, inner_bottom, inner_bottom),
+            "{authored:?}: inner {inner:?}"
+        );
+        let [outside, inside] = &cast_in(rect, &decoration)[..] else {
+            panic!("an outer and an inset shadow");
+        };
+        assert!(
+            near(outside.silhouette.top_left, top + 4.0, top + 4.0),
+            "{authored:?}: outer shadow {outside:?}"
+        );
+        assert_eq!(inside.silhouette, inner, "{authored:?}: the padding box");
+
+        let uneven = BoxDecoration::new()
+            .set_border_radius(Some(authored))
+            .set_border(Some(Border {
+                top: Some(side(Color::RED, 4.0)),
+                left: Some(side(Color::RED, 2.0)),
+                right: None,
+                bottom: None,
+            }));
+        let (_, inner) = ring_in(rect, &uneven);
+        assert!(
+            near(inner.top_left, top - 2.0, top - 4.0) && near(inner.top_right, top, top - 4.0),
+            "{authored:?}: uneven inner {inner:?}"
+        );
+
+        let mut canvas = Canvas::new();
+        let mut table = TableBorder::all(BorderSide::new(Color::RED, 2.0, BorderStyle::Solid));
+        table.border_radius = authored;
+        table.paint(
+            &mut canvas,
+            rect,
+            &[],
+            &[],
+            flui_foundation::geometry::DevicePixelRatio::ONE,
+        );
+        let list = canvas.finish();
+        let ring = list.iter().next().expect("the table's outer border");
+        let DrawOp::DRRect { rrects, .. } = ring.op else {
+            panic!("expected a ring, got {ring:?}");
+        };
+        assert!(
+            near(ring.payload(*rrects).inner.top_left, top - 2.0, top - 2.0),
+            "{authored:?}: the table's inner edge"
+        );
+    }
+}
+
+/// A circle's border whose sides share one colour and differ in width is one
+/// ring about the circle's centre: the circle less its box moved in by each
+/// side, each corner a quarter ellipse about the centre, cut by a side that
+/// passes it. An inset shadow is cast in the same hole. The ring is a path,
+/// which a renderer draws where it stands as it draws the circle's fill
+/// (ADR-0425 §4). Sides of different colours paint no band.
+///
+/// Red-check: record the ring with `draw_drrect` and there is no path.
+pub(crate) fn a_circle_border_of_uneven_widths_is_one_ring() {
+    let rect = square_rect();
+    let uneven = |[left, top, right, bottom]: [f64; 4], last: Color| {
+        BoxDecoration::new()
+            .set_shape(BoxShape::Circle)
+            .set_border(Some(Border {
+                top: Some(side(Color::RED, top)),
+                right: Some(side(Color::RED, right)),
+                bottom: Some(side(last, bottom)),
+                left: Some(side(Color::RED, left)),
+            }))
+            .set_box_shadow(Some(vec![BoxShadow::inner(
+                Color::BLACK,
+                Offset::ZERO,
+                4.0,
+                0.0,
+            )]))
+    };
+    // No side passes the centre at 50, then one does, then two that meet in a corner. The last two
+    // rows leave the whole disc: sides that pass each other, and two whose corner, 40 past the
+    // centre on both axes, lies outside the one quarter ellipse left.
+    for widths in [
+        [4.0, 2.0, 0.0, 10.0],
+        [4.0, 60.0, 2.0, 10.0],
+        [60.0, 4.0, 8.0, 0.0],
+        [70.0, 60.0, 2.0, 4.0],
+        [3.0, 5.0, 70.0, 55.0],
+        [10.0, 2.0, 80.0, 6.0],
+        [30.0, 2.0, 80.0, 6.0],
+        [90.0, 90.0, 2.0, 2.0],
+    ] {
+        let [left, top, right, bottom] = widths;
+        let decoration = uneven(widths, Color::RED);
+        let mut canvas = Canvas::new();
+        decoration.paint(
+            &mut canvas,
+            rect,
+            flui_foundation::geometry::DevicePixelRatio::ONE,
+            DecorationPaintOptions::default(),
+        );
+        let list = canvas.finish();
+        let rings: Vec<_> = list
+            .iter()
+            .filter_map(|command| match command.op {
+                DrawOp::Path { path, paint } => Some((command.payload(*path), paint)),
+                _ => None,
+            })
+            .collect();
+        let [(ring, paint)] = rings[..] else {
+            panic!("{widths:?}: expected one path, got {rings:?}");
+        };
+        assert_eq!(
+            (paint.color, paint.style),
+            (Color::RED, PaintStyle::Fill),
+            "{widths:?}"
+        );
+        // Where a quarter's ellipse of the hole has no radius the hole ends at its side.
+        let in_hole = |x: f64, y: f64| {
+            if !(x > left && x < 100.0 - right && y > top && y < 100.0 - bottom) {
+                return false;
+            }
+            let rx = if x < 50.0 { 50.0 - left } else { 50.0 - right };
+            let ry = if y < 50.0 { 50.0 - top } else { 50.0 - bottom };
+            ((x - 50.0) / rx).powi(2) + ((y - 50.0) / ry).powi(2) < 1.0
+        };
+        for row in 0..100 {
+            for column in 0..100 {
+                let (x, y) = (f64::from(column) + 0.37, f64::from(row) + 0.61);
+                let from_centre = (x - 50.0).hypot(y - 50.0);
+                let on_edge = (from_centre - 50.0).abs() < 0.1
+                    || [(0.02, 0.0), (0.0, 0.02), (-0.02, 0.0), (0.0, -0.02)]
+                        .iter()
+                        .any(|(dx, dy)| in_hole(x + dx, y + dy) != in_hole(x, y));
+                assert!(
+                    on_edge
+                        || ring.contains(Point::new(x, y))
+                            == (from_centre < 50.0 && !in_hole(x, y)),
+                    "{widths:?} at ({x}, {y})"
+                );
+            }
+        }
+        let casts = cast_in(rect, &decoration);
+        if left + right >= 100.0 {
+            assert!(
+                casts.is_empty(),
+                "{widths:?}: no hole to cast in: {casts:?}"
+            );
+            continue;
+        }
+        let [cast] = &casts[..] else {
+            panic!("{widths:?}: one shadow");
+        };
+        let reach = |width: f64| (50.0 - width).max(0.0);
+        assert_eq!(
+            cast.silhouette,
+            RRect::from_rect_and_corners(
+                Rect::from_ltrb(left, top, 100.0 - right, 100.0 - bottom),
+                Radius::new(reach(left), reach(top)),
+                Radius::new(reach(right), reach(top)),
+                Radius::new(reach(right), reach(bottom)),
+                Radius::new(reach(left), reach(bottom)),
+            ),
+            "{widths:?}"
+        );
+    }
+
+    let mixed = uneven([4.0, 2.0, 0.0, 10.0], Color::BLUE);
+    assert_eq!(
+        cast_in(rect, &mixed)[0].silhouette,
+        RRect::from_rect_circular(rect, 50.0)
+    );
+    assert_eq!(
+        commands_in(rect, &mixed).len(),
+        1,
+        "only the shadow: a border of several colours is not painted on a circle"
+    );
+}
+
+/// Whatever a decoration draws of its colour, gradient, borders and inset shadows lies in the
+/// bounds it states before it is painted, which are the rect it is given. An outer shadow, an
+/// image and a border side wider than the box leave that rect, and such a decoration states none.
+///
+/// Fails against bounds stated of every decoration: a hidden box's outer shadow, or the border of
+/// a box thinner than it, is then missing where it comes into view.
+pub(crate) fn a_decoration_stays_in_the_bounds_it_states() {
+    let side = |width: f64| BorderSide::new(Color::RED, width, BorderStyle::Solid);
+    let uneven = |left: f64, top: f64| Border {
+        top: Some(side(top)),
+        right: Some(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid)),
+        bottom: None,
+        left: Some(side(left)),
+    };
+    let borders = [
+        None,
+        Some(Border::all(side(0.0))),
+        Some(Border::all(side(3.0).with_stroke_alignment(1.0))),
+        Some(Border::all(side(40.0))),
+        Some(uneven(4.0, 9.0)),
+        Some(uneven(90.0, 45.0)),
+    ];
+    let radii = [
+        None,
+        Some(BorderRadius::circular(8.0)),
+        Some(BorderRadius::circular(500.0)),
+        Some(BorderRadius::elliptical(30.0, 2.0)),
+    ];
+    let inset = BoxShadow::inner(Color::BLACK, Offset::new(30.0, -40.0), 12.0, 5.0);
+    let rect = Rect::from_ltrb(10.3, 20.7, 110.3, 70.7);
+    for border in borders {
+        for radius in radii {
+            for shape in [BoxShape::Rectangle, BoxShape::Circle] {
+                for ratio in [1.0, 1.5, 3.0] {
+                    let decoration = BoxDecoration::with_color(Color::GREEN)
+                        .set_border(border)
+                        .set_border_radius(radius.filter(|_| shape == BoxShape::Rectangle))
+                        .set_box_shadow(Some(vec![inset]))
+                        .set_shape(shape);
+                    let ratio = flui_foundation::geometry::DevicePixelRatio::try_new(ratio)
+                        .expect("a finite ratio");
+                    let stated = decoration.ink_bounds(rect, ratio);
+                    assert_eq!(stated, Some(rect), "{decoration:?}");
+                    let list = |decoration: &BoxDecoration| {
+                        flui_painting::testing::record(|canvas| {
+                            let options = DecorationPaintOptions::default();
+                            decoration.paint(canvas, rect, ratio, options);
+                        })
+                    };
+                    let stays = |drawn: Rect<f64>| {
+                        assert!(
+                            rect.expand(1e-9).contains_rect(&drawn),
+                            "{drawn:?}: {decoration:?} at {ratio:?}"
+                        );
+                    };
+                    // The extent of a stroke is wider than its ink, which a ring's is told by.
+                    let ring = list(&decoration)
+                        .iter()
+                        .find_map(|command| match command.op {
+                            DrawOp::Circle {
+                                center,
+                                radius,
+                                paint,
+                            } if paint.style == PaintStyle::Stroke => {
+                                let across = 2.0 * radius + paint.stroke_width;
+                                Some(Rect::from_center_size(*center, Size::new(across, across)))
+                            }
+                            _ => None,
+                        });
+                    let rest = match ring {
+                        Some(ring) => {
+                            stays(ring);
+                            list(&decoration.clone().set_border(None))
+                        }
+                        None => list(&decoration),
+                    };
+                    let drawn = rest
+                        .damage_extent()
+                        .and_then(flui_painting::DamageExtent::covering_rect);
+                    stays(drawn.expect("it draws in a bounded place"));
+                }
+            }
+        }
+    }
+
+    // A side as wide as the box fills it, whichever side it is.
+    let whole = Rect::from_ltrb(10.0, 20.0, 110.0, 70.0);
+    let none = Border::default;
+    let full = [
+        Border {
+            left: Some(side(100.0)),
+            ..none()
+        },
+        Border {
+            right: Some(side(100.0)),
+            ..none()
+        },
+        Border {
+            top: Some(side(50.0)),
+            ..none()
+        },
+        Border {
+            bottom: Some(side(50.0)),
+            ..none()
+        },
+    ];
+    for border in full {
+        let decoration = BoxDecoration::new().set_border(Some(border));
+        let ratio = flui_foundation::geometry::DevicePixelRatio::ONE;
+        let stated = decoration.ink_bounds(whole, ratio);
+        assert_eq!(stated, Some(whole), "{decoration:?}");
+    }
+
+    let image = flui_painting::paint::Image::solid_color(4, 4, Color::RED);
+    let outer = BoxShadow::new(Color::BLACK, Offset::ZERO, 0.0, 0.0);
+    let leaving = [
+        BoxDecoration::new().set_box_shadow(Some(vec![inset, outer])),
+        BoxDecoration::with_image(flui_painting::styling::DecorationImage::new(image)),
+        BoxDecoration::new().set_border(Some(uneven(101.0, 1.0))),
+        BoxDecoration::new().set_border(Some(uneven(1.0, 51.0))),
+        BoxDecoration::new().set_border(Some(Border {
+            right: Some(side(101.0)),
+            ..Border::default()
+        })),
+        BoxDecoration::new().set_border(Some(Border {
+            bottom: Some(side(51.0)),
+            ..Border::default()
+        })),
+    ];
+    for decoration in leaving {
+        let ratio = flui_foundation::geometry::DevicePixelRatio::ONE;
+        assert_eq!(decoration.ink_bounds(rect, ratio), None, "{decoration:?}");
+    }
+
+    // A side thinner than a device pixel is drawn as wide as one, which a box half a unit wide
+    // holds at 3 device pixels a unit and not at 1.
+    let hair = BoxDecoration::new().set_border(Some(Border::all(side(0.1))));
+    let narrow = Rect::from_ltrb(0.0, 0.0, 0.5, 0.5);
+    for (ratio, stated) in [(1.0, None), (3.0, Some(narrow))] {
+        let ratio =
+            flui_foundation::geometry::DevicePixelRatio::try_new(ratio).expect("a finite ratio");
+        assert_eq!(hair.ink_bounds(narrow, ratio), stated, "{ratio:?}");
+    }
+}
+
+/// A decoration's gradient paints over an opaque paint, so the paint's alpha
+/// leaves the gradient's colours as they are.
+pub(crate) fn a_decorations_gradient_paints_over_an_opaque_paint() {
+    let decoration =
+        BoxDecoration::new().set_gradient(Some(Gradient::Linear(LinearGradient::horizontal([
+            Color::RED,
+            Color::BLUE,
+        ]))));
+    let list = flui_painting::testing::record(|canvas| {
+        decoration.paint(
+            canvas,
+            Rect::from_xywh(0.0, 0.0, 20.0, 10.0),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
+            DecorationPaintOptions::default(),
+        );
+    });
+    let shaded: Vec<&DrawOp> = list
+        .iter()
+        .map(|command| command.op)
+        .filter(|op| matches!(op, DrawOp::Rect { paint, .. } if paint.shader.is_some()))
+        .collect();
+    assert!(
+        matches!(
+            shaded.as_slice(),
+            [DrawOp::Rect { paint, .. }] if paint.color.alpha_f32() == 1.0
+        ),
+        "{shaded:?}"
+    );
 }

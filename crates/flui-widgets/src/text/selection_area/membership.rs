@@ -1,0 +1,100 @@
+//! A mounted text's place in the [`SelectionArea`](super::SelectionArea)
+//! around it.
+
+use std::cell::{Cell, Ref, RefCell};
+use std::rc::Rc;
+
+use flui_objects::SubtreeAnchor;
+use flui_painting::styling::Color;
+use flui_semantics::SemanticsAnchor;
+use flui_view::LifecycleContext;
+
+use super::{Highlight, SelectableEntry, SelectionRegistry, SelectionScope};
+
+/// A text's entry in the registry of the area it belongs to. The text's
+/// state holds it while an area is above the text, and gives it up with
+/// [`leave`](Self::leave).
+pub(in crate::text) struct SelectionMembership {
+    entry: Rc<SelectableEntry>,
+    registry: Rc<SelectionRegistry>,
+    /// The colour the area highlights with.
+    color: Color,
+}
+
+impl SelectionMembership {
+    /// Brings `held` to the area around `ctx`, and depends on it: joins the
+    /// area, moves over from another with the same entry, or leaves where
+    /// there is none. A text that joins publishes its paragraph's id in
+    /// `anchor` when it has one, and in an anchor of its own otherwise.
+    pub(in crate::text) fn follow(
+        held: &mut Option<Self>,
+        anchor: Option<&SubtreeAnchor>,
+        ctx: &dyn LifecycleContext,
+    ) {
+        let Some((registry, color)) = SelectionScope::registry_of(ctx) else {
+            if let Some(left) = held.take() {
+                left.leave();
+            }
+            return;
+        };
+        if let Some(membership) = held {
+            membership.color = color;
+            if !Rc::ptr_eq(&membership.registry, &registry) {
+                let left = std::mem::replace(&mut membership.registry, registry);
+                left.unregister(&membership.entry);
+                membership.registry.register(&membership.entry);
+            }
+            return;
+        }
+        let entry = Rc::new(SelectableEntry {
+            anchor: SemanticsAnchor::new(),
+            text: RefCell::new(Rc::from("")),
+            subtree: anchor.cloned().unwrap_or_default(),
+            highlight: RefCell::new(None),
+            handles: Cell::new((None, None)),
+            rebuild: RefCell::new(Some(ctx.rebuild_handle())),
+        });
+        registry.register(&entry);
+        *held = Some(Self {
+            entry,
+            registry,
+            color,
+        });
+    }
+
+    /// Leaves the area. Its registry may be read while the text goes, so the
+    /// entry gives up its rebuild handle first.
+    pub(in crate::text) fn leave(self) {
+        self.entry.rebuild.borrow_mut().take();
+        self.registry.unregister(&self.entry);
+    }
+
+    /// Tells the area the text its paragraph displays now.
+    pub(in crate::text) fn set_text(&self, text: Rc<str>) {
+        self.entry.text.replace(text);
+    }
+
+    /// The part of the text the selection covers, `None` where it covers
+    /// nothing.
+    pub(in crate::text) fn highlight(&self) -> Option<Highlight> {
+        let range = Ref::filter_map(self.entry.highlight.borrow(), Option::as_ref).ok()?;
+        let length = self.entry.text.borrow().len();
+        let range = range.start.min(length)..range.end.min(length);
+        (!range.is_empty()).then(|| Highlight {
+            range,
+            color: self.color,
+            handles: self.entry.handles.get(),
+        })
+    }
+
+    /// The anchor the paragraph declares, which the area's selection names
+    /// the text by.
+    pub(in crate::text) fn anchor(&self) -> &SemanticsAnchor {
+        &self.entry.anchor
+    }
+
+    /// Where the area reads the paragraph's id.
+    pub(in crate::text) fn subtree(&self) -> &SubtreeAnchor {
+        &self.entry.subtree
+    }
+}

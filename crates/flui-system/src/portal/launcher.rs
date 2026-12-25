@@ -15,15 +15,20 @@ use flui_platform::launch::{
 };
 use zbus::Variant;
 
-use super::request::{self, Response};
+use super::request::{self, Method, Response};
 use super::{Interface, Portal, PortalError, with_parent};
 
 /// `OpenURI` at the version each method needs: `OpenFile` came with 2,
 /// `OpenDirectory` with 3.
-const OPEN_URI: Interface = Interface::new("org.freedesktop.portal.OpenURI", 1);
-const OPEN_FILE: Interface = Interface::new("org.freedesktop.portal.OpenURI", 2);
-const OPEN_DIRECTORY: Interface = Interface::new("org.freedesktop.portal.OpenURI", 3);
+/// Each may ask the user which application to use.
+const OPEN_URI: Method = Method::asking_the_user(open_uri_since(1), "OpenURI");
+const OPEN_FILE: Method = Method::asking_the_user(open_uri_since(2), "OpenFile");
+const OPEN_DIRECTORY: Method = Method::asking_the_user(open_uri_since(3), "OpenDirectory");
 const TRASH: Interface = Interface::new("org.freedesktop.portal.Trash", 1);
+
+const fn open_uri_since(version: u32) -> Interface {
+    Interface::new("org.freedesktop.portal.OpenURI", version)
+}
 
 /// [`LauncherBackend`] over the desktop portal.
 ///
@@ -52,19 +57,13 @@ impl PortalLauncher {
         }
     }
 
-    /// Ask the `OpenURI` method `method` of `interface`, which answers
-    /// through a `Request`, attached to the acquiring widget's window while
+    /// Ask `method` of `OpenURI`, attached to the acquiring widget's window while
     /// it is open; the body `argument` makes on the portal's thread from the
     /// parent and the request's token, and a refusal it answers instead
     /// reaches `answer` from there. The request holds the window's parent
     /// until it ends.
-    fn ask_open_uri<A>(
-        &self,
-        interface: Interface,
-        method: &'static str,
-        answer: Resolver<LaunchResult>,
-        argument: A,
-    ) where
+    fn ask_open_uri<A>(&self, method: Method, answer: Resolver<LaunchResult>, argument: A)
+    where
         A: FnOnce(&str, String) -> Result<OpenUriBody, LaunchError> + Send + 'static,
     {
         let reservation = match self.portal.reserve() {
@@ -92,10 +91,10 @@ impl PortalLauncher {
                     let desktop = bus.desktop().await?;
                     match body {
                         OpenUriBody::Uri(body) => {
-                            request::call(&desktop, interface, method, &token, &body, None).await
+                            request::call(&desktop, method, &token, &body, None).await
                         }
                         OpenUriBody::File(body) => {
-                            request::call(&desktop, interface, method, &token, &body, None).await
+                            request::call(&desktop, method, &token, &body, None).await
                         }
                     }
                 }
@@ -117,13 +116,12 @@ impl PortalLauncher {
 
     fn ask_with_file(
         &self,
-        interface: Interface,
-        method: &'static str,
+        method: Method,
         purpose: Purpose,
         path: PathBuf,
         answer: Resolver<LaunchResult>,
     ) {
-        self.ask_open_uri(interface, method, answer, move |parent, token| {
+        self.ask_open_uri(method, answer, move |parent, token| {
             let file = open(&path, purpose)?;
             Ok(OpenUriBody::File((
                 parent.to_owned(),
@@ -253,23 +251,17 @@ fn launch_error(error: PortalError) -> LaunchError {
 impl LauncherBackend for PortalLauncher {
     fn open_uri(&self, uri: ExternalUri, answer: Resolver<LaunchResult>) {
         let uri = uri.as_str().to_owned();
-        self.ask_open_uri(OPEN_URI, "OpenURI", answer, move |parent, token| {
+        self.ask_open_uri(OPEN_URI, answer, move |parent, token| {
             Ok(OpenUriBody::Uri((parent.to_owned(), uri, options(&token))))
         });
     }
 
     fn open_path(&self, path: PathBuf, answer: Resolver<LaunchResult>) {
-        self.ask_with_file(OPEN_FILE, "OpenFile", Purpose::Open, path, answer);
+        self.ask_with_file(OPEN_FILE, Purpose::Open, path, answer);
     }
 
     fn reveal_path(&self, path: PathBuf, answer: Resolver<LaunchResult>) {
-        self.ask_with_file(
-            OPEN_DIRECTORY,
-            "OpenDirectory",
-            Purpose::Reveal,
-            path,
-            answer,
-        );
+        self.ask_with_file(OPEN_DIRECTORY, Purpose::Reveal, path, answer);
     }
 
     /// Trashing shows nothing, so it names no window.

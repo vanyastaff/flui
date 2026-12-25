@@ -111,8 +111,8 @@ pub enum SessionEndSupport {
 - `flui-app` flushes inline within the budget as before; when a value is still unstored (a write
   in flight, or bytes a failed or refused write kept owed) it answers `Block`, and a thread of its
   own stores them (`UnstoredWrites::store_until`): it waits for the writes in flight and writes
-  the owed values again, in passes that back off from 100 ms, off the owner thread, which a
-  stopped Android Activity gives no turn. The passes stop when every value is stored, when no
+  the owed values again, in passes that back off from 100 ms, off the owner thread, which never
+  waits for a storage. The passes stop when every value is stored, when no
   value left failed in a way a later write may store (only an unreachable, busy or full storage
   is tried again; a conflict or a refusal answers the same bytes the same way), or when the next
   pause would reach the window's end. The thread then logs by name every value still not stored

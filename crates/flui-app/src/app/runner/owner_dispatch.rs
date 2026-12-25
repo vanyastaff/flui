@@ -8,13 +8,20 @@ use flui_runtime::owner_turn::NoticeDelivery;
 use flui_scheduler::AppLifecycleState;
 
 use super::host::APP_RUNTIME;
+
+/// The longest a step of a live resize waits for a raster thread, once for the
+/// frames before it and once for its own (ADR-0523 §3). Past it the drag goes on, with
+/// the window around the content it has.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const RESIZE_STEP_BOUND: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[derive(Clone, Copy, Debug)]
 pub(in crate::app) struct PresentationDispatcher {
     pub(super) owner_thread: std::thread::ThreadId,
     pub(super) address: flui_foundation::PresentationAddress,
 }
 
-#[cfg(any(all(test, not(target_os = "android")), target_os = "ios"))]
+#[cfg(all(test, not(target_os = "android")))]
 impl PresentationDispatcher {
     pub(super) fn runtime(self) -> RuntimeDispatcher {
         RuntimeDispatcher {
@@ -51,10 +58,6 @@ impl RuntimeDispatcher {
         dispatch_owner_turn(OwnerTurn::Runtime(self, RuntimeOperation::Lifecycle(state)))
     }
 
-    #[cfg(any(
-        all(test, not(target_os = "android"), not(target_arch = "wasm32")),
-        target_os = "ios"
-    ))]
     pub(super) fn background(self) -> Result<(), DispatchError> {
         dispatch_owner_turn(OwnerTurn::Runtime(self, RuntimeOperation::Background))
     }
@@ -176,10 +179,10 @@ pub(in crate::app) enum RuntimeEvent {
     /// The platform shell invoked system Back (Android's
     /// `OnBackInvokedCallback` or the browser's `popstate` listener).
     SystemBack,
-    /// A recreated native surface has no previous scene to display. Surface
-    /// recovery still belongs to the primary presentation, not every sibling.
-    #[cfg(any(test, target_os = "android", target_os = "ios"))]
-    PrimarySurfaceRestored,
+    /// The platform gave the window a surface again: the last one's picture went
+    /// with it, so the window paints in full.
+    #[cfg(not(target_arch = "wasm32"))]
+    SurfaceRestored,
 }
 
 /// One queued unit of owner-thread work. Shared-UI runtime notifications use
@@ -310,8 +313,8 @@ impl RuntimeEvent {
             None
         };
         let observation = match self {
-            #[cfg(any(test, target_os = "android", target_os = "ios"))]
-            Self::PrimarySurfaceRestored => {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SurfaceRestored => {
                 host.displays().reapply_frame_rate(address);
                 return host
                     .logical()
@@ -663,8 +666,43 @@ pub(super) fn dispatch_platform_frame(
 ) -> flui_platform::FrameOutcome {
     use flui_runtime::owner::Delivery;
 
+    // What the raster host has for the window rides its next frame request:
+    // every native window's frame comes through here, and the platform knows
+    // no swapchain. The window's grant (ADR-0462 §3) is one. The other is a
+    // snapshot waiting for an image of what the window shows (ADR-0472 §2):
+    // the UI runtime draws its held scene over the whole window, as it does
+    // when the platform lost what the window showed, or an idle window would
+    // draw no frame and the snapshot would wait for the next change.
+    let raster_host = APP_RUNTIME.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .map(|runtime| runtime.raster_host.clone())
+    });
+    // The user's drag gives a window no size until this call returns, so a step
+    // returns with its frame presented: the window takes a size with its content on
+    // the screen, or shows it no more than the step behind. The frames before it settle
+    // first: a window with as many in flight as it may have would skip this one. A
+    // thread late with those is not waited for twice.
+    #[cfg(not(target_arch = "wasm32"))]
+    let step = raster_host.as_ref().filter(|raster_host| {
+        request.resize_step && raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND)
+    });
+    let mut request = request;
+    if let Some(raster_host) = &raster_host {
+        if let Some(grant) = raster_host.present_grant(dispatcher.address) {
+            request = request.present_grant(grant);
+        }
+        if raster_host.owes_kept_image(dispatcher.address) {
+            request = request.content_lost();
+        }
+    }
     let turn = OwnerTurn::Presentation(dispatcher, RuntimeTask::Frame(binding, request));
-    match dispatch_owner_turn_delivery(turn) {
+    let delivered = dispatch_owner_turn_delivery(turn);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(raster_host) = step {
+        raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND);
+    }
+    match delivered {
         Ok(Delivery::Driven | Delivery::Queued) => flui_platform::FrameOutcome::Produced,
         Err(
             gone @ (DispatchError::StaleRuntime
@@ -896,6 +934,10 @@ fn deliver_owner_turn(turn: OwnerTurn) -> Result<flui_runtime::owner::Delivery, 
         .logical()
         .begin_callback(host.effects())
         .map_err(DispatchError::from)?;
+    if matches!(turn, OwnerTurn::Presentation(_, RuntimeTask::Frame(..))) {
+        host.native()
+            .refresh_stale_text_sizing(host.logical(), host.effects());
+    }
     let result = match turn {
         OwnerTurn::Runtime(dispatcher, operation) => {
             let target = host
@@ -964,21 +1006,60 @@ pub(super) fn with_owner_callback<R>(run: impl FnOnce(bool) -> R) -> R {
     run(callback.resumes_carried_work())
 }
 
-#[cfg_attr(
-    not(target_os = "ios"),
-    expect(dead_code, reason = "only iOS fans a wake out across presentations")
-)]
-pub(super) fn drive_fanout_owner_callback(
-    fresh_roots: impl FnOnce(),
-    rearm_fresh_roots: impl FnOnce(),
-) {
-    with_owner_callback(|carried| {
-        if carried {
-            rearm_fresh_roots();
-        } else {
-            fresh_roots();
+/// The owner's turn of the runtimes no frame serves (ADR-0507).
+///
+/// A window system gives a window nobody sees no frame: a compositor holds back its
+/// frame callback, a browser its animation frame, AppKit its display pass, and
+/// a stopped Android activity has no surface. It tells of that late or never, so
+/// a runtime whose frame has not come for a while counts too. The timers, tasks and
+/// commands of those runtimes run here instead, on every host's wake, at most once
+/// per pace (`BackgroundPace`). A runtime that is given frames is left to them.
+pub(super) fn serve_unseen_runtimes() {
+    // A turn that continues carried work spends itself on it: the runtimes'
+    // turns would grow the queue it is there to shorten. The next turn has them.
+    let rearm = with_owner_callback(|carried| {
+        let (host, owner_wake) = APP_RUNTIME.with(|slot| {
+            let state = slot.borrow();
+            (state.installed_host.clone(), state.owner_turn_wake.clone())
+        });
+        let frameless = host
+            .logical()
+            .runtimes_without_frames()
+            .expect("BUG: an owner's turn runs outside pure publication");
+        // The code of a runtime on the stack may run the loop itself, in a
+        // modal loop of the system. That runtime's turn comes after it.
+        let on_the_stack = a_runtime_is_checked_out(|status| !status.frames_run);
+        if frameless.is_empty() && !on_the_stack {
+            APP_RUNTIME.with(|slot| slot.borrow().background_pace.clear());
+            return None;
         }
+        if carried {
+            return owner_wake;
+        }
+        let now = crate::app::runner::run_now();
+        let admitted = APP_RUNTIME.with(|slot| {
+            let pace = &slot.borrow().background_pace;
+            let admitted = !frameless.is_empty() && pace.admit(now);
+            if on_the_stack {
+                pace.owe(now);
+            }
+            admitted
+        });
+        if !admitted {
+            return None;
+        }
+        let owner_thread = std::thread::current().id();
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        for id in frameless {
+            // A runtime retired by the turn of one before it is refused.
+            let _served = first.contain(|| RuntimeDispatcher { owner_thread, id }.background());
+        }
+        first.resume();
+        None
     });
+    if let Some(rearm) = rearm {
+        let _ = rearm();
+    }
 }
 
 #[cfg(any(
@@ -1207,6 +1288,11 @@ pub(super) fn retire_installed_host(first_panic: &mut FirstPanic) {
 /// Whether a hosted UI runtime is checked out: its code is on the stack.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn any_runtime_checked_out() -> bool {
+    a_runtime_is_checked_out(|_| true)
+}
+
+/// Whether a hosted UI runtime of which `counts` holds is checked out.
+fn a_runtime_is_checked_out(counts: impl Fn(&flui_runtime::owner::RuntimeStatus) -> bool) -> bool {
     APP_RUNTIME.with(|slot| {
         let Ok(state) = slot.try_borrow() else {
             return true;
@@ -1216,7 +1302,7 @@ pub(super) fn any_runtime_checked_out() -> bool {
             ids.into_iter().any(|id| {
                 logical
                     .runtime_status(id)
-                    .is_ok_and(|status| status.checked_out)
+                    .is_ok_and(|status| status.checked_out && counts(&status))
             })
         })
     })

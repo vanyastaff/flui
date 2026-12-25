@@ -1,138 +1,79 @@
-//! Per-segment deduplicated SDF clip table for instanced GPU primitives.
+//! The distinct shapes the draws of a segment are cut by.
 //!
-//! Instead of repeating 80 bytes of clip bounds, radii, inverse transform, and
-//! mode flags on every instance, each segment interns active SDF clips into a
-//! small uniform table (`MAX_SEGMENT_CLIPS = 64`, 5 120 bytes). Slot `0` is
-//! always [`GpuClipEntry::NONE`], so unclipped segments bind one shared static
-//! uniform buffer with zero GPU uploads or bind-group allocations.
+//! An instance names its clip by an index into its segment's table instead of
+//! carrying the 96 bytes of a [`ClipSlot`]. Entry 0 is always
+//! [`ClipSlot::NONE`], so a segment without a clip binds one shared uniform
+//! buffer, with no upload and no bind group of its own.
 
-use bytemuck::{Pod, Zeroable};
+use crate::record::clip_slot::ClipSlot;
 
-use crate::record::state_stack::ResolvedClip;
+/// How many entries a segment's table holds, the first for no clip: 15360
+/// bytes, under the 16 KiB every WebGPU and WebGL2 device binds a uniform of.
+pub(crate) const MAX_SEGMENT_CLIPS: usize = 160;
 
-/// Maximum number of distinct SDF clip entries in one segment's uniform table
-/// (slot 0 reserved for `NONE`). 64 * 80 B = 5 120 B, well under the 16 KiB
-/// WebGPU/WebGL2 uniform binding floor.
-pub(crate) const MAX_SEGMENT_CLIPS: usize = 64;
-
-/// Total padded byte size of the fixed-length WGSL `array<ClipEntry, 64>`.
+/// The bytes of `array<ClipShape, 160>`, which the shaders declare. A binding is
+/// that long, and holds as many entries as the segment names.
 pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 =
-    (MAX_SEGMENT_CLIPS * std::mem::size_of::<GpuClipEntry>()) as u64;
+    (MAX_SEGMENT_CLIPS * std::mem::size_of::<ClipSlot>()) as u64;
 
-/// One deduplicated SDF clip entry in a segment's GPU clip table.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
-pub(crate) struct GpuClipEntry {
-    /// `[x, y, width, height]` of the clip rounded rect in clip-local space.
-    pub bounds: [f32; 4],
-    /// `[tl, tr, br, bl]` corner radii of the clip.
-    pub radii: [f32; 4],
-    /// Device-to-clip-local 2x2 linear part `[a, b, c, d]`, columns first.
-    pub device_to_local: [f32; 4],
-    /// Device-to-clip-local translation `[tx, ty, 0, 0]`.
-    pub local_origin: [f32; 4],
-    /// `[kind, 0, hard_edge, 0]`: kind 0=none, 1=rrect, 2=rsuperellipse.
-    pub kind: [u32; 4],
-}
+const _: () =
+    assert!(CLIP_TABLE_UNIFORM_BYTES == crate::resources::uniform_pool::CLIP_TABLE_UNIFORM_BYTES);
 
-impl GpuClipEntry {
-    /// Sentinel entry at slot 0: no active SDF clip.
-    pub(crate) const NONE: Self = Self {
-        bounds: [0.0; 4],
-        radii: [0.0; 4],
-        device_to_local: [1.0, 0.0, 0.0, 1.0],
-        local_origin: [0.0; 4],
-        kind: [0; 4],
-    };
-
-    /// Converts a recorded [`ResolvedClip`] into a GPU table entry.
-    #[inline]
-    pub(crate) const fn from_resolved(clip: ResolvedClip) -> Self {
-        Self {
-            bounds: [clip.rrect[0], clip.rrect[1], clip.rrect[2], clip.rrect[3]],
-            radii: [clip.rrect[4], clip.rrect[5], clip.rrect[6], clip.rrect[7]],
-            device_to_local: [
-                clip.device_to_local[0],
-                clip.device_to_local[1],
-                clip.device_to_local[2],
-                clip.device_to_local[3],
-            ],
-            local_origin: [clip.device_to_local[4], clip.device_to_local[5], 0.0, 0.0],
-            kind: [clip.kind[0], 0, clip.kind[2], 0],
-        }
-    }
-}
-
-/// Per-segment deduplicated table of [`GpuClipEntry`] values.
+/// The distinct clips of a segment, each held once.
 ///
-/// Unclipped segments leave `entries` empty (no heap allocation); slot `0` is
-/// implicitly [`GpuClipEntry::NONE`]. On the first non-empty clip, slot `0` is
-/// populated with `NONE` and the clip is stored at slot `1`.
+/// A segment without a clip leaves `entries` empty, with no allocation. The
+/// first clip puts [`ClipSlot::NONE`] at 0 and itself at 1.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ClipTable {
-    entries: Vec<GpuClipEntry>,
+    entries: Vec<ClipSlot>,
 }
 
 impl ClipTable {
-    /// Interns `clip` and returns its table slot index (`0..MAX_SEGMENT_CLIPS`),
-    /// or `None` when the table is full and the caller must seal the segment.
+    /// The entry that holds `clip`, or `None` when the table is full and the
+    /// caller must seal the segment.
     #[inline]
-    pub(crate) fn intern(&mut self, clip: ResolvedClip) -> Option<u32> {
-        if clip.kind[0] == 0 {
+    pub(crate) fn intern(&mut self, clip: ClipSlot) -> Option<u32> {
+        if clip.is_none() {
             return Some(0);
         }
-        self.intern_entry(GpuClipEntry::from_resolved(clip))
-    }
-
-    /// Interns an already-converted [`GpuClipEntry`], returning its slot index
-    /// or `None` when the table is full.
-    #[inline]
-    pub(crate) fn intern_entry(&mut self, entry: GpuClipEntry) -> Option<u32> {
-        if entry.kind[0] == 0 {
-            return Some(0);
-        }
-        if let Some(last) = self.entries.last()
-            && *last == entry
-        {
-            return Some((self.entries.len() - 1) as u32);
-        }
-        for (idx, existing) in self.entries.iter().enumerate().skip(1) {
-            if *existing == entry {
-                return Some(idx as u32);
-            }
+        if let Some(slot) = self.slot_of(&clip) {
+            return Some(slot as u32);
         }
         if self.entries.is_empty() {
-            self.entries.push(GpuClipEntry::NONE);
+            self.entries.push(ClipSlot::NONE);
         }
         if self.entries.len() >= MAX_SEGMENT_CLIPS {
             return None;
         }
         let idx = self.entries.len() as u32;
-        self.entries.push(entry);
+        self.entries.push(clip);
         Some(idx)
+    }
+
+    /// The entry that holds `clip`, tried newest first: draws under one clip
+    /// follow each other. The rows of a list clip to one shape at places of
+    /// their own, so where they stand is compared before the rest.
+    #[inline]
+    fn slot_of(&self, clip: &ClipSlot) -> Option<usize> {
+        self.entries
+            .iter()
+            .rposition(|held| held.first_sides() == clip.first_sides() && held == clip)
+    }
+
+    /// The entry `id`; `None` for no clip.
+    pub(crate) fn get(&self, id: u32) -> Option<ClipSlot> {
+        self.entries
+            .get(id as usize)
+            .copied()
+            .filter(|clip| !clip.is_none())
     }
 
     /// Whether `clip` is already interned or can be inserted without sealing the segment.
     #[inline]
-    pub(crate) fn can_intern(&self, clip: ResolvedClip) -> bool {
-        if clip.kind[0] == 0 {
-            return true;
-        }
-        let entry = GpuClipEntry::from_resolved(clip);
-        if let Some(last) = self.entries.last()
-            && *last == entry
-        {
-            return true;
-        }
-        if self
-            .entries
-            .iter()
-            .skip(1)
-            .any(|existing| *existing == entry)
-        {
-            return true;
-        }
-        self.entries.len().max(1) < MAX_SEGMENT_CLIPS
+    pub(crate) fn can_intern(&self, clip: ClipSlot) -> bool {
+        clip.is_none()
+            || self.slot_of(&clip).is_some()
+            || self.entries.len().max(1) < MAX_SEGMENT_CLIPS
     }
 
     /// Whether `additional` distinct non-NONE entries are guaranteed to fit
@@ -144,12 +85,6 @@ impl ClipTable {
         }
         let current = self.entries.len().max(1);
         current + additional <= MAX_SEGMENT_CLIPS
-    }
-
-    /// Mutable slice of all entries (empty when unclipped-only).
-    #[inline]
-    pub(crate) fn entries_mut(&mut self) -> &mut [GpuClipEntry] {
-        &mut self.entries
     }
 
     /// Returns `true` when every entry is the implicit unclipped slot 0.
@@ -186,12 +121,17 @@ impl ClipTable {
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
+    use glam::{DMat4, dvec3};
+
     use super::*;
 
     #[test]
-    fn gpu_clip_entry_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<GpuClipEntry>(), 80);
-        assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 5120);
+    fn a_table_is_as_long_as_its_shaders_read() {
+        assert_eq!(std::mem::size_of::<ClipSlot>(), 96);
+        assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 15_360);
+        let entries = format!("const CLIP_ENTRIES: u32 = {MAX_SEGMENT_CLIPS}u;");
+        assert!(crate::shaders::RECT_INSTANCED.wgsl().contains(&entries));
         assert_eq!(
             std::mem::size_of::<crate::record::instancing::RectInstance>(),
             84
@@ -206,41 +146,91 @@ mod tests {
         );
     }
 
+    /// A card of 100 by 50 at `(left, 20)`.
+    fn card(left: f64, radius: f64) -> ClipSlot {
+        let bounds = Rect::from_xywh(left, 20.0, 100.0, 50.0);
+        ClipSlot::rrect(
+            RRect::from_rect_circular(bounds, radius),
+            &DMat4::IDENTITY,
+            false,
+        )
+        .expect("a card has area")
+    }
+
     #[test]
-    fn intern_deduplicates_and_caps_at_max() {
+    fn a_table_holds_each_clip_once_until_it_is_full() {
         let mut table = ClipTable::default();
         assert!(table.is_unclipped_only());
-        let unclipped = ResolvedClip {
-            rrect: [0.0; 8],
-            kind: [0; 4],
-            device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        };
-        assert_eq!(table.intern(unclipped), Some(0));
+        assert_eq!(table.intern(ClipSlot::NONE), Some(0));
         assert!(table.is_unclipped_only());
 
-        let clip_a = ResolvedClip {
-            rrect: [10.0, 20.0, 100.0, 50.0, 4.0, 4.0, 4.0, 4.0],
-            kind: [1, 0, 0, 0],
-            device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        };
-        assert_eq!(table.intern(clip_a), Some(1));
-        assert_eq!(table.intern(clip_a), Some(1));
+        let first = card(10.0, 4.0);
+        assert_eq!(table.intern(first), Some(1));
+        assert_eq!(table.intern(first), Some(1));
         assert!(!table.is_unclipped_only());
 
-        for i in 2..MAX_SEGMENT_CLIPS {
-            let clip = ResolvedClip {
-                rrect: [i as f32, 0.0, 10.0, 10.0, 2.0, 2.0, 2.0, 2.0],
-                kind: [1, 0, 0, 0],
-                device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            };
-            assert_eq!(table.intern(clip), Some(i as u32));
+        for at in 2..MAX_SEGMENT_CLIPS {
+            assert_eq!(table.intern(card(100.0 + at as f64, 2.0)), Some(at as u32));
         }
-
-        let overflow = ResolvedClip {
-            rrect: [999.0, 0.0, 10.0, 10.0, 2.0, 2.0, 2.0, 2.0],
-            kind: [1, 0, 0, 0],
-            device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        };
+        let overflow = card(999.0, 2.0);
         assert_eq!(table.intern(overflow), None);
+        assert!(!table.can_intern(overflow));
+
+        assert_eq!(
+            table.intern(first),
+            Some(1),
+            "a full table still finds what it holds"
+        );
+        assert!(table.can_intern(first));
+        assert!(table.can_intern(ClipSlot::NONE));
+    }
+
+    #[test]
+    fn clips_that_differ_in_one_thing_take_entries_of_their_own() {
+        let bounds = Rect::from_xywh(10.0, 20.0, 100.0, 50.0);
+        let corner = Radius::circular(4.0);
+        let rounded = |bounds: Rect<f64>, last: Radius<f64>, transform: DMat4, hard: bool| {
+            ClipSlot::rrect(
+                RRect::from_rect_and_corners(bounds, corner, corner, corner, last),
+                &transform,
+                hard,
+            )
+        };
+        let clips = [
+            rounded(bounds, corner, DMat4::IDENTITY, false),
+            // The same centre, ten narrower.
+            rounded(
+                Rect::from_xywh(15.0, 20.0, 90.0, 50.0),
+                corner,
+                DMat4::IDENTITY,
+                false,
+            ),
+            rounded(bounds, Radius::elliptical(6.0, 4.0), DMat4::IDENTITY, false),
+            rounded(bounds, Radius::elliptical(4.0, 6.0), DMat4::IDENTITY, false),
+            rounded(bounds, corner, DMat4::IDENTITY, true),
+            rounded(
+                bounds,
+                corner,
+                DMat4::from_translation(dvec3(0.0, 1.0, 0.0)),
+                false,
+            ),
+            ClipSlot::rsuperellipse(
+                RSuperellipse::from_rect_and_corners(bounds, corner, corner, corner, corner),
+                &DMat4::IDENTITY,
+                false,
+            ),
+        ]
+        .map(|clip| clip.expect("each has a slot"));
+
+        let mut table = ClipTable::default();
+        for pass in 0..2 {
+            for (at, clip) in clips.iter().enumerate() {
+                assert_eq!(
+                    table.intern(*clip),
+                    Some(at as u32 + 1),
+                    "clip {at}, pass {pass}"
+                );
+            }
+        }
     }
 }

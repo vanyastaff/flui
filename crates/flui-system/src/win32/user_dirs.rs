@@ -75,7 +75,7 @@ impl WindowsUserDirs {
 }
 
 /// The path of the known folder `id`.
-fn known_folder(id: GUID) -> Result<PathBuf, i32> {
+pub(super) fn known_folder(id: GUID) -> Result<PathBuf, i32> {
     // SAFETY: `id` outlives the call; the string it returns is the caller's
     // to free with `CoTaskMemFree`, which happens once, after its code units
     // were copied out.

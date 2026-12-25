@@ -6,7 +6,7 @@
 //!
 //! Fixture construction and the initial build are outside the timed closure. The
 //! measured operation updates the real render parent and drains `BuildOwner`, so
-//! every child crosses the production dense `update_child` path.
+//! every child crosses the production dense update path.
 
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use flui_foundation::{ElementId, ValueKey, ViewKey};

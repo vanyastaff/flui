@@ -4,17 +4,19 @@
 
 use std::time::Duration;
 
-use flui_foundation::{FrameEpoch, PresentationAddress};
+use flui_foundation::trail::Trail;
+use flui_foundation::{CreationSite, FrameEpoch, PresentationAddress};
 use flui_platform::{DisplayKey, DisplayRegistry, RefreshPeriod, WindowDisplay};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method;
-use flui_protocol::perf::{FramePhase, PerfReport, PerfStartParams};
+use flui_protocol::perf::{BuildCause, CauseCount, FramePhase, PerfReport, PerfStartParams};
 use flui_protocol::session::ClientRole;
 use flui_protocol::session::WindowParams;
+use flui_protocol::wire::ActionName;
 use flui_scheduler::{FramePhaseDurations, FrameTimes, PresentOutcome};
 use flui_view::dev_agent::{AgentWindow, WindowLease};
 
-use super::agent_semantics::{answer, counter, frame};
+use super::agent_semantics::{act_params, answer, counter, find, frame, read};
 use super::*;
 use crate::ui_runtime::agent_perf::{
     MAX_AWAITING_SHOWN, MAX_LATENCIES, MAX_SAMPLES, MAX_WORST, PerfSpan, SlowFrame, percentile,
@@ -25,7 +27,7 @@ fn shown() -> (UiRuntime, AgentWindow, ScriptedSink) {
     let ui_runtime = UiRuntime::for_test();
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .dev_agent_window(ui_runtime.presentation_id(), &Trail::new())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -33,7 +35,7 @@ fn shown() -> (UiRuntime, AgentWindow, ScriptedSink) {
 }
 
 /// Puts the primary window on a display refreshing every `period`, as the host delivers it.
-fn on_display(ui_runtime: &UiRuntime, period: Duration) {
+pub(super) fn on_display(ui_runtime: &UiRuntime, period: Duration) {
     let display = WindowDisplay::new(
         DisplayRegistry::new()
             .mint(&DisplayKey::Injected(1))
@@ -85,25 +87,11 @@ fn record_presented(ui_runtime: &UiRuntime, segment: Duration, submit: Duration)
     );
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn start(ui_runtime: &UiRuntime, lease: &WindowLease) -> Result<(), ErrorObject> {
     start_with(ui_runtime, lease, PerfStartParams::new(lease.window()))
 }
 
 /// `perf.start` asked with `params` through `lease`.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn start_with(
     ui_runtime: &UiRuntime,
     lease: &WindowLease,
@@ -115,13 +103,6 @@ fn start_with(
     answer(ui_runtime, reply).map(|_| ())
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn stop(ui_runtime: &UiRuntime, lease: &WindowLease) -> Result<PerfReport, ErrorObject> {
     let reply = lease
         .call::<method::PerfStop>(WindowParams::new(lease.window()))
@@ -159,6 +140,37 @@ fn assert_refused(refused: &ErrorObject, code: ErrorCode, names: &str) {
         refused.message.contains(names),
         "the reason names {names}: {refused:?}"
     );
+}
+
+/// The ticks of motion tracks are the host's to count: a span reports those between its start and
+/// its stop, apart from the frames, and none where the host says nothing.
+///
+/// Red-check: report the host's count at the stop alone, or put the ticks among the frames.
+#[test]
+fn a_perf_span_counts_the_ticks_of_motion_tracks_apart() {
+    let (mut ui_runtime, window, mut sink) = shown();
+    let lease = lease_on(&ui_runtime, &window);
+    start(&ui_runtime, &lease).expect("the span starts");
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    assert_eq!(report.track_ticks, None, "no host counts them");
+
+    let counted = Rc::new(Cell::new(flui_layer::TrackTicks {
+        shown: 40,
+        passed_over: 2,
+    }));
+    let (host, own) = (Rc::clone(&counted), ui_runtime.presentation_id());
+    ui_runtime.track_ticks = Some(Rc::new(move |address| {
+        (address.presentation_id == own).then(|| host.get())
+    }));
+    start(&ui_runtime, &lease).expect("the span starts");
+    presented_frame(&ui_runtime, &mut sink);
+    counted.set(flui_layer::TrackTicks {
+        shown: 47,
+        passed_over: 3,
+    });
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    let ticks = report.track_ticks.expect("the host counts them");
+    assert_eq!((report.frames, ticks.shown, ticks.passed_over), (1, 7, 1));
 }
 
 /// A span over a known number of presented frames counts exactly them, its worst frames are
@@ -357,7 +369,7 @@ fn each_perf_call_out_of_order_has_a_defined_answer() {
     // A window that closes between the two.
     let second = ui_runtime.install_second_presentation_for_test();
     let other = ui_runtime
-        .dev_agent_window(second)
+        .dev_agent_window(second, &Trail::new())
         .expect("the ui_runtime hosts the second presentation");
     let other_lease = lease_on(&ui_runtime, &other);
     frame(&ui_runtime, &mut sink);
@@ -888,4 +900,135 @@ fn a_frame_with_no_stamp_does_not_wait_on_its_showing() {
         .input_to_present
         .expect("the stamped frame still waited");
     assert_eq!(latency.total.max, ms(at - routed), "{latency:#?}");
+}
+
+/// The report names what each view built over the span and what asked for it: a press that
+/// writes a signal rebuilds the view that reads it, and that view's rebuild hands its children
+/// new ones. A view keeps no more than the span: what it built before `perf.start` is left out.
+#[test]
+fn a_report_names_what_each_view_built_and_what_asked_for_it() {
+    let ui_runtime = UiRuntime::for_test();
+    let _presses = counter(&ui_runtime, None);
+    let window = ui_runtime
+        .leased_window(ui_runtime.presentation_id())
+        .expect("the ui_runtime hosts its primary presentation");
+    let mut sink = ScriptedSink::always_presents();
+    frame(&ui_runtime, &mut sink);
+
+    start(&ui_runtime, &window).expect("the span starts");
+    for _ in 0..2 {
+        let button = find(&read(&ui_runtime, &window), "Increment").id;
+        let press = window
+            .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
+            .expect("the inbox has room");
+        answer(&ui_runtime, press).expect("the button takes a press");
+        frame(&ui_runtime, &mut sink);
+    }
+    let report = stop(&ui_runtime, &window).expect("the span reports");
+
+    let built = |view: &str| {
+        report
+            .views
+            .iter()
+            .find(|cost| cost.view == view)
+            .unwrap_or_else(|| panic!("no `{view}` in {:#?}", report.views))
+    };
+    let counter = built("Counter");
+    assert_eq!(counter.builds, 2, "{counter:#?}");
+    assert_eq!(
+        counter.causes,
+        [CauseCount::new(BuildCause::SignalChange, 2)],
+        "{counter:#?}"
+    );
+    assert!(counter.type_name.ends_with("::Counter"), "{counter:#?}");
+    let button = built("RawButton");
+    assert_eq!(
+        button.causes,
+        [CauseCount::new(BuildCause::ParentUpdate, 2)],
+        "{button:#?}"
+    );
+    assert!(
+        report.views.is_sorted_by(|one, next| one.ms >= next.ms),
+        "the costliest first: {:#?}",
+        report.views
+    );
+    assert!(counter.ms > 0.0, "{counter:#?}");
+    assert!(
+        report.views.iter().all(|cost| cost.builds > 0),
+        "a view that was only skipped cost no build: {:#?}",
+        report.views
+    );
+    // Where a program keeps them: the place that made the view, and the field that keeps it from
+    // being compared.
+    let label = built("Text");
+    let place = label.created_at.as_deref();
+    assert_eq!(
+        place.is_some_and(|place| place.contains("agent_semantics.rs:")),
+        CreationSite::KEPT,
+        "{label:#?}"
+    );
+    assert_eq!(
+        button.uncompared.is_some(),
+        CreationSite::KEPT,
+        "{button:#?}"
+    );
+}
+
+/// A span reports no more views than `views` asks for, the costliest of them, and none when it
+/// asks for none: four spans over the same frame, each asked for another number.
+#[test]
+fn a_span_reports_as_many_views_as_it_was_asked_for() {
+    let ui_runtime = UiRuntime::for_test();
+    let window = ui_runtime
+        .dev_agent_window(ui_runtime.presentation_id(), &Trail::new())
+        .expect("the ui_runtime hosts its primary presentation");
+    let spans = [64, 2, 1, 0].map(|asked| {
+        let lease = lease_on(&ui_runtime, &window);
+        let mut params = PerfStartParams::new(lease.window());
+        params.views = Some(asked);
+        start_with(&ui_runtime, &lease, params).expect("the span starts");
+        lease
+    });
+    let _presses = counter(&ui_runtime, None);
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
+    let [all, two, one, none] = spans.map(|lease| {
+        let report = stop(&ui_runtime, &lease).expect("the span reports");
+        report.views
+    });
+    assert!(all.len() > 2, "{all:#?}");
+    assert_eq!(two, all[..2]);
+    assert_eq!(one, all[..1]);
+    assert!(none.is_empty(), "{none:#?}");
+}
+
+/// A view that a parent handed on equal is counted as skipped beside its builds: the button's label
+/// builds once, and a press builds the button and not the label.
+#[test]
+fn a_report_counts_what_a_view_skipped() {
+    let ui_runtime = UiRuntime::for_test();
+    let window = ui_runtime
+        .leased_window(ui_runtime.presentation_id())
+        .expect("the ui_runtime hosts its primary presentation");
+    start(&ui_runtime, &window).expect("the span starts");
+    let _presses = counter(&ui_runtime, None);
+    let mut sink = ScriptedSink::always_presents();
+    frame(&ui_runtime, &mut sink);
+    let button = find(&read(&ui_runtime, &window), "Increment").id;
+    let press = window
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
+        .expect("the inbox has room");
+    answer(&ui_runtime, press).expect("the button takes a press");
+    frame(&ui_runtime, &mut sink);
+    let report = stop(&ui_runtime, &window).expect("the span reports");
+
+    // The count's text is another one, whose string changes: apart where the program keeps places.
+    let texts = report.views.iter().filter(|cost| cost.view == "Text");
+    let counted: Vec<(u64, u64)> = texts.map(|cost| (cost.builds, cost.skips)).collect();
+    if CreationSite::KEPT {
+        assert_eq!(counted.len(), 2, "{:#?}", report.views);
+        assert!(counted.contains(&(1, 1)), "the label: {:#?}", report.views);
+        assert!(counted.contains(&(2, 0)), "the count: {:#?}", report.views);
+    } else {
+        assert_eq!(counted, [(3, 1)], "{:#?}", report.views);
+    }
 }

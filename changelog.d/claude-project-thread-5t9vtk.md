@@ -25,16 +25,15 @@
 ### Added
 
 - **`flui-rendering`**: under the `testing` feature, `PipelineOwner::last_semantics_assembly`
-  reports what the last semantics pass committed (`SemanticsAssembly`): the whole tree or its
-  grafts (`SemanticsAssemblyKind`), how many of those grafts placed a moved subtree in its own
-  slot, and how many semantics nodes it built.
+  reports what the last semantics pass did (`SemanticsAssembly`): how many render nodes it
+  described, how many semantics nodes it built of them, and how many subtrees it kept.
 - **`flui-objects`**: `CarouselItemFrames::listen` subscribes to the layouts that change the
   record; its listeners run once the layout is complete.
 - **`flui-protocol`** 0.42: `ReloadReport::fallback` names why `flui run` replaced the
   application's process after handing it a build it did not apply in its process
   (`ProcessFallback`: no outcome in time, settings a restart left, a failed restart, the agent's
   connection gone, an outcome the tool does not know). The terminal, the `run.reload` event of
-  `--json` and `flui mcp`'s `flui_reload` carry it.
+  `--json` and `flui mcp`'s `app_reload` carry it.
 - **`flui-testing`**: the end of a `scenario::Tester` test also counts the nodes the pipeline
   left in the window's retained scene, so `left_behind` fails with `scene nodes N` when the
   unmount leaves any.

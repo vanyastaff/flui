@@ -50,8 +50,8 @@ pub enum SemanticsClip {
 use flui_foundation::inspect::Inspect;
 use std::any::Any;
 
-use crate::{protocol::Protocol, traits::PaintEffects};
-use flui_interaction::pointer::{CursorRequest, MouseTrackerAnnotation, PointerTarget};
+use crate::{layout::Targets, protocol::Protocol, traits::PaintEffects};
+use flui_interaction::pointer::{CursorRequest, PointerTarget};
 use flui_semantics::SemanticsConfiguration;
 
 /// Result of a raw hit-test bridge call.
@@ -71,12 +71,12 @@ pub struct HitTestOutcome {
     pub blocks_below: bool,
 
     /// The pointer target this hit routes to, in place of the node-wide
-    /// [`RenderObject::pointer_target`]: the part of the node under the
+    /// [`RenderObject::targets`]: the part of the node under the
     /// position decides it. `None` keeps the node-wide target.
     pub pointer_target: Option<PointerTarget>,
 
     /// The cursor this hit asks for, in place of the node-wide
-    /// [`RenderObject::mouse_cursor`]. `None` keeps the node-wide request.
+    /// [`RenderObject::targets`]. `None` keeps the node-wide request.
     pub cursor: Option<CursorRequest>,
 }
 
@@ -150,7 +150,7 @@ impl HitTestOutcome {
 /// render object holds no pipeline-owner handle and cannot reach the dirty
 /// queues itself. The real reassemble is a pipeline-owner operation —
 /// [`PipelineOwner::reassemble`](crate::pipeline::PipelineOwner::reassemble)
-/// traverses the tree and marks all four phases. This object-level
+/// traverses the tree and marks all three phases. This object-level
 /// hook exists for a concrete object that must do additional per-object work on
 /// reload; the framework's tree-wide reassemble does not depend on it.
 ///
@@ -196,43 +196,13 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// success, or a typed [`RenderError`] on contract violation.
     ///
     /// **Users don't implement this directly.** Protocol traits like
-    /// `RenderBox` provide blanket implementations that reconstruct a
-    /// typed `RawBoxLayoutContext<Self::Arity, Self::ParentData>` from the
-    /// erased context (via the in-crate `RawBoxLayoutContext::from_erased`
-    /// ctor) and call the typed [`RenderBox::perform_layout`] method.
-    ///
-    /// # Signature evolution
-    ///
-    /// 1. **Originally** — `fn perform_layout_raw(&mut self, constraints:
-    ///    P::Constraints) -> P::Geometry`. Blanket impl
-    ///    shipped as a no-op returning `*self.size()` because the trait
-    ///    surface didn't carry children.
-    ///
-    /// 2. **Next revision** — signature changed to
-    ///    `fn perform_layout_raw(&mut self, ctx: &mut <P as Protocol>::ErasedLayoutContext<'_>) -> P::Geometry`
-    ///    so the blanket impl can construct a typed [`RawBoxLayoutContext`]
-    ///    with children access. Contract-violation signalling went
-    ///    through `std::panic::panic_any(RenderError::ContractViolation)`
-    ///    caught by `catch_unwind` in `RenderEntry::layout_leaf_only` —
-    ///    `panic_any` was a niche escape hatch with hidden control flow.
-    ///
-    ///    That shape was flagged as unsound API design — using panic
-    ///    primitives for an error condition the caller can structurally
-    ///    handle.
-    ///
-    /// 3. **Current shape** — signature returns
-    ///    `RenderResult<P::Geometry>` so contract violations
-    ///    propagate as typed `Err(RenderError::...)` directly through
-    ///    `?`. `panic_any` removed; `catch_unwind` in
-    ///    `RenderEntry::layout_leaf_only` retained only to wrap genuine
-    ///    runtime panics from third-party user widget code into
-    ///    [`RenderError::Poisoned`].
+    /// `RenderBox` provide blanket implementations that wrap the erased context in the typed
+    /// one of the object's arity and parent data and call [`RenderBox::perform_layout`].
     ///
     /// The [`Protocol::ErasedLayoutContext`] GAT resolves to the
     /// per-protocol trait-object form: `dyn ErasedBoxLayoutContext` for
     /// `BoxProtocol`, `dyn ErasedSliverLayoutContext` for `SliverProtocol`.
     ///
-    /// [`RawBoxLayoutContext`]: crate::protocol::RawBoxLayoutContext
     /// [`RenderBox::perform_layout`]: crate::traits::RenderBox::perform_layout
     /// [`Protocol::ErasedLayoutContext`]: crate::protocol::Protocol::ErasedLayoutContext
     /// [`RenderError`]: crate::error::RenderError
@@ -259,7 +229,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// `size` is the node's laid-out paint size in local pixels — for
     /// the box protocol it is `RenderState::geometry` (the box's
     /// `Size`); for the sliver protocol it is the absolute paint size
-    /// (`absolute_size(paint_extent)`). The pipeline resolves it
+    /// (`RenderState::absolute_paint_size`). The pipeline resolves it
     /// from [`RenderState`](crate::storage::RenderState) — the **sole**
     /// owner of geometry — and hands it in, so paint code reads
     /// `ctx.size()` instead of a per-object `size` field (2B field
@@ -289,15 +259,12 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// child. Hit entries are recorded by the driver, leaf-first.
     ///
     /// The third argument is the FORWARD (paint-direction) transform the
-    /// object's own ctx-level transform stack accumulated before this
-    /// child call (`None` when nothing was pushed) — the driver pushes
+    /// object's own hit-test context holds open around this child call
+    /// (`None` where no scope is open): the driver pushes
     /// its inverse onto the shared `HitTestResult` for the duration of
     /// the recursive call, exactly like [`hit_test_transform`]'s own
     /// forward-then-invert handling, so `HitTestEntry.transform` composes
-    /// correctly. Only the box protocol's ctx (`RawBoxHitTestContext`) ever
-    /// produces `Some` here today; the sliver protocol keeps a no-op
-    /// transform stack (main-axis position covers its needs) and always
-    /// passes `None`.
+    /// correctly. Only a box opens such scopes; a sliver always passes `None`.
     ///
     /// **Users don't implement this directly.** Protocol traits provide
     /// blanket implementations that create typed contexts and call the
@@ -483,26 +450,6 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         false
     }
 
-    /// Returns whether this is a relayout boundary.
-    ///
-    /// Relayout boundaries prevent layout changes from propagating upward.
-    /// Use for widgets with fixed sizes or `sized_by_parent = true`.
-    ///
-    /// Default: `false` (layout can propagate)
-    fn is_relayout_boundary(&self) -> bool {
-        false
-    }
-
-    /// Returns whether size depends only on constraints (not on children).
-    ///
-    /// When true, `perform_resize()` is called instead of `perform_layout()`
-    /// when only constraints change, improving performance.
-    ///
-    /// Default: `false` (size depends on children)
-    fn sized_by_parent(&self) -> bool {
-        false
-    }
-
     /// Returns `true` when a clean layout computed under `cached_constraints`
     /// with output `cached_geometry` remains bit-for-bit valid under
     /// `incoming_constraints`, allowing the pipeline to skip `perform_layout`
@@ -517,16 +464,6 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         _cached_geometry: &P::Geometry,
         _incoming_constraints: &P::Constraints,
     ) -> bool {
-        false
-    }
-
-    /// Returns whether this widget always needs compositing.
-    ///
-    /// Use for widgets that apply effects requiring their own layer
-    /// (like clip or backdrop filters).
-    ///
-    /// Default: `false`
-    fn always_needs_compositing(&self) -> bool {
         false
     }
 
@@ -549,14 +486,22 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// Whether this render object should suppress all child painting.
     ///
     /// Returns `true` when the node is fully transparent and no children
-    /// should be painted (e.g. `RenderOpacity` / `RenderSliverOpacity`
-    /// at `alpha == 0` without the `always_needs_compositing` flag).
+    /// should be painted (e.g. `RenderOpacity`
+    /// at `alpha == 0`).
+    ///
+    /// A paint takes the subtree for one that draws nothing and does not ask
+    /// again until it is told, so whatever changes the answer marks the node
+    /// for paint ([`RenderUpdateImpact::PAINT`](crate::RenderUpdateImpact)).
+    /// A composited-layer update does not do: a content that holds no layer of
+    /// the node has nothing to patch, and the parents of the node keep what
+    /// they recorded.
+    ///
     /// Default: `false`.
     fn skip_paint(&self) -> bool {
         false
     }
 
-    /// This node's own paint effects — opacity, clip, and transform — as one
+    /// This node's own paint effects (opacity, clip, filter and transform) as one
     /// value.
     ///
     /// Default: [`PaintEffects::NONE`] — a node with no effects of its own.
@@ -581,22 +526,29 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         PaintEffects::NONE
     }
 
+    /// Whether the node may draw something itself, beside its children. One that does not shows
+    /// nothing while it has no child, and the pipeline then leaves out the opacity and the filter
+    /// of its [`paint_effects`](Self::paint_effects): a filter and some blend modes change pixels
+    /// nothing is drawn on. Default: `true`.
+    fn draws_itself(&self) -> bool {
+        true
+    }
+
     /// The transform this node's own drawing is placed under, in its local space: where the
     /// window shows the node's box, before any ancestor's transform.
     ///
-    /// Default: [`Self::paint_effects`]'s transform, the layer the pipeline pushes around the
-    /// node. Override when `paint` moves its own drawing without a layer, as a translation
-    /// painted as a plain offset does. Pure in `(self, size)` like `paint_effects`. Read by
-    /// `PipelineOwner::presented_nodes` (feature `testing`).
+    /// Default: [`Self::paint_effects`]'s transform, with its track at rest: the layer the
+    /// pipeline pushes around the node. Override when `paint` moves its own drawing without a
+    /// layer, as a translation painted as a plain offset does. Pure in `(self, size)` like
+    /// `paint_effects`. Read by
+    /// [`PipelineOwner::presented_nodes`](crate::pipeline::PipelineOwner::presented_nodes).
     ///
     /// Override on [`RenderBox`](crate::traits::RenderBox); slivers take the default.
     fn drawn_transform(
         &self,
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        self.paint_effects(size)
-            .transform
-            .map(|transform| *transform.matrix())
+        self.paint_effects(size).matrix_at_rest()
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local
@@ -647,14 +599,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        let effects = self.paint_effects(size);
-        // A track is read at rest: a coordinate query names no time (ADR-0439 §4).
-        if let Some(track) = &effects.track {
-            let rest = track.rest();
-            *transform *= flui_foundation::geometry::Matrix4::translation(rest.dx, rest.dy, 0.0);
-        }
-        if let Some(effect) = effects.transform {
-            *transform *= *effect.matrix();
+        if let Some(matrix) = self.paint_effects(size).matrix_at_rest() {
+            *transform *= matrix;
         }
         *transform *=
             flui_foundation::geometry::Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
@@ -667,7 +613,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// stack for every entry this node and its subtree add, and maps the
     /// position, so this node's `hit_test` already receives its position
     /// in the transformed space and never inverts the matrix itself. A
-    /// matrix without an admitted inverse, or one whose plane the position's
+    /// matrix whose map of the plane has no admitted inverse, or one whose plane the position's
     /// ray misses, refuses the subtree before `hit_test` runs (ADR-0113).
     /// `at` is the time the hit test asks about ([`HitQuery`](crate::pipeline::HitQuery)): a node
     /// whose matrix follows a track answers the matrix the track gives then (ADR-0439 §4), and
@@ -726,115 +672,22 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
 
     /// Whether this node joins the hit path whenever a descendant joined it, also when the
     /// descendant let the hit through (a translucent target) and the node's own `hit_test`
-    /// therefore reported no blocking hit. A node whose [`metadata`](Self::metadata)
-    /// marks its whole subtree (a first-click box) needs it: its entry must ride every path
+    /// therefore reported no blocking hit. A node whose [`targets`](Self::targets) hold metadata
+    /// that marks its whole subtree (a first-click box) needs it: its entry must ride every path
     /// that runs through it. Default `false`.
     fn joins_hits_below(&self) -> bool {
         false
     }
 
-    /// The data-only pointer target this render object contributes to its hit
-    /// entry, if any.
+    /// What this node's entry of a hit path carries: the identities of the handlers its owner
+    /// registered, the cursor, and a value for a searcher of the path. Asked once for each hit
+    /// that lands on the node, and [`Targets::NONE`] for a node that only stands in the path.
     ///
-    /// When a hit lands on this node, the pipeline attaches the returned
-    /// identity to the node's [`HitTestEntry`](flui_interaction::pointer::HitTestEntry);
-    /// pointer dispatch resolves it through the owner-local interaction lane
-    /// and invokes the registered handler with the locally transformed
-    /// [`PointerEvent`]. Delivery is leaf-first to every target with no
-    /// propagation result (ADR-0027). Default `None` — only a render object
-    /// that listens for pointer events (e.g. `RenderListener`) overrides it.
-    /// The executable callback never lives in render storage; the render
-    /// object registers itself as the `HitTestEntry`'s target by identity.
-    ///
-    /// [`PointerEvent`]: flui_interaction::events::PointerEvent
-    fn pointer_target(&self) -> Option<flui_interaction::pointer::PointerTarget> {
-        None
-    }
-
-    /// The data-only arbitrated scroll-signal target this render object
-    /// contributes to its hit entry.
-    ///
-    /// Pointer-signal (wheel/trackpad-scroll) delivery has TWO channels:
-    /// every pointer target on the path *observes* the raw event, but
-    /// only the first (leaf-most) scroll target whose handler returns
-    /// `EventPropagation::Stop` *acts* on it
-    /// (`HitTestResult::dispatch_scroll`). A scrollable claims a tick only
-    /// when it can actually move (it registers only if the target offset
-    /// differs from the current pixels), so nested scrollables hand the wheel from the
-    /// inner to the outer at an extent instead of both scrolling.
-    ///
-    /// Default `None` — only a render object that arbitrates scroll signals
-    /// (e.g. `RenderListener` configured with a claiming handler) overrides
-    /// it. Like [`pointer_target`](Self::pointer_target), the identity is
-    /// data-only; the executable handler lives in the owner-local interaction
-    /// lane.
-    fn scroll_target(&self) -> Option<flui_interaction::pointer::ScrollTarget> {
-        None
-    }
-
-    /// The data-only arbitrated trackpad pan-zoom target this render object
-    /// contributes to its hit entry.
-    ///
-    /// The pan-zoom counterpart of [`scroll_target`](Self::scroll_target),
-    /// with the identical two-channel contract: every pointer target on the
-    /// path *observes* the raw gesture tick, but only the first (leaf-most)
-    /// pan-zoom target whose handler returns `EventPropagation::Stop` *acts*
-    /// on it (`HitTestResult::dispatch_pan_zoom`). A consumer claims a tick
-    /// only when it will actually consume it, so nested pinch consumers hand
-    /// the gesture inward-out instead of all transforming at once.
-    ///
-    /// Default `None` — only a render object that arbitrates pan-zoom (e.g.
-    /// `RenderListener` configured with a claiming handler) overrides it.
-    fn pan_zoom_target(&self) -> Option<flui_interaction::pointer::PanZoomTarget> {
-        None
-    }
-
-    /// The smart zoom counterpart of [`scroll_target`](Self::scroll_target):
-    /// every pointer target on the path observes the platform's smart zoom,
-    /// but only the first (leaf-most) smart zoom target whose handler returns
-    /// `EventPropagation::Stop` acts on it (`HitTestResult::dispatch_smart_zoom`).
-    ///
-    /// Default `None`; a `RenderListener` configured with a claiming handler
-    /// overrides it.
-    fn smart_zoom_target(&self) -> Option<flui_interaction::pointer::SmartZoomTarget> {
-        None
-    }
-
-    /// The mouse cursor this render object contributes to its hit entry.
-    ///
-    /// Defaults to deferring; `RenderMouseRegion` overrides this so
-    /// [`MouseTracker`](flui_interaction::pointer::MouseTracker) can resolve the active
-    /// platform cursor from the leaf-first hit-test path.
-    fn mouse_cursor(&self) -> CursorRequest {
-        CursorRequest::Defer
-    }
-
-    /// An opaque payload this render object attaches to any hit that lands on
-    /// it, for searchers that cannot otherwise identify it.
-    ///
-    /// When a hit lands here, the pipeline attaches the returned value to the
-    /// node's [`HitTestEntry`](flui_interaction::pointer::HitTestEntry), where a
-    /// caller downcasts it with `metadata_as::<T>()`. This is how a drag finds
-    /// the `DragTarget`s it has moved over: it cannot ask the element tree who
-    /// is under a point, and a bare `RenderId` is only resolvable inside the
-    /// pipeline.
-    ///
-    /// Default `None` — only a render object that exists to be *found*
-    /// overrides it.
-    fn metadata(&self) -> Option<flui_interaction::pointer::HitMetadata> {
-        None
-    }
-
-    /// Mouse-tracker annotation contributed to this render object's hit entry.
-    ///
-    /// The pipeline passes the entry's render id so the annotation can use the
-    /// same stable region identity as the hit-test path. Default `None`.
-    fn mouse_tracker_annotation(
-        &self,
-        id: flui_foundation::RenderId,
-    ) -> Option<MouseTrackerAnnotation> {
-        let _ = id;
-        None
+    /// The identities are data: the pipeline puts them on the entry, and dispatch finds the
+    /// handler through the owner-local interaction lane (ADR-0027). Each field of [`Targets`]
+    /// says how its events are delivered.
+    fn targets(&self) -> Targets {
+        Targets::NONE
     }
 
     /// Whether this render object adds input regions
@@ -845,8 +698,9 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// the nodes that answer `true` and their subtrees, because a node that only claims or
     /// passes presses contributes nothing outside a move area such a node reported. A
     /// region added by a node that answers `false` is never collected. Typed render
-    /// objects answer through `RenderBox::REPORTS_INPUT_REGIONS` /
-    /// `RenderSliver::REPORTS_INPUT_REGIONS`, so the answer is a property of the type.
+    /// objects answer through `RenderBox::REPORTS_INPUT_REGIONS`,
+    /// `RenderSliver::REPORTS_INPUT_REGIONS` or the `adds_regions` hook of a
+    /// [`Render`](crate::layout::Render), so the answer is a property of the type.
     /// Default: `false`.
     fn reports_input_regions(&self) -> bool {
         false
@@ -1040,21 +894,6 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     fn detach(&mut self) {}
 
     // ========================================================================
-    // Children Access (consumed by the pipeline walks in pipeline/owner/)
-    // ========================================================================
-
-    /// Returns the number of children for painting.
-    ///
-    /// Note: This is separate from tree children. Render objects may have
-    /// different numbers of logical vs tree children (e.g.,
-    /// MultiChildRenderObjectWidget).
-    ///
-    /// Default: 0 (leaf nodes)
-    fn child_count(&self) -> usize {
-        0
-    }
-
-    // ========================================================================
     // Diagnostics
     // ========================================================================
 
@@ -1063,7 +902,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     ///
     /// Used by the element-tree parent-data attach seam to reject
     /// `ParentDataView` misuse (e.g. `Expanded` under a `Stack`) before
-    /// layout constructs a typed `RawBoxLayoutContext`. The `RenderBox` /
+    /// layout builds a typed `BoxLayoutContext`. The `RenderBox` /
     /// `RenderSliver` blankets override this to
     /// `TypeId::of::<Self::ParentData>()`; direct `RenderObject`
     /// implementors keep the box-protocol default.

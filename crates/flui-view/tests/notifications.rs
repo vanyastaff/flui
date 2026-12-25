@@ -24,7 +24,7 @@ use std::{
     },
 };
 
-use flui_foundation::{ElementId, RenderId};
+use flui_foundation::ElementId;
 use flui_objects::RenderSizedBox;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
@@ -156,8 +156,6 @@ impl<N: Notification> ElementBase for NotificationListenerElement<N> {
     fn mark_needs_build(&mut self) {}
 
     fn set_pipeline_owner(&mut self, _owner: flui_rendering::pipeline::PipelineCell) {}
-
-    fn set_parent_render_id(&mut self, _parent_id: Option<RenderId>) {}
 
     fn update(&mut self, _new_view: &dyn View, _owner: &mut flui_view::ElementOwner<'_>) {}
 

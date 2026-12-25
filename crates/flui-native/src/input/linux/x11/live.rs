@@ -4,7 +4,6 @@ use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use cursor_icon::CursorIcon;
 use flui_platform::input::capabilities::InputCapabilities;
@@ -31,14 +30,15 @@ use super::decode::{
     Axis, AxisLabel, DeviceChanges, DeviceDescription, HierarchyInfo, ScrollAxis, X11Pointers,
     XiAction, XiEvent, XiMaster, XiSlave, XiTime, valuators,
 };
-use crate::input::assembly::{NativeCancel, NativeClock, NativeSurface};
+use crate::input::assembly::{NativeCancel, NativeClock, NativeSurface, is_device_change};
 use crate::input::availability;
 use crate::input::event_timestamp_ns;
 use crate::input::linux::xkb::{Keyboard, KeymapSource, core_mask_modifiers};
 use crate::owner::layout_callback::LayoutCallback;
+use crate::owner::linux::monotonic;
 use crate::owner::linux::x11::{
-    ForwardedKey, InputTarget, KeyTypist, LoopInput, LoopText, PointerRun, WindowRef,
-    X11Connection, X11Key,
+    ForwardedKey, Heard, InputTarget, KeyTypist, LoopInput, LoopText, WindowRef, X11Connection,
+    X11Key,
 };
 
 use crate::owner::window_delivery::WindowDelivery;
@@ -53,7 +53,6 @@ const XI_LEAST: (u16, u16) = (2, 2);
 enum Delivery {
     Input(PlatformInput),
     Hover(bool),
-    Present(InputCapabilities),
 }
 
 /// The label atoms a pen's valuators are named by.
@@ -107,6 +106,17 @@ struct State {
     /// The Render format an image is made a cursor in (`ARGB32`), asked
     /// for at the first image.
     argb32: Option<render::Pictformat>,
+}
+
+/// `input`, a device that came or went, for every one of `windows`: they share
+/// the devices of one server.
+fn for_every_window(
+    windows: &FxHashMap<xproto::Window, InputTarget>,
+    input: PlatformInput,
+) -> impl Iterator<Item = (Rc<WindowDelivery>, Delivery)> {
+    windows
+        .values()
+        .map(move |target| (Rc::clone(&target.delivery), Delivery::Input(input.clone())))
 }
 
 /// The pointer a window holds (`CursorGrab`), and for a lock, the point
@@ -168,15 +178,6 @@ fn fp1616(value: Fp1616) -> f64 {
 /// An X11 fixed-point 32.32 number.
 fn fp3232(value: Fp3232) -> f64 {
     f64::from(value.integral) + f64::from(value.frac) / 4_294_967_296.0
-}
-
-/// The monotonic clock, which a local X server stamps its events on.
-fn monotonic() -> Duration {
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    Duration::new(
-        u64::try_from(now.tv_sec).unwrap_or(0),
-        u32::try_from(now.tv_nsec).unwrap_or(0),
-    )
 }
 
 /// An event's time: the server's, with the clocks read as it arrived.
@@ -399,11 +400,7 @@ impl X11Input {
         // The server's time is milliseconds of the monotonic clock: the
         // registry places it on the event timeline from the two read
         // together now.
-        let clock = NativeClock::new(
-            EventTime::from_nanos(event_timestamp_ns()),
-            monotonic(),
-            None,
-        );
+        let clock = NativeClock::anchored(monotonic(), None);
         let layout = keyboard.as_ref().map_or_default(CoreKeyboard::layout_name);
         let state = State {
             pointers: X11Pointers::new(clock),
@@ -560,36 +557,31 @@ impl X11Input {
         })
     }
 
-    /// What `change` makes of the devices goes to every window, with the
-    /// kinds present.
+    /// What `change` makes of the devices goes to every window.
     fn device_changes(
         &self,
         change: impl FnOnce(&mut X11Pointers, EventTime) -> DeviceChanges,
     ) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         let time = EventTime::from_nanos(event_timestamp_ns());
-        let capabilities = self.capabilities_now();
         self.with_state(|state| {
             let changes = change(&mut state.pointers, time);
-            let present = capabilities.with_present(state.pointers.present());
             let mut out = Vec::new();
             for (surface, input) in changes {
-                for target in state.windows.values() {
-                    if surface.is_none_or(|surface| surface == surface_of(target.window)) {
-                        out.push((Rc::clone(&target.delivery), Delivery::Input(input.clone())));
-                    }
+                match surface {
+                    Some(surface) => out.extend(
+                        state
+                            .windows
+                            .values()
+                            .filter(|target| surface == surface_of(target.window))
+                            .map(|target| {
+                                (Rc::clone(&target.delivery), Delivery::Input(input.clone()))
+                            }),
+                    ),
+                    None => out.extend(for_every_window(&state.windows, input)),
                 }
-            }
-            for target in state.windows.values() {
-                out.push((Rc::clone(&target.delivery), Delivery::Present(present)));
             }
             out
         })
-    }
-
-    /// What a window opening now can be given: the table of what this
-    /// server's XInput 2 delivers.
-    fn capabilities_now(&self) -> InputCapabilities {
-        availability::x11(self.gestures)
     }
 
     /// The layout's name now, kept; whether it changed.
@@ -634,12 +626,14 @@ impl X11Input {
             if decoded.hover == Some(true) {
                 out.push((Rc::clone(&delivery), Delivery::Hover(true)));
             }
-            out.extend(
-                decoded
-                    .inputs
-                    .into_iter()
-                    .map(|input| (Rc::clone(&delivery), Delivery::Input(input))),
-            );
+            for input in decoded.inputs {
+                // A master's first pinch or swipe makes its touchpad a device.
+                if is_device_change(&input) {
+                    out.extend(for_every_window(&state.windows, input));
+                } else {
+                    out.push((Rc::clone(&delivery), Delivery::Input(input)));
+                }
+            }
             if decoded.hover == Some(false) {
                 out.push((delivery, Delivery::Hover(false)));
             }
@@ -649,7 +643,7 @@ impl X11Input {
 
     /// What a pointer's motion over `window` delivers: `last`, and the
     /// motions `passed` it came through in the same turn (the rest of
-    /// its [`PointerRun`]), as one move.
+    /// its [`Heard`]), as one move.
     fn pointer_motions(
         &self,
         window: xproto::Window,
@@ -1111,7 +1105,6 @@ fn deliver(deliveries: Vec<(Rc<WindowDelivery>, Delivery)>) {
                 delivery.dispatch_input(input);
             }
             Delivery::Hover(hovered) => delivery.report_hover(hovered),
-            Delivery::Present(capabilities) => delivery.set_input_capabilities(capabilities),
         });
     }
     failure.resume();
@@ -1150,11 +1143,15 @@ impl KeyTypist for X11Input {
 
 impl LoopInput for X11Input {
     fn capabilities(&self) -> InputCapabilities {
-        let present = self.with_state(|state| state.pointers.present());
-        self.capabilities_now().with_present(present)
+        availability::x11(self.gestures)
     }
 
     fn window_opened(&self, target: InputTarget) {
+        target
+            .delivery
+            .read_devices_through(Rc::downgrade(&self.state), |state| {
+                state.borrow().pointers.present()
+            });
         let xid = target.window.xid;
         self.select(xid);
         let replaced = self.with_state(|state| state.windows.insert(xid, target));
@@ -1308,8 +1305,8 @@ impl LoopInput for X11Input {
         true
     }
 
-    fn motions(&self, run: &PointerRun) -> bool {
-        let Some((window, last)) = copied_event(run.last()) else {
+    fn motions(&self, run: &Heard<'_>) -> bool {
+        let Some((window, last)) = copied_event(run.event()) else {
             return false;
         };
         // A run is one pointer's over one window: held in place, it is

@@ -613,6 +613,19 @@ impl Running {
         Self { owner, log, wakes }
     }
 
+    /// [`start`](Self::start), past the turn a new owner has for its first read of
+    /// the preferences: every wake counted from here is a change's.
+    async fn start_idle() -> Self {
+        let running = Self::start();
+        settle().await;
+        assert_eq!(
+            running.wakes.swap(0, Ordering::SeqCst),
+            1,
+            "a new owner has one turn"
+        );
+        running
+    }
+
     fn snapshot(&self) -> DisplaySnapshot {
         self.owner
             .borrow()
@@ -683,7 +696,7 @@ async fn web_colour_follows_the_media_queries() {
 
     install_probe("none");
     let _probe = Probe;
-    let running = Running::start();
+    let running = Running::start_idle().await;
     let colour = |snapshot: &DisplaySnapshot| snapshot.primary().map(|display| display.color);
     let before = running.snapshot();
     assert_eq!(
@@ -712,7 +725,7 @@ async fn web_colour_follows_the_media_queries() {
 async fn web_period_is_estimated_from_animation_frames() {
     install_probe("none");
     let _probe = Probe;
-    let running = Running::start();
+    let running = Running::start_idle().await;
     let before = running.snapshot();
     assert_eq!(primary_period(&before), None, "unknown before any frame");
 
@@ -777,7 +790,7 @@ async fn web_frames_run_only_while_one_is_asked_for() {
 async fn web_page_scale_change_is_observed_and_rearmed() {
     install_probe("none");
     let _probe = Probe;
-    let running = Running::start();
+    let running = Running::start_idle().await;
     assert_eq!(scale_of_primary(&running.snapshot()), Some(1.0));
     assert_eq!(pixel_ratio_listeners(), 1, "one query is armed");
 
@@ -886,7 +899,7 @@ async fn web_visibility_restarts_the_estimate() {
 async fn web_screen_change_event_refreshes_the_snapshot() {
     install_probe("none");
     let _probe = Probe;
-    let running = Running::start();
+    let running = Running::start_idle().await;
     assert_eq!(window_screen_listeners(), 1, "screen.onchange exists");
     assert_eq!(
         running.snapshot().primary().map(|d| device_size(d).0),
@@ -1021,7 +1034,11 @@ async fn web_removes_every_display_listener_on_quit() {
     let running = Running::start();
     settle().await;
     assert_eq!(pixel_ratio_listeners(), 1);
-    assert_eq!(document_listeners(), 1, "visibilitychange");
+    assert_eq!(
+        document_listeners(),
+        2,
+        "visibilitychange, for the displays and for the preferences"
+    );
     assert_eq!(window_screen_listeners(), 1);
     assert_eq!(permission_listeners(), 1);
     assert_eq!(

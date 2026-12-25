@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_interaction::focus::FocusNode;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextStyle;
@@ -16,10 +17,10 @@ use super::form_field::FormFieldHandle;
 use super::text_form_field_core::{TextFormFieldConfig, TextFormFieldCore};
 use crate::flex::Column;
 use crate::semantics::Semantics;
-use crate::support::{event_callback, ref_callback};
-use crate::text::{RawTextField, Text, TextEditingController};
+use crate::text::{FieldLines, RawTextField, Text, TextEditingController};
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
 use flui_semantics::LiveSetting;
+use flui_view::handler::{event_callback, ref_callback};
 
 /// The error line's colour: Material's baseline error red, since this
 /// theme-free field has no theme to take one from.
@@ -41,23 +42,28 @@ const ERROR_COLOR: Color = Color::rgb(176, 0, 32);
 #[derive(Clone, Debug)]
 pub struct RawTextFormField {
     config: TextFormFieldConfig,
+    site: CreationSite,
 }
 
 impl RawTextFormField {
     /// A field editing `controller`; its initial value is the controller's
     /// text when the field mounts.
     #[must_use]
+    #[track_caller]
     pub fn new(controller: TextEditingController) -> Self {
         Self {
             config: TextFormFieldConfig::with_controller(controller),
+            site: CreationSite::here(),
         }
     }
 
     /// A field that owns its controller, starting at `value`.
     #[must_use]
+    #[track_caller]
     pub fn with_initial_value(value: impl Into<String>) -> Self {
         Self {
             config: TextFormFieldConfig::with_initial_value(value.into()),
+            site: CreationSite::here(),
         }
     }
 
@@ -71,6 +77,7 @@ impl RawTextFormField {
     /// Receive the text when the form saves, with the `&mut EventContext<'_>`
     /// passed to `FormHandle::save`.
     #[must_use]
+    #[track_caller]
     pub fn on_saved<F, R>(mut self, on_saved: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &String) -> R + 'static,
@@ -83,6 +90,7 @@ impl RawTextFormField {
     /// Called after the field resets, with the `&mut EventContext<'_>` passed to
     /// the reset.
     #[must_use]
+    #[track_caller]
     pub fn on_reset<F, R>(mut self, on_reset: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -128,6 +136,14 @@ impl RawTextFormField {
         self
     }
 
+    /// How many lines the input shows (default [`FieldLines::ONE`]); see
+    /// [`EditableText::lines`](crate::EditableText::lines).
+    #[must_use]
+    pub fn lines(mut self, lines: FieldLines) -> Self {
+        self.config.lines = lines;
+        self
+    }
+
     /// What the field asks of the input method and the on-screen keyboard
     /// (default [`TextInputOptions::TEXT`]).
     #[must_use]
@@ -146,6 +162,7 @@ impl RawTextFormField {
     /// Called with the dispatch's `&mut EventContext<'_>` and the text when Enter
     /// is pressed.
     #[must_use]
+    #[track_caller]
     pub fn on_submitted<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
@@ -167,6 +184,10 @@ impl RawTextFormField {
 impl View for RawTextFormField {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -197,6 +218,7 @@ impl ViewState<RawTextFormField> for RawTextFormFieldState {
             let error = input.field.error_text();
             let mut field = RawTextField::new(input.controller.clone())
                 .obscure_text(input.obscure_text)
+                .lines(input.lines)
                 .text_input(input.text_input)
                 .enabled(input.enabled)
                 .autofocus(input.autofocus)

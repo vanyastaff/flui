@@ -1,32 +1,111 @@
-//! Error types for FLUI's wgpu rendering engine
+//! Error types for FLUI's wgpu rendering engine.
 //!
-//! This module describes engine failures and their recovery policy. GPU errors
-//! retain wgpu types and diagnostics across its platform backends.
+//! GPU errors retain wgpu types and diagnostics across its platform backends.
+//! What a frame that failed with one becomes (retried, failed, stale, a lost
+//! device) is decided in one place, the raster executor's `verdict::status_of`,
+//! which names every variant of [`Error`] (ADR-0460 §2).
 //!
-//! # Design Principles
+//! # GPU errors raised by a frame's work
 //!
-//! 1. **Typed diagnostics**: GPU variants preserve wgpu configuration and
-//!    failure details
-//! 2. **Extensible**: `#[non_exhaustive]` allows adding variants without
-//!    breaking changes
-//! 3. **Composable**: Backend-specific errors wrap underlying errors via
-//!    `source()`
-//! 4. **Informative**: Each variant provides clear context about what went
-//!    wrong
-//!
-//! # Host-crash invariant
-//!
-//! wgpu shader and pipeline creation is **infallible at runtime** in this
-//! engine: a shader/pipeline that compiled once will keep compiling for the
-//! lifetime of the process, and validation failures surface through wgpu's
-//! `on_uncaptured_error` host-level handler (which logs via `tracing::error!`)
-//! rather than a `Result` the engine propagates. There is therefore no typed
-//! shader/pipeline error variant to wrap. The engine reads no files, so it has no
-//! I/O variant either; GPU-side init failures use
-//! [`Error::SurfaceCreation`] / [`Error::DeviceCreation`] /
-//! [`Error::AdapterRequest`].
+//! wgpu answers an allocation, an encoding or a submission it refuses (out of
+//! memory, a validation error, an internal error) through the device's
+//! uncaptured-error handler, not a `Result`. The device's domain installs that
+//! handler and keeps the first such error raised on a frame's thread while the
+//! frame's window is open (`device::frame_errors`); the frame then neither
+//! commits nor presents and returns [`Error::Gpu`]. An error raised with no
+//! window open, or on another thread, is logged. The engine reads no files, so
+//! it has no I/O variant; GPU-side init failures use [`Error::SurfaceCreation`]
+//! / [`Error::DeviceCreation`] / [`Error::AdapterRequest`].
 
 use std::error::Error as StdError;
+use std::fmt;
+
+/// A GPU backend the renderer can draw with.
+///
+/// FLUI's own name for it, so the renderer's public surface does not carry
+/// wgpu's (ADR-0089). [`Error::NoSupportedGpu`] says why each one the renderer
+/// tried failed, and a [`DeviceReport`](crate::device::DeviceReport) names the
+/// one it chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GpuBackend {
+    /// Vulkan: Linux and Android's preferred backend.
+    Vulkan,
+    /// Metal: macOS and iOS.
+    Metal,
+    /// Direct3D 12 on a hardware adapter: Windows' preferred backend.
+    Dx12,
+    /// Direct3D 12 on WARP, Windows' software rasterizer, for a machine
+    /// without a WDDM 2 driver.
+    Dx12Warp,
+    /// OpenGL ES 3.0: the fallback on Linux and Android.
+    Gl,
+    /// WebGPU: the web's preferred backend.
+    WebGpu,
+    /// WebGL2: the fallback on the web.
+    WebGl2,
+}
+
+impl fmt::Display for GpuBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Vulkan => "Vulkan",
+            Self::Metal => "Metal",
+            Self::Dx12 => "Direct3D 12",
+            Self::Dx12Warp => "Direct3D 12 (WARP)",
+            Self::Gl => "OpenGL ES",
+            Self::WebGpu => "WebGPU",
+            Self::WebGl2 => "WebGL2",
+        })
+    }
+}
+
+/// The step at which a backend the renderer tried refused it a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BackendRefusal {
+    /// The backend offered no adapter, or none that presents to the first
+    /// window.
+    NoAdapter,
+    /// The backend could not make a surface for the first window.
+    SurfaceUnsupported,
+    /// The adapter refused the device the renderer asked for.
+    DeviceRefused,
+}
+
+impl fmt::Display for BackendRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::NoAdapter => "no adapter",
+            Self::SurfaceUnsupported => "no surface for the window",
+            Self::DeviceRefused => "device refused",
+        })
+    }
+}
+
+/// Why one backend the renderer tried gave it no device.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct BackendFailure {
+    /// The backend tried.
+    pub backend: GpuBackend,
+    /// The step that failed.
+    pub reason: BackendRefusal,
+    /// What wgpu or the driver said when it failed, for a log: its wording
+    /// is wgpu's and changes between its releases, so a host decides on
+    /// [`reason`](Self::reason).
+    pub detail: String,
+}
+
+impl fmt::Display for BackendFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}: {} ({})",
+            self.backend, self.reason, self.detail
+        )
+    }
+}
 
 /// Geometry rejected before recording or GPU packing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -66,6 +145,14 @@ pub enum GeometryError {
     Unrepresentable {
         /// The failed payload.
         context: &'static str,
+    },
+    /// A vertex mesh names a vertex it does not have.
+    #[error("vertex index {index} is past the mesh's {vertex_count} vertices")]
+    VertexIndexOutOfRange {
+        /// The first index past the end.
+        index: u32,
+        /// The mesh's vertex count.
+        vertex_count: usize,
     },
 }
 
@@ -121,6 +208,11 @@ pub enum ExternalTextureError {
         /// The size of the chroma plane given, `None` for none.
         actual: Option<(u32, u32)>,
     },
+    /// A CPU frame holds decoded pixels: a frame that holds `KTX 2.0` blocks
+    /// is refused, as one of the wrong size is. Its pixels' format is checked
+    /// apart ([`Self::UnsupportedFormat`] for `Rgba16Float`).
+    #[error("external texture frame holds KTX2 blocks, not pixels")]
+    Ktx2Frame,
     /// Dimensions exceed the receiving device's supported extent.
     #[error("external texture size {width}x{height} is invalid")]
     InvalidSize {
@@ -189,6 +281,13 @@ pub enum Error {
     /// The mask shader has no admitted shader lowering.
     #[error("unsupported shader mask shader")]
     UnsupportedMaskShader,
+    /// The backend does not implement this operation (for example, a GPU-free
+    /// stand-in backend asked to draw debug overlays, ADR-0459 §4).
+    #[error("unsupported backend operation: {feature}")]
+    Unsupported {
+        /// Name of the unsupported feature or operation.
+        feature: &'static str,
+    },
     /// A custom `FragmentProgram` failed `naga` WGSL parsing or validation.
     #[error("invalid fragment shader `{label}`: {reason}")]
     InvalidFragmentShader {
@@ -196,6 +295,13 @@ pub enum Error {
         label: String,
         /// `naga` parse or validation diagnostic.
         reason: String,
+    },
+    /// A context already keeps as many registered fragment programs as it
+    /// holds; unregister one first (ADR-0456 §1).
+    #[error("a context keeps at most {limit} registered fragment programs")]
+    RegisteredProgramLimit {
+        /// [`crate::MAX_REGISTERED_PROGRAMS`].
+        limit: usize,
     },
     /// The backdrop operation cannot be represented by this device effect path.
     #[error("unsupported backdrop filter: {reason}")]
@@ -276,14 +382,51 @@ pub enum Error {
         #[source]
         source: wgpu::PollError,
     },
+    /// The device refused the frame's own work (ADR-0460 §1): the first error
+    /// in time that wgpu raised on the frame's thread while the frame
+    /// allocated, encoded or submitted it. The frame was neither committed
+    /// nor presented; the painter that drew it was reset.
+    #[error("the GPU refused the frame's work ({fault}): {message}")]
+    Gpu {
+        /// The kind of the first error.
+        fault: flui_foundation::GpuFault,
+        /// wgpu's message for it.
+        message: String,
+    },
+    /// The device kept refusing a slot's frames through `rebuilds` device
+    /// rebuilds with no frame presented between them (ADR-0460 §2): the
+    /// cause is what the frames draw, not the device. The slot's faulted
+    /// frames now fail on the dropped-frame backoff and the device is kept,
+    /// until a frame of the context presents. Held as the slot's failure
+    /// once, when the bound is reached.
+    #[error(
+        "the GPU refused a window's frames ({fault}) through {rebuilds} device rebuilds; \
+         its frames fail until one is presented"
+    )]
+    GpuFaultPersists {
+        /// The kind of the fault that reached the bound.
+        fault: flui_foundation::GpuFault,
+        /// The rebuilds the faults asked for.
+        rebuilds: u8,
+    },
+    /// Another renderer was built on this one's GPU device and took the
+    /// device's error handler, which wgpu keeps one of a device: this
+    /// renderer's frames could no longer see the errors their work raised,
+    /// so none is opened. A second renderer on a device shares the first's
+    /// (ADR-0460 §1).
+    #[error("another renderer on this GPU device took its error handler; no frame is opened")]
+    GpuErrorHandlerReplaced,
     // ========================================================================
     // Surface/Window errors
     // ========================================================================
-    /// Surface was lost and needs reconfiguration
+    /// The surface was still outdated after the one reconfigure a frame makes.
     ///
-    /// This typically happens when the window is minimized or the GPU driver
-    /// is reset. The surface will be reconfigured automatically on the next
-    /// frame.
+    /// wgpu reports `Outdated` for a surface whose configuration no longer
+    /// fits its window, typically a resize that raced the frame. The frame
+    /// shows nothing. The executor settles it as stale and mints the slot's
+    /// next generation, so the next frame is laid out for the surface's
+    /// current size and acquires again. A surface that stays `Lost` after the
+    /// reconfigure is [`Error::SurfaceReplacementNeeded`] instead.
     #[error("surface was lost")]
     SurfaceLost,
 
@@ -305,10 +448,12 @@ pub enum Error {
     /// Surface texture acquisition failed wgpu validation.
     ///
     /// wgpu's `CurrentSurfaceTexture::Validation` carries no diagnostic
-    /// payload. The renderer reconfigures the surface and retries once before
-    /// returning this error. A repeated validation failure is classified
-    /// [`Recoverability::Unrecoverable`], so the caller logs and drops the
-    /// frame instead of entering an unbounded retry loop.
+    /// payload. The renderer reconfigures the surface and asks again once
+    /// within the frame before returning this error, so a surface no
+    /// configuration satisfies costs one reconfigure a frame and never a loop.
+    /// The executor settles the frame as stale and mints the slot's next
+    /// generation, as it does for [`Error::SurfaceLost`]; the next frame
+    /// acquires again.
     #[error("surface texture validation error")]
     SurfaceValidation,
 
@@ -386,9 +531,11 @@ pub enum Error {
     IncompatibleSurface,
 
     /// A window slot's surface stayed lost after a reconfigure and the slot
-    /// dropped it (ADR-0305 §2, §8). The executor makes no surface: the owner
-    /// makes a new one with its [`SurfaceFactory`](crate::SurfaceFactory),
-    /// on the thread the window system serves, and sends it in a
+    /// dropped it, or the window showed neither its layers nor a swap chain of its
+    /// own (ADR-0305 §2, §8; ADR-0500 §4). The executor makes no surface on a
+    /// window: the owner makes a new one with its
+    /// [`SurfaceFactory`](crate::SurfaceFactory), on the thread the window system
+    /// serves, and sends it in a
     /// `RasterCommand::Restore`. Until then the slot's record says it wants
     /// a surface and its frames settle not shown.
     #[error("the window's surface was lost; its owner must restore a new one")]
@@ -415,7 +562,7 @@ pub enum Error {
     )]
     NoSupportedGpu {
         /// Each backend tried, in order, with why it failed.
-        tried: Vec<crate::device::backend::BackendFailure>,
+        tried: Vec<BackendFailure>,
     },
 
     /// Failed to create GPU device
@@ -459,98 +606,6 @@ pub enum Error {
         /// How long the readback waited.
         waited: std::time::Duration,
     },
-}
-
-// ============================================================================
-// Recoverability classification
-// ============================================================================
-
-/// Coarse recovery classification for an [`Error`].
-///
-/// Three postures, each a different caller action; the enum is closed (no
-/// `#[non_exhaustive]`) so every consumer's `match` stays exhaustive and a
-/// fourth posture is a compile error at every decision site rather than a
-/// silent fall-through into a `_` arm.
-///
-/// - [`Recoverability::Recoverable`] — retry the same operation on the next frame; no rebuild.
-/// - [`Recoverability::Fatal`] — the renderer must be recreated; surface reconfiguration
-///   cannot recover.
-/// - [`Recoverability::Unrecoverable`] — the frame is dropped and logged; reconfiguration or
-///   operator intervention may be required (e.g. a surface misconfig), but
-///   blindly retrying the same call loops forever.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "a caller retries or rebuilds the renderer, and a `_` arm would retry a fatal error forever"
-)]
-pub enum Recoverability {
-    /// Retry the same operation next frame; no rebuild needed.
-    Recoverable,
-    /// The renderer must be recreated; surface reconfiguration cannot recover.
-    Fatal,
-    /// Drop the frame and log; do not blindly retry (would loop forever).
-    Unrecoverable,
-}
-
-impl Error {
-    /// Classify this error's recovery posture.
-    ///
-    /// The internal `match` is exhaustive — a future variant added to
-    /// [`Error`] cannot compile without a classification arm here, so
-    /// no variant can silently fall into an undocumented bucket.
-    #[must_use]
-    pub const fn recoverability(&self) -> Recoverability {
-        match self {
-            Self::SurfaceLost
-            | Self::Timeout
-            | Self::GpuBackpressure
-            | Self::MissingRetainedSource => Recoverability::Recoverable,
-            // `raw_window_handle::HandleError` is itself `#[non_exhaustive]`,
-            // so this inner match's wildcard is deliberate: a variant this
-            // crate has not classified yet is treated as `Fatal` rather than
-            // silently `Recoverable`. `Unavailable` means "wait and retry"
-            // (a suspended surface); `NotSupported` means the owner can
-            // never answer this handle kind, which retrying cannot fix.
-            Self::SurfaceTargetUnavailable { source } => match source {
-                raw_window_handle::HandleError::Unavailable => Recoverability::Recoverable,
-                // `NotSupported` is named explicitly for the reader even
-                // though it shares `_`'s outcome: retrying cannot fix an
-                // owner that can never answer this handle kind, and any
-                // variant this crate has not seen yet gets the same
-                // conservative answer.
-                raw_window_handle::HandleError::NotSupported | _ => Recoverability::Fatal,
-            },
-            Self::DeviceLost
-            | Self::GpuProgress { .. }
-            | Self::GpuUnavailable
-            | Self::SurfaceCreation(_)
-            | Self::SurfaceOnForeignDisplay
-            | Self::IncompatibleSurface
-            | Self::SurfaceReplacementNeeded
-            | Self::AdapterRequest(_)
-            | Self::NoSupportedGpu { .. }
-            | Self::DeviceCreation(_)
-            | Self::InvalidTargetSize { .. }
-            | Self::ReadbackTimedOut { .. }
-            | Self::SlotIdentityExhausted => Recoverability::Fatal,
-            Self::UnsupportedMaskShader
-            | Self::InvalidFragmentShader { .. }
-            | Self::UnsupportedBackdropFilter { .. }
-            | Self::UnsupportedImageFilter { .. }
-            | Self::UnsupportedCoverageBlend { .. }
-            | Self::CompositeBackdropUnavailable
-            | Self::InvalidRenderTarget { .. }
-            | Self::InvalidGeometry(_)
-            | Self::ExternalTexture(_)
-            | Self::SurfaceValidation
-            | Self::PreparedResourceLimit { .. }
-            | Self::PreparedResourceOverflow
-            | Self::PreparedResourceAllocation { .. }
-            | Self::DeviceDomainMismatch
-            | Self::FrameAlreadyActive
-            | Self::UnsupportedSurfaceColorConfiguration { .. } => Recoverability::Unrecoverable,
-        }
-    }
 }
 
 // ============================================================================
@@ -606,60 +661,3 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 static_assertions::assert_impl_all!(GeometryError: StdError, Send, Sync, std::any::Any);
 static_assertions::assert_impl_all!(ExternalTextureError: StdError, Send, Sync, std::any::Any);
 static_assertions::assert_impl_all!(Error: StdError, Send, Sync, std::any::Any);
-
-impl From<crate::device::domain::DomainError> for Error {
-    fn from(error: crate::device::domain::DomainError) -> Self {
-        use crate::device::domain::DomainError;
-        match error {
-            DomainError::Overflow => Self::PreparedResourceOverflow,
-            DomainError::Budget {
-                requested,
-                used,
-                limit,
-            } => {
-                let dimensions = [
-                    (
-                        "GPU payload bytes",
-                        requested.gpu_bytes,
-                        used.gpu_bytes,
-                        limit.gpu_bytes,
-                    ),
-                    (
-                        "CPU preparation bytes",
-                        requested.cpu_bytes,
-                        used.cpu_bytes,
-                        limit.cpu_bytes,
-                    ),
-                    (
-                        "prepared objects",
-                        requested.objects,
-                        used.objects,
-                        limit.objects,
-                    ),
-                ];
-                let (resource, requested, limit) = dimensions
-                    .into_iter()
-                    .find_map(|(name, requested, used, limit)| {
-                        let total = requested.saturating_add(used);
-                        (total > limit).then_some((name, total, limit))
-                    })
-                    .expect("BUG: budget rejection must exceed a resource limit");
-                Self::PreparedResourceLimit {
-                    resource,
-                    requested,
-                    limit,
-                }
-            }
-            DomainError::ForeignOwner => Self::DeviceDomainMismatch,
-            DomainError::FrameSubmissionBudget { limit } => Self::PreparedResourceLimit {
-                resource: "frame submissions",
-                requested: limit.saturating_add(1),
-                limit,
-            },
-            DomainError::Unavailable => Self::GpuUnavailable,
-            DomainError::FrameAlreadyActive => Self::FrameAlreadyActive,
-            DomainError::SubmissionBudget | DomainError::Backpressure => Self::GpuBackpressure,
-            DomainError::Poll(source) => Self::GpuProgress { source },
-        }
-    }
-}

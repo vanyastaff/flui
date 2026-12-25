@@ -6,19 +6,21 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
 use flui_layer::{BoundaryContent, Effect, EntryIndex, SceneNodeId};
-use flui_painting::CommandValues;
+use flui_painting::{CommandValues, DisplayList};
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
 
 use crate::context::FragmentRecorder;
 
 use super::{
     ChildPaintOrder,
+    caught::CaughtPaints,
     composer::BoundaryBuild,
     effect_layers::EffectSlots,
     kept_chunks::ChunkIndex,
+    layer_updates::LayerPatch,
     reach::ReachCache,
-    records::{Placed, Refreshed},
+    records::{Orphan, Placed, Refreshed},
+    retire::Retiring,
 };
 
 /// The collections a paint pass fills and empties, kept by the owner across
@@ -33,8 +35,8 @@ use super::{
 pub(in crate::pipeline::owner) struct PaintScratch {
     /// The queued nodes, as a set.
     pub(super) dirty_ids: FxHashSet<RenderId>,
-    /// The boundaries queued only for composited-layer updates.
-    pub(super) layer_updates: FxHashMap<RenderId, SmallVec<[RenderId; 2]>>,
+    /// The patches of the boundaries queued only for composited-layer updates.
+    pub(super) patches: FxHashMap<RenderId, LayerPatch>,
     pub(super) composer: ComposerScratch,
 }
 
@@ -44,7 +46,7 @@ impl PaintScratch {
     /// so a large frame must not make every later small one pay for it.
     pub(super) fn recycle(&mut self) {
         recycle_set(&mut self.dirty_ids);
-        recycle_map(&mut self.layer_updates);
+        recycle_map(&mut self.patches);
         let composer = &mut self.composer;
         recycle_vec(&mut composer.builds);
         recycle_vec(&mut composer.publishes);
@@ -59,9 +61,9 @@ impl PaintScratch {
         recycle_vec(&mut composer.regrown);
         recycle_vec(&mut composer.layer_patches);
         recycle_set(&mut composer.republished);
-        recycle_vec(&mut composer.retired);
-        recycle_set(&mut composer.retired_set);
-        recycle_vec(&mut composer.unslotted);
+        recycle_vec(&mut composer.retiring.nodes);
+        recycle_set(&mut composer.retiring.found);
+        recycle_vec(&mut composer.retiring.boundaries);
         recycle_map(&mut composer.records);
         recycle_map(&mut composer.placed);
         recycle_vec(&mut composer.stale);
@@ -73,13 +75,16 @@ impl PaintScratch {
         recycle_set(&mut composer.left_out);
         recycle_set(&mut composer.retaken);
         recycle_vec(&mut composer.reach_moved);
+        composer.caught.clear();
         composer.chunk_index.recycle(KEPT_CAPACITY);
         composer.command_values.shrink_to(KEPT_VALUE_BYTES);
         let peak = std::mem::take(&mut composer.fragment_peak);
-        let kept = composer.fragment_room.after_pass(peak);
+        let kept = composer.fragment_room.after_pass(peak, KEPT_CAPACITY);
         let ops = composer.recorder.0.ops_mut();
         ops.clear();
         keep_room(ops, kept);
+        let peak = std::mem::take(&mut composer.run_peak);
+        composer.run_room = composer.long_runs.after_pass(peak, KEPT_RUN_COMMANDS);
     }
 
     /// Hands back the maps a staged patch held, for the next pass to stage
@@ -89,7 +94,7 @@ impl PaintScratch {
         mut records: FxHashMap<RenderId, Option<Refreshed>>,
         mut placed: FxHashMap<RenderId, Placed>,
         mut stale: Vec<RenderId>,
-        mut orphans: Vec<SceneNodeId>,
+        mut orphans: Vec<Orphan>,
     ) {
         recycle_map(&mut records);
         recycle_map(&mut placed);
@@ -140,11 +145,14 @@ const KEPT_EFFECT_SLOT_LISTS: usize = 256;
 
 /// The least room for fragment operations the pass's shared buffer keeps
 /// between passes, whatever the last passes needed: enough for the path down
-/// a deep tree. Past it the buffer keeps what [`FragmentRoom`] answers.
+/// a deep tree. Past it the buffer keeps what [`RecurringRoom`] answers.
 const KEPT_FRAGMENT_OPS: usize = 64;
 
-/// The passes [`FragmentRoom`] remembers.
-const FRAGMENT_PASSES: usize = 8;
+/// The most commands a run is given room for because the last passes recorded as many.
+const KEPT_RUN_COMMANDS: usize = 16 * 1024;
+
+/// The passes [`RecurringRoom`] remembers.
+const REMEMBERED_PASSES: usize = 8;
 
 /// Trims the empty buffer `ops` to keep room for `kept` operations: none past
 /// [`KEPT_FRAGMENT_OPS`] when `kept` is within it, and otherwise what it has
@@ -166,28 +174,27 @@ fn keep_room<T>(ops: &mut Vec<T>, kept: usize) {
     }
 }
 
-/// How much room the pass's shared fragment buffer keeps between passes: the
-/// most that two of the last [`FRAGMENT_PASSES`] passes each needed, up to
-/// [`KEPT_CAPACITY`] operations, which [`keep_room`] applies.
+/// How much room a buffer every pass fills keeps between them: the most that two of the last
+/// [`REMEMBERED_PASSES`] passes each needed.
 ///
 /// A size that recurs is kept, so a list scrolled frame after frame (up to
 /// twice the cap) grows nothing even when a small repaint (a caret, a
 /// scrollbar's fade) falls between its frames, while a size one pass needed
 /// once, a mount, leaves no room behind.
 #[derive(Debug, Default)]
-struct FragmentRoom {
+struct RecurringRoom {
     /// The peaks of the last passes, the oldest overwritten first.
-    peaks: [usize; FRAGMENT_PASSES],
+    peaks: [usize; REMEMBERED_PASSES],
     /// Where the next pass's peak goes.
     next: usize,
 }
 
-impl FragmentRoom {
+impl RecurringRoom {
     /// Records the peak of the pass that just ended and answers the room to
-    /// keep for the next.
-    fn after_pass(&mut self, peak: usize) -> usize {
+    /// keep for the next, `at_most` whatever they needed.
+    fn after_pass(&mut self, peak: usize, at_most: usize) -> usize {
         self.peaks[self.next] = peak;
-        self.next = (self.next + 1) % FRAGMENT_PASSES;
+        self.next = (self.next + 1) % REMEMBERED_PASSES;
         let (mut largest, mut second) = (0, 0);
         for &peak in &self.peaks {
             if peak > largest {
@@ -197,7 +204,7 @@ impl FragmentRoom {
                 second = peak;
             }
         }
-        second.min(KEPT_CAPACITY)
+        second.min(at_most)
     }
 }
 
@@ -229,6 +236,8 @@ fn recycle_vec<T>(vec: &mut Vec<T>) {
 #[derive(Debug, Default)]
 pub(super) struct ComposerScratch {
     pub(super) builds: Vec<BoundaryBuild>,
+    /// The room of the open runs of the contents that ended, for the next one's. Always empty.
+    pub(super) open: DisplayList,
     pub(super) publishes: Vec<(SceneNodeId, Arc<BoundaryContent>)>,
     pub(super) places: Vec<(SceneNodeId, Offset)>,
     pub(super) served: FxHashSet<RenderId>,
@@ -238,23 +247,22 @@ pub(super) struct ComposerScratch {
     pub(super) visited: FxHashSet<RenderId>,
     pub(super) ordinals: FxHashMap<(u64, RenderId), (u32, u32)>,
     pub(super) effect_owner: FxHashMap<(u64, RenderId), usize>,
-    /// The records of the innermost content's effect slots that took one more
-    /// index after they were made, in the order they took them: what a
-    /// subtree left out gives back of a render object painted before it.
-    /// Empty between passes.
+    /// The records of the open contents' effect slots that took one more
+    /// index after they were made, in the order they took them, each content's
+    /// after its outer one's: what a subtree left out gives back of a render
+    /// object painted before it. Empty between passes.
     pub(super) regrown: Vec<usize>,
-    pub(super) layer_patches: Vec<(EntryIndex, Effect)>,
+    /// The layers of the pass's [`LayerPatch`]es, each taken when its boundary is served.
+    pub(super) layer_patches: Vec<Option<(EntryIndex, Effect)>>,
     pub(super) republished: FxHashSet<SceneNodeId>,
-    pub(super) retired: Vec<SceneNodeId>,
-    pub(super) retired_set: FxHashSet<SceneNodeId>,
-    pub(super) unslotted: Vec<RenderId>,
+    pub(super) retiring: Retiring,
     /// A staged patch's maps, handed back by `scene_applied`.
     pub(super) records: FxHashMap<RenderId, Option<Refreshed>>,
     pub(super) placed: FxHashMap<RenderId, Placed>,
     pub(super) stale: Vec<RenderId>,
     /// The orphan list the owner held before the last applied patch
     /// replaced it, emptied, for the next pass to collect into.
-    pub(super) orphans: Vec<SceneNodeId>,
+    pub(super) orphans: Vec<Orphan>,
     /// The recorder every node of the pass records into, in turn: its
     /// buffer holds the fragments of the nodes on the path being painted,
     /// each after its parent's, and its canvas keeps the last shader-free
@@ -265,7 +273,14 @@ pub(super) struct ComposerScratch {
     /// which the pass's end hands to `fragment_room`.
     pub(super) fragment_peak: usize,
     /// The room the recorder's buffer keeps between passes.
-    fragment_room: FragmentRoom,
+    fragment_room: RecurringRoom,
+    /// The most commands a chunk of this pass was sealed with, which the pass's end hands to
+    /// `long_runs`.
+    pub(super) run_peak: usize,
+    long_runs: RecurringRoom,
+    /// How many commands the last passes recorded in a run more than once
+    /// ([`Self::trim_run_buffer`]).
+    run_room: usize,
     /// The layers of the node being painted for its own effects, collected
     /// inside its paint's containment and pushed before its children paint:
     /// empty between nodes.
@@ -280,11 +295,11 @@ pub(super) struct ComposerScratch {
     /// The room a run that is not clean reads its commands into, to compare
     /// the previous chunk's with.
     pub(super) command_values: CommandValues,
-    /// What each child of a clipped parent with several drew when it was last painted,
-    /// kept from pass to pass. A reach is forgotten before its child is painted and kept
-    /// after. A pass that fails or unwinds leaves none at all: its walk cleared paint flags
-    /// and recorded layer requests no commit applied, and the retry reaches them only by
-    /// walking every child again.
+    /// How far each child of a clipped parent with several was last learned to reach, by a
+    /// paint or a measure, kept from pass to pass: each walk of the child writes over what the
+    /// one before it learned. A pass that fails or unwinds leaves none at all: its walk cleared
+    /// paint flags and recorded layer requests no commit applied, and the retry reaches them
+    /// only by walking every child again.
     pub(super) reach: ReachCache,
     /// The boundaries the pass served, in the order it served them: what a boundary left out
     /// for a clip takes back of the pass, its own serve and those of the boundaries its
@@ -294,7 +309,7 @@ pub(super) struct ComposerScratch {
     /// so on: their reaches may grow with the content this pass gives the queued one. Empty
     /// between passes.
     pub(super) unsettled: FxHashSet<RenderId>,
-    /// The boundaries the pass left out for a clip (ADR-0442 §1): they keep no record and no
+    /// The boundaries the pass left out for a clip (ADR-0490 §6): they keep no record and no
     /// retained layer. Empty between passes.
     pub(super) left_out: FxHashSet<RenderId>,
     /// The boundaries a take-back unserved after their serve painted or patched them: that
@@ -304,6 +319,9 @@ pub(super) struct ComposerScratch {
     /// The boundaries the pass served alone whose reach is not the one their record kept:
     /// the content that slots them placed them by the old one. Empty between passes.
     pub(super) reach_moved: Vec<RenderId>,
+    /// The paints the pass caught panicking and the poisoned nodes it painted without one
+    /// (ADR-0478 §3). Empty between passes.
+    pub(super) caught: CaughtPaints,
 }
 
 /// The recorder a pass reuses from node to node, in place: moving it per node
@@ -321,6 +339,13 @@ impl Default for PassRecorder {
 }
 
 impl ComposerScratch {
+    /// Gives back what room past twice the length of the runs that recur `emptied` holds, before
+    /// it goes from one run to the next: the canvas and the open runs hand their buffers round, so
+    /// one very long run would leave its room with them for good.
+    pub(super) fn trim_run_buffer(&self, emptied: &mut DisplayList) {
+        emptied.shrink_to(2 * self.run_room.max(KEPT_FRAGMENT_OPS));
+    }
+
     /// Empties every collection; each was emptied when the last pass that
     /// used it ended, so this costs nothing unless that pass failed.
     pub(super) fn clear(&mut self) {
@@ -337,9 +362,7 @@ impl ComposerScratch {
         self.regrown.clear();
         self.layer_patches.clear();
         self.republished.clear();
-        self.retired.clear();
-        self.retired_set.clear();
-        self.unslotted.clear();
+        self.retiring.clear();
         self.records.clear();
         self.placed.clear();
         self.stale.clear();
@@ -351,6 +374,7 @@ impl ComposerScratch {
         self.left_out.clear();
         self.retaken.clear();
         self.reach_moved.clear();
+        self.caught.clear();
         self.chunk_index.recycle(KEPT_CAPACITY);
         self.command_values.shrink_to(KEPT_VALUE_BYTES);
     }
@@ -360,13 +384,13 @@ impl ComposerScratch {
 mod tests {
     use crate::context::FragmentOp;
 
-    use super::{FRAGMENT_PASSES, FragmentRoom, KEPT_CAPACITY, KEPT_FRAGMENT_OPS, keep_room};
+    use super::{KEPT_CAPACITY, KEPT_FRAGMENT_OPS, REMEMBERED_PASSES, RecurringRoom, keep_room};
 
     fn room_after(peaks: &[usize]) -> usize {
-        let mut room = FragmentRoom::default();
+        let mut room = RecurringRoom::default();
         peaks
             .iter()
-            .map(|&peak| room.after_pass(peak))
+            .map(|&peak| room.after_pass(peak, KEPT_CAPACITY))
             .last()
             .unwrap_or(0)
     }
@@ -375,7 +399,7 @@ mod tests {
     /// its peak one at a time, as a paint pass records them: the times each
     /// pass grew the buffer, and the room each left behind.
     fn passes(peaks: &[usize]) -> Vec<(usize, usize)> {
-        let mut room = FragmentRoom::default();
+        let mut room = RecurringRoom::default();
         let mut ops: Vec<FragmentOp> = Vec::new();
         peaks
             .iter()
@@ -387,7 +411,7 @@ mod tests {
                     grown += usize::from(ops.capacity() != before);
                 }
                 ops.clear();
-                keep_room(&mut ops, room.after_pass(peak));
+                keep_room(&mut ops, room.after_pass(peak, KEPT_CAPACITY));
                 (grown, ops.capacity())
             })
             .collect()
@@ -410,7 +434,7 @@ mod tests {
         assert_eq!(room_after(&[5000, 10, 10]), 10);
         // A size forgotten after the window passes it by.
         let mut peaks = vec![300, 300];
-        peaks.extend(std::iter::repeat_n(10, FRAGMENT_PASSES - 1));
+        peaks.extend(std::iter::repeat_n(10, REMEMBERED_PASSES - 1));
         assert_eq!(room_after(&peaks), 10);
     }
 

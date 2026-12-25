@@ -50,9 +50,9 @@ use std::ops::Range;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
-use flui_layer::{FollowerLayer, LayerLink};
-use flui_painting::paint::{BlendMode, Clip, ImageFilter, Shader};
-use flui_painting::{Canvas, DisplayList};
+use flui_layer::{FollowerLayer, LayerFilter, LayerLink};
+use flui_painting::paint::{BlendMode, Clip, Shader};
+use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
 use crate::traits::{PaintClip, PaintOpacity, PaintTransform};
@@ -85,11 +85,22 @@ pub enum FragmentOp {
     /// (node origin already baked into each command's transform).
     Run(DisplayList),
 
-    /// The run before it was recorded by a painter that set the canvas
-    /// transform outright or read where the canvas is
-    /// (`Canvas::placement_used`): its ink may not follow the node's origin,
-    /// so no reach is kept for it (ADR-0411 §1).
+    /// What was drawn since the operation before, a run or nothing, does not move with the
+    /// node: its painter set the canvas transform outright, read where the canvas is or what
+    /// is on it, or started a recording of its own, outside a bounded drawing
+    /// (`Recorded::moves_with_start`), so no reach is kept for it (ADR-0490 §1).
     Unplaced,
+
+    /// How far a run of ink a measuring recorder kept nothing else of reaches
+    /// (ADR-0490 §4): what a [`Run`](Self::Run) of it would report, or a box
+    /// that holds it.
+    Measured(DamageExtent),
+
+    /// The painter of what was drawn since the operation before read what it had drawn, counted it
+    /// after a bounded drawing, or drew on another canvas than the one it was lent
+    /// (`Recorded::drawn_blind`): what it records in a paint may not be what it records in a
+    /// measure, so only a paint tells how far it reaches.
+    Unmeasured,
 
     /// Splice points for the children in the range, each painted after the one
     /// before it at its laid-out offset (`RenderState.offset`).
@@ -177,7 +188,7 @@ pub enum FragmentScope {
         /// The image filter applied to the backdrop, in node-local
         /// coordinates: the composer moves a transform filter by the
         /// accumulated origin along with `bounds`.
-        filter: ImageFilter,
+        filter: LayerFilter,
         /// How the filtered backdrop blends with the child painted on
         /// top of it.
         blend_mode: BlendMode,
@@ -290,6 +301,20 @@ pub struct PaintAnchor {
 // FragmentRecorder
 // ============================================================================
 
+/// What a node recorded before its paint panicked, given up by
+/// [`FragmentRecorder::abandon`]. Dropping an operation or a recording can run a caller's code.
+#[derive(Debug)]
+#[must_use = "what the node recorded drops where a caller's code may run"]
+pub(crate) struct AbandonedRecording {
+    /// The operations it recorded.
+    pub(crate) ops: Vec<FragmentOp>,
+    /// What stood on its open canvas, where that has to be handed on.
+    pub(crate) run: Option<DisplayList>,
+    /// Whether a paint of the node panics too: the recording was one, or a measure in which the
+    /// node read back no command it had drawn, which a canvas that only measures lacks.
+    pub(crate) paint_panics_too: bool,
+}
+
 /// Accumulates fragment ops for one render object's `paint` call.
 ///
 /// Constructed by the pipeline per node (origin = the node's position
@@ -307,7 +332,7 @@ pub struct FragmentRecorder {
     /// sealed run takes its recording and leaves it empty, keeping the
     /// paints it interned, so a pass that hands one canvas from node to node
     /// allocates each paint it repeats once.
-    canvas: Canvas,
+    canvas: RecordingCanvas,
     /// Whether `canvas` holds an open run, translated to `origin`.
     open: bool,
     origin: Offset,
@@ -322,6 +347,13 @@ pub struct FragmentRecorder {
     /// debug failure instead of a silently malformed layer tree).
     open_scopes: usize,
     device_pixel_ratio: DevicePixelRatio,
+    /// Whether what the node records is only measured: its runs record into
+    /// `measuring` and are kept as their extents (ADR-0490 §4).
+    measures: bool,
+    /// The canvas the runs of a node that is only measured record into.
+    measuring: MeasuringCanvas,
+    /// How many runs `measuring` was lent for since [`Self::take_canvases_measured`].
+    canvases_measured: u64,
 }
 
 impl FragmentRecorder {
@@ -332,13 +364,16 @@ impl FragmentRecorder {
         Self {
             ops: Vec::new(),
             start: 0,
-            canvas: Canvas::new(),
+            canvas: RecordingCanvas::new(),
             open: false,
             origin,
             anchor: None,
             anchor_read: Cell::new(false),
             open_scopes: 0,
             device_pixel_ratio,
+            measures: false,
+            measuring: MeasuringCanvas::new(),
+            canvases_measured: 0,
         }
     }
 
@@ -351,11 +386,16 @@ impl FragmentRecorder {
         origin: Offset,
         device_pixel_ratio: DevicePixelRatio,
         anchor: Option<PaintAnchor>,
+        measures: bool,
     ) {
         debug_assert!(
-            !self.open && self.canvas.is_empty() && self.open_scopes == 0,
+            !self.open
+                && self.canvas.is_empty()
+                && self.measuring.is_empty()
+                && self.open_scopes == 0,
             "BUG: a node's recording begins after the last one ended"
         );
+        self.measures = measures;
         self.start = self.ops.len();
         self.origin = origin;
         self.device_pixel_ratio = device_pixel_ratio;
@@ -381,28 +421,57 @@ impl FragmentRecorder {
     }
 
     /// Gives the canvas `buffer`'s room for the next run it records
-    /// ([`Canvas::record_into`]): a buffer the scene let go of.
+    /// ([`RecordingCanvas::record_into`]): a run the scene has taken in.
     pub(crate) fn record_into(&mut self, buffer: DisplayList) {
         self.canvas.record_into(buffer);
     }
 
     /// Gives up the recording [`Self::begin`] started, after the node's
-    /// paint panicked: the buffer without anything the node recorded, and a
-    /// fresh canvas for the next node. The recorder's state is reset before
-    /// the node's operations drop, since dropping one can run user code.
-    pub(crate) fn abandon(&mut self) {
+    /// paint panicked: the buffer without anything the node recorded, and
+    /// a fresh canvas for the next node where a run was open. What the node
+    /// recorded is handed back, not dropped here: dropping it can run a
+    /// caller's code (ADR-0478 §1).
+    pub(crate) fn abandon(&mut self) -> AbandonedRecording {
         self.open_scopes = 0;
-        let canvas = std::mem::take(&mut self.open).then(|| std::mem::take(&mut self.canvas));
-        let start = self.start;
-        self.ops.truncate(start);
-        drop(canvas);
+        let (run, run_blind) = match (std::mem::take(&mut self.open), self.measures) {
+            (false, _) => (None, true),
+            (true, true) => {
+                let measured = std::mem::take(&mut self.measuring).abandon();
+                (measured.held, measured.drawn_blind)
+            }
+            (true, false) => {
+                let drawn = std::mem::take(&mut self.canvas).abandon();
+                (Some(drawn), true)
+            }
+        };
+        let _ = self.measuring.take_bounded();
+        let ops = self.ops.split_off(self.start.min(self.ops.len()));
+        let sealed_blind = !ops.iter().any(|op| matches!(op, FragmentOp::Unmeasured));
+        AbandonedRecording {
+            ops,
+            run,
+            paint_panics_too: !self.measures || (run_blind && sealed_blind),
+        }
+    }
+
+    /// Records `rect`, in the node's own space, filled with `color`: what the
+    /// walk draws for a node whose paint panicked (ADR-0478 §1), between
+    /// [`Self::begin`] and [`Self::end`].
+    pub(crate) fn fill_rect(&mut self, rect: Rect<f64>, color: flui_painting::styling::Color) {
+        self.canvas()
+            .draw_rect(rect, &flui_painting::paint::Paint::fill(color));
     }
 
     /// Empties the recorder for the next pass, whatever a failed one left
     /// in it.
     pub(crate) fn reset(&mut self) {
         self.start = 0;
-        self.abandon();
+        drop(self.abandon());
+    }
+
+    /// How many canvases were lent to measures since the last call.
+    pub(crate) fn take_canvases_measured(&mut self) -> u64 {
+        std::mem::take(&mut self.canvases_measured)
     }
 
     /// The pass's buffer: every node's operations, each after its parent's.
@@ -417,30 +486,70 @@ impl FragmentRecorder {
     }
 
     /// The open recording canvas, pre-translated to the node origin.
-    fn canvas(&mut self) -> &mut Canvas {
-        if !self.open {
-            self.open = true;
-            // A sealed run left the canvas at the identity, so the translation
-            // is the whole transform. It is composed, not set: setting it is how
-            // a painter is seen to place its ink itself (`FragmentOp::Unplaced`).
-            if self.origin != Offset::ZERO {
-                self.canvas.translate(self.origin.dx, self.origin.dy);
+    pub(crate) fn canvas(&mut self) -> &mut Canvas {
+        // A sealed run left either canvas at the identity.
+        let starts = !std::mem::replace(&mut self.open, true);
+        match (self.measures, starts) {
+            (true, true) => {
+                self.canvases_measured += 1;
+                self.measuring.start_at(self.origin)
             }
+            (true, false) => self.measuring.canvas(),
+            (false, true) => self.canvas.start_at(self.origin),
+            (false, false) => self.canvas.canvas(),
         }
-        &mut self.canvas
     }
 
-    /// Seals the open canvas into a `Run` op (dropped when empty).
+    /// Draws with `draw` inside `bounds` on the canvas, or on a node that is only measured adds
+    /// the bounds to the run and draws nothing ([`Canvas::draw_within`]). The canvas is lent to a
+    /// measure for this only where the run has it open.
+    pub(crate) fn draw_within(&mut self, bounds: Rect<f64>, draw: impl FnOnce(&mut Canvas)) {
+        if self.measures && !self.open {
+            self.measuring.add_bound(self.origin, bounds);
+        } else {
+            self.canvas().draw_within(bounds, draw);
+        }
+    }
+
+    /// Seals the open canvas into a `Run` op, or on a node that is only
+    /// measured into a `Measured` one (dropped when empty).
+    ///
+    /// The run stays open until its canvas is empty again: ending a recording runs code the
+    /// pipeline does not own (a subscriber's, a caller's destructor), and a panic there leaves
+    /// [`Self::abandon`] a canvas to replace.
     fn seal(&mut self) {
-        if std::mem::take(&mut self.open) {
-            let unplaced = self.canvas.placement_used();
-            let list = self.canvas.take_recording();
-            if !list.is_empty() {
-                self.ops.push(FragmentOp::Run(list));
-                if unplaced {
-                    self.ops.push(FragmentOp::Unplaced);
-                }
+        if !self.open {
+            if self.measures
+                && let Some(extent) = self.measuring.take_bounded()
+            {
+                self.ops.push(FragmentOp::Measured(extent));
             }
+            return;
+        }
+        let (moves_with_start, drawn_blind) = if self.measures {
+            let measured = self.measuring.take();
+            self.open = false;
+            if let Some(extent) = measured.extent {
+                self.ops.push(FragmentOp::Measured(extent));
+            }
+            // Only the walk can hand it on to be dropped (ADR-0490 §4).
+            self.ops.extend(measured.held.map(FragmentOp::Run));
+            (measured.moves_with_start, measured.drawn_blind)
+        } else {
+            let recorded = self.canvas.take();
+            self.open = false;
+            if !recorded.list.is_empty() {
+                self.ops.push(FragmentOp::Run(recorded.list));
+            }
+            (recorded.moves_with_start, recorded.drawn_blind)
+        };
+        // Of a run that drew nothing too: a painter that read where it is may
+        // draw at another place, and one that read what it drew something else.
+        if !moves_with_start {
+            self.ops.push(FragmentOp::Unplaced);
+        }
+        if !drawn_blind {
+            self.ops.push(FragmentOp::Unmeasured);
         }
     }
 
@@ -585,11 +694,11 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         lend_text(self.text)
     }
 
-    /// The recording canvas and the node's text source, apart, so a
+    /// The recorder and the node's text source, apart, so a
     /// [`CustomPaintContext`](crate::delegates::CustomPaintContext) can hand
     /// a painter both.
-    pub(crate) fn canvas_and_text(&mut self) -> (&mut Canvas, TextSource<'a>) {
-        (self.rec.canvas(), self.text)
+    pub(crate) fn recorder_and_text(&mut self) -> (&mut FragmentRecorder, TextSource<'a>) {
+        (self.rec, self.text)
     }
 
     /// The recording canvas, pre-translated to this node's origin —
@@ -598,8 +707,46 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// Canvas `save`/`clip_*` state is run-local: it does not extend
     /// across `paint_child` markers. Clips that must cover children go
     /// through [`Self::with_clip_rect`] and friends.
+    ///
+    /// What a painter reads from the canvas holds for that call alone: the
+    /// node may be shown elsewhere without its painter being called, so one
+    /// that keeps an answer for a later call draws by the wrong one.
+    ///
+    /// A painter out of view may be called to learn how far it draws, on a
+    /// canvas that builds no text. That canvas answers
+    /// [`len`](Canvas::len) and [`bounds`](Canvas::bounds) as a drawing does,
+    /// and the texts are missing from its
+    /// [`display_list`](Canvas::display_list), as is what was drawn in a
+    /// bounded drawing. A painter that takes a command it drew for granted
+    /// there panics, which ends the program where a panic does not unwind, as
+    /// on the Web.
+    ///
+    /// A painter that reads the bounds or the transform draws by where its
+    /// canvas is, so it is called again for every paint of its repaint
+    /// boundary, out of view too, unless a clip it opens around what it draws
+    /// ([`Self::with_clip_rect`]) is itself out of view. One that reads the
+    /// list, or asks for the count or the bounds after a text's shadow or a
+    /// bounded drawing, is besides drawn, not measured, each time it owes a
+    /// paint. None of this holds for what it reads inside a bounded drawing
+    /// ([`Self::draw_within`]), which a measure does not run.
     pub fn canvas(&mut self) -> &mut Canvas {
         self.rec.canvas()
+    }
+
+    /// Draws with `draw`, all of whose ink lies in `bounds`, in local coordinates.
+    ///
+    /// A node out of view is painted only to learn how far it draws, and such a paint takes
+    /// `bounds` for the answer: `draw` is not called. State the bound of what is costly to
+    /// build, and where a node draws nothing else a paint out of view costs it the bound alone.
+    /// [`Canvas::draw_within`] says what `bounds` holds and what of `draw` ends with it. `draw`
+    /// may read the canvas: the reads bound nothing here.
+    ///
+    /// `draw` is lent the canvas alone, so a text it draws is shaped before the call
+    /// ([`Self::text`]), for a node out of view too. A
+    /// [`CustomPainter`](crate::delegates::CustomPainter) shapes its texts inside
+    /// ([`CustomPaintContext::draw_within`](crate::delegates::CustomPaintContext::draw_within)).
+    pub fn draw_within(&mut self, bounds: Rect<f64>, draw: impl FnOnce(&mut Canvas)) {
+        self.rec.draw_within(bounds, draw);
     }
 
     /// Device pixel ratio for this paint pass.
@@ -735,19 +882,22 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// — shifted to global space by the composer, matching every other
     /// `with_*` scope method.
     ///
+    /// A `filter` that is a [`BlurTrack`](flui_layer::BlurTrack) is stated once and drawn by the
+    /// raster side at each tick (ADR-0439 §2).
+    ///
     /// With a `group`, the filter samples the backdrop shared by every
     /// filter of that group on the same compositing surface (see
     /// [`BackdropGroupKey`](flui_layer::BackdropGroupKey)).
     pub fn with_backdrop_filter(
         &mut self,
-        filter: ImageFilter,
+        filter: impl Into<LayerFilter>,
         blend_mode: BlendMode,
         group: Option<flui_layer::BackdropGroupKey>,
         f: impl FnOnce(&mut Self),
     ) {
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);
         self.rec.push_scope(FragmentScope::BackdropFilter {
-            filter,
+            filter: filter.into(),
             blend_mode,
             bounds,
             group,
@@ -819,10 +969,10 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
-    /// Applies continuous group opacity to the recorded content, including
-    /// child markers and repaint boundaries. Full opacity needs no layer.
+    /// Composites the recorded content, child markers and repaint boundaries
+    /// included, as one group. One whose composite is the identity needs no layer.
     pub fn with_opacity(&mut self, opacity: PaintOpacity, f: impl FnOnce(&mut Self)) {
-        if opacity.alpha() == 1.0 {
+        if opacity.composite().is_identity() {
             f(self);
             return;
         }
@@ -929,6 +1079,10 @@ mod tests {
                 "a_nodes_first_marker_starts_an_op_of_its_own",
                 a_nodes_first_marker_starts_an_op_of_its_own,
             ),
+            (
+                "a_measuring_recorder_keeps_the_extent_of_each_run",
+                a_measuring_recorder_keeps_the_extent_of_each_run,
+            ),
         ];
         for &(name, case) in cases {
             if let Err(payload) = std::panic::catch_unwind(case) {
@@ -956,6 +1110,8 @@ mod tests {
             .map(|op| match op {
                 FragmentOp::Run(_) => "run",
                 FragmentOp::Unplaced => "unplaced",
+                FragmentOp::Measured(_) => "measured",
+                FragmentOp::Unmeasured => "unmeasured",
                 FragmentOp::Children(_) | FragmentOp::ChildAt { .. } => "child",
                 FragmentOp::Push(_) => "push",
                 FragmentOp::PushTransform(_) => "push_transform",
@@ -986,7 +1142,7 @@ mod tests {
         let mut rec = FragmentRecorder::new(Offset::ZERO, DevicePixelRatio::ONE);
         let text = crate::pipeline::TextContextHandle::standalone();
         PaintContext::<Variable>::new(&mut rec, text.source(), 2, Size::ZERO).paint_children();
-        rec.begin(Offset::ZERO, DevicePixelRatio::ONE, None);
+        rec.begin(Offset::ZERO, DevicePixelRatio::ONE, None, false);
         let mut child = PaintContext::<Variable>::new(&mut rec, text.source(), 4, Size::ZERO);
         child.paint_child(2);
         child.paint_child(3);
@@ -1001,6 +1157,108 @@ mod tests {
             .collect();
         assert_eq!(start, 1, "the child's ops follow its parent's one");
         assert_eq!(ops, vec![0..2, 2..4]);
+    }
+
+    /// A recorder that measures keeps, of every run, the extent the run it would have
+    /// recorded reports, and every other operation as it is.
+    fn a_measuring_recorder_keeps_the_extent_of_each_run() {
+        type Recorded = fn(&mut PaintContext<'_, Variable>);
+        let cases: [(&str, Recorded); 13] = [
+            ("nothing", |_| {}),
+            ("a bounded drawing", |ctx| {
+                ctx.draw_within(rect(30.0, 30.0), |canvas| {
+                    canvas.draw_rect(rect(10.0, 10.0), &fill());
+                });
+            }),
+            ("bounded drawings in one run", |ctx| {
+                ctx.draw_within(rect(30.0, 5.0), |canvas| {
+                    canvas.draw_rect(rect(10.0, 5.0), &fill());
+                });
+                ctx.draw_within(rect(5.0, 30.0), |canvas| {
+                    canvas.draw_rect(rect(5.0, 10.0), &fill());
+                });
+            }),
+            ("a bounded drawing around a child", |ctx| {
+                ctx.draw_within(rect(30.0, 5.0), |canvas| {
+                    canvas.draw_rect(rect(10.0, 5.0), &fill());
+                });
+                ctx.paint_child(0);
+                ctx.canvas().draw_rect(rect(5.0, 5.0), &fill());
+            }),
+            ("a bounded drawing before a canvas and on it", |ctx| {
+                ctx.draw_within(rect(30.0, 5.0), |canvas| {
+                    canvas.draw_rect(rect(10.0, 5.0), &fill());
+                });
+                ctx.canvas().scale(0.5, 0.5);
+                ctx.canvas().draw_rect(rect(10.0, 40.0), &fill());
+                ctx.draw_within(rect(100.0, 5.0), |canvas| {
+                    canvas.draw_rect(rect(10.0, 5.0), &fill());
+                });
+            }),
+            ("a drawing bounded by nothing finite", |ctx| {
+                ctx.draw_within(rect(f64::INFINITY, 5.0), |canvas| {
+                    canvas.draw_rect(rect(10.0, 5.0), &fill());
+                });
+            }),
+            ("a canvas left empty", |ctx| {
+                ctx.canvas().save();
+                ctx.canvas().restore();
+            }),
+            ("runs around a child", |ctx| {
+                ctx.canvas().draw_rect(rect(10.0, 10.0), &fill());
+                ctx.paint_child(0);
+                ctx.canvas().draw_rect(rect(30.0, 5.0), &fill());
+            }),
+            ("a flood", |ctx| ctx.canvas().draw_paint(&fill())),
+            ("ink under a transform and a clip", |ctx| {
+                let canvas = ctx.canvas();
+                canvas.scale(2.0, 0.5);
+                canvas.clip_rect(rect(4.0, 4.0));
+                canvas.draw_rect(rect(10.0, 10.0), &fill());
+            }),
+            ("ink placed outright", |ctx| {
+                ctx.canvas()
+                    .set_transform(flui_foundation::geometry::Matrix4::identity());
+                ctx.canvas().draw_rect(rect(10.0, 10.0), &fill());
+            }),
+            ("nothing, by where it is", |ctx| {
+                let _ = ctx.canvas().transform_matrix();
+            }),
+            ("a rect that is not finite", |ctx| {
+                ctx.canvas().draw_rect(rect(f64::NAN, 10.0), &fill());
+            }),
+        ];
+        for (named, record) in cases {
+            let recorded = |measures: bool| {
+                let mut rec = FragmentRecorder::new(Offset::ZERO, DevicePixelRatio::ONE);
+                rec.begin(Offset::new(7.0, 3.0), DevicePixelRatio::ONE, None, measures);
+                let text = crate::pipeline::TextContextHandle::standalone();
+                record(&mut PaintContext::new(
+                    &mut rec,
+                    text.source(),
+                    1,
+                    Size::ZERO,
+                ));
+                assert_eq!(rec.end(), 0);
+                std::mem::take(rec.ops_mut())
+            };
+            // A run that draws nothing is recorded, and measured as no operation.
+            let extents = |ops: Vec<FragmentOp>| -> Vec<(DamageExtent, bool)> {
+                ops.into_iter()
+                    .filter_map(|op| match op {
+                        FragmentOp::Run(list) => Some((list.damage_extent()?, false)),
+                        FragmentOp::Measured(extent) => Some((extent, false)),
+                        _ => Some((DamageExtent::Unbounded, true)),
+                    })
+                    .collect()
+            };
+            let measured = recorded(true);
+            assert!(
+                measured.iter().all(|op| !matches!(op, FragmentOp::Run(_))),
+                "{named}: a measure keeps no run"
+            );
+            assert_eq!(extents(measured), extents(recorded(false)), "{named}");
+        }
     }
 
     fn origin_is_baked_into_run_transforms() {

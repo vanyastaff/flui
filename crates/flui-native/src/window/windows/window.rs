@@ -15,9 +15,9 @@ use raw_window_handle::{
 };
 use windows::{
     Win32::{
-        Foundation::{HWND, POINT, RECT},
+        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
         Graphics::Gdi::{ClientToScreen, ScreenToClient, UpdateWindow},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
         UI::{
             HiDpi::{GetDpiForSystem, GetDpiForWindow},
             WindowsAndMessaging::{
@@ -26,8 +26,9 @@ use windows::{
                 GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SW_HIDE,
                 SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
                 SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-                SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPlacement,
-                SetWindowPos, SetWindowTextW, ShowWindow, WS_EX_APPWINDOW, WS_MAXIMIZE,
+                SendNotifyMessageW, SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
+                SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, WM_NULL,
+                WS_EX_APPWINDOW, WS_MAXIMIZE,
             },
         },
     },
@@ -35,19 +36,21 @@ use windows::{
 };
 
 use flui_platform::{
-    AdmittedCommand, ApplyError, CapabilityAbsence, Cursor, CursorError, PlatformFailure,
-    PlatformWindow, SizeConstraints, Unsupported, UnsupportedReason, WindowCapabilities,
-    WindowCommand, WindowFrame, WindowId, WindowMaterial, WindowMode, WindowOptions,
-    WindowPosition, WindowReveal, WindowState,
+    AdmittedCommand, ApplyError, Attention, CapabilityAbsence, Cursor, CursorError,
+    PlatformFailure, PlatformWindow, SizeConstraints, Unsupported, UnsupportedReason,
+    WindowCapabilities, WindowCommand, WindowFrame, WindowId, WindowMaterial, WindowMode,
+    WindowOptions, WindowPosition, WindowReveal, WindowState,
 };
 
 use flui_platform::window::os_options::WindowsCornerPreference;
 
+use super::fullscreen::FullscreenExit;
+use super::layers::WindowLayers;
 use super::material::SystemBackdrop;
 use super::mode::NativeMode;
 use super::proc::{
-    FirstShow, FullscreenExit, OwnerTracking, first_show_command, frame_style, restyled,
-    sample_state, to_screen, to_workspace,
+    FirstShow, OwnerTracking, first_show_command, frame_style, restyled, sample_state, to_screen,
+    to_workspace,
 };
 use super::record::WindowRecord;
 use super::set::{
@@ -57,6 +60,7 @@ use super::set::{
 use crate::host::WindowFacets;
 use crate::owner::hwnd_affinity::HandleNames;
 use crate::owner::windows::WINDOW_CLASS_NAME;
+use crate::owner::windows::room::SwapChainRoom;
 use crate::text::WindowTextInput;
 use crate::version::gate::Since;
 use crate::window::desktop::DisplayFrame;
@@ -107,8 +111,8 @@ pub struct WindowsWindow {
     installed: super::proc::InstalledWindow,
 
     /// What the table's positions made for this window at construction: its
-    /// accessibility bridge (UIA subclasses `hwnd` then, so a client that
-    /// asks at any later point is answered; detached before the window is
+    /// accessibility bridge (kept by the class's hook from then on, so a client
+    /// that asks at any later point is answered; detached before the window is
     /// destroyed), its actuator (the pen in range of it), its handle to its
     /// TSF connection, and its system chrome (none on Windows).
     facets: WindowFacets,
@@ -122,7 +126,11 @@ pub struct WindowsWindow {
 
     /// The window's frame requests, shared with its context and its
     /// surfaces.
-    frame_post: super::proc::FramePost,
+    frame_post: super::frames::FramePost,
+
+    /// The room in the swap chain its surface presents to, shared with its
+    /// context, whose frames wait for it.
+    room: Arc<SwapChainRoom>,
 
     /// The owner thread's COM apartment, kept entered while any wrapper of the
     /// window lives. Declared last: the last wrapper's drop detaches the UIA
@@ -218,6 +226,10 @@ pub(crate) const fn window_capabilities(
     // Win32 has neither: `WM_SIZING` holds the dragged rectangle (`sizing`).
     capabilities.sets_resize_increments = Emulated;
     capabilities.sets_aspect_ratio = Emulated;
+    capabilities.sets_icon = Native;
+    capabilities.requests_attention = Native;
+    capabilities.excludes_from_capture = Native;
+    capabilities.keeps_screen_on = Native;
     capabilities.cursor_image = Availability::Native;
     // From the frame statistics of the swap chain the renderer presents
     // through, which it hands the surface target before each present.
@@ -276,7 +288,7 @@ impl WindowsWindow {
                 )
             },
         );
-        let (hwnd, requested, scale_factor, normal) = created?;
+        let (hwnd, requested, scale_factor) = created?;
         Self::install_native(
             options,
             opening,
@@ -292,7 +304,6 @@ impl WindowsWindow {
             hwnd,
             requested,
             scale_factor,
-            normal,
             apartment,
             drag,
             window_hooks,
@@ -302,16 +313,16 @@ impl WindowsWindow {
     }
 
     /// Create the native window: the resource an admitted identity owns.
-    /// Returns the HWND with the requested outer device size, the scale factor
-    /// the sizes were computed at and, for a window that opens maximized or
-    /// fullscreen, the rectangle it returns to (screen coordinates).
+    /// Returns the HWND, hidden and in normal mode at the place it opens at,
+    /// with the outer device size it was asked for and the scale factor that
+    /// size was computed at.
     fn create_native(
         options: &WindowOptions,
         opening: &flui_platform::OpeningGeometry,
         owner_hwnd: Option<HWND>,
         displays: &dyn crate::owner::windows::HostDisplays,
         system_scale_streak: &std::cell::Cell<crate::display::scale::ScaleStreak>,
-    ) -> Result<(HWND, Size<i32>, f64, Option<RECT>), OpenWindowError> {
+    ) -> Result<(HWND, Size<i32>, f64), OpenWindowError> {
         // SAFETY: `GetModuleHandleW(None)` queries the current process image
         // and takes no pointer arguments — always sound. `GetDpiForSystem`
         // reads global state, no preconditions. `CreateWindowExW` requires
@@ -359,7 +370,7 @@ impl WindowsWindow {
             // window that holds it at the target display's DPI, and place it
             // where its position names, on that position's display.
             let desktop = displays.snapshot().unwrap_or_else(|_| displays.published());
-            let spot = open_spot(options, opening, &desktop, system_scale, |dpi, content| {
+            let spot = open_spot(opening, &desktop, system_scale, |dpi, content| {
                 outer_size(
                     style.0,
                     ex_style.0,
@@ -396,13 +407,7 @@ impl WindowsWindow {
                     message: windows::core::Error::from_thread().to_string(),
                 });
             }
-            let normal = spot.normal.map(|(left, top, right, bottom)| RECT {
-                left,
-                top,
-                right,
-                bottom,
-            });
-            Ok((hwnd, Size::new(width, height), scale_factor, normal))
+            Ok((hwnd, Size::new(width, height), scale_factor))
         }
     }
 
@@ -416,7 +421,7 @@ impl WindowsWindow {
         handler: Rc<dyn flui_platform::WindowHandler>,
         windows: Rc<WindowSet>,
         app_hooks: Rc<RefCell<AppHooks>>,
-        frames: Rc<crate::owner::windows::FrameCount>,
+        frames: crate::owner::windows::FrameCount,
         exit_policy: crate::owner::windows::control::ExitPolicyRequest,
         displays: Arc<dyn crate::owner::windows::HostDisplays>,
         notices: Rc<dyn crate::owner::notices::NoticeChannel>,
@@ -425,7 +430,6 @@ impl WindowsWindow {
         hwnd: HWND,
         requested: Size<i32>,
         scale_factor: f64,
-        normal: Option<RECT>,
         apartment: Rc<crate::owner::windows::com_apartment::ComApartment>,
         drag: Rc<dyn crate::owner::windows::HostDrag>,
         window_hooks: crate::owner::windows::WindowHooks,
@@ -499,7 +503,6 @@ impl WindowsWindow {
                 },
                 scale_factor,
                 visible: options.visible,
-                focused: false,
             }));
 
             let constraints = opening.constraints;
@@ -509,13 +512,13 @@ impl WindowsWindow {
                 hwnd,
                 state.get(),
                 OwnerTracking {
-                    mode: NativeMode::Normal,
+                    mode: FirstShow::OnShow(options.mode).reported(NativeMode::Normal),
                     restore_style: 0,
                     constraints,
                     display,
                     desktop,
                     appearance,
-                    active: false,
+                    focus: flui_platform::WindowFocus::Inactive,
                     hovered: false,
                     occluded: false,
                     capabilities,
@@ -523,6 +526,7 @@ impl WindowsWindow {
                     interaction: flui_platform::WindowInteraction::None,
                     cursor_grab: flui_platform::CursorGrab::None,
                     kept_below: false,
+                    next_size: super::resize_step::NextSize::Unknown,
                 },
             )));
 
@@ -542,7 +546,7 @@ impl WindowsWindow {
             let delivery = Rc::new(WindowDelivery::counting_frames(
                 handler,
                 flui_platform::input::capabilities::InputCapabilities::UNAVAILABLE,
-                frames.counter(),
+                frames.clone(),
             ));
             // What the window posts to itself goes to the owner thread's
             // queue, and from the owner's next turn when the queue refuses it;
@@ -551,7 +555,8 @@ impl WindowsWindow {
                 std::sync::Weak::clone(&app_hooks.borrow().signal),
                 modal_loops.wake().clone(),
             );
-            let frame_post = super::proc::FramePost::new(hwnd, identity, queue.clone());
+            let frame_post = super::frames::FramePost::new(hwnd, identity, queue.clone());
+            let room = Arc::new(SwapChainRoom::default());
             // What another thread raises for the window is delivered in a
             // turn of the window's own message queue, asked for once until
             // that turn comes.
@@ -598,9 +603,8 @@ impl WindowsWindow {
             });
             let context = Box::new(WindowContext {
                 window_id,
-                capabilities: windows.capabilities(),
+                capabilities: Cell::new(windows.capabilities()),
                 windows: Rc::downgrade(&windows),
-                accessibility: std::cell::OnceCell::new(),
                 window_state: Rc::downgrade(&state),
                 snapshot: Arc::clone(&snapshot),
                 exit_policy,
@@ -610,6 +614,7 @@ impl WindowsWindow {
                 timed_frame: std::cell::RefCell::default(),
                 in_ole_drag: std::cell::Cell::new(false),
                 frame_post: frame_post.clone(),
+                frame_room: super::frames::FrameRoom::of(Arc::clone(&room)),
                 delivery: Rc::clone(&delivery),
                 hooks: Rc::clone(&window_hooks),
                 preferences: Rc::clone(&preferences),
@@ -618,6 +623,7 @@ impl WindowsWindow {
                 mode: std::cell::Cell::new(NativeMode::Normal),
                 last_size: std::cell::Cell::new(initial_size),
                 cursor: std::cell::RefCell::new(super::cursor::NativeCursor::ARROW),
+                icon: std::cell::RefCell::new(None),
                 pointer_hold: std::cell::Cell::new(None),
                 kept_below: std::cell::Cell::new(false),
                 resize_increments: std::cell::Cell::new(None),
@@ -640,8 +646,12 @@ impl WindowsWindow {
                 kept_logical: std::cell::Cell::default(),
                 app_bars: std::cell::Cell::new(None),
                 show_requests: super::show_requests::ShowRequests::default(),
-                visibility: super::proc::Visibility::new(),
+                visibility: super::visibility::Visibility::new(),
                 in_size_move: std::cell::Cell::new(false),
+                next_size: std::cell::Cell::default(),
+                flash: super::attention::TaskbarFlash::default(),
+                out_of_captures: std::cell::Cell::new(false),
+                screen_on: crate::window::screen_on::ScreenOn::default(),
                 in_system_command: std::cell::Cell::new(false),
                 in_app_command: std::cell::Cell::new(false),
                 last_resize: std::cell::Cell::new(None),
@@ -650,7 +660,7 @@ impl WindowsWindow {
                         Rc::clone(&app_hooks.borrow().app),
                         Rc::downgrade(&windows)
                             as std::rc::Weak<dyn crate::owner::windows::ClassWindows>,
-                        Rc::clone(&frames),
+                        frames,
                         std::sync::Weak::clone(&app_hooks.borrow().signal),
                     ),
                     Rc::clone(&modal_loops),
@@ -660,7 +670,7 @@ impl WindowsWindow {
                 identity,
                 displays: Arc::clone(&displays),
                 appearance: std::cell::Cell::new(appearance),
-                active: std::cell::Cell::new(false),
+                standing: std::cell::Cell::default(),
                 chrome_follows_system: std::cell::Cell::new(chrome_follows_system),
             });
             let context_ptr = Box::into_raw(context);
@@ -681,19 +691,15 @@ impl WindowsWindow {
                 displays,
                 snapshot,
                 installed,
-                // On the creating (owning) thread, as Win32 subclassing
-                // requires; `hwnd` was validated just above.
+                // On the owner thread, before the hooks learn of the window:
+                // the accessibility bridge answers from its first message on.
                 facets: positions.for_window(&this),
                 drag_source: Rc::clone(&drag).drag_source(this),
                 delivery: Rc::clone(&delivery),
                 frame_post,
+                room,
                 apartment: Rc::clone(&apartment),
             });
-            // SAFETY: `context_ptr` was just installed on `hwnd` on this owner
-            // thread and stays valid until `WM_NCDESTROY`.
-            let _ = (&*context_ptr)
-                .accessibility
-                .set(Rc::downgrade(&window.facets.accessibility));
             // The wrapper owns the window from here: a panic out of a hook
             // (or anything after it) drops it, which destroys the window and
             // retires its context.
@@ -737,9 +743,30 @@ impl WindowsWindow {
                 Self::recompute_frame(hwnd);
             }
 
-            // The window is still hidden: put it where and in the mode it
-            // opens, then show it now, later (first frame) or never (hidden).
-            Self::prepare_opening(hwnd, options.mode, normal);
+            // Before the window is first seen, so the taskbar never shows
+            // another icon. A window without its icon still opens.
+            if let Some(icon) = options.icon {
+                let shown = this.with_context("icon", |ctx| ctx.show_icon(hwnd, Some(icon)));
+                if let Some(Err(error)) = shown {
+                    tracing::warn!(handle = ?hwnd, %error, "the window opens without its icon");
+                }
+            }
+            // Before the window is first seen, so no capture has a frame of
+            // it.
+            if options.excluded_from_capture {
+                let set = this.with_context("captures", |ctx| ctx.exclude_from_capture(hwnd, true));
+                if let Some(Err(error)) = set {
+                    tracing::warn!(handle = ?hwnd, %error, "the window opens where captures see it");
+                }
+            }
+            // The window is still hidden, at the place it opens at, which
+            // Win32 keeps as the rectangle it returns to from any other mode.
+            // It enters the mode it opens in (fullscreen here, the others as
+            // it is shown), then is shown now, later (first frame) or never
+            // (hidden).
+            if options.mode == WindowMode::Fullscreen {
+                Self::enter_fullscreen_for_hwnd(hwnd);
+            }
             if constraints != SizeConstraints::NONE {
                 window.enforce_constraints();
             }
@@ -751,38 +778,11 @@ impl WindowsWindow {
         }
     }
 
-    /// Put a window that is still hidden where and in the mode it opens, so
-    /// its first sight is already the final one.
-    ///
-    /// `normal` is the rectangle (screen coordinates) a window that opens
-    /// maximized, minimized or fullscreen returns to. It becomes the window's
-    /// `rcNormalPosition` through a hidden `SetWindowPlacement`, so a restored
-    /// window keeps its earlier bounds. Fullscreen is entered here, hidden.
-    fn prepare_opening(hwnd: HWND, mode: WindowMode, normal: Option<RECT>) {
-        if let Some(rect) = normal
-            && mode != WindowMode::Normal
-        {
-            let placed = placement_of(hwnd).and_then(|mut placement| {
-                placement.showCmd = SW_HIDE.0 as u32;
-                placement.rcNormalPosition = to_workspace(rect, workspace_origin(hwnd));
-                // SAFETY: `placement` is fully initialized; a stale `hwnd` only
-                // makes the call fail.
-                unsafe { SetWindowPlacement(hwnd, &raw const placement) }
-            });
-            if let Err(error) = placed {
-                tracing::warn!(handle = ?hwnd, ?error, "the opening rectangle could not be set");
-            }
-        }
-        if mode == WindowMode::Fullscreen {
-            Self::enter_fullscreen_for_hwnd(hwnd);
-        }
-    }
-
     /// Show a window that has never been shown, in the mode it opened in; does
     /// nothing for one that was. This settles a deferred reveal too.
     fn show_first(&self) {
         let mode = super::proc::with_window_context(self.hwnd, "show_first", |ctx| {
-            let mode = ctx.first_show.replace(FirstShow::Done).mode();
+            let mode = ctx.take_first_show();
             if mode.is_some() {
                 ctx.note_show_request();
             }
@@ -792,9 +792,6 @@ impl WindowsWindow {
         let Some(mode) = mode else {
             return;
         };
-        super::proc::with_window_context(self.hwnd, "show_first", |ctx| {
-            ctx.begin_first_show(mode);
-        });
         self.show_native(first_show_command(mode));
         // The show can have run user callbacks that closed this window and
         // opened another on the same handle: what follows is for this one only.
@@ -879,6 +876,10 @@ impl WindowsWindow {
         // thread (the caller, `WindowsWindow::try_new`); the call reads the
         // stack-local `margins` through the typed pointer for its duration.
         let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const margins) };
+        // A window that opens on Mica has a backdrop no `SetMaterial` put
+        // there: the first snapshot, sampled after this, reads it from the
+        // window manager (`backdrop::draws_backdrop`), so its frames clear
+        // to transparent from the first (ADR-0469 §1).
         if let Ok(gate) = material {
             let _ = super::backdrop::apply_material(hwnd, gate, WindowMaterial::System);
         }
@@ -909,6 +910,7 @@ impl WindowsWindow {
             retirement: self.delivery.retirement(),
             presented: self.delivery.presentation_reports(),
             frame_post: self.frame_post.clone(),
+            room: Arc::clone(&self.room),
             tracker: CrossThreadMutex::default(),
         }
     }
@@ -1311,6 +1313,7 @@ impl WindowsWindow {
     /// Hide the window. A window whose first show was still to come stays
     /// hidden until it is shown explicitly.
     fn hide_native(&self) {
+        super::proc::with_window_context(self.hwnd, "hide", |ctx| ctx.flash.end(self.hwnd));
         self.show_native(SW_HIDE);
         self.state.update(|record| WindowRecord {
             visible: false,
@@ -1646,16 +1649,22 @@ impl PlatformWindow for WindowsWindow {
                 self.close_window();
                 return Ok(());
             }
-            // The material is no fact of the snapshot: nothing to publish. A
-            // build below the gate has the capability `Unavailable`, so
-            // admission refused the command before it came here.
+            // A build below the gate has the capability `Unavailable`, so
+            // admission refused the command before it came here. The snapshot
+            // reads the backdrop the window manager holds (`backdrop`) and is
+            // published on every exit, so a refusal leaves the fact as it was.
             WindowCommand::SetMaterial(material) => {
                 let Ok(gate) = self.windows.material else {
                     return Err(crate::window::state::not_carried_out(
                         &WindowCommand::SetMaterial(material),
                     ));
                 };
-                return super::backdrop::apply_material(self.hwnd, gate, material);
+                let applied = super::backdrop::apply_material(self.hwnd, gate, material);
+                super::proc::with_window_context(self.hwnd, "set_material", |ctx| {
+                    ctx.publish_window_state(self.hwnd);
+                })
+                .ok_or(ApplyError::Closed)?;
+                return applied;
             }
             // The snapshot says what the window holds on every exit, a
             // refusal included: the grab let go before the refused one, the
@@ -1694,6 +1703,38 @@ impl PlatformWindow for WindowsWindow {
                     ctx.aspect_ratio.set(ratio);
                 })
                 .ok_or(ApplyError::Closed);
+            }
+            // No fact of the snapshot: nothing to publish.
+            WindowCommand::SetIcon(icon) => {
+                return super::proc::with_window_context(self.hwnd, "set_icon", |ctx| {
+                    ctx.show_icon(self.hwnd, icon)
+                })
+                .ok_or(ApplyError::Closed)?
+                .map_err(ApplyError::Platform);
+            }
+            // Neither is a fact of the snapshot.
+            WindowCommand::RequestAttention(attention) => {
+                self.ask_attention(attention);
+                return Ok(());
+            }
+            WindowCommand::ExcludeFromCapture(excluded) => {
+                return super::proc::with_window_context(self.hwnd, "captures", |ctx| {
+                    let set = ctx.exclude_from_capture(self.hwnd, excluded);
+                    if set.is_err() {
+                        ctx.publish_window_state(self.hwnd);
+                    }
+                    set
+                })
+                .ok_or(ApplyError::Closed)?
+                .map_err(ApplyError::Platform);
+            }
+            WindowCommand::KeepScreenOn(on) => {
+                return super::proc::with_window_context(self.hwnd, "screen", |ctx| {
+                    ctx.screen_on
+                        .keep(on, || super::screen::LitDisplay::request(self.hwnd))
+                })
+                .ok_or(ApplyError::Closed)?
+                .map_err(ApplyError::Platform);
             }
             other => return Err(crate::window::state::not_carried_out(&other)),
         }
@@ -1849,16 +1890,13 @@ impl WindowsWindow {
             || {
                 super::proc::with_window_context(self.hwnd, "show", |ctx| {
                     ctx.note_show_request();
-                    let first = ctx.first_show.replace(FirstShow::Done).mode();
                     // SAFETY: the identity check proves this wrapper's live HWND
                     // on its owner thread. The context guard pins userdata through
                     // ShowWindow reentry; placement is an initialized out pointer.
                     unsafe {
                         let placement = placement_of(self.hwnd)
                             .map_err(|error| ApplyError::failed(error.to_string()))?;
-                        if let Some(mode) = first {
-                            ctx.begin_first_show(mode);
-                        }
+                        let first = ctx.take_first_show();
                         let command = if let Some(mode) = first {
                             first_show_command(mode)
                         } else if placement.showCmd == SW_SHOWMINIMIZED.0 as u32 {
@@ -1922,13 +1960,19 @@ impl WindowsWindow {
             return;
         }
         if request_foreground(self.hwnd) == Foreground::Refused {
-            ask_attention(self.hwnd);
+            self.ask_attention(Some(Attention::UntilSeen));
         }
+    }
+
+    fn ask_attention(&self, attention: Option<Attention>) {
+        super::proc::with_window_context(self.hwnd, "attention", |ctx| {
+            ctx.flash.ask(self.hwnd, attention);
+        });
     }
 
     /// Close the window without asking the veto: a close command is not a
     /// close request.
-    fn close_window(&self) {
+    pub(super) fn close_window(&self) {
         match super::proc::handle_names(self.hwnd, self.installed) {
             // The wrapper is on the thread that created its window: it is
             // neither `Send` nor `Sync`.
@@ -1993,28 +2037,6 @@ fn request_foreground(hwnd: HWND) -> Foreground {
     }
 }
 
-/// Ask for the user's attention to `hwnd`, which the foreground rules kept
-/// in the background: its taskbar button flashes until the window comes to
-/// the foreground.
-fn ask_attention(hwnd: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx,
-    };
-
-    let flash = FLASHWINFO {
-        cbSize: u32::try_from(std::mem::size_of::<FLASHWINFO>())
-            .expect("BUG: FLASHWINFO is a few bytes"),
-        hwnd,
-        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
-        uCount: 0,
-        dwTimeout: 0,
-    };
-    // SAFETY: the pointer is to a live, initialised `FLASHWINFO` whose
-    // `cbSize` matches its type, which Win32 reads only for the call. The
-    // return value is the caption's state before the call, not a failure.
-    let _ = unsafe { FlashWindowEx(&raw const flash) };
-}
-
 /// A Win32 window's surface target and redraw requester (ADR-0254 §5): what
 /// the thread presenting its frames and any thread that wants a frame hold
 /// of the window.
@@ -2045,10 +2067,88 @@ pub(crate) struct Win32Surface {
     /// present.
     tracker: CrossThreadMutex<super::frame_timing::PresentTracker>,
     /// The window's frame requests.
-    frame_post: super::proc::FramePost,
+    frame_post: super::frames::FramePost,
+    /// The room in the swap chain the renderer makes for it.
+    room: Arc<SwapChainRoom>,
 }
 
 impl Win32Surface {
+    /// The window's next frame has room that no signal tells of: its wait, in the
+    /// window's procedure, is ended by a message, which another thread sends
+    /// without waiting for it to be handled. On the window's thread nothing waits.
+    fn end_wait_for_room(&self) {
+        // SAFETY: reads this thread's own id.
+        let owner = unsafe { GetCurrentThreadId() } == self.installed.thread;
+        if owner || !self.is_live() {
+            return;
+        }
+        // SAFETY: sends a message that carries nothing to a handle probed just
+        // above; to one closed since, or another's by now, it says nothing.
+        let told = unsafe { SendNotifyMessageW(self.hwnd(), WM_NULL, WPARAM(0), LPARAM(0)) };
+        if let Err(error) = told {
+            tracing::debug!(%error, "a frame waits its slice out for room it has");
+        }
+    }
+
+    /// Report the newest present the display showed, as the statistics `read`
+    /// before the present of `frame` name it: the frame its own present carried
+    /// (kept by the present's DXGI number), at the refresh it began on, rebased
+    /// from the performance counter onto the event clock, with the refresh
+    /// period two reports measure. A read naming the present or the refresh
+    /// already reported reports nothing, a shown present that carried no frame
+    /// reports nothing, and a disjoint read forgets the last refresh
+    /// ([`PresentTracker`](super::frame_timing::PresentTracker)).
+    fn report_shown(
+        &self,
+        frame: Option<flui_foundation::FrameStamp>,
+        read: flui_platform::DxgiStatistics,
+    ) {
+        use std::num::NonZeroU64;
+        use windows::Win32::System::Performance::{
+            QueryPerformanceCounter, QueryPerformanceFrequency,
+        };
+
+        let (mut now, mut frequency) = (0_i64, 0_i64);
+        // SAFETY: each call writes one `i64` through a pointer to an
+        // initialized local that outlives it.
+        let read_counter = unsafe {
+            QueryPerformanceCounter(&raw mut now).is_ok()
+                && QueryPerformanceFrequency(&raw mut frequency).is_ok()
+        };
+        let (true, Ok(now), Some(frequency)) = (
+            read_counter,
+            u64::try_from(now),
+            u64::try_from(frequency).ok().and_then(NonZeroU64::new),
+        ) else {
+            return;
+        };
+        if matches!(read.shown, flui_platform::DxgiShown::Disjoint) {
+            self.room.showed(None);
+        }
+        let shown = self.tracker.lock().observe(read, frame, now, frequency);
+        let Some(shown) = shown else {
+            return;
+        };
+        let began = crate::owner::frame_timing::instant_of(shown.read_at, shown.shown_at);
+        self.room.showed(began);
+        let mut presented = flui_platform::FramePresented::new(
+            shown.frame,
+            crate::owner::frame_timing::rebased(shown.read_at, shown.shown_at),
+        );
+        if let Some(refresh) = shown.refresh {
+            presented = presented.refresh(refresh);
+        }
+        tracing::trace!(
+            target: "flui.present",
+            epoch = shown.frame.epoch.get(),
+            made = read.last_present_count,
+            at_ns = presented.at.as_nanos(),
+            refresh_ns = presented.refresh.map(|refresh| refresh.get().as_nanos()),
+            "DXGI reported a present shown"
+        );
+        self.presented.report(presented);
+    }
+
     fn hwnd(&self) -> HWND {
         HWND(self.hwnd as *mut std::ffi::c_void)
     }
@@ -2105,66 +2205,81 @@ impl HasDisplayHandle for Win32Surface {
 }
 
 impl flui_platform::SurfaceTarget for Win32Surface {
-    /// Win32 has no frame callback to arm before a present. DXGI frame
-    /// statistics the renderer read become the window's presentation report:
-    /// the newest present the display showed, named by the frame its own
-    /// present carried (kept by the present's DXGI number), at the refresh it
-    /// began on, rebased from the performance counter onto the event clock,
-    /// with the refresh period two reports measure. A read naming the present
-    /// or the refresh already reported reports nothing, a shown present that
-    /// carried no frame reports nothing, and a disjoint read forgets the last
-    /// refresh ([`PresentTracker`](super::frame_timing::PresentTracker)).
+    /// Win32 has no frame callback to arm before a present. The statistics the
+    /// renderer read become the window's presentation report, and the present is
+    /// counted against the room of its swap chain.
     fn pre_present_notify(
         &self,
         frame: Option<flui_foundation::FrameStamp>,
         statistics: flui_platform::SwapChainStatistics,
     ) {
-        use std::num::NonZeroU64;
-        use windows::Win32::System::Performance::{
-            QueryPerformanceCounter, QueryPerformanceFrequency,
-        };
-
         if self.retirement.is_retired() {
             return;
         }
         self.presented.presenting(frame);
-        let flui_platform::SwapChainStatistics::Dxgi(read) = statistics else {
-            return;
-        };
-        let (mut now, mut frequency) = (0_i64, 0_i64);
-        // SAFETY: each call writes one `i64` through a pointer to an
-        // initialized local that outlives it.
-        let read_counter = unsafe {
-            QueryPerformanceCounter(&raw mut now).is_ok()
-                && QueryPerformanceFrequency(&raw mut frequency).is_ok()
-        };
-        let (true, Ok(now), Some(frequency)) = (
-            read_counter,
-            u64::try_from(now),
-            u64::try_from(frequency).ok().and_then(NonZeroU64::new),
-        ) else {
-            return;
-        };
-        let shown = self.tracker.lock().observe(read, frame, now, frequency);
-        let Some(shown) = shown else {
-            return;
-        };
-        let mut presented = flui_platform::FramePresented::new(
-            shown.frame,
-            crate::owner::frame_timing::rebased(shown.read_at, shown.shown_at),
-        );
-        if let Some(refresh) = shown.refresh {
-            presented = presented.refresh(refresh);
+        if let flui_platform::SwapChainStatistics::Dxgi(read) = statistics {
+            self.report_shown(frame, read);
         }
-        tracing::trace!(
-            target: "flui.present",
-            epoch = shown.frame.epoch.get(),
-            made = read.last_present_count,
-            at_ns = presented.at.as_nanos(),
-            refresh_ns = presented.refresh.map(|refresh| refresh.get().as_nanos()),
-            "DXGI reported a present shown"
-        );
-        self.presented.report(presented);
+        // Last: what runs above may be a subscriber's code, whose panic makes no
+        // present, and one counted and not made holds a later frame back for its
+        // whole grace.
+        self.room.presents(frame);
+    }
+
+    /// A frame drawn before its window takes the size (ADR-0523 §2).
+    fn before_shown(&self, finish: &dyn Fn()) {
+        if self.room.is_before_size() {
+            finish();
+            super::live_resize::await_time_to_show(&self.room);
+        }
+    }
+
+    /// The frame keeps the room it started with until it presents, so the window
+    /// starts none for the same signal meanwhile.
+    fn frame_sent_notify(&self, frame: flui_foundation::FrameStamp) {
+        self.room.sent(frame);
+    }
+
+    /// The room the frame kept is the next one's.
+    fn frames_settled_notify(&self, settled: flui_platform::SettledFrames) {
+        if self.room.settled(settled.frame()) {
+            self.end_wait_for_room();
+        }
+    }
+
+    /// What the window's next frame needs is guessed by what this one took.
+    fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {
+        self.room.gpu(time);
+    }
+
+    /// A tick has the room of the swap chain no frame of the window needs.
+    fn tick_has_room(&self, interval: std::time::Duration) -> bool {
+        self.room.tick_has_room(web_time::Instant::now(), interval)
+    }
+
+    fn tick_settled_notify(&self) {
+        if self.room.tick_settled() {
+            self.end_wait_for_room();
+        }
+    }
+
+    /// The window's frames wait for the chain's signal from here on, where it has
+    /// one ([`SwapChainRoom`]).
+    fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
+        self.room.chain(chain);
+    }
+
+    fn layers(&self) -> Option<Box<dyn flui_platform::SurfaceLayers>> {
+        if !self.is_live() {
+            return None;
+        }
+        match WindowLayers::try_new(self.hwnd()) {
+            Ok(layers) => Some(Box::new(layers)),
+            Err(error) => {
+                tracing::warn!(%error, "the window's swap chains go on the window itself");
+                None
+            }
+        }
     }
 
     /// Records the keep and changes nothing else: a window still open keeps
@@ -2181,7 +2296,7 @@ impl flui_platform::SurfaceTarget for Win32Surface {
 impl flui_platform::RedrawRequester for Win32Surface {
     /// `InvalidateRect` and `PostMessageW` take a window handle from any
     /// thread, so the request goes to the window system directly, coalesced
-    /// until the window takes it ([`FramePost`](super::proc::FramePost)).
+    /// until the window takes it ([`FramePost`](super::frames::FramePost)).
     fn request_redraw(&self) {
         if self.is_live() {
             self.frame_post.request();
@@ -2202,13 +2317,14 @@ impl Clone for WindowsWindow {
             // Same window, same identity token.
             installed: self.installed,
             // The clone shares the same window, so it shares what was made
-            // for it: one bridge (one subclass hook per HWND, never two), and
+            // for it: one bridge (one answer to UIA per HWND, never two), and
             // one actuator, so a newer request replaces an older one
             // whichever wrapper made it.
             facets: self.facets.clone(),
             drag_source: Rc::clone(&self.drag_source),
             delivery: Rc::clone(&self.delivery),
             frame_post: self.frame_post.clone(),
+            room: Arc::clone(&self.room),
             apartment: Rc::clone(&self.apartment),
         }
     }
@@ -2222,11 +2338,10 @@ impl Drop for WindowsWindow {
 
             match super::proc::handle_names(self.hwnd, self.installed) {
                 HandleNames::ItsWindow => {
-                    // Detach the bridge (UIA's subclass) BEFORE destroying
-                    // the window — Win32 wants subclasses removed while the
-                    // window still exists, on the thread that created it,
-                    // where the wrapper is. Any capability `Arc` still held
-                    // elsewhere degrades to a no-op.
+                    // The bridge lets go of its adapter before the window is
+                    // destroyed: a client that asks a window being destroyed
+                    // gets the default procedure's answer. Any capability
+                    // `Rc` still held elsewhere degrades to a no-op.
                     self.facets.accessibility.detach();
 
                     // The handle still names THIS wrapper's window (a
@@ -2251,7 +2366,7 @@ impl Drop for WindowsWindow {
 
             // Leave the tracked windows; the entry drops after the set's lock
             // is released.
-            let _removed = self.windows.remove(self.hwnd, self.identity);
+            let _removed = self.windows.remove(self.window_id);
         }
     }
 }

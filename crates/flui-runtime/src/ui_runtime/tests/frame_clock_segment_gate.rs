@@ -601,7 +601,7 @@ pub(crate) fn n_ticks_under_backpressure_wake_the_platform_exactly_once_then_rea
 /// not merely be observable if some unrelated caller happens to
 /// pump again. Without the unconditional wake in
 /// `set_presentation_hidden`, this demand would strand: nothing
-/// self-wakes an idle `ControlFlow::Wait` loop.
+/// self-wakes a loop blocked with nothing due.
 pub(crate) fn occlude_then_dirty_then_unocclude_wakes_exactly_once_and_produces_exactly_once() {
     let (wake, wake_count) = super::counting_wake();
     let ui_runtime = super::new_runtime(wake).expect("runtime");

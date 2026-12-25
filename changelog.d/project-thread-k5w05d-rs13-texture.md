@@ -2,7 +2,7 @@
 
 - `SceneVersion::texture_damage` in `flui-layer`: the device footprint of every attached entry
   of a version that draws one of the given external textures, closed over what filters read,
-  worked in a `TextureDamageScratch` the caller keeps between frames.
+  worked in a `RedrawScratch` the caller keeps between frames.
 - `RasterBase::thresholded` in `flui-layer`: the full-frame threshold `damage_for` applies,
   for damage a raster side adds to a publication's.
 

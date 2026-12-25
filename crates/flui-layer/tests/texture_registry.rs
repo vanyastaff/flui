@@ -10,6 +10,11 @@ fn frame(shade: u8) -> Image {
     Image::from_rgba8(1, 1, vec![shade, shade, shade, 255])
 }
 
+/// A frame's RGBA8 pixels.
+fn pixels(frame: &Image) -> &[u8] {
+    frame.content().pixel_bytes().expect("a frame is pixels")
+}
+
 fn counting_registry() -> (TextureRegistry, Arc<AtomicUsize>) {
     let wakes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&wakes);
@@ -43,7 +48,7 @@ pub(crate) fn the_backend_takes_the_newest_frame_once() {
     let updates = registry.take_updates();
     assert_eq!(updates.frames.len(), 1);
     assert_eq!(updates.frames[0].0, texture.id());
-    assert_eq!(updates.frames[0].1.data(), [20, 20, 20, 255]);
+    assert_eq!(pixels(&updates.frames[0].1), [20, 20, 20, 255]);
     assert!(!owed(&registry), "the frame was taken");
     assert!(
         registry.take_updates().is_empty(),
@@ -108,7 +113,7 @@ pub(crate) fn a_panicking_wake_keeps_the_frame_pending() {
         assert!(owed(&registry), "the frame is pending");
         let updates = registry.take_updates();
         assert_eq!(updates.frames.len(), 1);
-        assert_eq!(updates.frames[0].1.data(), [shade, shade, shade, 255]);
+        assert_eq!(pixels(&updates.frames[0].1), [shade, shade, shade, 255]);
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(texture)))
         .expect_err("the retirement's wake panics too");
@@ -140,7 +145,7 @@ pub(crate) fn merged_updates_keep_the_newest_frame_and_every_retirement() {
     let mut frames: Vec<_> = older
         .frames
         .iter()
-        .map(|(id, image)| (*id, image.data()[0]))
+        .map(|(id, image)| (*id, pixels(image)[0]))
         .collect();
     frames.sort_by_key(|(id, _)| id.get());
     assert_eq!(frames, [(kept_id, 1), (replaced_id, 4)]);
@@ -200,7 +205,7 @@ pub(crate) fn taking_into_a_kept_buffer_folds_as_merge() {
     let mut frames: Vec<_> = carried
         .frames
         .iter()
-        .map(|(id, image)| (*id, image.data()[0]))
+        .map(|(id, image)| (*id, pixels(image)[0]))
         .collect();
     frames.sort_by_key(|(id, _)| id.get());
     assert_eq!(frames, [(kept_id, 1), (replaced_id, 4)]);
@@ -229,7 +234,7 @@ fn large_working_set_uses_hash_indexed_merge_and_take_updates_into() {
     assert_eq!(carried.retired.len(), 6);
     for (id, img) in &carried.frames {
         assert!(!retired_ids.contains(id));
-        assert!(img.data()[0] >= 106);
+        assert!(pixels(img)[0] >= 106);
     }
 
     // Exercise `TextureUpdates::merge` above the 64-product threshold.

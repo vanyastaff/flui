@@ -24,7 +24,8 @@ use flui_painting::{
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-static HEAP_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+static HEAP_LOCK: flui_foundation::sync::CrossThreadMutex<()> =
+    flui_foundation::sync::CrossThreadMutex::new(());
 
 fn try_device_and_queue() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     let instance =
@@ -77,8 +78,8 @@ fn create_target(
 }
 
 /// Measures a non-overlapping dashboard grid of `N` cards, each drawing a
-/// rounded rect and a circle (2*N alternating runs), exercising `early_z`
-/// `BatchOrder::admit`, warm CPU recording allocations, and GPU draw batching.
+/// rounded rect and a circle (2*N alternating runs): how the join of its runs
+/// and the early-Z pass scale, in warm CPU allocations and in GPU draws.
 #[test]
 fn dashboard_grid_early_z_scaling_allocs_and_gpu_work() {
     let _guard = HEAP_LOCK.lock();

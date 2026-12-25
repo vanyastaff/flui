@@ -12,7 +12,7 @@ use flui_objects::RenderConstrainedBox;
 use flui_platform::{InvalidInsets, TargetPlatform};
 use flui_protocol::client::Connection as _;
 use flui_protocol::geometry::{LogicalInsets, LogicalSize};
-use flui_protocol::method::WindowPlacement;
+use flui_protocol::method::{WindowEnvironment, WindowPlacement};
 use flui_protocol::session::{Platform, WindowParams};
 use flui_rendering::constraints::BoxConstraints;
 use flui_semantics::SemanticsRole;
@@ -86,7 +86,7 @@ fn a_view_reads_the_window_its_spec_names() {
     }
 }
 
-/// The agent places a window built to a spec as the spec names it: its size, scale, platform
+/// The agent answers for a window built to a spec as the spec names it: its size, scale, platform
 /// and safe area.
 ///
 /// Fails if any of the four is the host's default instead of the spec's.
@@ -101,7 +101,11 @@ fn the_agent_places_the_window_its_spec_names() {
         .expect("the agent places its window");
     assert_eq!(placement.size, LogicalSize::new(390.0, 844.0));
     assert_eq!(placement.scale, 3.0);
-    assert_eq!(placement.platform, Some(Platform::Ios));
+    let environment = t
+        .connection_mut()
+        .call::<WindowEnvironment>(WindowParams::new(window))
+        .expect("the agent answers for its window");
+    assert_eq!(environment.platform, Some(Platform::Ios));
     assert_eq!(
         placement.safe_area,
         Some(LogicalInsets::new(47.0, 0.0, 34.0, 0.0))

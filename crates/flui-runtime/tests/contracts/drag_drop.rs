@@ -16,7 +16,7 @@ use flui_interaction::drag::{
     DragSession, DragStage, DragStart, DragView, DropReceiver, DropReceiverSlot, MoveOutcome,
     ProcessNonce,
 };
-use flui_interaction::pointer::LocalPayloadTarget;
+use flui_interaction::pointer::{HitMetadata, LocalPayloadTarget};
 use flui_native::testing::{HeadlessDragAndDrop, HeadlessHostWindow, HeadlessPlatform};
 use flui_native::{HostWindow, Platform};
 use flui_objects::RenderMetadata;
@@ -35,6 +35,7 @@ use flui_testing::window_handler::RecordingWindowHandler;
 const NO_OS_DRAG: DragError =
     DragError::Unsupported(Unsupported::new(UnsupportedReason::NotOnThisPlatform));
 use flui_interaction::pointer::HitTestBehavior;
+use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_runtime::owner::{OwnerEffects, OwnerHost, PresentationDispatcher, RuntimeOperation};
 use flui_runtime::presentation::PresentationWindow;
@@ -112,16 +113,16 @@ struct ReceiverAnchor {
 
 impl RenderView for ReceiverAnchor {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMetadata;
+    type RenderObject = Mounted<RenderMetadata>;
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderMetadata::new();
-        render_object.set_behavior(HitTestBehavior::Translucent);
         let target = ctx
             .register_local_payload(Rc::clone(&self.slot) as Rc<dyn std::any::Any>)
             .expect("the runtime's lane is active while mounting");
-        render_object.set_metadata(Some(target));
-        render_object
+        Mounted::new(RenderMetadata::new(
+            Some(HitMetadata::new(target)),
+            HitTestBehavior::Translucent,
+        ))
     }
 
     fn update_render_object(
@@ -129,7 +130,12 @@ impl RenderView for ReceiverAnchor {
         _ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        debug_assert!(render_object.metadata_as::<LocalPayloadTarget>().is_some());
+        debug_assert!(
+            render_object
+                .configuration()
+                .metadata_as::<LocalPayloadTarget>()
+                .is_some()
+        );
         flui_rendering::RenderUpdateImpact::NONE
     }
 
@@ -141,10 +147,14 @@ impl RenderView for ReceiverAnchor {
         // As `DropTarget` does: an unmounted receiver no longer resolves. At the runtime's
         // teardown the lane owner is gone already and answers `OwnerGone`, which is not this
         // test's concern.
-        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().cloned() {
+        if let Some(target) = render_object
+            .configuration()
+            .metadata_as::<LocalPayloadTarget>()
+            .cloned()
+        {
             let _already_withdrawn = ctx.unregister_local_payload(target);
         }
-        render_object.clear_metadata();
+        let _ = render_object.update(&mut RenderMetadata::new(None, HitTestBehavior::Translucent));
     }
 
     flui_view::single_child_view_children!();
@@ -688,6 +698,7 @@ fn a_drop_stays_open_at_the_os_until_its_request_resolves() {
     let (seen, first) = receiver(Some(COPY), true);
     let (_unused, second) = receiver(None, false);
     let world = world(&first, &second, OsDragStart::OnLeavingWindow);
+    world.dnd.hold_answers();
     world
         .dnd
         .start_foreign(
@@ -708,6 +719,7 @@ fn a_drop_stays_open_at_the_os_until_its_request_resolves() {
         1,
         "the request made on entry is outstanding"
     );
+    world.dnd.answer_held();
     let fetch = seen.fetches.borrow_mut().pop().expect("asked for the text");
     assert_eq!(poll_text(fetch), "later");
     let background = world
@@ -722,6 +734,105 @@ fn a_drop_stays_open_at_the_os_until_its_request_resolves() {
         0,
         "the runtime's next turn tells the OS the target is done"
     );
+}
+
+/// The last window closes with a drop its receiver is still taking: the OS hears that the drop is
+/// over, since no turn of the runtime comes after to tell it.
+fn a_drop_still_being_taken_ends_with_the_last_window() {
+    let (seen, first) = receiver(Some(COPY), true);
+    let (_unused, second) = receiver(None, false);
+    let world = world(&first, &second, OsDragStart::OnLeavingWindow);
+    world.dnd.hold_answers();
+    start_foreign(&world);
+    world
+        .dnd
+        .hover(world.first.id(), Point::new(10.0, 10.0))
+        .expect("a session runs");
+    assert_eq!(world.dnd.drop_here().expect("a session runs"), Some(COPY));
+    assert_eq!(seen.fetches.borrow().len(), 1, "asked for the text");
+    world.dispatchers[1]
+        .close(&Effects)
+        .expect("the owner admits the close");
+    assert_eq!(
+        world.dnd.open_offers(),
+        1,
+        "the drop's window is still open"
+    );
+    world.dispatchers[0]
+        .close(&Effects)
+        .expect("the owner admits the close");
+    assert_eq!(world.dnd.open_offers(), 0, "nobody is left to conclude it");
+    assert!(
+        !world.dnd.is_active(),
+        "its source hears that the drag is over"
+    );
+}
+
+/// A move of the first window's item, hovering the second window, whose receiver accepts it.
+fn hovering_the_second_window() -> (World, Rc<Seen>, Rc<DragSession>) {
+    let (_unused, first) = receiver(None, false);
+    let (seen, second) = receiver(Some(MOVE), false);
+    let world = world(&first, &second, OsDragStart::OnLeavingWindow);
+    let session = world.start(
+        vec![DragItem::new().with_value(42_i32)],
+        AllowedActions::within(MOVE),
+    );
+    assert_eq!(world.leave_window(&session), MoveOutcome::Escalating);
+    world
+        .dnd
+        .hover(world.second.id(), Point::new(10.0, 10.0))
+        .expect("a session runs");
+    assert_eq!(events(&seen), ["enter"]);
+    (world, seen, session)
+}
+
+/// A window suspended under a drag takes no input, so its receiver hears of nothing but the end:
+/// the drag leaves it, and a drop over the window is told to the source as failed. The source of a
+/// move would delete an item nobody took otherwise.
+fn a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops() {
+    for dropped in [true, false] {
+        let (world, seen, session) = hovering_the_second_window();
+        let secondary = world.secondary;
+        world.dispatchers[1]
+            .test_callback(
+                Box::new(move |runtime| {
+                    runtime.synchronize_window_snapshot(
+                        secondary,
+                        WindowExecutionState::Suspended,
+                        true,
+                        true,
+                    );
+                }),
+                &Effects,
+            )
+            .expect("the owner admits the callback");
+        if dropped {
+            assert_eq!(world.dnd.drop_here().expect("a session runs"), Some(MOVE));
+            assert_eq!(session.outcome(), Some(DragOutcome::Cancelled));
+        } else {
+            world.dnd.leave();
+            assert_eq!(session.outcome(), None, "the drag goes on");
+        }
+        assert_eq!(events(&seen), ["enter", "left"], "dropped: {dropped}");
+        assert_eq!(world.dnd.open_offers(), 0, "dropped: {dropped}");
+    }
+}
+
+/// A drop waits behind the close of the window it is on, so it finds nothing to take it there: its
+/// source hears that it failed.
+fn a_drop_behind_the_close_of_its_window_is_told_as_failed() {
+    let (world, seen, session) = hovering_the_second_window();
+    let (closing, dnd) = (world.dispatchers[1].clone(), world.dnd.clone());
+    let dropped = Rc::new(Cell::new(None));
+    let inside = Rc::clone(&dropped);
+    world.in_callback(move || {
+        closing.close(&Effects).expect("the owner admits the close");
+        inside.set(dnd.drop_here().ok().flatten());
+    });
+    assert_eq!(dropped.get(), Some(MOVE), "the OS drops on the open window");
+    assert_eq!(events(&seen), ["enter", "left"]);
+    assert_eq!(session.outcome(), Some(DragOutcome::Cancelled));
+    assert_eq!(world.dnd.open_offers(), 0);
 }
 
 /// A drag from another application over the first window, offering text and allowing a copy.
@@ -1303,6 +1414,18 @@ fn drag_and_drop_reaches_the_runtime() {
             (
                 "a_drop_stays_open_at_the_os_until_its_request_resolves",
                 a_drop_stays_open_at_the_os_until_its_request_resolves,
+            ),
+            (
+                "a_drop_still_being_taken_ends_with_the_last_window",
+                a_drop_still_being_taken_ends_with_the_last_window,
+            ),
+            (
+                "a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops",
+                a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops,
+            ),
+            (
+                "a_drop_behind_the_close_of_its_window_is_told_as_failed",
+                a_drop_behind_the_close_of_its_window_is_told_as_failed,
             ),
             (
                 "a_drag_over_a_window_whose_frame_was_withheld_waits_for_the_frame_that_shows_the_tree",

@@ -8,7 +8,7 @@ use flui_rendering::parent_data::SliverSlot;
 use std::{any::TypeId, marker::PhantomData, rc::Rc};
 
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{ElementId, Listenable, RenderId};
+use flui_foundation::{Listenable, RenderId};
 
 use super::{
     arity::ElementArity,
@@ -142,9 +142,10 @@ fn armed_hook_failed(
 /// `create_and_init` runs `create_state` and then `init_state`.
 ///
 /// A panic in either is recorded as an `init_state` panic and resumed. The
-/// half-made state unwinds out of `create_and_init` and is dropped there, and
-/// the signals it created are released: before a state exists its element
-/// owns no other slot, so a retry starts from nothing.
+/// half-made state unwinds out of `create_and_init` and is dropped there and
+/// the signals it created are released: before a state exists its element owns
+/// no other slot, so a retry starts from nothing. What it read stays unmarked,
+/// as a read of the build, and the next build forgets it.
 pub(super) fn first_state<V, A, S>(
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
@@ -157,9 +158,8 @@ where
 {
     let sink_start = lifecycle_sink_len(owner);
     let mut caught = FirstPanic::new();
-    let made = caught.contain(create_and_init);
-    mark_lifecycle_records(owner, sink_start);
-    if let Some(state) = made {
+    if let Some(state) = caught.contain(create_and_init) {
+        mark_lifecycle_records(owner, sink_start);
         return state;
     }
     if let Some(payload) = caught.held() {
@@ -250,7 +250,7 @@ pub(super) fn publish_provided<V, A>(
 {
     super::behavior_commons::begin_reactive_build(core, owner);
     let mut caught = FirstPanic::new();
-    caught.contain(|| publication.publish(owner, provide));
+    caught.contain(|| publication.publish(core.self_id(), owner, provide));
     if caught.is_held() {
         provide_failed(core.state(), owner, TypeId::of::<V>(), caught);
     }
@@ -373,10 +373,9 @@ where
     /// Run this view type's build half and return its OWNED child view(s).
     ///
     /// It runs only the build half (`build_or_recover` / `build_proxy_style`
-    /// producer) and returns the
-    /// owned child views; the reconcile half is run by
-    /// [`BuildOwner::build_scope`](crate::owner::BuildOwner), which feeds the
-    /// returned views to the slab id-reconciler with a fresh `&mut tree`.
+    /// producer) and returns the owned child views, which
+    /// [`BuildOwner::build_scope`](crate::owner::BuildOwner) mounts, or
+    /// matches against the children the element has, with a fresh `&mut tree`.
     /// The element holds no child storage, so this method never touches a
     /// child graph and there is no double-borrow with the slab.
     ///
@@ -494,15 +493,6 @@ where
         None
     }
 
-    /// Mutable variant of [`as_inherited_access`].
-    ///
-    /// [`as_inherited_access`]: ElementBehavior::as_inherited_access
-    fn as_inherited_access_mut(
-        &mut self,
-    ) -> Option<&mut dyn crate::element::InheritedElementAccess> {
-        None
-    }
-
     /// Whether the set of types this behavior publishes changed since the
     /// last call. Only a behavior that runs a `provide` hook answers `true`.
     fn take_provided_scope_stale(&mut self) -> bool {
@@ -524,7 +514,7 @@ where
     }
 
     /// Return the `RenderId` of this behavior's `RenderObject` if it has
-    /// one — i.e. if this is `RenderBehavior<V>` and `on_mount` ran with
+    /// one, i.e. if this is `RenderBehavior<V>` and its first build ran with
     /// a `PipelineOwner` in scope.
     ///
     /// Default returns `None`; only `RenderBehavior<V>` overrides this
@@ -538,12 +528,10 @@ where
     /// Whether this element hosts lazy (sparse) sliver children whose
     /// insert slot is their logical data-source index.
     ///
-    /// Only the lazy-sliver adaptor behaviors answer `true`. The slab reads
-    /// it through [`ElementBase::child_sliver_slot`] to seed the inherited
-    /// slot that [`RenderBehavior::on_mount`] stamps into the child's
-    /// `SliverMultiBoxAdaptorParentData` — the moment the child adopts itself.
-    ///
-    /// [`ElementBase::child_sliver_slot`]: crate::view::ElementBase::child_sliver_slot
+    /// Only the lazy-sliver adaptor behaviors answer `true`. A render object
+    /// created below such a host carries the slot of the host's direct child
+    /// in its `SliverMultiBoxAdaptorParentData` from the moment it attaches
+    /// (`ElementTree::render_place`).
     fn hosts_sparse_children(&self) -> bool {
         false
     }
@@ -764,12 +752,6 @@ macro_rules! publication_hooks {
     () => {
         fn as_inherited_access(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
             self.publication.access()
-        }
-
-        fn as_inherited_access_mut(
-            &mut self,
-        ) -> Option<&mut dyn crate::element::InheritedElementAccess> {
-            self.publication.access_mut()
         }
 
         fn take_provided_scope_stale(&mut self) -> bool {
@@ -1288,8 +1270,8 @@ where
         // changed inherited value via `depend_on` resolves against the real
         // ancestor chain.
         self.apply_pending = true;
-        // A dependency registers during a build, which created the state
-        // first; an element with no state has nothing to notify.
+        // A build whose state did not start may have read what changed; there
+        // is no state to tell.
         let Some(state) = self.state.as_mut() else {
             return;
         };
@@ -1310,7 +1292,8 @@ where
 
 /// Behavior for RenderView elements.
 ///
-/// Manages RenderObject creation, mounting, and RenderTree integration.
+/// Its first build creates the render object and inserts it into the render
+/// tree, every later build updates it, and the unmount removes it.
 #[derive(Debug)]
 pub struct RenderBehavior<V: RenderView> {
     /// The RenderObject ID in RenderTree.
@@ -1341,15 +1324,62 @@ impl<V: RenderView> Default for RenderBehavior<V> {
 }
 
 impl<V: RenderView> RenderBehavior<V> {
+    /// Create the render object and insert it, configured in full by
+    /// `RenderView::create_render_object` (`render_custody::create`).
+    ///
+    /// It runs in the first build of the element that finds no render object,
+    /// which reads the tree as every later build does. The behaviors that wrap
+    /// this one and register something under the render id call it from their
+    /// own first build.
+    pub(crate) fn create<A>(
+        &mut self,
+        core: &ElementCore<V, A>,
+        owner: &mut crate::ElementOwner<'_>,
+    ) where
+        A: ElementArity,
+        flui_rendering::storage::RenderNode:
+            From<Box<dyn flui_rendering::traits::RenderObject<V::Protocol>>>,
+    {
+        let created = super::render_custody::create(&mut self.render_id, core, owner, |ctx| {
+            core.view().create_render_object(ctx)
+        });
+        if let Err(failure) = created {
+            self.unmount_render_object(core, owner);
+            failure.resume();
+        }
+    }
+
+    /// Runs `RenderView::did_unmount_render_object` contained, then removes the
+    /// render object, if there is one (`render_custody::unmount`).
+    fn unmount_render_object<A>(
+        &mut self,
+        core: &ElementCore<V, A>,
+        owner: &mut crate::ElementOwner<'_>,
+    ) where
+        A: ElementArity,
+    {
+        super::render_custody::unmount(
+            &mut self.render_id,
+            core,
+            owner,
+            "RenderBehavior",
+            |ctx, render_object: &mut V::RenderObject| {
+                core.view().did_unmount_render_object(ctx, render_object);
+            },
+        );
+    }
+
     /// Push the current view's configuration onto the live render object
-    /// through `RenderView::update_render_object` (`render_custody::push`).
+    /// through `RenderView::update_render_object` (`render_custody::push_view`).
     ///
     /// It runs from `build_into_views`: a render element that took a new view
     /// (the dispatch marks it dirty, and every update caller schedules a dirty
     /// child) and one an inherited provider notified both reach it, so the hook
-    /// runs once per rebuild. The two behaviors that build their child
-    /// themselves (`LayoutBuilder`, the persistent headers) call it from
-    /// `on_update` instead, with a tree-less context.
+    /// runs once per rebuild. The behaviors that build their child themselves
+    /// (`LayoutBuilder`, the persistent headers) call it from `on_update`
+    /// instead, with a tree-less context. An update that arrives before the
+    /// first build pushes nothing: that build creates the render object from
+    /// the view the element holds then.
     pub(crate) fn push_config<A>(
         &mut self,
         core: &ElementCore<V, A>,
@@ -1357,14 +1387,10 @@ impl<V: RenderView> RenderBehavior<V> {
     ) where
         A: ElementArity,
     {
-        super::render_custody::push(
-            self.render_id,
-            core,
-            owner,
-            |ctx, render_object: &mut V::RenderObject| {
-                core.view().update_render_object(ctx, render_object)
-            },
-        );
+        let Some(render_id) = self.render_id else {
+            return;
+        };
+        super::render_custody::push_view(render_id, core, owner);
     }
 }
 
@@ -1379,12 +1405,11 @@ where
         "RenderObjectElement"
     }
 
-    /// Expose the behavior's `RenderId` (set by `on_mount` once a
-    /// `PipelineOwner` is in scope) so [`BuildContext::find_render_object`]
+    /// Expose the behavior's `RenderId` so [`BuildContext::find_render_object`]
     /// can surface it to the dispatch boundary.
     ///
-    /// Returns `None` until `on_mount` has run with a PipelineOwner, so an
-    /// unmounted render element is never found as an ancestor.
+    /// Returns `None` until the first build has run with a `PipelineOwner`,
+    /// which comes before that of any element below.
     fn render_id(&self) -> Option<flui_foundation::RenderId> {
         self.render_id
     }
@@ -1399,10 +1424,7 @@ where
         }
 
         // Collect the render element's child views, shared as the view holds
-        // them. The RenderObject-attach side-effects already ran in
-        // `on_mount` (they touch the pipeline owner / render tree, not the
-        // element slab); here we only surface the element-child views for
-        // the slab id-reconciler to reconcile in `build_scope`.
+        // them, for `build_scope` to mount or match.
         let mut child_views = crate::view::ChildViews::none();
         if core.view().has_children() {
             core.view().visit_child_views(&mut |child_view| {
@@ -1410,42 +1432,34 @@ where
             });
         }
 
-        // Every rebuild pushes the configuration: a swapped view (`on_update`
-        // pushes nothing) and an inherited-data change both arrive here, with
-        // the tree borrowed so `update_render_object`'s `depend_on` resolves.
-        self.push_config(core, owner);
+        // The first build creates the render object from the view the element
+        // holds then, and every later one pushes the configuration: a swapped
+        // view (`on_update` pushes nothing) and an inherited-data change both
+        // arrive here, with the tree borrowed so `depend_on` resolves in
+        // `create_render_object` and `update_render_object` alike.
+        if self.render_id.is_none() {
+            self.create(core, owner);
+        } else {
+            self.push_config(core, owner);
+        }
 
         finish_render_build(core.state(), self.render_id, child_views.len());
 
         child_views
     }
 
-    fn on_mount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        super::render_custody::mount(&mut self.render_id, core, owner, |ctx| {
-            core.view().create_render_object(ctx)
-        });
-    }
-
-    /// Runs `RenderView::did_unmount_render_object` contained, then removes
-    /// the render object: a panicking hook never skips the removal
-    /// (`render_custody::unmount`). ADR-0048 (the frame transaction boundary)
-    /// is where the accounting for the removal-path seams lives.
+    /// Releases and removes the render object: a panicking hook never skips the
+    /// removal. ADR-0048 (the frame transaction boundary) is where the
+    /// accounting for the removal-path seams lives.
     fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        super::render_custody::unmount(
-            &mut self.render_id,
-            core,
-            owner,
-            "RenderBehavior",
-            |ctx, render_object: &mut V::RenderObject| {
-                core.view().did_unmount_render_object(ctx, render_object);
-            },
-        );
+        self.unmount_render_object(core, owner);
     }
 
     /// A view swap pushes nothing here. The dispatch that swapped the view
     /// marked the element dirty, and every caller of an element update
-    /// schedules a dirty child (the dense and sparse reconcilers, and the
-    /// `GlobalKey` retakes through the reconcile result), so `build_into_views`
+    /// schedules a dirty child (the dense and sparse reconcilers, and what
+    /// inserts a child a `GlobalKey` retake brought: the reconcile through its
+    /// result, a first build at once), so `build_into_views`
     /// runs in the same drain and pushes the configuration once, with the tree
     /// borrowed so that `RenderObjectContext::depend_on` resolves. Pushing a
     /// tree-less configuration here as well would publish a stand-in value
@@ -1458,8 +1472,8 @@ where
 
 /// Whether a render element's build half runs, traced. It names no view type,
 /// so the optimizer may keep one copy of it (ADR-0405 §2).
-fn should_build_render(core: &CoreState, render_id: Option<RenderId>) -> bool {
-    if core.dirty.get() && core.lifecycle.can_build() {
+pub(super) fn should_build_render(core: &CoreState, render_id: Option<RenderId>) -> bool {
+    if core.is_dirty() && core.lifecycle.can_build() {
         tracing::trace!(
             "RenderBehavior::build_into_views START render_id={:?}",
             render_id
@@ -1475,8 +1489,8 @@ fn should_build_render(core: &CoreState, render_id: Option<RenderId>) -> bool {
 }
 
 /// Clears a render element's dirty flag once its build half is complete.
-fn finish_render_build(core: &CoreState, render_id: Option<RenderId>, children: usize) {
-    core.dirty.set(false);
+pub(super) fn finish_render_build(core: &CoreState, render_id: Option<RenderId>, children: usize) {
+    core.clear_dirty();
     tracing::debug!(
         "RenderBehavior::build_into_views completed render_id={:?} children={}",
         render_id,
@@ -1487,23 +1501,14 @@ fn finish_render_build(core: &CoreState, render_id: Option<RenderId>, children: 
 // InheritedBehavior
 // ============================================================================
 
-pub use super::provided::DependentEntry;
-use super::provided::Dependents;
-
 /// Behavior for InheritedView elements.
 ///
-/// Publishes the view itself to the subtree and keeps the ledger of the
-/// elements that read it. Similar to ProxyView but with `update_should_notify`
-/// logic to optimize dependent rebuilds.
+/// Publishes the view itself to the subtree. Similar to ProxyView but with
+/// `update_should_notify` logic to optimize dependent rebuilds.
 ///
-/// # Dependents
-///
-/// Each dependent is recorded with its depth in the element tree and the
-/// provider fields it read ([`FieldSet`](crate::view::FieldSet)). The
-/// depth is captured at `depend_on_inherited` time and used during
-/// `on_view_updated` to call `ElementOwner::schedule_build_for` with a typed
-/// rebuild reason, without an extra tree traversal (the tree is not in scope
-/// at `on_view_updated` time because we only see `ElementCore<V, A>`).
+/// Who reads it, and which of its fields
+/// ([`FieldSet`](crate::view::FieldSet)), is on record in the build owner's
+/// `InheritedDependencies`, which an update that changed a field asks.
 #[derive(Debug)]
 pub struct InheritedBehavior<V: InheritedView> {
     /// Cached data for dependents.
@@ -1518,8 +1523,6 @@ pub struct InheritedBehavior<V: InheritedView> {
     /// the behavior-trait routing — so the behavior shares the core's
     /// allocation of the view, refreshed on every `on_view_updated`.
     view_cache: std::rc::Rc<V>,
-    /// Elements that depend on this InheritedElement.
-    dependents: Dependents,
     /// Marker for view type.
     _phantom: PhantomData<V>,
 }
@@ -1531,7 +1534,6 @@ impl<V: InheritedView> InheritedBehavior<V> {
         Self {
             data: view.data().clone(),
             view_cache: std::rc::Rc::clone(view),
-            dependents: Dependents::default(),
             _phantom: PhantomData,
         }
     }
@@ -1539,13 +1541,6 @@ impl<V: InheritedView> InheritedBehavior<V> {
     /// Get the provided data.
     pub fn data(&self) -> &V::Data {
         &self.data
-    }
-
-    /// What `dependent` is recorded as reading from this provider, if it
-    /// depends on it.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn dependent(&self, dependent: ElementId) -> Option<&DependentEntry> {
-        self.dependents.get(dependent)
     }
 }
 
@@ -1565,46 +1560,6 @@ where
             field: None,
         })
     }
-
-    fn dependent_count(&self) -> usize {
-        self.dependents.len()
-    }
-
-    fn record_dependent(
-        &mut self,
-        _token: crate::context::CrateToken,
-        dependent: ElementId,
-        depth: usize,
-        mask: crate::view::FieldSet,
-    ) {
-        self.dependents.add(dependent, depth, mask);
-    }
-
-    fn record_lifecycle_dependent(
-        &mut self,
-        _token: crate::context::CrateToken,
-        dependent: ElementId,
-        depth: usize,
-        mask: crate::view::FieldSet,
-    ) {
-        self.dependents.add_lifecycle(dependent, depth, mask);
-    }
-
-    fn reset_dependent_mask(&mut self, _token: crate::context::CrateToken, dependent: ElementId) {
-        self.dependents.reset_mask(dependent);
-    }
-
-    fn prune_unread_dependent(
-        &mut self,
-        _token: crate::context::CrateToken,
-        dependent: ElementId,
-    ) -> bool {
-        self.dependents.prune_unread(dependent)
-    }
-
-    fn remove_dependent(&mut self, _token: crate::context::CrateToken, dependent: ElementId) {
-        self.dependents.remove(dependent);
-    }
 }
 
 impl<V, A> ElementBehavior<V, A> for InheritedBehavior<V>
@@ -1617,12 +1572,6 @@ where
     }
 
     fn as_inherited_access(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
-        Some(self)
-    }
-
-    fn as_inherited_access_mut(
-        &mut self,
-    ) -> Option<&mut dyn crate::element::InheritedElementAccess> {
         Some(self)
     }
 
@@ -1655,22 +1604,21 @@ where
         } else {
             tracing::debug!(
                 changed = changed.bits(),
-                "InheritedBehavior::on_view_updated notifying dependents of {} candidates",
-                self.dependents.len()
+                "InheritedBehavior::on_view_updated notifying dependents",
             );
-            self.dependents.notify(changed, owner);
+            if let Some(provider) = core.self_id() {
+                owner.notify_dependents(provider, changed);
+            }
         }
     }
 
     fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        // Release the reverse half before dropping the provider's forward
-        // notification map. Normal subtree teardown already removed every
-        // dependent during its own lifecycle transition; this also covers a
-        // provider being torn down independently and keeps the two indexes
-        // symmetric.
-        let count = self.dependents.len();
-        self.dependents.release(core.self_id(), owner);
-        tracing::debug!("InheritedBehavior::on_unmount cleared {} dependents", count);
+        // A subtree's teardown removes the dependents first; a provider torn
+        // down on its own still has them.
+        if let Some(provider) = core.self_id() {
+            let count = owner.inherited_dependencies.release_provider(provider);
+            tracing::debug!("InheritedBehavior::on_unmount cleared {} dependents", count);
+        }
     }
 }
 
@@ -1780,12 +1728,6 @@ where
 
     fn as_inherited_access(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
         <StatefulBehavior<V> as ElementBehavior<V, A>>::as_inherited_access(&self.stateful)
-    }
-
-    fn as_inherited_access_mut(
-        &mut self,
-    ) -> Option<&mut dyn crate::element::InheritedElementAccess> {
-        <StatefulBehavior<V> as ElementBehavior<V, A>>::as_inherited_access_mut(&mut self.stateful)
     }
 
     fn take_provided_scope_stale(&mut self) -> bool {

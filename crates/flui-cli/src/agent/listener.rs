@@ -1,15 +1,14 @@
-//! The endpoints this command serves itself, private to the current user: the relay that
-//! carries a page's agent ([`super::browser::relay`]) and `flui run`'s run endpoint
-//! (`app.reload`, ADR-0401). Both poll their clients through [`PolledStream`], which reads and
+//! The endpoints this command serves itself, private to the current user: the relay that carries a
+//! page's agent ([`super::browser::relay`]), and what [`super::serving`] answers (`flui run`'s run
+//! endpoint and a drive session). All poll their clients through [`PolledStream`], which reads and
 //! writes a Windows named pipe as a Unix socket reads and writes.
 
 use std::io;
 
+use flui_driver::local_name;
 use flui_protocol::endpoint::PolledStream;
 use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::{Listener, ListenerNonblockingMode, ListenerOptions, Stream};
-
-use super::client::name;
 
 /// `stream`, a client of an endpoint this command serves or a test's client of one, polled.
 ///
@@ -111,7 +110,7 @@ pub(crate) fn bind(endpoint: &str) -> io::Result<Listener> {
         return Err(refused());
     }
     let options = ListenerOptions::new()
-        .name(name(endpoint)?)
+        .name(local_name(endpoint)?)
         .nonblocking(ListenerNonblockingMode::Both);
     #[cfg(any(target_os = "android", target_os = "freebsd", target_os = "linux"))]
     let options = {
@@ -164,7 +163,7 @@ pub(crate) fn bind(endpoint: &str) -> io::Result<Listener> {
 
     let descriptor = current_user_security_descriptor()?;
     ListenerOptions::new()
-        .name(name(endpoint)?)
+        .name(local_name(endpoint)?)
         .nonblocking(ListenerNonblockingMode::Both)
         .security_descriptor(descriptor)
         .create_sync()
@@ -275,8 +274,9 @@ mod tests {
     use interprocess::local_socket::traits::{Listener as _, Stream as _};
     use interprocess::local_socket::{Listener, Stream};
 
+    use flui_driver::local_name;
+
     use super::{DirSnapshot, SocketSnapshot, bind, polled, post_bind_valid};
-    use crate::agent::client::name;
     use crate::testing::until_ready;
 
     /// How long a test waits for the other end.
@@ -287,7 +287,7 @@ mod tests {
     fn connected() -> (tempfile::TempDir, Listener, Stream, PolledStream<Stream>) {
         let (dir, address) = crate::agent::private_endpoint("polled").expect("an endpoint");
         let listener = bind(&address).expect("bind");
-        let client = Stream::connect(name(&address).expect("a name")).expect("connect");
+        let client = Stream::connect(local_name(&address).expect("a name")).expect("connect");
         let served = until_ready(WAIT, "accepted client", || listener.accept()).expect("accept");
         (dir, listener, client, polled(served).expect("non-blocking"))
     }
