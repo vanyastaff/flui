@@ -182,6 +182,7 @@ method, can separate a chip from its position?
   an ellipsis cuts and in a field of many lines too.
 
 ## Considered options
+
 1. Span children are inline spans; a measured placeholder is the paragraph's child at its
    ordinal and a Parley inline box whose size is edited in place; a field's value is one type
    holding the text and a list of placeholder positions, each with its id and the content the
@@ -189,7 +190,6 @@ method, can separate a chip from its position?
    value is changed by a range replace and an insert. A replace is narrowed to the stretch of
    its range that the text changes, and a stretch that brings as many U+FFFC as it held leaves
    each of them what it was.
-   was.
 2. Flutter's form: the widget inside the span, the children extracted by a walk, the
    dimensions and the boxes as lists zipped at each reader, a nullable offset per child, and a
    field whose value is a string beside spans the application builds.
@@ -242,10 +242,10 @@ paragraph holds its whole text, so a box is a unit of the cut like a cluster (AD
 text with a box keeps Parley's layout and is never a label (ADR-0533). A field of many lines
 takes its boxes block by block (ADR-0492), and its value is shared and copied on a write as
 its text is (ADR-0492 §6). The children are laid out by one sequence, which is one body under
-ADR-0521. The field's history restores a chip with its id and its content. §9 takes the range replace and the
-one type from the value option 7 describes and reverses its rule for a U+FFFC a write brings;
-"What acceptance writes, and what each change rewrites" lists the spec text that reversal
-rewrites.
+ADR-0521. The field's history restores a chip with its id and its content. §9 takes the range
+replace and the one type from the value option 7 describes and reverses its rule for a U+FFFC
+a write brings; "What acceptance writes, and what each change rewrites" lists the spec text
+that reversal rewrites.
 
 ### Targets
 
@@ -264,7 +264,7 @@ the lines of a text it has shaped (`testing.rs:103`).
 | A placeholder in the text | one position: one scalar, one UTF-16 unit, one grapheme, one caret stop, one deletion | `a_placeholder_takes_one_text_position`, `an_object_replacement_character_is_a_grapheme_and_a_word_of_its_own`, `harness_editable_backspace_removes_an_inline_child_whole` |
 | A mark beside a chip | a comma, a full stop and a closing bracket stay on the chip's line and an opening bracket stays with the chip after it, as beside a word (Parley's builder allows a break on both sides of a box) | `a_box_keeps_the_punctuation_beside_it_on_its_line`, one row for each of the four marks, and `a_line_breaks_beside_an_object_replacement_character_as_uax_14_says` |
 | An edit of a value that holds no placeholder | the allocations of the same edit of a `SharedText` on `main` (`shared_text.rs:19`): none where no other holder keeps the older text, one copy of the text where one does | `an_edit_of_a_value_without_placeholders_allocates_as_shared_text_does`, under `CountingAllocator` |
-| An edit of a value that holds placeholders | none beyond the text's where no other holder keeps the older value; one more where one does, the copy of the list | `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`, under `CountingAllocator` |
+| An edit of a value that holds placeholders | none beyond the text's where no other holder keeps the older value; one more where one does, the copy of the list, which shares each content; `insert_placeholder` allocates once, for the content it is given | `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`, under `CountingAllocator` |
 | A key typed in a long field | the counts of `main`: the narrowing of a write reads its range and its text, never the rest of the value | `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` (`crates/flui-widgets/tests/perf/long_field.rs:76`), with unchanged baselines |
 | A write that hands a chip's character back | the chip kept with its id, and the store's text equal to the text written, whether the write is a range replace, a whole `set_text`, a set by assistive technology or a session's | `a_write_that_hands_a_chips_character_back_keeps_the_chip` (one table: the same text, another text around the character, a `set_text` of the value less one chip, the same set through the semantics action, and each through an input session) |
 | What an application writes | `text.widget(Chip::new("Ada"))` inside the span it styles or links (`styled`, `nested`), and `controller.insert_placeholder(Recipient { name, address })` for a chip in a field, whose data and whose child are that one value: no table keyed by an id, and no list to keep in step | `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text`, `a_field_builds_one_inline_child_per_placeholder_in_its_value`, `a_placeholders_content_is_read_back_from_the_value` |
@@ -1296,10 +1296,12 @@ nothing, and an edit copies the text once when another holder keeps the older ve
 rule: its `replace` (`:19`) is `EditingText::replace`, and it copies the text and the list
 when another holder shares them. The holders are the ones of `main`: `ControllerInner.text`
 (`controller.rs:144`), `SessionWrite.text` (`:199`), the history's text
-(`edit_history.rs:36`), `Doc.text` (`text_store.rs:112`) in a session's working copy, the
-`original` it is compared with (`:596`), the record of what was last reported (`:226`) and the
-snapshot a publication freezes (`:123`), the change owed to `on_changed` (`:791`) and the
-field view's text (`field_view.rs:32`). `EditingSnapshot` is the handle's public face.
+(`edit_history.rs:36`), `Doc.text` (`text_store.rs:112`) in the documents the store keeps,
+which are the `original` a lock opened with (`:596`), the record of what was last reported
+(`:226`) and the snapshot a publication freezes (`:123`), the change owed to `on_changed`
+(`:791`) and the field view's text (`field_view.rs:32`). A lock's working copy (`:599`) is
+the text alone until the lock is released (below). `EditingSnapshot` is the handle's public
+face.
 
 The controller's writes are the ones of `main`, each a `replace` of a range: the selection's
 deletion and replacement (`controller.rs:69`, `:79`), an insertion (`:640`, `:659`), and
@@ -1309,9 +1311,9 @@ range, so §9 narrows it. With the text the value already holds it stays the no-
 and the store makes one `EditingText::replace` of the writes of a lock that touch (below), so
 a placeholder outside what a session wrote keeps its id through the session and through the
 write-back (`write_session`, `controller.rs:1139`, the assignment at `:1151`), and one inside
-it stays or goes by §9 for that replace. A journal replay
-restores a document by one replace of the whole range
-(`crates/flui-native/src/journal/store.rs:474`), which §9 narrows the same way.
+it stays or goes by §9 for that replace. A journal replay restores a document by one replace
+of the whole range (`crates/flui-native/src/journal/store.rs:474`), which §9 narrows the same
+way.
 
 ```rust
 impl TextEditingController {
@@ -1355,13 +1357,13 @@ contents, so an undo of a deletion puts a chip back under the id it had and with
 it had: the child keyed by that id is the chip the user removed, and what it stands for was
 never anywhere else. Putting a stretch back is a writer of its own beside `replace`, private
 to the crate: the placeholders it restores were removed from this value by the step it
-reverses, so no id is in the value twice. A step is
-found by comparing two values (`Step::between`, `:132`), and its ends are where the text and
-the ids both agree, where they are where the text agrees today. Of three adjacent chips with
-the second deleted, the first chip agrees from the start and the third from the end, so the
-step holds the second chip alone and its undo puts that id back between the other two. The
-text alone agrees over both characters that are left and would place the removal by the
-selection (`:133` to `:139`). A change of ids alone is a step for the same reason.
+reverses, so no id is in the value twice. A step is found by comparing two values
+(`Step::between`, `:132`), and its ends are where the text and the ids both agree, where
+they are where the text agrees today. Of three adjacent chips with the second deleted, the
+first chip agrees from the start and the third from the end, so the step holds the second
+chip alone and its undo puts that id back between the other two. The text alone agrees over
+both characters that are left and would place the removal by the selection (`:133` to
+`:139`). A change of ids alone is a step for the same reason.
 
 **What the history keeps alive, and its bound.** A content lives as long as a step holds it.
 The history keeps at most 1000 steps and a megabyte of their text, the newest step aside
@@ -1427,12 +1429,11 @@ struct Replaced { /* private */ }
 `Doc::replace` (`text_store.rs:193`) writes the working copy's text, as today, and records
 its range in `Replaced`: a write whose range overlaps or abuts a recorded stretch widens that
 stretch, and a write that touches none adds one. During the lock the working copy is text,
-which is all a platform reads of it. When the lock is released the store applies each stretch,
-the last first so that the offsets of the others hold,
-to the original value as one `EditingText::replace`, whose text is what the working copy
-holds there, and the value that leaves is what is compared with the original and written
-back. Identity is so decided once for each place a session wrote, when what the session made
-of it is known.
+which is all a platform reads of it. When the lock is released the store applies each
+stretch, the last first so that the offsets of the others hold, to the original value as one
+`EditingText::replace`, whose text is what the working copy holds there, and the value that
+leaves is what is compared with the original and written back. Identity is so decided once
+for each place a session wrote, when what the session made of it is known.
 
 - A `done` that deletes around the cursor over a chip and commits the chip's character again
   is one replace that hands the character back, and keeps the chip. The Linux host's `apply`
@@ -1645,7 +1646,7 @@ content. ADR-0287 and ADR-0323 are followed as they stand (§9, §12).
 | W14, the value (`:1170` to `:1174`), `tasks.md`, the record's task (`:281`) and the field task (`:335`) | one `PlaceholderId` per U+FFFC in order; ids from the controller's own `IdMint`; `replace` removes U+FFFC from the incoming text | the position list, the module's process mint, §9's three steps, and `insert_placeholder(at, content)`, which records the content the placeholder stands for beside its id |
 | W14, who builds the spans (`:1185` to `:1187`) and `tasks.md`, the field task (`:338` to `:339`, `:345`) | the field asks an inline-child builder for the child of each `PlaceholderId` | the child is built by the placeholder's content, which the value holds (§9, §11): the field takes no builder |
 | W14, the holders (`:1176` to `:1184`) | the controller's text and the session's document are `String`s; `insert_str`, `insert_str_at`, `set_text` and `backspace` become calls of `replace` | the holders share one handle (§10), and the writes of `main` are range replaces already |
-| W14, the history (`:1191`) | "The undo history keeps text alone today; it restores values then" | it restores values: a step holds the ids of its stretches (§10) |
+| W14, the history (`:1191`) | "The undo history keeps text alone today; it restores values then" | it restores values: a step holds the placeholders of its stretches, with their ids and contents (§10) |
 | W14, the rejected alternative (`:1202`) | a session write is the whole value | corrected as in decision 18 |
 | `tasks.md`, the painting task's tests (`:305`) | `a_truncated_placeholder_has_no_box_and_a_later_one_keeps_its_own` | `a_hidden_placeholder_has_no_rect_and_the_others_keep_theirs` and `a_measured_placeholder_after_a_fixed_one_is_found_at_its_own_ordinal` |
 
@@ -2248,18 +2249,18 @@ Each change carries its `changelog.d` fragment (§8).
   Flutter's selection of a paragraph with widgets was read in the three places §6 cites and
   not run.
 - Not run: `Middle` through Parley's shift, a box under a justified right-to-left line, a line
-  wrapped beside a box under the override of §3 with a font, a box
-  as a unit of a start or a middle ellipsis, the content widths read after an edited box, the
-  walk of §6 with a region among the children, and a chip's node under a field's. The rows of
-  "Confirmation" settle each; a row that fails for a cause in Parley is reported upstream and
-  listed in `docs/gaps.md`, not worked around with a second placement pass.
+  wrapped beside a box under the override of §3 with a font, a box as a unit of a start or a
+  middle ellipsis, the content widths read after an edited box, the walk of §6 with a region
+  among the children, and a chip's node under a field's. The rows of "Confirmation" settle
+  each; a row that fails for a cause in Parley is reported upstream and listed in
+  `docs/gaps.md`, not worked around with a second placement pass.
 - Not known until a device run: whether an input method removes a chip's character under one
   lock and writes it back under a later one. The store reads one lock (§10), so that chip
   returns as a character and the field's undo restores it; the remedy without an undo is an
   origin that carries ids (§10). Also not known: whether a text service under TSF splits one
-  edit over two locks, which undo a chord reaches in a browser (§10), what each
-  host's screen reader speaks at the U+FFFC of a field's value, and whether one that sets the
-  value writes the character back. All are rows the field change owes
+  edit over two locks, which undo a chord reaches in a browser (§10), what each host's
+  screen reader speaks at the U+FFFC of a field's value, and whether one that sets the value
+  writes the character back. All are rows the field change owes
   (`crates/flui-native/platform-parity.toml`).
 - The text family's move to ADR-0521's form and the paragraph change are two changes whose
   order this record does not fix. §5 states what each form holds, and the tests of
