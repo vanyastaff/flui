@@ -1,7 +1,9 @@
 # ADR-0418: State two threads share is a `CrossThreadMutex`
 
-- **Status:** Accepted (2026-12-08)
+- **Status:** Implemented (2026-12-25)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-25: every crate has moved, so §3 and §4 state the finished rule, and clippy lists the
+  calls that take a std guard beside the lock types (§4)
 - **Supersedes:** [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) §1, §3
   and §4 and its Confirmation only (the choice of `parking_lot`'s types
   at each site: a FLUI crate locks through `flui_foundation::sync`, which wraps them; that no
@@ -125,7 +127,7 @@ holds it for each crate as soon as that crate moves.
   trybuild) and the `const` size assertions in `crates/flui-foundation/src/sync.rs`.
 - `cargo deny check bans` (CI's `deps` job) refuses `parking_lot` in every other FLUI crate, and clippy's
   `disallowed_types` refuses std's locks in each target it builds.
-- AGENTS.md "Current forms" names `CrossThreadMutex` in its "Use" column and a raw lock in "Not".
+- `docs/agents/rust.md` "Current forms" names `CrossThreadMutex` in its "Use" column and a raw lock in "Not".
 
 ## Pros and cons of the options
 

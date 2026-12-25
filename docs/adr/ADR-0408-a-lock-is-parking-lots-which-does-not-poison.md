@@ -91,10 +91,12 @@ application, and no new public type.
 
 ### Confirmation
 
-- clippy's `disallowed-types` refuses std's `Mutex`, `RwLock` and `Condvar` by name, in tests as
-  well, and its `disallowed-methods` the calls that take their guards in production code, where the
-  type is not written; `deny.toml` refuses `parking_lot` outside `flui-foundation` (ADR-0418 §3
-  and §4).
+- clippy's `disallowed-methods` lists `std::sync::Mutex::lock`, `try_lock`,
+  `std::sync::RwLock::read`, `write`, `try_read`, `try_write` and `std::sync::Condvar::wait`, so
+  the workspace gate (`cargo clippy --workspace --all-targets -- -D warnings`) refuses a std lock
+  in production code.
+  Test code is exempt from that lint at its crate root (ADR-0303 §5): no std lock is left there,
+  and a reader of the review before a merge holds the rule in tests.
 - AGENTS.md "Current forms" names `parking_lot` in its "Use" column and the std lock in "Not".
 
 ## Pros and cons of the options
