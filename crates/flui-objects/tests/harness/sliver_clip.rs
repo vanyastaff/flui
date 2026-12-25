@@ -31,13 +31,13 @@ use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node, inspect, seam
 use flui_rendering::traits::RenderSliver;
 use flui_rendering::view::ScrollPosition;
 
-use super::labelled;
 use super::sliver_testing::{
     AXES, CROSS, Degraded, EndlessSliver, FailingBox, Failure, Flip, MAIN, SERVED_AT,
     SERVED_EXTENT, UnboundedCrossAxisSliver, at, degraded_child_run, filler, fixed,
     flipped_child_runs, frame, hits, layout_line, physical, served_from_another_offset, sized,
     viewport,
 };
+use super::{annotated, labelled};
 
 /// The extent of the pinned header before the clip.
 const HEADER: f64 = 30.0;
@@ -61,7 +61,7 @@ fn header(axis: AxisDirection) -> TreeNode {
 /// long and `cross` across, labelled `content` for hits.
 fn content(axis: AxisDirection, main: f64, cross: f64) -> TreeNode {
     let size = sized(axis, main, cross);
-    box_node(
+    annotated(
         RenderSemanticsAnnotations::from_configuration(labelled("content")).with_container(true),
     )
     .child(
@@ -894,7 +894,7 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
                     0.0,
                     [sliver_node(node).label("clip").child(
                         sliver_node(RenderSliverToBoxAdapter::new()).child(
-                            box_node(
+                            annotated(
                                 RenderSemanticsAnnotations::from_configuration(labelled("failing"))
                                     .with_container(true),
                             )

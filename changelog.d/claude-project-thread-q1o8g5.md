@@ -25,6 +25,11 @@
 - **`flui-rendering`**: `layout::SubtreeAnchor` and the hook `identity`: a node of a configuration
   that names an anchor is named there while it is mounted. The hook `bounds_no_hits` is for a wrapper
   that sets no bound on the hits of its child.
+- **`flui-rendering`**: `layout::Watched`, an object a configuration listens to while its node is
+  mounted, alone in a field, in an `Option` or in a `Vec`: a change it tells of marks what
+  `#[affects(..)]` of the field names, and an update keeps the subscription of a source that stays.
+  `layout::Source` is what can be watched.
+- **`flui-foundation`**: `ChangeNotifier::is_same`, whether two notifiers are clones of one.
 - **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to
   an application's own shape.
 - **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
@@ -93,6 +98,10 @@
   `pointer_mut` and `mouse_mut`.
 - **`flui-objects`**: `RenderSubtreeAnchor` is a configuration and serves a sliver tree as well: its
   setter and its `Default` are gone.
+- **`flui-objects`**: `RenderSemanticsAnnotations` is a configuration: `with_custom_actions`,
+  `with_refresh_sources`, `with_scroll_source` and `with_action_route` stand in place of its setters,
+  and `RenderInteractive::set_semantics` takes the next part whole, in place of `semantics_mut`, and
+  answers the impact alone. A new refresh source describes the node again.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
   `Oval`.
 - **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and

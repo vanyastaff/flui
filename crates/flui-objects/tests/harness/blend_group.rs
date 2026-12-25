@@ -18,7 +18,7 @@ use flui_rendering::testing::{
 };
 use flui_rendering::traits::PaintOpacity;
 
-use super::{StepFlowDelegate, announced_labels, labelled};
+use super::{StepFlowDelegate, annotated, announced_labels, labelled};
 
 fn child() -> TreeNode {
     box_node(RenderColoredBox::red(40.0, 30.0)).label("child")
@@ -58,7 +58,7 @@ fn published(run: &FrameRun) -> Vec<String> {
 
 /// `node` published under `label`.
 fn named(label: &'static str, node: TreeNode) -> TreeNode {
-    box_node(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
+    annotated(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
         .child(node)
 }
 

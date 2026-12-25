@@ -1885,7 +1885,7 @@ pub(crate) fn a_detached_mount_advertises_no_actions() {
     let render = host()
         .on_click(|_ctx| {})
         .create_render_object(&flui_view::RenderObjectContext::detached());
-    let configuration = render.configuration();
+    let configuration = render.configuration().configuration();
     assert!(
         configuration.label().is_some(),
         "the detached node still carries its own configuration"
@@ -1903,8 +1903,8 @@ fn mounted_configuration(laid: &LaidOut) -> flui_semantics::SemanticsConfigurati
     };
     laid.pipeline_owner().with(|owner| {
         owner
-            .render_object::<flui_objects::RenderSemanticsAnnotations>(id)
-            .map(|render| render.configuration().clone())
+            .render_object::<flui_rendering::layout::Mounted<flui_objects::RenderSemanticsAnnotations>>(id)
+            .map(|render| render.configuration().configuration().clone())
             .expect("the wrapper is a RenderSemanticsAnnotations")
     })
 }

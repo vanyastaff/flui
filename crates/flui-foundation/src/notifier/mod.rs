@@ -195,6 +195,13 @@ impl ChangeNotifier {
         self.inner.is_disposed()
     }
 
+    /// Whether `other` is this notifier or a clone of it: one storage, whose
+    /// listeners hear the same notifications.
+    #[must_use]
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.inner.is_same(&other.inner)
+    }
+
     /// Discards listeners and marks this notifier as disposed.
     ///
     /// After this is called, the notifier is not in a usable state:

@@ -42,8 +42,7 @@ use flui_view::ConfiguredView as _;
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 use flui_view::{
-    Provided, RenderObjectContext, RenderView, RenderViewState, StatefulRenderView,
-    impl_stateful_render_view,
+    Provided, RenderObjectContext, RenderViewState, StatefulRenderView, impl_stateful_render_view,
 };
 use smallvec::SmallVec;
 
@@ -1088,7 +1087,7 @@ impl StatefulRenderView for InteractiveNode {
         if let Some(part) = render_object.mouse() {
             super::mouse_region::release_part(ctx, part);
         }
-        if let Some(part) = render_object.semantics_mut() {
+        if let Some(part) = render_object.semantics() {
             crate::semantics::release_part(ctx, part);
         }
     }
@@ -1212,23 +1211,12 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
             .collects_semantics()
             .then(|| self.semantics(view))
             .flatten();
-        match (semantics, render_object.semantics_mut()) {
-            (Some(semantics), Some(part)) => {
-                impact |= RenderView::update_render_object(&semantics, ctx, part);
-            }
-            (Some(semantics), None) => {
-                let part = RenderView::create_render_object(&semantics, ctx);
-                impact |= render_object.set_semantics(Some(part)).1;
-            }
-            (None, Some(_)) => {
-                let (previous, removed) = render_object.set_semantics(None);
-                if let Some(mut previous) = previous {
-                    crate::semantics::release_part(ctx, &mut previous);
-                }
-                impact |= removed;
-            }
-            (None, None) => {}
+        let shown = render_object.semantics();
+        let next = semantics.map(|semantics| semantics.configure(ctx, shown));
+        if let (None, Some(part)) = (&next, shown) {
+            crate::semantics::release_part(ctx, part);
         }
+        impact |= render_object.set_semantics(next);
         // The mouse part exists for a reader of `Hovered`, while the control
         // can be operated: a disabled control, or one with no press, tracks
         // no pointer (ADR-0322 §2). It exists too for a cursor the control

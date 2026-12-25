@@ -37,7 +37,7 @@ use flui_rendering::traits::{RenderBox, RenderSliver};
 use flui_rendering::view::{ScrollDirection, ScrollPosition};
 use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
 
-use super::{RenderTestBox, labelled};
+use super::{RenderTestBox, annotated, labelled};
 
 const AXES: [AxisDirection; 4] = [
     AxisDirection::TopToBottom,
@@ -351,7 +351,7 @@ pub(super) fn harness_pinned_header_taller_than_the_viewport_stays_finite() {
 /// A semantics container labelled `label` over a colored box `main` long,
 /// the box labelled `label` too.
 fn seen(axis: AxisDirection, main: f64, label: &'static str) -> TreeNode {
-    box_node(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
+    annotated(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
         .child(leaf(axis, main, label))
 }
 

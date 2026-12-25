@@ -401,7 +401,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderSubtreeAnchor::new(SubtreeAnchor::new()))).child(leaf())
     }),
     ("RenderSemanticsAnnotations", || {
-        box_node(
+        super::annotated(
             RenderSemanticsAnnotations::from_configuration(super::labelled("label"))
                 .with_container(true),
         )
@@ -1154,7 +1154,7 @@ fn an_annotation_describes_what_it_annotates() {
         Annotated::new(
             "RenderSemanticsAnnotations",
             || {
-                box_node(RenderSemanticsAnnotations::from_configuration(
+                super::annotated(RenderSemanticsAnnotations::from_configuration(
                     super::labelled("Save"),
                 ))
                 .child(leaf())
@@ -1166,16 +1166,15 @@ fn an_annotation_describes_what_it_annotates() {
             || {
                 let mut route = SemanticsConfiguration::new();
                 route.set_scopes_route(true);
-                box_node(RenderSemanticsAnnotations::from_configuration(route)).child(leaf())
+                super::annotated(RenderSemanticsAnnotations::from_configuration(route))
+                    .child(leaf())
             },
             "scopes_route=true",
         ),
         Annotated::new(
             "RenderSemanticsAnnotations",
             || {
-                let mut annotations =
-                    RenderSemanticsAnnotations::from_configuration(SemanticsConfiguration::new());
-                let _ = annotations.set_custom_actions(
+                let annotations = RenderSemanticsAnnotations::default().with_custom_actions(
                     0,
                     vec![GatedCustomAction::new(
                         "Archive",
@@ -1183,7 +1182,7 @@ fn an_annotation_describes_what_it_annotates() {
                         None,
                     )],
                 );
-                box_node(annotations).child(leaf())
+                super::annotated(annotations).child(leaf())
             },
             "gated_custom_actions=[\"Archive\"]",
         ),

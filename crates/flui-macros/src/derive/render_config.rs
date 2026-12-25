@@ -14,7 +14,8 @@ use syn::ext::IdentExt;
 use syn::visit::Visit;
 use syn::{
     Attribute, Data, DeriveInput, Field, GenericParam, Ident, Member,
-    ParenthesizedGenericArguments, Path, TypeFnPtr, parse_quote, spanned::Spanned,
+    ParenthesizedGenericArguments, Path, PathSegment, Type, TypeFnPtr, parse_quote,
+    spanned::Spanned,
 };
 
 use super::attribute::{is_named, named, parse_entries, refuse_unread};
@@ -61,6 +62,8 @@ const CELL_MODULES: [&str; 4] = ["atomic", "cell", "parking_lot", "sync"];
 enum Affects {
     /// The `RenderUpdateImpact` constant of this name, for a field that differs.
     Constant(&'static str),
+    /// The same, at each change that a `Watched` source of the field tells of too.
+    Watched(&'static str),
     /// What this function answers for the shown and the next value.
     By(Path),
 }
@@ -110,10 +113,29 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let this = receiver();
     let next = local("next");
     let impact = local("impact");
+    let visit = local("visit");
     let mut updates = Vec::with_capacity(fields.len());
+    let mut visits = Vec::new();
     for (ty, affects, member) in fields {
         let swap = quote! { ::core::mem::swap(&mut #this.#member, &mut #next.#member); };
         updates.push(match affects {
+            Affects::Watched(constant) => {
+                let constant = Ident::new(constant, proc_macro2::Span::call_site());
+                // Spanned at the field's type: a field that holds sources in another way is
+                // reported there.
+                let watches = quote_spanned! {ty.span()=>
+                    <#ty as #rendering::layout::Watches>
+                };
+                visits.push(quote! {
+                    #visit(&mut #this.#member, #rendering::RenderUpdateImpact::#constant);
+                });
+                quote! {
+                    if #watches::hand_over(&mut #this.#member, &mut #next.#member) {
+                        #swap
+                        #impact |= #rendering::RenderUpdateImpact::#constant;
+                    }
+                }
+            }
             Affects::Constant(constant) => {
                 if mentions_param(ty, &type_params) {
                     where_clause
@@ -156,12 +178,29 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     };
 
+    // A type that listens to nothing keeps the empty method of the trait.
+    let visit_watched = (!visits.is_empty()).then(|| {
+        quote! {
+            fn visit_watched(
+                &mut self,
+                #visit: &mut dyn ::core::ops::FnMut(
+                    &mut dyn #rendering::layout::Watches,
+                    #rendering::RenderUpdateImpact,
+                ),
+            ) {
+                #(#visits)*
+            }
+        }
+    });
+
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #rendering::layout::RenderConfig for #name #ty_generics #where_clause {
             fn update(&mut self, #next: &mut Self) -> #rendering::RenderUpdateImpact {
                 #body
             }
+
+            #visit_watched
         }
     })
 }
@@ -228,7 +267,45 @@ fn field_effect(field: &Field, member: &Member, refusals: &mut Refusals) -> Opti
         ));
         return None;
     }
-    given.pop().map(|(affects, _)| affects)
+    let (affects, attr) = given.pop()?;
+    if !names_watched(&field.ty) {
+        return Some(affects);
+    }
+    match affects {
+        Affects::Constant(constant) if constant != "NONE" => Some(Affects::Watched(constant)),
+        _ => {
+            refusals.push(syn::Error::new_spanned(
+                attr,
+                format!(
+                    "field `{name}` is watched: a change its source tells of has one mark, \
+                     `layout`, `paint`, `layer` or `semantics`"
+                ),
+            ));
+            None
+        }
+    }
+}
+
+/// Whether a written type is a `Watched`, or an `Option`, a `Vec` or another type of them.
+fn names_watched(ty: &Type) -> bool {
+    struct Names(bool);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_path_segment(&mut self, segment: &'ast PathSegment) {
+            self.0 |= segment.ident == "Watched";
+            syn::visit::visit_path_segment(self, segment);
+        }
+
+        fn visit_type_fn_ptr(&mut self, _: &'ast TypeFnPtr) {}
+
+        fn visit_parenthesized_generic_arguments(
+            &mut self,
+            _: &'ast ParenthesizedGenericArguments,
+        ) {
+        }
+    }
+    let mut names = Names(false);
+    names.visit_type(ty);
+    names.0
 }
 
 /// Refuses a field whose written type names a cell or a lock.
@@ -275,7 +352,7 @@ impl<'ast> Visit<'ast> for NamesCell<'ast> {
 
 #[cfg(test)]
 mod tests {
-    use syn::{Type, parse_quote};
+    use syn::parse_quote;
 
     use super::*;
     use crate::refusals::assert_refused;
@@ -354,6 +431,29 @@ mod tests {
             let input: DeriveInput = parse_quote! { struct S(#[affects(paint)] #ty); };
             // Accepted, it goes on to look for the runtime crate, which is not there.
             assert_refused(expand(&input), &["a direct `flui-rendering` dependency"]);
+        }
+    }
+
+    #[test]
+    fn a_watched_field_says_what_a_change_of_its_source_marks() {
+        for written in [
+            parse_quote!(Watched<ChangeNotifier>),
+            parse_quote!(Option<layout::Watched<ChangeNotifier>>),
+            parse_quote!(Vec<Watched<ChangeNotifier>>),
+        ] {
+            let ty: Type = written;
+            let input: DeriveInput = parse_quote! {
+                struct S {
+                    #[affects(none)]
+                    silent: #ty,
+                    #[affects(by = change)]
+                    asked: #ty,
+                }
+            };
+            assert_refused(
+                expand(&input),
+                &["field `silent` is watched", "field `asked` is watched"],
+            );
         }
     }
 

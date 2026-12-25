@@ -24,6 +24,7 @@ use flui_platform::TargetPlatform;
 use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
 use flui_protocol::tree::Node;
 use flui_protocol::wire::{ActionName, Role};
+use flui_rendering::layout::Mounted;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
@@ -201,8 +202,12 @@ fn a_barrier_that_is_not_dismissible_offers_no_action() {
     assert_eq!(invocable(&mut t), Vec::<Option<String>>::new());
     let keyed = t
         .frame()
-        .read_all::<RenderSemanticsAnnotations, bool>(|annotations| {
-            annotations.configuration().sort_key().is_some()
+        .read_all::<Mounted<RenderSemanticsAnnotations>, bool>(|annotations| {
+            annotations
+                .configuration()
+                .configuration()
+                .sort_key()
+                .is_some()
         })
         .into_iter()
         .filter(|(_, keyed)| *keyed)

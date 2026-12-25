@@ -174,7 +174,7 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-            self.mount(handle.id());
+            self.mount(handle);
         }
 
         fn detach(&mut self) {

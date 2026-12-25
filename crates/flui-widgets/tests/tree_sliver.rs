@@ -19,6 +19,7 @@ use flui_foundation::geometry::Size;
 use flui_interaction::focus::FocusNode;
 use flui_objects::{RenderSemanticsAnnotations, RenderTreeSliver};
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find, matcher};
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
@@ -585,8 +586,8 @@ fn a_tree_row_publishes_its_level_and_expanded_state() {
 
     let mut items: Vec<_> = t
         .frame()
-        .read_all::<RenderSemanticsAnnotations, _>(|annotations| {
-            let configuration = annotations.configuration();
+        .read_all::<Mounted<RenderSemanticsAnnotations>, _>(|annotations| {
+            let configuration = annotations.configuration().configuration();
             (
                 configuration.level().map(std::num::NonZeroU32::get),
                 configuration.position_in_set(),
