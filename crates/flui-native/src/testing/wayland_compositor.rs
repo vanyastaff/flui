@@ -634,6 +634,27 @@ pub struct IconPicture {
     pub first_pixel: u32,
 }
 
+/// What the client asked of a toplevel it made.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AskedToplevel {
+    /// Its last title.
+    pub title: Option<String>,
+    /// Its application id.
+    pub app_id: Option<String>,
+    /// Its last smallest size, zero on an axis with none.
+    pub min_size: (i32, i32),
+    /// Its last largest size, zero on an axis with none.
+    pub max_size: (i32, i32),
+    /// Whether it last asked to be maximized.
+    pub maximized: bool,
+    /// Whether it last asked to be fullscreen.
+    pub fullscreen: bool,
+    /// The place in the offer of the output it last asked to be fullscreen on;
+    /// `None` where it left the choice to the compositor.
+    pub fullscreen_on: Option<usize>,
+}
+
 /// What the compositor heard from its client.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -646,6 +667,10 @@ pub struct Heard {
     pub disconnects: u32,
     /// The protocol errors the compositor posted.
     pub errors: Vec<PostedError>,
+    /// How many toplevels the client made.
+    pub toplevels: u32,
+    /// What it asked of the last one; `None` while it has destroyed that one.
+    pub toplevel: Option<AskedToplevel>,
     /// The serials of the configures sent, in order.
     pub configures: Vec<u32>,
     /// The serials the client acknowledged, in order.
@@ -681,7 +706,7 @@ pub struct Heard {
     /// How many toplevels the client exported (`xdg-foreign`).
     pub exports: u32,
     /// How many toplevels named another open one as their parent
-    /// (`xdg_toplevel.set_parent`).
+    /// (`xdg_toplevel.set_parent`), one that was mapped then.
     pub owned: u32,
     /// The handles of the exports the client has not destroyed yet, oldest
     /// first.
@@ -1463,6 +1488,13 @@ impl Compositor {
         display.post_error(resource, code, message);
     }
 
+    /// Whether `toplevel` is the last one the client made.
+    fn is_last_toplevel(&self, toplevel: &XdgToplevel) -> bool {
+        self.toplevel
+            .as_ref()
+            .is_some_and(|held| held.xdg_toplevel.id() == toplevel.id())
+    }
+
     /// Apply what `surface` holds pending, as its commit does.
     fn commit(&mut self, surface: &WlSurface, display: &DisplayHandle) {
         let withhold = self.withhold;
@@ -2221,17 +2253,28 @@ impl GlobalDispatch<XdgWmBase, ()> for Compositor {
 
 impl Dispatch<XdgWmBase, ()> for Compositor {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         _: &Client,
-        _: &XdgWmBase,
+        wm_base: &XdgWmBase,
         request: xdg_wm_base::Request,
         (): &(),
-        _: &DisplayHandle,
+        display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
             xdg_wm_base::Request::GetXdgSurface { id, surface } => {
+                let has_buffer = state.surface_mut(&surface).is_some_and(|held| {
+                    held.buffer.is_some() || matches!(held.pending_buffer, Pending::Set(Some(_)))
+                });
                 data_init.init(id, surface);
+                if has_buffer {
+                    state.post(
+                        display,
+                        wm_base,
+                        xdg_wm_base::Error::InvalidSurfaceState as u32,
+                        "a surface with a buffer was made an xdg_surface".to_owned(),
+                    );
+                }
             }
             xdg_wm_base::Request::CreatePositioner { id } => {
                 data_init.init(id, ());
@@ -2266,7 +2309,12 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
     ) {
         match request {
             xdg_surface::Request::GetToplevel { id } => {
-                let toplevel = data_init.init(id, ());
+                let toplevel = data_init.init(id, surface.clone());
+                state.shared.note(|heard| {
+                    heard.toplevels = heard.toplevels.saturating_add(1);
+                    heard.toplevel = Some(AskedToplevel::default());
+                    heard.icon.clear();
+                });
                 if let Some(held) = state.surface_mut(surface) {
                     held.role = Role::Toplevel;
                 }
@@ -2317,33 +2365,62 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
     }
 }
 
-impl Dispatch<XdgToplevel, ()> for Compositor {
+impl Dispatch<XdgToplevel, WlSurface> for Compositor {
     fn request(
         state: &mut Self,
         _: &Client,
         toplevel: &XdgToplevel,
         request: xdg_toplevel::Request,
-        (): &(),
+        _: &WlSurface,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+        // The strict reading of a compositor: a toplevel that is not mapped is
+        // nobody's parent.
         if let xdg_toplevel::Request::SetParent {
             parent: Some(parent),
-        } = request
+        } = &request
             && parent.is_alive()
             && parent.id() != toplevel.id()
+            && let Some(surface) = parent.data::<WlSurface>()
+            && state
+                .surface_mut(surface)
+                .is_some_and(|held| held.buffer.is_some())
         {
             state.shared.note(|heard| heard.owned += 1);
         }
+        if !state.is_last_toplevel(toplevel) {
+            return;
+        }
+        state.shared.note(|heard| {
+            let Some(asked) = &mut heard.toplevel else {
+                return;
+            };
+            match request {
+                xdg_toplevel::Request::SetTitle { title } => asked.title = Some(title),
+                xdg_toplevel::Request::SetAppId { app_id } => asked.app_id = Some(app_id),
+                xdg_toplevel::Request::SetMinSize { width, height } => {
+                    asked.min_size = (width, height);
+                }
+                xdg_toplevel::Request::SetMaximized => asked.maximized = true,
+                xdg_toplevel::Request::UnsetMaximized => asked.maximized = false,
+                xdg_toplevel::Request::SetMaxSize { width, height } => {
+                    asked.max_size = (width, height);
+                }
+                xdg_toplevel::Request::SetFullscreen { output } => {
+                    asked.fullscreen = true;
+                    asked.fullscreen_on = output.and_then(|output| output.data::<usize>().copied());
+                }
+                xdg_toplevel::Request::UnsetFullscreen => asked.fullscreen = false,
+                _ => {}
+            }
+        });
     }
 
-    fn destroyed(state: &mut Self, _: ClientId, toplevel: &XdgToplevel, (): &()) {
-        if state
-            .toplevel
-            .as_ref()
-            .is_some_and(|held| held.xdg_toplevel.id() == toplevel.id())
-        {
+    fn destroyed(state: &mut Self, _: ClientId, toplevel: &XdgToplevel, _: &WlSurface) {
+        if state.is_last_toplevel(toplevel) {
             state.toplevel = None;
+            state.shared.note(|heard| heard.toplevel = None);
         }
     }
 }

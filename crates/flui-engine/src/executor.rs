@@ -1158,7 +1158,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
         };
         held.owe_full(RESET);
         let mut caught = FirstPanic::new();
-        if caught.contain(|| backend.release(slot)).is_none() {
+        let released = caught.contain(|| backend.release(slot)).is_some();
+        // Counted once the backend let go of the surface, or panicked at it: an owner
+        // that waits gives the window's surface back now.
+        let mut state = held.inbox.lock();
+        state.pending_releases = state.pending_releases.saturating_sub(1);
+        drop(state);
+        if !released {
             hold_panic(&held.inbox, caught, first);
         }
     }

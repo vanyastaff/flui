@@ -11,7 +11,7 @@
 //! A turn's panic outside a slot's command cannot be resumed on the owner's
 //! thread: the thread contains it, keeps serving, and hands its text to the
 //! owner as [`ExecutorFailure::TurnPanicked`]. A thread that gets nothing done
-//! for [`WEDGED_AFTER`] while its owner waits for an attach, a detach or the stop
+//! for [`WEDGED_AFTER`] while its owner waits for an attach, a release, a detach or the stop
 //! is marked [`ExecutorHealth::Died`] and left running: it holds the context, and the
 //! owner neither joins it nor builds a second context beside it.
 
@@ -30,7 +30,7 @@ use flui_foundation::{
 
 use super::{
     DeviceWaker, ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY, RasterBackend, RasterCommand,
-    RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase, WEDGED_AFTER,
+    RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase, SurfaceState, WEDGED_AFTER,
     shared::SharedState,
 };
 
@@ -38,7 +38,7 @@ use super::{
 const THREAD_NAME: &str = "flui-raster";
 
 /// The owner's hold on a raster thread: it stops the thread and waits for a
-/// slot's attach, its detach or its frames. No wait outlasts a thread that is
+/// slot's attach, its surface's release, its detach or its frames. No wait outlasts a thread that is
 /// stuck: dropping the handle gives one up after [`WEDGED_AFTER`], and at once
 /// where the executor died already.
 pub struct ExecutorHandle {
@@ -65,7 +65,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
     /// the device's health, with no lock held and contained. A slot holds
     /// two settlements undrained, so a frame presents while the owner builds
     /// the next. `owner_wait` is the platform's wait for the owner's waits on
-    /// the thread (for an attach, a detach, its frames, the stop), where it has one
+    /// the thread (for an attach, a surface let go, a detach, its frames, the stop), where it has one
     /// ([`flui_platform::OwnerWait`]): the thread notifies it once it answered a
     /// turn's lifecycle commands, after each turn and once it stopped.
     ///
@@ -358,6 +358,64 @@ impl ExecutorHandle {
                 .wait_for_step(seen, timeout.saturating_sub(waited));
         }
     }
+
+    /// Take `slot`'s surface from the thread and wait until the thread let go of it, as
+    /// long as it gets something done every `timeout`: a platform that takes a window's
+    /// surface back, or the window its place on the screen, does so once this returns, and no
+    /// frame is presented to that surface after it. The slot stays, for a
+    /// [`RasterCommand::Restore`] to give it another surface. Sends the slot's
+    /// [`RasterCommand::Release`] unless one is on its way or carried out already. The owner holds
+    /// no borrow of its host or a runtime while it waits.
+    ///
+    /// Answers at once for a slot the sender does not hold and for one taken down, which
+    /// no surface is behind.
+    ///
+    /// # Errors
+    /// As [`detach`](Self::detach): [`ExecutorFailure::Wedged`] when the thread got
+    /// nothing done in that time, and the thread may then still draw to the surface.
+    ///
+    /// [`RasterCommand::Restore`]: super::RasterCommand::Restore
+    /// [`RasterCommand::Release`]: super::RasterCommand::Release
+    pub fn release(
+        &self,
+        sender: &RasterSender,
+        slot: SlotId,
+        timeout: Duration,
+    ) -> Result<(), ExecutorFailure> {
+        let started = std::time::Instant::now();
+        loop {
+            // Read before the record: a step the thread makes between the check and
+            // the wait is not missed.
+            let seen = self.shared.steps();
+            let Some(record) = sender.slot_status(slot) else {
+                return Ok(());
+            };
+            let on_its_way = record.pending_releases > 0;
+            let let_go = !on_its_way && record.surface.state == SurfaceState::Released;
+            if let_go || matches!(record.phase, SlotPhase::Detached | SlotPhase::Refused) {
+                return Ok(());
+            }
+            if let Some(death) = self.shared.death() {
+                return Err(death);
+            }
+            // Refused for a full queue or a stop, as a detach's send is: the
+            // record says what came of it. A detach on its way takes the surface too.
+            if !on_its_way
+                && !sender.is_detach_sent(slot)
+                && let Err(RasterSendError::StaleSlot(_)) =
+                    sender.send(RasterCommand::Release { slot })
+            {
+                return Ok(());
+            }
+            let waited = self.shared.still_since(started);
+            if waited >= timeout {
+                return Err(self.die(timeout));
+            }
+            self.shared
+                .wait_for_step(seen, timeout.saturating_sub(waited));
+        }
+    }
+
     /// Wait until the thread answered `slot`'s attach, as long as it gets
     /// something done every `timeout`, so
     /// the owner refuses a window the thread refused as an inline owner

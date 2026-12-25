@@ -101,7 +101,7 @@ use raster_slot::SlotFrame;
 pub(crate) use raster_slot::ThreadSettled;
 pub(crate) use shared_host::SharedRasterHost;
 #[cfg(not(target_arch = "wasm32"))]
-use thread_link::{DetachWait, ThreadLink};
+use thread_link::{SlotWait, ThreadLink};
 
 /// What a window's slot on a retired executor leaves to its next one.
 #[derive(Default)]
@@ -132,10 +132,10 @@ pub(crate) struct RasterHost {
     /// What each window's slot leaves of an executor its owner retired, for
     /// the slot attached for it next (the web, ADR-0305 §8).
     carried: rustc_hash::FxHashMap<PresentationAddress, CarriedSlot>,
-    /// The detaches a raster thread owes, which the shared host waits for
+    /// The slots and surfaces a raster thread is to let go of, which the shared host waits for
     /// once its borrow is released.
     #[cfg(not(target_arch = "wasm32"))]
-    detaching: Vec<DetachWait>,
+    leaving: Vec<SlotWait>,
     /// The windows a death an attach found wakes, once the shared host's
     /// borrow is released (ADR-0305 §9).
     #[cfg(not(target_arch = "wasm32"))]

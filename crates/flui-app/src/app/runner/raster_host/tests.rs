@@ -2913,6 +2913,73 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
     );
 }
 
+/// A window's surface goes back to the platform, which may hide the window or close
+/// its native one at once, only after the raster thread let go of it: a frame the thread is
+/// in the middle of ends first, whether the host was free or busy with the call the
+/// platform's callback came from. One given back within the same call is not taken again
+/// when that call ends.
+///
+/// Red-check: drop the host's wait from `RasterHost::set_surface_held`, or the busy one from
+/// `SharedRasterHost::set_surface`, and the call returns inside the frame; keep the deferred
+/// release's wait past the deferred restore, and the new surface is released.
+#[test]
+fn a_surface_goes_back_once_the_raster_thread_let_go_of_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for busy in [false, true] {
+        let (shared, slots, _wakes) = threaded_host();
+        let mut scene = TestScene::new(AT);
+        let render = slots.hold_next_render();
+        let (_epoch, verdict) = submit_threaded(&shared, &mut scene);
+        assert_eq!(verdict, SubmitVerdict::Queued);
+        assert!(render.has_begun_within(THREAD_WAIT), "the thread draws");
+        let ended = Arc::new(AtomicBool::new(false));
+        let ending = Arc::clone(&ended);
+        let drawing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            ending.store(true, Ordering::SeqCst);
+            render.release();
+        });
+        let taken_away = || {
+            assert!(!shared.set_surface(address(), false));
+            assert!(
+                ended.load(Ordering::SeqCst),
+                "the surface went back inside the frame; busy: {busy}"
+            );
+            assert!(
+                slots
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, SlotCall::Release(_))),
+                "the backend let go of the surface; busy: {busy}"
+            );
+        };
+        if busy {
+            shared
+                .try_with(|_host| {
+                    taken_away();
+                    assert!(shared.set_surface(address(), true));
+                })
+                .expect("the host is idle");
+        } else {
+            taken_away();
+            assert!(shared.set_surface(address(), true));
+        }
+        drawing.join().expect("the drawing thread ends");
+        let started = std::time::Instant::now();
+        while shared
+            .try_read(hold)
+            .is_none_or(|held| held != SurfaceState::Attached)
+        {
+            assert!(
+                started.elapsed() < THREAD_WAIT,
+                "the window has its new surface; busy: {busy}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
 /// A raster thread that stops answering quarantines its windows: a detach
 /// past the deadline marks the executor dead and asks every open window for
 /// a frame; that window's wake settles the frames the executor holds as
@@ -2928,7 +2995,7 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
 ///
 /// Red-check: leave the dead executor's held frames in `drain_settled` and the
 /// held pointer down never replays; drop `settle_death` and the
-/// runtime reports no recovery; drop the keep from `DetachWait::wait`, or the
+/// runtime reports no recovery; drop the keep from `SlotWait::wait`, or the
 /// target from the link, and the closed window is not kept; drop the busy
 /// detach's `keep_every_window` and a window still open is not kept.
 #[test]

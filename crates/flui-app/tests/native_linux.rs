@@ -65,6 +65,14 @@ const ANIMATE: &str = "FLUI_NATIVE_LINUX_ANIMATE";
 /// [`TICK_LINE`] over and over.
 const TICK: &str = "FLUI_NATIVE_LINUX_TICK";
 
+/// Set in the child's environment beside [`TICK`]: the child hides its window
+/// at its tenth tick, says [`HIDDEN_LINE`] ten ticks later and shows the window
+/// again after ten more.
+const HIDE: &str = "FLUI_NATIVE_LINUX_HIDE";
+
+/// The line [`HIDE`] prints while the window is hidden.
+const HIDDEN_LINE: &str = "hidden for ten ticks";
+
 /// The line [`TICK`] prints.
 const TICK_LINE: &str = "native-linux tick";
 
@@ -303,6 +311,57 @@ pub(crate) fn a_timer_goes_on_in_a_suspended_wayland_window() {
     assert!(ticks, "the shown window ticks\n{}", describe(&output));
     assert!(went_on, "a suspended one ticks on\n{}", describe(&output));
     assert_eq!(after, before, "and draws nothing\n{}", describe(&output));
+}
+
+/// An application hides its window on Wayland and shows it again, and the
+/// window draws: its swap chain left the surface before the toplevel did, and a
+/// new one was made for the new toplevel. Its timers go on in between.
+///
+/// Red-check: leave out `surface_changed` of the desktop's window handler, and
+/// the window shown again has no picture.
+pub(crate) fn a_wayland_window_hidden_and_shown_draws_again() {
+    use flui_native::testing::wayland_compositor::{Offer, ScriptedCompositor};
+
+    let lavapipe = lavapipe();
+    let compositor = ScriptedCompositor::start(Offer::default()).expect("the compositor starts");
+    let mut child = spawn_child(&[
+        ("WAYLAND_DISPLAY", path_text(compositor.socket())),
+        (QUIT_AT_EOF, "1"),
+        (TICK, "1"),
+        (HIDE, "1"),
+        ("WGPU_BACKEND", "vulkan"),
+        ("VK_DRIVER_FILES", lavapipe),
+        ("VK_ICD_FILENAMES", lavapipe),
+    ]);
+    let mut lines = OutputLines::follow(&mut child);
+    let hid = lines.wait_for(HIDDEN_LINE, Duration::from_secs(30));
+    let hidden = compositor.heard();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let shown = loop {
+        let heard = compositor.heard();
+        if heard.toplevels == 2 && heard.frames > hidden.frames || Instant::now() > deadline {
+            break heard;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    drop(child.stdin.take());
+    let mut output = finish_child(child, CHILD_BUDGET);
+    output.stdout = lines.finish();
+    assert_host(&output, "Wayland");
+    assert!(hid, "a hidden window ticks on\n{}", describe(&output));
+    assert_eq!(
+        (hidden.toplevels, hidden.toplevel.is_some()),
+        (1, false),
+        "the hidden window has no toplevel: {hidden:?}"
+    );
+    assert!(hidden.frames > 0, "it had drawn before: {hidden:?}");
+    assert_eq!(shown.toplevels, 2, "the window is shown again: {shown:?}");
+    assert!(
+        shown.frames > hidden.frames,
+        "and draws: {shown:?}\n{}",
+        describe(&output)
+    );
+    assert!(shown.errors.is_empty(), "{:?}", shown.errors);
 }
 
 /// A process that a driver started for itself runs beside the instance that keeps the application's name, where
@@ -919,10 +978,21 @@ impl ViewState<Ticking> for TickingState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         let timer = ctx.timer().expect("the runtime keeps time");
         let driver = ctx.async_driver().expect("the runtime runs tasks");
+        let window = std::env::var_os(HIDE)
+            .map(|_| ctx.window().expect("the content is hosted in a window"));
         self.task = Some(driver.spawn_local(Box::pin(async move {
+            let mut tick = 0_u32;
             loop {
+                tick = tick.saturating_add(1);
                 timer.sleep(Duration::from_millis(50)).await;
                 println!("{TICK_LINE}");
+                let Some(window) = &window else { continue };
+                match tick {
+                    10 => window.hide().expect("the window takes a command"),
+                    20 => println!("{HIDDEN_LINE}"),
+                    30 => window.show().expect("the window takes a command"),
+                    _ => {}
+                }
             }
         })));
     }

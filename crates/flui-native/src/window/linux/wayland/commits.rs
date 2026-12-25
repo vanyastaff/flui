@@ -103,9 +103,23 @@ impl Commits {
         }
     }
 
+    /// The window hid: what it committed is not waited for, and is not heard of when the
+    /// compositor answers it after all. The window that is shown again is a new one on its
+    /// display, whose first frame waits for nothing.
+    pub(crate) fn unmapped(&mut self) {
+        *self = Self {
+            callbacks: self.callbacks.forget(),
+            feedbacks: self.feedbacks.forget(),
+            ..Self::default()
+        };
+    }
+
     /// The compositor answered `callback` at `now`: it took the commit, and has room for
-    /// another.
-    pub(crate) fn taken(&mut self, callback: Callback, now: Instant) {
+    /// another. `false` for one from before the window hid.
+    pub(crate) fn taken(&mut self, callback: Callback, now: Instant) -> bool {
+        if self.callbacks.forgot(callback.ticket) {
+            return false;
+        }
         self.callbacks.answered(callback.ticket);
         if let Some(through) = callback.confirms {
             self.feedbacks.confirm(through, now);
@@ -115,6 +129,7 @@ impl Commits {
         {
             newest.taken = Some(now);
         }
+        true
     }
 
     /// The commit of `feedback` was seen at a refresh that began then, on a display with such a
@@ -447,7 +462,9 @@ mod tests {
                     }
                     woken = true;
                     match word {
-                        Word::Taken(callback) => commits.taken(*callback, at(now)),
+                        Word::Taken(callback) => {
+                            let _ = commits.taken(*callback, at(now));
+                        }
                         Word::Seen(feedback, refreshed) => {
                             let _ = commits.seen(*feedback, at(*refreshed), Some(REFRESH));
                         }

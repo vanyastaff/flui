@@ -45,8 +45,8 @@ pub(crate) use event_loop::{
     CursorGlobals, DragWindow, FramePointer, LastInput, LiveOutputs, LoopWaker, LoopWindow,
     MAX_OUTPUTS, PresentationTime, SUSPENSION_VERSION, SeatInput, SeatText, SeatWindow,
     SeatWindowText, TextEvent, TextRecorder, TextWire, ToplevelIcons, WaylandClipboard,
-    WaylandDisplays, WaylandDrag, WaylandHost, WaylandInput, WaylandLoop, WaylandState, WindowSeed,
-    WindowTable, bindable,
+    WaylandDisplays, WaylandDrag, WaylandHost, WaylandInput, WaylandLoop, WaylandProtocol,
+    WaylandState, WindowSeed, WindowTable, bindable,
 };
 #[cfg(wayland_host)]
 pub(crate) use outputs::{OnOutputs, OutputFacts};

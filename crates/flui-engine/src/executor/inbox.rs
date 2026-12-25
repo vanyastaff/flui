@@ -104,6 +104,11 @@ pub struct SlotStatus {
     /// [`ExecutorHandle::await_frames`](crate::ExecutorHandle::await_frames)
     /// returns.
     pub in_flight: u32,
+    /// Surface releases accepted and not carried out yet: until none is left the
+    /// executor may still draw to the window's surface, whatever
+    /// [`surface`](Self::surface) says, and
+    /// [`ExecutorHandle::release`](crate::ExecutorHandle::release) waits.
+    pub pending_releases: u32,
     /// Settlements written and not drained yet.
     pub undrained: usize,
     /// The generation the slot's next frame must be stamped with.
@@ -148,6 +153,8 @@ pub(crate) struct InboxState {
     pub(crate) generation: SurfaceGeneration,
     /// Frames accepted and not settled yet.
     pub(crate) in_flight: u32,
+    /// Surface releases queued and not carried out yet.
+    pub(crate) pending_releases: u32,
     /// Settlements not drained yet, oldest first.
     pub(crate) settlements: VecDeque<FrameOutcome>,
     /// Separate four-place snapshot answer record beside `settlements`
@@ -214,6 +221,7 @@ impl SlotInbox {
                 debug_overlays: None,
                 generation,
                 in_flight: 0,
+                pending_releases: 0,
                 settlements: VecDeque::with_capacity(depth),
                 snapshots: SnapshotAnswers::new(),
                 gpu_times: VecDeque::with_capacity(UNDRAINED_GPU_TIMES),
@@ -242,6 +250,7 @@ impl SlotInbox {
         SlotStatus {
             phase: state.phase,
             in_flight: state.in_flight,
+            pending_releases: state.pending_releases,
             undrained: state.settlements.len(),
             required_generation: state.generation,
             surface: state.surface,

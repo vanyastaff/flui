@@ -391,11 +391,11 @@ pub struct WindowState {
     /// Whether the window is shown: opened visible or shown since, and not
     /// hidden since ([`WindowCommand::Show`], [`WindowCommand::Hide`]). It is
     /// the window's own show state as its window system holds it (Win32's
-    /// `WS_VISIBLE`, an X11 window not withdrawn, AppKit's `isVisible` or
-    /// `isMiniaturized`), so minimizing a window or covering it leaves it
+    /// `WS_VISIBLE`, an X11 window not withdrawn, a Wayland one that is a toplevel,
+    /// AppKit's `isVisible` or `isMiniaturized`), so minimizing a window or covering it leaves it
     /// `true`: those are its [`mode`](Self::mode) and
     /// [`occluded`](Self::occluded). Where the application cannot hide its
-    /// window (a Wayland toplevel, a mobile window, a page's canvas) it is
+    /// window (a mobile window, a page's canvas) it is
     /// shown while it is open.
     pub visible: bool,
     /// Whether the window system says none of a shown, unminimized window

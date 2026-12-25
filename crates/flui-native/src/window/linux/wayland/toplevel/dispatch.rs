@@ -39,11 +39,7 @@ impl Dispatch<WlSurface, Arc<ToplevelRecord>> for WaylandState {
         let mut refused = None;
         match event {
             wl_surface::Event::Enter { output } => {
-                if let Some(name) = output.data::<OutputName>()
-                    && !told.outputs.contains(name)
-                {
-                    told.outputs.push(*name);
-                }
+                told.entered(output.data::<OutputName>().copied());
             }
             wl_surface::Event::Leave { output } => {
                 if let Some(name) = output.data::<OutputName>() {
@@ -72,14 +68,19 @@ impl Dispatch<WlSurface, Arc<ToplevelRecord>> for WaylandState {
 impl Dispatch<XdgSurface, Arc<ToplevelRecord>> for WaylandState {
     fn event(
         _: &mut Self,
-        _: &XdgSurface,
+        xdg_surface: &XdgSurface,
         event: xdg_surface::Event,
         record: &Arc<ToplevelRecord>,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_surface::Event::Configure { serial } = event {
+        // One sent before the window hid is no configure of the role it has
+        // now, which could not acknowledge it.
+        if let xdg_surface::Event::Configure { serial } = event
+            && xdg_surface.is_alive()
+        {
             let mut told = record.protocol.lock();
+            told.configured();
             let last = told.states;
             let (width, height, states) = told.toplevel.take().unwrap_or((0, 0, last));
             // A configure after a frame request that named no mode keeps
@@ -107,12 +108,15 @@ impl Dispatch<XdgSurface, Arc<ToplevelRecord>> for WaylandState {
 impl Dispatch<XdgToplevel, Arc<ToplevelRecord>> for WaylandState {
     fn event(
         _: &mut Self,
-        _: &XdgToplevel,
+        toplevel: &XdgToplevel,
         event: xdg_toplevel::Event,
         record: &Arc<ToplevelRecord>,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if !toplevel.is_alive() {
+            return;
+        }
         let mut told = record.protocol.lock();
         match event {
             xdg_toplevel::Event::Configure {
@@ -177,7 +181,7 @@ impl Dispatch<XdgActivationTokenV1, (Arc<ToplevelRecord>, TokenPurpose)> for Way
 impl Dispatch<ZxdgToplevelDecorationV1, Arc<ToplevelRecord>> for WaylandState {
     fn event(
         _: &mut Self,
-        _: &ZxdgToplevelDecorationV1,
+        decoration: &ZxdgToplevelDecorationV1,
         event: zxdg_toplevel_decoration_v1::Event,
         record: &Arc<ToplevelRecord>,
         _: &Connection,
@@ -185,7 +189,9 @@ impl Dispatch<ZxdgToplevelDecorationV1, Arc<ToplevelRecord>> for WaylandState {
     ) {
         // Part of the configure the next `xdg_surface.configure` closes;
         // the snapshot reads it once the window settles.
-        if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event {
+        if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event
+            && decoration.is_alive()
+        {
             let mode = match mode {
                 WEnum::Value(mode) => u32::from(mode),
                 WEnum::Unknown(mode) => mode,

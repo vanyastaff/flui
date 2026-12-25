@@ -640,6 +640,8 @@ impl RasterSender {
             state.surface = state
                 .surface
                 .on(SurfaceEvent::ReleaseWithdrawn(surface_state));
+        } else {
+            state.pending_releases = state.pending_releases.saturating_add(1);
         }
         drop(state);
         sent.map(|()| SendOutcome::Accepted)
