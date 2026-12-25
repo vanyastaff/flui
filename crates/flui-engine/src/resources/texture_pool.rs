@@ -68,20 +68,7 @@ impl std::fmt::Debug for GpuTexture {
     }
 }
 
-/// What a pool shares with the handles it lent.
-///
-/// Locked to count or to swap a list, on the thread that draws: a painter's
-/// textures are taken and dropped there, a few dozen a frame, so nobody waits.
-/// It is a lock because the painter that owns the pool moves between threads.
-#[derive(Default)]
-struct Loans {
-    /// The textures of dropped handles, until the pool takes them in.
-    returned: Vec<GpuTexture>,
-    /// The bytes of the textures whose handles are out.
-    lent_bytes: u64,
-}
-
-type Home = CrossThreadMutex<Loans>;
+type Shelf = CrossThreadMutex<Inventory>;
 
 /// A texture the pool lent. Dropping it gives the texture back, on a frame's
 /// error and unwind as on its success.
@@ -96,7 +83,7 @@ pub(crate) struct PooledTexture {
     texture: Option<GpuTexture>,
     /// Whether a cache owns the texture ([`Self::keep`]).
     kept: bool,
-    home: Arc<Home>,
+    shelf: Arc<Shelf>,
 }
 
 impl Drop for PooledTexture {
@@ -104,9 +91,8 @@ impl Drop for PooledTexture {
         if !self.kept
             && let Some(texture) = self.texture.take()
         {
-            let mut loans = self.home.lock();
-            loans.lent_bytes = loans.lent_bytes.saturating_sub(texture.desc.size_bytes());
-            loans.returned.push(texture);
+            let displaced = self.shelf.lock().take_back(texture);
+            drop(displaced);
         }
     }
 }
@@ -126,15 +112,15 @@ impl PooledTexture {
     pub(crate) fn keep(&mut self) {
         if !self.kept {
             self.kept = true;
-            let mut loans = self.home.lock();
-            loans.lent_bytes = loans.lent_bytes.saturating_sub(self.size_bytes());
+            let mut shelf = self.shelf.lock();
+            shelf.lent_bytes = shelf.lent_bytes.saturating_sub(self.size_bytes());
         }
     }
 
     /// Gives a texture back whether or not it was kept.
     pub(crate) fn give_back(mut self) {
         if self.kept {
-            self.home.lock().lent_bytes += self.size_bytes();
+            self.shelf.lock().lent_bytes += self.size_bytes();
             self.kept = false;
         }
     }
@@ -167,8 +153,13 @@ struct IdleTexture {
     returned: DrawTick,
 }
 
-/// Internal texture pool state
-struct TexturePoolInner {
+/// The idle textures of a pool and the count of its lent ones, which the pool
+/// shares with the handles it lent.
+///
+/// Locked on the thread that draws, for a few steps of bookkeeping: a
+/// painter's textures are taken and dropped there, so nobody waits. It is a
+/// lock because the painter that owns the pool moves between threads.
+struct Inventory {
     /// Available (idle) textures, the least recently returned first.
     available: Vec<IdleTexture>,
     /// Maximum number of idle textures to keep in the pool
@@ -177,14 +168,16 @@ struct TexturePoolInner {
     idle_memory_bytes: u64,
     /// The draw the pool serves now.
     now: DrawTick,
+    /// The bytes of the textures whose handles are out.
+    lent_bytes: u64,
     /// The idle textures dropped since the last report.
     dropped: DroppedBytes,
 }
 
 // Manual Debug because GpuTexture uses manual Debug
-impl std::fmt::Debug for TexturePoolInner {
+impl std::fmt::Debug for Inventory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TexturePoolInner")
+        f.debug_struct("Inventory")
             .field("available_count", &self.available.len())
             .field("max_pool_size", &self.max_pool_size)
             .field("idle_memory_bytes", &self.idle_memory_bytes)
@@ -193,52 +186,55 @@ impl std::fmt::Debug for TexturePoolInner {
     }
 }
 
-impl TexturePoolInner {
+impl Inventory {
     fn new(max_pool_size: usize) -> Self {
         Self {
             available: Vec::new(),
             max_pool_size,
             idle_memory_bytes: 0,
             now: DrawTick::default(),
+            lent_bytes: 0,
             dropped: DroppedBytes::default(),
         }
     }
 
-    /// Try to find and remove a matching texture from the available pool
-    fn take_matching(&mut self, desc: &TextureDesc) -> Option<GpuTexture> {
-        if let Some(idx) = self.available.iter().position(|t| t.texture.desc == *desc) {
-            tracing::trace!("Texture pool hit: {:?}", desc);
-            let tex = self.available.remove(idx).texture;
-            self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(tex.desc.size_bytes());
-            Some(tex)
-        } else {
-            None
-        }
+    /// Lends an idle texture of this description, when one stands here.
+    fn lend(&mut self, desc: &TextureDesc) -> Option<GpuTexture> {
+        let at = self
+            .available
+            .iter()
+            .position(|idle| idle.texture.desc == *desc)?;
+        let bytes = desc.size_bytes();
+        self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
+        self.lent_bytes += bytes;
+        Some(self.available.remove(at).texture)
     }
 
-    /// Makes a texture idle, for future reuse.
-    fn take_in(&mut self, gpu_tex: GpuTexture) {
-        let incoming_bytes = gpu_tex.desc.size_bytes();
+    /// Makes a lent texture idle, for future reuse, and returns the one that
+    /// leaves a full pool for it.
+    fn take_back(&mut self, texture: GpuTexture) -> Option<GpuTexture> {
+        let bytes = texture.desc.size_bytes();
+        self.lent_bytes = self.lent_bytes.saturating_sub(bytes);
         if self.max_pool_size == 0 {
-            tracing::trace!("Texture pool discarding: {:?}", gpu_tex.desc);
-            self.dropped.add(MemoryClass::Transient, incoming_bytes);
-            return;
+            self.dropped.add(MemoryClass::Transient, bytes);
+            return Some(texture);
         }
-        if self.available.len() >= self.max_pool_size {
-            // The front is the least recently returned idle allocation.
-            // Admit the new descriptor so a resized working set can warm
-            // up instead of allocating forever behind obsolete textures.
-            let retired = self.available.remove(0);
-            let bytes = retired.texture.desc.size_bytes();
+        // The front is the least recently returned. It makes room, so that a
+        // resized working set warms up instead of being created forever
+        // behind obsolete textures.
+        let displaced = (self.available.len() >= self.max_pool_size).then(|| {
+            let oldest = self.available.remove(0).texture;
+            let bytes = oldest.desc.size_bytes();
             self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
             self.dropped.add(MemoryClass::Transient, bytes);
-        }
-        tracing::trace!("Texture returned to pool: {:?}", gpu_tex.desc);
-        self.idle_memory_bytes = self.idle_memory_bytes.saturating_add(incoming_bytes);
+            oldest
+        });
+        self.idle_memory_bytes = self.idle_memory_bytes.saturating_add(bytes);
         self.available.push(IdleTexture {
-            texture: gpu_tex,
+            texture,
             returned: self.now,
         });
+        displaced
     }
 
     /// Drops idle textures returned before `before`, the oldest first,
@@ -269,11 +265,7 @@ impl TexturePoolInner {
 // `missing_debug_implementations` is a crate-level `#[expect]`: these types
 // hold `wgpu` handles, whose lack of `Debug` is the whole reason it exists.
 pub(crate) struct TexturePool {
-    inventory: TexturePoolInner,
-    /// Where the handles leave their textures.
-    home: Arc<Home>,
-    /// The scratch [`Self::settle`] reads them through, empty between calls.
-    returning: Vec<GpuTexture>,
+    shelf: Arc<Shelf>,
     /// Textures created since [`Self::take_creations`] last read them.
     creations: u64,
     device: Arc<wgpu::Device>,
@@ -283,9 +275,7 @@ impl TexturePool {
     /// Create texture pool with specific max pool size for idle textures
     pub(crate) fn with_capacity(device: Arc<wgpu::Device>, max_pool_size: usize) -> Self {
         Self {
-            inventory: TexturePoolInner::new(max_pool_size),
-            home: Arc::default(),
-            returning: Vec::new(),
+            shelf: Arc::new(CrossThreadMutex::new(Inventory::new(max_pool_size))),
             creations: 0,
             device,
         }
@@ -307,24 +297,18 @@ impl TexturePool {
             height: height.max(1),
             format,
         };
-        self.settle();
-        let gpu_texture = if let Some(existing) = self.inventory.take_matching(&desc) {
-            existing
-        } else {
-            let gpu_tex = self.create_gpu_texture(&desc);
+        let idle = self.shelf.lock().lend(&desc);
+        let texture = idle.unwrap_or_else(|| {
+            let created = self.create_gpu_texture(&desc);
             self.creations = self.creations.saturating_add(1);
-            tracing::trace!(
-                "Created new texture: {:?} (idle: {} KB)",
-                desc,
-                self.inventory.idle_memory_bytes / 1024
-            );
-            gpu_tex
-        };
-        self.home.lock().lent_bytes += desc.size_bytes();
+            self.shelf.lock().lent_bytes += desc.size_bytes();
+            tracing::trace!("Created new texture: {desc:?}");
+            created
+        });
         PooledTexture {
-            texture: Some(gpu_texture),
+            texture: Some(texture),
             kept: false,
-            home: Arc::clone(&self.home),
+            shelf: Arc::clone(&self.shelf),
         }
     }
 
@@ -341,8 +325,8 @@ impl TexturePool {
             height: height.max(1),
             format,
         };
-        self.settle();
-        self.inventory
+        self.shelf
+            .lock()
             .available
             .iter()
             .any(|idle| idle.texture.desc == desc)
@@ -386,44 +370,32 @@ impl TexturePool {
         std::mem::take(&mut self.creations)
     }
 
-    /// Takes in what the handles dropped since the last call gave back.
-    fn settle(&mut self) {
-        std::mem::swap(&mut self.returning, &mut self.home.lock().returned);
-        for texture in self.returning.drain(..) {
-            self.inventory.take_in(texture);
-        }
-    }
-
     /// Idle GPU bytes currently retained by the pool.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn idle_bytes(&mut self) -> u64 {
-        self.settle();
-        self.inventory.idle_memory_bytes
+    pub(crate) fn idle_bytes(&self) -> u64 {
+        self.shelf.lock().idle_memory_bytes
     }
 }
 
 impl MemoryHolder for TexturePool {
     fn report(&mut self, report: &mut HolderReport<'_>) {
-        self.settle();
-        let lent_bytes = self.home.lock().lent_bytes;
-        let inventory = &mut self.inventory;
+        let mut shelf = self.shelf.lock();
         let kind = MemoryHolderKind::LayerTextures;
-        report.held(kind, MemoryClass::Transient, inventory.idle_memory_bytes);
-        report.held(kind, MemoryClass::Pinned, lent_bytes);
-        report.dropped(kind, &mut inventory.dropped);
+        report.held(kind, MemoryClass::Transient, shelf.idle_memory_bytes);
+        report.held(kind, MemoryClass::Pinned, shelf.lent_bytes);
+        report.dropped(kind, &mut shelf.dropped);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
-        // What came back belongs to the draw that ends here.
-        self.settle();
-        self.inventory.now = now;
+        self.shelf.lock().now = now;
     }
 
     fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
         if class != MemoryClass::Transient {
             return None;
         }
-        self.inventory
+        self.shelf
+            .lock()
             .available
             .first()
             .map(|idle| idle.returned)
@@ -434,9 +406,8 @@ impl MemoryHolder for TexturePool {
         if class != MemoryClass::Transient {
             return Evicted::default();
         }
-        self.settle();
         Evicted {
-            bytes: self.inventory.evict(before, need),
+            bytes: self.shelf.lock().evict(before, need),
         }
     }
 
@@ -530,7 +501,7 @@ mod tests {
     /// A pooled texture the pool drops, evicted or pushed out by a full
     /// pool, stays counted until the submission that may read it completes.
     ///
-    /// Red-check: drop the `dropped.add` in `evict` or in `take_in`,
+    /// Red-check: drop the `dropped.add` in `evict` or in `take_back`,
     /// and the transient class reads 0 while submission 4 is in flight.
     #[test]
     fn a_dropped_pool_texture_stays_counted_until_its_submission_completes() {
@@ -540,8 +511,10 @@ mod tests {
             (
                 "evicted",
                 (|pool: &mut TexturePool| {
-                    pool.settle();
-                    let _ = pool.inventory.evict(DrawTick::default().next(), u64::MAX);
+                    let _ = pool
+                        .shelf
+                        .lock()
+                        .evict(DrawTick::default().next(), u64::MAX);
                 }) as fn(&mut TexturePool),
             ),
             ("pushed out by a full pool", |pool| {
