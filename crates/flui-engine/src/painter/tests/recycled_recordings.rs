@@ -268,6 +268,11 @@ const ROWS: [Row; 11] = [
 /// The pool holds after a frame what it held before it, and what the frame
 /// made: once the frame is drawn, and once its replay is refused at its first
 /// draw. What the frame left out is back before the replay.
+///
+/// Red-check: leave any one buffer out of what `SegmentPool::recycle_draw_items`
+/// takes back, or out of what `FramePainter::queue_image_filter`,
+/// `restore_layer`, `rewind_to`, `end_mesh_surface` or `end_mesh_surfaces`
+/// gives back, and the row that reaches it fails.
 #[test]
 fn a_frame_gives_back_every_buffer_it_recorded_into() {
     let window = Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE));
