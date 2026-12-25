@@ -270,3 +270,40 @@ fn a_window_says_what_became_of_the_popups_it_shows() {
         "each once, and nothing of a popup not shown"
     );
 }
+
+/// A report made while the handler hears another waits for it to return.
+#[test]
+fn a_popup_report_made_inside_another_follows_it() {
+    let platform = desktop();
+    let window = open(&platform);
+    let ids = IdMint::<PopupId>::new();
+    let (first, second) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    show(&window, &popup(first, 100.0));
+    show(&window, &popup(second, 50.0));
+    let gone = PopupEvent::Dismissed(PopupDismissal::System);
+    let host = Rc::downgrade(&window.window);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    window.handler.react_to_popup(move |id, _| {
+        log.borrow_mut().push(("in", id));
+        if id == first {
+            let host = host.upgrade().expect("the window is open");
+            (&*host as &dyn std::any::Any)
+                .downcast_ref::<HeadlessHostWindow>()
+                .expect("a headless window")
+                .simulate_popup(second, gone);
+        }
+        log.borrow_mut().push(("out", id));
+    });
+
+    mock(&window).simulate_popup(first, gone);
+    assert_eq!(
+        *heard.borrow(),
+        [
+            ("in", first),
+            ("out", first),
+            ("in", second),
+            ("out", second)
+        ]
+    );
+}

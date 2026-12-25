@@ -149,14 +149,38 @@ fn a_popup_with_no_area_or_no_place_is_refused() {
             y: f64::INFINITY
         })
     );
-    assert_eq!(
-        admitted(show(page, Rect::from_ltrb(60.0, 10.0, 10.0, 30.0))),
-        refused(InvalidGeometry::Extent {
-            width: -50.0,
-            height: 20.0
-        }),
-        "the edges the wrong way round"
-    );
+    for (case, anchor, width, height) in [
+        (
+            "right before left",
+            Rect::from_ltrb(60.0, 10.0, 10.0, 30.0),
+            -50.0,
+            20.0,
+        ),
+        (
+            "bottom above top",
+            Rect::from_ltrb(10.0, 30.0, 60.0, 10.0),
+            50.0,
+            -20.0,
+        ),
+        (
+            "too wide",
+            Rect::from_ltrb(-1e308, 0.0, 1e308, 10.0),
+            f64::INFINITY,
+            10.0,
+        ),
+        (
+            "too high",
+            Rect::from_ltrb(0.0, -1e308, 10.0, 1e308),
+            10.0,
+            f64::INFINITY,
+        ),
+    ] {
+        assert_eq!(
+            admitted(show(page, anchor)),
+            refused(InvalidGeometry::Extent { width, height }),
+            "{case}"
+        );
+    }
     assert_eq!(
         admitted(show(page, Rect::from_ltrb(10.0, 10.0, 10.0, 10.0))),
         Ok(()),

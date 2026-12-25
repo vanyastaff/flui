@@ -120,10 +120,11 @@ impl PopupShow {
     /// Whether its numbers describe a popup.
     ///
     /// # Errors
-    /// [`InvalidGeometry::Empty`] for a page with no area, and
+    /// [`InvalidGeometry::Empty`] for a page with no area,
     /// [`InvalidGeometry::Position`] for a corner or an anchor that is not
     /// finite, and [`InvalidGeometry::Extent`] for an anchor whose edges are
-    /// the wrong way round. An anchor may be a point.
+    /// the wrong way round or further apart than a number says. An anchor may
+    /// be a point.
     pub(crate) fn validate(&self) -> Result<(), InvalidGeometry> {
         self.size.area()?;
         let position = |x: f64, y: f64| Err(InvalidGeometry::Position { x, y });
@@ -137,7 +138,10 @@ impl PopupShow {
                     position(left, top)
                 }
             }
-            _ if self.anchor.width() < 0.0 || self.anchor.height() < 0.0 => {
+            _ if ![self.anchor.width(), self.anchor.height()]
+                .iter()
+                .all(|side| (0.0..=f64::MAX).contains(side)) =>
+            {
                 Err(InvalidGeometry::Extent {
                     width: self.anchor.width(),
                     height: self.anchor.height(),
