@@ -425,8 +425,7 @@ levels of a mip chain) are a few for each, and the ledger bounds the textures' b
   `a_turns_memory_pass_runs_once_every_slot_has_drawn` and `an_executor_turn_runs_the_memory_pass`.
 - The budget inside a frame: `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths`
   and `a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget`; across
-  painters: `a_device_rebuild_keeps_the_applications_memory_budget`,
-  `the_budget_starts_at_what_the_contexts_device_can_spare` and
+  painters: `a_device_rebuild_keeps_the_applications_memory_budget` and
   `app_memory_budget_reaches_the_raster_backend_and_the_web_runners_request`; the windows' share
   and the offscreen targets: `the_window_budget_follows_a_hide_a_resize_and_a_detach` and
   `an_offscreen_slots_target_is_charged_until_it_detaches`.
