@@ -1138,9 +1138,10 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 
 - **Sampling** ([ADR-0457](../../docs/adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md),
   [ADR-0501](../../docs/adr/ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)).
-  An image is premultiplied as it is uploaded, and the sampler interpolates it, as it does any image
-  whose texels are all opaque; blocks the device samples, one of which holds a translucent texel, are
-  walked texel by texel, each premultiplied before it is weighed (`Ktx2Image::is_opaque`, `TexelAlpha`,
+  An image of `RGBA8` texels is premultiplied as it is uploaded, and the sampler interpolates it, as it
+  does any image whose texels are all opaque; translucent half floats, and blocks the device samples of
+  which one holds a translucent texel, are walked texel by texel, each premultiplied before it is weighed
+  (`Ktx2Image::is_opaque`, `TexelAlpha`,
   `CachedTexture::route`,
   `the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other`). Both routes read the
   same picture (`the_sampler_and_the_walk_read_the_same_picture`). A shader that takes the texels as
