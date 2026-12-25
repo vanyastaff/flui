@@ -914,7 +914,7 @@ impl<R: Routable> RouterShared<R> {
     /// router's page function: a [`PageRoute`] named with its path, whose
     /// page scopes a semantics route (and names it, when `route` has a
     /// label). With `scope`, the page is the shell of a run, built under the
-    /// [`RunScope`](super::run::RunScope) its `Outlet` reads.
+    /// [`RunScope`] its `Outlet` reads.
     pub(super) fn page_route_in<T: 'static>(
         &self,
         route: &R,
