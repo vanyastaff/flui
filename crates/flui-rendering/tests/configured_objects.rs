@@ -12,7 +12,9 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_layer::{CubicBezier, CubicBezierTrack, Layer, TrackTime};
-use flui_objects::{RenderColoredBox, RenderParagraph, RenderSliverToBoxAdapter, RenderViewport};
+use flui_objects::{
+    RenderColoredBox, RenderParagraph, RenderSliverToBoxAdapter, RenderStack, RenderViewport,
+};
 use flui_painting::paint::{BlendMode, ColorFilter, Paint};
 use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
@@ -330,6 +332,35 @@ fn a_childless_through_node_takes_the_least() {
     assert_eq!(run.sliver_geometry(run.id("plain")), SliverGeometry::ZERO);
 }
 
+/// An area by itself.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Surface {}
+
+impl Render for Surface {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.fills_without_child();
+}
+
+/// With the flag a childless box takes all the room it is given, in a layout and in a dry one,
+/// and a box with a child takes the child's size.
+#[test]
+fn a_node_that_fills_takes_all_the_room_until_it_has_a_child() {
+    let constraints = BoxConstraints::new(10.0, 50.0, 5.0, 30.0);
+    let alone = || box_node(Mounted::new(Surface {})).label("surface");
+    let filled = alone().child(box_node(RenderColoredBox::red(20.0, 20.0)));
+    for (tree, size) in [
+        (alone(), Size::new(50.0, 30.0)),
+        (filled, Size::new(20.0, 20.0)),
+    ] {
+        let mut run = RenderTester::mount(tree)
+            .with_constraints(constraints)
+            .run_layout();
+        let surface = run.id("surface");
+        assert_eq!(run.box_geometry(surface), size);
+        assert_eq!(run.dry_layout(surface, constraints), size);
+    }
+}
+
 /// In a sliver tree the node reports its child's geometry and is hit where the child is.
 #[test]
 fn a_through_sliver_answers_as_its_child() {
@@ -431,7 +462,8 @@ fn said<P: Protocol>(node: &dyn RenderObject<P>) -> Said {
         joins: node.joins_hits_below(),
         blocks_slop: node.blocks_hit_slop(),
         metadata: node
-            .metadata()
+            .targets()
+            .metadata
             .and_then(|mark| mark.downcast_ref::<&'static str>().copied()),
         reports_regions: node.reports_input_regions(),
         label: semantics.label().map(str::to_owned),
@@ -563,6 +595,35 @@ fn a_position_meets_what_the_hook_says() {
             }
         }
     }
+}
+
+/// A node that lets the position through is on the path wherever it or its child is hit, and what
+/// lies below it is asked too. It keeps no position from the expanded area of a neighbour.
+#[test]
+fn a_node_that_lets_through_hides_nothing_below() {
+    let opaque = Hit::behind_child(HitTestBehavior::Opaque);
+    for (child, over) in [(Hit::ABSORB, "its child"), (Hit::NOTHING, "itself")] {
+        for (hit, hides) in [(opaque, true), (opaque.letting_through(), false)] {
+            let fill = || box_node(RenderColoredBox::red(40.0, 40.0));
+            let run = RenderTester::mount(
+                box_node(RenderStack::new())
+                    .child(fill().label("below"))
+                    .child(
+                        box_node(meets(hit))
+                            .label("node")
+                            .child(box_node(meets(child)).child(fill())),
+                    ),
+            )
+            .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+            .run_layout();
+            let path = run.hit(10.0, 10.0);
+            assert!(path.contains(&run.id("node")), "over {over}, hides={hides}");
+            assert_eq!(!path.contains(&run.id("below")), hides, "over {over}");
+        }
+    }
+    let blocks_slop = |hit| RenderObject::<BoxProtocol>::blocks_hit_slop(&meets(hit));
+    assert!(blocks_slop(Hit::ABSORB));
+    assert!(!blocks_slop(Hit::ABSORB.letting_through()));
 }
 
 /// A node that joins is on the path of a translucent hit below it, which claims no position for

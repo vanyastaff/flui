@@ -98,7 +98,6 @@ impl Mounted {
         let (root, registry) = tree::mount(
             &mut owner,
             box_node(RenderInteractive::new(RenderListener::new(
-                None,
                 HitTestBehavior::Opaque,
             )))
             .label("control")

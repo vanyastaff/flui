@@ -455,44 +455,16 @@ impl PipelineOwner {
                 // the callback above; the ancestor follows. The transform
                 // is still on the stack, so this entry captures it.
                 //
-                // A render object that listens for pointer events (RenderListener)
-                // advertises its data-only pointer target here; it rides on the
-                // entry so dispatch can resolve the owner-local handler. Every
-                // other render object returns `None`, leaving a target-less entry.
                 // A hit that chose its own target and cursor (a paragraph's
                 // link) overrides the node-wide ones.
-                let entry = flui_interaction::pointer::HitTestEntry::new(id)
-                    .subtree_entries(result.len() - entries_before);
-                let entry = match hit
-                    .pointer_target
-                    .or_else(|| render_object.pointer_target())
-                {
-                    Some(target) => entry.pointer_target(target),
-                    None => entry,
-                };
-                let entry = match render_object.scroll_target() {
-                    Some(target) => entry.scroll_target(target),
-                    None => entry,
-                };
-                let entry = match render_object.pan_zoom_target() {
-                    Some(target) => entry.pan_zoom_target(target),
-                    None => entry,
-                };
-                let entry = match render_object.smart_zoom_target() {
-                    Some(target) => entry.smart_zoom_target(target),
-                    None => entry,
-                };
-                let entry = entry
-                    .cursor_request(hit.cursor.unwrap_or_else(|| render_object.mouse_cursor()));
-                let entry = match render_object.metadata() {
-                    Some(payload) => entry.metadata(payload),
-                    None => entry,
-                };
-                let entry = match render_object.mouse_tracker_annotation(id) {
-                    Some(annotation) => entry.mouse_annotation(annotation),
-                    None => entry,
-                };
-                result.add(entry);
+                let mut targets = render_object.targets();
+                targets.pointer = hit.pointer_target.or(targets.pointer);
+                targets.cursor = hit.cursor.unwrap_or(targets.cursor);
+                result.add(
+                    targets
+                        .into_entry(id)
+                        .subtree_entries(result.len() - entries_before),
+                );
                 if render_object.blocks_hit_slop() {
                     walk.record_barrier();
                 }
@@ -850,18 +822,14 @@ impl PipelineOwner {
         let joins_below =
             !hit.add_self && render_object.joins_hits_below() && result.len() > entries_before;
         if hit.add_self || joins_below {
-            let entry = flui_interaction::pointer::HitTestEntry::new(id)
-                .cursor_request(hit.cursor.unwrap_or_else(|| render_object.mouse_cursor()))
-                .subtree_entries(result.len() - entries_before);
-            let entry = match render_object.mouse_tracker_annotation(id) {
-                Some(annotation) => entry.mouse_annotation(annotation),
-                None => entry,
-            };
-            let entry = match render_object.metadata() {
-                Some(payload) => entry.metadata(payload),
-                None => entry,
-            };
-            result.add(entry);
+            let mut targets = render_object.targets();
+            targets.pointer = hit.pointer_target.or(targets.pointer);
+            targets.cursor = hit.cursor.unwrap_or(targets.cursor);
+            result.add(
+                targets
+                    .into_entry(id)
+                    .subtree_entries(result.len() - entries_before),
+            );
             if render_object.blocks_hit_slop() {
                 walk.record_barrier();
             }

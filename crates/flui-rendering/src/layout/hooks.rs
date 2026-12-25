@@ -87,6 +87,7 @@ pub struct Hooks<T> {
     pub(super) skip_paint: Option<fn(&T) -> bool>,
     pub(super) boundary: Option<Boundary>,
     pub(super) line: Line,
+    pub(super) fills_without_child: bool,
     pub(super) hit: Option<fn(&T) -> Hit>,
     pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
     pub(super) hit_self: Option<fn(&Shown<'_, T>, Offset) -> bool>,
@@ -94,6 +95,7 @@ pub struct Hooks<T> {
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
     pub(super) adds_regions: Option<fn(&Shown<'_, T>, &mut InputRegionSink)>,
+    pub(super) claims_presses: Option<fn(&T) -> bool>,
     pub(super) passes_presses: Option<fn(&T) -> bool>,
     pub(super) visits: Option<fn(&Shown<'_, T>, usize) -> bool>,
     pub(super) semantics: Option<fn(&T, &mut SemanticsConfiguration)>,
@@ -109,6 +111,7 @@ impl<T> Hooks<T> {
         skip_paint: None,
         boundary: None,
         line: Line::Child,
+        fills_without_child: false,
         hit: None,
         hit_shape: None,
         hit_self: None,
@@ -116,6 +119,7 @@ impl<T> Hooks<T> {
         hit_area: None,
         targets: None,
         adds_regions: None,
+        claims_presses: None,
         passes_presses: None,
         visits: None,
         semantics: None,
@@ -234,6 +238,15 @@ impl<T> Hooks<T> {
         self
     }
 
+    /// Takes all the room its constraints give while it has no child, in place of the least, for
+    /// a node that is an area by itself: a surface for the pointer stays one before it has
+    /// content. A sliver without a child has no extent either way.
+    #[must_use]
+    pub const fn fills_without_child(mut self) -> Self {
+        self.fills_without_child = true;
+        self
+    }
+
     /// What a position in the node's area meets. Without the hook, [`Hit::CHILD`].
     #[must_use]
     pub const fn hit(mut self, hook: fn(&T) -> Hit) -> Self {
@@ -310,6 +323,15 @@ impl<T> Hooks<T> {
         self
     }
 
+    /// Whether a press on the node is the application's inside an area that moves the window, as
+    /// a button in a title bar is. A field that changes the answer marks a paint, whose frame
+    /// collects the regions again.
+    #[must_use]
+    pub const fn claims_presses(mut self, hook: fn(&T) -> bool) -> Self {
+        self.claims_presses = Some(hook);
+        self
+    }
+
     /// Whether presses in the subtree move the window as the move area around it does
     /// ([`InputRegionSink::pass_presses_through`]). A field that changes the answer marks a
     /// paint. The hook adds no region, so it does not make the type a source of them.
@@ -355,6 +377,7 @@ impl<T> fmt::Debug for Hooks<T> {
             .field("skip_paint", &self.skip_paint.is_some())
             .field("boundary", &self.boundary)
             .field("line", &self.line)
+            .field("fills_without_child", &self.fills_without_child)
             .field("hit", &self.hit.is_some())
             .field("hit_shape", &self.hit_shape.is_some())
             .field("hit_self", &self.hit_self.is_some())
@@ -362,6 +385,7 @@ impl<T> fmt::Debug for Hooks<T> {
             .field("hit_area", &self.hit_area.is_some())
             .field("targets", &self.targets.is_some())
             .field("adds_regions", &self.adds_regions.is_some())
+            .field("claims_presses", &self.claims_presses.is_some())
             .field("passes_presses", &self.passes_presses.is_some())
             .field("visits", &self.visits.is_some())
             .field("semantics", &self.semantics.is_some())

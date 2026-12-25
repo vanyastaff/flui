@@ -103,8 +103,8 @@ impl RenderBox for RenderTapRegion {
         true
     }
 
-    fn metadata(&self) -> Option<HitMetadata> {
-        Some(HitMetadata::new(TapRegionMember::new(self.region)))
+    fn targets(&self) -> Targets {
+        Targets::NONE.with_metadata(Some(HitMetadata::new(TapRegionMember::new(self.region))))
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {

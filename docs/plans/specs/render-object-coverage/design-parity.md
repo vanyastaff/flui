@@ -777,8 +777,8 @@ same three behaviours with extents measured from children.
 Flutter's `RenderTapRegionSurface` wraps the application, caches the hit-test result of each
 pointer, and on a down or up event compares it with a registry of `RenderTapRegion`s. FLUI's
 hit path is owned by the driver, a `PointerTarget` is data, and a render object's handler does
-not see the path. What a render object can do is mark its entry: `RenderBox::metadata()`
-returns a `HitMetadata`, and the gesture binding already reads one kind of it on the path
+not see the path. What a render object can do is mark its entry: `RenderBox::targets`
+carries a `HitMetadata`, and the gesture binding already reads one kind of it on the path
 (`FirstClickTarget`, read by `first_click_route` in
 `crates/flui-interaction/src/binding/mod.rs`).
 
