@@ -54,6 +54,7 @@ use rustc_hash::FxHashMap;
 
 use super::agent::{IssuedHandles, placement_of, read_tree};
 use super::agent_gesture::primary_pointer;
+use super::agent_lease::hold;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::presentation::PresentationState;
 
@@ -64,6 +65,8 @@ const NAMED_UNCHECKED_TEXTS: usize = 3;
 const QUOTED_CHARS: usize = 40;
 
 impl Serve for method::AuditAccessibility {
+    type Hold = hold::Nothing;
+
     fn record(report: &AuditReport, issued: &mut IssuedHandles) {
         for finding in &report.findings {
             issued.record(finding.node.element);

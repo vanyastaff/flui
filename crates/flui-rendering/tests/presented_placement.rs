@@ -9,6 +9,7 @@ use flui_objects::{
     RenderSliverToBoxAdapter, RenderTransform, RenderViewport,
 };
 use flui_painting::paint::Clip;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::{AxisDirection, BoxConstraints},
     pipeline::PipelineOwner,
@@ -55,7 +56,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
     let scenes: [(&str, TreeNode, &[&str]); 4] = [
         (
             "a clip cuts its overflowing child",
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row()).child(
                     box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(
                         box_node(RenderClipRect::new(Clip::HardEdge)).child(
@@ -69,14 +70,14 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         ),
         (
             "a follower placed against its leader",
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row())
                     .child(
                         box_node(RenderLeaderLayer::new(link))
                             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
                     )
                     .child(
-                        box_node(RenderRepaintBoundary::new()).child(
+                        box_node(Mounted::new(RenderRepaintBoundary)).child(
                             box_node(
                                 RenderFollowerLayer::new(link).with_offset(Offset::new(30.0, 10.0)),
                             )
@@ -88,7 +89,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         ),
         (
             "an offstage subtree",
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row())
                     .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("shown"))
                     .child(
@@ -100,7 +101,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         ),
         (
             "a viewport cuts a sliver scrolled partly out",
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderViewport::with_offset(
                     AxisDirection::TopToBottom,
                     AxisDirection::LeftToRight,
@@ -185,21 +186,23 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
 fn a_box_under_a_follower_maps_into_the_root_where_it_is_presented() {
     let link = flui_layer::LayerLink::new();
     let (owner, registry) = laid_out_and_painted(
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(RenderFlex::row())
-                .child(
-                    box_node(RenderLeaderLayer::new(link))
-                        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
-                )
-                .child(
-                    box_node(RenderRepaintBoundary::new()).child(
-                        box_node(
-                            RenderFollowerLayer::new(link).with_offset(Offset::new(30.0, 10.0)),
-                        )
-                        .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("follower")),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
+            .child(
+                box_node(RenderFlex::row())
+                    .child(
+                        box_node(RenderLeaderLayer::new(link))
+                            .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+                    )
+                    .child(
+                        box_node(Mounted::new(RenderRepaintBoundary)).child(
+                            box_node(
+                                RenderFollowerLayer::new(link).with_offset(Offset::new(30.0, 10.0)),
+                            )
+                            .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("follower")),
+                        ),
                     ),
-                ),
-        ),
+            ),
     );
     let root = registry.get("root").expect("labelled");
     let follower = registry.get("follower").expect("labelled");

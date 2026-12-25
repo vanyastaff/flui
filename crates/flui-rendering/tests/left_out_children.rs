@@ -21,6 +21,7 @@ use flui_painting::styling::Color;
 use flui_painting::testing::paragraph_with_font_bytes;
 use flui_painting::typography::TextSpan;
 use flui_painting::{DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     context::PaintContext,
     pipeline::{PipelineCell, WeakPipelineCell},
@@ -139,7 +140,7 @@ pub(crate) fn between_clips_that_share_no_point_a_transform_shows_nothing() {
 /// child out.
 pub(crate) fn a_child_that_holds_an_empty_boundary_below_a_transform_stays() {
     let mut strips = Strips::default();
-    let empty = box_node(RenderRepaintBoundary::new()).child(drawn(|_| {}));
+    let empty = box_node(Mounted::new(RenderRepaintBoundary)).child(drawn(|_| {}));
     let holder = drawn(|ctx| {
         let matrix = Matrix4::translation(5.0, 0.0, 0.0);
         ctx.with_transform(PaintTransform::at_rest(matrix), |ctx| ctx.paint_child(0));
@@ -182,7 +183,7 @@ pub(crate) fn a_child_taken_out_at_one_place_leaves_no_count_behind() {
             ctx.paint_child(1);
         })
         .child(strip)
-        .child(box_node(RenderRepaintBoundary::new()).child(drawn(|_| {})))
+        .child(box_node(Mounted::new(RenderRepaintBoundary)).child(drawn(|_| {})))
     });
     let mut frame = || {
         let before = stage.owner.counters();
@@ -228,7 +229,7 @@ pub(crate) fn a_boundary_reaches_as_far_as_what_shows_of_it() {
         let root = box_node(window)
             .label("window")
             .child(strips.next())
-            .child(box_node(RenderRepaintBoundary::new()).child(cut));
+            .child(box_node(Mounted::new(RenderRepaintBoundary)).child(cut));
         let mut stage = Stage::of(root, strips);
         let mut shown = vec![strip_at(0, 0.0)];
         if placed {
@@ -408,9 +409,9 @@ pub(crate) fn what_a_row_recorded_for_no_scene_drops_with_the_pipeline_free() {
         let mut lending = drawn(move |ctx| record(ctx, &counted))
             .label("row")
             .child(strips.next())
-            .child(box_node(RenderRepaintBoundary::new()).child(strips.next()));
+            .child(box_node(Mounted::new(RenderRepaintBoundary)).child(strips.next()));
         if row.in_a_boundary {
-            lending = box_node(RenderRepaintBoundary::new()).child(lending);
+            lending = box_node(Mounted::new(RenderRepaintBoundary)).child(lending);
         }
         let window = box_node(far()).label("window");
         let root = if row.in_view {

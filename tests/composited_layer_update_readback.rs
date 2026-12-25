@@ -44,14 +44,14 @@ fn mount(opacity: f64) -> (PipelineOwner, flui_foundation::RenderId) {
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(Mounted::new(RenderOpacity::new(opacity)))
                         .label("opacity")
                         .child(content),
                 ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .child(box_node(RenderColoredBox::red(20.0, 20.0))),
             ),
     );
@@ -159,14 +159,14 @@ fn mount_transform(seed: Matrix4) -> (PipelineOwner, flui_foundation::RenderId) 
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(RenderTransform::new(seed))
                         .label("transform")
                         .child(content),
                 ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .child(box_node(RenderColoredBox::red(20.0, 20.0))),
             ),
     );
@@ -274,7 +274,7 @@ fn mount_clip_rrect(radius: f64) -> (PipelineOwner, flui_foundation::RenderId) {
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(RenderPadding::all(20.0)).child(
                         box_node(
                             RenderClipRRect::hard_edge()
@@ -286,7 +286,7 @@ fn mount_clip_rrect(radius: f64) -> (PipelineOwner, flui_foundation::RenderId) {
                 ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .child(box_node(RenderColoredBox::red(20.0, 20.0))),
             ),
     );

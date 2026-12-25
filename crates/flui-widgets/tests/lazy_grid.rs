@@ -8,6 +8,7 @@
 use flui_foundation::geometry::Size;
 use flui_objects::RenderRepaintBoundary;
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_view::ViewExt;
@@ -53,7 +54,7 @@ pub(crate) fn lazy_grid_view_builder_places_tiles_at_oracle_positions() {
     // The grid positions the per-item `RenderRepaintBoundary`; the tile inside
     // it sits at (0, 0) relative to that. Reading the leaf's offset would give
     // four zeroes: the delegates wrap children in a boundary by default.
-    let tiles = t.frame().render_all::<RenderRepaintBoundary>();
+    let tiles = t.frame().render_all::<Mounted<RenderRepaintBoundary>>();
     assert_eq!(
         tiles.len(),
         4,

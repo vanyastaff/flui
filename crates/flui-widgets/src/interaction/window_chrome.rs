@@ -20,8 +20,8 @@ use flui_rendering::input_regions::{CaptionButton, InputRegionKind, ResizeEdge};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
 use flui_view::{
-    Child, EventContext, RebuildReason, RenderView, WindowHandle, WindowSubscription,
-    impl_render_view,
+    Child, ConfiguredView, EventContext, RebuildReason, RenderObjectContext, WindowHandle,
+    WindowSubscription, impl_render_view,
 };
 
 use crate::localization::{
@@ -404,25 +404,16 @@ impl WindowMovePassThrough {
     }
 }
 
-impl RenderView for WindowMovePassThrough {
+impl ConfiguredView for WindowMovePassThrough {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderPressPassThrough;
+    type Render = RenderPressPassThrough;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut pass_through = RenderPressPassThrough::new();
-        let _ = pass_through.set_enabled(self.passing);
-        pass_through
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_enabled(self.passing)
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderPressPassThrough>,
+    ) -> RenderPressPassThrough {
+        RenderPressPassThrough::new(self.passing)
     }
 
     flui_view::single_child_view_children!();
@@ -438,25 +429,16 @@ struct ChromeRegion {
     child: Child,
 }
 
-impl RenderView for ChromeRegion {
+impl ConfiguredView for ChromeRegion {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderInputRegion;
+    type Render = RenderInputRegion;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut region = RenderInputRegion::new(self.kind);
-        let _ = region.set_enabled(self.enabled);
-        region
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_kind(self.kind) | render_object.set_enabled(self.enabled)
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderInputRegion>,
+    ) -> RenderInputRegion {
+        RenderInputRegion::new(self.kind).with_enabled(self.enabled)
     }
 
     flui_view::single_child_view_children!();

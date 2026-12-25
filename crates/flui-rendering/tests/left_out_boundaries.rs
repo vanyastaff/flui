@@ -19,7 +19,7 @@ use crate::measured_children::drawn;
 use crate::paint_reach::{STRIP_HEIGHT, Stage, Strips, Window, far, strip_at};
 
 fn boundary(child: TreeNode) -> TreeNode {
-    box_node(RenderRepaintBoundary::new()).child(child)
+    box_node(Mounted::new(RenderRepaintBoundary)).child(child)
 }
 
 /// A box that paints each of its children `top` px down.

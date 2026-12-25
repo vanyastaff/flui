@@ -9,6 +9,7 @@ use flui_view::dev_agent::AgentAnswer;
 use super::agent::{self, AgentError, ReplySender};
 use super::agent_held::AttemptContext;
 use super::agent_input::{Injecting, InjectionId};
+use super::agent_lease::InputThrough;
 use crate::input_lowering::Script;
 
 /// The input under way, and its answer.
@@ -32,18 +33,18 @@ pub(super) enum Stepped {
 }
 
 impl Step {
-    /// Queue `script`, aimed at `element`, through the act's lease.
+    /// Queue `script`, aimed at `element`, through `through`.
     pub(super) fn queue(
         ctx: &AttemptContext<'_>,
+        through: InputThrough,
         script: Script,
         element: Option<ElementRef>,
     ) -> Self {
-        let lease = ctx.lease;
         let (reply, answer) = flui_view::__runtime::reply_pair::<ActOutcome>();
         // A step's answer reports no element handle: the act's own answer does.
         let reply = ReplySender::new(reply, ctx.window, agent::issued_of(ctx.state), |_, _| {});
         let injecting = Injecting {
-            lease,
+            through,
             script,
             element,
             snapshot: Snapshot::None,

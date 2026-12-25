@@ -12,6 +12,7 @@ use flui_objects::{
 use flui_painting::paint::{BlendMode, Clip};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderTester, TreeNode, box_node, update_render_object,
 };
@@ -25,7 +26,7 @@ fn child() -> TreeNode {
 
 /// `node`, inside a boundary under a row.
 fn mounted(node: TreeNode) -> FrameRun {
-    let boundary = box_node(RenderRepaintBoundary::new()).child(node);
+    let boundary = box_node(Mounted::new(RenderRepaintBoundary)).child(node);
     RenderTester::mount(box_node(RenderFlex::row()).child(boundary))
         .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
         .with_semantics_enabled()
@@ -230,7 +231,7 @@ pub(super) fn harness_a_masked_subtree_is_hit_where_its_content_is() {
     let run = mounted(
         mask()
             .child(child())
-            .child(box_node(RenderRepaintBoundary::new())),
+            .child(box_node(Mounted::new(RenderRepaintBoundary))),
     );
     let content = run.id("child");
     for ((x, y), hit) in [

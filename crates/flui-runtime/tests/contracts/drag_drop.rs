@@ -16,7 +16,7 @@ use flui_interaction::drag::{
     DragSession, DragStage, DragStart, DragView, DropReceiver, DropReceiverSlot, MoveOutcome,
     ProcessNonce,
 };
-use flui_interaction::pointer::LocalPayloadTarget;
+use flui_interaction::pointer::{HitMetadata, LocalPayloadTarget};
 use flui_native::testing::{HeadlessDragAndDrop, HeadlessHostWindow, HeadlessPlatform};
 use flui_native::{HostWindow, Platform};
 use flui_objects::RenderMetadata;
@@ -35,6 +35,7 @@ use flui_testing::window_handler::RecordingWindowHandler;
 const NO_OS_DRAG: DragError =
     DragError::Unsupported(Unsupported::new(UnsupportedReason::NotOnThisPlatform));
 use flui_interaction::pointer::HitTestBehavior;
+use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_runtime::owner::{OwnerEffects, OwnerHost, PresentationDispatcher, RuntimeOperation};
 use flui_runtime::presentation::PresentationWindow;
@@ -112,16 +113,16 @@ struct ReceiverAnchor {
 
 impl RenderView for ReceiverAnchor {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMetadata;
+    type RenderObject = Mounted<RenderMetadata>;
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderMetadata::new();
-        render_object.set_behavior(HitTestBehavior::Translucent);
         let target = ctx
             .register_local_payload(Rc::clone(&self.slot) as Rc<dyn std::any::Any>)
             .expect("the runtime's lane is active while mounting");
-        render_object.set_metadata(Some(target));
-        render_object
+        Mounted::new(RenderMetadata::new(
+            Some(HitMetadata::new(target)),
+            HitTestBehavior::Translucent,
+        ))
     }
 
     fn update_render_object(
@@ -129,7 +130,12 @@ impl RenderView for ReceiverAnchor {
         _ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        debug_assert!(render_object.metadata_as::<LocalPayloadTarget>().is_some());
+        debug_assert!(
+            render_object
+                .configuration()
+                .metadata_as::<LocalPayloadTarget>()
+                .is_some()
+        );
         flui_rendering::RenderUpdateImpact::NONE
     }
 
@@ -141,10 +147,14 @@ impl RenderView for ReceiverAnchor {
         // As `DropTarget` does: an unmounted receiver no longer resolves. At the runtime's
         // teardown the lane owner is gone already and answers `OwnerGone`, which is not this
         // test's concern.
-        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().cloned() {
+        if let Some(target) = render_object
+            .configuration()
+            .metadata_as::<LocalPayloadTarget>()
+            .cloned()
+        {
             let _already_withdrawn = ctx.unregister_local_payload(target);
         }
-        render_object.clear_metadata();
+        let _ = render_object.update(&mut RenderMetadata::new(None, HitTestBehavior::Translucent));
     }
 
     flui_view::single_child_view_children!();

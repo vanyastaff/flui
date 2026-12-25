@@ -11,6 +11,7 @@ use flui_foundation::{RenderId, Variable};
 use flui_objects::{RenderColoredBox, RenderFlex, RenderRepaintBoundary, RenderViewport};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::{AxisDirection, BoxConstraints, SliverGeometry},
     context::{BoxHitTestContext, BoxLayoutContext, PaintContext, SliverLayoutContext},
@@ -681,7 +682,7 @@ fn a_layer_update_panic_repaints_the_boundary_without_the_node() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderFlex::row())
                 .child(box_node(switches.trip_with_opacity(0.5)).label("trip"))
                 .child(box_node(other.trip_with_opacity(0.5)).label("other")),
@@ -769,9 +770,9 @@ fn a_layer_update_panic_repaints_the_boundary_without_the_node() {
 fn a_contained_panic_leaves_the_walk_balanced() {
     let switches = Switches::armed();
     let mut run = RenderTester::mount(
-        box_node(RenderRepaintBoundary::new()).child(
-            box_node(RenderRepaintBoundary::new()).child(
-                box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(RenderFlex::row())
                         .child(
                             box_node(switches.trip_with_opacity(0.5))
@@ -1140,7 +1141,7 @@ fn a_pass_that_unwinds_after_its_commit_keeps_its_semantics_marks() {
         box_node(RenderFlex::row())
             .child(
                 box_node(switches.trip()).label("trip").child(
-                    box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderRepaintBoundary))
                         .label("nested")
                         .child(box_node(Labelled("inside")).label("inside")),
                 ),
@@ -1190,7 +1191,7 @@ fn a_boundary_inside_a_hole_stays_out_until_its_node_paints() {
         box_node(RenderFlex::row())
             .child(
                 box_node(switches.trip()).label("trip").child(
-                    box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderRepaintBoundary))
                         .child(box_node(Labelled("inside")).label("inside")),
                 ),
             )

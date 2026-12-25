@@ -241,12 +241,12 @@ fn named(line: &str) -> String {
 #[test]
 fn the_paint_record_names_boundaries_and_runs_by_their_lines() {
     let run = RenderTester::mount(
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderFlex::column())
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)))
                 .child(
                     box_node(Mounted::new(RenderOpacity::new(0.5))).child(
-                        box_node(RenderRepaintBoundary::new())
+                        box_node(Mounted::new(RenderRepaintBoundary))
                             .child(box_node(RenderColoredBox::red(6.0, 6.0))),
                     ),
                 ),
@@ -525,11 +525,11 @@ fn a_texture_box_names_its_texture_by_where_it_was_met() {
 #[test]
 fn the_paint_record_says_what_the_tree_no_longer_holds() {
     let mut run = RenderTester::mount(
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderFlex::column())
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("painter"))
                 .child(
-                    box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderRepaintBoundary))
                         .label("boundary")
                         .child(box_node(RenderColoredBox::red(6.0, 6.0))),
                 ),

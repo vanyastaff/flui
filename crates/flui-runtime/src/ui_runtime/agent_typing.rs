@@ -59,6 +59,7 @@ use super::agent_gesture::{
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
 use super::agent_input::{self, Injecting};
 use super::agent_journal;
+use super::agent_lease::{InputThrough, hold};
 use super::agent_serve::{Answer, Serve, ServeContext};
 use super::agent_step::{Step, Stepped};
 use super::agent_trail::ActTrail;
@@ -73,6 +74,8 @@ const FOCUS_SHOWS: u32 = 2;
 pub(super) struct TypingAct {
     target: Aimed,
     checks: Checks,
+    /// Whose held input it types through.
+    through: InputThrough,
     by: FocusBy,
     entry: Entry,
     /// Taken as the input goes out, once.
@@ -274,7 +277,7 @@ impl TypingAct {
                 let aim = aim.ok_or_else(|| NotFocused::Yet(no_point()))?;
                 let tap = focusing_tap(ctx, aim).map_err(NotFocused::Never)?;
                 extend(ctx, tap.plays_within().saturating_add(STEP * FOCUS_SHOWS));
-                focusing.tap = Some(Step::queue(ctx, tap, element));
+                focusing.tap = Some(Step::queue(ctx, self.through, tap, element));
             }
         }
         if !focusing.has_asked() && !std::mem::replace(&mut self.waited, true) {
@@ -321,7 +324,7 @@ impl TypingAct {
             focusing.focused(ctx)?;
         }
         let injecting = Injecting {
-            lease: ctx.lease,
+            through: self.through,
             script: self.script.take().expect("BUG: an act types once"),
             element: focusing.on.element(),
             snapshot: self.snapshot,
@@ -465,8 +468,8 @@ fn extend(ctx: &mut AttemptContext<'_>, more: Duration) {
 }
 
 /// Hold `entry`'s act until `target` has the focus, then send `script`.
-fn hold(
-    ctx: &mut ServeContext<'_, ActOutcome>,
+fn hold_typing(
+    ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
     target: &Target,
     options: &GestureOptions,
     entry: Entry,
@@ -495,6 +498,7 @@ fn hold(
     };
     let act = TypingAct {
         target,
+        through: ctx.held.through(),
         checks: if options.force {
             Checks::Attached
         } else {
@@ -516,21 +520,28 @@ fn hold(
 }
 
 impl Serve for method::ElementTypeText {
+    type Hold = hold::Input;
+
     fn record(outcome: &ActOutcome, issued: &mut IssuedHandles) {
         record_issued_outcome(outcome, issued);
     }
 
-    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: TypeTextParams) -> Answer<ActOutcome> {
+    fn serve(
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
+        params: TypeTextParams,
+    ) -> Answer<ActOutcome> {
         let text = match agent_input::lower(&gestures::text(&params.text)) {
             Ok(text) => text,
             Err(error) => return Answer::Now(Err(error)),
         };
         let entry = Entry::Text(params.mode);
-        hold(ctx, &params.target, &params.options, entry, text)
+        hold_typing(ctx, &params.target, &params.options, entry, text)
     }
 }
 
 impl Serve for method::ElementPressKeys {
+    type Hold = hold::Input;
+
     fn record(outcome: &ActOutcome, issued: &mut IssuedHandles) {
         record_issued_outcome(outcome, issued);
     }
@@ -538,7 +549,7 @@ impl Serve for method::ElementPressKeys {
     /// Focuses the target when there is one, then presses each chord; with none, the keys go to
     /// whatever holds the window's focus, at once.
     fn serve(
-        ctx: &mut ServeContext<'_, ActOutcome>,
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
         params: PressKeysParams,
     ) -> Answer<ActOutcome> {
         let keys = gestures::chords(&params.keys)
@@ -549,18 +560,18 @@ impl Serve for method::ElementPressKeys {
             Err(error) => return Answer::Now(Err(error)),
         };
         if let Some(target) = &params.target {
-            return hold(ctx, target, &params.options, Entry::Keys, keys);
+            return hold_typing(ctx, target, &params.options, Entry::Keys, keys);
         }
         if let Err(error) = takes_semantic_path(&params.options, Forms::Synthetic) {
             return Answer::Now(Err(error));
         }
-        let lease = ctx.lease;
+        let through = ctx.held.through();
         let before = match agent::tree_before(ctx.state, ctx.window, params.options.snapshot) {
             Ok(before) => before,
             Err(error) => return Answer::Now(Err(error)),
         };
         let injecting = Injecting {
-            lease,
+            through,
             script: keys,
             element: None,
             snapshot: params.options.snapshot,

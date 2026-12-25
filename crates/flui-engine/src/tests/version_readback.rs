@@ -2815,6 +2815,7 @@ fn a_repainted_boundary_replays_the_chunks_that_did_not_change() {
     use flui_objects::{RenderColoredBox, RenderFlex, RenderRepaintBoundary};
     use flui_rendering::{
         constraints::BoxConstraints,
+        layout::Mounted,
         pipeline::PipelineOwner,
         testing::{SceneHost, box_node, tree, update_render_object},
     };
@@ -2827,13 +2828,15 @@ fn a_repainted_boundary_replays_the_chunks_that_did_not_change() {
     let mut pipeline = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut pipeline,
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(RenderFlex::row())
-                .child(square(red))
-                .child(square([0.0, 1.0, 0.0, 1.0]).label("changing"))
-                .child(square(red))
-                .child(square(red)),
-        ),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
+            .child(
+                box_node(RenderFlex::row())
+                    .child(square(red))
+                    .child(square([0.0, 1.0, 0.0, 1.0]).label("changing"))
+                    .child(square(red))
+                    .child(square(red)),
+            ),
     );
     pipeline.set_root_id(Some(root));
     pipeline.set_root_constraints(Some(BoxConstraints::tight(Size::new(

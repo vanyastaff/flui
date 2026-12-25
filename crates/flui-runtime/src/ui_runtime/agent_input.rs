@@ -61,6 +61,7 @@ use web_time::Instant;
 use super::UiRuntime;
 use super::agent::{AgentError, ReadingOwed, ReplySender, send_reply};
 use super::agent_held::Pass;
+use super::agent_lease::{EndedLease, InputThrough};
 use super::agent_trail::ActTrail;
 use super::input::InputOrigin;
 use crate::input_lowering::{
@@ -404,8 +405,8 @@ pub(super) struct InjectionId(u64);
 
 /// What an injection of a script is asked with.
 pub(super) struct Injecting {
-    /// The lease it goes through.
-    pub(super) lease: LeaseId,
+    /// Whose held input it plays through.
+    pub(super) through: InputThrough,
     /// Its input.
     pub(super) script: Script,
     /// The element a gesture aimed at, which the answer names.
@@ -457,7 +458,7 @@ impl AgentInput {
             return Err(reply);
         }
         let Injecting {
-            lease,
+            through,
             script,
             element,
             snapshot,
@@ -475,7 +476,7 @@ impl AgentInput {
             .expect("BUG: a window queues fewer than 2^64 injections");
         self.jobs.push_back(Job::Inject(Box::new(Injection {
             id: self.injections,
-            lease,
+            lease: through.lease(),
             script,
             current: None,
             total,
@@ -557,20 +558,23 @@ impl AgentInput {
         Some(Stopped { injection, batch })
     }
 
-    /// Queue `input.release_actions` through `lease`, behind the work already queued.
+    /// Queue `input.release_actions` through `through`, behind the work already queued.
     ///
     /// # Errors
     ///
     /// The reply back when the window already has [`MAX_QUEUED`] jobs.
-    pub(super) fn release(
+    fn release(
         &mut self,
-        lease: LeaseId,
+        through: InputThrough,
         reply: ReplySender<Released>,
     ) -> Result<(), ReplySender<Released>> {
         if self.jobs.len() >= MAX_QUEUED {
             return Err(reply);
         }
-        self.jobs.push_back(Job::Release { lease, reply });
+        self.jobs.push_back(Job::Release {
+            lease: through.lease(),
+            reply,
+        });
         Ok(())
     }
 
@@ -881,16 +885,16 @@ impl UiRuntime {
         injection.started()
     }
 
-    /// Queue `input.release_actions` through `lease` in `state`'s window, after asking for the frame
+    /// Queue `input.release_actions` through `through` in `state`'s window, after asking for the frame
     /// that plays it, as [`Self::queue_injection`] does.
     pub(super) fn queue_release(
         &self,
         state: &PresentationState,
-        lease: LeaseId,
+        through: InputThrough,
         reply: ReplySender<Released>,
     ) {
         self.request_redraw_for(state);
-        let queued = state.agent_input.borrow_mut().release(lease, reply);
+        let queued = state.agent_input.borrow_mut().release(through, reply);
         if let Err(reply) = queued {
             send_reply(&reply, None, Err(AgentError::InputQueueFull));
         }
@@ -1048,16 +1052,16 @@ impl UiRuntime {
         }
     }
 
-    /// Let go what driver lease `lease` held in `state`'s window, the latest press first, and
+    /// Let go what the driver lease `ended` held in `state`'s window, the latest press first, and
     /// answer the injections queued and the acts held through it `gone`: its holder has gone.
     /// The first panic of a handler or an answer's wake is returned, after the last answer.
     pub(super) fn release_lease_input(
         &self,
         state: &PresentationState,
-        lease: LeaseId,
+        ended: &EndedLease,
     ) -> FirstPanic {
         let mut first = FirstPanic::new();
-        first.contain(|| self.release_agent_lease(state, lease));
+        first.contain(|| self.release_agent_lease(state, ended.id()));
         first
     }
 

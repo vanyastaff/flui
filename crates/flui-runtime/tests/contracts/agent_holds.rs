@@ -28,7 +28,7 @@ const PUMPS: usize = 200;
 
 /// Asks `method` with `params` as request `id` and pumps the host until its answer comes: the
 /// answer, past every event line the connection sent before it.
-fn ask(
+pub(crate) fn ask(
     session: &mut Session,
     host: &mut HeadlessHost,
     waker: &Waker,
@@ -68,13 +68,17 @@ fn ask_at(
 }
 
 /// The result of `answer`, or a panic naming the answer.
-fn result_of(answer: Value) -> Value {
+pub(crate) fn result_of(answer: Value) -> Value {
     assert!(answer.get("error").is_none(), "{answer}");
     answer["result"].clone()
 }
 
 /// The windows `session` can name, in the order `window.list` gives.
-fn windows(session: &mut Session, host: &mut HeadlessHost, waker: &Waker) -> Vec<WindowId> {
+pub(crate) fn windows(
+    session: &mut Session,
+    host: &mut HeadlessHost,
+    waker: &Waker,
+) -> Vec<WindowId> {
     let listed = result_of(ask(session, host, waker, 100, "window.list", &json!({})));
     serde_json::from_value::<Vec<WindowId>>(listed["windows"].clone()).expect("the windows' ids")
 }

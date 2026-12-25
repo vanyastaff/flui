@@ -18,13 +18,12 @@
 //!
 //! A runtime holds at most [`MAX_RECORDINGS`] recordings, its observers' leases at most
 //! [`MAX_OBSERVER_RECORDINGS`] of them, so a driver always finds a place; one lease holds at most
-//! [`MAX_LEASE_RECORDINGS`].
+//! [`MAX_LEASE_RECORDINGS`](super::agent_lease::MAX_LEASE_RECORDINGS).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Weak};
 
 use flui_foundation::sync::CrossThreadMutex;
-use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::input_recording::{self as rec, Row};
 use flui_protocol::method;
@@ -40,7 +39,8 @@ use smallvec::SmallVec;
 
 use super::UiRuntime;
 use super::agent::AgentError;
-use super::agent_lease::{MAX_LEASE_RECORDINGS, MAX_OBSERVER_RECORDINGS};
+use super::agent_lease::MAX_OBSERVER_RECORDINGS;
+use super::agent_lease::hold;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::input_record::InputRecord;
 use crate::input_tap::{InputTap, InputTapHandle};
@@ -644,8 +644,13 @@ impl UiRuntime {
 }
 
 impl Serve for method::RecordingStart {
+    type Hold = hold::Recording;
+
     /// Starts a recording held by the call's lease, writing to its stream (module docs).
-    fn serve(ctx: &mut ServeContext<'_, Recording>, params: RecordParams) -> Answer<Recording> {
+    fn serve(
+        ctx: &mut ServeContext<'_, Recording, hold::Recording>,
+        params: RecordParams,
+    ) -> Answer<Recording> {
         if let Some(refused) = refuse_layers(&params) {
             return Answer::Now(Err(refused));
         }
@@ -690,28 +695,9 @@ impl Serve for method::RecordingStart {
         if !runtime.input_taps.admits_install() {
             return tap_refused();
         }
-        let lease = ctx.lease;
-        let admitted = UiRuntime::with_leases(ctx.state, |leases| {
-            let Some((holds, _)) = leases.observed_mut(lease) else {
-                return Err(AgentError::LeaseEnded);
-            };
-            if holds.recordings.len() >= MAX_LEASE_RECORDINGS {
-                return Err(AgentError::TooManyRecordings);
-            }
-            // Minted after every refusal above, so a refusal spends no number.
-            let number = leases
-                .next_number()
-                .ok_or(AgentError::NumbersSpent { kind: "recording" })?;
-            let number = RecordingNumber::new(number);
-            let (_, lines) = leases
-                .observed_mut(lease)
-                .expect("BUG: the lease was found in the table above");
-            Ok((number, Arc::clone(lines)))
-        });
-        let (number, lines) = match admitted {
-            Some(Ok(admitted)) => admitted,
-            Some(Err(error)) => return Answer::Now(Err(error)),
-            None => return Answer::Now(Err(AgentError::PresentationGone)),
+        let (number, lines) = match ctx.held.admit() {
+            Ok(admitted) => admitted,
+            Err(error) => return Answer::Now(Err(error)),
         };
         let queue = Arc::new(RecordQueue::new(lines, ctx.window, number));
         // `admits_install` answered above on this thread, and nothing between installs a tap.
@@ -727,16 +713,8 @@ impl Serve for method::RecordingStart {
         let hold = RecordingHold { number, queue, tap };
         // The table holds it before the answer goes: an answer nobody takes leaves it writing to
         // the lease's stream, listed among the lease's holds.
-        let held = UiRuntime::with_leases(ctx.state, |leases| match leases.observed_mut(lease) {
-            Some((holds, _)) => {
-                holds.recordings.push(hold);
-                None
-            }
-            None => Some(hold),
-        });
-        if let Some(Some(unheld)) = held {
-            drop(unheld);
-            return Answer::Now(Err(AgentError::LeaseEnded));
+        if let Err(error) = ctx.held.keep(hold) {
+            return Answer::Now(Err(error));
         }
         let recorded_as = ctx.state.window_id().get().get();
         Answer::Now(Ok(Recording::new(ctx.window, number, recorded_as, header)))
@@ -744,33 +722,16 @@ impl Serve for method::RecordingStart {
 }
 
 impl Serve for method::RecordingStop {
+    type Hold = hold::Recording;
+
     /// Ends one recording of the call's lease with its `end` row and answers what it came to.
     fn serve(
-        ctx: &mut ServeContext<'_, RecordSummary>,
+        ctx: &mut ServeContext<'_, RecordSummary, hold::Recording>,
         params: RecordStopParams,
     ) -> Answer<RecordSummary> {
-        let lease = ctx.lease;
-        let taken = UiRuntime::with_leases(ctx.state, |leases| {
-            let Some((holds, _)) = leases.observed_mut(lease) else {
-                return Err(AgentError::LeaseEnded);
-            };
-            let at = holds
-                .recordings
-                .iter()
-                .position(|hold| hold.number == params.recording)
-                .ok_or(AgentError::UnknownHold {
-                    kind: HandleKind::Recording,
-                    number: params.recording.get(),
-                })?;
-            Ok(holds.recordings.remove(at))
-        });
-        match taken {
-            // Ended with the table let go: the tap's last rows run the tap's code alone, and the
-            // reader's wake is the reader's.
-            Some(Ok(hold)) => Answer::Now(Ok(hold.end())),
-            Some(Err(error)) => Answer::Now(Err(error)),
-            None => Answer::Now(Err(AgentError::PresentationGone)),
-        }
+        // Ended with the table let go: the tap's last rows run the tap's code alone, and the reader's
+        // wake is the reader's.
+        Answer::Now(ctx.held.take(params.recording).map(RecordingHold::end))
     }
 }
 

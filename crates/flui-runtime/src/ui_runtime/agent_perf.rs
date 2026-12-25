@@ -98,6 +98,7 @@ mod view_costs;
 
 use super::UiRuntime;
 use super::agent::AgentError;
+use super::agent_lease::hold;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::presentation::PresentationState;
 use view_costs::ViewCosts;
@@ -466,10 +467,8 @@ impl UiRuntime {
     pub(super) fn sample_agent_perf(&self) {
         for presentation in self.presentations.iter() {
             Self::with_leases(presentation, |leases| {
-                for (holds, _) in leases.each_observed_mut() {
-                    if let Some(span) = holds.span.as_mut() {
-                        span.pull(presentation);
-                    }
+                for span in leases.spans_mut() {
+                    span.pull(presentation);
                 }
             });
         }
@@ -482,54 +481,42 @@ impl UiRuntime {
             return;
         };
         Self::with_leases(presentation, |leases| {
-            for (holds, _) in leases.each_observed_mut() {
-                if let Some(span) = holds.span.as_mut() {
-                    span.shown(frame);
-                }
+            for span in leases.spans_mut() {
+                span.shown(frame);
             }
         });
     }
 }
 
 impl Serve for method::PerfStart {
+    type Hold = hold::Span;
+
     /// Begins keeping the window's presented frames for the call's lease (module docs, "Edges").
-    fn serve(ctx: &mut ServeContext<'_, Empty>, params: PerfStartParams) -> Answer<Empty> {
-        let lease = ctx.lease;
+    fn serve(
+        ctx: &mut ServeContext<'_, Empty, hold::Span>,
+        params: PerfStartParams,
+    ) -> Answer<Empty> {
         let ticks = ctx.runtime.track_ticks(ctx.state);
-        let started = UiRuntime::with_leases(ctx.state, |leases| {
-            let Some((holds, _)) = leases.observed_mut(lease) else {
-                return Err(AgentError::LeaseEnded);
-            };
-            if holds.span.is_some() {
-                return Err(AgentError::InvalidArgument {
-                    reason: "this lease's perf span already runs on this window; its perf.stop ends it",
-                });
-            }
+        let started = ctx.held.start(|| {
             let mut span = start_span(ctx.state, &params)?;
             span.ticks = ticks.unwrap_or_default();
-            holds.span = Some(span);
-            Ok(Empty::default())
+            Ok(span)
         });
-        Answer::Now(started.unwrap_or(Err(AgentError::PresentationGone)))
+        Answer::Now(started.map(|()| Empty::default()))
     }
 }
 
 impl Serve for method::PerfStop {
+    type Hold = hold::Span;
+
     /// Ends the lease's span and reports its frames (module docs).
-    fn serve(ctx: &mut ServeContext<'_, PerfReport>, _: WindowParams) -> Answer<PerfReport> {
-        let lease = ctx.lease;
-        let span = UiRuntime::with_leases(ctx.state, |leases| {
-            let Some((holds, _)) = leases.observed_mut(lease) else {
-                return Err(AgentError::LeaseEnded);
-            };
-            holds.span.take().ok_or(AgentError::InvalidArgument {
-                reason: "this lease has no perf span on this window; perf.start begins one",
-            })
-        });
-        let mut span = match span {
-            Some(Ok(span)) => span,
-            Some(Err(error)) => return Answer::Now(Err(error)),
-            None => return Answer::Now(Err(AgentError::PresentationGone)),
+    fn serve(
+        ctx: &mut ServeContext<'_, PerfReport, hold::Span>,
+        _: WindowParams,
+    ) -> Answer<PerfReport> {
+        let mut span = match ctx.held.take() {
+            Ok(span) => span,
+            Err(error) => return Answer::Now(Err(error)),
         };
         span.pull(ctx.state);
         let mut report = span.report(ctx.state.pace.interval());

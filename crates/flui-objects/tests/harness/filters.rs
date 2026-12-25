@@ -15,6 +15,7 @@ use flui_painting::paint::{
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderReads, RenderTester, TreeNode, box_node, update_render_object,
 };
@@ -37,7 +38,8 @@ fn mounted(node: TreeNode) -> FrameRun {
         .label("filtered")
         .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child"));
     RenderTester::mount(
-        box_node(RenderFlex::row()).child(box_node(RenderRepaintBoundary::new()).child(filtered)),
+        box_node(RenderFlex::row())
+            .child(box_node(Mounted::new(RenderRepaintBoundary)).child(filtered)),
     )
     .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
     .run_frame()
@@ -160,7 +162,7 @@ pub(super) fn harness_a_filter_with_no_child_pushes_no_layer() {
         box_node(RenderColorFiltered::new(tint)),
         box_node(RenderImageFiltered::new(blur(4.0))),
     ] {
-        let run = RenderTester::mount(box_node(RenderRepaintBoundary::new()).child(node))
+        let run = RenderTester::mount(box_node(Mounted::new(RenderRepaintBoundary)).child(node))
             .with_size(Size::new(200.0, 200.0))
             .run_frame();
         let filters = run.layer_tree().map_or(0, |tree| {

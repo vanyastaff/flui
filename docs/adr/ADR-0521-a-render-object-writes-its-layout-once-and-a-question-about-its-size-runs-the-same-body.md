@@ -2,7 +2,9 @@
 
 - **Status:** Accepted (2026-12-24)
 - **Date:** 2026-12-24
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase,
+  [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md); the names of the hit, region and semantics
+  hooks in §6)
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §1 and §5 for how a layout
   hands its constraints to a builder (the cell it publishes to);
   [ADR-0046](ADR-0046-render-update-impact-contract.md) §2 for what computes an impact (setters);
@@ -293,26 +295,27 @@ delegates cannot be compared. Only the derive implements the trait: its method i
   serves the mark, and a value that affects layout only by a drain before a layout: a body that runs
   twice in a pass reads one sample. A sample that is not usable (`Sampled::usable`), or whose source
   panics, leaves the last one.
-- **`Hooks<T>`** is a constant built from `NONE`. A hook that is not set costs no call: the node keeps
-  one bit for each.
+- **`Hooks<T>`** is a constant built from `NONE`. A hook that is not set costs no call: the table is a
+  constant of the type.
 
 | Hook | Holds, of today's methods |
 |---|---|
 | `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: `None`, `Child`, `First`, `Highest` or `Own(fn)`; by default the child's for `One` and `Through`, none for `Many` |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same |
-| `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`, `blocks_hit_slop`, `hit_slop_area` |
+| `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks |
+| `hit_shape`, `hit_area` | the part of the box `hit_test` accepts; `hit_slop_area`. Of a box alone: a type with either does not compile in a sliver tree |
 | `targets` | `pointer_target`, `scroll_target`, `pan_zoom_target`, `smart_zoom_target`, `mouse_cursor`, `mouse_tracker_annotation`, `metadata` |
-| `regions` | `describe_input_regions`, `REPORTS_INPUT_REGIONS` |
+| `adds_regions`, `passes_presses` | `describe_input_regions`; `REPORTS_INPUT_REGIONS` holds for a type with the first |
 | `effects` | `paint_effects` |
 | `clip` | `describe_approximate_paint_clip`, `describe_semantics_clip` |
-| `boundary` | `is_repaint_boundary`, `is_paint_anchor` |
+| `boundary` | `is_repaint_boundary`, `is_paint_anchor`: a constant, `Repaint` or `PaintAnchor` |
 | `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform` |
 | `order` | none: a paint order other than the child order |
-| `semantics` | `describe_semantics_configuration`, `semantics_regions`, `excludes_semantics_subtree` |
+| `semantics`, `excludes_semantics` | `describe_semantics_configuration` and `semantics_regions`; `excludes_semantics_subtree` |
 | `visits` | `visits_child_for_semantics` |
 | `inspect` | `inspect_layout` |
-| `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) |
+| `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area` |
 | `same_room` | `constraints_hold`: two rooms the node cannot tell apart |
 | `identity` | `attach`, `detach`: a listener told the node's id when it is attached, moved or detached |
 | `track` | `track_settled`: the motion the raster may draw alone |

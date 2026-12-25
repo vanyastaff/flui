@@ -52,7 +52,7 @@ pub(crate) struct HeldActs {
 pub(crate) struct HeldAct {
     /// On the presentation's clock.
     deadline: Instant,
-    /// The driver lease it was asked through, which its input goes through: the lease's end
+    /// The driver lease it was asked through: the lease's end
     /// answers it `gone`, whether or not it injects.
     lease: LeaseId,
     reply: ReplySender<ActOutcome>,
@@ -94,7 +94,7 @@ pub(super) struct AttemptContext<'a> {
     pub(super) focus_taken: bool,
     /// The deadline has passed: the attempt is the last.
     pub(super) last: bool,
-    /// The driver lease the act was asked through, which its input goes through.
+    /// The driver lease the act was asked through, whose end answers a reading it parks.
     pub(super) lease: LeaseId,
     /// What a panic answers, as far as the attempt has got.
     pub(super) if_panics: &'a PanicAnswer,

@@ -394,7 +394,7 @@ fn a_frame_lets_go_of_the_leaders_nobody_watches() {
             let leader = box_node(RenderLeaderLayer::new(link))
                 .child(box_node(RenderSizedBox::fixed(1.0, 10.0)));
             if own_boundaries {
-                box_node(RenderRepaintBoundary::new()).child(leader)
+                box_node(Mounted::new(RenderRepaintBoundary)).child(leader)
             } else {
                 leader
             }
@@ -732,7 +732,7 @@ fn a_patch_of_four_effects_allocates_as_one_effect_does() {
     };
     let patched = |effects: &dyn Fn(f64) -> PaintEffects, layers: usize| {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let boundary = owner.set_root_render_object(Box::new(RenderRepaintBoundary::new()));
+        let boundary = owner.set_root_render_object(Box::new(Mounted::new(RenderRepaintBoundary)));
         let node = owner
             .insert_child_render_object(boundary, Box::new(Stated(effects(0.5))))
             .expect("the node attaches");
