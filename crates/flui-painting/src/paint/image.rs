@@ -622,7 +622,7 @@ impl Image {
                 .0
                 .iter()
                 .map(|bits| {
-                    let channel = super::half_float::decode(u16::from_le_bytes(*bits));
+                    let channel = flui_foundation::half_float::decode(u16::from_le_bytes(*bits));
                     // A float cast to an integer saturates, which is the clamp.
                     (channel * 255.0).round() as u8
                 })

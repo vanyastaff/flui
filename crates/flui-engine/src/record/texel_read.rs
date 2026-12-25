@@ -148,9 +148,9 @@ pub(crate) struct Footprint {
 impl Footprint {
     /// The footprint of a quad with the edges `x` and `y` in device pixels, over which a
     /// texture shows `texels` of its texels along each edge.
-    pub(crate) fn new(x: [f32; 2], y: [f32; 2], texels: [f64; 2]) -> Self {
-        let [xx, xy] = x.map(f64::from);
-        let [yx, yy] = y.map(f64::from);
+    pub(crate) fn new<Edge: Into<f64>>(x: [Edge; 2], y: [Edge; 2], texels: [f64; 2]) -> Self {
+        let [xx, xy] = x.map(Into::into);
+        let [yx, yy] = y.map(Into::into);
         let area = xx * yy - xy * yx;
         let step = |along: f64| {
             let step = along / area;
@@ -160,6 +160,14 @@ impl Footprint {
             across: [step(yy * texels[0]), step(-xy * texels[1])],
             down: [step(-yx * texels[0]), step(xx * texels[1])],
         }
+    }
+
+    /// How many texels apart the pixels are along the axis they are closer on: a row of the target
+    /// or a column. An infinite step where the draw covers no pixels.
+    pub(crate) fn finer_step(&self) -> f64 {
+        let [across, down] = [self.across, self.down].map(|[x, y]| x.hypot(y));
+        let finer = across.min(down);
+        if finer > 0.0 { finer } else { f64::INFINITY }
     }
 
     /// The most texels a pixel's step covers in any direction.

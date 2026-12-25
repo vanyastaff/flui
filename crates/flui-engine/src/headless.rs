@@ -430,10 +430,10 @@ impl HeadlessRenderer {
             let mut out = Vec::with_capacity(raw.len() / 8);
             for px in raw.as_chunks::<8>().0 {
                 out.push([
-                    f16_to_f32(u16::from_le_bytes([px[0], px[1]])),
-                    f16_to_f32(u16::from_le_bytes([px[2], px[3]])),
-                    f16_to_f32(u16::from_le_bytes([px[4], px[5]])),
-                    f16_to_f32(u16::from_le_bytes([px[6], px[7]])),
+                    flui_foundation::half_float::decode(u16::from_le_bytes([px[0], px[1]])),
+                    flui_foundation::half_float::decode(u16::from_le_bytes([px[2], px[3]])),
+                    flui_foundation::half_float::decode(u16::from_le_bytes([px[4], px[5]])),
+                    flui_foundation::half_float::decode(u16::from_le_bytes([px[6], px[7]])),
                 ]);
             }
             Ok(out)
@@ -612,34 +612,6 @@ fn create_capture_texture(device: &wgpu::Device, width: u32, height: u32) -> wgp
 /// to re-derive later.
 #[cfg(test)]
 use crate::device::readback::readback_rgba;
-
-/// Converts an IEEE-754 binary16 bit pattern (`f16`) to `f32`.
-pub(crate) fn f16_to_f32(bits: u16) -> f32 {
-    let sign = u32::from(bits >> 15) << 31;
-    let exp = u32::from((bits >> 10) & 0x1F);
-    let mant = u32::from(bits & 0x03FF);
-    let f32_bits = if exp == 0 {
-        if mant == 0 {
-            sign
-        } else {
-            // Subnormal f16 normalized into f32 exponent range.
-            let mut m = mant;
-            let mut e = 127u32 - 14;
-            while (m & 0x0400) == 0 {
-                m <<= 1;
-                e -= 1;
-            }
-            m &= 0x03FF;
-            sign | (e << 23) | (m << 13)
-        }
-    } else if exp == 0x1F {
-        // Infinity or NaN.
-        sign | (0xFF << 23) | (mant << 13)
-    } else {
-        sign | ((exp + 127 - 15) << 23) | (mant << 13)
-    };
-    f32::from_bits(f32_bits)
-}
 
 /// A windowless stand-in for a window slot's frame path, for
 /// tests of partial frames: it keeps a [`FrameProtocol`] and a "surface"

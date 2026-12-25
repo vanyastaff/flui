@@ -1334,7 +1334,8 @@ fn a_registered_program_has_a_pipeline_a_format() {
 /// from a module of its own beside the rectangle's.
 ///
 /// Red-check: leave `ProgramGeometry::VertexMesh` out of `ProgramDraws::pipelines`, or key the
-/// shaders of `ProgramTable` by the program alone.
+/// shaders of `ProgramTable` by the program alone. Keep every module of a listed program in
+/// `ProgramTable::replace` and two are left once no mesh is drawn.
 #[test]
 fn a_program_registered_for_a_vertex_mesh_builds_nothing_in_its_frame() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1348,6 +1349,15 @@ fn a_program_registered_for_a_vertex_mesh_builds_nothing_in_its_frame() {
     let meshed = picture(|canvas| draw_triangle(canvas, &paint));
     assert_eq!(builds_of(&mut context, slot, &meshed), 0);
     assert_eq!(builds_of(&mut context, slot, &program_scene(&program)), 0);
+
+    context
+        .register_fragment_program(ProgramDraws::new(program))
+        .expect("the list holds the program");
+    assert_eq!(
+        context.programs.shaders().len(),
+        1,
+        "the mesh's module goes"
+    );
 }
 
 /// A registered program keeps its registration through a device rebuild: the

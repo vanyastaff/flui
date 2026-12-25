@@ -1186,17 +1186,20 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   linear-light and HDR inputs are refused. A CPU frame of an external texture is RGBA8: an
   `Rgba16Float` frame is refused with `UnsupportedFormat`
   (`a_float_frame_is_refused_and_keeps_the_previous_image`).
-- **Images past the texture side tile** (`resources/texture_cache/tiles.rs`). A decoded SDR image
-  wider or taller than the device's texture side is one cache entry of tiles with a two-texel
-  apron of their neighbours' texels (`TileGrid`); every image draw route cuts each quad at the
-  fractions of its source a tile holds and binds each tile by its `TextureKey`, the isolated
-  coverage path included (`oversized_image_tiles_without_seams`,
-  `every_image_route_draws_a_tiled_image_as_the_whole`). The tiles have one level. An image with
-  a range and a `KTX2` image are not tiled and are refused past the side. An image shader, a
-  textured mesh or a 3D material of an image past the side draws nothing, and the frame writes an
-  event for it once it is finished (`image_shader_image_not_loaded`,
-  `material_image_not_loaded`): a subscriber is user code, and none runs while a pass is
-  recorded.
+- **An image past the texture side is held as the levels of its chain that fit** (ADR-0457 §3,
+  `resources/texture_cache/reduced.rs`). A decoded one is averaged down as it is uploaded, a
+  `KTX2` one brings its levels, and every reader samples such a texture as it samples an image
+  that fits (`every_reader_of_one_texture_draws_an_image_past_the_side`,
+  `a_card_shows_an_image_past_the_texture_side`). An image draw of a decoded SDR image that shows
+  more than the first of them holds takes tiles where the frame has memory for them (`resources/texture_cache/tiles.rs`,
+  `draws_tiles`): one cache entry of parts of the image, each with a two-texel apron of its
+  neighbours' texels (`TileGrid`); every image draw route cuts each quad at the fractions of its
+  source a tile holds and binds each tile by its `TextureKey`, the isolated coverage path included
+  (`oversized_image_tiles_without_seams`, `every_image_route_draws_a_tiled_image_as_the_whole`).
+  A `KTX2` image none of whose levels fits is refused: an image shader, a textured mesh or a 3D
+  material of it draws nothing, and the frame writes an event for it once it is finished
+  (`image_shader_image_not_loaded`, `material_image_not_loaded`): a subscriber is user code, and
+  none runs while a pass is recorded.
 - **An image's range** (ADR-0477 §2). Every shader that samples an `Image` (the 2D draws, with their
   image-filter and isolation variants, the image shader, 3D PBR materials' `base_color_tex` and
   `CardScene3d` projective cards) applies its range through `shaders/include/image_sample.wgsl`, to the

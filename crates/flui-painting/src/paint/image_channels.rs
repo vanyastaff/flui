@@ -12,8 +12,8 @@
 
 use std::sync::LazyLock;
 
-use super::half_float;
 use crate::styling::{linear_to_srgb, srgb_to_linear};
+use flui_foundation::half_float;
 
 /// The pixels converted at a time.
 pub(super) const BLOCK: usize = 256;

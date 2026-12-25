@@ -1337,22 +1337,27 @@ The limits of `flui-engine`, each stated where the code holds it:
 
 ### Image sampling limits ADR-0457 leaves
 
-> **Environments:** all · **Who it hurts:** An application that draws a panorama, a map or a long screenshot smaller than it is, or samples one through a shader or a mesh · **Parity:** none (the engine)
+> **Environments:** all · **Who it hurts:** An application that shows a panorama, a map or a long screenshot close through a shader, or in HDR · **Parity:** none (the engine)
 
-- The tiles of an image past the texture side carry one level each, so `Medium` and `High` read
-  level zero there (bilinear, the cubic where the draw magnifies) and alias where the draw
-  minifies. A chain per tile, each level with its own apron, is not built.
-- A `KTX2` image past the texture side is refused (`image_load_failed`), not tiled: a tile of a
-  block-compressed image would need block-aligned edges and an apron of whole blocks
-  (`a_ktx2_image_past_the_texture_side_is_refused_not_tiled`).
-- An image with a range (HDR, or a gain map) past the texture side is refused, not tiled: its
-  map is sampled at the whole image's coordinates, which a tile's do not give
-  (`a_ranged_image_past_the_texture_side_is_refused_not_tiled`). Tiling it needs the map cut
-  with each tile and the tile's offset in its uniform.
-- An image shader, a textured vertex mesh and a 3D material whose image is past the texture side
-  draw nothing, and the frame writes the `flui.gpu` event `image_shader_image_not_loaded` or
-  `material_image_not_loaded` once it is finished: they sample one texture at any point, and
-  tiling them would choose a tile per fragment.
+- An image past the texture side is held as the levels of its chain that fit it, and only an image
+  draw of a decoded SDR image has tiles to show more. An image shader, a textured mesh, a fragment
+  program, a 3D material, an image with a range (HDR, or a gain map) and a `KTX2` image show the
+  first level held magnified. An HDR image needs its map cut with each tile, a `KTX2` one tiles of
+  whole blocks.
+- A `KTX2` image past the side none of whose levels fits is refused (`image_load_failed`;
+  `image_shader_image_not_loaded`, `material_image_not_loaded`):
+  `a_ktx2_image_without_a_level_that_fits_is_refused`. One whose first level that fits is no whole
+  number of blocks wide or tall decodes on the processor, and is refused in a build without the
+  decoder.
+- The tiles carry one level, so an image draw at `Medium` or `High` that steps over between one
+  texel and `2^level / √2` of them reads level zero and aliases: up to 1.4 texels a pixel for a
+  panorama of twice the side, 11 for a strip of 100 000 texels on a side of 8192.
+- One level serves both axes: a strip of 100 000 by 40 texels keeps five or fewer of its rows.
+- A close draw whose tiles pass the frame's memory limit shows the levels that fit, blurred, until
+  it is drawn again in a frame with room. Tiles of over half the limit may alternate with them: the
+  former ones count until the GPU has finished the frames that read them. No event says so.
+- A decoded image past the side is averaged on the processor in the frame that first draws it:
+  a quarter of a second for 100 million texels, and again for a reader of texels as given.
 - A small image drawn both at `Low` and at `Medium` or `High` is packed twice, on a page of one level and
   on a page of five (ADR-0501 §7), and one shown at under a thirty-second of its size aliases, as a page
   has no sixth level.

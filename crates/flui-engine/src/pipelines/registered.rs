@@ -265,8 +265,11 @@ impl ProgramTable {
 
     fn replace(&self, list: Programs) {
         let wanted = Arc::new(list.pipeline_keys());
+        let drawn: FxHashSet<(u64, ProgramModule)> = wanted
+            .iter()
+            .map(|(id, _, geometry, _)| (*id, geometry.module()))
+            .collect();
         let mut state = self.0.state.lock();
-        let of_registered = |id: &u64| list.0.iter().any(|draws| draws.program.id().get() == *id);
         // A place a thread is building for goes too: what it builds has no owner then, and is
         // dropped by that thread.
         let gone = (
@@ -276,7 +279,7 @@ impl ProgramTable {
                 .collect::<Vec<_>>(),
             state
                 .shaders
-                .extract_if(|(id, _), _| !of_registered(id))
+                .extract_if(|shader, _| !drawn.contains(shader))
                 .collect::<Vec<_>>(),
         );
         state.list = list;

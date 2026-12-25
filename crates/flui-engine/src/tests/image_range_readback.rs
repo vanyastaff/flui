@@ -8,7 +8,10 @@
 
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Offset, RRect, Rect};
+use flui_foundation::{
+    geometry::{Offset, RRect, Rect},
+    half_float,
+};
 use flui_painting::paint::{
     BlendMode, Clip, FilterQuality, GainMap, GainMapChannels, GainMapMetadata, GainMapPixels,
     Image, ImagePixels, ImageRange, ImageRepeat, ImageShader, Paint, Shader, TileMode,
@@ -95,7 +98,7 @@ impl Target {
             .iter()
             .map(|texel| {
                 std::array::from_fn(|channel| {
-                    crate::headless::f16_to_f32(u16::from_le_bytes([
+                    flui_foundation::half_float::decode(u16::from_le_bytes([
                         texel[channel * 2],
                         texel[channel * 2 + 1],
                     ]))
@@ -125,7 +128,7 @@ fn hdr_image(linear: [f32; 3]) -> Image {
         .map(linear_to_srgb)
         .into_iter()
         .chain([1.0])
-        .flat_map(|value| f32_to_f16(value).to_le_bytes())
+        .flat_map(|value| half_float::encode(value).to_le_bytes())
         .collect();
     Image::try_from_pixels(
         SIZE,
@@ -134,20 +137,6 @@ fn hdr_image(linear: [f32; 3]) -> Image {
         ImagePixels::Rgba16Float,
     )
     .expect("finite half floats")
-}
-
-/// `value`, finite and below 65 504, as a half float truncated toward zero: within
-/// one step of 1/1024 of its magnitude, under the tolerances the tests read with.
-fn f32_to_f16(value: f32) -> u16 {
-    let bits = value.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exponent = ((bits >> 23) & 0xFF) as i32 - 127 + 15;
-    let mantissa = ((bits >> 13) & 0x3FF) as u16;
-    if exponent <= 0 {
-        sign
-    } else {
-        sign | ((exponent as u16) << 10) | mantissa
-    }
 }
 
 /// The hue, in degrees, of a linear colour.
@@ -248,7 +237,7 @@ fn hdr_columns(columns: &[[f32; 3]], height: u32, walked: bool) -> Image {
         columns
             .iter()
             .flat_map(move |&[red, green, blue]| [red, green, blue, alpha])
-            .flat_map(|value| f32_to_f16(value).to_le_bytes())
+            .flat_map(|value| half_float::encode(value).to_le_bytes())
             .collect::<Vec<u8>>()
     };
     let last = if walked { 0.0 } else { 1.0 };
@@ -991,7 +980,7 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
     let bt2020_red_texel: Vec<u8> = bt2020_red_srgb
         .into_iter()
         .chain([1.0])
-        .flat_map(|v| f32_to_f16(v).to_le_bytes())
+        .flat_map(|v| half_float::encode(v).to_le_bytes())
         .collect();
     let bt2020_red_img = Image::try_from_pixels(
         SIZE,

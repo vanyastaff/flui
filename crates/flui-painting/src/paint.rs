@@ -8,7 +8,6 @@ mod clipping;
 mod device_kernel;
 mod effect_parameter;
 mod effects;
-pub(crate) mod half_float;
 mod image;
 #[cfg(feature = "decode")]
 mod image_channels;

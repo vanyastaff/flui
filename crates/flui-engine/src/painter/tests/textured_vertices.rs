@@ -412,7 +412,7 @@ fn a_texture_coordinate_past_f32_drops_the_mesh() {
 /// where the load fails, and the panic unwinds the half-recorded frame.
 #[test]
 fn a_panicking_subscriber_at_the_refusal_leaves_the_next_frame_working() {
-    let oversized = Image::from_rgba8(40, 40, [255, 0, 0, 255].repeat(40 * 40));
+    let oversized = super::oversized_levels::one_level_ktx2();
     let chained = Image::from_rgba8(32, 32, [0, 0, 255, 255].repeat(32 * 32));
     let medium = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::Medium);
     let count = Arc::new(AtomicUsize::new(0));
@@ -455,16 +455,16 @@ fn a_panicking_subscriber_at_the_refusal_leaves_the_next_frame_working() {
     );
 }
 
-/// A 3D card whose image is past the texture side, which only an image draw tiles, is
+/// A 3D card whose `KTX2` image has no level that fits the texture side is
 /// reported once the frame is finished, not dropped without a word.
 ///
 /// Red-check: return `None` without `note_unsampled` in `load_material_image` and the
 /// count stays `0`.
 #[test]
-fn a_material_image_past_the_texture_side_is_reported() {
+fn a_material_image_without_a_level_that_fits_is_reported() {
     use flui_painting::scene3d::{Card3d, CardScene3d};
 
-    let image = Image::from_rgba8(40, 40, [255, 0, 0, 255].repeat(40 * 40));
+    let image = super::oversized_levels::one_level_ktx2();
     let count = Arc::new(AtomicUsize::new(0));
     let subscriber =
         crate::tests::support::EventCounter::new("material_image_not_loaded", Arc::clone(&count));
@@ -663,14 +663,14 @@ fn expect_inside(pixels: &[u8], case: &str, expected: [f64; 4]) {
     }
 }
 
-/// A textured mesh of an image past the texture side, which only an image draw tiles, is
+/// A textured mesh of a `KTX2` image that has no level that fits the texture side is
 /// refused with an event once the frame is finished, not dropped without a word.
 ///
 /// Red-check: leave `note_unsampled` out of `load_shader_image` and the
 /// count stays `0`.
 #[test]
-fn textured_mesh_of_an_oversized_image_is_reported_not_dropped_silently() {
-    let image = Image::from_rgba8(40, 40, [255, 0, 0, 255].repeat(40 * 40));
+fn a_mesh_of_an_image_without_a_level_that_fits_is_reported() {
+    let image = super::oversized_levels::one_level_ktx2();
     let count = Arc::new(AtomicUsize::new(0));
     let subscriber = crate::tests::support::EventCounter::new(
         "image_shader_image_not_loaded",

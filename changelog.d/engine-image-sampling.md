@@ -6,10 +6,9 @@
   `High` filter a decoded image's mip chain with up to 4x anisotropy (ADR-0457).
 - **`flui-engine`**: a decoded SDR image wider or taller than the GPU's texture side draws in
   tiles with a two-texel apron instead of being refused; the tiles are one texture-cache entry.
-  An image shader, a textured mesh or a 3D material of such an image draws nothing, and the
-  frame writes the `flui.gpu` event `image_shader_image_not_loaded` or
-  `material_image_not_loaded` once it is finished. An image with a range past the side is
-  refused, not tiled.
+  The `flui.gpu` events `image_shader_image_not_loaded` and `material_image_not_loaded`, written
+  once the frame is finished, name an image an image shader, a textured mesh or a 3D material
+  could not load.
 - **`flui-painting`**: `VertexMode` (`Triangles`, `TriangleStrip`, `TriangleFan`) and
   `VertexBlendMode`, the Porter-Duff and arithmetic modes that combine a mesh's vertex colours
   with its paint's shader. A strip or a fan whose triangle list the recording budget cannot hold

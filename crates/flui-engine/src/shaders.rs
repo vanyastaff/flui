@@ -1769,12 +1769,15 @@ mod tests {
         }
 
         let mut all_texts = compiled_texts();
-        for prefix in [
-            super::FRAGMENT_PROGRAM_PREFIX,
-            super::FRAGMENT_PROGRAM_VERTICES_PREFIX,
+        for (name, prefix) in [
+            ("FRAGMENT_PROGRAM.sample", super::FRAGMENT_PROGRAM_PREFIX),
+            (
+                "FRAGMENT_PROGRAM_VERTICES.sample",
+                super::FRAGMENT_PROGRAM_VERTICES_PREFIX,
+            ),
         ] {
             all_texts.push((
-                "FRAGMENT_PROGRAM.sample".to_owned(),
+                name.to_owned(),
                 format!(
                     "{prefix}fn flui_fragment(fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(dpdx(uv), dpdy(fc)); }}\n{}",
                     super::FRAGMENT_PROGRAM_SUFFIX,

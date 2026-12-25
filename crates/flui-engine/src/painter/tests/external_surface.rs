@@ -610,7 +610,10 @@ fn render_to_rgba16f_at_headroom(
         .iter()
         .map(|px| {
             std::array::from_fn(|ch| {
-                crate::headless::f16_to_f32(u16::from_le_bytes([px[ch * 2], px[ch * 2 + 1]]))
+                flui_foundation::half_float::decode(u16::from_le_bytes([
+                    px[ch * 2],
+                    px[ch * 2 + 1],
+                ]))
             })
         })
         .collect()
