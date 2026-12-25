@@ -22,11 +22,14 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, Tester};
+use flui_widgets::__test_access::LocalHistoryEntry;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Nested, Offstage, Outlet, PageHandle, PageTransitions, ParallaxPageTransition, PopScope,
     SizedBox,
 };
+
+use crate::navigator::local_history::HandleProbe;
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -56,14 +59,20 @@ fn privacy() -> AppRoute {
     AppRoute::Settings(Nested::new(PaneRoute::Privacy))
 }
 
+/// A page's handle, with whether it could pop when the page last built.
+type PageCell = RefCell<Option<(PageHandle, bool)>>;
+
+/// Picks the cell a page writes.
+type PageOf = fn(&Seen) -> &PageCell;
+
 /// What the pages saw when each last built.
 #[derive(Default)]
 struct Seen {
     router: RefCell<Option<RouterHandle<AppRoute>>>,
     /// The shell's page, with whether it could pop.
-    shell: RefCell<Option<(PageHandle, bool)>>,
-    index: RefCell<Option<(PageHandle, bool)>>,
-    privacy: RefCell<Option<(PageHandle, bool)>>,
+    shell: PageCell,
+    index: PageCell,
+    privacy: PageCell,
     /// Whether the shell's scope refuses, and how many pops it was asked.
     refuses: Cell<bool>,
     asked: Cell<u32>,
@@ -89,7 +98,7 @@ impl Seen {
     }
 }
 
-fn page(cell: &RefCell<Option<(PageHandle, bool)>>) -> PageHandle {
+fn page(cell: &PageCell) -> PageHandle {
     cell.borrow()
         .as_ref()
         .expect("the page was built")
@@ -98,7 +107,7 @@ fn page(cell: &RefCell<Option<(PageHandle, bool)>>) -> PageHandle {
 }
 
 /// What a back button in the page showed when the page last built.
-fn button(cell: &RefCell<Option<(PageHandle, bool)>>) -> bool {
+fn button(cell: &PageCell) -> bool {
     cell.borrow().as_ref().expect("the page was built").1
 }
 
@@ -107,7 +116,7 @@ fn button(cell: &RefCell<Option<(PageHandle, bool)>>) -> bool {
 #[view(always_rebuild)]
 struct Bar {
     seen: Rc<Seen>,
-    page: fn(&Seen) -> &RefCell<Option<(PageHandle, bool)>>,
+    page: PageOf,
 }
 
 impl StatelessView for Bar {
@@ -235,7 +244,7 @@ fn the_runs_bottom_page_can_pop_when_back_would_pop_the_shell() {
 }
 
 /// A way to go back from the page `page` names, taking one entry.
-type Back = fn(&Seen, &RefCell<Option<(PageHandle, bool)>>, &mut App) -> bool;
+type Back = fn(&Seen, &PageCell, &mut App) -> bool;
 
 #[test]
 fn each_way_back_takes_one_entry_and_the_shell_with_the_last() {
@@ -481,4 +490,47 @@ fn a_swipe_whose_shell_gains_an_entry_settles_back() {
     settle_tester(&mut t);
     assert_eq!(seen.stack(), [AppRoute::Home, index(), privacy()]);
     assert_eq!(page(&seen.privacy).pop(), Ok(true), "the page takes a pop");
+}
+
+#[test]
+fn a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first() {
+    let local = Rc::new(RefCell::new(None));
+    let below = Rc::new(RefCell::new(None));
+    let router = {
+        let (local, below) = (Rc::clone(&local), Rc::clone(&below));
+        Router::from_stack(
+            vec![AppRoute::Home, index()],
+            move |route: &AppRoute, _ctx: &dyn BuildContext| {
+                if *route == AppRoute::Home {
+                    return SizedBox::new(10.0, 10.0).boxed();
+                }
+                let (local, below) = (Rc::clone(&local), Rc::clone(&below));
+                Outlet::new(move |_pane: &PaneRoute, ctx: &dyn BuildContext| {
+                    *below.borrow_mut() = PageHandle::of(ctx).ok();
+                    HandleProbe {
+                        sink: Rc::clone(&local),
+                    }
+                    .into_view()
+                    .boxed()
+                })
+                .boxed()
+            },
+        )
+        .expect("a stack that is not empty")
+    };
+    let mut t = Tester::mount(router);
+    settle_tester(&mut t);
+    let local = local.borrow().clone().expect("the page has a history");
+    let below = below.borrow().clone().expect("the page was built");
+    let removed = Rc::new(Cell::new(false));
+    let _entry = local.add(LocalHistoryEntry::new().on_remove({
+        let removed = Rc::clone(&removed);
+        move || removed.set(true)
+    }));
+    let _handled = below.pop();
+    settle_tester(&mut t);
+    assert!(removed.get(), "the entry went");
+    assert!(below.is_current(), "the page stays");
+    assert_eq!(below.pop(), Ok(true));
+    assert!(!below.is_current(), "then the page goes");
 }

@@ -3888,7 +3888,8 @@ second copy of the run's length, stale after any edit that forgets it.
 `a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time`,
 `the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries`,
 `a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing`,
-`a_swipe_whose_shell_gains_an_entry_settles_back` and
+`a_swipe_whose_shell_gains_an_entry_settles_back`,
+`a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first` and
 `a_swipe_takes_one_entry_wherever_it_starts`.
 
 ### A page reaches its own route through `PageHandle`, and pushes only pageless popups
