@@ -11,7 +11,7 @@
 //! imperatively push and pop it.
 
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect, Size};
-use flui_layer::{GroupComposite, Motion, TrackTime};
+use flui_layer::{GroupComposite, Motion, MotionTrack, TrackTime};
 use flui_painting::paint::{BlendMode, Clip, Path};
 
 use flui_interaction::pointer::PathClipTarget;
@@ -97,6 +97,10 @@ pub struct PaintEffects {
     /// the node contributes no group of its own.
     pub opacity: Option<PaintOpacity>,
 
+    /// The track the alpha of the node's group follows, source-over, in place of
+    /// [`Self::opacity`] (ADR-0439 §2). Shared as [`Self::track`] is.
+    pub fade: Option<std::sync::Arc<MotionTrack>>,
+
     /// The clip scope this node opens around its content, in the node's
     /// own (pre-transform) coordinate space. `None` means the node opens
     /// no clip layer.
@@ -122,13 +126,14 @@ pub struct PaintEffects {
     pub track: Option<std::sync::Arc<flui_layer::TransformTrack>>,
 }
 
-const _: () = assert!(size_of::<PaintEffects>() <= 344);
+const _: () = assert!(size_of::<PaintEffects>() <= 352);
 
 impl PaintEffects {
     /// No effects: the node contributes no opacity, clip, filter, or transform
     /// layer of its own.
     pub const NONE: Self = Self {
         opacity: None,
+        fade: None,
         clip: None,
         filter: None,
         transform: None,

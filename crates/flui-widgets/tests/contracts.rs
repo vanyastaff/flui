@@ -2543,6 +2543,10 @@ fn motion_tracks() {
                 "motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track",
                 crate::motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track,
             ),
+            (
+                "motion_tracks::a_fade_to_nothing_draws_its_child_until_the_track_rests",
+                crate::motion_tracks::a_fade_to_nothing_draws_its_child_until_the_track_rests,
+            ),
         ],
     );
 }

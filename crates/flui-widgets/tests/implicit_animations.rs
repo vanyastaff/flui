@@ -86,7 +86,7 @@ pub(crate) fn opacity_retarget_with_a_new_curve_keeps_the_displayed_sample() {
             AnimatedOpacity::new(target)
                 .child(SizedBox::new(100.0, 50.0))
                 .duration(RUN)
-                .curve(curve)
+                .curve(Untold(curve))
         },
         |t| [opacity(t)],
         [0.0, 1.0, 0.0],
@@ -98,7 +98,7 @@ pub(crate) fn opacity_retarget_preserves_the_painted_velocity() {
         AnimatedOpacity::new(target)
             .child(SizedBox::new(100.0, 50.0))
             .duration(Duration::from_secs(1))
-            .curve(curve)
+            .curve(Untold(curve))
     };
     let mut t = mount(
         tree(0.0, SharedCurve::new(curves::LINEAR)),
@@ -904,7 +904,7 @@ pub(crate) fn changing_only_the_curve_keeps_the_existing_deadline() {
             AnimatedOpacity::new(target)
                 .child(SizedBox::new(100.0, 50.0))
                 .duration(RUN)
-                .curve(curve),
+                .curve(Untold(curve)),
         )
     };
     let mut laid = lay_out_animated(
@@ -940,7 +940,7 @@ pub(crate) fn changing_only_the_duration_preserves_motion_and_sets_a_new_deadlin
                 AnimatedOpacity::new(target)
                     .child(SizedBox::new(100.0, 50.0))
                     .duration(duration)
-                    .curve(curves::LINEAR),
+                    .curve(Untold(curves::LINEAR)),
             )
         };
         let mut laid = lay_out_animated(
@@ -1013,7 +1013,8 @@ pub(crate) fn swapping_the_scope_registry_preserves_an_implicit_run() {
             registry,
             AnimatedOpacity::new(target)
                 .child(SizedBox::new(100.0, 50.0))
-                .duration(RUN),
+                .duration(RUN)
+                .curve(Untold(curves::EASE_IN_OUT)),
         )
     };
     let mut laid = lay_out_animated(tree(old.clone(), 0.0), tight(100.0, 50.0), old.clone());
@@ -1348,6 +1349,7 @@ impl ViewState<KeyedOpacity> for KeyedOpacityState {
         AnimatedOpacity::new(view.target)
             .child(SizedBox::new(40.0, 30.0))
             .duration(RUN)
+            .curve(Untold(curves::EASE_IN_OUT))
     }
 }
 
@@ -1428,7 +1430,8 @@ pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
         framed(
             AnimatedOpacity::new(target)
                 .child(SizedBox::new(100.0, 50.0))
-                .duration(RUN),
+                .duration(RUN)
+                .curve(Untold(curves::EASE_IN_OUT)),
             tight(100.0, 50.0),
         )
     };
@@ -1854,7 +1857,7 @@ pub(crate) fn motion_replaces_the_configured_motion() {
                 .duration(Duration::from_secs(10))
                 .motion(MotionSpec::Curve {
                     duration: RUN,
-                    curve: SharedCurve::new(curves::LINEAR),
+                    curve: SharedCurve::new(Untold(curves::LINEAR)),
                 }),
             tight(100.0, 50.0),
         )

@@ -184,6 +184,19 @@ where
             })
     }
 
+    /// The alpha of every opacity layer of the scene the window presented last, depth first, as
+    /// the raster side draws it at [`shown_at`](Self::shown_at): a tracked fade is read where its
+    /// track stands (ADR-0439 §2). Empty when no scene was presented.
+    #[must_use]
+    pub fn opacities(&self) -> Vec<f64> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(|tree| flui_rendering::testing::inspect::opacity_alphas_at(tree, at))
+    }
+
     /// The time the raster side samples the scene presented last at the clock's reading now: the
     /// tick of the cadence the window stated with that scene that is drawn then (ADR-0439 §4), the
     /// time a pointer event dispatched now hits the scene's tracks at. `None` before a scene

@@ -50,7 +50,12 @@ pub(super) fn own_effect_layers(
     origin: Offset,
     layers: &mut impl Extend<Effect>,
 ) {
-    if let Some(opacity) = effects.opacity {
+    if let Some(fade) = effects.fade {
+        layers.extend(Some(Effect::from(OpacityLayer::tracked(
+            fade,
+            Offset::ZERO,
+        ))));
+    } else if let Some(opacity) = effects.opacity {
         layers.extend(Some(Effect::from(OpacityLayer::group(
             opacity.composite(),
             Offset::ZERO,

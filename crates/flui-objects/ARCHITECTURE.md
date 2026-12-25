@@ -760,6 +760,9 @@ drops the drawn copy once the track rests at the reported time on the sample its
 rests away from it stays drawn, or dropping it would move the child) and keeps the stated one, so
 the widget stating the same track again changes nothing.
 flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
+`RenderAnimatedOpacity::set_track` does the same for an alpha: the node owns an `OpacityLayer` that
+carries the `MotionTrack` until it settles, over a sample of nothing too, while semantics read the
+sample (`harness_animated_opacity_states_its_fade`).
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket

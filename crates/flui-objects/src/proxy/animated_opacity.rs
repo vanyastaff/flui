@@ -31,6 +31,15 @@
 //! admitted together through `request_update`. The owner retains those marks
 //! even if its wake callback fails, without requiring another animation tick.
 //!
+//! # A track
+//!
+//! The motion of the alpha can be stated whole with [`RenderAnimatedOpacity::set_track`]
+//! (ADR-0439 §2): the node's layer carries it and the raster side samples it at each of its
+//! ticks with no frame from this tree. The animation is held at the track's rest, which is what
+//! semantics read. Once the raster side reports the track settled
+//! ([`RenderBox::track_settled`]) the node paints the sample alone again, so a child faded out
+//! leaves the painted subtree.
+//!
 //! # Retargeting — the proxy absorbs the swap
 //!
 //! A configuration change that swaps to a new controller/curve would
@@ -47,6 +56,7 @@
 //! object never bakes a curve of its own.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::opacity_sample::OpacitySample;
 use crate::subscription::RenderSubscription;
@@ -56,13 +66,14 @@ use flui_foundation::geometry::{Offset, Size};
 
 use flui_animation::{Animation, ProxyAnimation};
 use flui_foundation::panic::FirstPanic;
+use flui_layer::{MotionTrack, TrackTime};
 
 use flui_rendering::{
     RenderUpdateImpact,
     context::{BoxHitTestContext, BoxLayoutContext},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{PaintEffects, RenderBox},
+    traits::{PaintEffects, PaintOpacity, RenderBox},
 };
 
 /// A render object that applies a continuously-animated transparency to its
@@ -96,6 +107,11 @@ pub struct RenderAnimatedOpacity {
     always_include_semantics: bool,
     /// Tick subscription, cancelled on detach or owner release.
     listener_id: Option<RenderSubscription>,
+    /// The motion of the alpha as [`set_track`](Self::set_track) stated it, kept after it
+    /// settles, so the same track stated again changes nothing.
+    track: Option<Arc<MotionTrack>>,
+    /// Whether the layer carries `track`: until the raster side reported it settled.
+    drawn: bool,
 }
 
 impl RenderAnimatedOpacity {
@@ -113,6 +129,8 @@ impl RenderAnimatedOpacity {
             alpha,
             always_include_semantics,
             listener_id: None,
+            track: None,
+            drawn: false,
         }
     }
 
@@ -141,6 +159,40 @@ impl RenderAnimatedOpacity {
         RenderUpdateImpact::SEMANTICS
     }
 
+    /// States the whole motion of the alpha, or takes it back with `None` (ADR-0439 §2). It
+    /// takes the place of the animation's value until it settles: a widget that lowers a run
+    /// to a track holds its animation at the run's target. The same track stated again changes
+    /// nothing, also after it settled.
+    pub fn set_track(&mut self, track: Option<MotionTrack>) -> RenderUpdateImpact {
+        if self.track.as_deref() == track.as_ref() {
+            return RenderUpdateImpact::NONE;
+        }
+        let before = self.owns_layer();
+        self.drawn = track.is_some();
+        self.track = track.map(Arc::new);
+        self.layer_changed_from(before)
+    }
+
+    /// The track the node's layer carries: `None` without one, and once the raster side drew it
+    /// settled.
+    #[must_use]
+    pub fn drawn_track(&self) -> Option<&MotionTrack> {
+        self.track.as_deref().filter(|_| self.drawn)
+    }
+
+    /// Whether the node paints its child through a group.
+    fn owns_layer(&self) -> bool {
+        self.drawn || OpacitySample::is_layered(self.alpha.group())
+    }
+
+    fn layer_changed_from(&self, before: bool) -> RenderUpdateImpact {
+        if before && self.owns_layer() {
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+        } else {
+            RenderUpdateImpact::PAINT
+        }
+    }
+
     /// Publishes a changed alpha and admits its required phases together.
     /// Returns whether this sample changed alpha and reached a live owner.
     ///
@@ -162,6 +214,7 @@ impl std::fmt::Debug for RenderAnimatedOpacity {
         f.debug_struct("RenderAnimatedOpacity")
             .field("opacity", &self.opacity())
             .field("always_include_semantics", &self.always_include_semantics)
+            .field("drawn_track", &self.drawn_track())
             .finish_non_exhaustive()
     }
 }
@@ -215,11 +268,31 @@ impl RenderBox for RenderAnimatedOpacity {
     // through `&dyn RenderObject<BoxProtocol>`; the blanket impl forwards
     // here.
     fn paint_effects(&self, _size: Size) -> PaintEffects {
+        if self.drawn {
+            let mut effects = PaintEffects::NONE;
+            effects.fade.clone_from(&self.track);
+            return effects;
+        }
         OpacitySample::effects(self.alpha.group())
     }
 
     fn skip_paint(&self) -> bool {
-        self.alpha.group().composite().is_hidden()
+        // A drawn track that rests at nothing still shows the child on its way there.
+        !self.drawn && self.alpha.group().composite().is_hidden()
+    }
+
+    fn track_settled(&mut self, at: TrackTime) -> RenderUpdateImpact {
+        // The animation holds the value the track rests at; one that rests elsewhere stays
+        // drawn, or dropping it would change the picture.
+        let rests = self.drawn_track().is_some_and(|track| {
+            track.is_settled(at) && PaintOpacity::new(track.rest()) == self.alpha.group()
+        });
+        if !rests {
+            return RenderUpdateImpact::NONE;
+        }
+        let before = self.owns_layer();
+        self.drawn = false;
+        self.layer_changed_from(before)
     }
 
     fn visits_child_for_semantics(&self, _child_slot: usize, _size: Size) -> bool {

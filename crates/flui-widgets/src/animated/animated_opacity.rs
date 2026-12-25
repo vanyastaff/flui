@@ -6,16 +6,23 @@ use std::rc::Rc;
 
 use flui_animation::{MotionSpec, ProxyAnimation};
 use flui_foundation::CreationSite;
-use flui_objects::RenderAnimatedOpacity;
+use flui_layer::MotionTrack;
+use flui_objects::{RenderAnimatedOpacity, ValueTrack};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, RenderObjectContext, RenderView, ViewState, impl_render_view};
 
-use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder};
+use crate::animated::implicitly_animated::MotionBuilder;
+use crate::animated::tracked_motion::TrackedMotion;
 
 /// Animates its child's opacity while preserving velocity on interruption.
 /// The child stays laid out throughout a fade. An ambient `VsyncScope` drives
 /// the motion; an unbound presentation settles at its target synchronously.
+///
+/// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the
+/// fade is stated once as a motion track that the raster side draws with no frame from this
+/// tree, as [`AnimatedSlide`](crate::AnimatedSlide) says. Semantics read the new opacity, so a
+/// child that fades out leaves them as the fade begins.
 #[derive(Clone, StatefulView)]
 pub struct AnimatedOpacity {
     opacity: f64,
@@ -63,7 +70,7 @@ impl std::fmt::Debug for AnimatedOpacity {
 /// Owns the run and the stable stream observed by the render object.
 #[derive(Debug)]
 pub struct AnimatedOpacityState {
-    animation: ImplicitMotion<f64>,
+    motion: TrackedMotion<f64>,
     proxy: ProxyAnimation<f64>,
     child: Child,
 }
@@ -71,12 +78,12 @@ pub struct AnimatedOpacityState {
 impl StatefulView for AnimatedOpacity {
     type State = AnimatedOpacityState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         // A non-finite opacity paints as transparent.
-        let animation = ImplicitMotion::new("AnimatedOpacity", self.opacity, 0.0, &self.motion);
-        let proxy = ProxyAnimation::new(Rc::new(animation.stream()));
+        let motion = TrackedMotion::new("AnimatedOpacity", self.opacity, 0.0, &self.motion, ctx);
+        let proxy = ProxyAnimation::new(Rc::new(motion.stream()));
         AnimatedOpacityState {
-            animation,
+            motion,
             proxy,
             child: self.child.clone(),
         }
@@ -85,27 +92,28 @@ impl StatefulView for AnimatedOpacity {
 
 impl ViewState<AnimatedOpacity> for AnimatedOpacityState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.animation.bind(ctx);
+        self.motion.bind(ctx);
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.animation.bind(ctx);
+        self.motion.bind(ctx);
     }
 
     fn build(&self, _view: &AnimatedOpacity, _ctx: &dyn BuildContext) -> impl IntoView {
         AnimatedOpacityRenderView {
             proxy: self.proxy.clone(),
+            track: self.motion.track(),
             child: self.child.clone(),
         }
     }
 
     fn did_update_view(&mut self, _old_view: &AnimatedOpacity, new_view: &AnimatedOpacity) {
         self.child = new_view.child.clone();
-        self.animation.retarget(new_view.opacity, &new_view.motion);
+        self.motion.retarget(new_view.opacity, &new_view.motion);
     }
 
     fn dispose(&mut self) {
-        self.animation.dispose();
+        self.motion.dispose();
     }
 }
 
@@ -113,6 +121,7 @@ impl ViewState<AnimatedOpacity> for AnimatedOpacityState {
 #[derive(Clone)]
 struct AnimatedOpacityRenderView {
     proxy: ProxyAnimation<f64>,
+    track: Option<ValueTrack>,
     child: Child,
 }
 
@@ -120,6 +129,15 @@ impl std::fmt::Debug for AnimatedOpacityRenderView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AnimatedOpacityRenderView")
             .finish_non_exhaustive()
+    }
+}
+
+impl AnimatedOpacityRenderView {
+    fn fade(&self) -> Option<MotionTrack> {
+        match self.track? {
+            ValueTrack::Scalar(track) => Some(track),
+            ValueTrack::Pair(..) => None,
+        }
     }
 }
 
@@ -131,16 +149,17 @@ impl RenderView for AnimatedOpacityRenderView {
         // `always_include_semantics` is false. `AnimatedOpacity`
         // does not expose a builder for it yet — no call site needs it — so
         // this is not a widget-configurable knob today.
-        RenderAnimatedOpacity::new(self.proxy.clone(), false)
+        let mut fade = RenderAnimatedOpacity::new(self.proxy.clone(), false);
+        let _ = fade.set_track(self.fade());
+        fade
     }
 
     fn update_render_object(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
+        render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        // Intentionally empty — see the struct doc.
-        flui_rendering::RenderUpdateImpact::NONE
+        render_object.set_track(self.fade())
     }
 
     flui_view::single_child_view_children!();
