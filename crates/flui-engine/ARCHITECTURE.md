@@ -26,8 +26,8 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md). These are the engine
    `Error` or `PresentOutcome` does not compile until every place that classifies one names it.
 7. **What the GPU keeps is counted.** One ledger holds the bytes of every cache, pool and target, and
    one pass gives them back.
-8. **An idle frame draws nothing and a warm one allocates nothing of the engine's own.** Without damage there is no
-   present; an unchanged chunk replays its recording.
+8. **An idle frame draws nothing and a warm one allocates nothing of the engine's own.** Without damage
+   there is no present; an unchanged chunk replays its recording.
 9. **A fast route shows the pixels of the general one.** An instance, a slot, a tile or a splice is an
    optimisation of a drawing that exists without it, and a test compares the two.
 
@@ -510,7 +510,7 @@ draw that does not fit without its own entries runs over and says so; past the h
 are refused.
 
 **Clock.** Caches age by `DrawTick`, which a turn that draws advances once, however many windows it drew. The
-time of day ages nothing.
+time of day ages nothing; seconds measure only how long nothing was drawn.
 
 | Trigger | Call | Gives back |
 |---|---|---|
