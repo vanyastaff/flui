@@ -213,6 +213,9 @@ impl StatelessView for KeyedCell {
     }
 }
 
+/// A grid of rows that are all built and that size the columns together. For a table longer than the
+/// window take [`SliverTable`](crate::SliverTable), which builds the rows near it.
+///
 /// Lays out `rows` in a grid: `RenderTable` resolves each column's width
 /// (fixed/flex/fraction/intrinsic) and sizes each row to its tallest cell.
 ///

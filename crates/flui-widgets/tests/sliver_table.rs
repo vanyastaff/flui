@@ -2,14 +2,19 @@
 //! them, and stay where they are after that (ADR-0538).
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use flui_foundation::geometry::Size;
-use flui_objects::TrackSize;
+use flui_objects::{RenderTable, TrackSize};
+use flui_painting::styling::{
+    BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, Color, TableBorder,
+};
+use flui_platform::SystemPreferences;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
-use flui_view::{BoxedView, RebuildHandle};
+use flui_view::{RebuildHandle, RebuildReason};
 use flui_widgets::{
     CustomScrollView, RowExtent, ScrollController, ScrollView, SizedBox, SliverTable,
     SliverToBoxAdapter, TableRow, Text,
@@ -50,7 +55,10 @@ impl Page {
 
     fn change(&self) {
         let rebuild = self.rebuild.borrow();
-        rebuild.as_ref().expect("the page is built").schedule();
+        rebuild
+            .as_ref()
+            .expect("the page is built")
+            .schedule(RebuildReason::StateChange);
     }
 }
 
@@ -83,7 +91,7 @@ impl ViewState<Shown> for ShownState {
     fn build(&self, view: &Shown, _ctx: &dyn BuildContext) -> impl IntoView {
         let page = Rc::clone(&view.page);
         let rows = page.rows.borrow().clone();
-        let table = SliverTable::new([CONTENT, CONTENT], page.extent, rows.len(), {
+        let table = SliverTable::new([CONTENT, TrackSize::Flex(1.0)], page.extent, rows.len(), {
             let page = Rc::clone(&page);
             move |index| {
                 let (name, width) = rows[index];
@@ -94,7 +102,7 @@ impl ViewState<Shown> for ShownState {
         .header(cells(page.header.get(), "Header"))
         .measured_by(page.measured_by.get());
         CustomScrollView::new((
-            SliverToBoxAdapter::new(SizedBox::new(10.0, page.above)),
+            SliverToBoxAdapter::new().child(SizedBox::new(10.0, page.above)),
             table,
         ))
         .controller(view.controller.clone())
@@ -197,7 +205,8 @@ fn a_table_that_opens_below_the_window_closes_after_its_first_window() {
     page.rows.borrow_mut()[30].1 = 60.0;
     page.rows.borrow_mut()[99].1 = 90.0;
     let (mut t, page, controller) = shown(page);
-    assert!(page.built.borrow().is_empty(), "nothing of it is near");
+    // A lazy list lays its first row out wherever it stands.
+    assert_eq!(*page.built.borrow(), [0], "nothing of it is near");
 
     // One row at the bottom edge, and those of the cache beyond it.
     controller.jump_to(2_670.0).expect("no build is running");
@@ -261,4 +270,142 @@ fn a_content_row_is_as_tall_as_its_tallest_cell() {
     let tops = [0, 1, 2, 3].map(|row| t.rect(&find::text(format!("Row {row}").as_str())).y);
     assert_eq!(tops, [0.0, 30.0, 100.0, 130.0]);
     t.finish();
+}
+
+#[test]
+fn a_resize_builds_no_row() {
+    let page = Rc::new(Page::long(1_000));
+    let view = Shown {
+        page: Rc::clone(&page),
+        controller: ScrollController::new(),
+    };
+    let mut t = Tester::mount(view);
+    t.pump();
+    page.built.borrow_mut().clear();
+    t.resize(500, 400, NonZeroU32::MIN);
+    assert_eq!(*page.built.borrow(), Vec::<u32>::new());
+    t.finish();
+}
+
+/// A larger text size measures the columns of a table that closed them again.
+#[test]
+fn another_text_size_measures_the_columns_again() {
+    let row = |index: usize| {
+        TableRow::new(vec![
+            Text::new("Some words").boxed(),
+            Text::new(format!("Row {index}")).boxed(),
+        ])
+    };
+    let table = SliverTable::new(
+        [CONTENT, TrackSize::Flex(1.0)],
+        RowExtent::fixed(40.0),
+        100,
+        row,
+    );
+    let mut t = Tester::mount(
+        Constrain::tight(Size::new(400.0, 400.0)).child(CustomScrollView::new((table,))),
+    );
+    t.pump();
+    let normal = column(&mut t, "Row 0");
+    for scale in [2.0, 0.5] {
+        let preferences = SystemPreferences::default().with_text_scale(scale);
+        t.platform()
+            .set_system_preferences(preferences.expect("a valid scale"));
+        t.pump();
+        let scaled = column(&mut t, "Row 0");
+        assert!(
+            (scaled - normal * scale).abs() < 1.0,
+            "{normal} at {scale} is {scaled}"
+        );
+    }
+    t.finish();
+}
+
+fn line(width: f64) -> BorderSide {
+    BorderSide::new(Color::BLACK, width, BorderStyle::Solid)
+}
+
+/// The sides of the outer border each row draws, by width: top, bottom, left, right, and the
+/// radius of its top and bottom corners.
+fn borders(header: bool, rows: usize) -> Vec<[f64; 6]> {
+    let border = TableBorder::new(
+        line(1.0),
+        line(2.0),
+        line(3.0),
+        line(4.0),
+        line(5.0),
+        line(6.0),
+    )
+    .with_border_radius(BorderRadius::circular(8.0));
+    let row = || TableRow::new(vec![SizedBox::new(10.0, 10.0).boxed()]);
+    let mut table = SliverTable::new(
+        [TrackSize::Flex(1.0)],
+        RowExtent::fixed(40.0),
+        rows,
+        move |_| row(),
+    )
+    .border(border);
+    if header {
+        table = table.header(row());
+    }
+    let mut t = Tester::mount(
+        Constrain::tight(Size::new(400.0, 400.0)).child(CustomScrollView::new((table,))),
+    );
+    t.pump();
+    let drawn = t.frame().read_all::<RenderTable, _>(|table| {
+        let border = table.border().expect("each row has a border");
+        [
+            border.top.width,
+            border.bottom.width,
+            border.left.width,
+            border.right.width,
+            border.border_radius.top_left.x,
+            border.border_radius.bottom_right.x,
+        ]
+    });
+    t.finish();
+    drawn.into_iter().map(|(_, sides)| sides).collect()
+}
+
+/// Each line of the table's border is one row's, and the line under the header is the header's.
+#[test]
+fn a_border_is_drawn_once_around_and_between_the_rows() {
+    let none = BorderSide::NONE.width;
+    assert_eq!(
+        borders(true, 3),
+        [
+            [1.0, 5.0, 4.0, 2.0, 8.0, 0.0],
+            [none, none, 4.0, 2.0, 0.0, 0.0],
+            [5.0, none, 4.0, 2.0, 0.0, 0.0],
+            [5.0, 3.0, 4.0, 2.0, 0.0, 8.0],
+        ]
+    );
+    assert_eq!(
+        borders(false, 2),
+        [
+            [1.0, none, 4.0, 2.0, 8.0, 0.0],
+            [5.0, 3.0, 4.0, 2.0, 0.0, 8.0],
+        ]
+    );
+    assert_eq!(borders(true, 0), [[1.0, 3.0, 4.0, 2.0, 8.0, 8.0]]);
+}
+
+/// The rows fail their layout, and the frame is shown without them.
+#[test]
+fn an_extent_no_row_can_have_shows_no_row() {
+    for extent in [
+        RowExtent::fixed(0.0),
+        RowExtent::fixed(f64::NAN),
+        RowExtent::content(-1.0),
+        RowExtent::content(f64::INFINITY),
+    ] {
+        let table = SliverTable::new([CONTENT], extent, 3, |_| {
+            TableRow::new(vec![SizedBox::new(10.0, 10.0).boxed()])
+        });
+        let mut t = Tester::mount(CustomScrollView::new((table,)));
+        t.pump();
+        let rows = t.frame().render_all::<RenderTable>().len();
+        assert_eq!(rows, 0, "{extent:?}");
+        t.finish();
+    }
 }

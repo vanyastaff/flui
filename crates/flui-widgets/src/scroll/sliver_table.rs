@@ -13,7 +13,7 @@ use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_view::element::{SliverFixedExtentList, SliverList, SliverVariedExtentList};
 use flui_view::prelude::*;
 
-use self::row::{Columns, Place, RowOfTable, border_at};
+use self::row::{Columns, Place, RowOfTable};
 use self::width_record::{MeasuredBy, WidthRecord};
 use super::{ItemExtentDelegate, ItemExtentDimensions, PinnedHeaderSliver, SliverMainAxisGroup};
 use crate::anchored_box::AnchoredSliver;
@@ -161,7 +161,7 @@ impl SliverTable {
 
     /// The sliver of the data rows.
     fn rows(&self, columns: &Columns) -> BoxedView {
-        let (columns, row, border) = (columns.clone(), Rc::clone(&self.row), self.border);
+        let (columns, row) = (columns.clone(), Rc::clone(&self.row));
         let (rows, under_header) = (self.row_count, self.header.is_some());
         let build = Rc::new(move |index: usize| {
             let place = Place::Data {
@@ -169,10 +169,7 @@ impl SliverTable {
                 rows,
                 under_header,
             };
-            (index < rows).then(|| {
-                let border = border.as_ref().map(|border| border_at(border, place));
-                RowOfTable::new(columns.clone(), row(index), border).boxed()
-            })
+            (index < rows).then(|| RowOfTable::new(&columns, row(index), place).boxed())
         });
         match self.row_extent.0 {
             Extent::Fixed(extent) if is_row_extent(extent) => {
@@ -248,14 +245,14 @@ impl ViewState<SliverTable> for SliverTableState {
                 .widths
                 .content(&view.columns, view.measured_by.as_ref(), ctx),
             vertical_alignment: view.vertical_alignment,
+            border: view.border,
         };
         let mut slivers = Vec::with_capacity(2);
         if let Some(header) = view.header.clone() {
             let place = Place::Header {
                 rows: view.row_count,
             };
-            let border = view.border.as_ref().map(|border| border_at(border, place));
-            let header = RowOfTable::new(columns.clone(), header, border);
+            let header = RowOfTable::new(&columns, header, place);
             slivers.push(PinnedHeaderSliver::new(header).boxed());
         }
         slivers.push(AnchoredSliver::new(self.widths.rows(), view.rows(&columns)).boxed());

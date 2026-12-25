@@ -17,12 +17,14 @@ use flui_view::{BoxedView, RenderObjectContext, RenderView, View};
 use crate::Directionality;
 use crate::layout::{TableRow, identified_cells, square_up_to};
 
-/// What every row of one table is laid out by.
+/// What the rows of one table have in common.
 #[derive(Clone, Debug)]
 pub(super) struct Columns {
     pub(super) sizes: Rc<[TrackSize]>,
     pub(super) content: Rc<ColumnContent>,
     pub(super) vertical_alignment: TableCellVerticalAlignment,
+    /// The border of the whole table.
+    pub(super) border: Option<TableBorder>,
 }
 
 /// One row of cells under shared [`Columns`].
@@ -36,7 +38,7 @@ pub(super) struct RowOfTable {
 }
 
 impl RowOfTable {
-    pub(super) fn new(columns: Columns, row: TableRow, border: Option<TableBorder>) -> Self {
+    pub(super) fn new(columns: &Columns, row: TableRow, place: Place) -> Self {
         let rows = square_up_to(columns.sizes.len(), vec![row]);
         let cells = identified_cells(&rows);
         let (key, decoration) = rows
@@ -44,11 +46,14 @@ impl RowOfTable {
             .next()
             .map_or((None, None), TableRow::into_key_and_decoration);
         Self {
-            columns,
+            columns: columns.clone(),
             key,
             decoration,
             cells,
-            border,
+            border: columns
+                .border
+                .as_ref()
+                .map(|border| border_at(border, place)),
         }
     }
 
@@ -127,7 +132,7 @@ pub(super) enum Place {
 
 /// The part of the border of a whole table that the row at `place` draws, so that each line is
 /// drawn once. The line under the header is the header's, which keeps it while it is stuck.
-pub(super) fn border_at(border: &TableBorder, place: Place) -> TableBorder {
+fn border_at(border: &TableBorder, place: Place) -> TableBorder {
     let (top, bottom, is_first, is_last) = match place {
         Place::Header { rows: 0 } => (border.top, border.bottom, true, true),
         Place::Header { .. } => (border.top, border.horizontal_inside, true, false),
