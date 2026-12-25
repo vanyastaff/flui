@@ -194,19 +194,43 @@ impl Room {
             std::f64::consts::FRAC_PI_4,
         ))
         // The speaker: a tall rounded body with two drivers on its face.
-        .with_instance(at(&self.body, &speaker, [-0.7, 0.05, 0.0], [0.62, 0.98, 0.62]))
-        .with_instance(at(&self.driver, &grille, [-0.7, 0.38, 0.5], [0.24, 0.24, 0.12]))
-        .with_instance(at(&self.driver, &grille, [-0.7, -0.22, 0.52], [0.32, 0.32, 0.14]))
+        .with_instance(at(
+            &self.body,
+            &speaker,
+            [-0.7, 0.05, 0.0],
+            [0.62, 0.98, 0.62],
+        ))
+        .with_instance(at(
+            &self.driver,
+            &grille,
+            [-0.7, 0.38, 0.5],
+            [0.24, 0.24, 0.12],
+        ))
+        .with_instance(at(
+            &self.driver,
+            &grille,
+            [-0.7, -0.22, 0.52],
+            [0.32, 0.32, 0.14],
+        ))
         // The lamp: a glowing shade on a brass stem and foot.
         .with_instance(at(&self.body, &shade, [1.0, 0.55, 0.0], [0.5, 0.36, 0.5]))
         .with_instance(at(&self.stem, &brass, [1.0, -0.25, 0.0], [0.06, 0.9, 0.06]))
-        .with_instance(at(&self.driver, &brass, [1.0, -0.72, 0.0], [0.34, 0.06, 0.34]))
+        .with_instance(at(
+            &self.driver,
+            &brass,
+            [1.0, -0.72, 0.0],
+            [0.34, 0.06, 0.34],
+        ))
         .with_environment(EnvironmentLight3d::new(
             [0.62, 0.66, 0.72],
             [0.3, 0.28, 0.26],
             ambient,
         ))
-        .punctual_light(PointLight3d::new([1.0, 0.6, 1.4], [1.0, 0.84, 0.62], 18.0 * lit))
+        .punctual_light(PointLight3d::new(
+            [1.0, 0.6, 1.4],
+            [1.0, 0.84, 0.62],
+            18.0 * lit,
+        ))
         .punctual_light(PointLight3d::new(
             [-2.5, 2.5, 3.0],
             [0.9, 0.95, 1.0],
