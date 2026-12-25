@@ -199,21 +199,22 @@ fn a_width_no_column_can_have_widens_none() {
         row(Some(&content), &cells[2], &cells[3]),
     ]);
     // The stack gives a table 400, so the first one is laid out whatever its cells would like.
-    for (first, second, starts) in [
-        (90.0, f64::INFINITY, 90.0),
-        (f64::MAX, f64::MAX, 90.0),
-        (100.0, 20.0, 100.0),
+    for (first, second, least, starts) in [
+        (90.0, f64::INFINITY, 10.0, 90.0),
+        (f64::MAX, f64::MAX, 10.0, 90.0),
+        (95.0, 20.0, f64::MAX, 90.0),
+        (100.0, 20.0, 10.0, 100.0),
     ] {
         cells[0].width.set(first);
         cells[1].width.set(second);
-        cells[0].least.set(Some(10.0));
-        cells[1].least.set(Some(10.0));
+        cells[0].least.set(Some(least));
+        cells[1].least.set(Some(least));
         lay_out_again(&mut run, "a");
         let (dx, width) = columns(&run, "b");
         assert_eq!(
             (dx, width),
             (starts, starts + 20.0),
-            "after {first} beside {second}"
+            "after {first} beside {second}, at least {least}"
         );
     }
 }
@@ -233,7 +234,11 @@ fn a_cell_that_fails_to_measure_widens_no_column() {
         cells[1].width.set(80.0);
         cells[1].fails.set(Some(failure));
         mark_cells(&mut run, "a");
-        let _ = run.try_pump();
+        assert_eq!(
+            run.try_pump().is_err(),
+            matches!(failure, Failure::EndsTheLayout),
+            "{failure:?}"
+        );
         cells[0].width.set(30.0);
         cells[1].width.set(20.0);
         cells[1].fails.set(None);
@@ -308,6 +313,13 @@ fn a_closed_record_asks_no_cell_for_an_intrinsic_width() {
     lay_out_again(&mut run, "a");
     assert_eq!(columns(&run, "a"), (30.0, 50.0), "the columns stay");
     assert_eq!(asked(), before);
+
+    // A table that comes to the record now lays out by it, and not by its cells.
+    let b = run.id("b");
+    share(&mut run, b, None);
+    assert_eq!(columns(&run, "b"), (10.0, 20.0));
+    share(&mut run, b, Some(&content));
+    assert_eq!(columns(&run, "b"), (30.0, 50.0));
 }
 
 #[test]
@@ -376,6 +388,11 @@ fn another_record_moves_the_table_to_it() {
     assert_eq!(columns(&run, "b"), (10.0, 20.0), "by its own cells alone");
     assert_eq!((told(&first), told(&second)), ("1".into(), "1".into()));
 
+    let same = edit_render_object::<RenderTable, _>(run.owner_mut(), b, |table| {
+        table.set_shared_content(Some(second.clone()))
+    });
+    assert_eq!(same, flui_rendering::RenderUpdateImpact::NONE);
+
     cells[2].width.set(80.0);
     lay_out_again(&mut run, "b");
     assert_eq!(
@@ -403,7 +420,9 @@ fn a_table_of_one_row_fills_a_tight_height_only_with_a_shared_record() {
         (Some(&content), 2, 0.0),
     ] {
         let mut table = RenderTable::new(1).with_default_vertical_alignment(Bottom);
-        let _ = table.set_shared_content(content.cloned());
+        if content.is_some() {
+            let _ = table.set_shared_content(content.cloned());
+        }
         let cell = || box_node(Measured(Knobs::wide(30.0)));
         let mut node = box_node(table).child(cell().label("cell"));
         for _ in 1..rows {

@@ -136,7 +136,6 @@ impl ColumnContent {
 
     /// Adds an attached table to those told when a column grows.
     pub(super) fn join(&self, table: LocalRenderInvalidationHandle) {
-        self.leave(table.id());
         self.tables.borrow_mut().push(table);
     }
 
