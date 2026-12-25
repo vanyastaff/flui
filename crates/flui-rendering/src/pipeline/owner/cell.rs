@@ -577,6 +577,27 @@ impl PipelineCell {
         self.with_mut(PipelineOwner::run_layout_alone)
     }
 
+    /// Applies the marks accepted since the last pass, and answers whether a
+    /// layout is waiting for one.
+    ///
+    /// A render object may ask another for a layout while it is laid out, through
+    /// the handle that one took when it was attached. A frame driver asks here
+    /// before it takes the tree as settled: a mark left for [`Self::run_frame`]
+    /// is laid out after the last build, so what that layout publishes is built a
+    /// frame late.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::with_mut`]: when a `with`/`with_mut` borrow from this cell
+    /// is live.
+    #[must_use]
+    pub fn layout_is_pending(&self) -> bool {
+        self.with_mut(|owner| {
+            owner.drain_pending_dirty();
+            owner.scheduler.has_layout_work()
+        })
+    }
+
     /// Reports the semantics diagnostics the last frames queued to `tracing`
     /// ([`flui_semantics::report_diagnostic`]).
     ///

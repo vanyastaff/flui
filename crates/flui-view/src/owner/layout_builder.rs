@@ -15,7 +15,8 @@
 //! So the reentrancy boundary moves to the one point where neither borrow is
 //! live: **between** layout passes. [`BuildOwner::run_frame_with_layout_builders`]
 //! drives `run_layout` → [`BuildOwner::service_layout_builders`] → `run_layout`
-//! … to a fixpoint, then hands the settled tree to the ordinary
+//! … to a fixpoint, with another pass while a layout mark is left, then hands
+//! the settled tree to the ordinary
 //! `PipelineOwner::run_frame`. A builder sees
 //! the real incoming constraints and its child is laid out and painted in the
 //! **same frame**; the cost is only extra internal layout passes.
@@ -58,8 +59,9 @@ use crate::tree::ElementTree;
 /// that drains in the next pass, and a resize settles constraint-dependent
 /// levels one at a time. Such passes are progress and are not charged (see
 /// [`classify_pass`]). A charged pass rebuilt a scope that already built in
-/// this fixpoint with no ancestor rebuilt in the pass before it: the builder's
-/// output changes its own constraints.
+/// this fixpoint with no ancestor rebuilt in the pass before it, and the builder's
+/// output changes its own constraints; or it rebuilt nothing and left a layout
+/// mark, which one render object made on another while it was laid out.
 const MAX_CHARGED_PASSES: usize = 10;
 
 /// Every pass of one fixpoint, charged or not: the guard against a hang when
@@ -81,19 +83,20 @@ pub(crate) const MAX_LAZY_BAND_PASSES: usize = 6;
 /// What one pass of the layout↔build fixpoint did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PassOutcome {
-    /// Nothing rebuilt and no lazy band was serviced: the tree is settled.
+    /// Nothing rebuilt, no lazy band was serviced and no layout mark is left:
+    /// the tree is settled.
     Settled,
     /// Another pass is needed and this one made progress (see [`classify_pass`]).
     Advanced,
     /// Another pass is needed and nothing but a scope rebuilding on its own
-    /// explains it.
+    /// explains it, or a layout mark is all that asks for the pass.
     Charged,
 }
 
 /// How a layout↔build fixpoint ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FixpointEnd {
-    /// No builder and no lazy band needs another pass.
+    /// No builder, no lazy band and no layout mark needs another pass.
     Settled,
     /// [`MAX_CHARGED_PASSES`] passes made no progress.
     Repeating,
@@ -117,7 +120,7 @@ impl LayoutBuilderService {
     }
 }
 
-/// Whether a pass made progress.
+/// What a pass did, before the layout marks it left are looked at.
 ///
 /// A pass with work is [`PassOutcome::Advanced`] when it serviced a lazy band
 /// ([`MAX_LAZY_BAND_PASSES`] bounds those), or when every scope it rebuilt is
@@ -564,11 +567,13 @@ impl BuildOwner {
     /// # Non-convergence
     ///
     /// Nesting costs a pass per level and is not charged; a pass is charged
-    /// only when a scope rebuilds again with nothing above it rebuilt (see
+    /// only when a scope rebuilds again with nothing above it rebuilt, or when
+    /// it rebuilt nothing and a layout mark is left for another pass (see
     /// `classify_pass`, ADR-0308). After `MAX_CHARGED_PASSES` charged passes,
     /// or `MAX_FIXPOINT_PASSES` passes in all, the frame logs one error and
     /// paints the last laid-out tree, in every profile: a builder whose output
-    /// changes its own constraints is application content, not a FLUI
+    /// changes its own constraints, or a render object that keeps asking for a
+    /// layout, is application content, not a FLUI
     /// invariant (`docs/PANIC-POLICY.md`). A lazy band has its own budget,
     /// `MAX_LAZY_BAND_PASSES`, and defers the rest to the next frame.
     pub fn run_frame_with_layout_builders(
@@ -605,6 +610,8 @@ impl BuildOwner {
         // Per settle call, so the focus re-settle of a frame has its own.
         let mut built_earlier: SlotSet<ElementId> = SlotSet::new();
         let mut previous: SlotSet<ElementId> = SlotSet::new();
+        // The passes that rebuilt nothing and left a layout mark.
+        let mut marked_passes: usize = 0;
         let converged: Result<
             FixpointEnd,
             flui_foundation::TreeError<flui_rendering::error::RenderError>,
@@ -658,6 +665,14 @@ impl BuildOwner {
                     built_earlier.insert(scope);
                 }
                 previous = service.rebuilt_scopes;
+                // A layout one render object asked of another in this pass would
+                // be laid out by the final `run_frame`, after the last build
+                // (ADR-0538 §3). The pass that rebuilt something has another
+                // after it anyway, so it is not asked and not charged for it.
+                if outcome == PassOutcome::Settled && pipeline.layout_is_pending() {
+                    marked_passes += 1;
+                    return Ok(PassOutcome::Charged);
+                }
                 Ok(outcome)
             })
         };
@@ -682,7 +697,7 @@ impl BuildOwner {
             FixpointEnd::Settled => {
                 tracing::debug!(lazy_passes, "layout<->build fixpoint settled");
             }
-            end => report_unsettled(end),
+            end => report_unsettled(end, marked_passes),
         }
         Ok(())
     }
@@ -757,17 +772,21 @@ impl BuildOwner {
 }
 
 /// One error for a fixpoint that stopped before it settled; the caller paints
-/// the last laid-out tree. Not a panic in any profile: only application
-/// content (a builder whose output feeds back into its own constraints, or
-/// nesting that keeps growing) reaches it (`docs/PANIC-POLICY.md`, ADR-0308).
+/// the last laid-out tree. `marked_passes` of the charged ones rebuilt nothing
+/// and left a layout mark. Not a panic in any profile: only application
+/// content (a builder whose output feeds back into its own constraints, render
+/// objects that keep asking for a layout, or nesting that keeps growing)
+/// reaches it (`docs/PANIC-POLICY.md`, ADR-0308).
 #[cold]
-fn report_unsettled(end: FixpointEnd) {
+fn report_unsettled(end: FixpointEnd, marked_passes: usize) {
     match end {
         FixpointEnd::Settled => {}
         FixpointEnd::Repeating => tracing::error!(
-            max_charged_passes = MAX_CHARGED_PASSES,
-            "layout<->build fixpoint did not settle: a layout builder keeps rebuilding with \
-             nothing above it rebuilt, so its output changes its own incoming constraints; \
+            charged_passes = MAX_CHARGED_PASSES,
+            marked_passes,
+            "layout<->build fixpoint did not settle: a layout builder kept rebuilding with nothing \
+             above it rebuilt, so its output changes its own incoming constraints, or, in each of \
+             the marked passes, a render object asked for another layout while it was laid out; \
              painting the last laid-out tree"
         ),
         FixpointEnd::PassCap => tracing::error!(
