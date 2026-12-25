@@ -65,6 +65,17 @@ impl Sweep {
         }
     }
 
+    /// How many device pixels a turned pixel can stand beside the box of what a clip left
+    /// ([`Scope::turned`](crate::scene::geometry::scope::Scope::turned)) at any place of the motion, `held` in the space it
+    /// moves: a scale of both axes keeps it, and a turn by any angle doubles it at the most and adds
+    /// the half of a pixel that it turns itself.
+    pub(crate) const fn turned(self, held: f64) -> f64 {
+        match self {
+            Self::Offsets(_) | Self::Toward(_) => held,
+            Self::Around { .. } => 2.0 * held + 0.5,
+        }
+    }
+
     /// The same motion as the space `matrix` leads to sees it; `None` where it has no bound
     /// there: under a perspective, where an offset is no one distance, and where a number of
     /// it leaves the range of an `f64`.

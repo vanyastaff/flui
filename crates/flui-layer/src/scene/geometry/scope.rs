@@ -28,6 +28,10 @@ pub(crate) struct Scope {
     /// The device pixels its filters and moving translations add to it once it is mapped to the
     /// surface. What a filter reaches past them is in `local`, as lengths of its space are.
     pub(crate) kernel: f64,
+    /// The device pixels at which one that shows what a clip left can stand beside `local`, where
+    /// a map under this space turned the two ([`ToSurface::turned`]). A map further out that
+    /// stretches one direction more than another takes it farther, and none makes less of it.
+    pub(crate) turned: f64,
 }
 
 impl Scope {
@@ -35,6 +39,7 @@ impl Scope {
         local: Reach::Nothing,
         spread: 0.0,
         kernel: 0.0,
+        turned: 0.0,
     };
 
     /// What can land anywhere the clips around it allow.
@@ -63,22 +68,25 @@ impl Scope {
         Some(self.through(&links, ToSurface::STORED))
     }
 
-    /// Both scopes, side by side: the union of what they draw, the larger
-    /// blur and the larger kernel.
+    /// Both scopes, side by side: the union of what they draw, the larger blur, the larger
+    /// kernel and the farther of what a turned pixel stands beside them.
     pub(crate) fn join(self, other: Self) -> Self {
         Self {
             local: self.local.union(other.local),
             spread: self.spread.max(other.spread),
             kernel: self.kernel.max(other.kernel),
+            turned: self.turned.max(other.turned),
         }
     }
 
     /// Whether `self`, the join of `before` and of scopes not read here, becomes the join of
     /// those and `after` by joining `after` alone ([`Reach::can_replace`]): how far a blur
-    /// reaches is held as each side is, by another scope or by `after`.
+    /// reaches and a turned pixel stands is held as each side is, by another scope or by `after`.
     pub(crate) fn can_replace(self, before: Self, after: Self) -> bool {
+        let held = |whole: f64, before: f64, after: f64| before < whole || after >= before;
         self.local.can_replace(before.local, after.local)
-            && (before.spread < self.spread || after.spread >= before.spread)
+            && held(self.spread, before.spread, after.spread)
+            && held(self.turned, before.turned, after.turned)
     }
 
     /// What the boundary `child` draws in the space that slots it, from its
@@ -166,12 +174,10 @@ impl Scope {
     /// but the clip still bounds all they draw. A clip keeps what a pixel of the
     /// surface shows of the scope in it (`cut_by`), a pixel its anti-aliased edge
     /// shares with the scope included, by `to`, the map from outside the step to
-    /// the surface. In a bound that is stored a blur crosses it on, since whether
-    /// siblings hold one is read from their union, whatever clips stand above them ([`Self::through_by_side`]); under a chain
-    /// that is known the cut spends it. A map
-    /// that turns what it takes grows it first by what a pixel reaches there: a cut
-    /// inside it kept what two boxes share, which a turned pixel that touches both can
-    /// stand beside ([`ToSurface::reached`]).
+    /// the surface. In a bound that is stored a blur crosses it on, and so do the pixels a
+    /// turned one stands beside the box, since whether siblings hold either is read from
+    /// their union, whatever clips stand above them ([`Self::through_by_side`]); under a chain
+    /// that is known the cut spends the blur.
     #[inline]
     fn crossing<'v>(self, link: &Link<'v>, links: &Links<'v>, to: ToSurface) -> Self {
         match *link {
@@ -179,37 +185,38 @@ impl Scope {
                 let map = links.map(link);
                 let local = match (self.local, map) {
                     (Reach::Rect(rect), Some(Map::Matrix(matrix))) => {
-                        let rect = if keeps_sides(&matrix) {
-                            rect
-                        } else {
-                            to.inside(map).reached(rect)
-                        };
                         blurred(&matrix, rect, self.spread)
                     }
                     (Reach::Rect(rect), Some(map @ Map::Translate(_))) => map.rect(rect),
                     (other, _) => other,
                 };
                 // Whatever the scope draws: what siblings draw is mapped then as their union is.
-                let spread = match map {
-                    Some(Map::Matrix(matrix)) => widened(&matrix, self.spread).unwrap_or(0.0),
-                    Some(Map::Translate(_)) | None => self.spread,
+                let (spread, turned) = match map {
+                    Some(Map::Matrix(matrix)) => (
+                        widened(&matrix, self.spread).unwrap_or(0.0),
+                        ToSurface::of(&matrix).turned(self.turned),
+                    ),
+                    Some(Map::Translate(_)) | None => (self.spread, self.turned),
                 };
                 Self {
                     local,
                     spread,
                     kernel: self.kernel + link.carried(),
+                    turned,
                 }
             }
             Link::Hidden => Self::EMPTY,
             Link::Swept(sweep) => Self {
                 local: self.local.swept(sweep),
                 kernel: self.kernel + sweep.loose(),
+                turned: sweep.turned(self.turned),
                 ..self
             },
             Link::Clip(clip) if self.kernel > 0.0 && self.local != Reach::Nothing => Self {
                 local: Reach::rect(clip),
                 kernel: 0.0,
                 spread: if to.whole { 0.0 } else { self.spread },
+                turned: if to.whole { 0.0 } else { self.turned },
             },
             Link::Clip(clip) => cut_by(clip, self, to),
             Link::Filter(filter, _) => self.filtered(filter),
@@ -227,13 +234,14 @@ impl Scope {
     /// What `filter` draws of the scope, in the space the filter is in: moved by its
     /// transforms, and grown by its reach there ([`ImageFilter::local_reach`]), which any map
     /// further out scales with the rest. Only the device pixels of it join the kernel, and a
-    /// magnifier scales the kernel and the blurs it takes. What a filter no length bounds draws
+    /// magnifier scales the kernel, the turned pixels and the blurs it takes. What a filter no length bounds draws
     /// has no bound but the nearest clip outside it, and so has what magnifiers past an `f64`
     /// make of a blur.
     pub(super) fn filtered(self, filter: &ImageFilter) -> Self {
         let bounded = filter.local_reach().and_then(|reach| {
             let spread = self.spread * reach.magnification();
             let kernel = self.kernel * reach.magnification() + reach.pixels();
+            let turned = self.turned * reach.magnification();
             let local = match self.local {
                 Reach::Rect(rect) => {
                     let [x, y] = reach.lengths();
@@ -241,11 +249,15 @@ impl Scope {
                 }
                 other => other,
             };
-            (spread.is_finite() && kernel.is_finite()).then_some(Self {
-                local,
-                spread,
-                kernel,
-            })
+            [spread, kernel, turned]
+                .iter()
+                .all(|reach| reach.is_finite())
+                .then_some(Self {
+                    local,
+                    spread,
+                    kernel,
+                    turned,
+                })
         });
         bounded.unwrap_or(Self::drawn(match self.local {
             Reach::Rect(_) => Reach::Unbounded,
@@ -257,63 +269,58 @@ impl Scope {
 /// What of `clip` a pixel shows with some of `content` in it, both in one
 /// space, whose map to the surface is `to` ([`Scope::crossing`]).
 ///
-/// The maps above a bound that is stored are not known. A pixel under any that keep
-/// the sides of a rect upright touches what the two share, or the edge of the clip
-/// between them, whatever its size ([`Rect::shown_through`]). Where a turn stands
-/// between the clip and them the clip is kept whole, and so it is where it cuts a
-/// blur: how far that reaches is told on the surface, and neither what the clip and
+/// A pixel under any map that keeps the sides of a rect upright touches what the two share, or the
+/// edge of the clip between them, whatever its size ([`Rect::shown_through`]). One under a map that
+/// turns them meets that on each axis alone, and stands beside it by pixels of its own, which the
+/// map adds as the scope crosses it ([`Scope::turned`]).
+///
+/// The maps above a bound that is stored are not known. A clip that cuts a blur is kept whole
+/// there: how far that reaches is told on the surface, and neither what the clip and
 /// the box share nor a strip of the clip says what a map that turns and scales the
 /// axes apart brings of it into the clip.
 ///
 /// Under a chain that is known the box is grown to all the blur reaches before it is
 /// cut ([`ToSurface::blur`]), and the blur is spent there, as a kernel is at a clip:
-/// no map further out adds what the clip took away. A turned pixel can touch the
-/// clip and the box each beside a corner of what they share, so what is kept reaches a
-/// pixel past that, or past the content, and content a pixel cannot span to is cut
-/// away. A chain that bounds no distance keeps the clip whole.
+/// no map further out adds what the clip took away. Content that no pixel spans from to the clip
+/// is cut away. A chain that bounds no distance, and a sweep that turns the clip, keep it whole.
 fn cut_by(clip: Rect<f64>, content: Scope, to: ToSurface) -> Scope {
     let clip = Reach::rect(clip);
-    let spent = |local| Scope {
+    let (Reach::Rect(ink), Reach::Rect(open)) = (content.local, clip) else {
+        let spent = to.whole && content.local == Reach::Unbounded;
+        return Scope {
+            local: clipped(content.local, clip),
+            spread: if spent { 0.0 } else { content.spread },
+            ..content
+        };
+    };
+    let cut = |local| Scope {
         local,
-        spread: 0.0,
+        spread: if to.whole { 0.0 } else { content.spread },
         ..content
     };
-    let (ink, open) = match (content.local, clip) {
-        (Reach::Rect(ink), Reach::Rect(open)) => (ink, open),
-        (Reach::Unbounded, Reach::Rect(_)) if to.whole => return spent(clip),
-        (local, clip) => {
-            return Scope {
-                local: clipped(local, clip),
-                ..content
-            };
-        }
+    let grown = if to.whole {
+        to.blur(content.spread)
+    } else {
+        Some((0.0, 0.0))
     };
-    let upright = to.keeps_sides();
-    if !to.whole {
-        let local = if clipped(content.local, clip) == content.local {
-            content.local
-        } else if upright && content.spread == 0.0 {
-            Reach::rect(ink.shown_through(&open))
-        } else {
-            clip
-        };
-        return Scope { local, ..content };
+    let Some(ink) = grown.map(|blur| outset(ink, blur)) else {
+        return cut(clip);
+    };
+    if open.contains_rect(&ink) {
+        return content;
     }
-    let Some(blur) = to.blur(content.spread) else {
-        return spent(clip);
+    let told = to.whole || content.spread == 0.0;
+    let Some((x, y)) = to.pixel().filter(|_| told) else {
+        return cut(clip);
     };
-    let ink = outset(ink, blur);
-    let within = match clipped(Reach::Rect(ink), clip) {
-        Reach::Rect(shared) if shared == ink => return content,
-        Reach::Rect(shared) if upright => return spent(Reach::Rect(shared)),
-        Reach::Rect(shared) => shared,
-        _ => ink,
-    };
-    let Some(pixel) = to.pixel() else {
-        return spent(clip);
-    };
-    let kept = outset(within, pixel).intersect(&open);
-    spent(kept.map_or(Reach::Nothing, Reach::rect))
+    if to.whole {
+        let off = content.turned * x.max(y);
+        let near = Reach::rect(outset(ink, (x + off, y + off)));
+        if clipped(near, clip) == Reach::Nothing {
+            return cut(Reach::Nothing);
+        }
+    }
+    cut(Reach::rect(ink.shown_through(&open)))
 }
 
 #[cfg(test)]
@@ -329,17 +336,19 @@ mod tests {
             let drawn = Scope {
                 local: Reach::Rect(Rect::from_ltrb(10.0, 10.0, 20.0, 20.0)),
                 kernel,
+                turned: 0.5,
                 ..Scope::EMPTY
             };
             let through = drawn.through(&links, ToSurface::SURFACE);
             assert_eq!(
-                (through.local, through.kernel),
-                (Reach::Rect(clip), 0.0),
+                (through.local, through.kernel, through.turned),
+                (Reach::Rect(clip), 0.0, 0.0),
                 "a kernel of {kernel}"
             );
             let empty = Scope {
                 local: Reach::Nothing,
                 kernel,
+                turned: 0.5,
                 ..Scope::EMPTY
             };
             assert_eq!(
