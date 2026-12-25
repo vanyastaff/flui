@@ -769,6 +769,7 @@ impl HeadlessHost {
                     presentation == self.primary.id
                         && matches!(embedded, flui_interaction::ids::InputSurface::Embedded(id) if id.get() == raw)
                 })
+                .or_else(|| self.ui_runtime().recorded_surface(presentation, surface))
                 .unwrap_or_else(|| {
                     panic!("the recording names embedded surface {raw}, which this host has not embedded")
                 }),

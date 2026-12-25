@@ -252,7 +252,7 @@ impl PipelineOwner {
         if let Some(node) = self.render_tree.get(id) {
             let is_boundary = node.is_repaint_boundary();
             debug_assert!(
-                is_boundary || !node.popup().is_some(),
+                is_boundary || node.popup().is_none(),
                 "BUG: {} is a popup boundary and no repaint boundary, so the walks take it for \
                  neither (RenderObject::popup)",
                 node.kind(),

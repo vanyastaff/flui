@@ -7,7 +7,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_foundation::{IdMint, PopupId};
 use flui_interaction::events::{PointerKind, make_down_event_for_id, make_up_event_for_id};
-use flui_interaction::ids::PointerId;
+use flui_interaction::ids::{InputSurface, PointerId};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::RenderPopup;
 use flui_platform::PlatformInput;
@@ -17,6 +17,9 @@ use flui_platform::popup::{
 use flui_platform::{WindowExtent, WindowMode};
 use flui_rendering::protocol::BoxProtocol;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
+use flui_testing::recording::{
+    Privacy, RecordingReader, RecordingWriter, ReplayableRecording, record,
+};
 use flui_view::prelude::*;
 use flui_view::{
     Child, ConfiguredView, RebuildHandle, RebuildReason, RenderObjectContext, WindowHandle,
@@ -156,6 +159,18 @@ impl ViewState<Opener> for OpenerState {
     }
 }
 
+/// A touch down, or its up, at (50, 50) of `surface`.
+fn press(host: &HeadlessHost, surface: InputSurface, down: bool) {
+    let id = PointerId::try_from(4_u64).expect("nonzero pointer");
+    let at = Offset::new(50.0, 50.0);
+    let event = if down {
+        make_down_event_for_id(id, at, PointerKind::Touch)
+    } else {
+        make_up_event_for_id(id, at, PointerKind::Touch)
+    };
+    host.dispatch_on(surface, PlatformInput::Pointer(event.expect("finite")));
+}
+
 /// A popup's page takes presses in its own coordinates from the frame that commits it, though it
 /// lies past its window, until the frame that commits a tree without it. That frame cancels the
 /// press in flight and forgets the surface, and a page that takes the popup over later is given
@@ -180,16 +195,6 @@ fn a_released_popup_surface_takes_no_input() {
         let rebuild = opener.rebuild.borrow().clone().expect("mounted");
         rebuild.schedule(RebuildReason::StateChange);
         let _ = host.pump(tick);
-    };
-    let press = |host: &HeadlessHost, surface, down: bool| {
-        let id = PointerId::try_from(4_u64).expect("nonzero pointer");
-        let at = Offset::new(50.0, 50.0);
-        let event = if down {
-            make_down_event_for_id(id, at, PointerKind::Touch)
-        } else {
-            make_up_event_for_id(id, at, PointerKind::Touch)
-        };
-        host.dispatch_on(surface, PlatformInput::Pointer(event.expect("finite")));
     };
     assert_eq!(host.popup_surface(first), None, "no page yet");
 
@@ -221,4 +226,39 @@ fn a_released_popup_surface_takes_no_input() {
     show(&mut host, Some(second));
     let again = host.popup_surface(second).expect("the page is back");
     assert_ne!(again, on_second, "a surface's identity is not used again");
+}
+
+/// A press on a popup is recorded on its surface, and a replay, whose frames commit the same page,
+/// finds the surface though no embedder made it.
+///
+/// Red-check: look a recorded surface up among those the host embedded alone.
+#[test]
+fn a_press_on_a_popup_replays_to_its_page() {
+    let popup = IdMint::<PopupId>::new().next().expect("an id");
+    let mount = || {
+        let opener = Opener {
+            shown: Rc::new(Cell::new(Some(popup))),
+            rebuild: Rc::default(),
+            heard: Rc::default(),
+        };
+        let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
+        host.attach(&opener).expect("a fresh host has no root");
+        let _ = host.pump(std::time::Duration::from_millis(16));
+        (host, opener.heard)
+    };
+    let (mut host, _heard) = mount();
+    let header = host.recording_header(Privacy::Redact);
+    let writer = RecordingWriter::try_new(Vec::new(), &header).expect("the header writes");
+    let recording = record(host.input_taps(), writer).expect("first tap registration");
+    let surface = host.popup_surface(popup).expect("a committed page");
+    press(&host, surface, true);
+    let _ = host.pump(std::time::Duration::from_millis(16));
+    press(&host, surface, false);
+    let bytes = recording.finish().expect("a complete recording");
+    let recording = RecordingReader::try_new(&bytes[..]).expect("a recording");
+    let recording = ReplayableRecording::read(recording).expect("a whole recording");
+
+    let (mut fresh, heard) = mount();
+    let _ = fresh.replay(&recording);
+    assert_eq!(heard.take(), ["tap"]);
 }

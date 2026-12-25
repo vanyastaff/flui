@@ -154,6 +154,20 @@ impl UiRuntime {
             .popup_surface(popup)
     }
 
+    /// The surface of `presentation_id`'s window a recording names, for a replay: the window, or the
+    /// embedded surface of that identity while it shows a subtree. A popup's is minted by the
+    /// runtime as its page is committed, so a replay of the same frames finds the same identity.
+    #[must_use]
+    pub fn recorded_surface(
+        &self,
+        presentation_id: PresentationId,
+        recorded: crate::RecordedSurface,
+    ) -> Option<InputSurface> {
+        self.presentations
+            .get(presentation_id)?
+            .recorded_surface(recorded)
+    }
+
     /// End what `surface` had open, inside this runtime's owner scope, then
     /// ask for a frame, also when a handler the end ran panicked.
     fn end_surface_input(&self, presentation: &PresentationState, surface: EmbeddedSurfaceId) {

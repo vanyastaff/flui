@@ -68,6 +68,21 @@ impl PresentationState {
         self.embedded_roots.borrow().contains_key(&surface)
     }
 
+    /// The surface `recorded` names: the window, or an embedded one that shows a subtree.
+    pub(crate) fn recorded_surface(
+        &self,
+        recorded: crate::RecordedSurface,
+    ) -> Option<InputSurface> {
+        match recorded {
+            crate::RecordedSurface::Window => Some(InputSurface::Window),
+            crate::RecordedSurface::Embedded(raw) => {
+                let roots = self.embedded_roots.borrow();
+                let surface = roots.keys().find(|surface| surface.get() == raw)?;
+                Some(InputSurface::Embedded(*surface))
+            }
+        }
+    }
+
     /// End what `surface` had open once it stops showing the subtree its input
     /// went to: its held pointer input is dropped and the sequences a replay
     /// opened on it close, then its gesture binding cancels its contacts and

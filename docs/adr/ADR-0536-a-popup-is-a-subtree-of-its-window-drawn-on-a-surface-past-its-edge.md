@@ -154,14 +154,15 @@ hands placement to the system.
    as a window's does. The surface is transparent and larger than the page by the shadow it casts; its
    input region is the page. This pipeline cannot show a popup without these rules, which is why this
    record touches it while ADR-0304, ADR-0305 and ADR-0306 have gap entries.
-6. **A popup is an embedded input surface (ADR-0207 §5).** The route mints it with
-   `UiRuntime::embed_surface` bound at its `RenderPopup` and releases it as its page is disposed; the
-   host delivers a press, a move, a wheel turn and a key on the popup's surface through
+6. **A popup is an embedded input surface (ADR-0207 §5).** The runtime embeds it, bound at the popup's
+   `RenderPopup`, with the frame that commits the page, and releases it with the frame that commits a tree
+   without the page; the route holds the `PopupId` alone. The host delivers a press, a move, a wheel turn
+   and a key on the popup's surface through
    `UiRuntime::handle_input_on`, at the point in the page's coordinates (the host takes the shadow's
    inset off). So the hit test walks from the boundary (`PipelineOwner::hit_test_from`), a point past the
    window's edge is hit, the ancestors do not govern it, and hover, capture and latch are the popup
-   surface's own, as §5 keys them. The route holds both identities, its `PopupId` for the host and the
-   renderer and its embedded surface for input, and gives both up together. The keyboard moving to a
+   surface's own, as §5 keys them. The host finds the surface by the popup's id
+   (`UiRuntime::popup_surface`). The keyboard moving to a
    grabbing popup on Wayland, or to a grabbed X11 popup, is not the window losing focus: keys go to the
    window's focus tree, where the page's focus is. Semantics: `RenderPopup` is a semantics boundary whose
    nodes no ancestor's bounds cull, in the window's tree, with bounds past the window where the page is;
