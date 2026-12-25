@@ -9,5 +9,7 @@ error[E0308]: mismatched types
 note: method defined here
  --> src/view/view.rs
   |
+  | pub trait ElementBase: Any + 'static {
+...
   |     fn set_depth(&mut self, depth: ElementDepth);
   |        ^^^^^^^^^
