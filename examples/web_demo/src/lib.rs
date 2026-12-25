@@ -110,6 +110,8 @@ impl WindowHandler for ConsoleLog {
     fn surface_changed(&self, _change: SurfaceChange) {}
 
     fn back_requested(&self) {}
+
+    fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
 }
 
 /// Entry point invoked by the generated JS glue on module load: brings up the
