@@ -450,6 +450,21 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         false
     }
 
+    /// Returns whether this node's subtree is shown on the surface of a popup of its window
+    /// (ADR-0536 §5).
+    ///
+    /// The window then neither draws the subtree nor finds it under a pointer: a hit test
+    /// reaches it only as the root of its own surface
+    /// ([`PipelineOwner::hit_test_from`](crate::pipeline::PipelineOwner::hit_test_from)), and
+    /// no ancestor's clip leaves its semantics out. Such a node is a repaint boundary, opens
+    /// [`PaintContext::with_popup`](crate::context::PaintContext::with_popup) around its
+    /// child, and always gives the same answer.
+    ///
+    /// Default: `false`.
+    fn is_popup_boundary(&self) -> bool {
+        false
+    }
+
     /// Returns `true` when a clean layout computed under `cached_constraints`
     /// with output `cached_geometry` remains bit-for-bit valid under
     /// `incoming_constraints`, allowing the pipeline to skip `perform_layout`

@@ -110,6 +110,9 @@ fn semantics_assembly_matrix() {
         ("semantics_assembly::nested_merge_semantics_keeps_its_own_node", crate::semantics_assembly::nested_merge_semantics_keeps_its_own_node),
         ("semantics_assembly::sibling_insert_and_reorder_preserve_existing_accessibility_ids", crate::semantics_assembly::sibling_insert_and_reorder_preserve_existing_accessibility_ids),
         ("semantics_assembly::a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole", crate::semantics_assembly::a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole),
+        ("semantics_assembly::a_subscriber_reads_the_window_while_a_tree_defect_is_reported", crate::semantics_assembly::a_subscriber_reads_the_window_while_a_tree_defect_is_reported),
+        ("semantics_assembly::a_custom_action_without_a_label_is_reported_on_the_node_it_forms", crate::semantics_assembly::a_custom_action_without_a_label_is_reported_on_the_node_it_forms),
+        ("semantics_assembly::a_retiring_semantics_owner_leaves_its_findings_to_the_pipeline", crate::semantics_assembly::a_retiring_semantics_owner_leaves_its_findings_to_the_pipeline),
     ];
     for &(name, case) in cases {
         if let Err(payload) = std::panic::catch_unwind(case) {
@@ -185,7 +188,13 @@ fn paint_matrix() {
         ("measured_children::a_hidden_row_with_an_invisible_child_is_measured", crate::measured_children::a_hidden_row_with_an_invisible_child_is_measured),
         ("measured_children::a_row_that_draws_by_where_it_is_is_painted_wherever_that_is", crate::measured_children::a_row_that_draws_by_where_it_is_is_painted_wherever_that_is),
         ("measured_children::a_reach_measured_among_siblings_is_forgotten_by_a_measure_as_an_only_child", crate::measured_children::a_reach_measured_among_siblings_is_forgotten_by_a_measure_as_an_only_child),
-        ("left_out_children::a_transform_that_shrinks_lets_a_clean_child_reach_farther", crate::left_out_children::a_transform_that_shrinks_lets_a_clean_child_reach_farther),
+        ("hidden_blocks::a_row_measured_with_its_column_out_of_view_shows_when_it_is_back", crate::hidden_blocks::a_row_measured_with_its_column_out_of_view_shows_when_it_is_back),
+        ("hidden_blocks::a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view", crate::hidden_blocks::a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view),
+        ("hidden_blocks::a_row_that_changes_as_a_measure_of_its_column_panics_shows", crate::hidden_blocks::a_row_that_changes_as_a_measure_of_its_column_panics_shows),
+        ("hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is", crate::hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is),
+        ("hidden_blocks::a_row_a_new_pixel_ratio_brings_into_view_shows", crate::hidden_blocks::a_row_a_new_pixel_ratio_brings_into_view_shows),
+        ("hidden_blocks::a_column_that_stepped_over_its_rows_still_reaches_them", crate::hidden_blocks::a_column_that_stepped_over_its_rows_still_reaches_them),
+        ("left_out_children::a_transform_that_shrinks_leaves_out_the_same_clean_child", crate::left_out_children::a_transform_that_shrinks_leaves_out_the_same_clean_child),
         ("left_out_children::between_clips_that_share_no_point_a_transform_shows_nothing", crate::left_out_children::between_clips_that_share_no_point_a_transform_shows_nothing),
         ("left_out_children::a_child_that_holds_an_empty_boundary_below_a_transform_stays", crate::left_out_children::a_child_that_holds_an_empty_boundary_below_a_transform_stays),
         ("left_out_children::a_child_taken_out_at_one_place_leaves_no_count_behind", crate::left_out_children::a_child_taken_out_at_one_place_leaves_no_count_behind),
@@ -206,7 +215,7 @@ fn paint_matrix() {
         ("paint_reach::a_parent_under_no_clip_seals_no_run_for_a_child", crate::paint_reach::a_parent_under_no_clip_seals_no_run_for_a_child),
         ("paint_reach::a_paint_that_unwinds_forgets_every_reach", crate::paint_reach::a_paint_that_unwinds_forgets_every_reach),
         ("paint_reach::a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings", crate::paint_reach::a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings),
-        ("paint_reach::ink_within_a_device_pixel_of_a_clip_is_not_left_out", crate::paint_reach::ink_within_a_device_pixel_of_a_clip_is_not_left_out),
+        ("paint_reach::a_clip_hides_what_is_a_unit_past_it_at_every_pixel_ratio", crate::paint_reach::a_clip_hides_what_is_a_unit_past_it_at_every_pixel_ratio),
         ("paint_reach::a_child_left_out_at_one_place_is_painted_with_its_effect_at_another", crate::paint_reach::a_child_left_out_at_one_place_is_painted_with_its_effect_at_another),
         ("paint_reach::an_effect_update_is_served_for_a_child_also_left_out_elsewhere", crate::paint_reach::an_effect_update_is_served_for_a_child_also_left_out_elsewhere),
         ("paint_reach::a_child_that_replaces_the_canvas_transform_is_never_left_out", crate::paint_reach::a_child_that_replaces_the_canvas_transform_is_never_left_out),
@@ -221,7 +230,7 @@ fn paint_matrix() {
         ("paint_reach::a_rounded_clip_hides_what_is_outside_it_unless_it_clips_nothing", crate::paint_reach::a_rounded_clip_hides_what_is_outside_it_unless_it_clips_nothing),
         ("paint_reach::a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again", crate::paint_reach::a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again),
         ("paint_reach::a_clip_that_is_an_effect_leaves_no_child_out", crate::paint_reach::a_clip_that_is_an_effect_leaves_no_child_out),
-        ("paint_reach::a_clip_under_a_transform_hides_by_the_device_pixel_there", crate::paint_reach::a_clip_under_a_transform_hides_by_the_device_pixel_there),
+        ("paint_reach::a_map_above_a_clip_changes_none_of_the_children_it_hides", crate::paint_reach::a_map_above_a_clip_changes_none_of_the_children_it_hides),
         ("retained_boundary_layers::a_removed_root_takes_its_scene_with_it", crate::retained_boundary_layers::a_removed_root_takes_its_scene_with_it),
         ("retained_boundary_layers::a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded", crate::retained_boundary_layers::a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded),
     ];

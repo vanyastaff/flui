@@ -9,13 +9,15 @@ use flui_foundation::{IdMint, PopupId};
 use flui_native::Platform as _;
 use flui_native::testing::{DisplaySpec, HeadlessHostWindow, HeadlessPlatform};
 use flui_platform::popup::{
-    PlacementSide, PopupArea, PopupCommand, PopupGeneration, PopupPlacement, PopupShow,
+    PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
+    PopupPlacement, PopupShow,
 };
 use flui_platform::{
     WindowCapabilities, WindowCapability, WindowCommand, WindowExtent, WindowMode, WindowOptions,
     WindowPosition,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
+use flui_testing::window_handler::HandlerCall;
 
 use crate::Opened;
 
@@ -113,12 +115,7 @@ fn a_changed_display_changes_the_area_of_an_unmoved_window() {
         .replace(vec![displays.displays()[0].clone()])
         .expect("a revision");
     turns.drive();
-    assert_eq!(
-        window
-            .handler
-            .count(&flui_testing::window_handler::HandlerCall::StateChanged),
-        1
-    );
+    assert_eq!(window.handler.count(&HandlerCall::StateChanged), 1);
     assert_eq!(areas(&window), [Rect::from_ltrb(0.0, 0.0, 1000.0, 800.0)]);
 }
 
@@ -142,13 +139,12 @@ fn a_window_on_no_desktop_or_without_popups_keeps_them_inside() {
 }
 
 fn popup(id: PopupId, width: f64) -> PopupShow {
-    PopupShow::new(
-        id,
+    let page = PopupPage::new(
         WindowExtent::try_new(Size::new(width, 80.0)).expect("an extent"),
         Rect::from_ltrb(10.0, 10.0, 60.0, 30.0),
         PopupPlacement::new(PlacementSide::Below),
-    )
-    .at(Point::new(10.0, 790.0))
+    );
+    PopupShow::new(id, page.at(Point::new(10.0, 790.0)))
 }
 
 fn show(window: &Opened, popup: &PopupShow) {
@@ -238,4 +234,75 @@ fn a_window_that_loses_the_capability_takes_its_popups_away() {
     mock(&window).simulate_capabilities(without.into_capabilities());
     assert_eq!(window.window.state().popup_area, PopupArea::Inside);
     assert_eq!(mock(&window).popups(), []);
+}
+
+/// Red-check: report a popup the window does not show, or leave a dismissed
+/// one on the screen.
+#[test]
+fn a_window_says_what_became_of_the_popups_it_shows() {
+    let platform = desktop();
+    let window = open(&platform);
+    let ids = IdMint::<PopupId>::new();
+    let (shown, never) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    show(&window, &popup(shown, 100.0));
+    window.handler.take_calls();
+
+    let placed = PopupEvent::Placed {
+        generation: PopupGeneration::FIRST,
+        rect: Rect::from_ltrb(10.0, 30.0, 110.0, 110.0),
+        side: PlacementSide::Below,
+    };
+    let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
+    let mock = mock(&window);
+    mock.simulate_popup(shown, placed);
+    assert_eq!(mock.popups().len(), 1, "placed, and still there");
+    mock.simulate_popup(shown, gone);
+    assert_eq!(mock.popups(), []);
+    mock.simulate_popup(shown, gone);
+    mock.simulate_popup(never, gone);
+    assert_eq!(
+        window.handler.take_calls(),
+        [
+            HandlerCall::Popup(shown, placed),
+            HandlerCall::Popup(shown, gone)
+        ],
+        "each once, and nothing of a popup not shown"
+    );
+}
+
+/// A report made while the handler hears another waits for it to return.
+#[test]
+fn a_popup_report_made_inside_another_follows_it() {
+    let platform = desktop();
+    let window = open(&platform);
+    let ids = IdMint::<PopupId>::new();
+    let (first, second) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    show(&window, &popup(first, 100.0));
+    show(&window, &popup(second, 50.0));
+    let gone = PopupEvent::Dismissed(PopupDismissal::System);
+    let host = Rc::downgrade(&window.window);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    window.handler.react_to_popup(move |id, _| {
+        log.borrow_mut().push(("in", id));
+        if id == first {
+            let host = host.upgrade().expect("the window is open");
+            (&*host as &dyn std::any::Any)
+                .downcast_ref::<HeadlessHostWindow>()
+                .expect("a headless window")
+                .simulate_popup(second, gone);
+        }
+        log.borrow_mut().push(("out", id));
+    });
+
+    mock(&window).simulate_popup(first, gone);
+    assert_eq!(
+        *heard.borrow(),
+        [
+            ("in", first),
+            ("out", first),
+            ("in", second),
+            ("out", second)
+        ]
+    );
 }

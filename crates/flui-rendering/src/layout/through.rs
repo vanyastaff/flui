@@ -122,7 +122,14 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn is_paint_anchor(&self) -> bool {
-            matches!(T::HOOKS.boundary, Some(Boundary::PaintAnchor))
+            matches!(
+                T::HOOKS.boundary,
+                Some(Boundary::PaintAnchor | Boundary::Popup)
+            )
+        }
+
+        fn is_popup_boundary(&self) -> bool {
+            matches!(T::HOOKS.boundary, Some(Boundary::Popup))
         }
 
         fn joins_hits_below(&self) -> bool {
@@ -342,6 +349,13 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
                 "a render object with a `clip`, a `hit_shape`, a `hit_self` or a `hit_area` hook, or \
                  that `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in \
                  its hit test extent"
+            );
+        }
+        const {
+            assert!(
+                !matches!(T::HOOKS.boundary, Some(Boundary::Popup)),
+                "a render object whose `boundary` is `Boundary::Popup` stands in a box tree alone: a \
+                 popup's surface shows a box"
             );
         }
         let mut ctx = SliverHitTestContext::<Single, SliverPhysicalParentData>::new(

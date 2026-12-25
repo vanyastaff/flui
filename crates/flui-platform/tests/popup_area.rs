@@ -4,7 +4,8 @@
 use flui_foundation::geometry::{DevicePixelRatio, Point, Rect, Size};
 use flui_foundation::{IdMint, PopupId};
 use flui_platform::popup::{
-    PlacementSide, PopupArea, PopupCommand, PopupGeneration, PopupPlacement, PopupShow, WorkAreas,
+    PlacementSide, PopupArea, PopupCommand, PopupGeneration, PopupPage, PopupPlacement, PopupShow,
+    WorkAreas,
 };
 use flui_platform::{
     AdmissionError, InvalidGeometry, WindowCapabilities, WindowCapability, WindowCommand,
@@ -19,13 +20,8 @@ fn popup() -> PopupId {
     IdMint::new().next().expect("a fresh mint issues")
 }
 
-fn show(size: WindowExtent, anchor: Rect) -> PopupShow {
-    PopupShow::new(
-        popup(),
-        size,
-        anchor,
-        PopupPlacement::new(PlacementSide::Below),
-    )
+fn page(size: WindowExtent, anchor: Rect) -> PopupPage {
+    PopupPage::new(size, anchor, PopupPlacement::new(PlacementSide::Below))
 }
 
 /// A monitor's size is what fits on it at the window's scale, not its own, and
@@ -115,39 +111,76 @@ fn a_window_that_shows_no_popups_offers_no_area() {
 #[test]
 fn a_popup_with_no_area_or_no_place_is_refused() {
     let capabilities = WindowCapabilities::ALL.publish().expect("a publication");
-    let admitted = |show: PopupShow| {
-        WindowCommand::Popup(PopupCommand::Show(Box::new(show)))
+    let admitted = |page: PopupPage| {
+        WindowCommand::Popup(PopupCommand::Show(Box::new(PopupShow::new(popup(), page))))
             .admit(&capabilities)
             .map(drop)
     };
     let refused = |error| Err(AdmissionError::InvalidGeometry(error));
-    let (page, anchor) = (extent(120.0, 80.0), Rect::from_ltrb(10.0, 10.0, 60.0, 30.0));
-    assert_eq!(admitted(show(page, anchor)), Ok(()));
+    let (size, anchor) = (extent(120.0, 80.0), Rect::from_ltrb(10.0, 10.0, 60.0, 30.0));
+    assert_eq!(admitted(page(size, anchor)), Ok(()));
     assert_eq!(
-        admitted(show(page, anchor).at(Point::new(-40.0, 900.0))),
+        admitted(page(size, anchor).at(Point::new(-40.0, 900.0))),
         Ok(()),
         "past the window's edge"
     );
     assert_eq!(
-        admitted(show(extent(0.0, 80.0), anchor)),
+        admitted(page(extent(0.0, 80.0), anchor)),
         refused(InvalidGeometry::Empty {
             width: 0.0,
             height: 80.0
         })
     );
     assert_eq!(
-        admitted(show(page, anchor).at(Point::new(f64::NAN, 0.0))),
+        admitted(page(size, anchor).at(Point::new(f64::NAN, 0.0))),
         refused(InvalidGeometry::Position {
             x: f64::NAN,
             y: 0.0
         })
     );
     assert_eq!(
-        admitted(show(page, Rect::from_ltrb(10.0, 10.0, 60.0, f64::INFINITY))),
+        admitted(page(size, Rect::from_ltrb(10.0, 10.0, 60.0, f64::INFINITY))),
         refused(InvalidGeometry::Position {
             x: 60.0,
             y: f64::INFINITY
         })
+    );
+    for (case, anchor, width, height) in [
+        (
+            "right before left",
+            Rect::from_ltrb(60.0, 10.0, 10.0, 30.0),
+            -50.0,
+            20.0,
+        ),
+        (
+            "bottom above top",
+            Rect::from_ltrb(10.0, 30.0, 60.0, 10.0),
+            50.0,
+            -20.0,
+        ),
+        (
+            "too wide",
+            Rect::from_ltrb(-1e308, 0.0, 1e308, 10.0),
+            f64::INFINITY,
+            10.0,
+        ),
+        (
+            "too high",
+            Rect::from_ltrb(0.0, -1e308, 10.0, 1e308),
+            10.0,
+            f64::INFINITY,
+        ),
+    ] {
+        assert_eq!(
+            admitted(page(size, anchor)),
+            refused(InvalidGeometry::Extent { width, height }),
+            "{case}"
+        );
+    }
+    assert_eq!(
+        admitted(page(size, Rect::from_ltrb(10.0, 10.0, 10.0, 10.0))),
+        Ok(()),
+        "a point, as a context menu's"
     );
 }
 

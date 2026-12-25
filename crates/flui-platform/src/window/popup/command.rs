@@ -50,8 +50,7 @@ pub enum PopupCommand {
     Close(PopupId),
 }
 
-/// Where a popup is to be shown and how large, in the logical pixels of its
-/// window's content.
+/// One request to show a popup.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PopupShow {
@@ -61,6 +60,34 @@ pub struct PopupShow {
     /// they are sent and ignores one no newer than the one the popup shows;
     /// after the popup is taken away, the next request opens it again.
     pub generation: PopupGeneration,
+    /// What to show, and where.
+    pub page: PopupPage,
+}
+
+impl PopupShow {
+    /// The first request of popup `id`.
+    #[must_use]
+    pub const fn new(id: PopupId, page: PopupPage) -> Self {
+        Self {
+            id,
+            generation: PopupGeneration::FIRST,
+            page,
+        }
+    }
+
+    /// As request `generation` of the popup.
+    #[must_use]
+    pub const fn generation(mut self, generation: PopupGeneration) -> Self {
+        self.generation = generation;
+        self
+    }
+}
+
+/// Where a popup is to be shown and how large, in the logical pixels of its
+/// window's content.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PopupPage {
     /// The page's size, without the shadow around it.
     pub size: WindowExtent,
     /// The page's top-left corner, where the frame placed it
@@ -75,32 +102,18 @@ pub struct PopupShow {
     pub direction: TextDirection,
 }
 
-impl PopupShow {
-    /// The first request of popup `id`: a page of `size` beside `anchor` by
-    /// `placement`, in left-to-right text, at a place the compositor chooses.
+impl PopupPage {
+    /// A page of `size` beside `anchor` by `placement`, in left-to-right text,
+    /// at a place the compositor chooses.
     #[must_use]
-    pub const fn new(
-        id: PopupId,
-        size: WindowExtent,
-        anchor: Rect,
-        placement: PopupPlacement,
-    ) -> Self {
+    pub const fn new(size: WindowExtent, anchor: Rect, placement: PopupPlacement) -> Self {
         Self {
-            id,
-            generation: PopupGeneration::FIRST,
             size,
             at: None,
             anchor,
             placement,
             direction: TextDirection::Ltr,
         }
-    }
-
-    /// As request `generation` of the popup.
-    #[must_use]
-    pub const fn generation(mut self, generation: PopupGeneration) -> Self {
-        self.generation = generation;
-        self
     }
 
     /// With the page's top-left corner at `at`.
@@ -120,9 +133,11 @@ impl PopupShow {
     /// Whether its numbers describe a popup.
     ///
     /// # Errors
-    /// [`InvalidGeometry::Empty`] for a page with no area, and
+    /// [`InvalidGeometry::Empty`] for a page with no area,
     /// [`InvalidGeometry::Position`] for a corner or an anchor that is not
-    /// finite.
+    /// finite, and [`InvalidGeometry::Extent`] for an anchor whose edges are
+    /// the wrong way round or further apart than a number says. An anchor may
+    /// be a point.
     pub(crate) fn validate(&self) -> Result<(), InvalidGeometry> {
         self.size.area()?;
         let position = |x: f64, y: f64| Err(InvalidGeometry::Position { x, y });
@@ -135,6 +150,15 @@ impl PopupShow {
                 } else {
                     position(left, top)
                 }
+            }
+            _ if ![self.anchor.width(), self.anchor.height()]
+                .iter()
+                .all(|side| (0.0..=f64::MAX).contains(side)) =>
+            {
+                Err(InvalidGeometry::Extent {
+                    width: self.anchor.width(),
+                    height: self.anchor.height(),
+                })
             }
             _ => Ok(()),
         }

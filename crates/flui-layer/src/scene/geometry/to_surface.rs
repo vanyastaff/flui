@@ -1,10 +1,10 @@
 //! The linear part of the map from a space to the surface: what a pixel and a blur of the
 //! surface span in the space.
 
-use flui_foundation::geometry::{Matrix4, Rect};
+use flui_foundation::geometry::Matrix4;
 
 use super::links::{Link, Links, Map};
-use super::reach::{outset, widened};
+use super::reach::widened;
 use crate::damage::sweep::Sweep;
 
 /// How far, against the length beside it, a map may lean an upright side or scale one
@@ -19,8 +19,8 @@ pub(crate) struct ToSurface {
     plane: Option<[f64; 4]>,
     /// Whether it leads to the surface. A bound a version stores is taken without
     /// the maps above its space, which only its reader knows: what it keeps holds
-    /// whatever upright scale they are, and the reader adds what a turn of theirs
-    /// needs ([`Self::reached`]).
+    /// whatever upright scale they are, and how far a turned pixel stands beside it is held in
+    /// pixels, which a map above takes on ([`Self::turned`]).
     pub(super) whole: bool,
 }
 
@@ -115,6 +115,12 @@ impl ToSurface {
         Some(to)
     }
 
+    /// Whether a distance on the surface is one in the space: not under a perspective, nor while
+    /// a motion track turns the space.
+    pub(super) fn bounds_distance(self) -> bool {
+        self.plane.is_some()
+    }
+
     /// How far apart along x and along y two points of one device pixel can lie
     /// in the space; `None` where the map collapses a direction or bounds no
     /// distance.
@@ -122,27 +128,78 @@ impl ToSurface {
         self.matrix()?.pixel_reach()
     }
 
-    /// What of the space the pixels that show the cut `rect` can stand in. A display list
-    /// and a clip keep the box that ink and clip share, or a strip between the two. A pixel
-    /// shows ink through a clip where it touches both, and an upright one then touches
-    /// what was kept, since it meets it on each axis. A turned one meets it on each axis with
-    /// the box around itself alone, and so holds a point within its reach of it.
-    pub(crate) fn reached(self, rect: Rect<f64>) -> Rect<f64> {
-        if self.keeps_sides() {
-            return rect;
+    /// How many device pixels a pixel that shows what a clip left can stand beside the box of it,
+    /// where one mapped by this stands `held` beside the box it is mapped from
+    /// ([`Scope::turned`](super::scope::Scope::turned)). In halves of a pixel, so that a turn that
+    /// goes on changes the box alone. Infinite where one axis is stretched past an `f64` against the
+    /// other, and 0 where the map leaves the plane no area, which shows nothing.
+    pub(crate) fn turned(self, held: f64) -> f64 {
+        let Some(plane) = self.plane else {
+            // A perspective bounds nothing it maps either (`mapped`).
+            return held;
+        };
+        if alike(plane) || (held == 0.0 && upright(plane)) {
+            return held;
         }
-        // A map that leaves the plane no area shows nothing, and one that bounds no distance
-        // bounds nothing it maps either (`mapped`).
-        self.pixel().map_or(rect, |reach| outset(rect, reach))
+        // `beside` follows from the size of neither axis of the space, and `stretched` not from the
+        // size of the two together: the products of the cells can leave the range of an `f64`.
+        let [a, b, c, d] = plane;
+        let (across, down) = (a.abs().max(b.abs()), c.abs().max(d.abs()));
+        let unit = [a / across, b / across, c / down, d / down];
+        if across == 0.0 || down == 0.0 || area(unit) == 0.0 {
+            return 0.0;
+        }
+        let size = across.max(down);
+        let pixels = stretched(plane.map(|cell| cell / size), held) + beside(unit);
+        // A rounding above a half is no reach.
+        ((pixels - LEAN) * 2.0).ceil().max(0.0) / 2.0
     }
+}
 
-    /// Whether an upright rect in the space is one on the surface, to a lean no pixel shows:
-    /// [`Matrix4::rotation_z`] of a quarter turn keeps a rounding of its cosine.
-    pub(super) fn keeps_sides(self) -> bool {
-        let leans_not = |across: f64, along: f64| across.abs() <= LEAN * along.abs();
-        self.plane.is_some_and(|[a, b, c, d]| {
-            (leans_not(b, a) && leans_not(c, d)) || (leans_not(a, b) && leans_not(d, c))
-        })
+/// How many pixels of the surface a pixel that touches a clip and the ink in it can stand beside
+/// the box that lies between the two on each axis, once a map of the linear part `plane` turns
+/// them. The pixel touches the clip at one point and the ink at another, no more than itself apart.
+/// Between the two it crosses the span of the box along each axis, though not both at once, and what
+/// the map makes of the one axis runs against what it makes of the other by a part of the pixel. So
+/// the distance follows from no scale: half a pixel at the most under a turn that scales both axes
+/// alike.
+fn beside([a, b, c, d]: [f64; 4]) -> f64 {
+    let (along, across) = (a * d, b * c);
+    let mixed = (a * c).abs().max((b * d).abs());
+    // Where the map leans both axes the same way, one runs past the pixel by what the other takes
+    // back.
+    let past = if (along < 0.0) == (across < 0.0) {
+        along.abs().min(across.abs())
+    } else {
+        0.0
+    };
+    pixels_over(mixed + past, along - across)
+}
+
+/// How far `pixels` of the surface a map ends on reach on the one a map of the linear part `plane`
+/// takes it to, where a pixel of that is as many of the first as the inverse says.
+fn stretched(plane @ [a, b, c, d]: [f64; 4], pixels: f64) -> f64 {
+    if pixels == 0.0 {
+        return 0.0;
+    }
+    let there = (a.abs() + c.abs()).max(b.abs() + d.abs());
+    let back = (c.abs() + d.abs()).max(a.abs() + b.abs());
+    pixels_over(pixels * there * back, area(plane))
+}
+
+/// The area a map of the linear part `plane` takes a unit square to, with the sign of its turn.
+fn area([a, b, c, d]: [f64; 4]) -> f64 {
+    a * d - b * c
+}
+
+/// `length` over the `area` a map takes a unit square to: infinite where the quotient is past the
+/// range of an `f64`.
+fn pixels_over(length: f64, area: f64) -> f64 {
+    let pixels = length / area.abs();
+    if pixels.is_finite() {
+        pixels
+    } else {
+        f64::INFINITY
     }
 }
 
@@ -168,10 +225,13 @@ pub(super) fn keeps_sides(matrix: &Matrix4) -> bool {
 /// Whether `matrix` keeps the sides of a rect upright and scales both axes by one
 /// factor, to a difference no pixel shows.
 pub(super) fn scales_alike(matrix: &Matrix4) -> bool {
-    plane_part(matrix).is_some_and(|plane @ [xx, xy, yx, yy]| {
-        let (x, y) = (xx.abs() + xy.abs(), yx.abs() + yy.abs());
-        upright(plane) && (x - y).abs() <= LEAN * x.max(y)
-    })
+    plane_part(matrix).is_some_and(alike)
+}
+
+/// Whether a linear part takes each axis to an axis and stretches both by one factor.
+fn alike(plane @ [xx, xy, yx, yy]: [f64; 4]) -> bool {
+    let (x, y) = (xx.abs() + xy.abs(), yx.abs() + yy.abs());
+    upright(plane) && (x - y).abs() <= LEAN * x.max(y)
 }
 
 /// Whether a linear part takes each axis to an axis.
@@ -223,11 +283,7 @@ mod tests {
                 (read, pixel) => read == pixel,
             };
             assert!(near, "{cells:?}: {:?}, not {pixel:?}", to.pixel());
-            assert_eq!(
-                (to.keeps_sides(), keeps_sides(&matrix)),
-                (sides, sides),
-                "{cells:?}"
-            );
+            assert_eq!(keeps_sides(&matrix), sides, "{cells:?}");
         }
         for entry in [3, 7, 15] {
             let mut matrix = plane([2.0, 0.0, 0.0, 2.0]);
@@ -248,7 +304,8 @@ mod tests {
         }
         // The rounding of a cosine leans a pixel by less than it shows.
         let quarter = Matrix4::rotation_z(std::f64::consts::FRAC_PI_2);
-        assert!(ToSurface::of(&quarter).keeps_sides() && !keeps_sides(&quarter));
+        assert!(!keeps_sides(&quarter));
+        assert_eq!(ToSurface::of(&quarter).turned(0.0), 0.0);
         // A step inside a turn is read through it: a shear is a scale across the
         // sides of a rect turned by 45°.
         let turn = Matrix4::rotation_z(std::f64::consts::FRAC_PI_4);
@@ -261,5 +318,105 @@ mod tests {
             (x - reach).abs() < 1e-12 && (y - reach).abs() < 1e-12,
             "{x} across and {y} down, not {reach}"
         );
+    }
+
+    /// A turn that scales both axes alike leaves a pixel no more than half of itself beside the
+    /// box, at any scale and any angle; one of the axes apart more, by as much as they differ.
+    #[test]
+    fn a_turned_pixel_stands_beside_the_box_by_a_part_of_itself() {
+        let turn = Matrix4::rotation_z;
+        let uneven = Matrix4::scaling(4.0, 1.0, 1.0);
+        for scale in [1e-170, 0.01, 0.3, 1.0, 40.0, 1e170] {
+            for degrees in 1..90_u32 {
+                let map =
+                    Matrix4::scaling(scale, scale, 1.0) * turn(f64::from(degrees).to_radians());
+                assert_eq!(ToSurface::of(&map).turned(0.0), 0.5, "{scale} at {degrees}");
+            }
+        }
+        for (named, map, held, turned) in [
+            ("nothing held, upright", uneven, 0.0, 0.0),
+            ("a scale alike", Matrix4::scaling(0.1, 0.1, 1.0), 0.5, 0.5),
+            ("a mirror", Matrix4::scaling(-2.0, 2.0, 1.0), 0.5, 0.5),
+            ("a scale apart", uneven, 0.5, 2.0),
+            (
+                "a turn over a turn",
+                turn(std::f64::consts::FRAC_PI_4),
+                0.5,
+                1.5,
+            ),
+            (
+                "a scale over a turn",
+                uneven * turn(std::f64::consts::FRAC_PI_4),
+                0.0,
+                2.0,
+            ),
+            // The pixel follows the lean of the one axis the shear moves.
+            ("a shear", plane([1.0, 0.0, 3.0, 1.0]), 0.0, 3.0),
+            // Both axes lean one way, and what one gives the other takes back.
+            (
+                "a shear of both axes",
+                plane([1.0, 0.9, 0.9, 1.0]),
+                0.0,
+                9.0,
+            ),
+            ("no area", plane([1.0, 1.0, 1.0, 1.0]), 0.0, 0.0),
+            (
+                "a lean of no size",
+                plane([1e200, 1.0, 0.0, 1e200]),
+                0.5,
+                0.5,
+            ),
+            (
+                "one axis out of range of the other",
+                plane([1.0, 1.0, 0.0, 1e-320]),
+                0.5,
+                f64::INFINITY,
+            ),
+            // A map of an area, though the product of its cells over the largest is none.
+            (
+                "a lean past an axis of almost no size",
+                plane([1e200, 1e200, 0.0, 1e-200]),
+                0.0,
+                1.0,
+            ),
+            (
+                "the same lean of a pixel past the cut already",
+                plane([1e200, 1e200, 0.0, 1e-200]),
+                0.5,
+                f64::INFINITY,
+            ),
+        ] {
+            assert_eq!(ToSurface::of(&map).turned(held), turned, "{named}");
+        }
+    }
+
+    /// What a chain adds step by step is no less than what its map adds at once, so a bound that
+    /// is stored covers what a reader of the whole chain finds.
+    #[test]
+    fn a_chain_adds_no_less_step_by_step() {
+        let steps = [
+            Matrix4::rotation_z(0.4),
+            Matrix4::rotation_z(1.2),
+            Matrix4::scaling(3.0, 0.5, 1.0),
+            Matrix4::scaling(0.2, 0.9, 1.0),
+            Matrix4::skew_2d(0.6, 0.0),
+            Matrix4::skew_2d(-0.3, 0.8),
+        ];
+        for inner in &steps {
+            for middle in &steps {
+                for outer in &steps {
+                    for held in [0.0, 0.5, 2.0] {
+                        let stepped = [inner, middle, outer]
+                            .into_iter()
+                            .fold(held, |held, map| ToSurface::of(map).turned(held));
+                        let at_once = ToSurface::of(&(*outer * *middle * *inner)).turned(held);
+                        assert!(
+                            stepped >= at_once,
+                            "{held} under {inner:?}, {middle:?}, {outer:?}: {stepped} < {at_once}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

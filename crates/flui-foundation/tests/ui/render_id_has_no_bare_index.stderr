@@ -7,5 +7,7 @@ error[E0599]: no method named `get` found for struct `GenId<T>` in the current s
 help: there is a method `ge` with a similar name, but with different arguments
  --> $RUST/core/src/cmp.rs
   |
+  | pub const trait PartialOrd<Rhs: PointeeSized = Self>:
+...
   |     fn ge(&self, other: &Rhs) -> bool {
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

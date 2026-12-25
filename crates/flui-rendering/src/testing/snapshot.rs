@@ -701,6 +701,18 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
             out.push_str(&indent);
             out.push_str("AnnotatedRegion\n");
         }
+        Layer::Popup(popup) => {
+            let r = popup.page();
+            out.push_str(&indent);
+            let _ = writeln!(
+                out,
+                "Popup page=({},{} {}x{})",
+                f(r.left()),
+                f(r.top()),
+                f(r.width()),
+                f(r.height()),
+            );
+        }
         Layer::MeshSurface(m) => {
             let r = m.bounds();
             out.push_str(&indent);

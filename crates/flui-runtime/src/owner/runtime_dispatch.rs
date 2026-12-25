@@ -100,6 +100,13 @@ pub(super) enum RuntimeWork {
     OpenUrl(PresentationAddress, String),
     /// A system Back action from the platform shell (`UiRuntime::handle_system_back`).
     SystemBack(PresentationAddress),
+    /// What the window system made of a popup of the presentation's window
+    /// (`UiRuntime::handle_popup`).
+    Popup(
+        PresentationAddress,
+        flui_foundation::PopupId,
+        flui_platform::popup::PopupEvent,
+    ),
     TextSizingSettled(
         PresentationAddress,
         crate::ui_runtime::TextSizingWork,
@@ -133,6 +140,7 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
+            | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => *address,
             Self::Runtime(_, _) | Self::Preferences(_, _) => PresentationAddress {
@@ -205,6 +213,7 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
+            | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.authorizer(*address),
             Self::Runtime(id, _) | Self::Preferences(id, _) => state.runtime_index(*id),
@@ -230,6 +239,7 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
+            | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.presentation_index(*address),
             Self::Runtime(id, _) | Self::Preferences(id, _) => state.runtime_index(*id),
@@ -327,6 +337,9 @@ impl RuntimeWork {
             }
             Self::SystemBack(address) => {
                 let _ = runtime.handle_system_back(address.presentation_id);
+            }
+            Self::Popup(address, id, event) => {
+                runtime.handle_popup(address.presentation_id, id, event);
             }
             Self::TextSizingSettled(address, work, outcome, held) => {
                 runtime.enter(|runtime| {

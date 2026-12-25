@@ -678,10 +678,13 @@ impl HeadlessHost {
     /// report of this pump (a segment panic or a pipeline error the UI runtime
     /// contained), after the pump returned; or with a panic that unwound out
     /// of the pump when nothing was reported before it; after a frame that
-    /// failed nothing, when a window's semantics publication found an author
-    /// error (an attribute its node's role does not support, or in debug
+    /// failed nothing, when a window's semantics publication found a mistake
+    /// (an attribute its node's role does not support, several nodes that
+    /// claim focus, a tree with a defect of its assembly or an edit it refused,
+    /// a custom action without a label, or in debug
     /// builds siblings sharing an identifier), in every open window at once;
-    /// a frame that failed otherwise drops its findings with it. See the
+    /// a finding about the whole tree fails the first frame that shows it; a
+    /// frame that failed otherwise drops its findings with it. See the
     /// [module docs](self#failures).
     pub fn pump(&mut self, dt: Duration) -> FrameOutcome {
         let pending = std::mem::take(&mut *self.failures.borrow_mut());
@@ -712,7 +715,7 @@ impl HeadlessHost {
         escaped.resume();
         assert!(
             findings.is_empty(),
-            "the frame's semantics publication found author errors, by presentation: \
+            "the frame's semantics publication found errors, by presentation: \
              {findings:?}"
         );
         outcome
@@ -759,7 +762,7 @@ impl HeadlessHost {
         if !turn.findings.is_empty() {
             tracing::error!(
                 findings = ?turn.findings,
-                "the frame's semantics publication found author errors, by presentation"
+                "the frame's semantics publication found errors, by presentation"
             );
         }
         turn.outcome
@@ -1114,7 +1117,7 @@ impl HeadlessWindowId {
 /// order, which the turn carries out as a runner's window queue does.
 type CloseAsks = Rc<std::cell::RefCell<Vec<(PresentationId, flui_platform::CloseAsker)>>>;
 
-/// The author errors a frame's semantics publication found, by presentation.
+/// What a frame's semantics publication found wrong, by presentation.
 type SemanticsFindings = Vec<(PresentationId, Vec<flui_semantics::SemanticsDiagnostic>)>;
 
 /// What came of one turn of a [`HeadlessHost`], and what failed in it.

@@ -383,6 +383,7 @@ mod ownership_table;
 mod paint_panic;
 #[path = "pointer_script_replay.rs"]
 mod pointer_script_replay;
+mod popups;
 #[path = "recording.rs"]
 mod recording;
 #[path = "recording_vocabulary.rs"]

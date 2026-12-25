@@ -55,8 +55,16 @@ fn thread_boundary_ui() {
         cases.compile_fail(HOST_WINDOW);
     }
     // The core host's test doubles are named at `flui_native::testing`, which exists
-    // only with its `scripted` feature, which no facade feature turns on.
-    cases.compile_fail("tests/ui/native/headless_doubles_need_scripted.rs");
+    // only with its `scripted` feature. The facade's `testing` turns it on through
+    // flui-app, and a workspace build has that on for the examples' tests, so the
+    // refusal is read in a build of this package alone. CI holds the rule itself in
+    // `the_headless_doubles_reach_a_consumer_only_through_testing`.
+    const HEADLESS_DOUBLES: &str = "tests/ui/native/headless_doubles_need_scripted.rs";
+    if cfg!(feature = "testing") {
+        cases.pass(HEADLESS_DOUBLES);
+    } else {
+        cases.compile_fail(HEADLESS_DOUBLES);
+    }
     // A capability crate is reachable through `flui::services` exactly with
     // its facade feature (ADR-0154 §8).
     const SYSTEM: &str = "tests/ui/services/system_needs_system.rs";

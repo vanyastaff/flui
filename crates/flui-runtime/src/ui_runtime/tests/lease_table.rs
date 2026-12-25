@@ -5,6 +5,7 @@
 use std::num::NonZeroU32;
 
 use flui_foundation::PresentationId;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::trail::Trail;
 use flui_protocol::clock::{ClockParams, ClockRequest};
 use flui_protocol::error::{ErrorCode, ErrorObject};
@@ -916,18 +917,18 @@ fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
 
     /// Takes what the lease's stream holds at the moment the wait's answer wakes its asker.
     struct ReadsAtAnswer {
-        lease: std::sync::Mutex<Option<WindowLease>>,
-        read: std::sync::Mutex<Option<Vec<Event>>>,
+        lease: CrossThreadMutex<Option<WindowLease>>,
+        read: CrossThreadMutex<Option<Vec<Event>>>,
     }
     impl std::task::Wake for ReadsAtAnswer {
         fn wake(self: std::sync::Arc<Self>) {
-            let lease = self.lease.lock().expect("unpoisoned");
+            let lease = self.lease.lock();
             let lease = lease.as_ref().expect("the lease is held");
             let mut read = Vec::new();
             while let Some(event) = lease.stream().try_next() {
                 read.push(event);
             }
-            *self.read.lock().expect("unpoisoned") = Some(read);
+            *self.read.lock() = Some(read);
         }
     }
 
@@ -969,8 +970,8 @@ fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
         assert!(wait.try_take().is_none(), "{ending}: the wait is parked");
         while lease.stream().try_next().is_some() {}
         let reader = std::sync::Arc::new(ReadsAtAnswer {
-            lease: std::sync::Mutex::new(Some(lease)),
-            read: std::sync::Mutex::new(None),
+            lease: CrossThreadMutex::new(Some(lease)),
+            read: CrossThreadMutex::new(None),
         });
         wait.register(&std::task::Waker::from(std::sync::Arc::clone(&reader)));
 
@@ -990,7 +991,6 @@ fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
         let read = reader
             .read
             .lock()
-            .expect("unpoisoned")
             .take()
             .unwrap_or_else(|| panic!("{ending}: the answer woke its asker"));
         let ended = read.iter().position(|event| {
@@ -1005,12 +1005,7 @@ fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
             "{ending}: the end row, then window.closed, were in the stream when the answer \
              came: {read:?}"
         );
-        let lease = reader
-            .lease
-            .lock()
-            .expect("unpoisoned")
-            .take()
-            .expect("the lease is held");
+        let lease = reader.lease.lock().take().expect("the lease is held");
         assert!(
             lease.stream().try_next().is_none(),
             "{ending}: nothing follows them"
