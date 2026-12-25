@@ -245,6 +245,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderAnimatedOpacity", || {
         box_node(RenderAnimatedOpacity::new(held(0.5), false)).child(leaf())
     }),
+    ("RenderAnimatedBackdropBlur", || {
+        box_node(RenderAnimatedBackdropBlur::new(held(2.0))).child(leaf())
+    }),
     ("RenderAnimatedBlur", || {
         box_node(RenderAnimatedBlur::new(held(2.0))).child(leaf())
     }),

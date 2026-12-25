@@ -7,7 +7,9 @@ use std::time::Duration;
 use flui_driver::coordinates::{DevicePoint, to_device};
 use flui_driver::lane::pacing;
 use flui_driver::lane::walk::{self, Properties, Provider, ProviderError};
-use flui_driver::lane::windows::activity::{LANE_TAG, LaneKeys, MouseMotion, Observed};
+use flui_driver::lane::windows::activity::{
+    LANE_TAG, LaneDevices, LaneKeys, MouseMotion, Observed, Sender, lone_arrival,
+};
 use flui_driver::lane::windows::contacts::{Contacts, Frame, Phase, PointerKind};
 use flui_driver::lane::windows::held::{HeldButtons, HeldKeys, KeyInput, Keystroke, MASK};
 use flui_driver::lane::windows::keys::{self, KeyName, Modifier, TextStroke, VirtualKey};
@@ -1373,7 +1375,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
             "a finger on the digitizer",
             Observed::Digitizer {
                 pen: false,
-                from_device: true,
+                sender: Sender::Device,
             },
             Some("a touch"),
         ),
@@ -1381,15 +1383,23 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
             "a pen on the digitizer",
             Observed::Digitizer {
                 pen: true,
-                from_device: true,
+                sender: Sender::Device,
             },
             Some("a pen"),
         ),
         (
-            "the lane's synthetic device, which no device sends",
+            "raw input that names no device",
             Observed::Digitizer {
                 pen: false,
-                from_device: false,
+                sender: Sender::Unnamed,
+            },
+            None,
+        ),
+        (
+            "a pen of the lane's own",
+            Observed::Digitizer {
+                pen: true,
+                sender: Sender::Lane,
             },
             None,
         ),
@@ -1397,6 +1407,42 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
     for (row, observed, expected) in rows {
         let said = LaneKeys::new().foreign(*observed, false);
         assert_eq!(said, *expected, "{row}");
+    }
+}
+
+/// Raw input from the synthetic devices the lane made is its own, whichever clone of their record was
+/// told of them, and a digitizer that came meanwhile is taken for the person's.
+#[test]
+fn a_synthetic_device_is_known_by_the_handle_that_came_with_it() {
+    let made = LaneDevices::new();
+    let read_by_the_guard = made.clone();
+    assert_eq!(read_by_the_guard.sender(7), Sender::Device);
+    made.made(false, 7);
+    made.made(true, 9);
+    let senders = [7, 9, 8, 0].map(|device| read_by_the_guard.sender(device));
+    assert_eq!(
+        senders,
+        [Sender::Lane, Sender::Lane, Sender::Device, Sender::Unnamed]
+    );
+
+    let rows: [(&[isize], &[isize], Option<isize>); 5] = [
+        // The first device.
+        (&[], &[7], Some(7)),
+        // One beside a digitizer.
+        (&[3], &[3, 7], Some(7)),
+        // Nothing came.
+        (&[3], &[3], None),
+        // A digitizer came with it.
+        (&[3], &[3, 5, 7], None),
+        // A digitizer left meanwhile.
+        (&[3, 4], &[4, 7], Some(7)),
+    ];
+    for (before, after, expected) in rows {
+        assert_eq!(
+            lone_arrival(before, after),
+            expected,
+            "{before:?} then {after:?}"
+        );
     }
 }
 

@@ -277,6 +277,10 @@ fn holds_a_boundary(run: &FrameRun) -> bool {
 /// A row that holds a repaint boundary is another: its content is served to be bounded.
 const PAINTED_OUT_OF_VIEW: &[(&str, &str)] = &[
     (
+        "RenderAnimatedBackdropBlur",
+        "it filters what others drew, past any ink of its own",
+    ),
+    (
         "RenderAnimatedTransform",
         "a paint keeps no box of what it draws under a matrix",
     ),

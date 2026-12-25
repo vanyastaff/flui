@@ -802,7 +802,8 @@ the spring path of the motions that run as animations,
 `an_active_size_run_migrates_between_registries` the owner staying with the
 state.
 
-`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity` and `AnimatedBlur` own a
+`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur` and
+`AnimatedBackdropBlur` own a
 `TrackedMotion` (`src/animated/tracked_motion.rs`). Under a spring, a cubic curve or a linear one it holds the
 animation at the new target and states the whole run from the value shown, its velocity kept, as a
 motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's

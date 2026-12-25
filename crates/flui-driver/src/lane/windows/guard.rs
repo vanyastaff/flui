@@ -30,7 +30,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::{
     GetRawInputData, GetRawInputDeviceInfoW, HRAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
-    RID_DEVICE_INFO, RID_HEADER, RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIM_TYPEHID,
+    RID_DEVICE_INFO, RID_HEADER, RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIDI_DEVICENAME, RIM_TYPEHID,
     RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -43,7 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 use crate::error::Result;
-use crate::lane::windows::activity::{self, LaneKeys, MouseMotion, Observed};
+use crate::lane::windows::activity::{self, LaneDevices, LaneKeys, MouseMotion, Observed};
 use crate::lane::windows::win32::{lane_error, screen_reader_runs};
 use crate::lane::{ActivityGuard, ForeignInput};
 
@@ -78,6 +78,8 @@ pub struct WindowsGuard {
     /// The keys the lane sent under this guard, but for those of the watch that runs: a screen reader
     /// may send one on after the action that sent it ended.
     keys: LaneKeys,
+    /// The synthetic devices the lane made, whose raw input is its own.
+    devices: LaneDevices,
     reported: bool,
 }
 
@@ -86,7 +88,7 @@ struct Watch {
     thread_id: u32,
     /// Answers with the keys the lane sent until it ended.
     thread: JoinHandle<LaneKeys>,
-    seen: Receiver<&'static str>,
+    seen: Receiver<String>,
     /// How many of the lane's own `SendInput` events the hooks have seen.
     echoes: Arc<AtomicU64>,
 }
@@ -120,6 +122,11 @@ impl WindowsGuard {
         Self::default()
     }
 
+    /// Where the lane notes the synthetic devices it makes.
+    pub(crate) fn devices(&self) -> &LaneDevices {
+        &self.devices
+    }
+
     /// How many of the lane's own events the hooks have seen since the guard armed.
     pub(crate) fn echoes(&self) -> Option<u64> {
         self.watching
@@ -142,13 +149,14 @@ impl ActivityGuard for WindowsGuard {
         self.disarm();
         self.reported = false;
         let (ready, armed) = mpsc::channel::<Start>();
-        let (report, seen) = mpsc::channel::<&'static str>();
+        let (report, seen) = mpsc::channel::<String>();
         let echoes = Arc::new(AtomicU64::new(0));
         let counted = Arc::clone(&echoes);
+        let devices = self.devices.clone();
         let keys = self.keys;
         let thread = thread::Builder::new()
             .name("flui-driver-windows-guard".into())
-            .spawn(move || watch(&ready, &report, &counted, keys))?;
+            .spawn(move || watch(&ready, &report, &counted, &devices, keys))?;
         let deadline = Instant::now() + ARM_WITHIN;
         let mut thread_id = None;
         let failure = loop {
@@ -198,7 +206,7 @@ impl ActivityGuard for WindowsGuard {
             Ok(what) => what,
             Err(TryRecvError::Empty) => return None,
             // The watcher is gone while armed: nothing watches the person's input any more.
-            Err(TryRecvError::Disconnected) => STOPPED_WATCHING,
+            Err(TryRecvError::Disconnected) => STOPPED_WATCHING.to_owned(),
         };
         self.reported = true;
         Some(ForeignInput::new(what))
@@ -241,8 +249,9 @@ impl Drop for Installed {
 /// any more removes what it installed and ends.
 fn watch(
     ready: &mpsc::Sender<Start>,
-    report: &mpsc::Sender<&'static str>,
+    report: &mpsc::Sender<String>,
     echoes: &AtomicU64,
+    devices: &LaneDevices,
     mut keys: LaneKeys,
 ) -> LaneKeys {
     let mut message = MSG::default();
@@ -273,6 +282,7 @@ fn watch(
         if got.0 == 0 || got.0 == -1 || message.message == WM_QUIT {
             break;
         }
+        let mut from = 0;
         let observed = match message.message {
             SAW_MOUSE => Some(Observed::Mouse {
                 motion: match message.wParam.0 & 0xFF {
@@ -288,7 +298,10 @@ fn watch(
                 injected: message.wParam.0 & INJECTED != 0,
                 extra: message.lParam.0.cast_unsigned(),
             }),
-            WM_INPUT => digitizer(message.lParam),
+            WM_INPUT => digitizer(message.lParam, devices).map(|(observed, device)| {
+                from = device;
+                observed
+            }),
             _ => None,
         };
         if message.message == WM_INPUT {
@@ -302,6 +315,8 @@ fn watch(
             }
             let foreign = keys.foreign(observed, screen_reader_runs());
             if !sent && let Some(what) = foreign {
+                let what = device_name(from)
+                    .map_or_else(|| what.to_owned(), |device| format!("{what} from {device}"));
                 sent = report.send(what).is_ok();
             }
         }
@@ -425,8 +440,8 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-/// The digitizer event a `WM_INPUT` carries: whether a device sent it, and whether a pen did.
-fn digitizer(lparam: LPARAM) -> Option<Observed> {
+/// The digitizer event a `WM_INPUT` carries, and the device it names (0 for none).
+fn digitizer(lparam: LPARAM, devices: &LaneDevices) -> Option<(Observed, isize)> {
     let mut header = RAWINPUTHEADER::default();
     let mut size = u32::try_from(size_of::<RAWINPUTHEADER>()).expect("BUG: a header is small");
     // SAFETY: the handle `WM_INPUT` carries, read once before dispatch; `header` is a local of
@@ -443,11 +458,39 @@ fn digitizer(lparam: LPARAM) -> Option<Observed> {
     if read == u32::MAX || header.dwType != RIM_TYPEHID.0 {
         return None;
     }
-    let from_device = !header.hDevice.is_invalid();
-    Some(Observed::Digitizer {
-        pen: from_device && usage(header.hDevice) == Some(PEN),
-        from_device,
-    })
+    let device = header.hDevice.0 as isize;
+    let sender = devices.sender(device);
+    let pen = device != 0 && usage(header.hDevice) == Some(PEN);
+    Some((Observed::Digitizer { pen, sender }, device))
+}
+
+/// The name Windows gives the device `device`, for the person to know what was touched; none for no
+/// device, or for one that is gone.
+fn device_name(device: isize) -> Option<String> {
+    /// The buffer of a name, on the `DWORD` boundary the call asks for.
+    #[repr(align(4))]
+    struct Name([u16; 256]);
+
+    if device == 0 {
+        return None;
+    }
+    let mut name = Name([0; 256]);
+    let mut length = u32::try_from(name.0.len()).expect("BUG: a name's buffer is small");
+    // SAFETY: a device handle raw input named; `name` is a local, aligned as the call asks, of the length
+    // passed, which counts characters for a name.
+    let read = unsafe {
+        GetRawInputDeviceInfoW(
+            Some(HANDLE(device as *mut core::ffi::c_void)),
+            RIDI_DEVICENAME,
+            Some(name.0.as_mut_ptr().cast()),
+            &raw mut length,
+        )
+    };
+    if read == u32::MAX {
+        return None;
+    }
+    let written = name.0.split(|unit| *unit == 0).next()?;
+    (!written.is_empty()).then(|| String::from_utf16_lossy(written))
 }
 
 /// The HID usage of the device `device`.

@@ -140,7 +140,9 @@ fn a_path_in_a_gradient_is_its_solid_self_in_the_colours_of_the_rectangle() {
     let placed = |painter: &mut FramePainter, turned: bool, path: &Path, paint: &Paint| {
         painter.save();
         if turned {
-            painter.translate(Offset::new(70.3, 58.6));
+            // Puts the middle of the gradients at a corner of four pixels, not at a centre, where the
+            // sweep turns by more than a rounding of the place leaves alone.
+            painter.translate(Offset::new(70.8, 59.1));
             painter.rotate(0.7);
             painter.scale(1.2, 0.8);
             painter.translate(Offset::new(-64.0, -64.0));

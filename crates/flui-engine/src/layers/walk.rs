@@ -473,9 +473,10 @@ pub(crate) fn record_pass(
                 }
                 Layer::BackdropFilter(layer) => {
                     local = Some(layer.bounds());
+                    let filter = layer.filter_at(self.backend.painter_mut().track_time());
                     match self.backend.painter_mut().record_backdrop_filter(
                         layer.bounds(),
-                        layer.filter(),
+                        &filter,
                         layer.blend_mode(),
                         layer.group(),
                     ) {

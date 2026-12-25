@@ -378,7 +378,7 @@ fn an_image_past_the_texture_side_is_held_as_one_reduced_chain() {
     assert!(!cache.draws_tiles(&whole, 0.5), "it fits");
 }
 
-/// Which texels a draw takes follows the finest of what it shows, along either axis: the levels
+/// Which texels a draw takes follows the finest of what it shows, in any direction: the levels
 /// that fit where all of it is minified, the tiles where a part of it is not.
 ///
 /// Red-check: measure a repeat over the whole destination, a nine-slice by its corners alone, an
@@ -426,8 +426,15 @@ fn a_draw_takes_tiles_for_the_finest_part_it_shows() {
     let placed = |dst: Rect<f64>| {
         move |canvas: &mut Canvas, image: Image| canvas.draw_image(image, dst, None)
     };
+    let turned = move |canvas: &mut Canvas, image: Image| {
+        canvas.save();
+        canvas.translate(64.0, 8.0);
+        canvas.rotate(std::f64::consts::FRAC_PI_4);
+        canvas.draw_image(image, Rect::from_xywh(0.0, 0.0, width, height / 4.0), None);
+        canvas.restore();
+    };
     type Draw = Box<dyn FnOnce(&mut Canvas, Image)>;
-    let cases: [(&str, Draw, bool); 13] = [
+    let cases: [(&str, Draw, bool); 14] = [
         ("small", Box::new(placed(small)), false),
         ("its own size", Box::new(placed(whole)), true),
         (
@@ -440,6 +447,7 @@ fn a_draw_takes_tiles_for_the_finest_part_it_shows() {
             Box::new(placed(Rect::from_xywh(0.0, 0.0, width, height * 0.4))),
             true,
         ),
+        ("small down alone, turned", Box::new(turned), true),
         ("a repeat cut short", Box::new(repeated(small)), true),
         ("small repeats over much", Box::new(small_repeats), false),
         ("slices as they are", Box::new(slices(whole)), false),

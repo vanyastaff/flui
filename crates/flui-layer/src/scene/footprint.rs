@@ -308,6 +308,10 @@ pub(crate) fn track_damage(
                 Layer::ImageFilter(filter) if filter.filter_at(from) != filter.filter_at(to) => {
                     footprints.add(after.entry_reach(key, entry));
                 }
+                // It shows in its box alone; the closure adds what it reads around it.
+                Layer::BackdropFilter(filter) if filter.filter_at(from) != filter.filter_at(to) => {
+                    footprints.add(after.entry_reach(key, entry));
+                }
                 _ => {}
             }
         }

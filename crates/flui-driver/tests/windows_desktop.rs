@@ -63,6 +63,7 @@ pub fn session(_live: &LiveDesktop, app: &str, dir: &tempfile::TempDir) -> Drive
     // The first frame shows the window: 2.5 s on a runner, whose processor compiles its shaders.
     driver.set_timeout(Duration::from_secs(15));
     driver.main_window().expect("the app shows its window");
+    in_the_corner(the_scenario_window());
     let pid = driver.app_pid().expect("a launched app has a process");
     driver
         .with_os_input_lock(dir.path().join("os-input.lock"))
@@ -71,6 +72,18 @@ pub fn session(_live: &LiveDesktop, app: &str, dir: &tempfile::TempDir) -> Drive
                 .expect("the lane runs on the shared desktop"),
         )
         .expect("the lane starts")
+}
+
+/// Puts `window` in the corner of the desktop. Windows gives each new window a place further down, where
+/// the taskbar of a small screen covers what these tests press.
+fn in_the_corner(window: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+    let moved = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER;
+    #[expect(unsafe_code, reason = "moves the app's window")]
+    // SAFETY: the app's window, which lives while its driver does.
+    unsafe { SetWindowPos(window, None, 0, 0, 0, 0, moved) }.expect("the window moves");
 }
 
 /// A control the scenario app `app` shows as soon as it is up.
@@ -662,7 +675,7 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     started(&mut driver, Locator::identifier("like"));
     give_keyboard(&live, &mut driver, first_control("controls"));
     let intruder = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_secs(1));
         foreign_mouse_move(&live);
     });
     let mut window = driver.main_window().expect("a window");
@@ -671,7 +684,7 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
         .long_press(Some(Duration::from_secs(2)));
     intruder.join().expect("the intruder moved the mouse");
     assert!(
-        matches!(&held, Err(Error::PartlySent { first, .. }) if matches!(**first, Error::InterruptedByUser { .. })),
+        matches!(&held, Err(Error::PartlySent { first, .. }) if matches!(&**first, Error::InterruptedByUser { event, .. } if event == "a mouse move")),
         "the run ended on the foreign move: {held:?}"
     );
     // The contact the lane put down was lifted: the app's journal ends it.

@@ -2,14 +2,15 @@
 //! the patch between two scenes whose layers stand where the tracks have them, and the bounds
 //! a version stores, which hold at every tick.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::testing::heap::HeapCounts;
 use flui_layer::{
-    BackdropFilterLayer, BlurTrack, BoundaryContent, Bounds, ClipRectLayer, CubicBezier,
-    CubicBezierTrack, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
+    BackdropFilterLayer, BackdropGroupKey, BlurTrack, BoundaryContent, Bounds, ClipRectLayer,
+    CubicBezier, CubicBezierTrack, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
     ImageFilterLayer, Layer, LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch,
     Region, SceneNodeId, SceneOwner, SceneVersion, Spring, SpringTrack, TrackSample, TrackTime,
     TransformLayer, TransformTrack,
@@ -65,10 +66,16 @@ fn grow(rng: &mut Rng, base: Matrix4) -> TransformLayer {
     TransformLayer::tracked(base, TransformTrack::scale(motion(rng, from, to), about))
 }
 
+/// No group, or the one group of the panes that share a backdrop.
+fn shared_backdrop(rng: &mut Rng) -> Option<BackdropGroupKey> {
+    static SHARED: LazyLock<BackdropGroupKey> = LazyLock::new(BackdropGroupKey::new);
+    (rng.below(2) == 0).then(|| SHARED.clone())
+}
+
 /// Every kind of step a chain has, a third of them on a track.
 fn moving_effect(rng: &mut Rng) -> Effect {
     let turn = Matrix4::translation(200.0, 100.0, 0.0) * Matrix4::rotation_z(0.3);
-    match rng.below(16) {
+    match rng.below(18) {
         0 | 1 => Effect::from(slide(rng, Matrix4::IDENTITY)),
         2 => Effect::from(slide(rng, turn)),
         3 => Effect::from(OpacityLayer::tracked(motion(rng, 0.0, 1.0), Offset::ZERO)),
@@ -95,7 +102,20 @@ fn moving_effect(rng: &mut Rng) -> Effect {
         10 => {
             let (from, to) = [(0.0, 6.0), (4.0, 0.0), (2.0, 5.0)][rng.below(3)];
             let blur = BlurTrack::new(motion(rng, from, to));
-            Effect::from(ImageFilterLayer::tracked(blur))
+            Effect::from(ImageFilterLayer::new(blur))
+        }
+        11 => {
+            let (from, to) = [(0.0, 6.0), (4.0, 0.0)][rng.below(2)];
+            let blur = BlurTrack::new(motion(rng, from, to));
+            let glass = Rect::from_xywh(rng.coord(600), rng.coord(400), 90.0, 50.0);
+            let glass = BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass);
+            Effect::from(glass.with_group(shared_backdrop(rng)))
+        }
+        12 => {
+            let blur = ImageFilter::blur(FilterLength::new(2.0));
+            let glass = Rect::from_xywh(rng.coord(600), rng.coord(400), 60.0, 70.0);
+            let glass = BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass);
+            Effect::from(glass.with_group(shared_backdrop(rng)))
         }
         _ => effect(rng),
     }
@@ -126,6 +146,11 @@ fn standing(items: &[Item], at: TrackTime) -> Vec<Item> {
             }
             Layer::ImageFilter(blurring) if blurring.track().is_some() => {
                 Effect::from(ImageFilterLayer::new(blurring.filter_at(at).into_owned()))
+            }
+            Layer::BackdropFilter(glass) if glass.track().is_some() => {
+                let (blur, mode) = (glass.filter_at(at).into_owned(), glass.blend_mode());
+                let still = BackdropFilterLayer::new(blur, mode, glass.bounds());
+                Effect::from(still.with_group(glass.group().cloned()))
             }
             _ => layer.clone(),
         };
@@ -329,6 +354,7 @@ pub(crate) fn a_tick_leaves_out_the_way_between() {
 }
 
 /// A fade damages what it fades, a moving blur all the strongest of its motion spreads over,
+/// glass its pane and what the strongest blur reads around it,
 /// and a clip above a slide cuts what the slide damages.
 pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
     let fading = scene(|content, version| {
@@ -350,7 +376,7 @@ pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
 
     let sharpening = scene(|content, version| {
         content.push_effect(
-            Effect::from(ImageFilterLayer::tracked(BlurTrack::new(linear(4.0, 0.0)))),
+            Effect::from(ImageFilterLayer::new(BlurTrack::new(linear(4.0, 0.0)))),
             RenderId::new(1),
             0,
         );
@@ -363,6 +389,25 @@ pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
     );
     assert_eq!(
         tick(&sharpening, after(100), after(200)),
+        DamageRegion::Unchanged
+    );
+
+    let frosting = scene(|content, _| {
+        let blur = BlurTrack::new(linear(0.0, 4.0));
+        let glass = Rect::from_xywh(200.0, 100.0, 60.0, 40.0);
+        content.push_effect(
+            Effect::from(BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass)),
+            RenderId::new(1),
+            0,
+        );
+    });
+    assert_eq!(
+        tick(&frosting, START, after(50)),
+        region(&[covering(184.0, 84.0, 276.0, 156.0)]),
+        "the pane, and the four deviations around it its strongest blur reads"
+    );
+    assert_eq!(
+        tick(&frosting, after(100), after(200)),
         DamageRegion::Unchanged
     );
 

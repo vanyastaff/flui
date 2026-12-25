@@ -1,3 +1,4 @@
+mod animated_backdrop_blur;
 mod animated_blur;
 mod animated_decorated_box;
 mod animated_opacity;
@@ -5,6 +6,7 @@ mod animated_transform;
 mod annotated_region;
 mod backdrop_filter;
 mod blend_group;
+mod blur_motion;
 mod clip;
 mod color_filtered;
 mod colored_box;
@@ -27,6 +29,7 @@ mod skeleton;
 mod subtree_anchor;
 mod visibility;
 
+pub use animated_backdrop_blur::RenderAnimatedBackdropBlur;
 pub use animated_blur::RenderAnimatedBlur;
 pub use animated_decorated_box::RenderAnimatedDecoratedBox;
 pub use animated_opacity::*;

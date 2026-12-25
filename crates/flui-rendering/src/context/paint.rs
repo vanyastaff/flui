@@ -50,8 +50,8 @@ use std::ops::Range;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
-use flui_layer::{FollowerLayer, LayerLink};
-use flui_painting::paint::{BlendMode, Clip, ImageFilter, Shader};
+use flui_layer::{FollowerLayer, LayerFilter, LayerLink};
+use flui_painting::paint::{BlendMode, Clip, Shader};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
@@ -188,7 +188,7 @@ pub enum FragmentScope {
         /// The image filter applied to the backdrop, in node-local
         /// coordinates: the composer moves a transform filter by the
         /// accumulated origin along with `bounds`.
-        filter: ImageFilter,
+        filter: LayerFilter,
         /// How the filtered backdrop blends with the child painted on
         /// top of it.
         blend_mode: BlendMode,
@@ -882,19 +882,22 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// — shifted to global space by the composer, matching every other
     /// `with_*` scope method.
     ///
+    /// A `filter` that is a [`BlurTrack`](flui_layer::BlurTrack) is stated once and drawn by the
+    /// raster side at each tick (ADR-0439 §2).
+    ///
     /// With a `group`, the filter samples the backdrop shared by every
     /// filter of that group on the same compositing surface (see
     /// [`BackdropGroupKey`](flui_layer::BackdropGroupKey)).
     pub fn with_backdrop_filter(
         &mut self,
-        filter: ImageFilter,
+        filter: impl Into<LayerFilter>,
         blend_mode: BlendMode,
         group: Option<flui_layer::BackdropGroupKey>,
         f: impl FnOnce(&mut Self),
     ) {
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);
         self.rec.push_scope(FragmentScope::BackdropFilter {
-            filter,
+            filter: filter.into(),
             blend_mode,
             bounds,
             group,
