@@ -32,8 +32,9 @@ use crate::navigator::{Navigator, NavigatorHandle, RouteAnimation, RouteTransiti
 ///
 /// `C` is the child route type of the `#[nest]` variant. An `Outlet<C>`
 /// mounted under a run of another child type, or under no shell, shows
-/// nothing and reports it once with `tracing::error!`, naming both types;
-/// so does a second `Outlet` for one run.
+/// nothing and reports it once with `tracing::error!`, naming both types.
+/// A second `Outlet` for one run shows nothing while the first shows the
+/// run, and takes the run over when the first leaves.
 ///
 /// ```
 /// use flui_widgets::prelude::*;

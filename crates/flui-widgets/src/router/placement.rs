@@ -2,8 +2,9 @@
 //! one shell per run on the outer navigator, and one page per entry of a run
 //! on the navigator of the run's `Outlet` (ADR-0443 §2).
 //!
-//! An edit commits the entries first, then brings each navigator to what
-//! the entries say it shows ([`RouterShared::sync`]): the pages both share
+//! An edit builds the pages it adds ([`RouterShared::prepare`]), commits the
+//! entries, then brings each navigator to what the entries say it shows
+//! ([`RouterShared::sync`]): the pages both share
 //! from the bottom stay, a page added on top is pushed, a top page replaced
 //! is replaced, pages above the shared part pop, and any other change
 //! replaces the tail with the new top alone running its entrance. A pop a

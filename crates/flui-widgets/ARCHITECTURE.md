@@ -3670,10 +3670,10 @@ page gives the focus back to the element that opened it
 location read in place for a parent's `#[nest]`, and `__nest_site`, which the derive
 writes and a hand-written impl leaves at their defaults) and keeps its stack
 of `R` itself; the parser and delegate are the route type. The page per value
-in no run (below)
-is a `PageRoute<()>` named with the value's path, on a `Navigator` the router
-builds, so transitions, heroes and `PopScope` are unchanged. The router's build
-places a private inherited `RouterScope<R>` above that navigator, and
+in no run (below) is a `PageRoute<()>` named with the value's path, on a
+`Navigator` the router builds, so transitions, heroes and `PopScope` are
+unchanged. The router's build places a private inherited `RouterScope<R>` above
+that navigator, and
 `Router::<R>::of(&dyn BuildContext)` resolves the **nearest** `Router<R>` through
 it with a dependency, Flutter's `GoRouter.of(context)`; a lifecycle context
 upcasts to a build context, so a state resolves it the same way. A handle
@@ -3722,42 +3722,71 @@ entry carries an `EntryKey` and the `RunKey`s of the runs that hold it
 (`src/router/run.rs`), minted by the Router's `IdMint`s: a run is a maximal
 sequence of consecutive entries of one `#[nest]` variant with one printed
 prefix, so two equal values are two entries and two equal runs are two runs.
-An entry added next to a run of its variant and prefix takes that run's key;
-one that starts a run mints a key and a `RunRecord`, which holds the
-variant's `NestSite` and, once one registers, the run's `Outlet`. The Router's
-state owns the one map of what each page shows, `pages: RouteId -> Shown`
-(`Entry(EntryKey)` or `Shell(RunKey)`), for its own navigator and every
-`Outlet`'s; an `Outlet` holds its navigator, its page function and its
-transitions and no copy of the stack.
+A prefix without parameters is compared by its variant alone, with nothing
+printed. An entry added next to a run of its variant and prefix takes that
+run's key; one that starts a run mints a key and a `RunRecord` (its depth,
+the `Outlet` that shows it, the `Outlet`s waiting for it, and the results of
+pushes made before an `Outlet` registered), recorded when the edit commits.
+The Router's state owns the one map of what each page shows,
+`pages: RouteId -> Shown` (`Entry(EntryKey)` or `Shell(RunKey)`), for its own
+navigator and every `Outlet`'s; an `Outlet` holds its navigator, its page
+function and its transitions and no copy of the stack.
 
 The outer navigator places one page per entry in no run and one shell per
 run, built from the run's bottom entry by the Router's page function under a
-crate-private inherited `RunScope`. An `Outlet<C>` reads the nearest
-`RunScope` in `did_change_dependencies`, checks the run's child type against
-`C` (a mismatch, no scope or a second `Outlet` for one run shows nothing and
-is reported once with `tracing::error!`), and registers; the Router then
+crate-private inherited `RunScope`. An `Outlet<C>` registers for the run of
+the nearest `RunScope` in `init_state`, and again in
+`did_change_dependencies` when the scope names another run; the Router then
 seeds one page per entry of the run on the `Outlet`'s navigator before it
-mounts, so a deep link opens every level in one frame.
+mounts, so a deep link opens every level in one frame. An `Outlet` of
+another child type or under no shell shows nothing and is reported once
+with `tracing::error!`. A second `Outlet` for a run shows nothing and waits
+in the run's record: when the `Outlet` that shows the run leaves, the run
+passes to the newest one still mounted, which places the run's pages and
+rebuilds.
 
-An edit commits the entries, then brings each navigator to what they say it
-shows (`src/router/placement.rs`): the pages shared from the bottom stay, one
-added on top is pushed, a replaced top page is replaced, pages above the
-shared part pop, and any other change replaces the tail. A push that
-continues the top run is a page of the run's `Outlet`, and the shell stays.
-A pop a navigator makes reaches the stack through the Router's observer on
-that navigator: an `Entry` page forgets its entry, a `Shell` page every entry
-of its run. A Back descends into the `Outlet`'s navigator as into any
-navigator built in a page, so it pops the run's top entry first and the
-shell with the run's last.
+An edit builds every page it adds first, then commits the entries, then
+brings each navigator to what they say it shows (`src/router/placement.rs`):
+user code that panics while a page is built (a route's `Clone`, `to_path` or
+label) leaves the stack and the navigators as they were. The pages shared
+from the bottom stay, one added on top is pushed, a replaced top page is
+replaced, pages above the shared part pop, and any other change replaces the
+tail. A push that continues the top run is a page of the run's `Outlet`, and
+the shell stays; the popups above the shell are popped first. A replacement
+continues the run of the entry below the one it replaces, so a replaced
+bottom entry takes its shell with it. A pop a navigator makes reaches the
+stack through the Router's observer on that navigator: an `Entry` page
+forgets its entry, a `Shell` page every entry of its run. A Router pop takes
+a popup on the `Outlet`'s navigator before the run's top entry. A Back
+descends into the `Outlet`'s navigator as into any navigator built in a
+page, so it pops the run's top entry first and the shell with the run's
+last. A page on a navigator built in another page is current only while
+that page is current, up to the outermost navigator, so a page of a covered
+run does not pop itself.
 
 **Pinned by:** `tests/outlet.rs`:
 `a_run_shows_one_shell_on_the_outer_navigator_and_its_entries_in_the_outlet`,
 `pushing_a_value_that_continues_the_top_run_adds_an_inner_page`,
 `pushing_another_variant_starts_a_new_outer_page`,
+`two_runs_with_equal_bottoms_are_two_runs`,
 `a_deep_link_opens_the_shell_and_the_inner_pages_in_one_frame`,
-`popping_an_inner_page_forgets_its_entry`, `back_pops_the_run_top_entry` and
-`an_outlet_of_another_child_type_shows_nothing`. Replacing and `go` across a
-run's edge: **Unasserted:** no test pins this.
+`popping_an_inner_page_forgets_its_entry`,
+`a_router_pop_takes_the_runs_top_entry_and_keeps_the_shell`,
+`a_router_pop_takes_a_popup_on_the_outlets_navigator_first`,
+`back_pops_the_run_top_entry`, `a_page_of_a_covered_run_does_not_pop_itself`,
+`a_push_into_a_run_dismisses_the_popups_above_its_shell`,
+`replacing_an_inner_entry_keeps_the_shell`,
+`replacing_the_top_run_with_a_value_of_the_run_below_joins_it`,
+`replacing_a_runs_bottom_entry_replaces_its_shell`,
+`a_go_that_leaves_a_run_moves_both_navigators`,
+`a_go_whose_page_fails_to_build_changes_nothing`,
+`a_push_into_a_run_no_outlet_placed_yet_resolves_without_its_value`,
+`a_run_left_while_its_outlet_is_mounted_starts_again_with_a_new_one`,
+`an_outlet_takes_a_new_page_function_to_its_pages`,
+`an_outlet_remounted_places_its_run`, `a_second_outlet_for_one_run_shows_nothing`,
+`an_outlet_under_no_shell_shows_nothing`,
+`an_outlet_of_another_child_type_shows_nothing` and
+`perf_a_nested_push_allocates_what_a_flat_push_does`.
 
 ### A page reaches its own route through `PageHandle`, and pushes only pageless popups
 

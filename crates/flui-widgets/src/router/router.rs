@@ -886,7 +886,11 @@ impl<R: Routable> Drop for RouterShared<R> {
     fn drop(&mut self) {
         self.mounted.set(false);
         let stack = RetiredValues(std::mem::take(self.stack.get_mut()));
-        let runs = RetiredValues(std::mem::take(self.runs.get_mut()).into_values().collect());
+        let runs = RetiredValues(
+            std::mem::take(self.runs.get_mut())
+                .into_values()
+                .collect::<Vec<RunRecord<R>>>(),
+        );
         let page = self.page.withdraw();
         let transitions = self.transitions.withdraw();
         let delivery = self.announcer.delivery.get_mut().take();
