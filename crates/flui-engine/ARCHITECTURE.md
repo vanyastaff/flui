@@ -133,7 +133,7 @@ pipelines an earlier run kept are read.
 
 A picture can lack glyphs: the atlas had no room for them until its frame ended ([ADR-0511] §2). The slot
 then asks its owner for one more frame of the scene (`RasterSender::take_redraw_owed`), once until a draw
-of the slot leaves nothing out. A scene in motion asks when it rests, since its next tick draws them.
+of the slot owes none. A scene in motion asks when it rests, since its next tick draws them.
 
 A frame that supersedes a pending one takes its damage, and `SendOutcome::Replaced` names the one that
 will not be drawn. Every other accepted frame settles once, on every exit, under its own stamp

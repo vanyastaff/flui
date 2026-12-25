@@ -676,6 +676,8 @@ struct Script {
     present_grant: Option<flui_foundation::PresentGrant>,
     /// What the next calls of `owes_glyphs` answer, oldest first.
     owes_glyphs: VecDeque<bool>,
+    /// Whether the next `owes_glyphs` panics.
+    panic_in_owes_glyphs: bool,
     /// Whether the next `present_grant` panics.
     panic_in_present_grant: bool,
     /// Fragment programs currently registered on the backend, in order.
@@ -1111,6 +1113,11 @@ impl ScriptedSlots {
         self.script.lock().owes_glyphs.extend(answers);
     }
 
+    /// The next `owes_glyphs` panics.
+    pub fn panic_in_next_owes_glyphs(&self) {
+        self.script.lock().panic_in_owes_glyphs = true;
+    }
+
     /// The next `present_grant` panics.
     pub fn panic_in_next_present_grant(&self) {
         self.script.lock().panic_in_present_grant = true;
@@ -1367,7 +1374,15 @@ impl RasterBackend for ScriptedSlots {
     }
 
     fn owes_glyphs(&self, _slot: SlotId) -> bool {
-        self.script.lock().owes_glyphs.pop_front().unwrap_or(false)
+        let (owes, panics) = {
+            let mut script = self.script.lock();
+            (
+                script.owes_glyphs.pop_front().unwrap_or(false),
+                std::mem::take(&mut script.panic_in_owes_glyphs),
+            )
+        };
+        assert!(!panics, "injected panic in owes_glyphs");
+        owes
     }
 
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {

@@ -432,9 +432,8 @@ impl RasterSender {
     }
 
     /// Whether the image `slot` shows lacks glyphs that had no room and have it now, taken once: a
-    /// frame of the scene the slot shows draws them (ADR-0511 §2). A scene asks once while its
-    /// draws keep leaving glyphs out, and a scene whose tracks still move asks at the draw that
-    /// shows them at rest.
+    /// frame of the scene the slot shows draws them (ADR-0511 §2). A scene asks once, until a draw
+    /// owes none, and a scene whose tracks still move asks at the draw that shows them at rest.
     #[must_use]
     pub fn take_redraw_owed(&self, slot: SlotId) -> bool {
         (self.inbox(slot)).is_some_and(|inbox| std::mem::take(&mut inbox.lock().redraw_owed))

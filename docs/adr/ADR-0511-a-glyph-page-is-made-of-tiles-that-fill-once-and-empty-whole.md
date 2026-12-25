@@ -166,10 +166,10 @@ glyphs out of each frame, rasterizes each of them once a frame, and lets no othe
 The cells a cleaning left are as good as read by its draw, so the page does not get smaller by them
 before the next frame has come. The window whose frame dropped a glyph owes a full repaint if room was
 made, so its next frame has the glyph. A window at rest draws no next frame, so its slot asks the owner
-for one, which draws the scene the window shows again. A scene asks once, until a draw of it leaves no
-glyph out: where two windows take each other's tiles on every draw, neither draws for as long as the
-other does. While a track of the scene moves (ADR-0439 §3) its next tick is that draw, and only the
-tick that shows the tracks at rest asks.
+for one, which draws the scene the window shows again. A scene asks once, until a draw of it owes
+nothing: it left no glyph out, or no room can be made for what it left out. Where two windows take each
+other's tiles on every draw, neither draws for as long as the other does. While a track of the scene
+moves (ADR-0439 §3) its next tick is that draw, and only the tick that shows the tracks at rest asks.
 
 ### §3. A resize is a copy on the GPU
 

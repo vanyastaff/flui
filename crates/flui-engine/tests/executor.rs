@@ -4017,3 +4017,29 @@ fn a_scene_that_left_glyphs_out_asks_for_one_frame_until_a_draw_leaves_none_out(
     assert!(asked(&rig), "nothing was presented since");
     assert!(!rig.sender.take_redraw_owed(still.slot), "no other slot's");
 }
+
+/// A backend whose read of the glyphs left out panics keeps the frame it presented: the frame
+/// settles, the slot holds the panic for its owner, and no frame is asked for.
+///
+/// Red-check: read `owes_glyphs` outside the containment of `draw::draw`, and the panic leaves
+/// the frame unsettled.
+#[test]
+fn a_panicking_read_of_the_glyphs_left_out_leaves_the_presented_frame_settled() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let slot = at.slot;
+    rig.backend.panic_in_next_owes_glyphs();
+    let snapshot = snapshot(at, 1, DamageRegion::Unchanged, scene());
+    let _receipt = (rig.sender)
+        .send(RasterCommand::Frame { slot, snapshot })
+        .expect("the frame is accepted");
+    let _ = rig.executor.step();
+    let settled = drain(&rig.sender, slot);
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].status, FrameStatus::Presented);
+    assert!(matches!(
+        rig.sender.take_failure(slot),
+        Some(SlotFailure::Panicked(_))
+    ));
+    assert!(!rig.sender.take_redraw_owed(slot));
+}

@@ -484,6 +484,28 @@ fn the_frame_after_one_that_left_glyphs_out_draws_them() {
     );
 }
 
+/// An offscreen slot says the same of its image, over whole frames.
+///
+/// Red-check: answer `false` for `ContextSlot::Offscreen`, and the second
+/// frame is said to be whole.
+#[test]
+fn an_offscreen_slot_says_which_of_its_frames_left_glyphs_out() {
+    let mut atlas = SharedAtlas::new(400);
+    let slot = atlas.mint.mint().expect("a slot id");
+    (atlas.context)
+        .attach_offscreen(slot, (SIDE, SIDE), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("the slot attaches");
+    let held: String = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
+    let every_third: String = held.chars().step_by(3).collect();
+    let all = atlas.glyphs(&held);
+    let changed = atlas.glyphs(&format!("{every_third}ÀÁÂÃÄÈÉÊËÌÍÎÏÒÓÔÕÖ"));
+    let left_out = [&all, &changed, &changed].map(|scene| {
+        draw_offscreen(&mut atlas.context, slot, scene);
+        atlas.context.owes_glyphs(slot)
+    });
+    assert_eq!(left_out, [false, true, false]);
+}
+
 /// A window frame whose suboptimal texture is presented, configured again
 /// and presented once more runs two passes, each its own atlas frame, and
 /// the second rasterizes nothing.

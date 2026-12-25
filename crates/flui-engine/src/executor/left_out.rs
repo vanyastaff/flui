@@ -6,12 +6,11 @@
 
 use flui_layer::SceneVersionId;
 
-/// The glyphs a slot's draws left out, and the scene its owner was last asked to draw again for
-/// them.
+/// The scene a slot's owner was last asked to draw again, for the glyphs its draws left out.
 ///
-/// A scene asks once, until a draw leaves nothing out. Two windows whose text overflows the
-/// largest page together take each other's tiles on every draw, and one that asked after each
-/// would draw for as long as the other does.
+/// A scene asks once, until a draw owes none: it left nothing out, or there is no room to make for
+/// what it left out. Two windows whose text overflows the largest page together take each other's
+/// tiles on every draw, and one that asked after each would draw for as long as the other does.
 #[derive(Debug, Default)]
 pub(super) struct LeftOutGlyphs {
     asked_for: Option<SceneVersionId>,

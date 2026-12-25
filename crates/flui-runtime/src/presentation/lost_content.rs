@@ -20,8 +20,9 @@ pub(crate) enum LostContent {
     /// The window shows what the last frame shown left there.
     #[default]
     Kept,
-    /// The window lost what it showed and no frame was submitted since: the next frame publishes
-    /// the held version when it paints nothing, and its frame gates read the debt as work.
+    /// The window does not show the held scene whole, and no frame was submitted since: the next
+    /// frame publishes the held version when it paints nothing, and its frame gates read the debt
+    /// as work.
     Owed,
     /// Frame `epoch`, submitted after the loss, draws the whole window. Every publication until
     /// a frame from it on is shown draws the whole window too, so the retry of one that was not
@@ -31,9 +32,9 @@ pub(crate) enum LostContent {
 }
 
 impl PresentationState {
-    /// The platform discarded what the window showed: the next frame draws all of it, and so does
-    /// every frame after it until one is shown. A frame submitted before the loss may have been
-    /// presented before it too, so its settlement ends nothing.
+    /// The window does not show the held scene whole, from here on: the next frame draws all of
+    /// it, and so does every frame after it until one is shown. A frame submitted before this may
+    /// have been presented before it too, so its settlement ends nothing.
     pub(crate) fn lose_content(&self) {
         self.lost_content.set(LostContent::Owed);
     }
