@@ -9,7 +9,7 @@ use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::tree::{Node, TextLimit, element_line};
 use flui_driver::protocol::wire::ActionName;
 use flui_driver::trace::{self, CodegenOptions, TraceOptions};
-use flui_driver::{ArgumentValues, Driver, Explore, Launch, Locator, Window, expect};
+use flui_driver::{ArgumentValues, Driver, Explore, Launch, Locator};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::arguments::{ArgumentForm, WrongArguments};
@@ -19,6 +19,8 @@ use flui_widgets::{
 };
 
 use crate::trace::{record, trace_dir};
+use crate::waits::shows;
+use flui_testing::scenario::matcher::name;
 
 /// Prints tickets.
 #[derive(Clone, Intent)]
@@ -111,10 +113,8 @@ fn printer() -> Driver {
     Driver::launch(Launch::headless(mended).name("printer")).expect("the printer starts")
 }
 
-fn has_printed(window: &mut Window<'_>, text: &str) {
-    expect(window.locate(Locator::named(text)))
-        .to_have_name(text)
-        .expect("it is what was printed");
+fn has_printed(driver: &mut Driver, text: &str) {
+    shows(driver, Locator::named(text), name(text));
 }
 
 /// A button says what its press takes, a press gives some of it and leaves the rest as it is filled, and a
@@ -133,13 +133,15 @@ fn a_button_is_pressed_with_arguments() {
 
     let print = || Locator::identifier("print");
     window.locate(print()).tap().expect("it is pressed");
-    has_printed(&mut window, "1 \"row 4\" false");
+    has_printed(&mut driver, "1 \"row 4\" false");
+    let mut window = driver.main_window().expect("a window");
     let given = ArgumentValues::new().with("count", 12);
     let mut button = window.locate(print());
     let pressed = button.semantics_action_with(ActionName::Invoke, given.with("folded", true));
     pressed.expect("it prints them all");
-    has_printed(&mut window, "12 \"row 4\" true");
+    has_printed(&mut driver, "12 \"row 4\" true");
 
+    let mut window = driver.main_window().expect("a window");
     let given = ArgumentValues::new().with("count", 13).with("size", 3);
     let mut button = window.locate(print());
     let refused = button.semantics_action_with(ActionName::Invoke, given);
@@ -147,7 +149,7 @@ fn a_button_is_pressed_with_arguments() {
     assert_eq!(refused.code(), Some(ErrorCode::InvalidArgument));
     let says = "count takes 1..=12, not 13; there is no argument size";
     assert!(refused.to_string().contains(says), "{refused}");
-    has_printed(&mut window, "12 \"row 4\" true");
+    has_printed(&mut driver, "12 \"row 4\" true");
 }
 
 /// A trace of such a press is replayed, and the test made of it presses the button in the same way.

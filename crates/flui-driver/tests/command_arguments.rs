@@ -9,7 +9,7 @@ use flui_driver::protocol::arguments::{ActionForm, ArgumentKind};
 use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::trace::{self, CodegenOptions, Trace, TraceOptions};
-use flui_driver::{CommandCall, Driver, Error, Launch, Locator, expect};
+use flui_driver::{CommandCall, Driver, Error, Launch, Locator};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::{
@@ -20,6 +20,8 @@ use flui_widgets::{
 use serde_json::json;
 
 use crate::trace::{record, trace_dir};
+use crate::waits::{SOON, holds, is_named, shows};
+use flui_testing::scenario::matcher::name;
 
 /// A metal, whose reader has a fault.
 #[derive(Clone)]
@@ -136,7 +138,7 @@ fn open(driver: &mut Driver) -> flui_driver::Result<()> {
         .locate(Locator::named("Safe"))
         .command(call.with("minutes", 47_116).with("quiet", true))?;
     let opened = "hunter2 47116 true";
-    expect(window.locate(Locator::named(opened))).to_have_name(opened)
+    holds(driver, is_named(Locator::named(opened), opened), SOON)
 }
 
 /// An element says which arguments its command takes; the command is done with those of the call, and a call
@@ -168,9 +170,7 @@ fn a_panic_in_the_reader_of_a_value_is_the_answer() {
     let call = CommandCall::new("Open the safe").with("key", "glass");
     let failed = window.locate(Locator::named("Safe")).command(call);
     assert!(matches!(failed, Err(Error::Platform { .. })), "{failed:?}");
-    expect(window.locate(Locator::named("shut")))
-        .to_have_name("shut")
-        .expect("it was not opened");
+    shows(&mut driver, Locator::named("shut"), name("shut"));
     open(&mut driver).expect("the next call opens it");
 }
 

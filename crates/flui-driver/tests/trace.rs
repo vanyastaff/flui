@@ -16,7 +16,7 @@ use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::trace::{
     self, CodegenOptions, GapReason, Positions, Privacy, Row, Trace, TraceMode, TraceOptions,
 };
-use flui_driver::{Driver, Error, Isolation, Launch, Locator, TextMatch, expect};
+use flui_driver::{Driver, Error, Isolation, Launch, Locator, TextMatch};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::{Column, RawButton, Text};
@@ -24,6 +24,7 @@ use serde_json::json;
 
 use crate::apps::Notes;
 use crate::fixtures::{Counter, Probe};
+use crate::waits::{SOON, holds, is_named};
 
 /// A counter that counts by `step`: with step 2 it is the counter changed after a trace of it.
 #[derive(Clone, StatefulView)]
@@ -88,7 +89,7 @@ pub(crate) fn tap_once(driver: &mut Driver) -> flui_driver::Result<()> {
         .main_window()?
         .locate(Locator::named("Increment"))
         .tap()?;
-    expect(driver.main_window()?.locate(count())).to_have_name("Count: 1")
+    holds(driver, is_named(count(), "Count: 1"), SOON)
 }
 
 /// Record `run` against `driver` into `dir`, finished with a passing report; the trace.
@@ -573,9 +574,11 @@ fn a_trace_kept_on_failure_goes_with_a_passing_run_and_stays_with_a_failing_one(
         .expect("the trace starts");
     let mut report = Report::new();
     let _ = report.check("the run", || {
-        expect(driver.main_window()?.locate(count()))
-            .timeout(Duration::from_millis(100))
-            .to_have_name("Count: 9")
+        holds(
+            &mut driver,
+            is_named(count(), "Count: 9"),
+            Duration::from_millis(100),
+        )
     });
     assert_eq!(report.verdict(), Verdict::Fail);
     let summary = driver

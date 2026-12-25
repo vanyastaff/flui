@@ -3,10 +3,12 @@
 use std::path::Path;
 
 use flui_driver::trace::{Trace, TraceOptions};
-use flui_driver::{Driver, Locator, Role, expect};
+use flui_driver::{Driver, Locator, Role};
 use serde_json::{Value, json};
 
 use crate::trace::{counter, record, trace_dir};
+use crate::waits::{SOON, holds};
+use flui_driver::protocol::wait::Condition;
 
 /// The commands of a trace whose window is `w1`, each of a method, parameters and the locators beside
 /// them, in words.
@@ -159,7 +161,7 @@ fn the_steps_of_a_run_read_as_what_the_test_did() {
         let mut window = driver.main_window()?;
         let increment = Locator::role(Role::Button).name("Increment");
         window.locate(increment).tap()?;
-        expect(window.locate(Locator::named("Count: 1"))).to_appear()
+        holds(driver, Condition::Appears(Locator::named("Count: 1")), SOON)
     });
     let steps = trace.steps();
     let steps = steps

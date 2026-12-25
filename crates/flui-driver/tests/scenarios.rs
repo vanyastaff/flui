@@ -142,7 +142,7 @@ fn press(device: PointerDevice, at: LogicalPoint) -> ActionSequence {
 /// Why a check did not hold: what the driver said of its lane, its journal or its trees, or what a step of a
 /// tester did.
 #[derive(Debug)]
-enum Failed {
+pub enum Failed {
     Driver(Error),
     Step(Box<TestError>),
     End(TestReport),
@@ -190,7 +190,7 @@ impl CheckFailure for Failed {
 
 /// Does `steps` in the app's window, whatever its size and scale are on this target, by the path the session
 /// sends its input by, and leaves nothing held.
-fn steps(
+pub fn steps(
     driver: &mut Driver,
     steps: impl FnOnce(&mut Tester<&mut Driver>) -> std::result::Result<(), TestError>,
 ) -> std::result::Result<(), Failed> {

@@ -13,12 +13,14 @@
 //! # fn counter() -> flui_widgets::Text { flui_widgets::Text::new("Count: 0") }
 //! # #[cfg(feature = "headless")]
 //! # fn main() -> flui_driver::Result<()> {
-//! use flui_driver::{Driver, Launch, Locator, Role, expect};
+//! use flui_driver::{Driver, Launch};
+//! use flui_testing::scenario::{Tester, find, matcher::value};
 //!
-//! let mut driver = Driver::launch(Launch::headless(counter))?;
-//! let mut window = driver.main_window()?;
-//! window.locate(Locator::role(Role::Button).name("Increment")).tap()?;
-//! expect(window.locate(Locator::identifier("count"))).to_have_value("1")?;
+//! let driver = Driver::launch(Launch::headless(counter))?;
+//! let mut t = Tester::attach_any(driver);
+//! t.tap(&find::button("Increment"));
+//! t.expect(&find::id("count"), value("1"));
+//! t.finish();
 //! # Ok(())
 //! # }
 //! # #[cfg(not(feature = "headless"))]
@@ -45,7 +47,6 @@ mod connection;
 pub mod coordinates;
 mod driver;
 mod error;
-mod expect;
 pub mod explore;
 mod interrupt;
 pub mod lane;
@@ -72,7 +73,6 @@ pub use connection::call_repeats;
 pub use connection::socket::{Endpoint, local_name};
 pub use driver::Driver;
 pub use error::{Awaited, Error, Result};
-pub use expect::{Expect, SoftExpect, expect, expect_soft};
 pub use explore::Explore;
 pub use flui_protocol::arguments::{ArgumentValue, ArgumentValues, CommandCall};
 pub use flui_protocol::input::{Direction, InputPath, InputPolicy, TypeMode};

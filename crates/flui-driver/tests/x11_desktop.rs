@@ -19,20 +19,13 @@ use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wait::WaitEnd;
 use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
-use flui_driver::{Driver, Error, InputPath, InputPolicy, Locator, expect};
+use flui_driver::{Driver, Error, InputPath, InputPolicy, Locator};
 
 use crate::linux_desktop::{Desktop, app_window, foreign_motion_on, give_keyboard, pointer_to};
 use crate::scenarios::{self, certify};
 use crate::trees::find;
-
-/// Waits for the app's window to show its controls.
-fn shown(driver: &mut Driver) {
-    let mut window = driver.main_window().expect("the app shows a window");
-    expect(window.locate(Locator::identifier("like")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the gallery shows its like button");
-}
+use crate::waits::{SOON, holds, is_named, shows, started};
+use flui_testing::scenario::matcher::name;
 
 fn failed(report: &Report) -> Vec<&flui_driver::protocol::report::Check> {
     report
@@ -64,7 +57,7 @@ fn at_spi_reads_and_invokes_the_app_as_a_screen_reader_does() {
         return;
     };
     let mut driver = desktop.session("controls");
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let tree = window.os_tree().expect("AT-SPI reads the window");
     let like = find(&tree, "like").expect("AT-SPI shows like");
@@ -81,11 +74,12 @@ fn at_spi_reads_and_invokes_the_app_as_a_screen_reader_does() {
         projection.os
     );
     window.os_invoke("like").expect("AT-SPI clicks like");
-    expect(window.locate(Locator::identifier("likes")))
-        .to_have_name("Likes: 1")
-        .expect("the action reached the app");
+    shows(&mut driver, Locator::identifier("likes"), name("Likes: 1"));
     assert!(matches!(
-        window.os_invoke("nothing-here"),
+        driver
+            .main_window()
+            .expect("a window")
+            .os_invoke("nothing-here"),
         Err(Error::NotFound { .. })
     ));
 }
@@ -96,11 +90,7 @@ fn every_role_reads_back_as_its_at_spi_role() {
         return;
     };
     let mut driver = desktop.session("roles");
-    let mut window = driver.main_window().expect("a window");
-    expect(window.locate(Locator::named("button fixture")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the roles page shows");
+    started(&mut driver, Locator::named("button fixture"));
     let mut report = Report::new();
     driver.run_scenario(&mut report, "roles", scenarios::roles);
     assert_eq!(report.verdict(), Verdict::Pass, "{:#?}", failed(&report));
@@ -157,7 +147,7 @@ fn the_server_captures_the_apps_window_alone() {
         return;
     };
     let mut driver = desktop.session("controls");
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let placement = window.placement().expect("a placement");
     // The app maps its window after the first frame presented, and X keeps nothing a client drew
@@ -191,7 +181,7 @@ fn the_app_draws_again_what_another_window_uncovers() {
         return;
     };
     let mut driver = desktop.session("controls");
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     // The pointer off the window and the cover, so no hover gives the app a repaint of its own.
     pointer_to(&desktop.display, 1279, 1023);
@@ -360,7 +350,7 @@ fn the_conformance_scenario_runs_through_the_os_lane() {
         return;
     };
     let mut driver = desktop.session("controls");
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     certify(&mut driver, "conformance", &[OsDevice::Mouse]);
     let mut report = Report::new();
     driver.run_scenario(&mut report, "conformance", scenarios::conformance);
@@ -458,7 +448,7 @@ fn a_foreign_motion_mid_run_ends_it_and_releases_its_button() {
     let mut driver = desktop
         .session("controls")
         .with_input_policy(InputPolicy::require(InputPath::Os));
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let pad = scenarios::point_of(&mut driver, "pad").expect("the pad shows");
     let held = ActionSequence::new(vec![InputSource::Pointer {
         id: "mouse".to_owned(),
@@ -570,7 +560,7 @@ impl OnThePad {
     fn start() -> Option<Self> {
         let desktop = Desktop::start()?;
         let mut driver = desktop.session("controls");
-        shown(&mut driver);
+        started(&mut driver, Locator::identifier("like"));
         let pad = scenarios::point_of(&mut driver, "pad").expect("the pad shows");
         let placement = driver
             .main_window()
@@ -637,10 +627,12 @@ impl OnThePad {
     }
 
     fn pad_shows(&mut self, name: &str) {
-        let mut window = self.driver.main_window().expect("a window");
-        expect(window.locate(Locator::identifier("pad")))
-            .to_have_name(name)
-            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        holds(
+            &mut self.driver,
+            is_named(Locator::identifier("pad"), name),
+            SOON,
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }
 
@@ -908,7 +900,7 @@ fn a_second_press_of_a_held_key_reaches_the_app_as_a_repeat() {
     let mut driver = desktop
         .session("controls")
         .with_input_policy(InputPolicy::require(InputPath::Os));
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let journal = |driver: &mut Driver| {
         let mut window = driver.main_window().expect("a window");
         window.journal().expect("the journal").entries

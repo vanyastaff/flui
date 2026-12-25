@@ -6,15 +6,17 @@ use std::time::Duration;
 use flui_driver::pixels::CaptureSource;
 use flui_driver::protocol::input::{ActionSequence, InputSource};
 use flui_driver::protocol::input_recording::REDACTED;
+use flui_driver::protocol::locator::StateFilter;
 use flui_driver::protocol::version::PROTOCOL_VERSION;
-use flui_driver::protocol::wait::Condition;
+use flui_driver::protocol::wait::{Condition, Expectation};
 use flui_driver::testing::ScriptedLane;
 use flui_driver::trace::{self, CodegenOptions, Trace, TraceOptions};
-use flui_driver::{Driver, Error, Isolation, Launch, Locator, Role, TextMatch, expect};
+use flui_driver::{Driver, Error, Isolation, Launch, Locator, Role, TextMatch};
 use serde_json::{Value, json};
 
 use crate::fixtures::{self, Counter, Probe};
 use crate::trace::{count, flat_screen, notes, record, tap_once, trace_dir};
+use crate::waits::{SOON, holds, is_named, meets};
 
 /// A trace written by hand: an app of the name `app`, its text kept or redacted as `privacy`
 /// says, and `rows`.
@@ -1519,7 +1521,6 @@ fn a_generated_tests_name_is_one_a_function_can_have() {
         "try",
         "gen",
         "naïve",
-        "expect",
         "call_by_name",
         "each",
         "t",
@@ -1588,7 +1589,13 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
         |driver| {
             tap_once(driver)?;
             let button = Locator::role(Role::Button).name("Increment");
-            expect(driver.main_window()?.locate(button.clone())).to_be_enabled()?;
+            let mut enabled = StateFilter::default();
+            enabled.disabled = Some(false);
+            holds(
+                driver,
+                meets(button.clone(), Expectation::State(enabled)),
+                SOON,
+            )?;
             driver
                 .main_window()?
                 .locate(button.within(Locator::root()))
@@ -1601,10 +1608,12 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
                 .main_window()?
                 .wait_until(appears, Duration::from_secs(1))?;
             // A wait that is not met, which the test does not assert.
-            expect(driver.main_window()?.locate(count()))
-                .timeout(Duration::from_millis(100))
-                .to_have_name("Count: 9")
-                .expect_err("the count is 2");
+            holds(
+                driver,
+                is_named(count(), "Count: 9"),
+                Duration::from_millis(100),
+            )
+            .expect_err("the count is 2");
             // A pixel command, which codegen marks rather than drops.
             driver.main_window()?.capture(CaptureSource::Os)?;
             // A recording the run starts and stops, whose number is the run's own.
