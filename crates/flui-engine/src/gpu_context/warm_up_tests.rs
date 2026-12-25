@@ -909,7 +909,7 @@ fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
     warm_every_pipeline(&mut context);
     assert_eq!(
         context.programs.built(FORMAT).len(),
-        5,
+        6,
         "a use or a geometry each"
     );
 
@@ -976,7 +976,11 @@ fn a_warm_up_that_built_every_order_leaves_no_parsed_shader() {
         .collect();
     assert!(shaders.len() > 50, "a window's shaders were asked for");
     let programs = context.programs.shaders();
-    assert_eq!(programs.len(), 1);
+    assert_eq!(
+        programs.len(),
+        2,
+        "a program over a shape and over a vertex mesh"
+    );
     let parsed = shaders.iter().chain(&programs);
     assert_eq!(parsed.filter(|shader| shader.is_parsed()).count(), 0);
 }

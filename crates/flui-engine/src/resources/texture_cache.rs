@@ -1427,7 +1427,7 @@ impl TextureCache {
 
         let mut first = Some(first);
         let mut total_bytes = 0usize;
-        let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied && (bw, bh) == (1, 1));
+        let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied);
         for (mip_idx, level) in levels.iter().enumerate() {
             let mut rgba = match first.take() {
                 Some(rgba) => rgba,
