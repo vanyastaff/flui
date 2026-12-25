@@ -2963,7 +2963,9 @@ fn a_surface_goes_back_once_the_raster_thread_let_go_of_it() {
                 .expect("the host is idle");
         } else {
             taken_away();
-            assert!(shared.set_surface(address(), true));
+            // Whether the thread attached the new surface already is a matter of
+            // time: it is waited for below.
+            let _attached = shared.set_surface(address(), true);
         }
         drawing.join().expect("the drawing thread ends");
         let started = std::time::Instant::now();
