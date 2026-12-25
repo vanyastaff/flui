@@ -10,7 +10,9 @@
 //! shell too, and delivers its value. A run that is the whole stack keeps its
 //! last page. A scope on the shell is asked only for the last entry. An entry
 //! no `Outlet` placed goes alone.
-//! A swipe takes one entry wherever it starts.
+//! A swipe takes one entry wherever it starts, and none when the page inside
+//! refuses or the run gains an entry before the release. A run whose `Outlet`
+//! is hidden or not mounted goes back one entry at a time.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -18,11 +20,12 @@ use std::time::Duration;
 
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
-use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{HeldPointer, Tester};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Nested, Outlet, PageHandle, PageTransitions, ParallaxPageTransition, PopScope, SizedBox,
+    Nested, Offstage, Outlet, PageHandle, PageTransitions, ParallaxPageTransition, PopScope,
+    SizedBox,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -31,6 +34,8 @@ const FRAME: Duration = Duration::from_millis(50);
 enum AppRoute {
     #[route("/")]
     Home,
+    #[route("/note/:id")]
+    Note { id: u32 },
     #[nest("/settings")]
     Settings(Nested<PaneRoute>),
 }
@@ -64,6 +69,12 @@ struct Seen {
     asked: Cell<u32>,
     /// Whether the shell mounts its `Outlet`.
     no_outlet: Cell<bool>,
+    /// Whether the shell keeps its `Outlet` mounted out of sight.
+    hidden_outlet: Cell<bool>,
+    /// Whether the scope of the `Index` page refuses.
+    index_refuses: Cell<bool>,
+    /// Runs once as the `Privacy` page, or `Note` 1, pops.
+    on_leave: RefCell<Option<Box<dyn FnOnce()>>>,
     /// Whether the `Outlet` has transitions of its own.
     own_transitions: Cell<bool>,
 }
@@ -104,7 +115,17 @@ impl StatelessView for Bar {
         let page = PageHandle::of(ctx).expect("a page of a Router");
         let can_pop = page.can_pop();
         *(self.page)(&self.seen).borrow_mut() = Some((page, can_pop));
-        SizedBox::new(10.0, 10.0)
+        let top = std::ptr::eq((self.page)(&self.seen), &raw const self.seen.privacy);
+        let index = std::ptr::eq((self.page)(&self.seen), &raw const self.seen.index);
+        let seen = Rc::clone(&self.seen);
+        PopScope::new(SizedBox::new(10.0, 10.0))
+            .can_pop(!(index && self.seen.index_refuses.get()))
+            .on_pop_invoked(move |_ctx, did_pop| {
+                let left = (top && did_pop).then(|| seen.on_leave.take()).flatten();
+                if let Some(left) = left {
+                    left();
+                }
+            })
     }
 }
 
@@ -126,6 +147,17 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
         *pages.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
         if *route == AppRoute::Home {
             return SizedBox::new(10.0, 10.0).boxed();
+        }
+        if let AppRoute::Note { id } = *route {
+            return Bar {
+                seen: Rc::clone(&pages),
+                page: if id == 0 {
+                    |seen| &seen.index
+                } else {
+                    |seen| &seen.privacy
+                },
+            }
+            .boxed();
         }
         let bar = Bar {
             seen: Rc::clone(&pages),
@@ -149,6 +181,9 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
             } else {
                 outlet
             };
+            let outlet = Offstage::new()
+                .offstage(pages.hidden_outlet.get())
+                .child(outlet);
             children.push(Expanded::new(outlet).boxed());
         }
         let asked = Rc::clone(&pages);
@@ -329,4 +364,121 @@ fn a_swipe_takes_one_entry_wherever_it_starts() {
         settle(&mut t);
         assert_eq!(seen.stack(), [AppRoute::Home], "own transitions: {own}");
     }
+}
+
+#[test]
+fn a_page_pops_from_the_scope_of_the_page_that_leaves_above_it() {
+    for stack in [
+        vec![
+            AppRoute::Home,
+            AppRoute::Note { id: 0 },
+            AppRoute::Note { id: 1 },
+        ],
+        vec![AppRoute::Home, index(), privacy()],
+    ] {
+        for asks in [false, true] {
+            let seen = Rc::new(Seen::default());
+            let mut app = open(stack.clone(), &seen);
+            let below = page(&seen.index);
+            let popped = Rc::new(Cell::new(false));
+            *seen.on_leave.borrow_mut() = Some(Box::new({
+                let popped = Rc::clone(&popped);
+                move || {
+                    popped.set(if asks {
+                        below.maybe_pop()
+                    } else {
+                        below.pop() == Ok(true)
+                    });
+                }
+            }));
+            assert_eq!(page(&seen.privacy).pop(), Ok(true));
+            settle(&mut app);
+            assert!(popped.get(), "{stack:?}, asks: {asks}");
+            assert_eq!(seen.stack(), [AppRoute::Home], "{stack:?}, asks: {asks}");
+        }
+    }
+}
+
+#[test]
+fn a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time() {
+    let seen = Rc::new(Seen::default());
+    seen.hidden_outlet.set(true);
+    let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
+    assert!(app.back());
+    settle(&mut app);
+    assert_eq!(seen.stack(), [AppRoute::Home, index()]);
+    assert!(app.back());
+    settle(&mut app);
+    assert_eq!(seen.stack(), [AppRoute::Home]);
+}
+
+#[test]
+fn the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries() {
+    for hidden in [false, true] {
+        let seen = Rc::new(Seen::default());
+        seen.no_outlet.set(!hidden);
+        seen.hidden_outlet.set(hidden);
+        let mut app = open(vec![index(), privacy()], &seen);
+        let handles = |app: &App| app.host.window().system_navigation_state().handles_back;
+        assert!(handles(&app), "hidden: {hidden}");
+        assert!(app.back(), "hidden: {hidden}");
+        settle(&mut app);
+        assert_eq!(seen.stack(), [index()], "hidden: {hidden}");
+        assert!(!handles(&app), "hidden: {hidden}");
+        assert!(!app.back(), "hidden: {hidden}: the last entry stays");
+    }
+}
+
+/// `stack` under transitions whose pages a swipe takes back, the `Outlet`'s
+/// own pages apart, so a swipe reaches the shell.
+fn open_swiped(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Tester {
+    seen.own_transitions.set(true);
+    let app =
+        PageTransitions::new(router(stack, seen)).page(Rc::new(ParallaxPageTransition::new()));
+    let mut t = Tester::mount(app);
+    settle_tester(&mut t);
+    t
+}
+
+fn settle_tester(t: &mut Tester) {
+    for _ in 0..20 {
+        t.pump_for(FRAME);
+    }
+}
+
+#[test]
+fn a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing() {
+    for (refuses, left) in [
+        (true, vec![AppRoute::Home, index()]),
+        (false, vec![AppRoute::Home]),
+    ] {
+        let seen = Rc::new(Seen::default());
+        seen.index_refuses.set(refuses);
+        let mut t = open_swiped(vec![AppRoute::Home, index()], &seen);
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, LogicalPoint::new(4.0, 200.0));
+        for step in 1..=7 {
+            finger.move_to(&mut t, LogicalPoint::new(f64::from(step) * 100.0, 200.0));
+        }
+        finger.release(&mut t);
+        settle_tester(&mut t);
+        assert_eq!(seen.stack(), left, "refuses: {refuses}");
+    }
+}
+
+#[test]
+fn a_swipe_whose_shell_gains_an_entry_settles_back() {
+    let seen = Rc::new(Seen::default());
+    let mut t = open_swiped(vec![AppRoute::Home, index()], &seen);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(4.0, 200.0));
+    for step in 1..=7 {
+        finger.move_to(&mut t, LogicalPoint::new(f64::from(step) * 100.0, 200.0));
+    }
+    assert_eq!(seen.router().push(privacy()), Ok(()));
+    t.pump_for(FRAME);
+    finger.release(&mut t);
+    settle_tester(&mut t);
+    assert_eq!(seen.stack(), [AppRoute::Home, index(), privacy()]);
+    assert_eq!(page(&seen.privacy).pop(), Ok(true), "the page takes a pop");
 }

@@ -1872,6 +1872,28 @@ impl NavigatorHandle {
         self.shared.registries.modals.borrow().get(&id).cloned()
     }
 
+    /// Whether a swipe that takes the page `route` off takes one entry of the
+    /// Router it belongs to, one whose inner page lets it leave; `true` for a
+    /// route of no Router. Asked when the swipe starts and when it ends: the
+    /// run of a shell may have gained an entry in between.
+    pub(crate) fn swipe_takes_one_entry(&self, route: RouteId) -> bool {
+        super::page_stack::stack_of(self, route).is_none_or(|stack| stack.swipes(route))
+    }
+
+    /// Whether a pop of `route` takes an entry of its local history.
+    pub(super) fn pops_internally(&self, route: RouteId) -> bool {
+        let history = self.shared.history.borrow_mut();
+        history.will_handle_pop_internally(route) == Some(true)
+    }
+
+    /// Whether `route` lets a pop take it: no scope of its page refuses, and
+    /// it has no entry of its own for the pop to take instead.
+    pub(crate) fn lets_leave(&self, route: RouteId) -> bool {
+        let history = self.shared.history.borrow_mut();
+        history.will_handle_pop_internally(route) == Some(false)
+            && history.vetoes_pop(route) == Some(false)
+    }
+
     /// Whether `route` may start an edge-swipe-back gesture right now.
     /// Requires: not the first (present) route, not a page that stands for
     /// several entries of its Router, does not handle its own pop, the
@@ -1886,8 +1908,7 @@ impl NavigatorHandle {
         if self.user_gesture_in_progress() {
             return false;
         }
-        if super::page_stack::stack_of(self, route).is_some_and(|stack| !stack.is_one_entry(route))
-        {
+        if !self.swipe_takes_one_entry(route) {
             return false;
         }
         // The veto is *this* route's own, not the top of the stack's —

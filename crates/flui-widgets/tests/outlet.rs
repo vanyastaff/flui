@@ -1685,3 +1685,88 @@ fn perf_a_nested_push_allocates_no_more_than_a_flat_push() {
         "a push into a run: {nested}, a flat push: {flat}"
     );
 }
+
+#[test]
+fn a_pop_is_told_though_the_result_it_ends_wakes_a_panic() {
+    struct Fails;
+    impl std::task::Wake for Fails {
+        fn wake(self: std::sync::Arc<Self>) {
+            panic!("the waker fails");
+        }
+    }
+    // Layout 5 shows no `Outlet` here.
+    let (mut t, seen, _) = open_laid_out(vec![AppRoute::Home], 5);
+    let router = seen.router();
+    assert_eq!(router.push(settings(SettingsRoute::Index)), Ok(()));
+    let mut privacy = std::pin::pin!(
+        router
+            .push_for_result::<i32>(settings(SettingsRoute::Privacy))
+            .expect("the Router takes the push"),
+    );
+    settle(&mut t);
+    let told = Rc::new(Cell::new(0));
+    let _listening = {
+        let told = Rc::clone(&told);
+        router.listen(Rc::new(move || told.set(told.get() + 1)))
+    };
+    let waker = std::task::Waker::from(std::sync::Arc::new(Fails));
+    let mut poll = std::task::Context::from_waker(&waker);
+    assert!(privacy.as_mut().poll(&mut poll).is_pending());
+    let popped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.pop()));
+    assert!(popped.is_err(), "the waker's panic reaches the caller");
+    settle(&mut t);
+    assert_eq!(router.stack().len(), 2);
+    assert_eq!(told.get(), 1);
+}
+
+#[test]
+fn an_outlet_moved_to_a_shell_of_another_router_shows_that_routers_run() {
+    let on_second = Rc::new(Cell::new(false));
+    let shown: Rc<RefCell<Vec<SettingsRoute>>> = Rc::default();
+    let key = GlobalKey::<()>::new();
+    let rebuild = Rc::new(ValueNotifier::new(0_u32));
+    let app = {
+        let (on_second, shown) = (Rc::clone(&on_second), Rc::clone(&shown));
+        // Each Router's first run: their keys are equal.
+        let router = move |second: bool, route: SettingsRoute| {
+            let (on_second, shown, key) = (Rc::clone(&on_second), Rc::clone(&shown), key.clone());
+            Router::new(
+                settings(route),
+                move |_route: &AppRoute, _ctx: &dyn BuildContext| {
+                    if on_second.get() != second {
+                        return SizedBox::new(10.0, 10.0).boxed();
+                    }
+                    let shown = Rc::clone(&shown);
+                    let outlet =
+                        Outlet::new(move |page: &SettingsRoute, _ctx: &dyn BuildContext| {
+                            shown.borrow_mut().push(page.clone());
+                            SizedBox::new(10.0, 10.0).boxed()
+                        });
+                    Keyed {
+                        key: key.clone(),
+                        child: outlet.boxed(),
+                    }
+                    .boxed()
+                },
+            )
+        };
+        ValueListenableBuilder::new(
+            Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
+            move |_ctx, _, _child| {
+                Column::new(vec![
+                    Expanded::new(router(false, SettingsRoute::Index)).boxed(),
+                    Expanded::new(router(true, SettingsRoute::Privacy)).boxed(),
+                ])
+                .boxed()
+            },
+        )
+    };
+    let mut t = Tester::mount(app);
+    settle(&mut t);
+    assert_eq!(shown.take().last(), Some(&SettingsRoute::Index));
+    on_second.set(true);
+    rebuild.notify();
+    settle(&mut t);
+    let shown = shown.take();
+    assert!(shown.contains(&SettingsRoute::Privacy), "shown: {shown:?}");
+}

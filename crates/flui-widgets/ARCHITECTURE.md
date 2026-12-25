@@ -3738,7 +3738,8 @@ crate-private inherited `RunScope`. An `Outlet<C>` registers for the run of
 the nearest `RunScope` in `init_state`, and again in
 `did_change_dependencies` when the scope names another run; the build that
 mounts the `Outlet`'s navigator seeds one page per entry of the run on it, from
-the entries as they are then, so a deep link opens every level in one frame and
+the entries as they are then, so a deep link opens the shell and its run in one
+frame (a level below the first is not built: `docs/gaps.md`), and
 an edit made before that build moves entries alone. An `Outlet` of
 another child type or under no shell shows nothing and is reported once
 with `tracing::error!`. A second `Outlet` for a run shows nothing and waits
@@ -3748,7 +3749,8 @@ passes to the newest one still mounted, whose next build mounts its navigator.
 An edit builds every page it adds first, then commits the entries, then
 brings each navigator to what they say it shows (`src/router/placement.rs`):
 user code that panics while a page is built (a route's `Clone`, `to_path` or
-label) leaves the stack and the navigators as they were. A sync of an
+label) leaves the stack and the pages as they were, though the popups `replace`
+and `go` pop first are gone. A sync of an
 `Outlet`'s navigator that such a panic cuts short is ended by the next push or
 pop. The pages shared
 from the bottom stay, one added on top is pushed, a replaced top page is
@@ -3861,10 +3863,15 @@ A page stands for its entry, a shell page for every entry of its run
 (ADR-0443 §2). `can_pop` is whether an entry lies below the topmost one the
 page stands for. A pop acts while that one is the top of the stack and takes
 it alone, on the navigator that shows it, so the shell leaves with its run's
-last entry. `maybe_pop` asks the scopes of the entry's page first and those of
-the shell for the last entry, as a system Back does. The edge swipe of a page
-that stands for several entries is off. An entry no `Outlet` has placed goes
-alone, by a system Back too. When a run at the bottom of the stack gains its
+last entry. The top is the topmost entry whose page has not left: a navigator
+runs the scopes of a page it pops before the Router hears of the pop, and such
+a scope may pop the page below. `maybe_pop` asks the scopes of the entry's
+page first and those of the shell for the last entry. A system Back does the
+same: where the page on top of a navigator does not stand for exactly the top
+entry (a shell whose `Outlet` is hidden, an entry not placed yet), the Router
+pops in its place. A swipe over a page is admitted, at its start and at its
+release, while the page stands for one entry and the page inside its `Outlet`
+lets it leave. When a run at the bottom of the stack gains its
 second entry or loses it, the outer pages build again, since the shell's back
 button follows an entry its own navigator never hears of.
 
@@ -3876,7 +3883,12 @@ second copy of the run's length, stale after any edit that forgets it.
 `each_way_back_takes_one_entry_and_the_shell_with_the_last`,
 `a_scope_of_the_shell_refuses_the_back_that_would_take_the_shell`,
 `a_result_of_the_run_is_delivered_by_a_pop_of_its_page_and_of_its_shell`,
-`an_entry_no_outlet_placed_goes_back_alone` and
+`an_entry_no_outlet_placed_goes_back_alone`,
+`a_page_pops_from_the_scope_of_the_page_that_leaves_above_it`,
+`a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time`,
+`the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries`,
+`a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing`,
+`a_swipe_whose_shell_gains_an_entry_settles_back` and
 `a_swipe_takes_one_entry_wherever_it_starts`.
 
 ### A page reaches its own route through `PageHandle`, and pushes only pageless popups

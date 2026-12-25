@@ -5,3 +5,5 @@
 ### Fixed
 
 - The result of a `push_for_result` into a run no `Outlet` had placed completes with `Ok(None)` when its Router unmounts, also while a `RouterHandle` is still held.
+- An `Outlet` that a `GlobalKey` moves to a shell of another Router shows that Router's run; it kept the pages of the one it left when both were their Router's first run.
+- A `RouterHandle`'s listeners hear of a pop also when the `push_for_result` it ends wakes a panic.

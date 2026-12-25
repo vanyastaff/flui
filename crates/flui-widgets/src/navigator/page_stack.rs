@@ -20,9 +20,9 @@ pub(crate) trait PageStack {
     /// own, or, for a page that shows several, the topmost of them.
     fn can_pop(&self, route: RouteId) -> bool;
 
-    /// Whether `route` stands for one entry, so its exit takes that entry
-    /// and no other: what a swipe back needs.
-    fn is_one_entry(&self, route: RouteId) -> bool;
+    /// Whether a swipe may take the page `route` off: it stands for one entry,
+    /// and the page an `Outlet` shows for that entry lets it leave.
+    fn swipes(&self, route: RouteId) -> bool;
 
     /// Take the top entry off with `pop`, on the navigator that shows it,
     /// while `route` stands for that entry. Answers whether it went.
@@ -32,9 +32,15 @@ pub(crate) trait PageStack {
     /// `route` stands for it. Answers whether the request was handled.
     fn maybe_pop(&self, route: RouteId) -> bool;
 
-    /// Take the top entry off when no page shows it yet: the page of its
-    /// navigator that a pop would take stands for others too.
-    fn pop_unplaced(&self) -> bool;
+    /// Whether `route` stands for the top entry and no other, so a Back over
+    /// its page may be left to its navigator. A shell over several entries
+    /// does not, nor does the top page of an `Outlet` that has yet to place
+    /// the top entry.
+    fn is_top_entry(&self, route: RouteId) -> bool;
+
+    /// [`maybe_pop`](Self::maybe_pop) for the top entry, whichever page
+    /// stands for it.
+    fn maybe_pop_top(&self) -> bool;
 }
 
 /// The stack `route`, on `navigator`, is a page of.

@@ -184,6 +184,10 @@ impl PageHandle {
         navigator: &NavigatorHandle,
         pop: &mut dyn FnMut(&NavigatorHandle) -> bool,
     ) -> bool {
+        // An entry of the page's own history goes before the page.
+        if navigator.pops_internally(self.route) {
+            return pop(navigator);
+        }
         match stack_of(navigator, self.route) {
             Some(stack) => stack.pop(self.route, pop),
             None => pop(navigator),

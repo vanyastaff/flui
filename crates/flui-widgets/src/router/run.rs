@@ -26,7 +26,7 @@ use smallvec::SmallVec;
 use super::__derive::Nest;
 use super::placement::RoutedPage;
 use super::routable::Routable;
-use super::router::{RouterScope, RouterShared};
+use super::router::{RouterEntry, RouterScope, RouterShared};
 use super::stack_core::StackCore;
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::result::{Completer, RouteResult};
@@ -53,6 +53,16 @@ pub(super) enum Shown {
     Entry(EntryKey),
     /// The shell of a run, whose `Outlet` shows the run's entries.
     Shell(RunKey),
+}
+
+impl Shown {
+    /// Whether `entry` leaves the stack with the page that shows this.
+    pub(super) fn stands_for<R>(self, entry: &RouterEntry<R>) -> bool {
+        match self {
+            Self::Entry(key) => entry.key == key,
+            Self::Shell(run) => entry.runs.contains(&run),
+        }
+    }
 }
 
 /// A Router's mints of entry and run keys (ADR-0313).
@@ -402,6 +412,9 @@ pub(super) trait RunLevel<C: Routable>: StackCore<C> {
     /// mounts it; nothing once it has mounted.
     fn seed(&self);
 
+    /// Whether the run holds `parts` or records it as waiting.
+    fn knows(&self, parts: &Rc<OutletParts<C>>) -> bool;
+
     /// Whether the run's pages are placed on `parts.navigator`.
     fn holds(&self, parts: &Rc<OutletParts<C>>) -> bool;
 }
@@ -554,6 +567,20 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
         }
     }
 
+    fn knows(&self, parts: &Rc<OutletParts<R::Child>>) -> bool {
+        let erased: Rc<dyn Any> = Rc::clone(parts) as Rc<dyn Any>;
+        let weak = Rc::downgrade(&erased);
+        self.shared.upgrade().is_some_and(|shared| {
+            shared.runs.borrow().get(&self.run).is_some_and(|record| {
+                record
+                    .outlet
+                    .as_ref()
+                    .is_some_and(|outlet| outlet.is(&erased))
+                    || record.waiting.iter().any(|w| w.parts.ptr_eq(&weak))
+            })
+        })
+    }
+
     fn holds(&self, parts: &Rc<OutletParts<R::Child>>) -> bool {
         let Some(shared) = self.shared.upgrade() else {
             return false;
@@ -591,7 +618,6 @@ pub(super) fn nest_level<R: Nest<M>, M: 'static>(
 
 /// What a shell's `RunScope` tells the `Outlet` below it.
 pub(super) struct RunScopeData {
-    pub(super) run: RunKey,
     /// The `#[nest]` variant's name, for a report.
     pub(super) variant: &'static str,
     pub(super) child_name: &'static str,

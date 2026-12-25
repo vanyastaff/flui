@@ -12,7 +12,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContextExt};
 
 use super::routable::Routable;
-use super::run::{ChildPageBuilder, OutletParts, OutletRefusal, RunKey, RunLevel, RunScope};
+use super::run::{ChildPageBuilder, OutletParts, OutletRefusal, RunLevel, RunScope};
 use crate::layout::SizedBox;
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::{Navigator, NavigatorHandle, RouteAnimation, RouteTransitionsBuilder};
@@ -174,12 +174,6 @@ impl<C: Routable> StatefulView for Outlet<C> {
     }
 }
 
-/// The run an [`OutletState`] is registered for.
-struct Registration<C: Routable> {
-    run: RunKey,
-    level: Rc<dyn RunLevel<C>>,
-}
-
 /// Persistent state for [`Outlet`]. Opaque: it is public only because
 /// [`StatefulView::State`] names it.
 pub struct OutletState<C: Routable> {
@@ -187,7 +181,8 @@ pub struct OutletState<C: Routable> {
     /// Router reaches it through `parts`, which only names it.
     navigator: Terminal<NavigatorHandle>,
     parts: Rc<OutletParts<C>>,
-    registration: Option<Registration<C>>,
+    /// The run it shows or waits for.
+    registration: Option<Rc<dyn RunLevel<C>>>,
     /// Whether this outlet has reported that it shows nothing.
     reported: Cell<bool>,
 }
@@ -212,7 +207,7 @@ impl<C: Routable> Drop for OutletState<C> {
 impl<C: Routable> OutletState<C> {
     fn unregister(&mut self) {
         if let Some(registration) = self.registration.take() {
-            registration.level.unregister(&self.parts);
+            registration.unregister(&self.parts);
         }
     }
 
@@ -228,18 +223,17 @@ impl<C: Routable> OutletState<C> {
             ));
             return;
         };
-        if self
-            .registration
-            .as_ref()
-            .is_some_and(|registration| registration.run == scope.run)
-        {
-            return;
-        }
-        self.unregister();
         // The level is an `Rc<dyn RunLevel<C>>` only for a run of child type
         // `C`, so the downcast alone decides; the scope's type names serve
         // the report.
-        let Some(level) = scope.level.downcast_ref::<Rc<dyn RunLevel<C>>>().cloned() else {
+        let level = scope.level.downcast_ref::<Rc<dyn RunLevel<C>>>().cloned();
+        // The run is asked, not compared by key: the runs of two Routers may
+        // have equal keys.
+        if self.registration.is_some() && level.as_ref().is_some_and(|run| run.knows(&self.parts)) {
+            return;
+        }
+        self.unregister();
+        let Some(level) = level else {
             self.report(format_args!(
                 "an `Outlet<{}>` is mounted under a run of `{}` (variant `{}`), and shows nothing",
                 type_name::<C>(),
@@ -252,10 +246,7 @@ impl<C: Routable> OutletState<C> {
         // in it leaves an outlet that still hands the run back. Waiting
         // counts as registered, since the run hands itself to this outlet
         // when the one that shows it leaves.
-        self.registration = Some(Registration {
-            run: scope.run,
-            level: Rc::clone(&level),
-        });
+        self.registration = Some(Rc::clone(&level));
         match level.register(&self.parts, ctx.rebuild_handle()) {
             Ok(()) => {}
             Err(OutletRefusal::Waiting) => {
@@ -295,11 +286,11 @@ impl<C: Routable> ViewState<Outlet<C>> for OutletState<C> {
         let Some(registration) = self
             .registration
             .as_ref()
-            .filter(|registration| registration.level.holds(&self.parts))
+            .filter(|registration| registration.holds(&self.parts))
         else {
             return SizedBox::shrink().boxed();
         };
-        registration.level.seed();
+        registration.seed();
         crate::navigator::back_root::activation_bounds(
             &self.navigator,
             Navigator::new(NavigatorHandle::clone(&self.navigator)).boxed(),
