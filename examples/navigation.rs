@@ -7,11 +7,12 @@
 //! `ModalRoute.of(context)`, and moves the handle into the callback that
 //! navigates: a callback runs after the build, with no place in the tree.
 //!
-//! Run with: cargo run --example navigation --features material
+//! Run with: cargo run --example navigation --features material,images
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui::app::{AppConfig, decode_window_icon};
 use flui::prelude::*;
 use flui::scheduler::{AsyncDriver, TaskToken};
 use flui::view::WriterSource;
@@ -24,12 +25,16 @@ enum AppRoute {
     Message { id: u32 },
 }
 
-fn main() -> Result<(), LaunchError> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = Router::new(AppRoute::Inbox, |route: &AppRoute, _ctx| match route {
         AppRoute::Inbox => Inbox.boxed(),
         AppRoute::Message { id } => Message { id: *id }.boxed(),
     });
-    run_app(MaterialApp::router(router))
+    let icon = decode_window_icon(include_bytes!("../assets/brand/flui.ico"))?;
+    Application::new()
+        .config(AppConfig::new().title("Navigation").icon(icon))
+        .run(MaterialApp::router(router))?;
+    Ok(())
 }
 
 /// The inbox opens a message and shows what the message page answered.

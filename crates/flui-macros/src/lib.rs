@@ -11,7 +11,10 @@
 //! | [`macro@Inspect`] | `impl Inspect` for a struct or an enum | `flui_foundation::inspect::Inspect` |
 //! | [`macro@MotionValue`] | `impl MotionValue` from each field's vector | `flui_animation::MotionValue` |
 //! | [`macro@Lerp`] | a fieldwise `impl Lerp` | `flui_foundation::geometry::Lerp` |
+//! | [`macro@Intent`] | `impl Intent`, with the fields marked `#[argument]` open to a caller | `flui_widgets::Intent` |
+//! | [`macro@Argument`] | `impl Argument` for an enum of variants without fields | `flui_widgets::arguments::Argument` |
 //! | [`macro@Routable`] | `impl Routable` from `#[route("…")]` patterns and `#[nest("…")]` prefixes | `flui_widgets::Routable` |
+//! | [`macro@RenderConfig`] | `impl RenderConfig`, the update of a render object from what each field's `#[affects(..)]` says | `flui_rendering::layout::RenderConfig` |
 //! | [`macro@main`] | the entry every platform starts an application from | `flui::main` |
 //!
 //! ## Paths in generated code
@@ -80,7 +83,12 @@ use derive::view::ViewKind;
 /// A field of type `CreationSite` marked `#[view(site)]` is the view's
 /// creation site (`View::creation_site`). Its `#[track_caller]` constructor
 /// fills it with `CreationSite::here()`, and the element copies it at mount.
-/// One field of a struct, named or positional, can carry the mark.
+/// One field of a struct, named or positional, can carry the mark. A `default`
+/// that makes the view is `#[track_caller]` too, so `Default` is written by
+/// hand: a derived one does not compile beside the field.
+///
+/// With or without the field, `View::declared_at` answers the line of the
+/// derive.
 ///
 /// ```rust,ignore
 /// #[derive(Clone, StatelessView)]
@@ -119,12 +127,14 @@ use derive::view::ViewKind;
 ///
 /// # Equal views
 ///
-/// A view type that is also `PartialEq` is not built again when its parent
-/// offers a view equal to the one its element holds (`View::should_skip_rebuild`,
-/// ADR-0412), so a row built from data derives it:
+/// A derived view is not built again when its parent offers a view equal to
+/// the one its element holds (`View::should_skip_rebuild`). A view type that
+/// is `PartialEq` compares by it (ADR-0412); any other compares field by
+/// field (ADR-0448), each field through `ViewValue`, so a row built from
+/// data needs no derive beyond the view's own and its record's `ViewValue`:
 ///
 /// ```rust,ignore
-/// #[derive(Clone, PartialEq, StatelessView)]
+/// #[derive(Clone, StatelessView)]
 /// struct OrderRow {
 ///     #[view(key)]
 ///     key: ValueKey<u32>,
@@ -132,10 +142,10 @@ use derive::view::ViewKind;
 /// }
 /// ```
 ///
-/// The comparison is the type's own: a `PartialEq` that leaves out a field
-/// `build` reads keeps a build that would have differed. A type that is not
-/// `PartialEq`, as one holding a callback or a child view, takes every view
-/// it is offered. What a `build` reads besides its view (a signal, an
+/// An `Rc` or `Arc` field compares by pointer. A field nothing can compare
+/// (a callback, a shared cell, a child view) takes every view it is offered.
+/// A `PartialEq` that leaves out a field `build` reads keeps a build that
+/// would have differed. What a `build` reads besides its view (a signal, an
 /// inherited value, state) rebuilds it either way.
 ///
 /// # Refused attributes
@@ -305,6 +315,135 @@ pub fn derive_motion_value(input: TokenStream) -> TokenStream {
 pub fn derive_lerp(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     derive::lerp::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Emit `impl ViewValue` for a struct or an enum: two values are the same when every field is
+/// (for an enum, the same variant with the same fields), each compared by its own `ViewValue`.
+///
+/// A field whose type is not a `ViewValue` (a `RefCell`, a `Cell`, a lock, a closure) fails to
+/// compile at that field: a view that holds the type then skips an equal rebuild only by what
+/// the type itself compares (ADR-0448). A field whose type names a type parameter bounds the impl
+/// by `FieldType: ViewValue`.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use flui_view::ViewValue;
+///
+/// #[derive(Clone, ViewValue)]
+/// struct Order {
+///     number: u32,
+///     customer: String,
+/// }
+/// ```
+#[proc_macro_derive(ViewValue)]
+pub fn derive_view_value(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    derive::view_value::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Emit `impl Intent`, with the fields marked `#[argument]` open to a caller that gives them other values
+/// (ADR-0526 §1).
+///
+/// ```rust,ignore
+/// use flui_widgets::Intent;
+///
+/// #[derive(Clone, Intent)]
+/// struct AddToBasket {
+///     product: ProductId,
+///     in_stock: u32,
+///     /// How many of them.
+///     #[argument(least = 1, most = self.in_stock)]
+///     count: u32,
+///     /// The day it is wanted.
+///     #[argument(parse, like = "2027-01-31", least = self.today())]
+///     day: Option<Date>,
+/// }
+/// ```
+///
+/// A field without the mark is the application's: the button of the apples adds apples, whoever asks. The
+/// name, the doc comment and the present value of an open field are what an agent reads of it.
+///
+/// - `least` and `most` bound a number by its own type and a text (`String`) by its characters, both ends
+///   included.
+/// - `one_of` lists the values there are, in an array, a slice or a `Vec`: of the type of the field, of `T`
+///   where that is `Option<T>`, and `&str` or `String` for a text. A field of a type parameter needs
+///   `T: Argument<Choice = T>` for it.
+/// - `parse` opens a field of a type that is no `Argument`, or `Option<T>` of one, through its `Display` and
+///   `FromStr`; `like` is one text it reads, which the caller is shown. Its bounds are compared by its
+///   `PartialOrd` and may be borrowed, its choices by its `PartialEq`; one whose text does not read as that
+///   choice is left out of the list.
+///
+/// The bounds are expressions over `self`, computed when the operation is offered and again on the copy a
+/// call has made, so `least = self.from` holds for a `from` of the same call. The type must be `Clone`
+/// where a field is open.
+///
+/// Rejected at compile time: a mark on anything but a named field of a struct, an unknown, doubled or empty
+/// entry, `parse` with neither `like` nor `one_of`, `like` without `parse`, `one_of` beside a bound, an
+/// open field whose type is no `Argument`, and a bound of a type whose values have no order.
+#[proc_macro_derive(Intent, attributes(argument))]
+pub fn derive_intent(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    derive::intent::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Emit `impl Argument` for an enum of variants without fields: a call names one of them (ADR-0526 §1).
+///
+/// The names are those `#[derive(Inspect)]` shows, which the type derives beside it.
+///
+/// ```rust,ignore
+/// #[derive(Clone, Copy, Inspect, Argument)]
+/// enum Size {
+///     Small,
+///     Large,
+/// }
+/// ```
+#[proc_macro_derive(Argument)]
+pub fn derive_argument(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    derive::argument::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Emit `impl RenderConfig` for the struct a render object is configured with (ADR-0521 §6).
+///
+/// Each field states what a change of it marks, by one entry of `#[affects(..)]`: `none`,
+/// `layout`, `paint`, `layer` or `semantics`, or `by = path` for a
+/// `fn(&Old, &New) -> RenderUpdateImpact` that both values decide. The trait documents them.
+///
+/// ```rust,ignore
+/// use flui_rendering::layout::RenderConfig;
+///
+/// #[derive(RenderConfig)]
+/// struct RenderBadge {
+///     #[affects(paint)]
+///     color: Color,
+///     #[affects(semantics)]
+///     label: String,
+///     #[affects(by = Outline::change)]
+///     outline: Outline,
+/// }
+/// ```
+///
+/// A field is compared by its `PartialEq`, except by `by`. A field whose type names a type
+/// parameter bounds the impl by `FieldType: PartialEq`.
+///
+/// Rejected at compile time, all in one build: a field without the attribute, with an unknown,
+/// empty or second entry; a field whose type names a cell or a lock (`Cell`, `RefCell`, `Mutex`,
+/// an atomic), whose writes would mark nothing; the attribute anywhere but on a field; an enum or
+/// a union. The derive reads the written type: a cell inside another type, or behind an alias, is
+/// not seen.
+#[proc_macro_derive(RenderConfig, attributes(affects))]
+pub fn derive_render_config(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    derive::render_config::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use flui_animation::{
     AnimatedValue, Animation, MotionSpec, MotionUpdate, MotionValue, Vsync, VsyncUpdate,
 };
-use flui_foundation::ChangeNotifier;
+use flui_foundation::{ChangeNotifier, CreationSite};
 use flui_painting::Alignment;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
@@ -29,6 +29,8 @@ pub struct AnimatedAlign {
     height_factor: Option<f64>,
     motion: MotionSpec,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedAlign {
@@ -55,6 +57,7 @@ impl AnimatedAlign {
 
     /// Animate toward `alignment`, with no child yet, with the 200 ms default duration and
     /// an ease-in-out curve.
+    #[track_caller]
     pub fn new(alignment: Alignment) -> Self {
         Self {
             alignment,
@@ -62,6 +65,7 @@ impl AnimatedAlign {
             height_factor: None,
             motion: MotionSpec::default(),
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

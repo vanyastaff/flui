@@ -48,7 +48,7 @@ use super::dirty_queue::DirtyQueue;
 use super::global_key_registry::GlobalKeyRegistry;
 use super::global_key_reservations::GlobalKeyReservations;
 use super::global_key_scope::{self, GlobalKeyScope, OwnerTag};
-use super::inherited_dependencies::{InheritedDependencies, ProviderIds};
+use super::inherited_dependencies::InheritedDependencies;
 use super::layout_builder::{LayoutBuilderEntry, LayoutBuilderRegistry};
 use super::recovered_panic::{
     LifecycleHook, LifecyclePanicHandoff, RecoveredAt, RecoveredPanic, StagedRecoveredPanic,
@@ -172,7 +172,7 @@ pub struct ElementOwner<'a> {
     /// cycle.
     pub(crate) pending_dependency_changes: &'a mut flui_foundation::SlotSet<ElementId>,
 
-    /// Sparse reverse index for inherited dependency ownership.
+    /// Which element reads which inherited value, in both directions.
     pub(crate) inherited_dependencies: &'a mut InheritedDependencies,
     /// The UI runtime's reactive graph (ADR-0074), for build-time reader
     /// registration and unmount-time release.
@@ -207,6 +207,9 @@ pub struct ElementOwner<'a> {
     /// The owner's mount and unmount totals, which the tree bumps where a
     /// node enters and leaves its slab.
     pub(crate) element_counts: &'a super::build_owner::ElementCounts,
+
+    /// Who counts what each view builds, while somebody measures it.
+    pub(crate) build_profiles: &'a super::build_owner::BuildProfiles,
 
     /// The image the tree adopts into between reassembles, and what it did with elements found
     /// behind since (ADR-0394 §2).
@@ -247,15 +250,15 @@ pub struct ElementOwner<'a> {
     /// Registry of live lazy-sliver `ChildManager`s, keyed by sliver `RenderId`.
     ///
     /// Carried as a reference to the `Arc` (same pattern as `external_inbox`)
-    /// so `SliverAdaptorBehavior::on_mount` / `on_unmount` can mutate the
+    /// so `SliverAdaptorBehavior`'s first build and unmount can mutate the
     /// registry without re-borrowing `BuildOwner`. `service_child_requests` on
     /// `BuildOwner` reads it after all `ElementOwner` borrows drop.
     pub(crate) child_manager_registry: &'a ChildManagerRegistry,
 
     /// Split-borrow view of `BuildOwner::layout_builder_registry`,
     /// so a build-during-layout element can register its
-    /// `(RenderId -> ElementId + LayoutConstraintsCell)` entry at mount and drop
-    /// it at unmount — the same shape as `child_manager_registry`.
+    /// `(RenderId -> ElementId + LayoutConstraintsCell)` entry at its first
+    /// build and drop it at unmount, in the shape of `child_manager_registry`.
     pub(crate) layout_builder_registry: &'a LayoutBuilderRegistry,
 
     /// The exact focus manager owned by the surrounding `BuildOwner`.
@@ -344,18 +347,20 @@ impl ElementOwner<'_> {
         );
     }
 
-    /// Unregister a `GlobalKey` mapping.
+    /// Take back the claim of the element `id` on `key`, as it leaves the
+    /// tree.
     ///
-    /// Called by `Element::unmount` when an element carrying a
-    /// `GlobalKey` leaves the tree. No-op if the key isn't present locally.
-    /// Also releases this owner's scope claim on `key`, if one is
-    /// installed — tag-checked, so this is a no-op against a claim a
-    /// different owner has since taken (ADR-0043).
-    pub fn unregister_global_key(&mut self, key: &dyn ViewKey) {
-        global_key_scope::release_and_unregister(
+    /// The key goes back to the element `id` took it from, while that one is
+    /// in the tree; a key another element has taken since stays with it. With
+    /// no claimant left the registration goes, and this owner's scope claim on
+    /// `key` with it: tag-checked, so this never touches a claim a different
+    /// owner has since taken (ADR-0043).
+    pub fn unregister_global_key(&mut self, key: &dyn ViewKey, id: ElementId) {
+        global_key_scope::release_claim(
             self.global_key_scope.as_ref(),
             self.owner_tag,
             key,
+            id,
             self.global_keys,
         );
     }
@@ -388,15 +393,8 @@ impl ElementOwner<'_> {
         self.global_key_reservations.reserve(parent, child, key);
     }
 
-    /// Drop `parent`'s reservation on `child` — the parent gave the child up
-    /// mid-frame, so it is no longer a claimant on whatever key that child
-    /// carried.
-    pub fn forget_global_key_reservation(&mut self, parent: ElementId, child: ElementId) {
-        self.global_key_reservations.forget(parent, child);
-    }
-
-    /// Record that `taken_by` grafted `child` — carrying `key` — out of
-    /// `losing_parent`, which has not itself declared anything this frame.
+    /// Record that `taken_by` grafted `child`, which carries `key`, out of
+    /// `losing_parent`.
     ///
     /// A graft out of a *live* parent is only legitimate if that parent
     /// agrees, which it does by rebuilding without the child. One that never
@@ -483,35 +481,38 @@ impl ElementOwner<'_> {
         self.pending_dependency_changes.remove(id);
     }
 
-    /// Remove an active element from all providers and retain the fact that a
-    /// later activation must run `did_change_dependencies`.
-    pub(crate) fn deactivate_inherited_dependent(&mut self, dependent: ElementId) -> ProviderIds {
-        self.inherited_dependencies.deactivate(dependent)
-    }
-
-    /// Permanently discard a dependent's reverse-index lifecycle state.
-    pub(crate) fn unmount_inherited_dependent(&mut self, dependent: ElementId) -> ProviderIds {
-        self.inherited_dependencies.unmount(dependent)
-    }
-
     /// The element left the tree: drop its signal reads and release every
     /// signal created on its behalf (ADR-0074 §5.7).
     pub(crate) fn release_reactive(&self, element: ElementId) {
         self.reactive.release_element(element);
     }
 
-    /// Return whether this reactivated element previously had dependencies.
-    pub(crate) fn activate_inherited_dependent(&mut self, dependent: ElementId) -> bool {
-        self.inherited_dependencies.activate(dependent)
-    }
-
-    /// Remove one provider edge when that provider unmounts.
-    pub(crate) fn unregister_inherited_dependency(
+    /// Schedule every element that read a field of `changed` from `provider`, in the
+    /// order they first read it, with its `did_change_dependencies` pending.
+    pub(crate) fn notify_dependents(
         &mut self,
-        dependent: ElementId,
         provider: ElementId,
+        changed: crate::view::FieldSet,
     ) {
-        self.inherited_dependencies.unregister(dependent, provider);
+        if changed.is_empty() {
+            return;
+        }
+        let mut at = self.inherited_dependencies.first_dependent(provider);
+        while let Some(dependent) = self.inherited_dependencies.dependent_at(at) {
+            at = dependent.next;
+            if !dependent.fields.intersects(changed) {
+                continue;
+            }
+            // The flag is set here and the hook fires inside
+            // `BuildOwner::build_scope`, right before the dependent's build:
+            // `did_change_dependencies` runs once per change, before the build.
+            self.note_dependency_change(dependent.id);
+            self.schedule_build_for(
+                dependent.id,
+                dependent.depth,
+                crate::RebuildReason::DependencyChange,
+            );
+        }
     }
 
     /// Whether the given id has a pending `did_change_dependencies`
@@ -805,10 +806,10 @@ impl ElementOwner<'_> {
 
     /// Register a `ChildManager` for the given sliver render id.
     ///
-    /// Called from `SliverAdaptorBehavior::on_mount` (F8 — NOT from the
-    /// generic `RenderBehavior::on_mount`).  Idempotent: re-registering the
-    /// same `render_id` with a new manager replaces the old entry (last-write
-    /// wins; a single sliver has exactly one live manager at a time).
+    /// Called from the first build of a `SliverAdaptorBehavior`. Idempotent:
+    /// re-registering the same `render_id` with a new manager replaces the old
+    /// entry (last-write wins; a single sliver has exactly one live manager at
+    /// a time).
     /// Tell the lazy sliver whose render node is `host_render_id` — if one is
     /// registered — that `child` was grafted away by a `GlobalKey` retake.
     ///
@@ -864,12 +865,10 @@ impl ElementOwner<'_> {
 
     /// Register a build-during-layout node.
     ///
-    /// Called from a layout-builder element's `on_mount` — the only lifecycle
-    /// hook handed an `&mut ElementOwner`, and therefore the only normal hook
-    /// that can register the render id, element id, and constraints cell as one
-    /// atomic mount-time fact. A later [`RebuildHandle`](crate::RebuildHandle)
-    /// can schedule the element, but it deliberately cannot mutate this
-    /// registry.
+    /// Called from the first build of a layout-builder element, which creates
+    /// the render object and so knows its id, the element's and the constraints
+    /// cell together. A later [`RebuildHandle`](crate::RebuildHandle) can
+    /// schedule the element, but it deliberately cannot mutate this registry.
     ///
     /// `cell` must be the same `Rc` the render object registered under
     /// `render_id` publishes into. The registry is payload-blind (a

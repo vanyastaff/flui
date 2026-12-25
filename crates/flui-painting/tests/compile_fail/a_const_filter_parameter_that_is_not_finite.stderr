@@ -1,0 +1,64 @@
+error[E0080]: evaluation panicked: FilterLength::new takes a finite literal: build a computed length with FilterLength::try_new
+ --> tests/compile_fail/a_const_filter_parameter_that_is_not_finite.rs:9:34
+  |
+9 | const NAN_LENGTH: FilterLength = FilterLength::new(f64::NAN);
+  |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `NAN_LENGTH` failed here
+
+error[E0080]: evaluation panicked: FilterLength::new takes a finite literal: build a computed length with FilterLength::try_new
+  --> tests/compile_fail/a_const_filter_parameter_that_is_not_finite.rs:10:39
+   |
+10 | const INFINITE_LENGTH: FilterLength = FilterLength::new(f64::INFINITY);
+   |                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `INFINITE_LENGTH` failed here
+
+error[E0080]: evaluation panicked: FilterAmount::new takes a finite literal: build a computed amount with FilterAmount::try_new
+  --> tests/compile_fail/a_const_filter_parameter_that_is_not_finite.rs:11:34
+   |
+11 | const NAN_AMOUNT: FilterAmount = FilterAmount::new(f32::NAN);
+   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `NAN_AMOUNT` failed here
+
+error[E0080]: evaluation panicked: UnitAmount::new takes a finite literal: build a computed amount with UnitAmount::try_new
+  --> tests/compile_fail/a_const_filter_parameter_that_is_not_finite.rs:12:37
+   |
+12 | const INFINITE_AMOUNT: UnitAmount = UnitAmount::new(f32::NEG_INFINITY);
+   |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `INFINITE_AMOUNT` failed here
+
+error[E0080]: evaluation panicked: ColorMatrix::new takes finite literals: build a computed matrix with ColorMatrix::try_new
+  --> tests/compile_fail/a_const_filter_parameter_that_is_not_finite.rs:13:31
+   |
+13 |   const NAN_CELL: ColorMatrix = ColorMatrix::new({
+   |  _______________________________^
+14 | |     let mut cells = [0.0; 20];
+15 | |     cells[7] = f32::NAN;
+16 | |     cells
+17 | | });
+   | |__^ evaluation of `NAN_CELL` failed here
+
+note: erroneous constant encountered
+  --> tests/compile_fail/a_const_filter_parameter_that_is_not_finite.rs:20:22
+   |
+20 |     let _ = (FINITE, NAN_LENGTH, INFINITE_LENGTH, NAN_AMOUNT, INFINITE_AMOUNT, NAN_CELL);
+   |                      ^^^^^^^^^^
+
+note: erroneous constant encountered
+  --> tests/compile_fail/a_const_filter_parameter_that_is_not_finite.rs:20:34
+   |
+20 |     let _ = (FINITE, NAN_LENGTH, INFINITE_LENGTH, NAN_AMOUNT, INFINITE_AMOUNT, NAN_CELL);
+   |                                  ^^^^^^^^^^^^^^^
+
+note: erroneous constant encountered
+  --> tests/compile_fail/a_const_filter_parameter_that_is_not_finite.rs:20:51
+   |
+20 |     let _ = (FINITE, NAN_LENGTH, INFINITE_LENGTH, NAN_AMOUNT, INFINITE_AMOUNT, NAN_CELL);
+   |                                                   ^^^^^^^^^^
+
+note: erroneous constant encountered
+  --> tests/compile_fail/a_const_filter_parameter_that_is_not_finite.rs:20:63
+   |
+20 |     let _ = (FINITE, NAN_LENGTH, INFINITE_LENGTH, NAN_AMOUNT, INFINITE_AMOUNT, NAN_CELL);
+   |                                                               ^^^^^^^^^^^^^^^
+
+note: erroneous constant encountered
+  --> tests/compile_fail/a_const_filter_parameter_that_is_not_finite.rs:20:80
+   |
+20 |     let _ = (FINITE, NAN_LENGTH, INFINITE_LENGTH, NAN_AMOUNT, INFINITE_AMOUNT, NAN_CELL);
+   |                                                                                ^^^^^^^^

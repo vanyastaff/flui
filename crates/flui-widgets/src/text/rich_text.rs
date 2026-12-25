@@ -2,23 +2,19 @@
 //! paragraph.
 
 use flui_foundation::{CreationSite, TextDirection};
-use flui_layer::LayerLink;
-use flui_objects::{RenderParagraph, TextLinkFocus};
+use flui_objects::RenderParagraph;
 use flui_painting::TextSizing;
-use flui_painting::typography::{InlineSpan, TextAlign, TextLink};
+use flui_painting::typography::{InlineSpan, TextAlign, TextOverflow};
+use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_semantics::SemanticsAnchor;
-use flui_view::{BoxedView, RenderView, ViewExt, impl_render_view};
+use flui_view::{RenderObjectContext, RenderView, impl_render_view};
 
-use super::linked_paragraph::{LinkRouting, LinkedParagraph};
 use crate::Directionality;
-use crate::support::RefCallback;
 
 /// Lays out and paints a tree of styled [`InlineSpan`]s (most commonly a
 /// [`TextSpan`](flui_painting::typography::TextSpan)) as one paragraph.
 ///
-/// The render widget [`Text`](crate::Text) builds, as Flutter's `RichText`
-/// is the one its `Text` builds (`flutter/flutter@3.50.1`,
+/// The paragraph alone, as Flutter's `RichText` is (`flutter/flutter@3.50.1`,
 /// `packages/flutter/lib/src/widgets/basic.dart:6514`): each span carries its
 /// own style, so a sentence mixes bold and coloured words in one paragraph.
 /// It reads the ambient [`Directionality`] when it names no direction of its
@@ -39,10 +35,9 @@ use crate::support::RefCallback;
 /// # use flui_widgets::prelude::*;
 /// # use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
 /// let _ = RichText::new(
-///     TextSpan::new("Hello, ").with_child(TextSpan::new("world").with_style(TextStyle {
-///         font_weight: Some(FontWeight::BOLD),
-///         ..Default::default()
-///     })),
+///     TextSpan::new("Hello, ").with_child(
+///         TextSpan::new("world").with_style(TextStyle::new().with_font_weight(FontWeight::BOLD)),
+///     ),
 /// );
 /// ```
 #[derive(Clone, Debug)]
@@ -52,19 +47,12 @@ pub struct RichText {
     /// The authored direction; unset, the ambient one.
     pub(super) direction: Option<TextDirection>,
     pub(super) max_lines: Option<u32>,
+    pub(super) wrap: bool,
+    pub(super) overflow: TextOverflow,
     /// The sizing its spans are laid out at; `None` inherits the
     /// presentation's, which only [`Text`](crate::Text) asks for.
     pub(super) text_sizing: Option<TextSizing>,
     pub(super) font_weight_adjustment: i32,
-    /// What reaches the links, when a handler activates them.
-    pub(super) links: Option<LinkRouting>,
-    /// The link holding the primary keyboard focus.
-    pub(super) link_focus: Option<TextLinkFocus>,
-    /// The anchor a selection area registered the text under, while it is
-    /// selectable (ADR-0214).
-    pub(super) selectable: Option<SemanticsAnchor>,
-    /// The selected bytes and the colour that highlights them.
-    pub(super) highlight: Option<super::selection_area::Highlight>,
     pub(super) site: CreationSite,
 }
 
@@ -80,12 +68,10 @@ impl RichText {
             align: TextAlign::Start,
             direction: None,
             max_lines: None,
+            wrap: true,
+            overflow: TextOverflow::Visible,
             text_sizing: Some(TextSizing::fixed()),
             font_weight_adjustment: 0,
-            links: None,
-            link_focus: None,
-            selectable: None,
-            highlight: None,
             site: CreationSite::here(),
         }
     }
@@ -112,6 +98,22 @@ impl RichText {
         self
     }
 
+    /// Break lines where the box is too narrow for them, as it does unset, or
+    /// with `false` at the hard breaks of the text alone.
+    #[must_use]
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// What the text does with what its box cannot show. Unset, it is painted
+    /// past the edge of the box ([`TextOverflow::Visible`]).
+    #[must_use]
+    pub fn overflow(mut self, overflow: TextOverflow) -> Self {
+        self.overflow = overflow;
+        self
+    }
+
     /// Size each span by `sizing`, as Flutter's `RichText` takes a
     /// `textScaler` (`basic.dart:6611`). Unset, each span keeps its authored
     /// size; [`Text`](crate::Text) passes the ambient
@@ -131,23 +133,6 @@ impl RichText {
         self
     }
 
-    /// The text sizing `Text` resolved: the ambient `MediaQuery`'s, or, with
-    /// none above it, the presentation's own (`None`).
-    pub(super) fn with_text_sizing(mut self, sizing: Option<TextSizing>) -> Self {
-        self.text_sizing = sizing;
-        self
-    }
-
-    /// This paragraph, with its links activated by `on_link` when set.
-    pub(super) fn linked(self, on_link: Option<&RefCallback<TextLink>>) -> BoxedView {
-        match on_link {
-            // Links need recognizers built against the arena scope, which
-            // only a mounted state can acquire.
-            Some(on_link) => LinkedParagraph::new(self, on_link.clone()).boxed(),
-            None => self.boxed(),
-        }
-    }
-
     /// The authored direction, else the ambient one, read with a dependency
     /// only when none is authored.
     fn resolved_direction(&self, ctx: &flui_view::RenderObjectContext<'_>) -> TextDirection {
@@ -155,18 +140,15 @@ impl RichText {
             .unwrap_or_else(|| Directionality::of_render_object(ctx))
     }
 
-    /// The links the selection's start and end are published under, for a
-    /// selection area's handles.
-    fn handles(&self) -> (Option<LayerLink>, Option<LayerLink>) {
-        self.highlight
-            .as_ref()
-            .map_or((None, None), |highlight| highlight.handles)
-    }
-
-    fn shown_links_listener(&self) -> Option<flui_objects::ShownLinksListener> {
-        self.links
-            .as_ref()
-            .map(|links| links.shown_links_listener().clone())
+    /// Everything the paragraph takes from this view but its text and
+    /// direction, which it is made with.
+    fn configure(&self, paragraph: &mut RenderParagraph) -> RenderUpdateImpact {
+        paragraph.set_text_align(self.align)
+            | paragraph.set_max_lines(self.max_lines)
+            | paragraph.set_wrap(self.wrap)
+            | paragraph.set_overflow(self.overflow)
+            | paragraph.set_text_sizing(self.text_sizing.clone())
+            | paragraph.set_font_weight_adjustment(self.font_weight_adjustment)
     }
 }
 
@@ -174,68 +156,21 @@ impl RenderView for RichText {
     type Protocol = BoxProtocol;
     type RenderObject = RenderParagraph;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut paragraph = RenderParagraph::new(self.text.clone(), self.resolved_direction(ctx))
-            .with_text_align(self.align)
-            .with_max_lines(self.max_lines)
-            .with_text_sizing(self.text_sizing.clone())
-            .with_font_weight_adjustment(self.font_weight_adjustment)
-            .with_link_routes(LinkRouting::sync(self.links.as_ref(), ctx, &[]));
-        let _ = paragraph.set_link_focus(self.link_focus);
-        let _ = paragraph.set_selectable(self.selectable.clone());
-        let _ = paragraph.set_selection(
-            self.highlight
-                .as_ref()
-                .map(|highlight| highlight.range.clone()),
-        );
-        if let Some(highlight) = &self.highlight {
-            let _ = paragraph.set_selection_color(highlight.color);
-        }
-        let (start, end) = self.handles();
-        let _ = paragraph.set_selection_handles(start, end);
-        paragraph.set_shown_links_listener(self.shown_links_listener());
+    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> RenderParagraph {
+        // Configured in place: each builder method moves the paragraph.
+        let mut paragraph = RenderParagraph::new(self.text.clone(), self.resolved_direction(ctx));
+        let _: RenderUpdateImpact = self.configure(&mut paragraph);
         paragraph
     }
 
     fn update_render_object(
         &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let existing = render_object.link_routes().to_vec();
-        let routes = LinkRouting::sync(self.links.as_ref(), ctx, &existing);
-        render_object.set_shown_links_listener(self.shown_links_listener());
-        let (start, end) = self.handles();
-        render_object.set_text(self.text.clone())
-            | render_object.set_text_align(self.align)
-            | render_object.set_text_direction(self.resolved_direction(ctx))
-            | render_object.set_max_lines(self.max_lines)
-            | render_object.set_text_sizing(self.text_sizing.clone())
-            | render_object.set_font_weight_adjustment(self.font_weight_adjustment)
-            | render_object.set_link_routes(routes)
-            | render_object.set_link_focus(self.link_focus)
-            | render_object.set_selectable(self.selectable.clone())
-            | render_object.set_selection(
-                self.highlight
-                    .as_ref()
-                    .map(|highlight| highlight.range.clone()),
-            )
-            | self
-                .highlight
-                .as_ref()
-                .map_or(flui_rendering::RenderUpdateImpact::NONE, |highlight| {
-                    render_object.set_selection_color(highlight.color)
-                })
-            | render_object.set_selection_handles(start, end)
-    }
-
-    fn did_unmount_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        LinkRouting::release(self.links.as_ref(), ctx, render_object.link_routes());
-        let _ = render_object.set_link_routes(Vec::new());
+        ctx: &RenderObjectContext<'_>,
+        paragraph: &mut RenderParagraph,
+    ) -> RenderUpdateImpact {
+        paragraph.set_text(self.text.clone())
+            | paragraph.set_text_direction(self.resolved_direction(ctx))
+            | self.configure(paragraph)
     }
 }
 

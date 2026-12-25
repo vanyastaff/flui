@@ -256,13 +256,14 @@ pub enum DragDropEvent {
         position: Point<f64>,
     },
     /// The user released and the backend resolved the drop from the cached
-    /// feedback. `action` is the effect reported to the OS. The payload is
+    /// feedback. `action` is the effect it resolved to, which the source hears once the
+    /// target concludes. The payload is
     /// NOT here — a stage-3 request fetches it lazily; the target calls
     /// `conclude_drop` when done.
     Dropped {
         /// The dropped session's offer id, redeemable for the payload.
         id: DataTransferId,
-        /// The drop effect resolved and reported to the OS.
+        /// The effect the drop resolved to.
         action: crate::transfer::data::TransferActions,
         /// Logical-pixel drop position when the backend knows it.
         position: Option<Point<f64>>,

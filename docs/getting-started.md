@@ -194,6 +194,17 @@ RUST_LOG=debug cargo run --example counter
 RUST_LOG=flui_native=trace,flui_engine=info cargo test -p flui-native
 ```
 
+To see whether your code gets to a line, and with what values, put a mark there:
+
+```rust
+flui::mark!(count, user.name); // count = 4, user.name = "Ann"
+```
+
+It prints in the terminal of `flui run`, in builds with debug assertions alone, at the level `INFO` of
+the target `flui.mark`: a `RUST_LOG` of your own shows it with `flui.mark=info`. `flui run --trail`
+prints without any mark which handlers ran, the signals they wrote and the views built again, each
+with its file and line; `flui drive element tap …` has the same lines in its answer.
+
 ## Troubleshooting
 
 | Symptom | Likely cause |

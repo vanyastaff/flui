@@ -27,7 +27,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 use flui_sdk::animation::{AnimatedValue, AnimatedValueView, Animation, MotionSpec};
-use flui_sdk::foundation::TextDirection;
+use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::foundation::{Listenable, Subscription};
 use flui_sdk::geometry::{Point, RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
@@ -35,6 +35,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
@@ -176,6 +177,8 @@ pub struct Switch {
     active_thumb_color: Option<Color>,
     motion: MotionSpec,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Switch {
@@ -198,6 +201,7 @@ impl Switch {
     /// Creates a switch at `value`, no change handler (disabled), no
     /// overrides.
     #[must_use]
+    #[track_caller]
     pub fn new(value: bool) -> Self {
         Self {
             value,
@@ -205,6 +209,7 @@ impl Switch {
             active_thumb_color: None,
             motion: MotionSpec::default(),
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -212,11 +217,12 @@ impl Switch {
     /// switch interactive — `None` (the default) renders disabled and
     /// swallows taps. On tap, fires with `!value`.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, bool) -> R + 'static,
     ) -> Self {
-        self.on_changed = Some(crate::event_callback::value_callback(callback));
+        self.on_changed = Some(value_callback(callback));
         self
     }
 

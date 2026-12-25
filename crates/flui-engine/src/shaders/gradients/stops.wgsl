@@ -1,17 +1,18 @@
-// Gradient stops, shared by the linear, radial and sweep gradients.
+// Gradient stops, shared by the boxes, the glyphs and the paths a gradient fills.
 //
-// Stops live in one `rgba32float` texture, two texels per stop: the encoded
-// stop colour (sRGB straight, premultiplied Linear sRGB, or premultiplied
-// Oklab), followed by the normalized stop position in `.x`.
+// Stops live in one `rgba32float` texture, `gradient_stops`, which `gradient_lookup!`
+// (`shaders.rs`) binds where the including shader has room, two texels per stop: the
+// stop colour as its ramp encodes it (`ColorRamp::encoded`), followed by the normalized stop
+// position in `.x` and the stop colour in straight sRGB in `.yzw`; or a texel per point, under
+// `EVEN_POINTS`. A gradient's first stop is counted in stops either way, and its count is that of
+// what it has.
 const GRADIENT_STOP_ROW_TEXELS: u32 = 1024u;
 
 struct GradientStop {
     color: vec4<f32>,
     position: f32,
+    srgb: vec3<f32>,
 }
-
-@group(1) @binding(0)
-var gradient_stops: texture_2d<f32>;
 
 fn gradientStopTexel(texel: u32) -> vec4<f32> {
     let at = vec2<u32>(texel % GRADIENT_STOP_ROW_TEXELS, texel / GRADIENT_STOP_ROW_TEXELS);
@@ -20,15 +21,18 @@ fn gradientStopTexel(texel: u32) -> vec4<f32> {
 
 fn gradientStop(index: u32) -> GradientStop {
     let texel = index * 2u;
-    return GradientStop(gradientStopTexel(texel), gradientStopTexel(texel + 1u).x);
+    let place = gradientStopTexel(texel + 1u);
+    return GradientStop(gradientStopTexel(texel), place.x, place.yzw);
 }
 
+// The sRGB transfer, mirrored through zero so an extended channel keeps its sign
+// (ADR-0470 §1).
 fn linearToSrgbChannel(c: f32) -> f32 {
-    let clamped = max(c, 0.0);
-    if (clamped <= 0.0031308) {
-        return clamped * 12.92;
+    let magnitude = abs(c);
+    if (magnitude <= 0.0031308) {
+        return c * 12.92;
     }
-    return 1.055 * pow(clamped, 1.0 / 2.4) - 0.055;
+    return sign(c) * (1.055 * pow(magnitude, 1.0 / 2.4) - 0.055);
 }
 
 fn linearToSrgbVec3(rgb: vec3<f32>) -> vec3<f32> {
@@ -53,83 +57,130 @@ fn oklabToLinearSrgb(lab: vec3<f32>) -> vec3<f32> {
     );
 }
 
-// Decode interpolated stop color back to straight sRGB (`0` = sRGB, `1` = LinearSrgb, `2` = Oklab).
-fn decodeGradientColor(mixed: vec4<f32>, color_space: u32) -> vec4<f32> {
-    if (color_space == 0u) {
-        return mixed;
-    }
-    let a = clamp(mixed.a, 0.0, 1.0);
-    if (a <= 1e-6) {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    }
-    let unpremul = mixed.rgb / a;
-    if (color_space == 1u) {
-        let srgb = clamp(linearToSrgbVec3(unpremul), vec3<f32>(0.0), vec3<f32>(1.0));
-        return vec4<f32>(srgb, a);
-    }
-    let lin = oklabToLinearSrgb(unpremul);
-    let srgb = clamp(linearToSrgbVec3(lin), vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(srgb, a);
+// A gradient whose stops are points of straight sRGB at even steps from 0 to 1, one a texel
+// (ADR-0525).
+const EVEN_POINTS: u32 = 3u;
+
+// How a gradient's stops are encoded, of its flags word (`pack_gradient_flags`): the colour
+// space in the low two bits, sRGB `0`, linear sRGB `1` and Oklab `2`, and whether the colour
+// is multiplied by its alpha above them; or `EVEN_POINTS`.
+fn gradientEncoding(flags: u32) -> u32 {
+    return (flags >> 2u) & 7u;
 }
 
-fn interpolateGradientRaw(t: f32, stop_count: u32, stop_offset: u32) -> vec4<f32> {
-    let t_clamped = clamp(t, 0.0, 1.0);
+// A colour of a gradient as its ramp encodes it, with the range its channels keep in straight
+// sRGB: `0.0..=1.0` and the two stops it lies between span together, as `Color::lerp` clips.
+struct GradientMix {
+    color: vec4<f32>,
+    low: vec3<f32>,
+    high: vec3<f32>,
+}
 
+fn gradientMix(before: GradientStop, after: GradientStop, share: f32) -> GradientMix {
+    return GradientMix(
+        mix(before.color, after.color, share),
+        min(min(before.srgb, after.srgb), vec3<f32>(0.0)),
+        max(max(before.srgb, after.srgb), vec3<f32>(1.0)),
+    );
+}
+
+// A mixed colour back in straight sRGB. A mix in sRGB or linear sRGB lies between its stops,
+// and one in Oklab may leave them: the middle of sRGB blue and green is outside sRGB.
+fn decodeGradientColor(mixed: GradientMix, encoding: u32) -> vec4<f32> {
+    let a = clamp(mixed.color.a, 0.0, 1.0);
+    var straight = mixed.color.rgb;
+    if ((encoding & 4u) != 0u) {
+        if (a <= 1e-6) {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
+        straight = straight / a;
+    }
+    let color_space = encoding & 3u;
+    if (color_space == 0u) {
+        return vec4<f32>(straight, a);
+    }
+    if (color_space == 1u) {
+        return vec4<f32>(linearToSrgbVec3(straight), a);
+    }
+    let srgb = linearToSrgbVec3(oklabToLinearSrgb(straight));
+    return vec4<f32>(clamp(srgb, mixed.low, mixed.high), a);
+}
+
+// The colour of a gradient at `t`: that of the last stop there, the first stop's before it and
+// the last stop's after it, so a hard edge at either end shows both its colours
+// (`ColorRamp::color_at`).
+fn interpolateGradientRaw(t: f32, stop_count: u32, stop_offset: u32) -> GradientMix {
     if (stop_count == 0u) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return GradientMix(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    let first_stop = gradientStop(stop_offset);
-    if (stop_count == 1u || t_clamped <= first_stop.position) {
-        return first_stop.color;
-    }
-
-    if (stop_count == 2u) {
-        let next_stop = gradientStop(stop_offset + 1u);
-        if (t_clamped >= next_stop.position) {
-            return next_stop.color;
-        }
-        let range = next_stop.position - first_stop.position;
-        if (range > 0.0) {
-            return mix(first_stop.color, next_stop.color, (t_clamped - first_stop.position) / range);
-        }
-        return next_stop.color;
+    var before = gradientStop(stop_offset);
+    if (stop_count == 1u || t < before.position) {
+        return gradientMix(before, before, 0.0);
     }
 
-    // O(log N) lower-bound binary search finding the first index `lo >= 1`
-    // where `stop[lo].position >= t_clamped` (matches sequential scan tie-breaking).
+    // The first stop from the second on whose place is past `t`, by halves, or the last.
     var lo: u32 = 1u;
-    var hi: u32 = stop_count;
+    var hi: u32 = stop_count - 1u;
     for (var iter: u32 = 0u; iter < 16u; iter++) {
         if (lo >= hi) {
             break;
         }
         let mid: u32 = (lo + hi) >> 1u;
         let mid_pos: f32 = gradientStopTexel((stop_offset + mid) * 2u + 1u).x;
-        if (mid_pos < t_clamped) {
+        if (mid_pos <= t) {
             lo = mid + 1u;
         } else {
             hi = mid;
         }
     }
 
-    if (lo >= stop_count) {
-        return gradientStop(stop_offset + stop_count - 1u).color;
+    let after = gradientStop(stop_offset + lo);
+    if (t >= after.position) {
+        return gradientMix(after, after, 0.0);
     }
-    let prev_stop = gradientStop(stop_offset + lo - 1u);
-    let next_stop = gradientStop(stop_offset + lo);
-    let range = next_stop.position - prev_stop.position;
-    if (range > 0.0) {
-        return mix(prev_stop.color, next_stop.color, (t_clamped - prev_stop.position) / range);
+    if (lo > 1u) {
+        before = gradientStop(stop_offset + lo - 1u);
     }
-    return next_stop.color;
+    // Apart, unless by so little that the device rounds it to none.
+    let range = after.position - before.position;
+    return gradientMix(before, after, select(0.0, (t - before.position) / range, range > 0.0));
 }
 
+// The colour at `t` of `count` points, two or more, the first of them where the stop
+// `first_stop` would stand.
+fn mixGradientPoints(t: f32, count: u32, first_stop: u32) -> vec4<f32> {
+    let steps = f32(count - 1u);
+    let place = clamp(t, 0.0, 1.0) * steps;
+    let before = min(floor(place), steps - 1.0);
+    let texel = first_stop * 2u + u32(before);
+    return mix(gradientStopTexel(texel), gradientStopTexel(texel + 1u), place - before);
+}
+
+// `color` with noise of up to half a step of eight bits added to its encoded channels at the
+// fragment `fragment` (ADR-0525 §4), the same in each: interleaved gradient noise (J. Jimenez,
+// "Next Generation Post Processing in Call of Duty: Advanced Warfare", 2014), whose neighbours
+// are far apart. It does not depend on the target's format. No channel crosses zero, and none
+// is clamped above, so an extended stop keeps its range.
+fn ditherGradientColor(color: vec4<f32>, fragment: vec2<f32>) -> vec4<f32> {
+    let along = dot(fragment, vec2<f32>(0.06711056, 0.00583715));
+    let noise = (fract(52.9829189 * fract(along)) - 0.5) / 255.0;
+    let kept = max(abs(color.rgb) + vec3<f32>(noise), vec3<f32>(0.0));
+    return vec4<f32>(select(-kept, kept, color.rgb >= vec3<f32>(0.0)), color.a);
+}
+
+// The straight sRGB-encoded colour of a gradient at `t`, dithered at the fragment `fragment`.
 fn interpolateGradientInSpace(
     t: f32,
     stop_count: u32,
     stop_offset: u32,
-    color_space: u32,
+    encoding: u32,
+    fragment: vec2<f32>,
 ) -> vec4<f32> {
-    let raw = interpolateGradientRaw(t, stop_count, stop_offset);
-    return decodeGradientColor(raw, color_space);
+    var color: vec4<f32>;
+    if (encoding == EVEN_POINTS) {
+        color = mixGradientPoints(t, stop_count, stop_offset);
+    } else {
+        color = decodeGradientColor(interpolateGradientRaw(t, stop_count, stop_offset), encoding);
+    }
+    return ditherGradientColor(color, fragment);
 }

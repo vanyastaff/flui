@@ -26,6 +26,8 @@
   for the names §3 gives `flui mcp`'s tools (`flui_windows`, `flui_read`, `flui_locate`,
   `flui_act`, `flui_wait`, `flui_motion`, `flui_reload`) and the operations they call, only: a
   tool is named for its method, and those methods are respelled.
+- **Superseded in part by:** [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
+  §4 for what becomes of an action that times out (§3, *Timeouts*) only.
 - **Related:** [ADR-0040](ADR-0040-tree-observation-seam.md),
   [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md),
   [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md),
@@ -42,8 +44,8 @@ The accepted part added `crates/flui-protocol` (tier C, order 2, `stable`), move
 action need (`ElementId`, `WindowId`, `Node`, `Tree`, `ReadQuery`, `ActionRequest`,
 `ErrorCode`, `Retry`, `outline`, `PROTOCOL_VERSION`), the semantics-to-wire projection in
 `flui-semantics` (`SemanticsOwner::read_wire` and `resolve_wire_action`), and
-a per-window agent handle (`UiRuntime::dev_agent_window`, whose `AgentWindow::call` takes any
-window method of the protocol's table). `flui-app` now vends it through the development-agent hook
+a per-window agent handle (`UiRuntime::dev_agent_window`, whose `WindowLease::call` takes any
+window method of the protocol's table through the lease `AgentWindow::lease` opens, ADR-0421). `flui-app` now vends it through the development-agent hook
 (`flui_view::dev_agent::DevAgentHook`), and `flui-devtools`' `agent` feature serves it over a
 local endpoint. Line citations in Context are to `d7007f547`, before those changes.
 
@@ -163,9 +165,9 @@ This settles ADR-0080's open item:
   process token's user SID, not the object owner, which is the Administrators group for an
   elevated process) and refuses remote clients; a Unix socket must sit in a `0700` directory the current user owns.
 - *Timeouts.* The server waits a bounded time for the owner's answer and never makes the owner
-  wait on it. A read that times out answers `timeout` (retry `soon`); an action that times out
-  answers `timeout` with the `may_have_run` effect, because it stays queued and runs at the next
-  drain.
+  wait on it. A read that times out answers `timeout` (retry `soon`), and so does an action the owner
+  had not taken, which never runs; one it had taken runs, and answers `timeout` with the `may_have_run`
+  effect (ADR-0421 §4).
 - *Builds.* The server is compiled only with the package's `agent` feature, which an
   application enables behind its own development feature, and it stays inert outside
   `debug_assertions`.
@@ -327,7 +329,7 @@ For the accepted part:
   count read back, the handler run once) and the rows of `the_endpoint_contains_every_failure`
   (`a_connection_without_the_right_token_is_closed_unread`,
   `a_client_leaving_mid_request_does_not_stall_the_next`,
-  `an_unanswered_request_times_out_and_a_timed_out_act_still_runs`,
+  `an_unanswered_request_times_out_and_never_runs`,
   `malformed_and_oversized_lines`, `a_closed_window_answers_gone_and_leaves_the_list`,
   `detach_closes_the_endpoint`, `a_bind_failure_leaves_the_ui_runtime_running`,
   `traces_carry_no_labels_or_values`); `dev_agent_host_contains_its_hook` in `flui-runtime`
@@ -341,13 +343,12 @@ For the accepted part:
   `the_desktop_node_is_a_protocol_node` (the desktop server's node JSON reads as
   `flui_protocol::tree::Node`, writes back unchanged, and outlines the same) and
   `every_code_is_a_protocol_error_code`.
-- **The CLI half of §3.** `cargo nextest run -p flui-cli`: `agent::mcp` tests
-  (`a_read_forwards_its_bounds_as_the_endpoints_query`,
-  `an_act_wraps_the_action_request_the_endpoint_reads`,
-  `a_missing_window_is_the_only_one_and_ambiguity_is_an_error_naming_them`,
-  `the_apps_error_object_reaches_the_agent_whole`), `agent::tests` (the session's token, private
-  directory and file, and its removal) and, in `cli_it`, `cli_agent`:
-  `agent_is_refused_in_release_and_without_the_apps_feature`,
+- **The CLI half of §3.** `cargo nextest run -p flui-driver --features mcp`: `mcp` tests
+  (`every_tool_is_described_by_its_method`, `what_a_call_leaves_out_is_filled_in`,
+  `an_app_of_several_windows_is_asked_which`, `a_refusal_is_the_apps_error_object`);
+  `cargo nextest run -p flui-cli`: `agent::tests` (the session's token, private directory and
+  file, and its removal) and, in `cli_it`, `cli_agent`:
+  `an_optimized_agent_build_is_refused_where_no_crate_keeps_the_agent`,
   `mcp_without_a_running_app_says_how_to_start_one` and
   `an_agent_reads_and_taps_the_app_run_with_agent_through_mcp` (`flui run --agent`, `flui mcp`
   and a fixture app on a Unix socket; the Windows pipe is not run by the CLI's tests).

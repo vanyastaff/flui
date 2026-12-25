@@ -140,6 +140,17 @@ impl NativeBindings {
         self.0.windows.borrow().contains_address(address)
     }
 
+    /// The presentation the window `id` shows ([`WindowRegistry::resolve`]).
+    #[cfg(all(
+        feature = "testing",
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(super) fn address_of(&self, id: flui_platform::WindowId) -> Option<PresentationAddress> {
+        self.0.windows.borrow().resolve(id)
+    }
+
     /// The presentation registered first ([`WindowRegistry::first_address`]).
     pub(super) fn first_address(&self) -> Option<PresentationAddress> {
         self.0.windows.borrow().first_address()
@@ -179,8 +190,27 @@ impl NativeBindings {
     }
 
     pub(super) fn frame_address(&self, address: PresentationAddress, runtime: &mut UiRuntime) {
+        // Some window systems give a window nobody sees a frame all the same
+        // (Win32, X11): it asks for the turn that serves the runtime, so one
+        // pace bounds the runtime wherever it runs (ADR-0507).
+        if !runtime.runs_frames() {
+            super::host::ask_owner_turn();
+            return;
+        }
         if let Some(mut lease) = self.checkout(address) {
             lease.wake(runtime);
+        }
+    }
+
+    /// The turn without a frame of a runtime that runs none
+    /// (`serve_unseen_runtimes`): the wake of the driver of one of its windows,
+    /// which settles what its earlier frames and the closes left, or the
+    /// runtime's own work alone while no driver is there to run it.
+    pub(super) fn background(&self, id: flui_foundation::UiRuntimeId, runtime: &mut UiRuntime) {
+        let address = self.0.drivers.borrow().address_of_runtime(id);
+        match address.and_then(|address| self.checkout(address)) {
+            Some(mut lease) => lease.wake(runtime),
+            None => runtime.pump_background(),
         }
     }
 
@@ -293,6 +323,25 @@ impl NativeBindings {
         for entry in entries {
             if let Ok(dispatcher) = logical.presentation_dispatcher(entry.address()) {
                 entry.refresh(&dispatcher, effects, completion_wake, || {
+                    self.contains_address(entry.address())
+                });
+            }
+        }
+    }
+
+    /// Before a frame: `NativeTextSizing::refresh_stale` of each window that has one.
+    pub(super) fn refresh_stale_text_sizing(
+        &self,
+        logical: &flui_runtime::owner::OwnerHost,
+        effects: &dyn flui_runtime::owner::OwnerEffects,
+    ) {
+        if self.0.text_sizing.borrow().is_empty() {
+            return;
+        }
+        let entries = self.0.text_sizing.borrow().clone();
+        for entry in entries {
+            if let Ok(dispatcher) = logical.presentation_dispatcher(entry.address()) {
+                entry.refresh_stale(&dispatcher, effects, || {
                     self.contains_address(entry.address())
                 });
             }

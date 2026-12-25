@@ -49,7 +49,9 @@ use flui_platform::text::store::TextStore;
 /// point outside every box (TSF's `GXFPF_ROUND_NEAREST` and `GXFPF_NEAREST`).
 /// Version 4 adds atomic application-change publication: before callbacks
 /// read the previous document, after callbacks read the new document.
-pub const KIT_VERSION: u32 = 4;
+/// Version 5 adds the count of the grants that wait in a store, which its owner
+/// reads to know whether it is owed a run.
+pub const KIT_VERSION: u32 = 5;
 
 /// A text field under test, as the kit drives it.
 pub trait TextStoreFixture {

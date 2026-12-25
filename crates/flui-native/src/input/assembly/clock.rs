@@ -119,6 +119,17 @@ impl NativeClock {
         }
     }
 
+    /// A clock for a host whose readings count from `uptime`, and whose
+    /// performance counter, if any, stands at `counter`: both of which the
+    /// caller read just now: the event timeline is read beside it. `uptime`
+    /// comes from the clock the host stamps input on, which is the one
+    /// [`Instant`](std::time::Instant) counts on that host too, so the pair
+    /// holds for the life of the process.
+    #[cfg(any(native_loop, test))]
+    pub(crate) fn anchored(uptime: Duration, counter: Option<CounterAnchor>) -> Self {
+        Self::new(EventTime::now(), uptime, counter)
+    }
+
     /// A clock for readings already on the event epoch.
     #[must_use]
     pub const fn epoch_only() -> Self {
@@ -184,19 +195,21 @@ impl NativeClock {
                 )]
                 let offset_ms = tick.wrapping_sub(observed_ms as u32).cast_signed();
                 let sample_ms = observed_ms.saturating_add_signed(i64::from(offset_ms));
-                Some(self.after_uptime(Duration::from_millis(sample_ms)))
+                Some(self.at_uptime(Duration::from_millis(sample_ms)))
             }
             NativeTime::UptimeSeconds(seconds) => {
                 if !seconds.is_finite() {
                     return None;
                 }
                 let sample = Duration::try_from_secs_f64(seconds.max(0.0)).ok()?;
-                Some(self.after_uptime(sample))
+                Some(self.at_uptime(sample))
             }
         }
     }
 
-    fn after_uptime(&self, sample: Duration) -> EventTime {
+    /// The event time of a reading the host stamped at `sample` of its uptime:
+    /// the epoch itself for one older than it.
+    pub(crate) fn at_uptime(&self, sample: Duration) -> EventTime {
         let nanos = |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
         EventTime::from_nanos(if sample >= self.uptime {
             self.epoch

@@ -260,8 +260,13 @@ impl PipelineOwner {
         for (&(ancestor_id, slot), child_id) in walk.path.iter().zip(children) {
             let ancestor = self.render_tree.get(ancestor_id)?;
             let child = self.render_tree.get(child_id)?;
-            placement =
-                self.child_placement((ancestor_id, ancestor), slot, (child_id, child), placement)?;
+            placement = self.child_placement(
+                (ancestor_id, ancestor),
+                slot,
+                (child_id, child),
+                placement,
+                None,
+            )?;
         }
         Some((placement.transform, placement.clip))
     }

@@ -85,9 +85,12 @@ pub(super) fn install_host_storage(config: &crate::app::AppConfig) {
     // Always installed, a refusal included: a run without storage must not
     // inherit the previous run's on this thread.
     APP_RUNTIME.with(|slot| slot.borrow_mut().install_host_storage(store));
-    // The run's receivers replace the last run's, for the same reason.
+    // The run's receivers and GPU memory ceiling replace the last run's, for
+    // the same reason.
     let memory = APP_RUNTIME.with(|slot| Rc::clone(&slot.borrow().host_memory));
     memory.replace_receivers(config.memory_reclaimers.0.clone());
+    let raster_host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+    let _applied = raster_host.try_with(|host| host.set_memory_budget(config.memory_budget));
 }
 
 /// The host's own byte storage ([`install_host_storage`]), whatever storage
@@ -376,15 +379,9 @@ pub(super) fn build_lending_ui_runtime(
     // The wake fires on any thread (an async task's waker, a signal written
     // on a worker): it asks the window through its requester (ADR-0254 §5).
     let target = window.window().redraw_requester();
-    #[cfg(target_os = "ios")]
-    let proxy = with_owner_platform(flui_native::OwnerPlatform::proxy);
     let wake = Arc::new(move || {
         pending.store(true, std::sync::atomic::Ordering::Release);
         target.request_redraw();
-        #[cfg(target_os = "ios")]
-        if let Some(proxy) = &proxy {
-            let _ = proxy.wake();
-        }
     });
     let preferences =
         APP_RUNTIME.with(|slot| slot.borrow().installed_host.logical().preferences())?;
@@ -392,17 +389,38 @@ pub(super) fn build_lending_ui_runtime(
     let mut host =
         crate::app::ui_runtime::RuntimeHostServices::new(wake, redraw, &fonts, super::run_clock())
             .with_capabilities(runtime_capabilities());
+    // While no window of the runtime is seen, the owner's turn serves it
+    // (`serve_unseen_runtimes`, ADR-0507).
+    if let Some(proxy) = with_owner_platform(flui_native::OwnerPlatform::proxy) {
+        host = host.with_owner_turn(Arc::new(move || {
+            let _ = proxy.wake();
+        }));
+    }
     if let Some(registry) = APP_RUNTIME.with(|slot| slot.borrow().flush_registry()) {
         host = host.with_flush_registry(registry);
     }
     host = host.with_close_vetoes(&close_vetoes());
+    let raster_host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+    host = host.with_track_ticks(move |address| raster_host.track_ticks(address));
     // The loop's rule for the in-flight floors it owes, which its wake reads
     // (`AppRuntime::next_wake`): the runtime's half of what keeps the
     // application from being idle reads the same one.
     #[cfg(not(target_arch = "wasm32"))]
     {
         let raster_host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
-        host = host.with_floor_owed(move |address| raster_host.floor_owed(address));
+        let snapshot_host = raster_host.clone();
+        host = host
+            .with_floor_owed(move |address| raster_host.floor_owed(address))
+            .with_window_snapshot(move |address, region, on_answer| {
+                snapshot_host.request_window_snapshot(address, region, on_answer);
+            });
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let snapshot_host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+        host = host.with_window_snapshot(move |address, region, on_answer| {
+            snapshot_host.request_window_snapshot(address, region, on_answer);
+        });
     }
     if let Some(transfer) = APP_RUNTIME.with(|slot| slot.borrow().data_transfer()) {
         host = host
@@ -415,6 +433,11 @@ pub(super) fn build_lending_ui_runtime(
     let native = Rc::clone(window.window());
     let ui_runtime = crate::app::ui_runtime::UiRuntime::try_new(window, scale_factor, host)?;
     attach_window_control(&ui_runtime, &native);
+    // Before its root mounts, so every window's widgets reach the loop's
+    // window table, the first window's included (ADR-0446).
+    if let Some(windows) = super::loop_windows() {
+        ui_runtime.widgets().set_windows(windows);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     feed_service_lifecycle(&ui_runtime);
     // Before its first presentation can hear an opened URL, and before its
@@ -807,7 +830,7 @@ fn flush_for_session_end(
 /// Give the UI runtime's primary presentation the control of its window, so
 /// `LifecycleContext::window` answers from the first `init_state` on: the root
 /// is attached after this returns.
-fn attach_window_control(
+pub(super) fn attach_window_control(
     ui_runtime: &crate::app::ui_runtime::UiRuntime,
     window: &Rc<dyn flui_platform::PlatformWindow>,
 ) {
@@ -873,16 +896,20 @@ thread_local! {
 /// installation resolve these services; merely installing the platform
 /// owner does not.
 pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
-    #[cfg(not(target_os = "android"))]
     let owner_turn_wake: Rc<dyn Fn() -> bool> = {
         let proxy = owner.proxy();
         Rc::new(move || proxy.wake().is_ok())
     };
-    #[cfg(target_os = "android")]
-    let owner_turn_wake: Rc<dyn Fn() -> bool> = {
-        let poke = APP_RUNTIME.with(|slot| slot.borrow().owner_turn_window_poke());
-        Rc::new(move || poke())
-    };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let proxy = owner.proxy();
+        let bridge = APP_RUNTIME.with(|slot| slot.borrow().host_bridge());
+        bridge.way_back().watch(move || {
+            // A loop that ended shows no window.
+            let _woken = proxy.wake();
+        });
+        owner.keep_way_back(bridge.way_back());
+    }
     #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
     let identity = {
         let identity = Arc::new(());
@@ -905,7 +932,10 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 // An expiring clipboard entry's clear is no window's work: it
                 // is served whether or not a UI runtime is installed.
                 commands.contain(serve_clipboard_expiries);
+                commands.contain(serve_raster_programs);
                 commands.contain(serve_raster_idle_release);
+                commands.contain(super::owner_dispatch::serve_unseen_runtimes);
+                commands.contain(super::way_back::serve_way_back);
                 let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
                 super::owner_dispatch::with_owner_callback(|_| {
                     let current = || {
@@ -1131,7 +1161,10 @@ pub(crate) fn route_quit(route: impl Fn() + 'static) {
 /// Answer a quit the user or the system asked for (AppKit's Quit) with
 /// `route`.
 #[cfg_attr(
-    any(target_arch = "wasm32", target_os = "android", target_os = "ios"),
+    any(
+        target_arch = "wasm32",
+        all(not(test), any(target_os = "android", target_os = "ios"))
+    ),
     expect(
         dead_code,
         reason = "only the desktop main window asks its presentations"
@@ -1172,6 +1205,14 @@ pub(crate) fn route_exit_policy(route: impl Fn() -> bool + 'static) {
 pub(super) fn route_wake_deadline(route: impl Fn() -> Option<web_time::Instant> + 'static) {
     set_route(
         |routes| &mut routes.wake_deadline,
+        Rc::new(route) as Rc<dyn Fn() -> Option<web_time::Instant>>,
+    );
+}
+
+/// Answer the platform's turn-deadline question with `route`.
+fn route_turn_deadline(route: impl Fn() -> Option<web_time::Instant> + 'static) {
+    set_route(
+        |routes| &mut routes.turn_deadline,
         Rc::new(route) as Rc<dyn Fn() -> Option<web_time::Instant>>,
     );
 }
@@ -1424,6 +1465,10 @@ impl flui_native::AppHandler for RunnerHandler {
             }
             if let (Some(routing), Some(origin)) = (&routing, owner.page_origin()) {
                 routing.set_page_origin(origin);
+            }
+            if let Some(routing) = &routing {
+                let links = routing.app_links(owner.answers_the_desktop());
+                APP_RUNTIME.with(|slot| slot.borrow().host_bridge().route_app_links(links));
             }
             // Refuses what launched the application, in the log, when the
             // bootstrap fails or panics.
@@ -1710,17 +1755,14 @@ pub(super) fn install_wake_deadline_hook() {
 /// read has none for. A later installation's route answers for itself.
 fn install_turn_deadline_route() {
     let installed = APP_RUNTIME.with(|slot| slot.borrow().owner_install_generation);
-    set_route(
-        |routes| &mut routes.turn_deadline,
-        Rc::new(move || {
-            APP_RUNTIME.with(|slot| {
-                let state = slot.borrow();
-                (state.owner_install_generation == installed)
-                    .then(|| state.turn_deadline())
-                    .flatten()
-            })
-        }) as Rc<dyn Fn() -> Option<web_time::Instant>>,
-    );
+    route_turn_deadline(move || {
+        APP_RUNTIME.with(|slot| {
+            let state = slot.borrow();
+            (state.owner_install_generation == installed)
+                .then(|| state.turn_deadline())
+                .flatten()
+        })
+    });
 }
 
 /// The owner's turn serves the expiring clipboard entries' clears due by now
@@ -1730,6 +1772,16 @@ pub(super) fn serve_clipboard_expiries() {
     if let Some(expiries) = expiries {
         expiries.serve();
     }
+}
+
+/// The owner's turn flushes fragment-program registrations and unregistrations
+/// queued through [`AppHandle`](crate::AppHandle) onto a placed raster
+/// executor even while every window is idle
+/// (`SharedRasterHost::flush_programs_on_owner_turn`).
+#[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
+pub(super) fn serve_raster_programs() {
+    let host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+    host.flush_programs_on_owner_turn(super::run_clock::now());
 }
 
 /// The owner's turn turns an inline raster executor whose idle release is
@@ -1757,7 +1809,11 @@ pub(super) fn ask_owner_turn() {
 
 /// Have the running application's inline raster executor give its transient
 /// pools back at once (`RasterHost::release_idle_now`).
-#[cfg(all(test, feature = "testing"))]
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
 pub(crate) fn release_raster_idle_now() {
     let host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
     host.try_with(super::raster_host::RasterHost::release_idle_now)
@@ -1786,6 +1842,22 @@ fn clear_clipboard_expiries_on_lock(notice: flui_platform::SystemNotice) {
     if let Some(expiries) = expiries {
         expiries.session_locked();
     }
+}
+
+/// The presentation the running loop shows in the native window `id`, named as the development
+/// agent names it; `None` for one it shows nothing in.
+#[cfg(all(
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) fn loop_presentation(
+    id: flui_platform::WindowId,
+) -> Option<flui_protocol::tree::WindowId> {
+    let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
+    let address = host.native().address_of(id)?;
+    flui_protocol::tree::WindowId::from_u64(address.presentation_id.as_u64())
 }
 
 /// The instant the running loop is asked to give the owner a turn at: the
@@ -1824,9 +1896,10 @@ pub(super) fn merge_wake_deadlines(
 /// instant on every idle iteration once it comes due, which is a
 /// `WaitUntil(past)` busy-spin, forced by this hook instead of a stale UI
 /// runtime deadline. The deadline is not lost by staying unreported while
-/// disabled: presentation lifecycle reconciliation
-/// redirties the restored root and wakes the loop through the ordinary
-/// `needs_redraw` channel, which
+/// disabled: a failed frame leaves what its retry draws (a full repaint, a
+/// withheld version) as frame work on its presentation, and
+/// presentation lifecycle reconciliation wakes a restored presentation with
+/// that frame work through the ordinary `needs_redraw` channel, which
 /// lets a real `WakeAction::Render` resume the retry then.
 // Desktop-only, like its sole caller `bootstrap_desktop`: the mobile backends
 // have no `ControlFlow`/`WaitUntil` to feed and wasm has no loop, so compiling
@@ -1973,6 +2046,8 @@ impl Drop for OwnerHostClearGuard {
         let (removed, owner_turn_wake, storage, windows) = APP_RUNTIME.with(|slot| {
             let mut runtime = slot.borrow_mut();
             if runtime.owner_install_generation == self.expected_generation {
+                // The thread's next loop may run on another clock.
+                runtime.background_pace = super::BackgroundPace::default();
                 (
                     runtime.owner_platform.take(),
                     runtime.owner_turn_wake.take(),

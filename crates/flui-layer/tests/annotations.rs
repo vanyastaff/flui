@@ -95,6 +95,19 @@ pub(crate) fn singular_transforms_hide_their_subtree() {
     assert_eq!(labels(&tree, 0.0, 0.0), [""; 0]);
 }
 
+/// A transform singular in depth alone draws its subtree, which lies in a plane, and is found where
+/// it is drawn.
+pub(crate) fn a_transform_of_no_depth_shows_its_subtree() {
+    let mut tree = tree();
+    let flat = tree.push_child(
+        tree.root(),
+        Layer::from(TransformLayer::at_rest(Matrix4::scaling(2.0, 2.0, 0.0))),
+    );
+    tree.push_child(flat, region(Rect::from_xywh(0.0, 0.0, 10.0, 10.0), "flat"));
+    assert_eq!(labels(&tree, 15.0, 15.0), ["flat"]);
+    assert_eq!(labels(&tree, 25.0, 15.0), [""; 0]);
+}
+
 /// Under perspective, a region behind the camera is not painted, so the scene
 /// point that its inverse division would land on does not find it.
 pub(crate) fn perspective_hides_what_lies_behind_the_camera() {

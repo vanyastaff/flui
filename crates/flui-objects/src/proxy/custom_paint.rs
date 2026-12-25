@@ -236,27 +236,6 @@ fn painter_update_impact(
     }
 }
 
-/// Runs `painter.paint` inside a balanced `save()`/`restore()` pair, through
-/// a [`CustomPaintContext`] over this node's canvas, text source and size, so
-/// the painter's text loan records this node.
-///
-/// No offset translation: the fragment recorder pre-translates the canvas to
-/// this node's local origin before paint runs.
-fn paint_with_painter(ctx: &mut PaintContext<'_, Single>, painter: &dyn CustomPainter) {
-    let mut painter_ctx = CustomPaintContext::new(ctx);
-    painter_ctx.canvas().save();
-    let save_count = painter_ctx.canvas().save_count();
-    painter.paint(&mut painter_ctx);
-    let canvas = painter_ctx.canvas();
-    debug_assert_eq!(
-        canvas.save_count(),
-        save_count,
-        "{painter:?} must pair every canvas.save()/save_layer() with a \
-         matching restore() before paint() returns",
-    );
-    canvas.restore();
-}
-
 /// Childless intrinsic answer for one axis: the preferred extent when
 /// finite, else `0.0` (the same formula serves min and max on both axes).
 fn finite_extent_or_zero(extent: f64) -> f64 {
@@ -306,6 +285,10 @@ impl flui_foundation::inspect::Inspect for RenderCustomPaint {
 impl RenderBox for RenderCustomPaint {
     type Arity = Single;
     type ParentData = BoxParentData;
+
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     flui_rendering::forward_single_child_baselines!();
 
@@ -400,11 +383,11 @@ impl RenderBox for RenderCustomPaint {
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         if let Some(background) = &self.painter {
-            paint_with_painter(ctx, background.as_ref());
+            CustomPaintContext::paint_with(ctx, background.as_ref());
         }
         ctx.paint_child();
         if let Some(foreground) = &self.foreground_painter {
-            paint_with_painter(ctx, foreground.as_ref());
+            CustomPaintContext::paint_with(ctx, foreground.as_ref());
         }
     }
 

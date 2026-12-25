@@ -55,15 +55,14 @@ flui-protocol = { workspace = true }
 # `RoutePath` percent-encodes each segment it joins and decodes each segment it
 # yields, with the URL path-segment set.
 percent-encoding = { workspace = true }
-# A provider's index of its dependents keeps positions only; the ids it
-# hashes stay in the dependents' list (`element::provided`).
-hashbrown.workspace = true
 # Deterministic hashing of per-frame owner tables.
 rustc-hash.workspace = true
 slab.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# The time a view takes to build, on wasm32 too.
+web-time.workspace = true
 # `Revision` serializes as its number, for a document that records another's
 # revision.
 serde = { workspace = true, optional = true }

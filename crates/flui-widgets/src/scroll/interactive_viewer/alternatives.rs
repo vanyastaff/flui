@@ -16,11 +16,7 @@ pub(super) struct ZoomAction(pub(super) Rc<ViewerCore>);
 
 impl Action<ZoomIntent> for ZoomAction {
     fn invoke(&self, _ctx: &mut EventContext<'_>, intent: &ZoomIntent) -> ActionOutcome {
-        if self.0.zoom_step(*intent) {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        ActionOutcome::performed_if(self.0.zoom_step(*intent))
     }
 }
 
@@ -29,11 +25,7 @@ pub(super) struct PanAction(pub(super) Rc<ViewerCore>);
 
 impl Action<PanIntent> for PanAction {
     fn invoke(&self, _ctx: &mut EventContext<'_>, intent: &PanIntent) -> ActionOutcome {
-        if self.0.pan_step(*intent) {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        ActionOutcome::performed_if(self.0.pan_step(*intent))
     }
 }
 

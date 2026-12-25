@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use flui_driver::lane::android::adb::{self, Adb, AdbCommand, Framing, HostAdb, RunFailure};
 use flui_driver::{Awaited, Error};
 
+use crate::launch::{assert_ends, is_alive};
+
 /// A stand-in for `adb`, answering `devices` and a few shell lines the tests name.
 const STAND_IN: &str = r#"#!/bin/sh
 serial=""
@@ -27,6 +29,9 @@ case "$1" in
       echo) while read -r line; do printf '{"got":"%s"}' "$line"; done ;;
       long) head -c 5000 /dev/zero | tr '\0' x; echo ;;
       quit) printf 'last\n' ;;
+      hang) sleep 600 >/dev/null 2>&1 & echo $! > "$0.$1"; wait ;;
+      stream) sleep 600 >/dev/null 2>&1 & echo $! > "$0.$1"; echo up; wait ;;
+      serve) sleep 600 >/dev/null 2>&1 & echo $! > "$0.$1" ;;
     esac ;;
 esac
 "#;
@@ -111,6 +116,41 @@ fn output_past_its_bound_and_a_command_past_its_deadline_are_ended() {
         other => panic!("{other:?}"),
     }
     assert!(missing.open(&shell("lines"), Framing::Lines).is_err());
+}
+
+/// A command that is ended is ended with what it started, a stream at its end too, and one that
+/// ended by itself leaves that running: `adb` starts its server so.
+#[test]
+fn what_a_command_started_ends_with_it_only_when_it_is_ended() {
+    let (dir, path) = stand_in();
+    let mut host = HostAdb::try_new(&path, "x").expect("a named device");
+    let started_by = |command: &str| {
+        std::fs::read_to_string(dir.path().join(format!("adb.{command}")))
+            .expect("the stand-in wrote its child's id")
+            .trim()
+            .to_owned()
+    };
+    let ended = host.run(&shell("hang"), 4096, Duration::from_secs(3));
+    assert!(ended.is_err(), "past its deadline: {ended:?}");
+    assert_ends(&started_by("hang"));
+
+    let mut stream = host
+        .open(&shell("stream"), Framing::Lines)
+        .expect("a stream");
+    let record = stream.next_record(Duration::from_secs(10));
+    assert_eq!(record.expect("it runs").as_deref(), Some("up"));
+    assert!(is_alive(&started_by("stream")));
+    drop(stream);
+    assert_ends(&started_by("stream"));
+
+    let answered = host
+        .run(&shell("serve"), 4096, Duration::from_secs(10))
+        .expect("it ends by itself");
+    assert_eq!(answered.exit, Some(0));
+    let server = started_by("serve");
+    assert!(is_alive(&server), "the server was ended with its command");
+    let ended = std::process::Command::new("kill").arg(&server).status();
+    assert!(ended.is_ok_and(|status| status.success()));
 }
 
 #[test]

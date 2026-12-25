@@ -59,7 +59,7 @@ caches the hit-test result of each pointer and compares it with a registry of
 `RenderTapRegion`s (`tap_region.dart:204`, `:312`, `:354`). That shape does not fit FLUI: the
 hit path is owned by the driver, a `PointerTarget` is data, and a render object's handler does
 not see the path (`crates/flui-rendering/ARCHITECTURE.md`, "The hit-test path is driver-owned").
-What a render object can do is mark its entry: `RenderObject::metadata()` returns a
+What a render object can do is mark its entry: `Targets::metadata` of `RenderObject::targets` is a
 `HitMetadata`, a hit entry carries its render id (`HitTestEntry::target`), and the gesture
 binding already reads one kind of metadata on the path (`FirstClickTarget`, read by
 `first_click_route`, `crates/flui-interaction/src/binding/mod.rs:184`).
@@ -86,7 +86,7 @@ What the code fixes before any decision:
 | A render object can publish its own `RenderId` to the state that built it: `SubtreeAnchor` is written on attach and cleared on detach | `crates/flui-objects/src/proxy/subtree_anchor.rs:68` |
 | Every modal route builds one overlay entry, a `Stack` of its barrier and its page. A route that is not opaque hides the entries beneath it from assistive technology, and its dismissible barrier publishes a dismiss node under the mobile and macOS conventions | `modal_route.rs:1007`, `:48`, `:1584` |
 | A `PopupRoute` sets its barrier with `barrier_dismissible`, `barrier_color` and `barrier_builder`. `DismissIntent` (Escape) pops a route only when its barrier is dismissible. The barrier's tap calls `maybe_pop` on the route's own `PageHandle`, which answers `false` for a route that is not on top or is gone | `crates/flui-widgets/src/navigator/page_route.rs:472`, `:511`, `:524`; `modal_route.rs:534`, `crates/flui-widgets/src/navigator/route_keys.rs:88`; `crates/flui-widgets/src/navigator/page_handle.rs:100` |
-| The one menu FLUI has, `ContextMenuArea`, is a `PopupRoute` with a dismissible barrier, pushed through the navigator handle and anchored at a rectangle computed when it opens. Its state closes the menu when it is disposed. A descendant of a scrollable can subscribe to its position | `crates/flui-widgets/src/popup_menu.rs:140`, `:147`, `:155`, `:583`; `ScrollPositionScope::position_of`, `crates/flui-widgets/src/scroll/scroll_position_scope.rs:63` |
+| The menus FLUI has, `ContextMenuArea` and `MenuAnchor`, show one popup menu, a `PopupRoute` with a dismissible barrier, pushed through the navigator handle and anchored at a rectangle computed when it opens. Each state closes its menu when it is disposed. A descendant of a scrollable can subscribe to its position | `crates/flui-widgets/src/popup_menu.rs` (`Presenter::present`, `MenuPanelState::dispose`), `context_menu.rs` and `menu_anchor.rs` (`dispose`); `ScrollPositionScope::position_of`, `crates/flui-widgets/src/scroll/scroll_position_scope.rs:63` |
 | A semantics node records the render object that formed it. Configurations merged into it keep no identity of their own. A region node (a link in a paragraph) records its host render object instead, readable only inside `flui-semantics`. An unbound node has neither | `crates/flui-rendering/src/pipeline/owner/semantics.rs:942`; `SemanticsNode::source_render_id`, `hosted_region` (`crates/flui-semantics/src/node.rs:209`, `:219`) |
 | An accessibility action is resolved and invoked by `PresentationState::dispatch_semantics_action`, which checks for a closing presentation once, at entry, and answers `Ok(())` whatever the handler did. The agent makes that one call, sets its panic answer to "the handler panicked" before it, and reports that answer with the code `platform` and the effect `may_have_run`. A host counts `Ok` as handled and anything else as dropped | `crates/flui-runtime/src/presentation/accessibility.rs:184`; `crates/flui-runtime/src/ui_runtime/agent.rs:1132`, `:281`, `:314`; `crates/flui-runtime/src/ui_runtime/input.rs:989` |
 | The agent's action names `Invoke`, `Toggle` and `Select` resolve to `SemanticsAction::Click`, and `ShowContextMenu` to `ShowContextMenu`. `ActionName` has no `Click` | `crates/flui-semantics/src/agent.rs:150`, `:156` |
@@ -799,7 +799,7 @@ are runs owed on devices: rows of `crates/flui-native/platform-parity.toml`.
 
 - Good, because the binding is where the hit path of a down already is, unpruned, and where
   every end of a contact already passes.
-- Good, because `RenderObject::metadata()` and `joins_hits_below` exist, and a hit entry
+- Good, because `Targets::metadata` and `joins_hits_below` exist, and a hit entry
   carries its render id.
 - Good, because the consuming region reuses an accepted arena rule (ADR-0208 §2 rule 4) and
   the default win's "claims nothing" (rule 5), with no new arena concept.

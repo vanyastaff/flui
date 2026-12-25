@@ -1,7 +1,7 @@
 //! [`PageAssets`]: a Web package's assets, fetched beside its page.
 
 use flui_platform::assets::{AssetFuture, AssetKey, AssetLoadError, AssetSource};
-use flui_platform::http::{Http, HttpError, HttpRequest, StatusCode};
+use flui_platform::http::{Http, HttpError, HttpRequest, HttpUrl, StatusCode};
 
 use super::page_url::{asset_url, page_directory};
 
@@ -40,9 +40,8 @@ impl PageAssets {
 
 impl AssetSource for PageAssets {
     fn load(&self, key: &AssetKey, limit: u64) -> AssetFuture<Vec<u8>> {
-        let sent = self
-            .http
-            .send(HttpRequest::get(asset_url(&self.base, key)).body_limit(limit));
+        let sent = HttpUrl::try_new(&asset_url(&self.base, key))
+            .map(|url| self.http.send(HttpRequest::get(url).body_limit(limit)));
         let key = key.clone();
         Box::pin(async move {
             let failed = |error: HttpError| match error {
@@ -55,7 +54,7 @@ impl AssetSource for PageAssets {
                     source: std::io::Error::other(other),
                 },
             };
-            let response = sent.await.map_err(failed)?;
+            let response = sent.map_err(failed)?.await.map_err(failed)?;
             let status = response.status();
             if status == StatusCode::NOT_FOUND {
                 return Err(AssetLoadError::NotFound { key });

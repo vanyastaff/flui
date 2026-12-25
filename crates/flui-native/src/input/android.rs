@@ -14,7 +14,8 @@
 
 #[doc(hidden)]
 pub mod keys {
-    //! The decidable half of the Android backend's key translation: the named
+    //! The decidable half of the Android backend's key translation: which
+    //! physical key a scan code names, the named
     //! keys the key-code table leaves unnamed, which meta state a key's
     //! character is looked up with, and which key belongs to the input method.
     //!
@@ -35,7 +36,9 @@ pub mod keys {
 
     #![forbid(unsafe_code)]
 
-    use flui_platform::input::keyboard::{ImeComposition, NamedKey};
+    use flui_platform::input::keyboard::{Code, ImeComposition, NamedKey};
+
+    use crate::input::physical_keys::code_of_evdev;
 
     /// A key the native queue delivers while the input method composes belongs
     /// to the input method. Android hands every key to the input method before
@@ -51,6 +54,30 @@ pub mod keys {
             ImeComposition::Inactive
         }
     }
+
+    /// The physical key of a key event whose `KeyEvent.getScanCode` is
+    /// `scan_code`: the one the kernel's code names, or `by_key_code` where it
+    /// names none, as for an event an input method or a tool made (0).
+    ///
+    /// The key code is no position: a keyboard's layout may move it, and with a
+    /// French one the key at Q reports `KEYCODE_A`. It does name the two keys
+    /// whose scan code Android reads otherwise than a PC (`Generic.kl`).
+    #[must_use]
+    pub fn physical_key(scan_code: i32, by_key_code: impl FnOnce() -> Code) -> Code {
+        if matches!(scan_code, SCAN_MEDIA_STOP | SCAN_HEADSET_HOOK) {
+            return by_key_code();
+        }
+        match u32::try_from(scan_code).map_or(Code::Unidentified, code_of_evdev) {
+            Code::Unidentified => by_key_code(),
+            code => code,
+        }
+    }
+
+    /// `KEY_STOP`, which a remote's Stop sends: a browser's Stop on a PC.
+    const SCAN_MEDIA_STOP: i32 = 128;
+    /// `KEY_MEDIA`, which a headset's button sends: the media player's key of a
+    /// PC keyboard.
+    const SCAN_HEADSET_HOOK: i32 = 226;
 
     /// `KeyEvent.KEYCODE_MENU`.
     pub const KEYCODE_MENU: i32 = 82;
@@ -241,6 +268,7 @@ pub(crate) mod motion {
 
     use flui_foundation::geometry::DevicePixelRatio;
     use flui_platform::EventTime;
+    use flui_platform::input::capabilities::PointerKindSet;
     use flui_platform::input::keyboard::Modifiers;
     use flui_platform::input::pointer::{
         MotionAcceleration, MotionDelta, PenTool, PointerButton, PointerButtons, PointerEvent,
@@ -249,11 +277,12 @@ pub(crate) mod motion {
     use web_time::Instant;
 
     use crate::input::assembly::{
-        ContactRegistry, ContactScroll, DecodeError, GestureComponent, GestureDelta, GesturePhase,
-        GestureReading, MoveBatch, NativeCancel, NativeClock, NativeContact, NativeDevice,
+        Assembled, ContactRegistry, ContactScroll, DecodeError, GestureComponent, GestureDelta,
+        GesturePhase, GestureReading, MoveBatch, NativeCancel, NativeContact, NativeDevice,
         NativeReading, NativeSurface, PenAngles, RawSensors, ReadingAction, ReadingTime,
         ScrollPhases, ScrollReading, decode,
     };
+    use crate::input::scroll::{WheelAmount, wheel_step};
     use flui_platform::PlatformInput;
 
     /// `InputDevice.SOURCE_MOUSE`. A touchpad in pointer mode reports from it.
@@ -398,7 +427,7 @@ pub(crate) mod motion {
     /// One pointer of an event: its id, tool, current axes and the historical
     /// samples batched before them, oldest first.
     #[derive(Debug, Clone, PartialEq)]
-    pub struct PointerFacts {
+    pub struct PointerFacts<'a> {
         /// `getPointerId`.
         pub id: i32,
         /// `getToolType`.
@@ -406,7 +435,7 @@ pub(crate) mod motion {
         /// The current values.
         pub axes: Axes,
         /// `getHistorical*`, each with its time.
-        pub history: Vec<(EventTime, Axes)>,
+        pub history: &'a [(EventTime, Axes)],
     }
 
     /// One `MotionEvent`, copied out of the NDK.
@@ -432,7 +461,7 @@ pub(crate) mod motion {
         /// `getEventTime`; `None` when it is not a time.
         pub time: Option<EventTime>,
         /// Every pointer, in index order.
-        pub pointers: &'a [PointerFacts],
+        pub pointers: &'a [PointerFacts<'a>],
     }
 
     /// The axes a device's motion ranges say it reports, for one source.
@@ -497,10 +526,6 @@ pub(crate) mod motion {
             replaced: bool,
         },
         /// No device has the id any longer.
-        #[cfg_attr(
-            all(test, not(target_os = "android")),
-            expect(dead_code, reason = "only the Java device query finds a device gone")
-        )]
         Removed,
         /// The query failed: the event is delivered without device or sensors.
         Unavailable,
@@ -546,12 +571,6 @@ pub(crate) mod motion {
         gestures: FxHashMap<i32, TouchpadGesture>,
         cursors: FxHashMap<i32, Cursor>,
         scrolling: ScrollPhases,
-    }
-
-    impl Default for AndroidMotion {
-        fn default() -> Self {
-            Self::with_registry(ContactRegistry::new(NativeClock::epoch_only()))
-        }
     }
 
     /// The label of a native device id, preserving its sign bits injectively.
@@ -604,9 +623,23 @@ pub(crate) mod motion {
             }
         }
 
+        /// The event time of a stamp the OS put on an event: nanoseconds of
+        /// uptime. `None` for a negative one, which no event has.
+        #[must_use]
+        pub fn event_time(&self, uptime_nanos: i64) -> Option<EventTime> {
+            let uptime = Duration::from_nanos(u64::try_from(uptime_nanos).ok()?);
+            Some(self.contacts.clock().at_uptime(uptime))
+        }
+
+        /// The kinds of the devices the events read so far came from.
+        #[must_use]
+        pub fn devices_present(&self) -> PointerKindSet {
+            self.contacts.devices().present()
+        }
+
         /// End every contact: the activity paused, lost focus or its window went
         /// away. A held exit is delivered first.
-        pub fn cancel_contacts(&mut self, reason: NativeCancel) -> Vec<PlatformInput> {
+        pub fn cancel_contacts(&mut self, reason: NativeCancel) -> Assembled {
             let mut output = self.release_exit();
             self.gestures.clear();
             self.scrolling.cancel_surface(SURFACE);
@@ -618,23 +651,21 @@ pub(crate) mod motion {
 
         /// At the end of an owner turn's input drain, `now`: deliver a held exit
         /// as a leave once no press has continued it for [`EXIT_GRACE`].
-        pub fn finish_drain(&mut self, now: Instant) -> Vec<PlatformInput> {
+        pub fn finish_drain(&mut self, now: Instant) -> Assembled {
             match self.pending_exit {
                 Some(pending) if now.saturating_duration_since(pending.held_at) >= EXIT_GRACE => {
                     self.release_exit()
                 }
-                _ => Vec::new(),
+                _ => Assembled::new(),
             }
         }
 
         /// Deliver the held exit, if any, as a leave.
-        fn release_exit(&mut self) -> Vec<PlatformInput> {
+        fn release_exit(&mut self) -> Assembled {
             let Some(pending) = self.pending_exit.take() else {
-                return Vec::new();
+                return Assembled::new();
             };
-            decode(&mut self.contacts, &pending.reading)
-                .unwrap_or_else(DecodeError::into_inputs)
-                .into_vec()
+            decode(&mut self.contacts, &pending.reading).unwrap_or_else(DecodeError::into_inputs)
         }
 
         /// Track the device behind an event from its discovery. `None` when the
@@ -647,7 +678,7 @@ pub(crate) mod motion {
             id: i32,
             discovery: DeviceDiscovery,
             time: EventTime,
-            output: &mut Vec<PlatformInput>,
+            output: &mut Assembled,
         ) -> Option<(Option<NativeDevice>, Option<DeviceCapabilities>)> {
             let native = native_device(id);
             let had_device = self.devices.contains_key(&id);
@@ -698,14 +729,14 @@ pub(crate) mod motion {
             wheel: &dyn Fn(f32, f32) -> Option<ScrollDelta>,
             discovery: DeviceDiscovery,
             now: Instant,
-        ) -> Vec<PlatformInput> {
+        ) -> Assembled {
             if let Some(time) = motion.time {
                 self.last_time = Some(time);
             }
             let Some(delivery_time) = motion.time.or(self.last_time) else {
-                return Vec::new();
+                return Assembled::new();
             };
-            let mut output = Vec::new();
+            let mut output = Assembled::new();
             if let Some(pending) = self.pending_exit.take() {
                 let continues = pending.device == motion.device
                     && motion.action == MotionAction::Down
@@ -757,10 +788,8 @@ pub(crate) mod motion {
             }
             // The contacts one event reports were sampled together: one frame.
             if motion.pointers.len() > 1 {
-                let contacts = output.split_off(contacts_from);
-                output.extend(crate::input::assembly::framed([contacts
-                    .into_iter()
-                    .collect()]));
+                let contacts: Assembled = output.drain(contacts_from..).collect();
+                output.extend(crate::input::assembly::framed([contacts]));
             }
             output
         }
@@ -777,7 +806,7 @@ pub(crate) mod motion {
             &mut self,
             event: &Event<'_, '_>,
             wheel: &dyn Fn(f32, f32) -> Option<ScrollDelta>,
-            output: &mut Vec<PlatformInput>,
+            output: &mut Assembled,
         ) {
             let motion = event.motion;
             let Some(pointer) = motion.pointers.first() else {
@@ -823,7 +852,7 @@ pub(crate) mod motion {
                     y: rest.y as f32,
                     ..pointer.axes
                 },
-                history: Vec::new(),
+                history: &[],
             }];
             let at_rest = Motion {
                 source: SOURCE_MOUSE,
@@ -845,10 +874,10 @@ pub(crate) mod motion {
         fn pointer(
             &mut self,
             event: &Event<'_, '_>,
-            pointer: &PointerFacts,
+            pointer: &PointerFacts<'_>,
             touchpad: bool,
             wheel: &dyn Fn(f32, f32) -> Option<ScrollDelta>,
-            output: &mut Vec<PlatformInput>,
+            output: &mut Assembled,
         ) {
             let motion = event.motion;
             let Ok(label) = u64::try_from(pointer.id) else {
@@ -930,7 +959,7 @@ pub(crate) mod motion {
                     decode(&mut self.contacts, &current(ReadingAction::Release(button)))
                 }
                 MotionAction::Move | MotionAction::HoverMove => {
-                    for (time, past) in &pointer.history {
+                    for (time, past) in pointer.history {
                         self.batch
                             .push_coalesced(reading(ReadingAction::Move, *time, past));
                     }
@@ -975,6 +1004,7 @@ pub(crate) mod motion {
                             surface: SURFACE,
                             device,
                             contact,
+                            position: None,
                             phase: None,
                             delta,
                             precision: ScrollPrecision::Unknown,
@@ -992,11 +1022,7 @@ pub(crate) mod motion {
 
         /// Decode a touchpad gesture's fake fingers; `false` when the event is
         /// the touchpad's cursor instead.
-        fn touchpad_gesture(
-            &mut self,
-            event: &Event<'_, '_>,
-            output: &mut Vec<PlatformInput>,
-        ) -> bool {
+        fn touchpad_gesture(&mut self, event: &Event<'_, '_>, output: &mut Assembled) -> bool {
             let motion = event.motion;
             let Some(first) = motion.pointers.first() else {
                 return false;
@@ -1096,13 +1122,19 @@ pub(crate) mod motion {
                     } else {
                         (0.0, 0.0)
                     };
-                    let Ok(delta) = ScrollDelta::try_new(ScrollUnit::Pixels, x, y) else {
+                    let Some(delta) = wheel_step(
+                        Some(owned),
+                        ScrollUnit::Pixels,
+                        WheelAmount::offset(x),
+                        WheelAmount::offset(y),
+                    ) else {
                         return true;
                     };
                     output.extend(self.contacts.scroll(&ContactScroll {
                         surface: SURFACE,
                         device: event.device,
                         contact: cursor,
+                        position: None,
                         phase: Some(owned),
                         delta,
                         precision: ScrollPrecision::Precise,
@@ -1118,7 +1150,7 @@ pub(crate) mod motion {
 
         /// The touchpad cursor a scroll starts from, placed where it last hovered
         /// when its contact is no longer open.
-        fn cursor(&mut self, event: &Event<'_, '_>, first: &PointerFacts) -> NativeContact {
+        fn cursor(&mut self, event: &Event<'_, '_>, first: &PointerFacts<'_>) -> NativeContact {
             let motion = event.motion;
             let cursor = self.cursors.get(&motion.device).copied().unwrap_or(Cursor {
                 contact: NativeContact(0),
@@ -1364,11 +1396,11 @@ pub(crate) mod scroll {
                 ),
             };
             wheel_step(
+                None,
                 unit,
                 WheelAmount::content(horizontal),
                 WheelAmount::content(vertical),
             )
-            .ok()
         }
     }
 
@@ -1451,18 +1483,22 @@ use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState};
 use flui_platform::{EventTime, input::keyboard::Modifiers as OwnedModifiers};
 #[cfg(target_os = "android")]
 use keyboard_types::{Modifiers, NamedKey as UpstreamNamedKey};
+#[cfg(target_os = "android")]
+use smallvec::SmallVec;
 
 #[cfg(target_os = "android")]
 use crate::{
-    input::assembly::NativeCancel,
+    input::assembly::{Assembled, ContactRegistry, NativeCancel, NativeClock},
     input::keys::adapter,
-    owner::android::{ActivityInput, AndroidLoop},
+    owner::android::ActivityInput,
     version::gate::android::AndroidApi,
 };
 #[cfg(target_os = "android")]
 use flui_foundation::geometry::DevicePixelRatio;
 #[cfg(target_os = "android")]
 use flui_platform::PlatformInput;
+#[cfg(target_os = "android")]
+use flui_platform::input::capabilities::PointerKindSet;
 #[cfg(target_os = "android")]
 use motion::{
     AndroidMotion, Axes, DeviceCapabilities, DeviceDiscovery, Motion, MotionAction, PointerFacts,
@@ -1605,6 +1641,10 @@ pub(crate) struct AndroidInput {
 
 #[cfg(target_os = "android")]
 impl ActivityInput for AndroidInput {
+    fn devices_present(&self) -> PointerKindSet {
+        self.state.lock().motion.devices_present()
+    }
+
     /// The first `MotionEvent` of the process is logged at `info`
     /// (`FIRST_MOTION_SEEN`), every later one at `debug`.
     fn motion(
@@ -1612,7 +1652,7 @@ impl ActivityInput for AndroidInput {
         app: &android_activity::AndroidApp,
         event: &android_activity::input::MotionEvent<'_>,
         scale: DevicePixelRatio,
-    ) -> Vec<PlatformInput> {
+    ) -> Assembled {
         /// Whether any `MotionEvent` has reached the input in this process.
         static FIRST_MOTION_SEEN: AtomicBool = AtomicBool::new(false);
 
@@ -1678,21 +1718,22 @@ impl ActivityInput for AndroidInput {
         event: &android_activity::input::KeyEvent<'_>,
         composing: bool,
     ) -> Option<PlatformInput> {
-        convert_key_event(app, event, composing, &mut self.held_keys.lock())
+        let time = self.state.lock().motion.event_time(event.event_time())?;
+        convert_key_event(app, event, composing, time, &mut self.held_keys.lock())
     }
 
-    fn finish_drain(&self) -> Vec<PlatformInput> {
+    fn finish_drain(&self) -> Assembled {
         self.state.lock().finish_drain()
     }
 
-    fn focus_lost(&self) -> Vec<PlatformInput> {
+    fn focus_lost(&self) -> Assembled {
         // An accent pending when the window lost focus does not wait for the
         // first key after it comes back.
         self.held_keys.lock().dead_keys.interrupt();
         self.state.lock().cancel_contacts(NativeCancel::FocusLost)
     }
 
-    fn capture_lost(&self) -> Vec<PlatformInput> {
+    fn capture_lost(&self) -> Assembled {
         self.state.lock().cancel_contacts(NativeCancel::CaptureLost)
     }
 
@@ -1705,37 +1746,44 @@ impl ActivityInput for AndroidInput {
     }
 }
 
-/// The input position of the Android host's table: the loop answers it.
-#[cfg(target_os = "android")]
-impl crate::host::Input<AndroidLoop> for AndroidLoop {
-    fn keyboard_layout(_: &AndroidLoop) -> String {
-        // Android reports no keyboard layout identifier: empty means unknown.
-        String::new()
-    }
-
-    fn on_keyboard_layout_change(_: &AndroidLoop, callback: Box<dyn FnMut()>) {
-        // Nothing signals a layout change, so the callback is never called.
-        drop(callback);
-    }
-}
-
 /// The translation of the Activity's queue, and the Java device objects its
 /// capability cache compares by identity.
-#[derive(Default)]
 #[cfg(target_os = "android")]
 struct AndroidInputState {
     motion: AndroidMotion,
     devices: FxHashMap<i32, CachedDevice>,
+    /// The batched samples of the event being read. Kept from one event to
+    /// the next for its buffer.
+    history: Vec<(EventTime, Axes)>,
+}
+
+#[cfg(target_os = "android")]
+impl Default for AndroidInputState {
+    fn default() -> Self {
+        Self {
+            motion: AndroidMotion::with_registry(ContactRegistry::new(uptime_clock())),
+            devices: FxHashMap::default(),
+            history: Vec::new(),
+        }
+    }
+}
+
+/// `CLOCK_MONOTONIC`, which the OS stamps input on (`System.nanoTime` and
+/// `SystemClock.uptimeMillis` read it), placed on the event timeline.
+#[cfg(target_os = "android")]
+fn uptime_clock() -> NativeClock {
+    let uptime = u64::try_from(crate::owner::android::frame_clock::monotonic_nanos()).unwrap_or(0);
+    NativeClock::anchored(std::time::Duration::from_nanos(uptime), None)
 }
 
 #[cfg(target_os = "android")]
 impl AndroidInputState {
-    fn cancel_contacts(&mut self, reason: NativeCancel) -> Vec<PlatformInput> {
+    fn cancel_contacts(&mut self, reason: NativeCancel) -> Assembled {
         self.motion.cancel_contacts(reason)
     }
 
     /// What the translation held that is due by the end of this drain.
-    fn finish_drain(&mut self) -> Vec<PlatformInput> {
+    fn finish_drain(&mut self) -> Assembled {
         self.motion.finish_drain(web_time::Instant::now())
     }
 
@@ -1749,7 +1797,7 @@ impl AndroidInputState {
         scale_factor: DevicePixelRatio,
         scroll_policy: scroll::AxisPolicy,
         reading: DeviceReading,
-    ) -> Vec<PlatformInput> {
+    ) -> Assembled {
         let id = event.device_id();
         let discovery = match reading {
             DeviceReading::Present { cached, replaced } => {
@@ -1766,21 +1814,25 @@ impl AndroidInputState {
             }
             DeviceReading::Unavailable => DeviceDiscovery::Unavailable,
         };
-        let pointers: Vec<PointerFacts> = event
+        // Every pointer's batched samples, one pointer after the other: each
+        // has the event's own number of them, at the same times, so what is
+        // left out for its time is left out of all.
+        self.history.clear();
+        for pointer in event.pointers() {
+            self.history.extend(pointer.history().filter_map(|past| {
+                let time = self.motion.event_time(past.event_time())?;
+                Some((time, axes(&|axis| past.axis_value(axis))))
+            }));
+        }
+        let samples = self.history.len() / event.pointer_count().max(1);
+        let pointers: SmallVec<[PointerFacts<'_>; 4]> = event
             .pointers()
-            .map(|pointer| PointerFacts {
+            .enumerate()
+            .map(|(index, pointer)| PointerFacts {
                 id: pointer.pointer_id(),
                 tool: tool(pointer.tool_type()),
                 axes: axes(&|axis| pointer.axis_value(axis)),
-                history: pointer
-                    .history()
-                    .filter_map(|past| {
-                        let time = u64::try_from(past.event_time())
-                            .ok()
-                            .map(EventTime::from_nanos)?;
-                        Some((time, axes(&|axis| past.axis_value(axis))))
-                    })
-                    .collect(),
+                history: &self.history[index * samples..][..samples],
             })
             .collect();
         let motion = Motion {
@@ -1792,9 +1844,7 @@ impl AndroidInputState {
             buttons: event.button_state().0,
             canceled: event.flags().0 & FLAG_CANCELED != 0,
             modifiers: owned_modifiers(event.meta_state()),
-            time: u64::try_from(event.event_time())
-                .ok()
-                .map(EventTime::from_nanos),
+            time: self.motion.event_time(event.event_time()),
             pointers: &pointers,
         };
         // The accepted activity-context policy already projects native
@@ -1881,13 +1931,15 @@ fn owned_modifiers(meta: android_activity::input::MetaState) -> OwnedModifiers {
 /// Convert an Android `KeyEvent` to a `PlatformInput`. `composing` is whether
 /// the input method composes now: a key it passed on during a composition is
 /// still its own ([`keys::key_composition`]) and feeds no dead-key
-/// composition; `held` holds the accent a hardware dead key left pending and
-/// the key each held key was pressed as.
+/// composition; `time` is the event's own on the event timeline; `held` holds the
+/// accent a hardware dead key left pending and the key each held key was pressed
+/// as.
 #[cfg(target_os = "android")]
 fn convert_key_event(
     app: &android_activity::AndroidApp,
     event: &android_activity::input::KeyEvent<'_>,
     composing: bool,
+    time: EventTime,
     held: &mut HeldKeys,
 ) -> Option<PlatformInput> {
     let HeldKeys {
@@ -1907,14 +1959,15 @@ fn convert_key_event(
 
     // Keycode implements Into<u32> via num_enum::IntoPrimitive
     let keycode_i32 = i32::try_from(u32::from(event.key_code())).ok()?;
-    let code = ui_events::keyboard::android::keycode_to_code(keycode_i32);
+    let code = keys::physical_key(event.scan_code(), || {
+        adapter::code(ui_events::keyboard::android::keycode_to_code(keycode_i32))
+    });
     let named_key = match ui_events::keyboard::android::keycode_to_named_key(keycode_i32) {
         UpstreamNamedKey::Unidentified => keys::unnamed_key(keycode_i32)
             .and_then(|named| named.as_str().parse().ok())
             .unwrap_or(UpstreamNamedKey::Unidentified),
         named => named,
     };
-    let location = ui_events::keyboard::android::keycode_to_location(keycode_i32);
     let modifiers = convert_meta_state(event.meta_state());
     let chord = modifiers.intersects(Modifiers::CONTROL | Modifiers::META);
     if composing || (typing && chord) {
@@ -1944,9 +1997,8 @@ fn convert_key_event(
         Key::Named(named)
     };
 
-    let time = EventTime::from_nanos(u64::try_from(event.event_time()).ok()?);
-    let event = KeyEvent::new(state, key, adapter::code(code), time)
-        .with_location(adapter::location(location))
+    let event = KeyEvent::new(state, key, code, time)
+        .with_location(crate::input::keys::location_for_code(code))
         .with_modifiers(adapter::modifiers(modifiers))
         .with_composition(keys::key_composition(composing));
     Some(PlatformInput::Keyboard(

@@ -681,3 +681,47 @@ pub(crate) mod event_context {
         assert_eq!(probe.value(), Ok(0));
     }
 }
+
+/// A rebuild that takes the claims away fails on the captures of the scroll claim, so the error
+/// view stands in and the element unmounts. The captures of the pan-zoom claim panic there too,
+/// and the smart zoom claim is released all the same.
+pub(crate) fn a_capture_that_panics_when_dropped_leaves_no_other_claim_registered() {
+    use flui_interaction::pointer::EventPropagation;
+
+    struct PanicsOnDrop(&'static str);
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("{}", self.0);
+        }
+    }
+
+    let (scroll, pan_zoom) = (PanicsOnDrop("scroll"), PanicsOnDrop("pan-zoom"));
+    let smart_zoom = Rc::new(());
+    let registered = Rc::downgrade(&smart_zoom);
+    let mut t = mount(
+        Listener::new()
+            .on_scroll_claim(move |_| {
+                let _held = &scroll;
+                EventPropagation::Continue
+            })
+            .on_pointer_pan_zoom_claim(move |_| {
+                let _held = &pan_zoom;
+                EventPropagation::Continue
+            })
+            .on_smart_zoom_claim(move |_| {
+                drop(Rc::clone(&smart_zoom));
+                EventPropagation::Continue
+            }),
+        Size::new(40.0, 40.0),
+    );
+    assert!(registered.upgrade().is_some());
+
+    t.replace_root(Constrain::tight(Size::new(40.0, 40.0)).child(Listener::new()));
+    assert!(
+        !t.frame()
+            .render_all::<flui_objects::RenderErrorBox>()
+            .is_empty(),
+        "the rebuild failed"
+    );
+    assert!(registered.upgrade().is_none(), "the lane let the claim go");
+}

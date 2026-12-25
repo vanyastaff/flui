@@ -11,6 +11,9 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::{
     self, WpFractionalScaleManagerV1,
 };
+use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::{
+    self, ZwpIdleInhibitManagerV1,
+};
 use wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporter};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::{self, XdgActivationV1};
@@ -19,7 +22,9 @@ use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1:
 };
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2::{self, ZxdgExporterV2};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 
+use super::toplevel_icons::IconSizes;
 use super::{
     LiveOutputs, OutputName, PresentationClock, PresentationTime, WaylandClipboard, WaylandInput,
 };
@@ -55,6 +60,10 @@ const EXPORTER_VERSION: u32 = 1;
 const PRESENTATION_VERSION: u32 = 1;
 /// `xdg_activation_v1` has one version.
 const ACTIVATION_VERSION: u32 = 1;
+/// `zwp_idle_inhibit_manager_v1` has one version.
+const IDLE_INHIBIT_VERSION: u32 = 1;
+/// `xdg_toplevel_icon_manager_v1` has one version.
+const TOPLEVEL_ICON_VERSION: u32 = 1;
 
 /// What the owner's event queue dispatches into: the globals the loop
 /// binds itself. The window feature implements the dispatch of a window's
@@ -62,9 +71,7 @@ const ACTIVATION_VERSION: u32 = 1;
 /// callbacks) on it, recording into the window's own state.
 pub(crate) struct WaylandState {
     /// Every output the compositor announced, bound so that a surface's
-    /// `enter` names it by its global.
-    pub(super) outputs: Vec<(OutputName, WlOutput)>,
-    /// The same outputs, as the windows read them.
+    /// `enter` names it by its global, as the windows read them too.
     pub(super) live: LiveOutputs,
     /// The seats' input, offered every global the loop does not bind.
     pub(crate) input: Rc<dyn WaylandInput>,
@@ -93,6 +100,8 @@ pub(super) struct LoopGlobals {
     pub(super) exporter: Option<ZxdgExporterV2>,
     pub(super) presentation: Option<PresentationTime>,
     pub(super) activation: Option<XdgActivationV1>,
+    pub(super) icons: Option<(XdgToplevelIconManagerV1, IconSizes)>,
+    pub(super) idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
 }
 
 impl LoopGlobals {
@@ -172,6 +181,13 @@ impl LoopGlobals {
                 global(ACTIVATION_VERSION),
                 queue,
             );
+        } else if interface == ZwpIdleInhibitManagerV1::interface().name {
+            first(
+                &mut self.idle_inhibit,
+                registry,
+                global(IDLE_INHIBIT_VERSION),
+                queue,
+            );
         } else if interface == WpPresentation::interface().name && self.presentation.is_none() {
             let clock = PresentationClock::default();
             let manager = registry.bind::<WpPresentation, PresentationClock, WaylandState>(
@@ -181,6 +197,15 @@ impl LoopGlobals {
                 clock.clone(),
             );
             self.presentation = Some(PresentationTime { manager, clock });
+        } else if interface == XdgToplevelIconManagerV1::interface().name && self.icons.is_none() {
+            let sizes = IconSizes::default();
+            let manager = registry.bind::<XdgToplevelIconManagerV1, IconSizes, WaylandState>(
+                name,
+                version.min(TOPLEVEL_ICON_VERSION),
+                queue,
+                sizes.clone(),
+            );
+            self.icons = Some((manager, sizes));
         }
     }
 }
@@ -210,10 +235,10 @@ impl WaylandState {
         queue: &QueueHandle<Self>,
     ) {
         let name = OutputName::new(name);
-        if self.outputs.iter().any(|(bound, _)| *bound == name) {
+        if self.live.contains(name) {
             return;
         }
-        if self.outputs.len() >= MAX_OUTPUTS {
+        if self.live.len() >= MAX_OUTPUTS {
             tracing::debug!(?name, "a Wayland output past {MAX_OUTPUTS} was not bound");
             return;
         }
@@ -223,20 +248,16 @@ impl WaylandState {
             queue,
             name,
         );
-        self.live.add(name);
-        self.outputs.push((name, output));
+        self.live.add(name, output);
     }
 
     fn remove_output(&mut self, name: u32) {
-        let name = OutputName::new(name);
-        self.live.remove(name);
-        if let Some(index) = self.outputs.iter().position(|(bound, _)| *bound == name) {
-            let (_, output) = self.outputs.remove(index);
-            // `release` exists from version 3; below it the proxy is just
-            // dropped.
-            if output.version() >= 3 {
-                output.release();
-            }
+        // `release` exists from version 3; below it the proxy is just
+        // dropped.
+        if let Some(output) = self.live.remove(OutputName::new(name))
+            && output.version() >= 3
+        {
+            output.release();
         }
     }
 }
@@ -410,6 +431,19 @@ impl Dispatch<XdgActivationV1, ()> for WaylandState {
     ) {
         // The activation global has no events; its tokens are the
         // windows'.
+    }
+}
+
+impl Dispatch<ZwpIdleInhibitManagerV1, ()> for WaylandState {
+    fn event(
+        _: &mut Self,
+        _: &ZwpIdleInhibitManagerV1,
+        _: zwp_idle_inhibit_manager_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The manager has no events.
     }
 }
 

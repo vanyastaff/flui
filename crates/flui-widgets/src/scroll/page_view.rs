@@ -65,8 +65,9 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_animation::{SharedCurve, curves};
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
-use flui_foundation::{ChangeNotifier, Listenable};
+use flui_foundation::{ChangeNotifier, Listenable, MutatedDuringBuild};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_rendering::view::{CacheExtentStyle, DimensionChangePolicy, ScrollPosition};
 use flui_scheduler::PostFrameHandle;
@@ -87,9 +88,9 @@ use crate::scroll::{
     PageSnap, ScrollController, ScrollMetrics, Scrollable, SliverFillViewport,
     SliverFractionalPadding, Viewport, ViewportFraction,
 };
-use crate::support::{ValueCallback, value_callback};
 use crate::{Action, ActionOutcome, Actions, GestureAlternatives, Intent};
 use flui_view::environment::MediaQuery;
+use flui_view::handler::{ValueCallback, value_callback};
 
 // ============================================================================
 // PageController
@@ -139,6 +140,7 @@ impl Drop for PageCountAttachment {
 }
 
 impl Default for PageController {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -251,21 +253,27 @@ impl PageController {
     ///   chain that stops the run driving it, clamped to the extents, and
     ///   refused, like [`animate_to_page`](Self::animate_to_page), while the
     ///   pager's runtime builds.
-    pub fn jump_to_page(&self, page: usize) {
+    ///
+    /// # Errors
+    ///
+    /// [`MutatedDuringBuild`] while the pager's UI runtime is building: the
+    /// position does not move (ADR-0074 §5.2).
+    pub fn jump_to_page(&self, page: usize) -> Result<(), MutatedDuringBuild> {
         let page_f = page as f64;
         let position = self.scroll.position();
         if position.set_cached_page_while_collapsed(page_f) {
-            return;
+            return Ok(());
         }
         if position.has_applied_viewport_dimension() {
             let metrics = ScrollMetrics::from(&position);
             let pixels = metrics.pixels_from_page(self.viewport_fraction(), page_f);
-            let _ = self.scroll.jump_to(pixels);
+            self.scroll.jump_to(pixels)
         } else {
             position.set_dimension_policy(DimensionChangePolicy::KeepFractionalPage {
                 viewport_fraction: self.viewport_fraction(),
                 initial_page: Some(page_f),
             });
+            Ok(())
         }
     }
 
@@ -286,50 +294,103 @@ impl PageController {
     /// last/first real page instead of overshooting past it — see
     /// [`next_page`](Self::next_page)/[`previous_page`](Self::previous_page)'s
     /// docs for the resulting end-of-range behavior.
-    pub fn animate_to_page(&self, page: usize, duration: Duration, curve: SharedCurve) {
+    ///
+    /// # Errors
+    ///
+    /// [`MutatedDuringBuild`] while the pager's UI runtime is building: the
+    /// position does not move (ADR-0074 §5.2).
+    pub fn animate_to_page(
+        &self,
+        page: usize,
+        duration: Duration,
+        curve: SharedCurve,
+    ) -> Result<(), MutatedDuringBuild> {
         let page_f = page as f64;
         let position = self.scroll.position();
         if position.set_cached_page_while_collapsed(page_f) {
-            return;
+            return Ok(());
         }
         if position.has_applied_viewport_dimension() {
             let metrics = ScrollMetrics::from(&position);
             let pixels = metrics.pixels_from_page(self.viewport_fraction(), page_f);
-            let _ = self.scroll.animate_to(pixels, duration, curve);
+            self.scroll.animate_to(pixels, duration, curve)
         } else {
             position.set_dimension_policy(DimensionChangePolicy::KeepFractionalPage {
                 viewport_fraction: self.viewport_fraction(),
                 initial_page: Some(page_f),
             });
+            Ok(())
         }
     }
 
-    /// Animates forward to the next whole page from the current fractional
-    /// page, rounded (`page().round() + 1`). A no-op before the first layout
-    /// — there is no current [`page`](Self::page) to round from yet.
+    /// Animates forward one page, from the page the pager is on its way to
+    /// or, at rest, from the one it shows: two calls in a row turn two pages.
+    /// A no-op before the first layout, when there is no page to turn from
+    /// yet.
     ///
     /// The requested page is not clamped to the attached pager's last page.
     /// Past it, [`animate_to_page`](Self::animate_to_page)'s delegated
     /// [`ScrollController::animate_to`] clamps the resulting pixel target to
     /// `max_scroll_extent`, so the run visibly stops AT the last page instead
     /// of scrolling past it.
-    pub fn next_page(&self, duration: Duration, curve: SharedCurve) {
-        let Some(page) = self.page() else { return };
-        self.animate_to_page((page.round() + 1.0).max(0.0) as usize, duration, curve);
+    ///
+    /// # Errors
+    ///
+    /// As [`animate_to_page`](Self::animate_to_page).
+    pub fn next_page(
+        &self,
+        duration: Duration,
+        curve: SharedCurve,
+    ) -> Result<(), MutatedDuringBuild> {
+        let Some(page) = self.heading_page(self.page_count()) else {
+            return Ok(());
+        };
+        self.animate_to_page((page.round() + 1.0).max(0.0) as usize, duration, curve)
     }
 
-    /// Animates backward to the previous whole page (`page().round() - 1`),
-    /// saturating at page `0` rather than underflowing. From the end of an
-    /// unpadded pager's range it skips the pages whose offset is that same
-    /// end, as [`PageIntent::Previous`] does, so the turn moves the pager. A
-    /// no-op before the first layout.
-    pub fn previous_page(&self, duration: Duration, curve: SharedCurve) {
+    /// Animates backward one page, from the page the pager is on its way to
+    /// or, at rest, from the one it shows, saturating at page `0`. From the
+    /// end of an unpadded pager's range it skips the pages whose offset is
+    /// that same end, as [`PageIntent::Previous`] does, so the turn moves the
+    /// pager. A no-op before the first layout.
+    ///
+    /// # Errors
+    ///
+    /// As [`animate_to_page`](Self::animate_to_page).
+    pub fn previous_page(
+        &self,
+        duration: Duration,
+        curve: SharedCurve,
+    ) -> Result<(), MutatedDuringBuild> {
         if self.page().is_none() {
-            return;
+            return Ok(());
         }
         let pages = self.page_count().unwrap_or(0);
         let page = turn_target(self, pages, PageIntent::Previous).unwrap_or(0);
-        self.animate_to_page(page, duration, curve);
+        self.animate_to_page(page, duration, curve)
+    }
+
+    /// The fractional page the pager is on its way to: where a turn under way
+    /// ends, or else [`page`](Self::page).
+    fn heading_page(&self, page_count: Option<usize>) -> Option<f64> {
+        let position = self.scroll.position();
+        if !position.has_applied_viewport_dimension() || position.cached_page().is_some() {
+            return self.page();
+        }
+        let mut metrics = ScrollMetrics::from(&position);
+        metrics.pixels = self.scroll.heading();
+        Some(current_page(&metrics, self.viewport_fraction(), page_count))
+    }
+
+    /// Turns to `page` as a tap, a key or an assistive action does: over
+    /// [`TURN`], or at once under reduced motion.
+    pub(super) fn turn_to(&self, page: usize, reduced_motion: bool) -> ActionOutcome {
+        let turned = if reduced_motion {
+            self.jump_to_page(page)
+        } else {
+            self.animate_to_page(page, TURN, SharedCurve::new(curves::EASE_IN_OUT))
+        };
+        ActionOutcome::performed_if(turned.is_ok())
     }
 
     /// The shared [`ScrollPosition`] backing this controller.
@@ -363,8 +424,9 @@ const TURN: Duration = Duration::from_millis(300);
 ///
 /// The pager answers it for everything inside it: the commands of its
 /// [`GestureAlternatives`] name it. A turn animates over 300 ms, and lands at
-/// once under reduced motion. At the first or the last page the turn past it
-/// is not performed.
+/// once under reduced motion. A second turn during the first goes on from the
+/// page the first one goes to. What can be turned to follows the page showing: at the first or the last page
+/// the turn past it is not performed, and a turn off that page can be turned back once the next page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[expect(
     clippy::exhaustive_enums,
@@ -410,15 +472,34 @@ fn current_page(metrics: &ScrollMetrics, viewport_fraction: f64, page_count: Opt
     }
 }
 
-/// The page `intent` turns to from the one `controller` shows among `pages`,
+/// The page `intent` turns to among `pages` from the one `controller` is on its way to or shows,
 /// if there is one.
 ///
 /// A turn back from the end of the range skips the pages at that end
 /// ([`ScrollMetrics::at_the_end`]),
 /// which share the end's offset with the last page: turning to one would not
 /// move the pager.
-fn turn_target(controller: &PageController, pages: usize, intent: PageIntent) -> Option<usize> {
-    let current = controller.page()?.round();
+pub(super) fn turn_target(
+    controller: &PageController,
+    pages: usize,
+    intent: PageIntent,
+) -> Option<usize> {
+    page_beside(
+        controller,
+        controller.heading_page(Some(pages))?,
+        pages,
+        intent,
+    )
+}
+
+/// The page `intent` turns to among `pages` from `current`, if there is one.
+fn page_beside(
+    controller: &PageController,
+    current: f64,
+    pages: usize,
+    intent: PageIntent,
+) -> Option<usize> {
+    let current = current.round();
     if !current.is_finite() {
         return None;
     }
@@ -439,26 +520,36 @@ fn turn_target(controller: &PageController, pages: usize, intent: PageIntent) ->
     }
 }
 
-/// Whether a turn to the previous page, and to the next, is possible.
+/// Whether `intent` leads on from the page `controller` shows among `pages`. What is offered follows the
+/// page shown, which changes only as the position notifies, and not the page a turn goes to: a turn
+/// that is stopped before it moved tells nobody.
+fn is_offered(controller: &PageController, pages: usize, intent: PageIntent) -> bool {
+    controller
+        .page()
+        .and_then(|shown| page_beside(controller, shown, pages, intent))
+        .is_some()
+}
+
+/// Whether a turn to the previous page, and to the next, is offered.
 fn possible_turns(controller: &PageController, pages: usize) -> (bool, bool) {
     (
-        turn_target(controller, pages, PageIntent::Previous).is_some(),
-        turn_target(controller, pages, PageIntent::Next).is_some(),
+        is_offered(controller, pages, PageIntent::Previous),
+        is_offered(controller, pages, PageIntent::Next),
     )
 }
 
 impl PageAction {
-    /// The page `intent` turns to from the one showing, if there is one.
+    /// The page `intent` turns to, if there is one: [`turn_target`].
     fn target(&self, intent: PageIntent) -> Option<usize> {
         turn_target(&self.controller, self.pages.get(), intent)
     }
 }
 
 impl Action<PageIntent> for PageAction {
-    /// Past either end the intent is not enabled, so a key there bubbles on
+    /// Past either end of the pages, by the page showing, the intent is not enabled, so a key there bubbles on
     /// and assistive technology is not offered the turn.
     fn is_enabled(&self, intent: &PageIntent) -> bool {
-        self.target(*intent).is_some()
+        is_offered(&self.controller, self.pages.get(), *intent)
     }
 
     fn enablement_changes(&self) -> Option<ChangeNotifier> {
@@ -469,13 +560,7 @@ impl Action<PageIntent> for PageAction {
         let Some(page) = self.target(*intent) else {
             return ActionOutcome::NotPerformed;
         };
-        if self.reduced_motion {
-            self.controller.jump_to_page(page);
-        } else {
-            self.controller
-                .animate_to_page(page, TURN, SharedCurve::new(curves::EASE_IN_OUT));
-        }
-        ActionOutcome::Performed
+        self.controller.turn_to(page, self.reduced_motion)
     }
 }
 
@@ -537,6 +622,8 @@ pub struct PageView {
     pad_ends: bool,
     children: Vec<BoxedView>,
     alternatives: GestureAlternatives,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl PageView {
@@ -544,6 +631,7 @@ impl PageView {
     /// without a swipe through `alternatives`, whose commands name
     /// [`PageIntent`] or an intent the surroundings answer. By default [`PageView::cache_extent`] keeps no
     /// neighbouring pages laid out.
+    #[track_caller]
     pub fn new(alternatives: GestureAlternatives, children: impl ViewSeq) -> Self {
         Self {
             alternatives,
@@ -555,6 +643,7 @@ impl PageView {
             autofocus: false,
             pad_ends: true,
             children: super::sliver_list::wrap_in_repaint_boundaries(children.into_boxed_vec()),
+            site: CreationSite::here(),
         }
     }
 
@@ -592,6 +681,7 @@ impl PageView {
     /// delivered after the following frame. See the module docs for why the
     /// report is not synchronous.
     #[must_use]
+    #[track_caller]
     pub fn on_page_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, usize) -> R + 'static,

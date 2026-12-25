@@ -19,7 +19,12 @@ use flui_animation::{
     Animation, AnimationController, AnimationStatus, AnimationSwitch, CurvedAnimation,
     ProxyAnimation, RepeatMode, ReverseAnimation, Tween, TweenAnimation, Vsync, curves,
 };
-use flui_foundation::Listenable;
+use flui_foundation::{ChangeNotifier, Listenable};
+
+static_assertions::assert_not_impl_any!(AnimationController: Send, Sync);
+static_assertions::assert_not_impl_any!(flui_animation::AnimationRunFuture: Send, Sync);
+static_assertions::assert_not_impl_any!(Vsync: Send, Sync);
+static_assertions::assert_not_impl_any!(ChangeNotifier: Send, Sync);
 
 #[test]
 fn vsync_admission_contract() {

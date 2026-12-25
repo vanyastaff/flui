@@ -9,7 +9,7 @@ use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use flui_sdk::animation::{AnimationStatus, Curve, SharedCurve, curves};
-use flui_sdk::foundation::Subscription;
+use flui_sdk::foundation::{CreationSite, Subscription};
 use flui_sdk::geometry::Rect;
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::paint::Clip;
@@ -22,9 +22,9 @@ use flui_sdk::view::{BoxedView, RebuildHandle, RebuildReason, ViewExt};
 use flui_sdk::widgets::__private::{AnchoredBox, FlightSeat, SeatClaim, SeatHold};
 use flui_sdk::widgets::prelude::BoxFit;
 use flui_sdk::widgets::{
-    ExcludeSemantics, FittedBox, IgnorePointer, LayoutBuilder, Offstage, Opacity, PageHandle,
-    PageTransitionBuilder, PopupRoute, Positioned, RouteAnimation, RouteResultError, Semantics,
-    SizedBox, Stack,
+    ActionOutcome, ExcludeSemantics, FittedBox, IgnorePointer, LayoutBuilder, Offstage, Opacity,
+    PageHandle, PageTransitionBuilder, PopupRoute, Positioned, RouteAnimation, RouteResultError,
+    Semantics, SizedBox, Stack,
 };
 
 use crate::ink_well::InkWell;
@@ -87,21 +87,22 @@ fn interval(t: f64, start: f64, end: f64) -> f64 {
 /// the closed content, for a container that is not [`tappable`](OpenContainer::tappable).
 #[derive(Clone)]
 pub struct OpenAction {
-    open: Rc<dyn Fn()>,
+    /// Answers whether the page began to open.
+    open: Rc<dyn Fn() -> bool>,
 }
 
 impl OpenAction {
     /// Open the page. Does nothing while it is already open, or when the
     /// container is on no route or has not been laid out.
     pub fn open(&self) {
-        (self.open)();
+        let _ = (self.open)();
     }
 
     /// An action that opens nothing: what the closed copy inside the morph
     /// holds.
     fn inert() -> Self {
         Self {
-            open: Rc::new(|| {}),
+            open: Rc::new(|| false),
         }
     }
 }
@@ -267,6 +268,7 @@ pub struct OpenContainer<T> {
     tappable: bool,
     semantic_label: Option<String>,
     on_closed: Option<ClosedCallback<T>>,
+    site: CreationSite,
 }
 
 impl<T> Clone for OpenContainer<T> {
@@ -286,6 +288,7 @@ impl<T> Clone for OpenContainer<T> {
             tappable: self.tappable,
             semantic_label: self.semantic_label.clone(),
             on_closed: self.on_closed.clone(),
+            site: self.site,
         }
     }
 }
@@ -307,6 +310,7 @@ impl<T: 'static> OpenContainer<T> {
     /// [`OpenAction`]; `open` is built as the page and gets a [`CloseAction`]
     /// for the result type `T`.
     #[must_use]
+    #[track_caller]
     pub fn new<CV, OV>(
         closed: impl Fn(&dyn BuildContext, &OpenAction) -> CV + 'static,
         open: impl Fn(&dyn BuildContext, &CloseAction<T>) -> OV + 'static,
@@ -330,6 +334,7 @@ impl<T: 'static> OpenContainer<T> {
             tappable: true,
             semantic_label: None,
             on_closed: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -720,20 +725,17 @@ struct Shared<T> {
 }
 
 impl<T: 'static> Shared<T> {
-    /// Push the page; the source freezes once the morph has measured its
-    /// frame. Does nothing while a page is already in the air, or when the
-    /// source has no committed layout to fly from.
-    fn open(&self, page_handle: &PageHandle, look: &Look) {
+    /// Push the page, and answer whether it is on its way; the source freezes once the morph has measured its
+    /// frame. Does nothing while a page is already in the air, when the source has no committed layout to fly
+    /// from, or where the navigator takes no page.
+    fn open(&self, page_handle: &PageHandle, look: &Look) -> bool {
         let in_flight = self
             .flight
             .borrow()
             .as_ref()
             .is_some_and(|flight| !flight.is_landed());
-        if in_flight {
-            return;
-        }
-        if self.seat.size().is_none() {
-            return;
+        if in_flight || self.seat.size().is_none() {
+            return false;
         }
 
         let config = self.config.borrow().clone();
@@ -764,7 +766,7 @@ impl<T: 'static> Shared<T> {
             Err(refused) => {
                 tracing::warn!(%refused, "OpenContainer: the page was not opened");
                 flight.abort();
-                return;
+                return false;
             }
         };
 
@@ -773,7 +775,7 @@ impl<T: 'static> Shared<T> {
             tracing::warn!(
                 "OpenContainer: no async driver on this tree; its result will not be delivered"
             );
-            return;
+            return true;
         };
         flight.watch_result(ResultWatch::Awaited);
         let on_closed = config.on_closed.clone();
@@ -799,6 +801,7 @@ impl<T: 'static> Shared<T> {
             flight.watch_result(ResultWatch::Unwatched);
         }
         *token_slot.borrow_mut() = Some(token);
+        true
     }
 }
 
@@ -820,6 +823,10 @@ impl<T: 'static> View for OpenContainer<T> {
 
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -865,9 +872,9 @@ impl<T: 'static> ViewState<OpenContainer<T>> for OpenContainerState<T> {
         let open_look = look.clone();
         let action = OpenAction {
             open: Rc::new(move || {
-                if let Some(page_handle) = &page_handle {
-                    shared.open(page_handle, &open_look);
-                }
+                page_handle
+                    .as_ref()
+                    .is_some_and(|page_handle| shared.open(page_handle, &open_look))
             }),
         };
 
@@ -885,7 +892,7 @@ impl<T: 'static> ViewState<OpenContainer<T>> for OpenContainerState<T> {
             let on_click = action;
             semantics = semantics
                 .role(SemanticsRole::Button)
-                .on_click(move |_ctx| on_click.open());
+                .on_click(move |_ctx| ActionOutcome::performed_if((on_click.open)()));
         }
         let surface = Material::new()
             .color(look.closed_color)

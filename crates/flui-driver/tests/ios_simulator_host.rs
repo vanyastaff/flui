@@ -27,7 +27,8 @@ const LONG: &str = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
 const GROWING: &str = "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB";
 
 /// A stand-in for `xcrun`: `simctl launch` prints the launch values it was handed and a stray
-/// one, `simctl io` copies the PNG beside it to the path it is given (or writes the screenshots
+/// one, `simctl io` copies the PNG beside it, or the one of the display it is given, to the path it
+/// is given (or writes the screenshots
 /// `LONG` and `GROWING` name), `xcodebuild` floods, `simctl terminate` hangs, and the UDID `GONE`
 /// names no simulator. The bound is 64 MiB, so one byte past it is 67108865.
 const STAND_IN: &str = r#"#!/bin/sh
@@ -44,7 +45,11 @@ case "$3" in
 esac
 case "$1 $2" in
   "simctl launch") printf '%s: 12\n%s\n%s\n%s\n' "$5" "$SIMCTL_CHILD_FLUI_AGENT_TOKEN" "${FLUI_AGENT_TOKEN:-unset}" "${SIMCTL_CHILD_STRAY:-unset}" ;;
-  "simctl io") cp "$here/screen.png" "$6" ;;
+  "simctl io")
+    case "$6" in
+      --display=*) cp "$here/screen-${6#--display=}.png" "$7" ;;
+      *) cp "$here/screen.png" "$6" ;;
+    esac ;;
   "simctl terminate") exec sleep 30 ;;
   "xcodebuild -version") head -c 200000 /dev/zero ;;
 esac
@@ -105,14 +110,14 @@ fn a_screenshot_past_its_bound_is_refused_however_it_got_there() {
     let (_dir, program) = stand_in(&[]);
     let mut xcrun = HostXcrun::at(program);
     let error = xcrun
-        .screenshot(&udid(LONG), Duration::from_secs(30))
+        .screenshot(&udid(LONG), None, Duration::from_secs(30))
         .expect_err("past its bound");
     assert!(
         matches!(&error, Error::Lane { message, .. } if message.contains("67108865 bytes")),
         "{error:?}"
     );
     let error = xcrun
-        .screenshot(&udid(GROWING), Duration::from_secs(30))
+        .screenshot(&udid(GROWING), None, Duration::from_secs(30))
         .expect_err("grew past its bound");
     assert!(
         matches!(&error, Error::Lane { message, .. } if message.contains("grew past the bound")),
@@ -123,14 +128,20 @@ fn a_screenshot_past_its_bound_is_refused_however_it_got_there() {
 #[test]
 fn a_screenshot_is_read_back_from_the_file_simctl_wrote() {
     let png = png_of(2, 1, &[1, 2, 3, 255, 4, 5, 6, 255]);
-    let (_dir, program) = stand_in(&png);
+    let (dir, program) = stand_in(&png);
     let mut xcrun = HostXcrun::at(program);
     let read = xcrun
-        .screenshot(&udid(UDID), Duration::from_secs(10))
+        .screenshot(&udid(UDID), None, Duration::from_secs(10))
         .expect("the screenshot");
     assert_eq!(read, png);
+    let outer = png_of(1, 1, &[7, 8, 9, 255]);
+    std::fs::write(dir.path().join("screen-3.png"), &outer).expect("a second display");
+    let read = xcrun
+        .screenshot(&udid(UDID), Some(3), Duration::from_secs(10))
+        .expect("the screenshot of display 3");
+    assert_eq!(read, outer);
     let error = xcrun
-        .screenshot(&udid(GONE), Duration::from_secs(10))
+        .screenshot(&udid(GONE), None, Duration::from_secs(10))
         .expect_err("no such simulator");
     assert!(
         matches!(&error, Error::Lane { unavailable: true, message, .. } if message.contains("Invalid device")),

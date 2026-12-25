@@ -134,6 +134,7 @@ fn host_tree() -> (
         Some(pipeline.clone()),
         &mut build_owner.element_owner_mut(),
     );
+    build_owner.build_alone(&mut tree, host);
     (tree, build_owner, pipeline, host)
 }
 

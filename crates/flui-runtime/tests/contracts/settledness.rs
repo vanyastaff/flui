@@ -12,6 +12,7 @@ use std::time::Duration;
 use flui_foundation::panic::payload_text;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::{CountingWaker, panicking_waker};
+use flui_foundation::trail::Trail;
 use flui_foundation::{ManualClock, MonotonicClock};
 use flui_platform::PlatformWindow;
 use flui_protocol::method::{WaitFrames, WaitSettled, WaitUntil};
@@ -19,7 +20,7 @@ use flui_protocol::wait::{
     ClearedBy, Condition, FramesParams, SettleScope, SettledParams, UnsettledReason, WaitEnd,
     WaitOutcome, WaitParams,
 };
-use flui_protocol::{locator::Locator, tree::WindowId};
+use flui_protocol::{input::InputCount, input::InputKind, locator::Locator, tree::WindowId};
 use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
 use flui_runtime::owner::{OwnerEffects, OwnerHost, RecoveryState, RuntimeOperation};
 use flui_runtime::presentation::PresentationWindow;
@@ -80,7 +81,41 @@ struct Held(
 
 /// A runtime on `clock` with a still root mounted and no frame run yet, built as a host that
 /// composes its half (`composes`) or not, and the agent window of its presentation.
-fn mounted_runtime(clock: &ManualClock, composes: bool) -> (UiRuntime, Held, AgentWindow) {
+/// The window a serving hook was vended and the driver lease every call goes through
+/// (ADR-0421 §1).
+struct Leased {
+    lease: flui_view::dev_agent::WindowLease,
+    window: AgentWindow,
+}
+
+impl Leased {
+    /// `window`'s driver lease, delivered by one drain of `runtime`.
+    fn open(runtime: &UiRuntime, window: AgentWindow) -> Self {
+        let mut asked = window
+            .lease(flui_protocol::session::ClientRole::Driver)
+            .expect("the inbox has room");
+        let _report = runtime.drain_commands();
+        let lease = asked
+            .try_take()
+            .expect("the drain delivers the lease")
+            .expect("the window admits a driver lease");
+        Self { lease, window }
+    }
+
+    fn id(&self) -> flui_protocol::tree::WindowId {
+        self.window.id()
+    }
+}
+
+impl std::ops::Deref for Leased {
+    type Target = flui_view::dev_agent::WindowLease;
+
+    fn deref(&self) -> &Self::Target {
+        &self.lease
+    }
+}
+
+fn mounted_runtime(clock: &ManualClock, composes: bool) -> (UiRuntime, Held, Leased) {
     mounted_runtime_waking(clock, composes, Arc::new(|| {}))
 }
 
@@ -89,7 +124,7 @@ fn mounted_runtime_waking(
     clock: &ManualClock,
     composes: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> (UiRuntime, Held, AgentWindow) {
+) -> (UiRuntime, Held, Leased) {
     mounted_runtime_built(clock, wake, move |services| {
         if composes {
             services.composes_host_half()
@@ -104,7 +139,7 @@ fn mounted_runtime_built(
     clock: &ManualClock,
     wake: Arc<dyn Fn() + Send + Sync>,
     configure: impl for<'a> FnOnce(RuntimeHostServices<'a>) -> RuntimeHostServices<'a>,
-) -> (UiRuntime, Held, AgentWindow) {
+) -> (UiRuntime, Held, Leased) {
     let fonts = flui_painting::FontCollection::new();
     let services = configure(RuntimeHostServices::new(
         wake,
@@ -121,23 +156,28 @@ fn mounted_runtime_built(
     runtime
         .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
         .expect("the root mounts");
-    let agent = DevAgentHost::attach(AgentWindowSource::dev_agent(), [Box::new(Serving) as _]);
+    let agent = DevAgentHost::attach(
+        AgentWindowSource::dev_agent(),
+        Trail::new(),
+        [Box::new(Serving) as _],
+    );
     let window = agent
         .vend(&runtime, runtime.presentation_id())
         .expect("a serving hook is vended the window");
+    let window = Leased::open(&runtime, window);
     (runtime, Held(agent, platform_window), window)
 }
 
 /// [`mounted_runtime`], run until its half lists nothing.
-fn idle_runtime(clock: &ManualClock, composes: bool) -> (UiRuntime, Held, AgentWindow) {
+fn idle_runtime(clock: &ManualClock, composes: bool) -> (UiRuntime, Held, Leased) {
     run_until_idle(clock, mounted_runtime(clock, composes))
 }
 
 /// Runs `mounted`'s turns at each wake until its half lists nothing.
 fn run_until_idle(
     clock: &ManualClock,
-    mounted: (UiRuntime, Held, AgentWindow),
-) -> (UiRuntime, Held, AgentWindow) {
+    mounted: (UiRuntime, Held, Leased),
+) -> (UiRuntime, Held, Leased) {
     let (mut runtime, held, window) = mounted;
     // Run turns at each wake until nothing is listed, as a host's loop does.
     let mut half = Unsettled::new(clock.now());
@@ -161,11 +201,7 @@ fn run_until_idle(
     (runtime, held, window)
 }
 
-fn wait_until(
-    window: &AgentWindow,
-    condition: Condition,
-    timeout_ms: u64,
-) -> AgentAnswer<WaitOutcome> {
+fn wait_until(window: &Leased, condition: Condition, timeout_ms: u64) -> AgentAnswer<WaitOutcome> {
     window
         .call::<WaitUntil>(WaitParams::new(window.id(), condition).timeout_ms(timeout_ms))
         .expect("the inbox has room")
@@ -277,6 +313,27 @@ fn only_a_complete_half_of_test_causes_ends_a_wait_idle() {
         assert_eq!(outcome.end, WaitEnd::Unsatisfied, "{}", row.name);
         assert_eq!(outcome.scope, scope, "{}", row.name);
     }
+}
+
+/// A wait for input holds out where nothing is left that the application could do: another program
+/// sends it.
+#[test]
+fn a_wait_for_input_is_never_idle() {
+    let clock = ManualClock::new();
+    let (mut runtime, _agent, window) = idle_runtime(&clock, true);
+    let press = Condition::Input(InputCount::new(InputKind::PointerDown, 1));
+    let mut reply = wait_until(&window, press, 50);
+    let _ = runtime.drain_owner_inbox();
+    let nothing = Unsettled::new(clock.now());
+    runtime.answer_settled(clock.now(), HostHalf::Complete(&nothing));
+    assert!(reply.try_take().is_none(), "the wait holds out");
+    clock.advance(Duration::from_millis(50));
+    runtime.answer_settled(clock.now(), HostHalf::Complete(&nothing));
+    let outcome = reply
+        .try_take()
+        .expect("its deadline answers")
+        .expect("an answer");
+    assert_eq!(outcome.end, WaitEnd::Unsatisfied);
 }
 
 /// A runtime whose host composes no half answers its settled waits itself at the end of each
@@ -437,7 +494,10 @@ fn the_headless_host_answers_wait_settled_and_wait_frames_with_both_halves() {
         .pop()
         .expect("the host handed the agent its window");
 
-    let mut settled = window
+    let lease = host
+        .lease(&window, flui_protocol::session::ClientRole::Driver)
+        .expect("the window admits a driver lease");
+    let mut settled = lease
         .call::<WaitSettled>(settled_params(window.id(), 1_000))
         .expect("the inbox has room");
     let outcome = host
@@ -451,7 +511,7 @@ fn the_headless_host_answers_wait_settled_and_wait_frames_with_both_halves() {
     assert_eq!(outcome.end, WaitEnd::Satisfied);
     assert_eq!(outcome.scope, SettleScope::Complete);
 
-    let mut frames = window
+    let mut frames = lease
         .call::<WaitFrames>(frames_params(window.id(), 2, 1_000))
         .expect("the inbox has room");
     let outcome = host
@@ -755,7 +815,7 @@ fn wake_that_panics_while(
 
 /// A `wait.frames` that holds out: every answer pass that puts it back asks the host for the
 /// frames it counts, which wakes the host.
-fn frames_that_hold_out(window: &AgentWindow) -> AgentAnswer<WaitOutcome> {
+fn frames_that_hold_out(window: &Leased) -> AgentAnswer<WaitOutcome> {
     window
         .call::<WaitFrames>(frames_params(window.id(), 1_000, 60_000))
         .expect("the inbox has room")

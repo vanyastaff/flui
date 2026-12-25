@@ -3,6 +3,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_rendering::view::ScrollPosition;
 use flui_view::ViewSeq;
 use flui_view::element::StaticChildren;
@@ -100,6 +101,8 @@ pub struct ListView {
     /// The headers of the list's sections, when their rows stick; only the lazy variants
     /// honour it.
     sticky_rows: Option<Rc<flui_objects::StickyRows>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl ListView {
@@ -109,6 +112,7 @@ impl ListView {
     /// Prefer this constructor when the item count and content are known ahead
     /// of time; use [`ListView::builder`] for large or dynamically-generated
     /// lists.
+    #[track_caller]
     pub fn new(item_extent: f64, children: impl ViewSeq) -> Self {
         Self {
             config: ScrollViewConfig::default(),
@@ -125,6 +129,7 @@ impl ListView {
             empty_label: None,
             placement: None,
             sticky_rows: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -142,6 +147,7 @@ impl ListView {
     /// # Panics
     ///
     /// Panics if `item_extent_estimate` is not finite and positive.
+    #[track_caller]
     pub fn builder<F>(item_count: usize, item_extent_estimate: f64, builder: F) -> Self
     where
         F: Fn(usize) -> Option<BoxedView> + 'static,
@@ -161,6 +167,7 @@ impl ListView {
             empty_label: None,
             placement: None,
             sticky_rows: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -176,6 +183,7 @@ impl ListView {
     ///
     /// A focusable list reaches a row it has not built at the offset the list's index holds for
     /// it: exact once a count of at most the eager limit is laid out.
+    #[track_caller]
     pub fn varied_extent<F>(item_count: usize, extents: impl ItemExtentDelegate, builder: F) -> Self
     where
         F: Fn(usize) -> Option<BoxedView> + 'static,
@@ -339,7 +347,7 @@ impl fmt::Debug for ListView {
                     &self.children_in_boundaries.get().map(|c| c.len()),
                 );
         }
-        s.finish()
+        s.finish_non_exhaustive()
     }
 }
 

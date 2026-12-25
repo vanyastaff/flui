@@ -1,29 +1,23 @@
 //! Splicing a cached [`ChunkRecording`] into a [`DrawSegment`] under an entry
 //! scissor, SDF clip, clip chain, and whole-pixel origin shift (ADR-0306 §2).
 
-use super::capture::{ArenaBases, ChunkRecording, range, with_range};
+use super::capture::{ArenaBases, ChunkRecording};
 use crate::pixel_space::RootRect;
 use crate::record::budget::{BudgetVec, RecordingBudget};
+use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
-    CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ScissorRect, TessellatedBatch,
+    CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ResidentMeshBatch, ResidentMeshDraw,
+    ScissorRect, ShaderFill, TessellatedBatch,
 };
+use crate::record::ink::PixelBox;
 use crate::record::instancing::GlyphInstance;
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift};
-use crate::record::state_stack::ResolvedClip;
-
-/// Whether two SDF clips are the same bits: the clip a recording carries
-/// and the one it is replayed under.
-fn same_clip(a: &ResolvedClip, b: &ResolvedClip) -> bool {
-    a.kind == b.kind
-        && a.rrect.map(f32::to_bits) == b.rrect.map(f32::to_bits)
-        && a.device_to_local.map(f32::to_bits) == b.device_to_local.map(f32::to_bits)
-}
 
 /// The state a recording is spliced under: the scissor, SDF clip and clip
 /// chain the chunk is entered with.
 pub(crate) struct SpliceAmbient<'a> {
     pub(crate) scissor: ScissorRect,
-    pub(crate) clip: ResolvedClip,
+    pub(crate) clip: ClipSlot,
     pub(crate) chain: &'a crate::record::clip_chain::ClipChain,
     /// The whole device pixels the chunk is entered at.
     pub(crate) origin: PixelOrigin,
@@ -45,9 +39,14 @@ impl DrawSegment {
         ambient: &SpliceAmbient<'_>,
         scratch: &mut Vec<usize>,
     ) {
+        debug_assert!(
+            recording.stands_under(ambient.chain),
+            "a chunk is recorded again under a clip its strokes do not stand under"
+        );
         let Self {
             budget: _,
             rect_batch: _,
+            elliptical_rect_batch: _,
             circle_batch: _,
             arc_batch: _,
             shadow_batch: _,
@@ -60,9 +59,12 @@ impl DrawSegment {
             vertices: _,
             indices: _,
             tess_batches: _,
+            resident_mesh_instances: _,
+            resident_mesh_batches: _,
             glyph_batch: _,
             glyph_scissors: _,
             rect_scissors: _,
+            elliptical_rect_scissors: _,
             circle_scissors: _,
             arc_scissors: _,
             shadow_scissors: _,
@@ -71,6 +73,10 @@ impl DrawSegment {
             sweep_gradient_runs: _,
             cached_images: _,
             external_images: _,
+            shader_fills: _,
+            textured_mesh_vertices: _,
+            textured_mesh_indices: _,
+            takes_stripes: _,
             attachment_to_root: _,
             clip_table: _,
             runs: _,
@@ -78,6 +84,7 @@ impl DrawSegment {
         } = &*self;
         let ChunkRecording {
             rects,
+            elliptical_rects,
             circles,
             arcs,
             shadows,
@@ -91,9 +98,13 @@ impl DrawSegment {
             vertices,
             indices,
             tess_batches,
-            first_batch_grew,
+            grown_batch,
+            resident_mesh_instances,
+            resident_mesh_batches,
+            grown_resident_batch,
             glyph_scissors,
             rect_scissors,
+            elliptical_rect_scissors,
             circle_scissors,
             arc_scissors,
             shadow_scissors,
@@ -101,10 +112,15 @@ impl DrawSegment {
             radial_gradient_runs,
             sweep_gradient_runs,
             cached_images,
+            shader_fills,
+            textured_mesh_vertices,
+            textured_mesh_indices,
             runs,
             clip,
+            cut: _,
             origin,
-            glyph_keys: _,
+            farthest: _,
+            glyph_placements: _,
             glyph_extent,
             bytes: _,
         } = recording;
@@ -113,30 +129,62 @@ impl DrawSegment {
         }
         // The u32 offsets an arena's elements hold, refused past u32 as a
         // recording refuses them.
-        let mut offsets = [0_u32; 5];
-        for (slot, (resource, base, added)) in offsets.iter_mut().zip([
+        let mut offsets = [0_u32; 8];
+        for (slot, (resource, base, added, limit)) in offsets.iter_mut().zip([
             (
                 "gradient stops",
                 self.current_gradient_stops.len(),
                 stops.len(),
+                crate::record::batches::GRADIENT_STOPS_PER_SEGMENT,
             ),
             (
                 "gradient mesh vertices",
                 self.gradient_mesh_vertices.len(),
                 mesh_vertices.len(),
+                u32::MAX as usize,
             ),
             (
                 "gradient mesh indices",
                 self.gradient_mesh_indices.len(),
                 mesh_indices.len(),
+                u32::MAX as usize,
             ),
-            ("tessellated vertices", self.vertices.len(), vertices.len()),
-            ("tessellated indices", self.indices.len(), indices.len()),
+            (
+                "tessellated vertices",
+                self.vertices.len(),
+                vertices.len(),
+                u32::MAX as usize,
+            ),
+            (
+                "tessellated indices",
+                self.indices.len(),
+                indices.len(),
+                u32::MAX as usize,
+            ),
+            (
+                "resident mesh instances",
+                self.resident_mesh_instances.len(),
+                resident_mesh_instances.len(),
+                u32::MAX as usize,
+            ),
+            (
+                "textured mesh vertices",
+                self.textured_mesh_vertices.len(),
+                textured_mesh_vertices.len(),
+                u32::MAX as usize,
+            ),
+            (
+                "textured mesh indices",
+                self.textured_mesh_indices.len(),
+                textured_mesh_indices.len(),
+                u32::MAX as usize,
+            ),
         ]) {
             let total = base.saturating_add(added);
-            // The base is at most the total, so a total that fits holds it.
-            let (Ok(base), Ok(_)) = (u32::try_from(base), u32::try_from(total)) else {
-                self.record_limit(resource, total, u32::MAX as usize);
+            // The base is at most the total, so a total within `limit`
+            // (itself at most `u32::MAX`) holds it.
+            let (Ok(base), true) = (u32::try_from(base), total <= limit) else {
+                self.record_limit(resource, total, limit);
                 return;
             };
             *slot = base;
@@ -147,11 +195,14 @@ impl DrawSegment {
             mesh_index_base,
             vertex_base,
             index_base,
+            resident_instance_base,
+            textured_vertex_base,
+            textured_index_base,
         ] = offsets;
-        let reclip = !same_clip(clip, &ambient.clip);
         let entry = ambient.clip;
         let bases = ArenaBases {
             rects: self.rect_batch.instances.len(),
+            elliptical_rects: self.elliptical_rect_batch.instances.len(),
             circles: self.circle_batch.instances.len(),
             arcs: self.arc_batch.instances.len(),
             shadows: self.shadow_batch.instances.len(),
@@ -159,19 +210,35 @@ impl DrawSegment {
             radial_gradients: self.radial_gradient_batch.instances.len(),
             sweep_gradients: self.sweep_gradient_batch.instances.len(),
             tess_batches: self.tess_batches.len(),
+            resident_mesh_batches: self.resident_mesh_batches.len(),
             cached_images: self.cached_images.len(),
             external_images: self.external_images.len(),
+            shader_fills: self.shader_fills.len(),
             glyphs: self.glyph_batch.instances.len(),
         };
 
         // Every device position moves from where the chunk was recorded to
         // where it is entered; scissors and clips are the entry's already.
         let shift = origin.shift_to(ambient.origin);
-        let clip_id = self
-            .clip_table
-            .intern(entry)
-            .expect("BUG: caller ensures segment clip_table has room before splice");
-        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+        // The rest of the draws hold their clip whole, and leave the table as it is.
+        let names_an_entry = !(rects.is_empty()
+            && elliptical_rects.is_empty()
+            && circles.is_empty()
+            && arcs.is_empty()
+            && shadows.is_empty()
+            && linear_gradients.is_empty()
+            && radial_gradients.is_empty()
+            && sweep_gradients.is_empty()
+            && glyphs.is_empty()
+            && cached_images.is_empty());
+        let clip_id = if names_an_entry {
+            self.clip_table
+                .intern(entry)
+                .expect("BUG: caller ensures segment clip_table has room before splice")
+        } else {
+            0
+        };
+        if shift.is_none() && clip_id == 0 && clip.is_none() {
             self.rect_batch
                 .instances
                 .extend_from_slice(&mut self.budget, rects);
@@ -183,7 +250,19 @@ impl DrawSegment {
                     .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
             );
         }
-        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+        if shift.is_none() && clip_id == 0 && clip.is_none() {
+            self.elliptical_rect_batch
+                .instances
+                .extend_from_slice(&mut self.budget, elliptical_rects);
+        } else {
+            self.elliptical_rect_batch.instances.extend(
+                &mut self.budget,
+                elliptical_rects
+                    .iter()
+                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
+            );
+        }
+        if shift.is_none() && clip_id == 0 && clip.is_none() {
             self.circle_batch
                 .instances
                 .extend_from_slice(&mut self.budget, circles);
@@ -195,7 +274,7 @@ impl DrawSegment {
                     .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
             );
         }
-        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+        if shift.is_none() && clip_id == 0 && clip.is_none() {
             self.arc_batch
                 .instances
                 .extend_from_slice(&mut self.budget, arcs);
@@ -206,13 +285,12 @@ impl DrawSegment {
                     .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
             );
         }
-        extend_moved(
+        self.shadow_batch.instances.extend(
             &mut self.budget,
-            &mut self.shadow_batch.instances,
-            shadows,
-            shift,
+            shadows
+                .iter()
+                .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
         );
-        let _ = reclip;
         self.linear_gradient_batch.instances.extend(
             &mut self.budget,
             linear_gradients.iter().map(|&instance| {
@@ -251,19 +329,22 @@ impl DrawSegment {
             }
             _ => None,
         };
+        let placed = |glyph: GlyphInstance| {
+            moved(glyph, shift)
+                .with_stops_after(stop_base)
+                .with_clip_id(clip_id)
+        };
+        let headers_stay = stop_base == 0 || stops.is_empty();
         match &kept {
             None => {
-                if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+                if shift.is_none() && clip_id == 0 && clip.is_none() && headers_stay {
                     self.glyph_batch
                         .instances
                         .extend_from_slice(&mut self.budget, glyphs);
                 } else {
-                    self.glyph_batch.instances.extend(
-                        &mut self.budget,
-                        glyphs
-                            .iter()
-                            .map(|&glyph| moved(glyph, shift).with_clip_id(clip_id)),
-                    );
+                    self.glyph_batch
+                        .instances
+                        .extend(&mut self.budget, glyphs.iter().copied().map(placed));
                 }
             }
             Some(kept) => self.glyph_batch.instances.extend(
@@ -272,7 +353,7 @@ impl DrawSegment {
                     .iter()
                     .zip(kept.windows(2))
                     .filter(|(_, counts)| counts[1] > counts[0])
-                    .map(|(&glyph, _)| moved(glyph, shift).with_clip_id(clip_id)),
+                    .map(|(&glyph, _)| placed(glyph)),
             ),
         }
         self.current_gradient_stops
@@ -289,12 +370,50 @@ impl DrawSegment {
             &mut self.budget,
             indices.iter().map(|&index| index + vertex_base),
         );
+        if headers_stay {
+            extend_moved(
+                &mut self.budget,
+                &mut self.resident_mesh_instances,
+                resident_mesh_instances,
+                shift,
+            );
+        } else {
+            let placed = |&draw: &ResidentMeshDraw| moved(draw, shift).with_stops_after(stop_base);
+            self.resident_mesh_instances
+                .extend(&mut self.budget, resident_mesh_instances.iter().map(placed));
+        }
         self.cached_images.extend(
             &mut self.budget,
             cached_images.iter().map(|draw| CachedImageDraw {
                 scissor: ambient.scissor,
                 instance: moved(draw.instance, shift).with_clip_id(clip_id),
                 ..draw.clone()
+            }),
+        );
+        self.textured_mesh_vertices
+            .extend_from_slice(&mut self.budget, textured_mesh_vertices);
+        self.textured_mesh_indices.extend(
+            &mut self.budget,
+            (textured_mesh_indices.iter()).map(|&index| index + textured_vertex_base),
+        );
+        let index_bases = [mesh_index_base, textured_index_base];
+        let entered_through = ambient.chain.form_through(self.attachment_to_root);
+        self.shader_fills.extend(
+            &mut self.budget,
+            shader_fills.iter().map(|fill| {
+                let placed = ShaderFill {
+                    paint: (fill.paint)
+                        .with_first_stop(|first| first.checked_add(stop_base))
+                        .expect("BUG: a segment's stops are counted in u32"),
+                    scissor: ambient.scissor,
+                    clip: entry,
+                    translate: moved(fill.translate, shift),
+                    geometry: (fill.geometry)
+                        .rebased(index_bases, u32::checked_add)
+                        .expect("BUG: the arena's total was held to u32"),
+                    ..fill.clone()
+                };
+                placed.under(entered_through)
             }),
         );
 
@@ -319,6 +438,7 @@ impl DrawSegment {
         }
         for (regions, captured) in [
             (&mut self.rect_scissors, rect_scissors),
+            (&mut self.elliptical_rect_scissors, elliptical_rect_scissors),
             (&mut self.circle_scissors, circle_scissors),
             (&mut self.arc_scissors, arc_scissors),
             (&mut self.shadow_scissors, shadow_scissors),
@@ -344,6 +464,7 @@ impl DrawSegment {
                     run.blend,
                     run.count,
                     mesh,
+                    run.single_coverage,
                 );
             }
         }
@@ -360,44 +481,79 @@ impl DrawSegment {
             index_start: batch.index_start + index_base,
             ..batch.clone()
         };
-        let mut captured_runs = runs.iter();
-        let mut pending: Option<DrawRun> = None;
-        let leads = *first_batch_grew
-            || matches!(runs.first(), Some(DrawRun::Tess(range)) if range.start == 0);
+        let rebase_resident_batch = |batch: &ResidentMeshBatch| ResidentMeshBatch {
+            scissor: ambient.scissor,
+            clip: entry,
+            instance_start: batch.instance_start + resident_instance_base,
+            ..batch.clone()
+        };
+        let ink_here = |ink: PixelBox| recording.ink_at(ink, shift, ambient.scissor);
+        let mut captured_runs = runs.iter().map(|run| (run.kind.clone(), ink_here(run.ink)));
+        let mut pending: Option<(DrawRun, Option<PixelBox>)> = None;
+        let first_kind = runs.first().map(|run| &run.kind);
+        let leads = grown_batch.is_some()
+            || matches!(first_kind, Some(DrawRun::Tess(range)) if range.start == 0);
+        let leads_resident = grown_resident_batch.is_some()
+            || matches!(first_kind, Some(DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range)) if range.start == 0);
         // How many of the recording's batches are appended, and how many of
         // those a batch before them absorbed, each moving every later batch
         // down one.
         let mut appended = 0;
         let mut absorbed = 0;
+        let mut resident_appended = 0;
+        let mut resident_absorbed = 0;
+        // A first batch that grew the one before it is in no run of the
+        // recording.
         if leads && let Some(first) = tess_batches.first() {
-            if !self.push_tess_batch_apart(rebase_batch(first), ambient.chain) {
+            let mut ink = grown_batch.and_then(ink_here);
+            if grown_batch.is_none()
+                && let Some((DrawRun::Tess(range), reach)) = captured_runs.next()
+            {
+                ink = reach;
+                if range.end > 1 {
+                    pending = Some((DrawRun::Tess(1..range.end), reach));
+                }
+            }
+            if !self.push_tess_batch_apart(rebase_batch(first), ambient.chain, ink) {
                 absorbed += 1;
             }
             appended = 1;
-            if !*first_batch_grew
-                && let Some(DrawRun::Tess(range)) = captured_runs.next()
-                && range.end > 1
+        } else if leads_resident && let Some(first) = resident_mesh_batches.first() {
+            let mut ink = grown_resident_batch.and_then(ink_here);
+            if grown_resident_batch.is_none()
+                && let Some((run @ (DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_)), reach)) =
+                    captured_runs.next()
             {
-                pending = Some(DrawRun::Tess(1..range.end));
+                ink = reach;
+                let range = run.range();
+                if range.end > 1 {
+                    pending = Some((run.with_range(1..range.end), reach));
+                }
             }
+            if !self.push_resident_mesh_batch_apart(
+                rebase_resident_batch(first),
+                ambient.chain,
+                ink,
+            ) {
+                resident_absorbed += 1;
+            }
+            resident_appended = 1;
         }
-        let first = match pending.as_ref() {
-            Some(pending) => Some(pending),
-            None => captured_runs.next(),
-        };
+        let first = pending.or_else(|| captured_runs.next());
         // The first run, and a run after one the cull emptied, merge by the
         // recording rule, as recorded here they would; the runs between were
         // recorded apart and stay apart.
         let mut merges = true;
         let mut after_cull = false;
-        for run in first.into_iter().chain(captured_runs) {
-            let mut run = run.clone();
+        for (mut run, ink) in first.into_iter().chain(captured_runs) {
             if let DrawRun::Tess(range) = &mut run {
                 let end = range.end.min(tess_batches.len());
                 if after_cull && range.start == appended && appended < end {
-                    if !self
-                        .push_tess_batch_apart(rebase_batch(&tess_batches[appended]), ambient.chain)
-                    {
+                    if !self.push_tess_batch_apart(
+                        rebase_batch(&tess_batches[appended]),
+                        ambient.chain,
+                        ink,
+                    ) {
                         absorbed += 1;
                     }
                     appended += 1;
@@ -414,25 +570,61 @@ impl DrawSegment {
                     );
                     appended = end;
                 }
+            } else if let DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) = &mut run {
+                let end = range.end.min(resident_mesh_batches.len());
+                if after_cull && range.start == resident_appended && resident_appended < end {
+                    if !self.push_resident_mesh_batch_apart(
+                        rebase_resident_batch(&resident_mesh_batches[resident_appended]),
+                        ambient.chain,
+                        ink,
+                    ) {
+                        resident_absorbed += 1;
+                    }
+                    resident_appended += 1;
+                    range.start += 1;
+                    merges = range.start < range.end;
+                    after_cull = false;
+                }
+                if resident_appended < end {
+                    self.resident_mesh_batches.extend(
+                        &mut self.budget,
+                        resident_mesh_batches[resident_appended..end]
+                            .iter()
+                            .map(rebase_resident_batch),
+                    );
+                    resident_appended = end;
+                }
             }
-            match rebased_run(&run, bases, absorbed, kept) {
-                None if matches!(run, DrawRun::Glyph(_)) => {
+            match rebased_run(&run, bases, absorbed, resident_absorbed, kept) {
+                None if matches!(run, DrawRun::Glyph(_) | DrawRun::GradientGlyph(_)) => {
                     merges = true;
                     after_cull = true;
                 }
                 None => {}
+                Some(DrawRun::ShaderFill(range)) => {
+                    self.record_fills(range, ambient.chain, ink);
+                    merges = false;
+                    after_cull = false;
+                }
                 Some(kind) if merges => {
-                    self.record_run(kind, ambient.chain);
+                    self.record_measured_run(kind, ambient.chain, ink);
                     merges = false;
                     after_cull = false;
                 }
                 Some(kind) => {
                     after_cull = false;
+                    let single_coverage_steps = self
+                        .run_single_coverage_steps(&kind)
+                        .min(crate::device::samples::SingleCoverage::MAX_STEPS_PER_PASS)
+                        as u16;
                     self.runs.push(
                         &mut self.budget,
                         RecordedRun {
                             kind,
                             clip: ambient.chain.clone(),
+                            single_coverage_steps,
+                            ink,
+                            uncut: false,
                         },
                     );
                 }
@@ -444,6 +636,14 @@ impl DrawSegment {
                 tess_batches[appended..].iter().map(rebase_batch),
             );
         }
+        if resident_appended < resident_mesh_batches.len() {
+            self.resident_mesh_batches.extend(
+                &mut self.budget,
+                resident_mesh_batches[resident_appended..]
+                    .iter()
+                    .map(rebase_resident_batch),
+            );
+        }
     }
 
     /// Pushes `batch` by the recording rule (`push_tess_batch`) and answers
@@ -453,10 +653,25 @@ impl DrawSegment {
         &mut self,
         batch: TessellatedBatch,
         chain: &crate::record::clip_chain::ClipChain,
+        ink: Option<PixelBox>,
     ) -> bool {
         let before = self.tess_batches.len();
-        self.push_tess_batch(batch, chain);
+        self.push_tess_batch(batch, chain, ink);
         self.tess_batches.len() != before
+    }
+
+    /// Pushes `batch` by the recording rule (`push_resident_mesh_batch`) and
+    /// answers whether it stands apart: `false` when the segment's last batch
+    /// absorbed it.
+    fn push_resident_mesh_batch_apart(
+        &mut self,
+        batch: ResidentMeshBatch,
+        chain: &crate::record::clip_chain::ClipChain,
+        ink: Option<PixelBox>,
+    ) -> bool {
+        let before = self.resident_mesh_batches.len();
+        self.push_resident_mesh_batch(batch, chain, ink);
+        self.resident_mesh_batches.len() != before
     }
 }
 
@@ -468,11 +683,14 @@ fn rebased_run(
     run: &DrawRun,
     bases: ArenaBases,
     absorbed: usize,
+    resident_absorbed: usize,
     kept: Option<&[usize]>,
 ) -> Option<DrawRun> {
     let range = match (kept, run) {
-        (Some(kept), DrawRun::Glyph(range)) => kept[range.start]..kept[range.end],
-        _ => range(run),
+        (Some(kept), DrawRun::Glyph(range) | DrawRun::GradientGlyph(range)) => {
+            kept[range.start]..kept[range.end]
+        }
+        _ => run.range(),
     };
     if range.is_empty() {
         return None;
@@ -482,9 +700,13 @@ fn rebased_run(
     let base = bases.of(run);
     let (start, end) = match run {
         DrawRun::Tess(_) => (range.start + base - absorbed, range.end + base - absorbed),
+        DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_) => (
+            range.start + base - resident_absorbed,
+            range.end + base - resident_absorbed,
+        ),
         _ => (range.start + base, range.end + base),
     };
-    Some(with_range(run, start..end))
+    Some(run.with_range(start..end))
 }
 
 /// Which of `glyphs`, each moved by `shift`, a recording here would have
@@ -570,20 +792,27 @@ fn extend_moved<T: Shift>(
 mod tests {
     use super::*;
     use crate::pixel_space::RootRect;
+    use crate::record::instancing::{GlyphPage, GlyphPageKind};
 
     #[test]
     fn outside_scissor_culls_affine_glyphs_like_recording() {
         let scissor = Some(RootRect::new(0, 0, 100, 100));
-        let inside = GlyphInstance::with_rgba([0.0, 0.0, 10.0, 10.0], [0; 2], false, [1.0; 4])
-            .with_affine([2.0, 0.0, 0.0, 2.0], [20.0, 20.0]);
+        let mask = |origin: [f32; 2]| {
+            GlyphInstance::with_rgba(
+                [0.0, 0.0, 10.0, 10.0],
+                [0; 2],
+                GlyphPage::new(GlyphPageKind::Mask),
+                [1.0; 4],
+            )
+            .with_affine([2.0, 0.0, 0.0, 2.0], origin)
+        };
+        let inside = mask([20.0, 20.0]);
         assert!(!outside_scissor(&inside, scissor));
 
-        let outside = GlyphInstance::with_rgba([0.0, 0.0, 10.0, 10.0], [0; 2], false, [1.0; 4])
-            .with_affine([2.0, 0.0, 0.0, 2.0], [200.0, 20.0]);
+        let outside = mask([200.0, 20.0]);
         assert!(outside_scissor(&outside, scissor));
 
-        let non_finite = GlyphInstance::with_rgba([0.0, 0.0, 10.0, 10.0], [0; 2], false, [1.0; 4])
-            .with_affine([2.0, 0.0, 0.0, 2.0], [f32::NAN, 20.0]);
+        let non_finite = mask([f32::NAN, 20.0]);
         assert!(outside_scissor(&non_finite, scissor));
     }
 }

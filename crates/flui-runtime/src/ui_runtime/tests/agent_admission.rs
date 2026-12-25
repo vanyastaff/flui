@@ -5,9 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::method;
-use flui_protocol::{
-    act::ActParams, clock::ClockParams, error::HandleKind, events::EventName, tree::ReadParams,
-};
+use flui_protocol::{act::ActParams, clock::ClockParams, error::HandleKind, tree::ReadParams};
 
 fn run_child(action: bool) {
     let target = Arc::new(CrossThreadMutex::new(Weak::<DevAgentPort>::new()));
@@ -23,7 +21,7 @@ fn run_child(action: bool) {
     }))
     .expect("runtime");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("window");
     let port = {
         let state = ui_runtime
@@ -36,7 +34,7 @@ fn run_child(action: bool) {
     *target.lock() = Arc::downgrade(&port);
     let request = || {
         ActParams::new(
-            ElementRef::new(window.id(), ElementId::from_u64(1).expect("non-zero")),
+            ElementRef::new(window.id(), ElementId::nth(1).expect("non-zero")),
             ActionName::Invoke,
         )
     };
@@ -56,7 +54,7 @@ fn run_child(action: bool) {
         assert_eq!(ui_runtime.drain_commands().invoked, 1);
         assert!(answer.try_take().expect("owner answered").is_err());
     }
-    assert!(!window.is_open());
+    assert!(!window.agent().is_open());
     assert_eq!(closed.load(Ordering::Relaxed), 1);
     assert_eq!(
         window
@@ -141,8 +139,8 @@ fn agent_port_admission_matrix() {
                 action_wake_can_close_admission as fn(),
             ),
             (
-                "a_closed_port_admits_no_subscription",
-                a_closed_port_admits_no_subscription as fn(),
+                "a_closed_port_admits_no_lease",
+                a_closed_port_admits_no_lease as fn(),
             ),
         ],
     );
@@ -152,15 +150,8 @@ fn agent_motion_sets_rate_and_steps_a_paused_window() {
     use flui_protocol::clock::ClockRequest;
     let runtime = super::super::tests::new_runtime(Arc::new(|| {})).expect("runtime");
     let window = runtime
-        .dev_agent_window(runtime.presentation_id())
+        .leased_window(runtime.presentation_id())
         .expect("window");
-    #[cfg_attr(
-        target_pointer_width = "64",
-        expect(
-            clippy::result_large_err,
-            reason = "the protocol's error object is the answer under test"
-        )
-    )]
     let motion = |request| window.call::<method::ClockSet>(ClockParams::new(window.id(), request));
     let mut paused = motion(ClockRequest::new().rate(0.0)).expect("enqueued");
     assert!(
@@ -207,11 +198,11 @@ fn agent_motion_sets_rate_and_steps_a_paused_window() {
     );
 }
 
-fn a_closed_port_admits_no_subscription() {
+fn a_closed_port_admits_no_lease() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .dev_agent_window(second, &Trail::new())
         .expect("the ui_runtime hosts the second presentation");
     // A call on another thread that upgraded the window's port and is still
     // enqueueing when the presentation closes.
@@ -228,11 +219,10 @@ fn a_closed_port_admits_no_subscription() {
         !window.is_open(),
         "closed, though the in-flight call still holds the port"
     );
+    let (reply, _answer) = flui_view::__runtime::reply_pair::<flui_view::dev_agent::WindowLease>();
     let refused = in_flight
-        .subscribe(vec![flui_protocol::events::EventFilter::new(
-            EventName::WindowFrame,
-        )])
-        .expect_err("a closed port admits no subscription");
+        .open_lease(flui_protocol::session::ClientRole::Observer, reply)
+        .expect_err("a closed port admits no lease");
     assert_eq!(
         (refused.code, refused.kind),
         (ErrorCode::Gone, Some(HandleKind::Window))

@@ -48,7 +48,7 @@ use crate::platform::HostPlatform;
 #[cfg(target_os = "ios")]
 use crate::preferences::apple::ios::IOSPreferences;
 #[cfg(target_os = "macos")]
-use crate::preferences::apple::macos::AppKitPreferences;
+use crate::preferences::apple::macos::appkit_preferences;
 use crate::storage::UserDataDirs;
 #[cfg(target_os = "ios")]
 use crate::text::apple::ios::IosTextSizing;
@@ -87,7 +87,7 @@ impl Host for Apple {
     #[cfg(target_os = "macos")]
     type Input = MacOSLoop;
     #[cfg(target_os = "ios")]
-    type Input = IOSLoop;
+    type Input = Absent<position::Input>;
 
     #[cfg(target_os = "macos")]
     type Text = MacOSTextInput;
@@ -142,9 +142,9 @@ impl Host for Apple {
 /// exactly once, either as a composition or commit or as a key event. The displays are read
 /// from `NSScreen.screens`, each keyed by its UUID with the refresh period of
 /// its current mode, and read again after
-/// `NSApplicationDidChangeScreenParametersNotification`. AppKit has no
-/// `ControlFlow::WaitUntil`, so the loop's wake pump actuates the registered
-/// wake deadline (`owner::apple::macos`).
+/// `NSApplicationDidChangeScreenParametersNotification`. AppKit's loop takes
+/// no instant to wake at, so the loop's wake pump delivers the wake deadline
+/// the application asks for (`owner::apple::macos`).
 ///
 /// ```rust,ignore
 /// use flui_native::{MacOSPlatform, Platform};
@@ -169,10 +169,11 @@ static_assertions::assert_not_impl_any!(MacOSPlatform: Send, Sync);
 /// application delegate and attaches each scene's window from the scene
 /// delegate (`owner::apple::ios`); a `CADisplayLink` paces the frames.
 ///
-/// The target is iOS 13. `objc2`'s bindings span later releases, so a call
-/// the SDK marks newer than 13 takes the proof a version gate hands out
-/// (`version::gate`, ADR-0244): `CADisplayLink.preferredFrameRateRange` (iOS
-/// 15) is one, and before iOS 15 the link gets `preferredFramesPerSecond`.
+/// The target is the iOS floor (`platform-support.toml`). `objc2`'s bindings
+/// span later releases, so a call the SDK marks newer than the floor takes the
+/// proof a version gate hands out (`version::gate`, ADR-0244):
+/// `UIScreen.potentialEDRHeadroom` (iOS 16) is one, and before iOS 16 a screen
+/// reports no extended-range headroom.
 #[cfg(target_os = "ios")]
 pub type IOSPlatform = HostPlatform<Apple>;
 
@@ -190,7 +191,7 @@ impl MacosHost for Apple {
     }
 
     fn preferences(signal: &Arc<OwnerSignal>) -> Box<dyn SystemPreferenceSource> {
-        Box::new(AppKitPreferences::new(signal))
+        Box::new(appkit_preferences(signal))
     }
 
     fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
@@ -248,7 +249,11 @@ impl HostPlatform<Apple> {
     /// [`PlatformError::Init`] when the application or its loop cannot be set
     /// up.
     pub fn try_new() -> Result<Self, PlatformError> {
-        crate::version::gate::refuse_below_floor(crate::version::gate::apple::MacOSVersion::read())?;
+        crate::version::gate::refuse_below_floor(
+            crate::version::gate::apple::MacOSVersion::from_reported(
+                crate::version::gate::apple::AppleVersion::read(),
+            ),
+        )?;
         // The loop keeps the open windows itself; what they share is the
         // table's window-level positions.
         Self::try_from_parts(MacOSWindows::new, |_| MacOSLoop::try_new::<Apple>())

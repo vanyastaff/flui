@@ -89,6 +89,13 @@ impl VsyncDriver {
         self.root.set_device_pixel_ratio(ratio);
     }
 
+    /// Say whether runs of the presentation move with the frame clock
+    /// ([`MotionClock::runs_in_real_time`](crate::MotionClock::runs_in_real_time)), which
+    /// [`Vsync::runs_in_real_time`] answers from. Until then they do not.
+    pub fn set_real_time(&self, real_time: bool) {
+        self.root.set_real_time(real_time);
+    }
+
     /// Read the ratio from `ratio`, the one cell the presentation stores it in
     /// (ADR-0415 §3), in place of the driver's own: every write to that cell,
     /// by whichever owner makes it, is the ratio the registry answers at its

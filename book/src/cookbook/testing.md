@@ -57,6 +57,12 @@ A failure names what was looked for and what the window showed instead. A widget
 no semantics is found by the identifier you give a group around it,
 `Semantics::new().container(true).role(SemanticsRole::Group).identifier(..)`, and `find::id`.
 
+The same scenario runs against the built application. Write it as a function over
+`scenario::Connection`, list it once with `flui::testing::scenarios!`, which makes the headless test,
+and hand each to `Tester::attach(driver, spec)` over a `flui_driver::Driver` that launched the
+application: the steps go through its real window, and a window that is not the size the scenario
+was written for is refused before the first one.
+
 `flui::testing::rendering` tests a render object of your own without widgets. The
 [test tiers](https://github.com/vanyastaff/flui/blob/main/docs/testing.md) map the framework's own
 test pyramid.

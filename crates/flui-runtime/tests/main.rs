@@ -104,6 +104,8 @@ mod error_view;
 mod agent_service;
 #[path = "support/agent_wire.rs"]
 mod agent_wire;
+#[path = "contracts/agent_withdrawal.rs"]
+mod agent_withdrawal;
 
 #[path = "contracts/agent_act.rs"]
 mod agent_act;
@@ -113,6 +115,8 @@ mod agent_gesture_composition;
 mod agent_gesture_unwinding;
 #[path = "contracts/agent_gestures.rs"]
 mod agent_gestures;
+#[path = "contracts/agent_holds.rs"]
+mod agent_holds;
 #[path = "contracts/agent_input.rs"]
 mod agent_input;
 #[path = "contracts/agent_log.rs"]
@@ -121,6 +125,14 @@ mod agent_log;
 mod agent_perf;
 #[path = "contracts/agent_rig.rs"]
 mod agent_rig;
+#[path = "contracts/agent_row_holds.rs"]
+mod agent_row_holds;
+#[path = "contracts/agent_screenshot.rs"]
+mod agent_screenshot;
+#[path = "contracts/agent_trail.rs"]
+mod agent_trail;
+#[path = "contracts/agent_typing.rs"]
+mod agent_typing;
 #[path = "contracts/announce.rs"]
 mod announce;
 #[path = "contracts/close_vetoes.rs"]
@@ -135,6 +147,8 @@ mod failed_frame;
 mod frame_rate_demand;
 #[path = "contracts/frame_settlement.rs"]
 mod frame_settlement;
+#[path = "contracts/gpu_fault.rs"]
+mod gpu_fault;
 #[path = "contracts/host_capabilities.rs"]
 mod host_capabilities;
 #[path = "contracts/input_lowering.rs"]
@@ -144,6 +158,8 @@ mod input_tap;
 #[path = "contracts/io_runtime.rs"]
 #[cfg(not(target_arch = "wasm32"))]
 mod io_runtime;
+#[path = "contracts/motion_tracks.rs"]
+mod motion_tracks;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -174,6 +190,8 @@ mod owner_sampling;
 mod quit_consultation;
 #[path = "contracts/recovered_panic_context.rs"]
 mod recovered_panic_context;
+#[path = "contracts/resumed_text_frame.rs"]
+mod resumed_text_frame;
 #[path = "contracts/session_end_report.rs"]
 mod session_end_report;
 #[path = "contracts/session_end_steps.rs"]
@@ -184,6 +202,10 @@ mod settledness;
 mod table_test;
 #[path = "contracts/text_frame.rs"]
 mod text_frame;
+#[path = "contracts/unseen_runtime.rs"]
+mod unseen_runtime;
+#[path = "contracts/window_background.rs"]
+mod window_background;
 
 /// The vsync these contracts deliver frames at: past the last instant the clock represents, so the
 /// pump runs each frame at its host's own reading, as when no vsync is reported. None of them

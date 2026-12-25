@@ -1,7 +1,7 @@
 ### Added
 
 - `CubicResampler` (`MITCHELL`, `CATMULL_ROM`, `B_SPLINE`, `try_new`), `InvalidCubicResampler`, and `ImageSampling::Cubic` (`MITCHELL`, `CATMULL_ROM`, `B_SPLINE`) in `flui-painting`, evaluated in `flui-engine` as a 16-tap Mitchell-Netravali bicubic filter across `ImageFilter::Transform` and `BackdropFilterLayer`.
-- `Canvas::draw_inset_shadow` and `DrawOp::InsetShadow` in `flui-painting`, wired into `BoxDecoration::paint` inside the padding box for `BoxShadow { inset: true }` on rectangles, rounded rectangles and circles, and rendered in `flui-engine` as a single-pass analytical inner shadow with four independent elliptical corner radii and full 2D affine transform support.
+- `Canvas::draw_box_shadow`, `DrawOp::BoxShadow` and `BoxShadowSide` in `flui-painting`, exported from `flui::painting` and `flui-sdk` too: the shadow a box casts outside itself or inside its padding box, by its silhouette, offset, `BlurSigma` and colour. `BoxDecoration::paint` records a `BoxShadow` with them, `inset: true` included, for a rectangle, a rounded rectangle and a circle (the outer shadow of a `BoxShape::Circle` without a blur is a `DrawOp::Circle`), and `flui-engine` draws it in one analytic pass with four independent elliptical corner radii under any 2D affine transform.
 - `Path::from_rsuperellipse`, `Path::rect_hint`, `Path::oval_hint`, `Path::rsuperellipse_hint`, `Canvas::draw_rsuperellipse` and `DrawOp::RSuperellipse` in `flui-painting`, batched in `flui-engine` through the instanced rounded-superellipse SDF shader for circular-corner `SrcOver` fills and routed through smooth Hermite cubic contours for strokes, dashes, elliptical corners and shader fills.
 
 ### Changed
@@ -13,5 +13,5 @@
 
 ### Fixed
 
-- `tessellate_rrect` and `tessellate_drrect` in `flui-engine` share `flui_painting::paint::Path`'s cubic-Bezier corner arc builder instead of single quadratic Beziers, and stroked `Rect`, `RRect`, `Circle`, `Oval` and `Arc` primitives honor `Paint::dash_pattern`.
+- Rounded rectangles and rings drawn as paths in `flui-engine` share `flui_painting::paint::Path`'s cubic-Bezier corner arc builder instead of single quadratic Beziers, and stroked `Rect`, `RRect`, `Circle`, `Oval` and `Arc` primitives honor `Paint::dash_pattern`.
 - `ImageFilter::Transform` chains in `flui-engine` allocate per-epoch compact stage framebuffers (`FilterOp::pass_frames`) bounded by each stage's backwards demand instead of clipping upscaled or translated outputs to `required_input_bounds` or unioning distant input and output regions into one oversized texture.

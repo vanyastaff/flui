@@ -6,23 +6,20 @@ use std::time::Duration;
 
 use flui_foundation::geometry::{Size, WindowMetrics};
 use flui_foundation::panic::FirstPanic;
-use flui_protocol::audit::AuditRule;
-use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Performed};
+use flui_protocol::client::{
+    Advanced, CallError, ClockReading, Connection, EndChecks, FRAME, Performed, SETTLE_LIMIT,
+    VirtualClock,
+};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::input::{ActionSequence, InputParams};
-use flui_protocol::method::{
-    Addressed, AuditAccessibility, InputInject, InputReleaseActions, WaitUntil, WindowMethod,
-};
+use flui_protocol::method::{Addressed, InputInject, InputReleaseActions, WaitUntil, WindowMethod};
 use flui_protocol::report::{Check, Outcome, UnpassedCheck};
-use flui_protocol::session::WindowParams;
+use flui_protocol::session::{ClientRole, WindowParams};
 use flui_protocol::tree::WindowId;
-use flui_protocol::wait::{
-    Condition, SettleScope, UnsettledCause, WaitEnd, WaitOutcome, WaitParams,
-};
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
+use flui_protocol::wait::{Condition, SettleScope, WaitEnd, WaitOutcome, WaitParams};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::{BoxedView, IntoView, ViewExt as _};
 
-use super::clock::{Advanced, VirtualClock};
 use super::report::{TestReport, write_report};
 use super::residue::TreeCounts;
 use super::root::RootSlot;
@@ -33,17 +30,10 @@ use crate::drop_ledger::DropLedger;
 use crate::host::{HeadlessDevAgent, HeadlessHost, KitStorage};
 use flui_platform::testing::MemoryStorage;
 
-/// One frame at 60 Hz: what a tester's `pump` advances, and the frame period the host's loop
-/// paces a cause that re-arms at one instant by.
-pub const FRAME: Duration = Duration::from_millis(16);
-
 /// How much of the connection's clock a call that the window serves at once may still take to
 /// be answered, past what its parameters say the window may hold it for
 /// ([`Addressed::holds_for`]).
 const ANSWER_LIMIT: Duration = Duration::from_secs(1);
-
-/// How long the end of a test holds out for the application to settle.
-pub(crate) const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The owner turns the end of a test runs for what the unmount and the release queued, at most.
 const RELEASE_TURNS: usize = 16;
@@ -51,8 +41,8 @@ const RELEASE_TURNS: usize = 16;
 /// What a [`Headless`] connection attaches to its window: the development agent it is handed.
 #[derive(Debug)]
 pub struct Observed {
-    /// The window's one input lease, through which every call goes; `None` once the test ended.
-    lease: Option<InputLease>,
+    /// The window's driver lease, through which every call goes; `None` once the test ended.
+    lease: Option<WindowLease>,
     /// The window the lease drives: a clone keeps its semantics collected while it lives.
     _window: AgentWindow,
     /// Kept alive so the window keeps its agent: dropping it detaches.
@@ -78,7 +68,7 @@ pub struct Unobserved {
 /// (ADR-0400 §1).
 ///
 /// The connection owns a private [`HeadlessHost`] and, on [`Observed`], the window's development
-/// agent: every call goes to the agent through the window's one input lease, so a scenario's
+/// agent: every call goes to the agent through the window's one driver lease, so a scenario's
 /// finders, input and conditions are evaluated in the application, as on a device.
 ///
 /// - A read is one owner turn with no frame (`HeadlessHost::owner_turn`): it applies the
@@ -109,6 +99,9 @@ pub struct Headless<S = Observed> {
     advanced: FrameReport,
     /// The frame an advance is reading, written over for each one before it joins `advanced`.
     per_frame: FrameReport,
+    /// Whether the end of the test runs: the calls of its settle and audit raise no paint panic,
+    /// which the end raises once after them ([`Headless::raise_paint_panic`]).
+    ending: bool,
 }
 
 impl<S: std::fmt::Debug> std::fmt::Debug for Headless<S> {
@@ -148,14 +141,18 @@ fn open(window: &TestWindow) -> HeadlessHost {
         WindowStorage::Absent => None,
     };
     let run_storage = storage.as_ref().map(|storage| storage.for_run().0);
-    HeadlessHost::with_application(
+    let mut host = HeadlessHost::with_application(
         window.headless(),
         run_storage.map(|storage| KitStorage {
             host: std::sync::Arc::new(storage),
             provided: None,
         }),
         window.registrations.clone(),
-    )
+    );
+    // The mount pumps twice: a paint panic of its frames is raised by the test's first verb
+    // ([`Headless::raise_paint_panic`]), not by the second pump.
+    host.raise_paint_panics_elsewhere();
+    host
 }
 
 impl Headless<Observed> {
@@ -177,9 +174,15 @@ impl Headless<Observed> {
         let agent_window = windows
             .try_recv()
             .expect("BUG: a host with an attached agent hands it its window");
-        let lease = agent_window
-            .input_lease()
-            .expect("BUG: a fresh window has an input lease to hand out");
+        let mut asked = agent_window
+            .lease(ClientRole::Driver)
+            .expect("BUG: a fresh window admits a driver lease");
+        // The owner delivers the lease at its next turn.
+        host.owner_turn();
+        let lease = asked
+            .try_take()
+            .expect("BUG: the owner's turn delivers a lease it admits")
+            .expect("BUG: a fresh window admits a driver lease");
         // The window collects semantics from the frame after its agent took it.
         let _ = host.pump(FRAME);
         Self {
@@ -194,6 +197,7 @@ impl Headless<Observed> {
             ledger: DropLedger::new(),
             advanced: FrameReport::reserved(),
             per_frame: FrameReport::reserved(),
+            ending: false,
         }
     }
 
@@ -244,6 +248,7 @@ impl Headless<Unobserved> {
             ledger: DropLedger::new(),
             advanced: FrameReport::reserved(),
             per_frame: FrameReport::reserved(),
+            ending: false,
         }
     }
 }
@@ -258,6 +263,7 @@ impl<S> Headless<S> {
     /// work the test holds (the one cause only the test clears) waits out `limit` and is named
     /// as what did not settle.
     fn settle_on_host(&mut self, limit: Duration) -> Result<WaitOutcome, CallError> {
+        self.raise_paint_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         let before = host.sink().submits();
         let mut left = limit;
@@ -278,6 +284,19 @@ impl<S> Headless<S> {
         };
         outcome.frames = host.sink().submits().saturating_sub(before);
         Ok(outcome)
+    }
+
+    /// Raises the first render object's paint panic the frames before this step reported and
+    /// the test did not take ([`Tester::take_paint_panics`](super::Tester::take_paint_panics)):
+    /// the frame of a paint panic is presented (ADR-0478), so a test that does not expect one
+    /// fails at its next verb or its end, as a pump of [`HeadlessHost`] fails.
+    #[track_caller]
+    pub(crate) fn raise_paint_panic(&self) {
+        if let Some(host) = &self.host
+            && !self.ending
+        {
+            host.kept_paint_panics().raise_first();
+        }
     }
 
     /// Whether the application closed the window the connection drives: its agent answers
@@ -323,6 +342,7 @@ impl<S> Headless<S> {
     /// updates the tree in place or replaces it. A panic in that frame, a `Drop` or a `dispose`
     /// of what it replaces among them, unwinds as an advance's does.
     pub(crate) fn replace_root(&mut self, view: BoxedView) -> Result<(), CallError> {
+        self.raise_paint_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         drop(self.root.replace(view));
         let due = host.time_to_next_frame().unwrap_or(Duration::ZERO);
@@ -346,6 +366,7 @@ impl<S> Headless<S> {
         to: flui_platform::WindowExtent,
         frames: NonZeroU32,
     ) -> Result<(), CallError> {
+        self.raise_paint_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         let window = host.primary_window();
         let state = flui_platform::PlatformWindow::state(host.window_of(window));
@@ -354,7 +375,7 @@ impl<S> Headless<S> {
             .expect("BUG: an open headless window reports the metrics it was opened with")
             .scale();
         if let Err(refused) = WindowMetrics::from_logical(to.get(), scale) {
-            return Err(CallError::failed(ErrorObject::new(
+            return Err(CallError::Failed(ErrorObject::new(
                 ErrorCode::InvalidArgument,
                 format!("the window cannot be resized to {to:?}: {refused}"),
             )));
@@ -402,7 +423,7 @@ impl<S> Headless<S> {
     fn teardown(
         &mut self,
         mut first: FirstPanic,
-        lease: Option<InputLease>,
+        lease: Option<WindowLease>,
         checks: &EndChecks,
         unpassed: &mut Vec<UnpassedCheck>,
     ) -> FirstPanic {
@@ -457,10 +478,9 @@ impl<S> Headless<S> {
                             .to_owned(),
                     },
                 );
-                unpassed.extend(UnpassedCheck::try_from_check(naming(
-                    check,
-                    unsettled.causes(),
-                )));
+                unpassed.extend(UnpassedCheck::try_from_check(
+                    check.causes(unsettled.causes()),
+                ));
             }
             if let Some(reason) = TreeCounts::of(host).residue() {
                 unpassed.extend(UnpassedCheck::try_from_check(Check::new(
@@ -496,100 +516,28 @@ impl<S> Headless<S> {
     }
 }
 
-/// The end's `settle` check from the wait that ran it, the one rule both depths' ends follow:
-/// a wait that failed fails the check with its error, and one that ended other than
-/// [`WaitEnd::Satisfied`] fails it naming each cause still listed. `None` when it passed, or
-/// when the wait panicked, which the end resumes once its cleanup ran.
-fn settle_check(waited: Option<Result<WaitOutcome, CallError>>) -> Option<Check> {
-    match waited? {
-        Err(error) => Some(Check::new("settle", Outcome::of_failure(&error))),
-        Ok(outcome) if outcome.end != WaitEnd::Satisfied => {
-            let check = Check::new(
-                "settle",
-                Outcome::Failed {
-                    reason: format!("the application did not settle within {SETTLE_LIMIT:?}"),
-                },
-            );
-            Some(naming(check, outcome.unsettled.iter()))
-        }
-        Ok(_) => None,
-    }
-}
-
-/// `check` with each of `causes` as its evidence.
-fn naming<'a>(mut check: Check, causes: impl Iterator<Item = &'a UnsettledCause>) -> Check {
-    for cause in causes {
-        check = check.evidence(format!(
-            "{:?}, cleared by {:?}{}",
-            cause.reason,
-            cause.cleared_by,
-            cause
-                .window
-                .map_or_else(String::new, |window| format!(" in {window}"))
-        ));
-    }
-    check
-}
-
-/// `audit.accessibility` of the window's settled frame by `rules`: each finding fails the audit, and a
-/// rule that cannot run is cannot-verify, never a pass.
-fn audit(
-    connection: &mut Headless<Observed>,
-    rules: &[AuditRule],
-    unpassed: &mut Vec<UnpassedCheck>,
-) {
-    let mut params = flui_protocol::audit::AuditParams::new(connection.window);
-    params.rules = rules.to_vec();
-    match connection.call::<AuditAccessibility>(params) {
-        Ok(report) => {
-            if !report.findings.is_empty() {
-                let mut check = Check::new(
-                    "audit",
-                    Outcome::Failed {
-                        reason: format!(
-                            "{} element(s) break an accessibility rule",
-                            report.findings.len()
-                        ),
-                    },
-                );
-                for finding in &report.findings {
-                    check = check.evidence(format!(
-                        "{:?} at {}: {}",
-                        finding.rule, finding.node, finding.detail
-                    ));
-                }
-                unpassed.extend(UnpassedCheck::try_from_check(check));
-            }
-            unpassed.extend(report.not_checked.iter().map(|skipped| {
-                UnpassedCheck::cannot_verify(
-                    format!("audit {:?}", skipped.rule),
-                    skipped.reason.clone(),
-                    None,
-                )
-            }));
-        }
-        Err(error) => unpassed.extend(UnpassedCheck::try_from_check(Check::new(
-            "audit",
-            Outcome::of_failure(&error),
-        ))),
-    }
-}
-
 /// What a call after the end of the test answers.
 fn ended() -> CallError {
-    CallError::failed(ErrorObject::new(
+    CallError::Failed(ErrorObject::new(
         ErrorCode::Gone,
         "the test has ended: its window is closed",
     ))
 }
 
 impl Connection for Headless<Observed> {
+    fn window(&mut self) -> Result<WindowId, CallError> {
+        Ok(self.window)
+    }
+
     fn call<M: WindowMethod>(&mut self, mut params: M::Params) -> Result<M::Output, CallError> {
+        self.raise_paint_panic();
         params.address(self.window);
         let holds = params.holds_for();
+        // A call that does not repeat may have run when its answer does not come (ADR-0421 §4).
+        let repeats = M::repeats(&params);
         let lease = self.attached.lease.as_ref().ok_or_else(ended)?;
         let mut answer: AgentAnswer<M::Output> =
-            lease.call::<M>(params).map_err(CallError::failed)?;
+            lease.call::<M>(params).map_err(CallError::Failed)?;
         let host = self.host_mut()?;
         host.owner_turn();
         // A read the turn answered runs no frame (ADR-0400 §4).
@@ -602,8 +550,8 @@ impl Connection for Headless<Observed> {
             answered
         });
         match answered {
-            Some(answered) => answered.map_err(CallError::failed),
-            None => Err(self.unanswered(M::EFFECT.changes_app())),
+            Some(answered) => answered.map_err(CallError::Failed),
+            None => Err(self.unanswered(!repeats)),
         }
     }
 
@@ -632,6 +580,7 @@ impl Connection for Headless<Observed> {
         // in one is held, and the unmount and the lease's release still run. The audit answers
         // without a frame.
         let mut first = FirstPanic::new();
+        self.ending = true;
         // A window the application closed, before the end or in the settle's own frames, has
         // no agent to answer and no tree to audit: the settle goes on over the host's own list,
         // which still holds the application's timers and background work, and the audit has
@@ -643,13 +592,15 @@ impl Connection for Headless<Observed> {
                 Err(_) if self.window_closed() => self.settle_on_host(SETTLE_LIMIT),
                 waited => waited,
             });
-            if let Some(check) = settle_check(waited) {
-                unpassed.extend(UnpassedCheck::try_from_check(check));
-            }
+            unpassed.extend(waited.as_ref().and_then(EndChecks::judge_settle));
         }
-        if !checks.audit.is_empty() && !self.window_closed() {
-            audit(self, &checks.audit, &mut unpassed);
+        if !self.window_closed() {
+            unpassed.extend(checks.audited(self));
         }
+        // A paint panic the test did not take fails its end, the settle's frames included, once
+        // the settle and the audit ran.
+        self.ending = false;
+        first.contain(|| self.raise_paint_panic());
         let lease = self.attached.lease.take();
         let first = self.teardown(first, lease, checks, &mut unpassed);
         let agent = self.attached.agent.take();
@@ -681,15 +632,16 @@ impl Ends for Headless<Unobserved> {
     /// dispatched to the window at its instant, a frame at the end of each tick. It ends as an
     /// act on the agent's path ends, with an owner turn that drains what its frames queued.
     ///
-    /// The host has no input lease, so each sequence starts with nothing held: one that ends
+    /// The host has no driver lease, so each sequence starts with nothing held: one that ends
     /// holding a key or a pointer is refused, as is one whose pointer goes down before a move of
     /// its own and one the agent refuses; the refusal is the error object the agent answers it
     /// with, and nothing of the sequence is played.
     fn perform(&mut self, actions: &ActionSequence) -> Result<(), CallError> {
+        self.raise_paint_panic();
         let window = self.window;
         let host = self.host.as_mut().ok_or_else(ended)?;
         host.play(actions)
-            .map_err(|refused| CallError::failed(refused.into_error(window)))?;
+            .map_err(|refused| CallError::Failed(refused.into_error(window)))?;
         host.owner_turn();
         Ok(())
     }
@@ -706,11 +658,15 @@ impl Ends for Headless<Unobserved> {
         // The settle runs the application's frames: a panic in one is held, and the unmount
         // still runs.
         let mut first = FirstPanic::new();
-        if checks.settle
-            && let Some(check) = settle_check(first.contain(|| self.settle(SETTLE_LIMIT)))
-        {
-            unpassed.extend(UnpassedCheck::try_from_check(check));
+        self.ending = true;
+        if checks.settle {
+            let waited = first.contain(|| self.settle(SETTLE_LIMIT));
+            unpassed.extend(waited.as_ref().and_then(EndChecks::judge_settle));
         }
+        // A paint panic the test did not take fails its end, the settle's frames included, once
+        // the settle and the audit ran.
+        self.ending = false;
+        first.contain(|| self.raise_paint_panic());
         let first = self.teardown(first, None, checks, &mut unpassed);
         self.conclude(first, None, unpassed)
     }
@@ -733,6 +689,7 @@ impl Ends for Headless<Unobserved> {
 
 impl<S> VirtualClock for Headless<S> {
     fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
+        self.raise_paint_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         let before = host.sink().submits();
         self.advanced.clear();
@@ -744,7 +701,7 @@ impl<S> VirtualClock for Headless<S> {
             left = left.saturating_sub(step);
         }
         let frames = host.sink().submits().saturating_sub(before);
-        Ok(Advanced { frames })
+        Ok(Advanced::new(frames))
     }
 }
 

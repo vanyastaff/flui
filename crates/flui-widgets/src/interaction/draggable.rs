@@ -19,6 +19,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::drag::{
     AllowedActions, DragAndDrop, DragItem, DragObserver, DragOutcome, DragPoint, DragReach,
@@ -53,9 +54,9 @@ use super::gesture_alternatives::{
 };
 use super::recognizer_attachment::RecognizerAttachment;
 use crate::overlay::{InsertPosition, Overlay, OverlayEntry, OverlayHandle};
-use crate::support::{EventCallback, ValueCallback, event_callback, value_callback};
 use crate::{IgnorePointer, Listener, MouseRegion, Positioned, Stack};
 use flui_objects::StackFit;
+use flui_view::handler::{EventCallback, ValueCallback, event_callback, value_callback};
 
 /// Where a drag's feedback sits relative to the pointer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -161,6 +162,8 @@ pub struct Draggable {
     axis: MultiDragAxis,
     reach: Option<DragReach>,
     frame: Option<FeedbackFrame>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Draggable {
@@ -185,6 +188,7 @@ impl Draggable {
     /// [`GestureAlternativesError::EmptyLabel`] for a command without a
     /// label, [`GestureAlternativesError::DuplicateLabel`] for a cut and a
     /// copy with one.
+    #[track_caller]
     pub fn try_new(
         commands: DragCommands,
         items: impl Fn() -> Vec<DragItem> + 'static,
@@ -205,11 +209,13 @@ impl Draggable {
             axis: MultiDragAxis::Free,
             reach: None,
             frame: None,
+            site: CreationSite::here(),
         })
     }
 
     /// A drag handle without commands of its own: the widget around it mounts
     /// the alternatives its drag needs (a reorderable row's moves).
+    #[track_caller]
     pub(crate) fn bare(items: impl Fn() -> Vec<DragItem> + 'static, child: impl IntoView) -> Self {
         Self {
             alternatives: None,
@@ -226,6 +232,7 @@ impl Draggable {
             axis: MultiDragAxis::Free,
             reach: None,
             frame: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -324,6 +331,7 @@ impl Draggable {
     /// Called when a drag starts: the arena gave the contact to the drag, or a
     /// cut or copy holds the items.
     #[must_use]
+    #[track_caller]
     pub fn on_drag_started<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -336,6 +344,7 @@ impl Draggable {
     /// Called once when a drag ends: dropped with the action a target took
     /// (a source whose drag was moved removes the item), or cancelled.
     #[must_use]
+    #[track_caller]
     pub fn on_drag_end<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, DragOutcome) -> R + 'static,
@@ -418,6 +427,7 @@ impl Source {
             .schedule(flui_view::RebuildReason::StateChange);
     }
 
+    #[track_caller]
     fn write(&self, invoke: impl FnOnce(&mut EventContext<'_>)) {
         self.writer.write(invoke);
     }

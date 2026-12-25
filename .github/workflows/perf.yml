@@ -4,7 +4,7 @@ name: Perf
 # a manual run from the Actions tab or `gh workflow run Perf --ref <branch>`.
 # No pull request and no push to main runs them, and no merge waits on them.
 #   perf-counts  each scenario's work and heap lines at opt-level 0, with the
-#                `test` job's features, then a failure for a file no scenario
+#                `test` job's features but `flui/golden`, then a failure for a file no scenario
 #                held
 #   perf-gates   each measured window's `instructions` line in release under
 #                callgrind (one window left out, docs/testing.md says which),
@@ -63,14 +63,24 @@ jobs:
           save-if: false
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9
+
+      # The engine's scenarios count the GPU work of a frame, on lavapipe
+      # (Vulkan) as ci.yml's readbacks do. Without an adapter they hold no
+      # file, so a missing one fails here by name (`FLUI_REQUIRE_GPU`).
+      - name: Ensure lavapipe is available (the engine's scenarios)
+        uses: ./.github/actions/apt-install
+        with:
+          packages: mesa-vulkan-drivers
 
       - name: cargo nextest run (the perf binaries, counts against their files)
         env:
           FLUI_PERF_BASELINE: check
           FLUI_PERF_OUT: ${{ runner.temp }}/perf-records
+          FLUI_REQUIRE_GPU: "1"
+          WGPU_BACKEND: vulkan
         run: >-
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
           --features "$TEST_FEATURES" --test perf
@@ -139,7 +149,7 @@ jobs:
           packages: valgrind
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9
 

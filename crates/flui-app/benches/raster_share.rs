@@ -40,7 +40,7 @@
 //! - **raster** is the sink's `submit` (the runtime's `flui.frame` `submit`
 //!   span): the snapshot sent, the executor's turn (walking the retained
 //!   version, encoding, submitting, presenting) and the settlement drained;
-//! - **owner** is the rest of the pump: build, layout, paint, compositing,
+//! - **owner** is the rest of the pump: build, layout, paint,
 //!   the scene patch and publish, and the frame's begin and end;
 //! - **present** is the part of raster from the window's `pre_present_notify`
 //!   (which the slot calls after its submit) to the end of the turn. On a
@@ -579,6 +579,38 @@ mod grid {
         fn pre_present_notify(&self, frame: Option<FrameStamp>, statistics: SwapChainStatistics) {
             self.pre_presents.lock().push(Instant::now());
             self.inner.pre_present_notify(frame, statistics);
+        }
+
+        fn before_shown(&self, finish: &dyn Fn()) {
+            self.inner.before_shown(finish);
+        }
+
+        fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
+            self.inner.swap_chain_notify(chain);
+        }
+
+        fn layers(&self) -> Option<Box<dyn flui_platform::SurfaceLayers>> {
+            self.inner.layers()
+        }
+
+        fn frame_sent_notify(&self, frame: FrameStamp) {
+            self.inner.frame_sent_notify(frame);
+        }
+
+        fn frames_settled_notify(&self, settled: flui_platform::SettledFrames) {
+            self.inner.frames_settled_notify(settled);
+        }
+
+        fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {
+            self.inner.frame_gpu_time_notify(time);
+        }
+
+        fn tick_has_room(&self, interval: std::time::Duration) -> bool {
+            self.inner.tick_has_room(interval)
+        }
+
+        fn tick_settled_notify(&self) {
+            self.inner.tick_settled_notify();
         }
 
         fn keep_past_close(&self) {

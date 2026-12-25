@@ -1,6 +1,6 @@
 //! A window surface's acquire-and-present protocol: the escalation from a
 //! reconfigure to a surface reported lost, the reconfigure a suboptimal frame
-//! is owed after its present, the swap chain's presentation statistics, and
+//! is owed after its present, and
 //! the swapchain frame's side of the frame protocol.
 
 use std::sync::Arc;
@@ -8,104 +8,9 @@ use std::sync::Arc;
 use crate::error::{Error, Result};
 use crate::surface::color::OutputEncoding;
 
-/// `DXGI_ERROR_FRAME_STATISTICS_DISJOINT`: the statistics broke off (a mode
-/// change, a move to another output), so what came before does not compare.
-#[cfg(windows)]
-const DXGI_ERROR_FRAME_STATISTICS_DISJOINT: u32 = 0x887A_000B;
-
-/// What the swap chain behind `surface` says about the frames it presented
-/// before the one about to be: DXGI's frame statistics on DX12, and nothing
-/// on the other backends.
-pub(crate) fn swap_chain_statistics(
-    surface: &wgpu::Surface<'static>,
-) -> flui_platform::SwapChainStatistics {
-    #[cfg(windows)]
-    {
-        dxgi_frame_statistics(surface)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = surface;
-        flui_platform::SwapChainStatistics::None
-    }
-}
-
-/// The counters of the DXGI swap chain behind `surface`, when wgpu presents
-/// it through DX12: how many presents it made before the one about to be,
-/// which numbers that present, and what its frame statistics name: a shown
-/// present, a break in the statistics, or nothing (nothing shown yet: DXGI
-/// then answers an error, not statistics). Nothing on another backend.
-///
-/// A production `unsafe` the crate's `ARCHITECTURE.md` lists: wgpu reaches its swap chain only
-/// through the hal escape (`Surface::as_hal`), and DXGI's statistics are COM
-/// calls on it.
-#[cfg(windows)]
-#[expect(
-    unsafe_code,
-    reason = "DXGI frame statistics are read from wgpu's swap chain, reachable only through the hal"
-)]
-#[expect(
-    clippy::default_trait_access,
-    reason = "`DXGI_FRAME_STATISTICS` is wgpu-hal's `windows` type, which this crate does not name"
-)]
-pub(crate) fn dxgi_frame_statistics(
-    surface: &wgpu::Surface<'static>,
-) -> flui_platform::SwapChainStatistics {
-    use flui_platform::{DxgiFrameStatistics, DxgiShown, DxgiStatistics, SwapChainStatistics};
-
-    // SAFETY: `as_hal` requires that the resource it hands out is not
-    // destroyed unless its guard is the last reference to it and the GPU no
-    // longer uses it, and that wgpu-hal's own rules hold. Nothing here
-    // destroys anything: the guard is only read for a counted reference to
-    // the swap chain (`swap_chain()` clones the COM pointer, an AddRef), and
-    // is dropped before any call on that reference; the swap chain stays
-    // wgpu's, alive while wgpu keeps it. The read runs on the thread that
-    // presents through this surface, between its presents, so no wgpu call on
-    // the surface overlaps it.
-    let Some(hal) = (unsafe { surface.as_hal::<wgpu::hal::api::Dx12>() }) else {
-        return SwapChainStatistics::None;
-    };
-    // Released at the end of this function: holding it past the present would
-    // keep a swap chain wgpu replaced alive against its window.
-    let Some(swap_chain) = hal.swap_chain() else {
-        return SwapChainStatistics::None;
-    };
-    drop(hal);
-    let mut statistics = Default::default();
-    // SAFETY: reads of the swap chain's counters through a reference this
-    // function holds, on the thread that presents through it; `statistics`
-    // is an initialized `DXGI_FRAME_STATISTICS` the call fills and outlives.
-    let (read, made) = unsafe {
-        (
-            swap_chain.GetFrameStatistics(&raw mut statistics),
-            swap_chain.GetLastPresentCount(),
-        )
-    };
-    // Without the count of presents made, no shown present can be told
-    // apart: the statistics alone would name a present no frame is kept for.
-    let Ok(made) = made else {
-        return SwapChainStatistics::None;
-    };
-    let shown = match read {
-        Ok(()) => DxgiShown::Present(DxgiFrameStatistics::new(
-            statistics.PresentCount,
-            statistics.SyncRefreshCount,
-            statistics.SyncQPCTime,
-        )),
-        #[expect(
-            clippy::cast_sign_loss,
-            reason = "an HRESULT's bits, compared with the documented value"
-        )]
-        Err(error) if error.code().0 as u32 == DXGI_ERROR_FRAME_STATISTICS_DISJOINT => {
-            DxgiShown::Disjoint
-        }
-        Err(_) => DxgiShown::Nothing,
-    };
-    SwapChainStatistics::Dxgi(DxgiStatistics::new(made, shown))
-}
-
 /// The surface's answer to one request for its next texture, apart from wgpu's
 /// concrete frame type so the escalation is tested without a GPU surface.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SurfaceAcquireOutcome<T> {
     Success(T),
     Suboptimal(T),
@@ -114,6 +19,21 @@ pub(crate) enum SurfaceAcquireOutcome<T> {
     Outdated,
     Lost,
     Validation,
+}
+
+impl<T> SurfaceAcquireOutcome<T> {
+    /// The same answer about another form of the texture.
+    pub(crate) fn map<U>(self, texture: impl FnOnce(T) -> U) -> SurfaceAcquireOutcome<U> {
+        match self {
+            Self::Success(frame) => SurfaceAcquireOutcome::Success(texture(frame)),
+            Self::Suboptimal(frame) => SurfaceAcquireOutcome::Suboptimal(texture(frame)),
+            Self::Timeout => SurfaceAcquireOutcome::Timeout,
+            Self::Occluded => SurfaceAcquireOutcome::Occluded,
+            Self::Outdated => SurfaceAcquireOutcome::Outdated,
+            Self::Lost => SurfaceAcquireOutcome::Lost,
+            Self::Validation => SurfaceAcquireOutcome::Validation,
+        }
+    }
 }
 
 impl From<wgpu::CurrentSurfaceTexture> for SurfaceAcquireOutcome<wgpu::SurfaceTexture> {
@@ -205,9 +125,9 @@ pub(crate) struct SuboptimalEpisode {
 /// which is how the escalation is pinned without a GPU surface.
 ///
 /// No method fails: wgpu answers an acquisition with an outcome and a
-/// configure with nothing. The seam drops no surface and makes none, since a
-/// surface belongs to its slot and is made on the thread the window system
-/// serves, which the frame may not run on (ADR-0305 §2).
+/// configure with nothing. The seam drops no surface and makes none: a surface
+/// belongs to its slot, and one on a window is made on the thread the window
+/// system serves, which the frame may not run on (ADR-0305 §2).
 pub(crate) trait SurfaceAcquireBackend {
     type Frame;
 
@@ -287,33 +207,6 @@ where
     }
 }
 
-/// The DX12 presentation system every window instance is made with: through
-/// DirectComposition
-/// (`CreateSwapChainForComposition` + an auto-created `IDCompositionVisual`)
-/// instead of the default `CreateSwapChainForHwnd` redirection-bitmap path.
-///
-/// The HWND redirection bitmap + flip-model swapchain have no synchronization
-/// between the swapchain flip and the window-rect change during a live resize,
-/// so DWM stretches the in-flight back buffer to the new rect — the root cause
-/// of resize "wobble" (confirmed: not fixable via present_mode / frame_latency /
-/// DwmFlush / WM_SIZE timing — see winit#786, wgpu#2869, and the hardcoded
-/// `DXGI_SCALING_STRETCH` in wgpu-hal dx12). Compositing through a DComp visual
-/// lets DWM own the transform, which removes the stretch and gives smooth resize.
-///
-/// Opt out with `FLUI_DX12_NO_DCOMP=1` (RenderDoc cannot capture a composition
-/// swapchain, so GPU-debugging the present path needs the plain HWND path).
-pub(crate) fn dx12_options() -> wgpu::Dx12BackendOptions {
-    if std::env::var_os("FLUI_DX12_NO_DCOMP").is_some() {
-        tracing::debug!("DX12 DComp presentation disabled via FLUI_DX12_NO_DCOMP");
-        wgpu::Dx12BackendOptions::default()
-    } else {
-        wgpu::Dx12BackendOptions {
-            presentation_system: wgpu::Dx12SwapchainKind::DxgiFromVisual,
-            ..Default::default()
-        }
-    }
-}
-
 /// A window slot's side of [`FrameProtocol::run`]: the swapchain
 /// frame's clear, content and blit, over the context's painter and offscreen
 /// blit, borrowed apart from the slot's frame protocol.
@@ -324,7 +217,12 @@ pub(crate) struct SwapchainFrame<'a> {
     pub(crate) offscreen: &'a mut crate::blit::SurfaceBlitter,
     /// How the retained target reaches the swapchain.
     pub(crate) output: OutputEncoding,
+    /// The order of the display's stripes, for a frame that reaches it unmixed (ADR-0528 §4).
+    pub(crate) stripes: Option<flui_platform::SubpixelOrder>,
     pub(crate) scene: &'a flui_layer::Scene,
+    /// What every clear of the frame writes: the full clear, a partial
+    /// frame's damage clear and the present blit's (ADR-0469 §2).
+    pub(crate) clear: crate::device::clear::ClearColor,
 }
 
 impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
@@ -338,10 +236,19 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         _intermediate_active: bool,
         partial: Option<&flui_layer::Region>,
         reads: crate::record::cache::CachePolicy,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<crate::frame::protocol::RasterCounters> {
-        let recorded =
-            crate::frame::protocol::record_frame_content(self.painter, self.scene, partial, reads)?;
+        // The images of the frame are sampled for the headroom the blit maps
+        // to: one value of the slot's configuration (ADR-0477 §2).
+        self.painter.sample_images_for(self.output.headroom());
+        self.painter.draw_text_for(self.stripes);
+        let recorded = crate::frame::protocol::record_frame_content(
+            self.painter,
+            self.scene,
+            partial,
+            reads,
+            self.clear,
+        )?;
         let painter = &mut *self.painter;
 
         // The render target is always sampleable in this frame:
@@ -353,9 +260,9 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         // and backdrop-filter.  The `view_only` fallback in `flush_opacity_layer`
         // is only reached from benches/tests that construct a bare TextureView
         // without a backing texture — see the reshaped fallback comments there.
-        let frame_target = crate::frame::RenderTarget::sampleable(render_view, render_texture);
+        let frame_target = crate::device::RenderTarget::sampleable(render_view, render_texture);
         let initial_load = if partial.is_none() {
-            wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value())
+            wgpu::LoadOp::Clear(self.clear.wgpu())
         } else {
             wgpu::LoadOp::Load
         };
@@ -368,20 +275,29 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
-        self.offscreen
-            .encode_presentation(retained, surface, view, self.output, encoder)
+        self.offscreen.encode_presentation(
+            retained,
+            surface,
+            view,
+            (self.output, self.clear),
+            encoder,
+        )
     }
 
     fn submit(
         &mut self,
-        encoder: crate::frame::encoder::FrameEncoder,
+        encoder: crate::device::encoder::FrameEncoder,
         permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()> {
         self.painter
             .submit_frame_encoder(encoder, permits)
             .map(|_| ())
+    }
+
+    fn committed(&mut self) {
+        self.painter.commit_frame();
     }
 
     fn unwound(&mut self) {
@@ -390,6 +306,35 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
 
     fn finish(&mut self) {
         self.painter.finish_frame();
+    }
+
+    fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
+        self.painter.memory_mut()
+    }
+
+    fn inspect_overlays(&mut self) -> Result<()> {
+        crate::frame::protocol::inspect_scene_overlay_marks(self.painter, self.scene)
+    }
+
+    fn overlay(
+        &mut self,
+        overlays: flui_foundation::DebugOverlays,
+        recorded_tint_phase: u8,
+        damage: crate::blit::overlay::OverlayDamage<'_>,
+        target: crate::frame::protocol::FrameTarget<'_>,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+    ) -> crate::blit::overlay::OverlayEncoded {
+        crate::blit::overlay::encode_frame_overlays(
+            (self.painter, self.offscreen, self.output),
+            (overlays, recorded_tint_phase),
+            damage,
+            (target.view, target.texture.format(), target.size),
+            encoder,
+        )
+    }
+
+    fn painter(&mut self) -> &mut crate::painter::FramePainter {
+        self.painter
     }
 }
 
@@ -643,6 +588,49 @@ mod surface_acquisition_tests {
                 "{}: the case scripted an acquisition nothing asked for",
                 case.name
             );
+        }
+    }
+
+    /// The surface's answer about its own texture is the same answer about
+    /// the texture a slot draws into: a texture keeps the answer it came
+    /// with, and an answer without one stays what it was.
+    ///
+    /// Red-check: swap two arms of `SurfaceAcquireOutcome::map` and the row
+    /// of the first no longer matches.
+    #[test]
+    fn mapping_an_answer_changes_its_texture_alone() {
+        let doubled =
+            |answer: SurfaceAcquireOutcome<u8>| answer.map(|texture| u16::from(texture) * 2);
+        for (answer, mapped) in [
+            (Success(7), Success(14)),
+            (Suboptimal(7), Suboptimal(14)),
+            (Timeout, Timeout),
+            (Occluded, Occluded),
+            (Outdated, Outdated),
+            (Lost, Lost),
+            (Validation, Validation),
+        ] {
+            assert_eq!(doubled(answer), mapped);
+        }
+    }
+
+    /// An answer of wgpu that carries no texture keeps its name in the
+    /// seam's.
+    ///
+    /// Red-check: swap two arms of the `From` impl and a row no longer
+    /// matches.
+    #[test]
+    fn an_answer_of_wgpu_without_a_texture_keeps_its_name() {
+        let named: [(wgpu::CurrentSurfaceTexture, SurfaceAcquireOutcome<()>); 5] = [
+            (wgpu::CurrentSurfaceTexture::Timeout, Timeout),
+            (wgpu::CurrentSurfaceTexture::Occluded, Occluded),
+            (wgpu::CurrentSurfaceTexture::Outdated, Outdated),
+            (wgpu::CurrentSurfaceTexture::Lost, Lost),
+            (wgpu::CurrentSurfaceTexture::Validation, Validation),
+        ];
+        for (answer, expected) in named {
+            let seam = SurfaceAcquireOutcome::<wgpu::SurfaceTexture>::from(answer);
+            assert_eq!(seam.map(|_texture| ()), expected);
         }
     }
 }

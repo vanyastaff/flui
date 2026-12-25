@@ -574,7 +574,7 @@ fn draw_gradients(canvas: &mut Canvas, size: Size) {
     let linear = Shader::simple_linear(
         ofs(bar.left(), bar.top()),
         ofs(bar.right(), bar.top()),
-        vec![
+        [
             Color::RED,
             Color::YELLOW,
             Color::GREEN,
@@ -590,7 +590,7 @@ fn draw_gradients(canvas: &mut Canvas, size: Size) {
     let diagonal = Shader::simple_linear(
         ofs(bar.left(), bar.top()),
         ofs(bar.right(), bar.bottom()),
-        vec![Color::rgba(255, 0, 128, 255), Color::rgba(0, 128, 255, 255)],
+        [Color::rgba(255, 0, 128, 255), Color::rgba(0, 128, 255, 255)],
     );
     canvas.draw_rect(bar, &Paint::fill(Color::WHITE).with_shader(diagonal));
 
@@ -601,7 +601,7 @@ fn draw_gradients(canvas: &mut Canvas, size: Size) {
     let radial = Shader::simple_radial(
         ofs(center.x, center.y),
         radius,
-        vec![
+        [
             Color::WHITE,
             Color::rgba(255, 100, 50, 255),
             Color::rgba(50, 0, 100, 255),
@@ -618,7 +618,7 @@ fn draw_gradients(canvas: &mut Canvas, size: Size) {
     let center = cell.center();
     let sweep = Shader::simple_sweep(
         ofs(center.x, center.y),
-        vec![
+        [
             Color::RED,
             Color::YELLOW,
             Color::GREEN,
@@ -640,7 +640,7 @@ fn draw_gradients(canvas: &mut Canvas, size: Size) {
     let rrect_grad = Shader::simple_linear(
         ofs(bar.left(), bar.top()),
         ofs(bar.right(), bar.bottom()),
-        vec![
+        [
             Color::rgba(255, 50, 200, 255),
             Color::rgba(50, 200, 255, 255),
         ],
@@ -755,7 +755,7 @@ fn draw_clipping(canvas: &mut Canvas, size: Size) {
     let grad = Shader::simple_linear(
         ofs(spill.left(), spill.top()),
         ofs(spill.right(), spill.bottom()),
-        vec![Color::RED, Color::BLUE],
+        [Color::RED, Color::BLUE],
     );
     canvas.draw_rect(spill, &Paint::fill(Color::WHITE).with_shader(grad));
     canvas.restore();
@@ -809,7 +809,7 @@ fn draw_drrect(canvas: &mut Canvas, size: Size) {
         Shader::simple_linear(
             ofs(frame.left(), frame.top()),
             ofs(frame.right(), frame.bottom()),
-            vec![
+            [
                 Color::rgba(255, 50, 200, 255),
                 Color::rgba(50, 200, 255, 255),
             ],

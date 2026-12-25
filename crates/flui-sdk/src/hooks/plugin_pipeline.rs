@@ -25,7 +25,7 @@ use flui_layer::{BoundaryContent, SceneOp, SceneOwner, SceneVersion, SurfaceKey}
 use flui_layer::{Scene, SceneError};
 use flui_rendering::RenderError;
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::pipeline::{PipelineCell, PipelineOwner, TextContextHandle};
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner, TakenPaintPanics, TextContextHandle};
 use flui_view::__runtime::WidgetsBinding;
 use flui_view::{__runtime::BindingRuntime as _, StatelessView, View};
 
@@ -214,6 +214,24 @@ impl PluginPipeline {
                 .ok_or(PluginFrameError::NothingPainted)
         })
     }
+
+    /// The paint panics of the frames drawn since the last call, oldest
+    /// first, with a count of those past
+    /// [`PAINT_PANIC_REPORT_BOUND`](super::PAINT_PANIC_REPORT_BOUND)
+    /// (ADR-0478 §5).
+    ///
+    /// A render object whose paint panics fails no frame: [`draw_frame`]
+    /// returns the scene with the object's box filled, and the panic waits
+    /// here. The plugin is the host of its own pipeline, so it takes them
+    /// after each frame, as the UI runtime does for its windows, and reports
+    /// them where its platform shows them.
+    ///
+    /// [`draw_frame`]: Self::draw_frame
+    #[must_use]
+    pub fn take_paint_panics(&mut self) -> TakenPaintPanics {
+        self.pipeline_owner
+            .with_mut(PipelineOwner::take_paint_panics)
+    }
 }
 
 /// A surface extent as whole pixels for the surface key, which only tells a
@@ -317,6 +335,7 @@ mod tests {
     fn a_plugin_frame_publishes_its_leaders_attached() {
         use flui_layer::LayerLink;
         use flui_objects::{RenderLeaderLayer, RenderSizedBox};
+        use flui_rendering::layout::Mounted;
         use flui_rendering::testing::{box_node, tree};
 
         let root = KeyedRoot {
@@ -328,7 +347,7 @@ mod tests {
         pipeline.pipeline_owner.with_mut(|owner| {
             let (leader, _) = tree::mount(
                 owner,
-                box_node(RenderLeaderLayer::new(link))
+                box_node(Mounted::new(RenderLeaderLayer::new(link)))
                     .child(box_node(RenderSizedBox::fixed(10.0, 20.0))),
             );
             owner.set_root_id(Some(leader));

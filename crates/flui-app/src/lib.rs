@@ -111,7 +111,13 @@ pub use app::{
     AppConfig, Application, DiagnosticsProfile, LaunchError, MotionOverride, PointerResampling,
     RootRenderElement, RootRenderView, UnsupportedSystem, run_app,
 };
-pub use flui_engine::{FrameLatency, GpuBackend, device::BackendFailure};
+#[cfg(feature = "images")]
+pub use app::{WindowIconDecodeError, decode_window_icon};
+pub use flui_engine::{
+    DebugOverlays, FrameLatency, GpuBackend, MAX_REGISTERED_PROGRAMS, PresentGrant, PresentedMode,
+    ProgramDraws, ProgramUse, SwapMode,
+    device::{AdapterKind, BackendFailure, BackendRefusal, DeviceReport, LimitReduction},
+};
 // The recording hook (ADR-0215 §1): `AppConfig::input_tap` installs a tap
 // per runtime; the serialiser for its records lives in `flui-testing`.
 pub use app::{
@@ -147,19 +153,18 @@ pub use app::{
 // contained while the frame continues. These types report both outcomes.
 pub use app::{
     DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook, PanicText,
-    RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage, SegmentPhase,
+    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook,
+    PaintPanicSite, PanicText, RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage,
+    SegmentPhase,
 };
-// Multi-window policy knobs — not
-// available on iOS, where `AppRuntime`/`UiRuntime`-hosting machinery
-// itself is not compiled (see `runtime::ExitPolicy`'s own doc).
+// The exit policy, not available on iOS, where the `AppRuntime`/`UiRuntime`
+// hosting machinery itself is not compiled (see `runtime::ExitPolicy`'s own
+// doc).
 #[cfg(not(target_os = "ios"))]
 pub use app::ExitPolicy;
-#[cfg(all(not(target_os = "ios"), feature = "unstable-windows"))]
-pub use app::WindowPolicy;
 // Per-window close-request veto: the application's answer to
 // "may this window close?", asked per presentation before anything is torn
-// down. Same iOS gate as the policy knobs above, and for the same reason.
+// down. Same iOS gate as the exit policy above, and for the same reason.
 #[cfg(not(target_os = "ios"))]
 pub use app::{
     CloseReason, CloseRequest, CloseRequestError, CloseRequestHandler, CloseResponse,
@@ -170,29 +175,14 @@ pub use app::{
 pub use app::__entry;
 // The development reload driver `AppConfig::dev_reload` installs.
 pub use app::DevReload;
-// `open_secondary_window` additionally needs the desktop GPU renderer path,
-// so it is narrower than the policy enums above: desktop only (matching
-// `run_desktop`'s own cfg gate), as are the handle and the window requests.
+// The main window's handle and its window requests need the desktop runner:
+// desktop only, matching `run_desktop`'s own cfg gate.
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-#[cfg(feature = "unstable-windows")]
-pub use app::open_secondary_window;
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-#[cfg(feature = "unstable-windows")]
-pub use app::open_window;
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-pub use app::{AppControlError, AppHandle, AppWindowError, WindowRequest};
+pub use app::{AppControlError, AppHandle, AppWindowError, FragmentProgramError, WindowRequest};
 /// Marks the function an application starts from, so that one entry runs on
 /// every platform. Re-exported from `flui-macros`; see [`Application::run`].
 pub use flui_macros::main;

@@ -13,13 +13,16 @@
 
 use std::time::Duration;
 
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::FirstPanic;
 use flui_protocol::{
     tree::WindowId, wait::ClearedBy, wait::Condition, wait::SettleScope, wait::UnsettledCause,
     wait::WaitEnd, wait::WaitOutcome, wait::WaitParams,
 };
-use flui_semantics::{EventSet, Placement, WaitFacts, counts_frames};
+use flui_semantics::{EventSet, Placement, WaitFacts, Watch, awaits_input, counts_frames};
 use web_time::Instant;
+
+use flui_view::__runtime::LeaseId;
 
 use super::UiRuntime;
 use super::agent::{AgentError, ReplySender, send_reply};
@@ -34,7 +37,7 @@ pub(crate) const MAX_PARKED_WAITS: usize = 256;
 /// A wait, parked on its presentation until its condition holds or its deadline passes.
 /// Owner thread only.
 pub(crate) struct PendingWait {
-    condition: Condition,
+    watch: Watch,
     /// Whether the answer reads settledness: the condition contains `Settled`.
     reads_settled: bool,
     /// Frames the owner presented since the wait began.
@@ -47,6 +50,8 @@ pub(crate) struct PendingWait {
     /// instant.
     turns: Option<(Instant, u32)>,
     reply: ReplySender<WaitOutcome>,
+    /// The lease it was asked through: its end answers the wait `gone`.
+    lease: LeaseId,
 }
 
 impl PendingWait {
@@ -60,9 +65,32 @@ impl PendingWait {
         self.reply.is_awaited()
     }
 
-    /// The window closed before the wait ended.
-    pub(crate) fn abandon(self) {
-        send_reply(&self.reply, None, Err(AgentError::PresentationGone));
+    /// The window of `state` closed before the wait ended: satisfied where the last the window
+    /// said and took makes the condition hold (its `window.closed`, the input that closed it), and
+    /// `gone` where it does not. The tree is not read again: what a condition names is gone with it.
+    pub(crate) fn abandon(mut self, state: &PresentationState) {
+        let window = super::agent::window_of(state.id());
+        let facts = WaitFacts {
+            frames: self.frames,
+            settled: false,
+            events: self.events,
+            input: super::agent_journal::counts(state),
+        };
+        let placement = Placement::new(DevicePixelRatio::ONE, window);
+        let answer = if self.watch.holds(None, facts, placement) {
+            let mut outcome = WaitOutcome::default();
+            outcome.end = WaitEnd::Satisfied;
+            outcome.frames = self.frames;
+            Ok(outcome)
+        } else {
+            Err(AgentError::PresentationGone)
+        };
+        send_reply(&self.reply, None, answer);
+    }
+
+    /// The lease it was asked through ended before the wait did.
+    pub(crate) fn lease_ended(self) {
+        send_reply(&self.reply, None, Err(AgentError::LeaseEnded));
     }
 
     /// When the wait gives up, on the presentation's clock.
@@ -111,6 +139,7 @@ impl UiRuntime {
         &self,
         state: &PresentationState,
         params: WaitParams,
+        lease: LeaseId,
         reply: ReplySender<WaitOutcome>,
         if_panics: &PanicAnswer,
     ) {
@@ -118,15 +147,16 @@ impl UiRuntime {
         let now = state.clock().now();
         let reads_settled = reads_settled(&params.condition);
         let pending = PendingWait {
-            condition: params.condition,
+            watch: Watch::new(params.condition),
             reads_settled,
             frames: 0,
             events: EventSet::EMPTY,
             deadline: now.checked_add(timeout).unwrap_or(now),
             turns: None,
             reply,
+            lease,
         };
-        // A condition that holds already, or a tree that cannot be read, answers here.
+        // A condition that holds already answers here.
         let Some(pending) = self.settle_wait(state, pending, now, Answering::Holds) else {
             return;
         };
@@ -140,7 +170,7 @@ impl UiRuntime {
             send_reply(&pending.reply, None, Err(AgentError::TooManyWaits));
             return;
         }
-        if counts_frames(&pending.condition) {
+        if counts_frames(pending.watch.condition()) {
             if_panics.set(AgentError::Panicked);
             self.request_agent_frame_for(state);
         }
@@ -148,8 +178,9 @@ impl UiRuntime {
     }
 
     /// Evaluates every parked wait whose condition holds without reading settledness: after the
-    /// owner presented a frame (`frame`, which also counts that frame for every wait), and at each
-    /// owner wake that ran none. A condition that is pure code and panics answers its own wait
+    /// owner presented a frame (`frame`, which also counts that frame for every wait), at each
+    /// owner wake that ran none, and after a frame settled or was corrected outside its turn. A
+    /// condition that is pure code and panics answers its own wait
     /// `platform`, and the panic continues once the rest are put back.
     pub(crate) fn evaluate_agent_waits(&self, frame: bool) {
         self.evaluate_parked_waits(frame, Answering::Holds);
@@ -213,7 +244,9 @@ impl UiRuntime {
             let mut parked = state.agent_waits.borrow_mut();
             keep.append(&mut parked);
             *parked = keep;
-            let keeps_frames_coming = parked.iter().any(|wait| counts_frames(&wait.condition));
+            let keeps_frames_coming = parked
+                .iter()
+                .any(|wait| counts_frames(wait.watch.condition()));
             drop(parked);
             // The wake is the platform's, user code: contained, so a wake that panics for one
             // window leaves the next windows' waits answered and the first panic first.
@@ -225,8 +258,9 @@ impl UiRuntime {
     }
 
     /// Evaluates `wait` as `answering` allows and answers it when it ends (its condition holds,
-    /// the application is idle, its deadline has passed, the turn bound is reached, or its tree
-    /// cannot be read); hands it back to stay parked otherwise.
+    /// the application is idle, its deadline has passed, or the turn bound is reached); hands it back
+    /// to stay parked otherwise. A tree that cannot be read keeps it parked for the frame that mends
+    /// it; one that still cannot at the end answers `platform` in place of "not yet".
     fn settle_wait(
         &self,
         state: &PresentationState,
@@ -248,27 +282,13 @@ impl UiRuntime {
             frames: wait.frames,
             settled,
             events: wait.events,
+            input: super::agent_journal::counts(state),
         };
-        let evaluation = state.pipeline().with(|pipeline| {
-            let ratio = pipeline.device_pixel_ratio();
-            pipeline.semantics_owner().map(|owner| {
-                owner.evaluate_wait(&wait.condition, facts, Placement::new(ratio, window))
-            })
+        let holds = state.pipeline().with(|pipeline| {
+            let placement = Placement::new(pipeline.device_pixel_ratio(), window);
+            wait.watch
+                .holds(pipeline.semantics_owner(), facts, placement)
         });
-        let evaluation = match evaluation {
-            // Before the first tree the tree conditions do not hold; only frames, events and
-            // settledness can.
-            None => None,
-            Some(Ok(evaluation)) => Some(evaluation),
-            Some(Err(_)) => {
-                send_reply(&wait.reply, None, Err(AgentError::Malformed));
-                return None;
-            }
-        };
-        let holds = evaluation.as_ref().map_or_else(
-            || holds_without_a_tree(&wait.condition, facts, window),
-            |evaluation| evaluation.holds,
-        );
         let mut outcome = WaitOutcome::default();
         outcome.frames = wait.frames;
         if holds {
@@ -293,8 +313,12 @@ impl UiRuntime {
                     unsettled.due_by(now).filter(in_window).cloned().collect(),
                 )
             // A wait that counts frames is changed by the frames the agent asks for it, which
-            // keep nothing else unsettled: it is never idle.
-            } else if idle && !counts_frames(&wait.condition) {
+            // keep nothing else unsettled, and one for input by what another program sends: neither
+            // is ever idle.
+            } else if idle
+                && !counts_frames(wait.watch.condition())
+                && !awaits_input(wait.watch.condition())
+            {
                 (
                     WaitEnd::Idle,
                     unsettled.causes().filter(in_window).cloned().collect(),
@@ -307,13 +331,16 @@ impl UiRuntime {
             } else {
                 return Some(wait);
             };
+            // Nothing the condition names could be looked for, which is no "not yet".
+            if wait.watch.is_malformed() {
+                send_reply(&wait.reply, None, Err(AgentError::Malformed));
+                return None;
+            }
             outcome.end = end;
             outcome.unsettled = causes;
             outcome.scope = scope;
         }
-        if let Some(evaluation) = evaluation {
-            outcome.observation = evaluation.observation;
-        }
+        outcome.observation = wait.watch.observed();
         send_reply(&wait.reply, None, Ok(outcome));
         None
     }
@@ -335,29 +362,21 @@ impl UiRuntime {
     }
 }
 
+/// The waits asked through `lease`, taken off `state`'s list, to be answered `gone`.
+pub(super) fn take_waits_of(state: &PresentationState, lease: LeaseId) -> Vec<PendingWait> {
+    let mut waits = state.agent_waits.borrow_mut();
+    let (taken, kept) = std::mem::take(&mut *waits)
+        .into_iter()
+        .partition(|wait: &PendingWait| wait.lease == lease);
+    *waits = kept;
+    taken
+}
+
 /// Whether `condition` reads settledness anywhere in it.
 fn reads_settled(condition: &Condition) -> bool {
     match condition {
         Condition::Settled => true,
         Condition::All(parts) | Condition::Any(parts) => parts.iter().any(reads_settled),
-        _ => false,
-    }
-}
-
-/// Whether `condition` holds with no tree published: only frames, events and settledness can.
-fn holds_without_a_tree(condition: &Condition, facts: WaitFacts, window: WindowId) -> bool {
-    match condition {
-        Condition::Settled => facts.settled,
-        Condition::Frames(frames) => facts.frames >= u64::from(*frames),
-        Condition::Event(filter) => {
-            filter.window.is_none_or(|named| named == window) && facts.events.contains(filter.event)
-        }
-        Condition::All(all) => all
-            .iter()
-            .all(|part| holds_without_a_tree(part, facts, window)),
-        Condition::Any(any) => any
-            .iter()
-            .any(|part| holds_without_a_tree(part, facts, window)),
         _ => false,
     }
 }

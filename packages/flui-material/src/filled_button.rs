@@ -4,13 +4,15 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Size};
+use flui_sdk::painting::Alignment;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{WidgetState, WidgetStateProperty};
+use flui_sdk::widgets::{BoundPress, Intent, Press, WidgetState, WidgetStateProperty};
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
-use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle, PressCallback};
+use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle};
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -60,17 +62,19 @@ impl FilledButtonVariant {
 /// populated here.
 #[derive(Clone, StatelessView)]
 pub struct FilledButton {
-    on_pressed: Option<PressCallback>,
+    press: Option<Press>,
     style: Option<Rc<ButtonStyle>>,
     identifier: Option<Arc<str>>,
     variant: FilledButtonVariant,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for FilledButton {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FilledButton")
-            .field("enabled", &self.on_pressed.is_some())
+            .field("press", &self.press)
             .field("style", &self.style)
             .field("variant", &self.variant)
             .finish_non_exhaustive()
@@ -80,18 +84,21 @@ impl std::fmt::Debug for FilledButton {
 impl FilledButton {
     /// A filled `FilledButton` around `child` with no press handler
     /// (disabled) and no style override.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
-            on_pressed: None,
+            press: None,
             style: None,
             identifier: None,
             variant: FilledButtonVariant::Filled,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
     /// The "filled tonal" variant: `secondaryContainer`/`onSecondaryContainer`
     /// in place of `primary`/`onPrimary`.
+    #[track_caller]
     pub fn tonal(child: impl IntoView) -> Self {
         Self {
             variant: FilledButtonVariant::Tonal,
@@ -99,14 +106,25 @@ impl FilledButton {
         }
     }
 
-    /// Sets the press handler. Presence of a handler is what makes this
-    /// button enabled.
+    /// Sets the press handler. A button with neither a handler nor an intent it
+    /// [`performs`](Self::performs) is disabled.
     #[must_use]
+    #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(crate::event_callback::press_callback(callback));
+        self.press = Some(Press::calls(callback));
+        self
+    }
+
+    /// Performs `intent` when the button is pressed, through the action the
+    /// [`Actions`](flui_sdk::widgets::Actions) above it bind to it, in place of a handler. The button is
+    /// enabled while that action is, and an agent that presses it may set the fields the intent opens: see
+    /// [`RawButton::performs`](flui_sdk::widgets::RawButton::performs).
+    #[must_use]
+    pub fn performs<I: Intent>(mut self, intent: I) -> Self {
+        self.press = Some(Press::performs(intent));
         self
     }
 
@@ -129,6 +147,13 @@ impl FilledButton {
 
 impl StatelessView for FilledButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        Press::host(self.press.as_ref(), self, ctx, Self::styled)
+    }
+}
+
+impl FilledButton {
+    /// The button in its resolved style, enabled where it has a press to run.
+    fn styled(&self, press: Option<BoundPress>, ctx: &dyn BuildContext) -> BoxedView {
         let theme = Theme::of(ctx);
         let mut core = ButtonStyleButtonCore::new(
             self.variant.default_style(Rc::clone(&theme)),
@@ -147,10 +172,9 @@ impl StatelessView for FilledButton {
         {
             core = core.theme_style(Rc::new(theme_style));
         }
-        if let Some(on_pressed) = self.on_pressed.clone() {
-            core = core.on_pressed(on_pressed);
-        }
-        core.identifier(self.identifier.clone())
+        core.press(press)
+            .identifier(self.identifier.clone())
+            .boxed()
     }
 }
 
@@ -215,6 +239,7 @@ fn default_style(theme: &ThemeData, variant: FilledButtonVariant) -> ButtonStyle
         padding: Some(WidgetStateProperty::all(Some(scaled_padding_1x()))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(64.0, 40.0)))),
         fixed_size: None,
+        alignment: Some(Alignment::CENTER.into()),
         maximum_size: Some(WidgetStateProperty::all(Some(Size::INFINITY))),
         side: None,
         shape: Some(WidgetStateProperty::all(Some(MaterialShape::Stadium))),

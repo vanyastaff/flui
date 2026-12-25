@@ -1,15 +1,18 @@
 //! The Windows lane's safety rules, ported from `desktop-mcp`, as pure functions over what the
 //! lane read of the desktop, each refusal with its wire code ([`Refusal::into_error`]).
 //!
-//! Before every event ([`check_event`]):
+//! Before every event but the release of a pointer's button, which nothing holds back
+//! ([`check_event`]):
 //!
 //! 1. the lane's desktop is the one taking the user's input: a locked workstation, a disconnected
 //!    session or another desktop switched in is a lane the host cannot run (cannot verify), and
 //!    nothing is sent there;
 //! 2. the target window still exists and is the app's;
 //! 3. it is the foreground window, so no key lands in another application;
-//! 4. the point a pointer event lands on is inside it, as the OS hit-tests: being in front does
-//!    not make the app the window under the point (a non-activating overlay takes the press);
+//! 4. the point a move, a wheel or a press lands on is inside it, as the OS hit-tests: being in
+//!    front does not make the app the window under the point (a
+//!    non-activating overlay takes the press). A release goes to the window that took the press,
+//!    which captured the mouse;
 //! 5. no physical input is held: a mouse button, modifier or key the lane did not press would
 //!    join its gesture or chord.
 //!

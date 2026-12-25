@@ -1,14 +1,12 @@
 //! RenderTreeRootElement - marker trait for the render-tree root element.
 //!
 //! FLUI has no element-side child-mutation seam (insert / move / remove /
-//! attach / detach of a child render object on the parent element): each
-//! render element adopts itself into its parent's render object at mount.
-//! The live model lives in this crate's
-//! `ARCHITECTURE.md` (`## Mapping decisions` → "Render children adopt
-//! themselves at mount"); the replacement guarantee for the live contract
-//! is `RenderBehavior::on_mount`'s orphaned-mount gate plus its
-//! `orphaned_render_mount` test family
-//! (`crates/flui-view/tests/orphaned_render_mount.rs`).
+//! attach / detach of a child render object on the parent element): the
+//! first build of a render element inserts its render object under the
+//! nearest one above it. The live model lives in this crate's
+//! `ARCHITECTURE.md` (`## Mapping decisions` → "A first build creates the
+//! render object at its place"); a render object with nothing above it is
+//! refused (`crates/flui-view/tests/orphaned_render_mount.rs`).
 
 /// Marker trait for root elements that bootstrap a new render tree.
 ///

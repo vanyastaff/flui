@@ -167,12 +167,15 @@ pub trait View: Any + 'static {
     ///
     /// # Opting in
     ///
-    /// A view type that derives `StatelessView` or `StatefulView` states it by
-    /// being `PartialEq`: the derive writes this method as the comparison of
-    /// the two views (ADR-0412). That comparison has to see everything `build`
-    /// reads. A `PartialEq` that leaves a field out, or a field that is a cell
-    /// the view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), compares equal over
-    /// a change and the view is not built again: such a type is marked
+    /// A view type that derives `StatelessView` or `StatefulView` gets this
+    /// method from the derive: the type's own `PartialEq` where it has one
+    /// (ADR-0412), and else its fields compared one by one, each through
+    /// [`crate::ViewValue`] (ADR-0448). A field nothing
+    /// can compare (a callback, a shared cell, a child view) takes the
+    /// rebuild. That comparison has to see everything `build` reads. A
+    /// `PartialEq` that leaves a field out, or a field that is a cell the
+    /// view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), compares equal over a
+    /// change and the view is not built again: such a type is marked
     /// `#[view(always_rebuild)]`, which keeps this default, or reads the value
     /// through a signal. A view that implements `View` by hand overrides the
     /// method, and [`crate::Memo<V>`] wraps a `PartialEq` view whose type the
@@ -203,6 +206,25 @@ pub trait View: Any + 'static {
         false
     }
 
+    /// What keeps a view of this type from being compared with the one its element holds, so
+    /// that [`should_skip_rebuild`](Self::should_skip_rebuild) never skips. A measurement of the
+    /// builds names it beside the view.
+    ///
+    /// `None` for a view that compares, and otherwise one of:
+    ///
+    /// - the name of the first field whose type is no [`ViewValue`](crate::ViewValue);
+    /// - `enum` for an enum without `PartialEq`;
+    /// - `always_rebuild` for a type that declines by that attribute;
+    /// - `hand_written` for a view that implements `View` by hand, by default: one that
+    ///   overrides `should_skip_rebuild` overrides this too.
+    ///
+    /// `#[derive(StatelessView)]` and `#[derive(StatefulView)]` write it. It is `None` for every
+    /// view in a build of the program that keeps no
+    /// [creation sites](flui_foundation::CreationSite::KEPT).
+    fn uncompared(&self) -> Option<&'static str> {
+        flui_foundation::CreationSite::KEPT.then_some("hand_written")
+    }
+
     /// The key this view is matched by, if it has one: a parent keeps the element of a keyed
     /// child across a reorder, and a `GlobalKey` finds its element anywhere in the tree.
     ///
@@ -221,6 +243,17 @@ pub trait View: Any + 'static {
     /// [`CreationSite`](flui_foundation::CreationSite) field marks it `#[view(site)]` in its
     /// derive, which implements this method.
     fn creation_site(&self) -> flui_foundation::CreationSite {
+        flui_foundation::CreationSite::unknown()
+    }
+
+    /// Where the type of this view is written: the line of its derive or of its
+    /// `impl_…_view!`, which implement this method. It leads to the code of a view that has no
+    /// [`creation_site`](Self::creation_site), such as an application's own view built by struct
+    /// literal; the inspector shows it as `file:line:col`.
+    ///
+    /// Unknown by default, and in a build that keeps no sites
+    /// ([`CreationSite::KEPT`](flui_foundation::CreationSite::KEPT)).
+    fn declared_at(&self) -> flui_foundation::CreationSite {
         flui_foundation::CreationSite::unknown()
     }
 
@@ -381,9 +414,19 @@ pub trait ElementBase: Any + 'static {
         flui_foundation::CreationSite::unknown()
     }
 
+    /// Where the held view's type is written ([`View::declared_at`]).
+    fn declared_at(&self) -> flui_foundation::CreationSite {
+        flui_foundation::CreationSite::unknown()
+    }
+
     /// Writes the held view's [`View::inspect`] fields.
     fn inspect_view(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         let _ = out;
+    }
+
+    /// What keeps the views of this element from being compared ([`View::uncompared`]).
+    fn uncompared(&self) -> Option<&'static str> {
+        None
     }
 
     /// The `ViewKey` carried by the View this element currently holds,
@@ -538,17 +581,27 @@ pub trait ElementBase: Any + 'static {
         false
     }
 
+    /// Returns `true` while this element is mounted and has not been built
+    /// once: it owns no render object and no child yet.
+    ///
+    /// The default implementation returns `false`, as
+    /// [`is_dirty`](Self::is_dirty)'s does.
+    fn awaits_first_build(&self) -> bool {
+        false
+    }
+
     /// Run this element's build half and return its OWNED child view(s).
     ///
     /// The build seam is cut so that
     /// `build_into_views` runs the behavior's `build()` and returns the
     /// owned child views WITHOUT touching any child storage: the element
-    /// holds none. The reconcile half is run by
-    /// [`BuildOwner::build_scope`](crate::owner::BuildOwner),
-    /// which feeds the returned views to `reconcile_children_by_id` against
-    /// the slab-resident [`ElementTree`](crate::tree::ElementTree) with a
-    /// fresh `&mut tree` borrow. No `&mut element` is ever live across a
-    /// `&mut tree` child mutation.
+    /// holds none. [`BuildOwner::build_scope`](crate::owner::BuildOwner) turns
+    /// them into elements of the slab-resident
+    /// [`ElementTree`](crate::tree::ElementTree) with a fresh `&mut tree`
+    /// borrow: it mounts them where the element has no children yet, and
+    /// matches them against its children (`reconcile_children_by_id`)
+    /// otherwise. No `&mut element` is ever live across a `&mut tree` child
+    /// mutation.
     ///
     /// Return contract by behavior:
     /// - Stateless / Stateful → `ChildViews::one(child_view)`.
@@ -660,11 +713,9 @@ pub trait ElementBase: Any + 'static {
     ///
     /// Children are slab-resident, so
     /// [`ElementTree::insert`](crate::tree::ElementTree) reads this from
-    /// the parent and threads it (plus [`Self::child_render_id`]) into the
-    /// child's `set_pipeline_owner` / `set_parent_render_id` before
-    /// `mount`, preserving the propagate-before-mount ordering
-    /// `RenderBehavior::on_mount` depends on (it creates its
-    /// `RenderObject` only when a `PipelineOwner` is already in scope).
+    /// the parent and threads it into the child's `set_pipeline_owner`
+    /// before `mount`: the child's first build creates its render object
+    /// only when a `PipelineOwner` is in scope.
     ///
     /// Default returns `None`; the unified `Element<V, A, B>` overrides it
     /// to hand out its `ElementCore`'s owner.
@@ -672,49 +723,11 @@ pub trait ElementBase: Any + 'static {
         None
     }
 
-    /// The `RenderId` that this element's *children* should attach their
-    /// `RenderObject`s under.
-    ///
-    /// Propagation contract (companion to [`Self::pipeline_owner`]):
-    /// for a `RenderObjectElement` this is its own `render_id` (children
-    /// attach under it); for a component element it is the
-    /// `parent_render_id` the element itself received (the nearest
-    /// ancestor render object passes straight through). Default `None`.
-    fn child_render_id(&self) -> Option<flui_foundation::RenderId> {
-        None
-    }
-
-    /// Set the parent's RenderId for tree structure.
-    ///
-    /// Called by parent elements to establish parent-child relationships in
-    /// RenderTree. Child RenderObjects will be attached as children of this
-    /// RenderId.
-    fn set_parent_render_id(&mut self, _parent_id: Option<flui_foundation::RenderId>) {
-        // Default: no-op
-    }
-    /// The lazy-sliver logical index a child inserted at `slot` under this
-    /// element must carry down to its render object.
-    ///
-    /// Companion to [`Self::child_render_id`]: a sparse sliver host answers `Some(slot)`
-    /// (its insert slot *is* the logical index); a component element passes
-    /// through the slot it received; a render element answers `None`, since
-    /// its own children attach under it, not under the sliver. Default
-    /// `None`.
-    fn child_sliver_slot(&self, _slot: usize) -> Option<SliverSlot> {
-        None
-    }
-    /// Store the inherited lazy-sliver slot on this element. Called by the
-    /// slab at the same seams as [`Self::set_parent_render_id`]. Default
-    /// no-op.
-    fn set_sliver_slot(&mut self, _slot: Option<SliverSlot>) {}
     /// The slot this element would hand a sparse child at `logical`.
     ///
-    /// Distinct from [`Self::child_sliver_slot`], which also encodes the
-    /// inheritance rules (a render element resets, a component passes
-    /// through). This is the MAPPING alone, so a caller that already knows it
-    /// is talking to the sparse host — `SparseChildren`, which is only ever
-    /// driven by one — gets the pair without re-deriving inheritance. Default
-    /// is the 1:1 mapping.
+    /// A sparse host's render child takes it whether it is that child or a
+    /// first render descendant of it (`ElementTree::render_place`,
+    /// `SparseChildren`). Default is the 1:1 mapping.
     fn sliver_slot_for_child(&self, logical: usize) -> SliverSlot {
         SliverSlot::identity(logical)
     }
@@ -729,38 +742,15 @@ pub trait ElementBase: Any + 'static {
     fn hosts_sparse_children(&self) -> bool {
         false
     }
-    /// The lazy-sliver slot this element inherited, if any — the read half of
-    /// the pair whose write half is [`Self::set_sliver_slot`].
-    ///
-    /// `Some(index)` on a lazy sliver's direct child and on every component
-    /// element beneath it, `None` under any render element (see
-    /// [`Self::child_sliver_slot`] for why the chain stops there). Walking
-    /// ancestors until this answers `Some` is therefore how a descendant finds
-    /// the sparse child it lives inside. Default `None`.
-    fn sliver_slot(&self) -> Option<SliverSlot> {
-        None
-    }
 
     // ========================================================================
     // Inherited-element protocol
     // ========================================================================
 
-    /// Object-safe accessor onto this element if it is an
-    /// `InheritedElement<V>` (a `Element<V, Single, InheritedBehavior<V>>`).
-    ///
-    /// Returns `None` for every other behavior. Used by
-    /// [`BuildContext::depend_on_inherited`](crate::BuildContext::depend_on_inherited) to read the
-    /// view as `&dyn Any` and to record this caller as a dependent.
-    ///
-    /// The default impl returns `None`. Only the unified `Element`
-    /// specialization for `InheritedBehavior<V>` overrides this in
-    /// `crates/flui-view/src/element/unified.rs`.
+    /// What this element publishes to its subtree, or `None` when it publishes
+    /// nothing. [`BuildContext::depend_on_inherited`](crate::BuildContext::depend_on_inherited)
+    /// reads a value through it.
     fn as_inherited(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
-        None
-    }
-
-    /// Mutable variant of [`Self::as_inherited`].
-    fn as_inherited_mut(&mut self) -> Option<&mut dyn crate::element::InheritedElementAccess> {
         None
     }
 
@@ -810,15 +800,15 @@ pub trait ElementBase: Any + 'static {
     // ========================================================================
 
     /// Borrow this element's `RenderId` if it is a `RenderElement<V>`
-    /// (a `Element<V, Variable, RenderBehavior<V>>`) whose `on_mount`
+    /// (a `Element<V, Variable, RenderBehavior<V>>`) whose first build
     /// already created its `RenderObject`.
     ///
     /// Returns `None` for every behavior other than `RenderBehavior<V>`
-    /// AND for `RenderElement`s that have not yet been mounted with a
+    /// AND for `RenderElement`s that have not yet been built with a
     /// `PipelineOwner` (in which case `RenderBehavior::render_id` is
     /// still `None`). Used by [`BuildContext::find_render_object`](crate::BuildContext::find_render_object)
     /// to surface the nearest ancestor's `RenderId` without
-    /// extending a `&self` borrow — `RenderId` is `Copy`, so the
+    /// extending a `&self` borrow: `RenderId` is `Copy`, so the
     /// non-callback signature is sound.
     ///
     /// The lookup is a strict-ancestor walk reading

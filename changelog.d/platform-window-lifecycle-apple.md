@@ -5,8 +5,8 @@
   `contentMinSize`/`contentMaxSize`, the rectangle it returns to from a zoomed, minimized or
   full-screen mode) and publishes it again after `windowDidMove`, `windowDidResize`, and the
   miniaturize and full-screen notifications. `apply` carries out every `WindowCommand`; a window
-  honours all of them (`WindowCapabilities::ALL`). `WindowOptions::position`, `mode`, `normal_geometry`
-  and `display` place the window and put it in its mode when it opens; a hidden window enters its
+  honours all of them (`WindowCapabilities::ALL`). `WindowOptions::position` and `mode`
+  place the window and put it in its mode when it opens; a hidden window enters its
   mode when it is first shown. `Platform::window_frame_inset` measures the title bar before a
   window exists.
 - **`flui-native`, macOS**: system notices reach the host: `NSWorkspace` will-sleep and did-wake

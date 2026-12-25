@@ -85,6 +85,7 @@ pub mod sliver;
 pub mod snapshot;
 pub mod stale;
 pub mod tree;
+pub mod unwind;
 
 pub use assertions::{
     assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
@@ -93,7 +94,7 @@ pub use assertions::{
 pub use frame::{DrawList, RenderGeometry, RenderObjectCount, RenderReads};
 pub use frame_paint::FramePaint;
 pub use harness::{
-    CompositingRun, FrameRun, LayoutRun, PaintRun, RenderTester, SemanticsRun, edit_render_object,
+    FrameRun, LayoutRun, PaintRun, RenderTester, SemanticsRun, edit_render_object,
     update_render_object,
 };
 pub use heap::{BoxLayoutHeapMeter, SliverLayoutHeapMeter};
@@ -103,7 +104,7 @@ pub use predictions::{
     BoxMisprediction, Coverage, Misprediction, Mispredictions, Question, check_predictions,
 };
 pub use probes::PipelineProbes;
-pub(crate) use probes::ProbeTotals;
+pub(crate) use probes::{LeaderWatchTotals, ProbeTotals};
 pub use queries::BoxQueryRun;
 pub use report::FrameReport;
 pub use scene::{SceneHost, compose_root};
@@ -111,7 +112,8 @@ pub use snapshot::{
     serialize_layer_subtree, serialize_layer_tree, snapshot_subtree, snapshot_tree,
 };
 pub use tree::{
-    RenderLabelRegistry, TreeNode, box_node, box_node_boxed, sliver_node, sliver_node_boxed,
+    RenderLabelRegistry, TreeNode, append_child, box_node, box_node_boxed, sliver_node,
+    sliver_node_boxed,
 };
 
 // Harness self-tests belong in integration tests, not lib unit tests: a lib

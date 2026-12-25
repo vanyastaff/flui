@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use flui_foundation::geometry::WindowMetrics;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
-    CursorGrab, InvalidGeometry, PublicationMint, WindowCapabilities, WindowExecutionState,
-    WindowExtent, WindowFocus, WindowGeometry, WindowInsets, WindowInteraction, WindowLevel,
-    WindowMode, WindowRevision, WindowState,
+    CursorGrab, InvalidGeometry, NormalGeometry, PublicationMint, WindowCapabilities,
+    WindowExecutionState, WindowExtent, WindowFocus, WindowGeometry, WindowInsets,
+    WindowInteraction, WindowLevel, WindowMode, WindowRevision, WindowState,
 };
 
 use crate::owner::window_delivery::{Publication, WindowDelivery};
@@ -55,6 +55,11 @@ pub(crate) struct ReportedFacts {
     /// Where the window stands among the others, as the window system says;
     /// [`WindowLevel::Normal`] where it has no levels.
     pub(crate) level: WindowLevel,
+    /// Whether the window system draws a backdrop behind the content, as the
+    /// host applied or read it: every path that puts a material behind the
+    /// window (one it opened on, a command, an extension) sets it, and the
+    /// path that takes it away clears it (ADR-0469 §1).
+    pub(crate) backdrop: bool,
 }
 
 impl ReportedFacts {
@@ -72,6 +77,7 @@ impl ReportedFacts {
             .with_interaction(self.interaction)
             .with_cursor_grab(self.cursor_grab)
             .with_level(self.level)
+            .with_backdrop(self.backdrop)
     }
 }
 
@@ -84,7 +90,7 @@ pub(crate) struct SampledGeometry {
     /// The content area's extent.
     pub(crate) content: WindowExtent,
     /// The rectangle the window returns to from a mode other than normal.
-    pub(crate) normal: Option<WindowGeometry>,
+    pub(crate) normal: Option<NormalGeometry>,
 }
 
 impl SampledGeometry {
@@ -186,11 +192,12 @@ impl From<WindowState> for Sample {
 ///   first snapshot has none, never a drawable area on an empty window;
 /// - `normal_geometry` is what the contract says it is, the rectangle a
 ///   window in another mode than normal returns to, whatever mode the read
-///   reports: none for a normal window; the published outer rectangle for a
-///   window that left the normal mode since, since that is where it was in
-///   it (none when that rectangle encloses no area: a window whose first
-///   read was refused has nowhere known to return to); the published one
-///   for a window that was already away from it.
+///   reports: none for a normal window; the published outer rectangle and
+///   content size for a window that left the normal mode after that
+///   publication, which is where it was in it (none when that rectangle
+///   encloses no area: a window whose first read was refused has nowhere
+///   known to return to); the published one for a window that was already
+///   away from it.
 fn on_published_geometry(mut sample: WindowState, published: Option<&WindowState>) -> WindowState {
     sample.metrics = None;
     let Some(published) = published else {
@@ -207,7 +214,8 @@ fn on_published_geometry(mut sample: WindowState, published: Option<&WindowState
         // was refused too) has nowhere known to return to.
         (WindowMode::Normal, _) => {
             let size = published.outer.size();
-            (size.width > 0.0 && size.height > 0.0).then_some(published.outer)
+            (size.width > 0.0 && size.height > 0.0)
+                .then(|| NormalGeometry::new(published.outer, published.content_size))
         }
         _ => published.normal_geometry,
     };
@@ -317,7 +325,7 @@ pub(crate) fn held_to(
 /// mask and flags, the X11 window manager's properties, the Wayland
 /// toplevel's configured states, the Win32 window's tracked mode) and
 /// [`mode_of`] decides.
-#[cfg(any(windows, target_os = "macos", x11_host, wayland_host, test))]
+#[cfg(any(windows, target_os = "macos", linux_host, test))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ModeFlags {
     /// The window is minimized: iconic, in the Dock or on the taskbar.
@@ -331,7 +339,7 @@ pub(crate) struct ModeFlags {
 /// The mode of a window with these flags. A minimized window is hidden
 /// whatever else is set; a fullscreen one often keeps its maximized flag, so
 /// fullscreen comes before maximized.
-#[cfg(any(windows, target_os = "macos", x11_host, wayland_host, test))]
+#[cfg(any(windows, target_os = "macos", linux_host, test))]
 pub(crate) const fn mode_of(flags: ModeFlags) -> flui_platform::WindowMode {
     use flui_platform::WindowMode;
     if flags.minimized {
@@ -353,7 +361,7 @@ pub(crate) const fn mode_of(flags: ModeFlags) -> flui_platform::WindowMode {
 /// [`MAX_SURFACE_EXTENT`](flui_platform::MAX_SURFACE_EXTENT), past which the
 /// side is clamped, since no host gives a window a larger surface. `None` for a
 /// side that is not finite or not positive.
-#[cfg(any(windows, x11_host, wayland_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) fn device_extent(
     logical: f64,
     ratio: flui_foundation::geometry::DevicePixelRatio,
@@ -469,7 +477,7 @@ struct Slot {
     unreported_note: Option<Note>,
     /// The mode change the host asked its window system for, which the window
     /// system is still carrying out ([`WindowStateCell::expect_mode`]).
-    #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+    #[cfg(any(target_os = "macos", linux_host, test))]
     mode_change: Option<ModeChange>,
 }
 
@@ -480,20 +488,20 @@ struct Slot {
 /// was refused or overtaken, and the window publishes what it reads. AppKit's
 /// full-screen transition animates for longer: its window waits the
 /// transition out first, and this long after its end.
-#[cfg(any(target_os = "macos", x11_host, wayland_host))]
+#[cfg(any(target_os = "macos", linux_host))]
 pub(crate) const MODE_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long a window that read the mode asked keeps it against the steps the
 /// window system still had to take: openbox, leaving fullscreen for normal
 /// mode on a window that was maximized before, reads normal, maximizes the
 /// window again and only then carries out the request that leaves maximized.
-#[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+#[cfg(any(target_os = "macos", linux_host, test))]
 const MODE_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// A mode the host asked its window system for, the instant the window stops
 /// waiting for the window system to carry it out, whether a read found the
 /// window in it, and the rectangle the window returns to as the change began.
-#[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+#[cfg(any(target_os = "macos", linux_host, test))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ModeChange {
     asked: WindowMode,
@@ -511,10 +519,10 @@ struct ModeChange {
     /// step names as its `normal_geometry`, so no step's rectangle (a
     /// fullscreen-sized normal read on the way) is taken for the place the
     /// window returns to. `None` on a host that reports no such rectangle.
-    restore: Option<WindowGeometry>,
+    restore: Option<NormalGeometry>,
 }
 
-#[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+#[cfg(any(target_os = "macos", linux_host, test))]
 impl ModeChange {
     /// `sample`, read at `now` while the snapshot shows `published`, as the
     /// change publishes it ([`WindowStateCell::expect_mode`]). A read in the
@@ -610,7 +618,7 @@ impl WindowStateCell {
     }
 
     /// A cell publishing `initial`, stale: the first read asks the OS.
-    #[cfg(any(test, target_vendor = "apple", x11_host, wayland_host))]
+    #[cfg(any(test, target_vendor = "apple", linux_host))]
     pub(crate) fn new(initial: WindowState) -> Self {
         Self::open(Sample::from(initial))
     }
@@ -680,7 +688,7 @@ impl WindowStateCell {
                 unreported_freeze: frozen.then_some(flui_platform::WindowRevisionExhausted),
                 unreported_withdrawal: withdrawn,
                 unreported_note: note,
-                #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+                #[cfg(any(target_os = "macos", linux_host, test))]
                 mode_change: None,
             }),
             invalidations: AtomicU64::new(1),
@@ -737,14 +745,15 @@ impl WindowStateCell {
     /// again once the wait ends ([`Self::mode_deadline`]), so a change the
     /// window system refused, or a later one of the user's, is published
     /// then.
-    #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+    #[cfg(any(target_os = "macos", linux_host, test))]
     pub(crate) fn expect_mode(&self, asked: WindowMode, until: web_time::Instant) {
         let now = web_time::Instant::now();
         let mut slot = self.last.lock();
         let published = &slot.state;
-        let restore = published
-            .normal_geometry
-            .or_else(|| (published.mode == WindowMode::Normal).then_some(published.outer));
+        let restore = published.normal_geometry.or_else(|| {
+            (published.mode == WindowMode::Normal)
+                .then(|| NormalGeometry::new(published.outer, published.content_size))
+        });
         let answering_another = slot.mode_change.is_some_and(|before| {
             now < before.until && (before.was_elsewhere || before.asked != asked)
         });
@@ -762,7 +771,7 @@ impl WindowStateCell {
     /// unmapped X11 window writes into its own properties, a frame AppKit
     /// gave a zoomed window at once. No answer is waited for, and a change
     /// before it ends.
-    #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+    #[cfg(any(target_os = "macos", linux_host, test))]
     pub(crate) fn end_mode_wait(&self) {
         self.last.lock().mode_change = None;
     }
@@ -786,14 +795,14 @@ impl WindowStateCell {
 
     /// When the window stops waiting for the mode change in flight, while
     /// one is: the host reads it again then.
-    #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+    #[cfg(any(target_os = "macos", linux_host, test))]
     pub(crate) fn mode_deadline(&self) -> Option<web_time::Instant> {
         self.last.lock().mode_change.map(|change| change.until)
     }
 
     /// The mode a change in flight at `now` asked for: a read that finds the
     /// window in another mode is a step on its way there.
-    #[cfg(any(x11_host, test))]
+    #[cfg(any(linux_host, test))]
     pub(crate) fn mode_in_flight(&self, now: web_time::Instant) -> Option<WindowMode> {
         self.last
             .lock()
@@ -822,8 +831,30 @@ impl WindowStateCell {
             .map_or(1.0, |metrics| metrics.scale().get())
     }
 
+    /// Whether the window's frames wait for room in its swap chain, by the last
+    /// published snapshot, without reading the OS or copying it: the runtime, told
+    /// the same snapshot, draws nothing for a window that is not
+    /// [seen](WindowState::is_seen), but for the frame a second a covered one owes
+    /// (ADR-0389), which starts when it is due.
+    #[cfg(room_host)]
+    pub(crate) fn presents_frames(&self) -> bool {
+        self.last.lock().state.is_seen()
+    }
+
+    /// How long the display the window is on shows a frame, by the last published
+    /// snapshot and `displays`, without reading the OS; `None` where that is not
+    /// known.
+    #[cfg(any(windows, x11_host))]
+    pub(crate) fn refresh_period(
+        &self,
+        displays: &flui_platform::DisplaySnapshot,
+    ) -> Option<std::time::Duration> {
+        let display = self.last.lock().state.outer.position()?.display();
+        Some(displays.get(display)?.refresh_period?.get())
+    }
+
     /// The last published snapshot, without reading the OS.
-    #[cfg(any(windows, x11_host, wayland_host))]
+    #[cfg(any(windows, linux_host))]
     pub(crate) fn published(&self) -> WindowState {
         self.last.lock().state.clone()
     }
@@ -966,9 +997,9 @@ impl WindowStateCell {
         let mut slot = self.last.lock();
         // A change the window system did not carry out in time stops holding
         // the mode, whether or not this read publishes.
-        #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+        #[cfg(any(target_os = "macos", linux_host, test))]
         let now = web_time::Instant::now();
-        #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+        #[cfg(any(target_os = "macos", linux_host, test))]
         if slot.mode_change.is_some_and(|change| now >= change.until) {
             slot.mode_change = None;
         }
@@ -1002,7 +1033,7 @@ impl WindowStateCell {
         // A read on the way to the mode asked, or past it while the window
         // system settles, is a step of the window system's, not a mode the
         // window settled in.
-        #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+        #[cfg(any(target_os = "macos", linux_host, test))]
         {
             let slot = &mut *slot;
             if let Some(change) = &mut slot.mode_change {
@@ -1060,7 +1091,7 @@ mod tests {
 
     use flui_foundation::geometry::Size;
     use flui_platform::{
-        InvalidGeometry, WindowExtent, WindowGeometry, WindowRevision, WindowState,
+        InvalidGeometry, NormalGeometry, WindowExtent, WindowGeometry, WindowRevision, WindowState,
     };
 
     use super::{Sample, SampledGeometry, WindowStateCell, held_to};
@@ -1115,16 +1146,17 @@ mod tests {
         }
     }
 
-    /// A read of a window `width` wide, as a host's sample answers it, with
-    /// `focused` as its focus: its geometry refused for a width no window
-    /// has.
+    /// A read of a window `width` wide under a title bar 24 high, as a host's
+    /// sample answers it, with `focused` as its focus: its geometry refused
+    /// for a width no window has.
     fn read(width: f64, focused: bool) -> Sample {
-        let geometry =
-            WindowExtent::try_new(Size::new(width, 100.0)).map(|extent| SampledGeometry {
-                outer: WindowGeometry::unplaced(extent),
-                content: extent,
+        let geometry = WindowExtent::try_new(Size::new(width, 100.0)).and_then(|content| {
+            Ok(SampledGeometry {
+                outer: WindowGeometry::try_new(None, Size::new(width, 124.0))?,
+                content,
                 normal: None,
-            });
+            })
+        });
         Sample::read(geometry, |state| {
             state.with_focus(flui_platform::WindowFocus::reported(focused, focused))
         })
@@ -1140,16 +1172,17 @@ mod tests {
         sample.state
     }
 
-    /// The outer rectangle of a window `width` wide.
-    fn outer(width: f64) -> WindowGeometry {
-        window(width).outer
+    /// Where a window `width` wide returns to.
+    fn framed(width: f64) -> NormalGeometry {
+        let window = window(width);
+        NormalGeometry::new(window.outer, window.content_size)
     }
 
     /// A read of a window `width` wide in `mode`, as a host samples it: in
     /// every mode but normal it names the rectangle the window returns to,
     /// `returns_to` wide.
     fn in_mode(width: f64, mode: flui_platform::WindowMode, returns_to: f64) -> Sample {
-        let normal = (mode != flui_platform::WindowMode::Normal).then(|| outer(returns_to));
+        let normal = (mode != flui_platform::WindowMode::Normal).then(|| framed(returns_to));
         Sample::from(window(width).with_mode(mode).with_normal_geometry(normal))
     }
 
@@ -1338,7 +1371,7 @@ mod tests {
                 let state = read.state;
                 assert_eq!(state.mode, published, "{name}: read {mode:?}");
                 assert_eq!(state.outer.size().width, width, "{name}");
-                let normal = normal.map(outer);
+                let normal = normal.map(framed);
                 assert_eq!(state.normal_geometry, normal, "{name}: read {mode:?}");
                 assert_eq!(
                     read.changed,
@@ -1520,7 +1553,7 @@ mod tests {
         assert_eq!(maximized.mode, WindowMode::Maximized);
         assert_eq!(
             maximized.normal_geometry,
-            Some(normal.outer),
+            Some(NormalGeometry::new(normal.outer, normal.content_size)),
             "it returns to where it was"
         );
         cell.invalidate();
@@ -1529,7 +1562,7 @@ mod tests {
             .state;
         assert_eq!(
             fullscreen.normal_geometry,
-            Some(normal.outer),
+            Some(NormalGeometry::new(normal.outer, normal.content_size)),
             "and still does"
         );
         cell.invalidate();

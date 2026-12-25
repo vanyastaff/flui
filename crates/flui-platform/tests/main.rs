@@ -51,6 +51,8 @@ mod unsupported;
 #[path = "surface_target.rs"]
 mod surface_target;
 
+#[path = "text_change.rs"]
+mod text_change;
 #[path = "transfer_limits.rs"]
 mod transfer_limits;
 
@@ -70,8 +72,19 @@ fn run_table(table: &str, cases: &[(&str, fn())]) {
 #[path = "capability.rs"]
 mod capability;
 
+// Its requests go to the scripted client, compiled only with the feature.
+#[cfg(feature = "testing")]
+#[path = "http_admission.rs"]
+mod http_admission;
+
 #[path = "http_authority.rs"]
 mod http_authority;
+
+#[path = "http_redirect.rs"]
+mod http_redirect;
+
+#[path = "http_url.rs"]
+mod http_url;
 
 #[path = "app_data_dir.rs"]
 mod app_data_dir;
@@ -111,3 +124,15 @@ mod target_platform;
 
 #[path = "area_imports.rs"]
 mod area_imports;
+
+#[path = "window_icon.rs"]
+mod window_icon;
+
+#[path = "stored_version.rs"]
+mod stored_version;
+
+#[path = "menu.rs"]
+mod menu;
+
+#[path = "way_back.rs"]
+mod way_back;

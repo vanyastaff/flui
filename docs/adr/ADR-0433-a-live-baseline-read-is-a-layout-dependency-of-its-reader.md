@@ -4,6 +4,8 @@
 - **Date:** 2026-12-09
 - **Supersedes:** [ADR-0234](ADR-0234-layout-baseline-composition.md) in full: its composition
   rule is restated in §1 and §3, and §2 adds the dependency it left out
+- **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
+  for §3 only, where a container keeps its line
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (owned `f64` geometry)
 - **Sources:** `flutter/flutter@3.50.1`, `androidx/androidx@bd68362782016681b60bc8f0a8824e02e823aae1`,
   cited inline

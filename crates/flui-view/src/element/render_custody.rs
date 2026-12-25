@@ -1,18 +1,22 @@
-//! An element's custody of one render object: its creation and adoption at
-//! mount, the configuration pushed into it at each rebuild, and its removal.
+//! An element's custody of one render object: its creation and insertion at
+//! the element's first build, the configuration pushed into it at each later
+//! one, and its removal.
 //!
-//! Every behavior that owns a render object goes through these three
-//! functions, so the adoption order, the panic containment and the removal
+//! Every behavior that owns a render object goes through these
+//! functions, so the insertion order, the panic containment and the removal
 //! are written once. What differs between behaviors is only who answers the
-//! hooks: a [`RenderView`](crate::RenderView) itself, or the state of a
+//! hooks: a [`RenderView`] itself, or the state of a
 //! [`StatefulRenderView`](crate::StatefulRenderView).
 
 use std::any::TypeId;
 
 use flui_foundation::RenderId;
 use flui_foundation::panic::FirstPanic;
+use flui_interaction::pointer::{InteractionDispatchHandle, TargetMark};
 use flui_rendering::{
-    RenderUpdateImpact, pipeline::PipelineCell, protocol::Protocol,
+    RenderUpdateImpact,
+    pipeline::{InsertedRenderObject, PipelineCell},
+    protocol::Protocol,
     traits::RenderObject as RenderObjectTrait,
 };
 
@@ -20,24 +24,47 @@ use super::{
     arity::ElementArity,
     generic::{CoreState, ElementCore},
 };
-use crate::{RenderObjectContext, owner::LifecycleHook};
+use crate::{
+    RenderObjectContext, RenderView,
+    owner::LifecycleHook,
+    tree::{ElementTree, RenderPlace, contain_cleanup},
+};
 
-/// Creates the element's render object with `create`, inserts it into the
-/// render tree and adopts it under the element's render parent.
+/// Creates the element's render object with `create`, configured in full, and
+/// inserts it into the render tree under the element's render parent.
 ///
-/// `slot` is the behavior's render id. It is written before adoption and the
-/// sliver stamp can panic, so the undo path of a panicking mount
-/// (`ElementTree::discard_unannounced`, then the behavior's `on_unmount`)
-/// finds and removes the node it already inserted.
+/// It runs in the element's first build, so the context carries the borrowed
+/// tree and `create` reads the same inherited values a later
+/// [`push`] would.
 ///
-/// An element mounted with no `PipelineOwner` in scope (a render-less unit
-/// test tree) creates nothing; [`push`] and [`unmount`] tolerate that state.
-pub(crate) fn mount<V, A, R, P>(
+/// `slot` is the behavior's render id, the one name of the created render
+/// object. Where this returns the panic of a failed creation, a render object
+/// that stands in the tree is there under `slot`: the caller takes it out the
+/// way an unmount does ([`unmount`]), so that the release hook of the view
+/// meets what `create` registered, and then goes on with the panic. The next
+/// build of the element finds `slot` empty and creates another one.
+///
+/// `create` is user code, and so is the `attach` of what it returns. A panic of
+/// either is staged as [`push`] stages one of `update`, so the `build_scope`
+/// seam gives the element's place to the registered `ErrorView`. No object
+/// stands in the tree then, since the insertion takes back the one it refuses,
+/// and the release hook has nothing to run on: the targets `create` registered
+/// in the interaction lane are withdrawn here.
+///
+/// The wake of the host the insertion sends is the host's, and the parent data
+/// is an ancestor's (`Expanded`, `Positioned`). A panic there is not this
+/// element's failure: it is not staged, and the element stays queued. The wake
+/// comes first, so its panic is the one that goes on, whatever panics after it.
+///
+/// An element with no `PipelineOwner` in scope (a render-less unit test tree)
+/// creates nothing.
+pub(crate) fn create<V, A, R, P>(
     slot: &mut Option<RenderId>,
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
     create: impl FnOnce(&RenderObjectContext<'_>) -> R,
-) where
+) -> Result<(), FirstPanic>
+where
     V: Clone + 'static,
     A: ElementArity,
     R: RenderObjectTrait<P>,
@@ -45,89 +72,183 @@ pub(crate) fn mount<V, A, R, P>(
     flui_rendering::storage::RenderNode: From<Box<dyn RenderObjectTrait<P>>>,
 {
     let Some(pipeline_owner) = core.pipeline_owner() else {
-        mounted_without_pipeline_owner();
-        return;
+        created_without_pipeline_owner();
+        return Ok(());
     };
-    let ctx = RenderObjectContext::new(
-        owner.interaction_dispatch.as_ref(),
-        Some(owner.reactive),
-        owner.collects_semantics,
-    );
-    let render_object: Box<dyn RenderObjectTrait<P>> = Box::new(create(&ctx));
-    adopt(slot, core.state(), pipeline_owner, render_object);
+    let ctx = context(core.state(), owner);
+    let tree = owner.build_view.map(|handle| handle.tree);
+    let lane = owner.interaction_dispatch.as_ref();
+    let registered = lane.and_then(InteractionDispatchHandle::target_mark);
+    let mut caught = FirstPanic::new();
+    let mut wake = FirstPanic::new();
+    let inserted = caught.contain(|| {
+        let render_object: Box<dyn RenderObjectTrait<P>> = Box::new(create(&ctx));
+        insert(
+            slot,
+            core.state(),
+            tree,
+            pipeline_owner,
+            render_object,
+            &mut wake,
+        )
+    });
+    let Some(place) = inserted else {
+        if wake.is_held() {
+            return Err(wake);
+        }
+        if slot.is_none() {
+            withdraw_targets(lane, registered);
+        }
+        stage_hook_panic(
+            core.state(),
+            owner,
+            TypeId::of::<V>(),
+            LifecycleHook::Mount,
+            "creating the render object of RenderElement",
+            &caught,
+        );
+        return Err(caught);
+    };
+    take_parent_data(*slot, core.state(), tree, place, wake)
+}
+
+/// Withdraws what a failed creation or update registered in the
+/// interaction lane since `registered`. The render object is what would have
+/// released it. A copy of a target the view keeps elsewhere, as in the state of
+/// the element above, answers from then on that the target is gone.
+#[inline(never)]
+#[cold]
+fn withdraw_targets(lane: Option<&InteractionDispatchHandle>, registered: Option<TargetMark>) {
+    if let (Some(lane), Some(registered)) = (lane, registered) {
+        // The captures of the handlers are dropped here.
+        contain_cleanup(|| lane.withdraw_targets_since(registered));
+    }
 }
 
 #[inline(never)]
 #[cold]
-fn mounted_without_pipeline_owner() {
-    tracing::warn!("a render element mounted without a PipelineOwner");
+fn created_without_pipeline_owner() {
+    tracing::warn!("a render element was built without a PipelineOwner");
 }
 
-/// The view-independent half of [`mount`], compiled once per protocol:
-/// inserts the created render object and adopts it under the element's
-/// render parent.
+/// Gives the created render object the parent data of the `ParentDataView` it
+/// stands under, if any, and answers the first panic of what followed the
+/// insertion: `wake`, or one of the parent data.
 #[inline(never)]
-fn adopt<P>(
+fn take_parent_data(
+    created: Option<RenderId>,
+    core: &CoreState,
+    tree: Option<&ElementTree>,
+    place: RenderPlace,
+    wake: FirstPanic,
+) -> Result<(), FirstPanic> {
+    let mut caught = wake;
+    if place.parent_data.is_some()
+        && let (Some(tree), Some(id), Some(render_id), Some(pipeline_owner)) =
+            (tree, core.self_id, created, core.pipeline_owner.as_ref())
+    {
+        caught.contain(|| tree.contribute_parent_data(id, render_id, place, pipeline_owner));
+    }
+    if caught.is_held() {
+        return Err(caught);
+    }
+    Ok(())
+}
+
+/// The view-independent half of [`create`], compiled once per protocol:
+/// inserts the created render object at its place in the render tree, which
+/// `tree` answers (`ElementTree::render_place`), and returns that place. A panic
+/// of the host's wake is held in `wake`, where a later one does not reach it.
+#[inline(never)]
+fn insert<P>(
     slot: &mut Option<RenderId>,
     core: &CoreState,
+    tree: Option<&ElementTree>,
     pipeline_owner: &PipelineCell,
     render_object: Box<dyn RenderObjectTrait<P>>,
-) where
+    wake: &mut FirstPanic,
+) -> RenderPlace
+where
     P: Protocol,
     flui_rendering::storage::RenderNode: From<Box<dyn RenderObjectTrait<P>>>,
 {
-    let sliver_slot = core.sliver_slot;
-    pipeline_owner.with_mut(|pipeline_owner| {
-        let render_id = pipeline_owner.insert(render_object);
-        *slot = Some(render_id);
+    let place = tree
+        .zip(core.self_id)
+        .map_or_else(RenderPlace::default, |(tree, id)| tree.render_place(id));
+    let parent = place.parent.filter(|&parent| {
+        pipeline_owner.with(|pipeline_owner| pipeline_owner.render_tree().contains(parent))
+    });
+    let InsertedRenderObject {
+        id: render_id,
+        wake: woken,
+    } = match parent {
+        Some(parent) => pipeline_owner
+            .insert_child_render_object(parent, render_object)
+            .expect("BUG: the render parent was found in the tree above"),
+        None => pipeline_owner.insert(render_object),
+    };
+    *slot = Some(render_id);
+    wake.absorb(woken);
+    if parent.is_none() {
+        created_without_render_parent(core, tree, place, render_id);
+    }
 
+    pipeline_owner.with_mut(|pipeline_owner| {
         // The node reports where its view was created when an error names it.
         pipeline_owner.set_creation_site(render_id, core.site);
 
-        // `adopt_child` writes the child's parent link and the parent's
-        // child-list entry in one call, so the two directions are never
-        // written independently (see `RenderTree::adopt_child`).
-        if let Some(parent_id) = core.parent_render_id {
-            pipeline_owner.adopt_render_child(parent_id, render_id);
-        } else if let Some(element_parent) = core.element_parent {
-            // A render element under an element-tree parent with an active
-            // PipelineOwner must have a render parent in the chain. Without
-            // one the render object sits in the render tree with no parent
-            // link: present in render space, invisible to layout and paint.
-            // The legal bare mount (the element-tree root) has no element
-            // parent and stays silent; flui-testing's
-            // `the_mount_frame_installs_the_render_root_at_the_window_size_and_paints`
-            // pins it.
-            tracing::error!(
-                element_id = ?core.self_id,
-                ?element_parent,
-                ?render_id,
-                "BUG: a render element mounted under an element-tree parent \
-                 with an active PipelineOwner has no render parent — \
-                 adoption would orphan the render object"
-            );
-            debug_assert!(
-                core.parent_render_id.is_some(),
-                "BUG: render element {:?} mounted under element-tree parent \
-                 {:?} with an active PipelineOwner but no render ancestor in \
-                 the chain — a render element mounted under an active \
-                 PipelineOwner must have a render parent; adoption would \
-                 orphan the render object",
-                core.self_id,
-                element_parent,
-            );
-        }
-
-        // The inherited sliver slot reaches this render object through
-        // however many composite elements sit between it and the sparse
-        // sliver host, so the first render descendant of an item carries its
-        // logical index the moment it attaches; the sliver rebuilds its
-        // `logical -> dense slot` map from this parent data on every layout.
-        if let Some(sliver_slot) = sliver_slot {
+        // The first render descendants of a lazy sliver's child carry its
+        // index the moment they attach, however many composite elements stand
+        // between; the sliver rebuilds its `logical -> dense slot` map from
+        // this parent data on every layout.
+        if let Some(sliver_slot) = place.sliver_slot {
             super::behavior_commons::stamp_sliver_slot(pipeline_owner, render_id, sliver_slot);
         }
     });
     tracing::debug!(render_id = ?*slot, "render element created its render object");
+    place
+}
+
+/// Reports a render object that entered the render tree with no parent under
+/// an element that has one.
+///
+/// A render element under an element-tree parent with an active PipelineOwner
+/// must have a render parent in the chain. Without one the render object sits
+/// in the render tree with no parent link: present in render space, invisible
+/// to layout and paint. The legal bare one (the element-tree root) has no
+/// element parent and stays silent; flui-testing's
+/// `the_mount_frame_installs_the_render_root_at_the_window_size_and_paints`
+/// pins it.
+#[cold]
+fn created_without_render_parent(
+    core: &CoreState,
+    tree: Option<&ElementTree>,
+    place: RenderPlace,
+    render_id: RenderId,
+) {
+    let Some(element_parent) = tree
+        .zip(core.self_id)
+        .and_then(|(tree, id)| tree.get(id)?.parent())
+    else {
+        return;
+    };
+    tracing::error!(
+        element_id = ?core.self_id,
+        ?element_parent,
+        ?render_id,
+        render_parent = ?place.parent,
+        "BUG: a render element built under an element-tree parent with an \
+         active PipelineOwner has no render parent in the tree, which would \
+         orphan the render object"
+    );
+    debug_assert!(
+        place.parent.is_some(),
+        "BUG: render element {:?} built under element-tree parent {:?} with \
+         an active PipelineOwner has no render ancestor in the chain, which \
+         would orphan the render object",
+        core.self_id,
+        element_parent,
+    );
 }
 
 /// Hands the live render object to `update` and applies the impact it
@@ -137,18 +258,15 @@ fn adopt<P>(
 /// `RenderObjectContext::depend_on` resolves and records; outside one it is
 /// tree-less.
 ///
-/// `update` is user code. It runs under `catch_unwind` on the render object
-/// checked out of its slot, with no borrow of the pipeline held, and the object
-/// is back in its slot before the unwind resumes. A caught panic is staged
+/// `update` is user code. It runs contained on the render object checked out of
+/// its slot, with no borrow of the pipeline held, and the object is back in its
+/// slot before the unwind resumes. A caught panic is staged
 /// through the armed lifecycle handoff, so the `build_scope` seam replaces the
 /// element with the registered `ErrorView` (ADR-0287) and the half-applied
 /// render object goes with it; the impact of a failed update is not applied.
 /// With no handoff armed the unwind reaches the caller's own containment window.
-///
-/// With neither a render id nor a `PipelineOwner` there is nothing to update
-/// (see [`mount`]). Every other half-state is a broken invariant.
 pub(crate) fn push<V, A, R>(
-    render_id: Option<RenderId>,
+    render_id: RenderId,
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
     update: impl FnOnce(&RenderObjectContext<'_>, &mut R) -> RenderUpdateImpact,
@@ -157,10 +275,12 @@ pub(crate) fn push<V, A, R>(
     A: ElementArity,
     R: 'static,
 {
-    let Some((render_id, pipeline_owner)) = push_target(render_id, core.state()) else {
-        return;
-    };
-    let ctx = update_context(core.state(), owner);
+    let pipeline_owner = core
+        .pipeline_owner()
+        .expect("BUG: an element that owns a render object has a PipelineOwner");
+    let ctx = context(core.state(), owner);
+    let lane = owner.interaction_dispatch.as_ref();
+    let registered = lane.and_then(InteractionDispatchHandle::target_mark);
     let mut caught = FirstPanic::new();
     // `PipelineCell::update_render_object` checks the render object out of its
     // tree slot before invoking `update`, so application code inside `update`
@@ -178,37 +298,75 @@ pub(crate) fn push<V, A, R>(
          object type during update"
     );
     if caught.is_held() {
-        push_failed(core.state(), owner, TypeId::of::<V>(), caught);
+        withdraw_targets(lane, registered);
+        stage_hook_panic(
+            core.state(),
+            owner,
+            TypeId::of::<V>(),
+            LifecycleHook::Update,
+            "updating the render object of RenderElement",
+            &caught,
+        );
+        caught.resume();
     }
 }
 
-/// The render object [`push`] updates, or `None` when the element mounted
-/// with no `PipelineOwner` and so owns none.
-fn push_target(render_id: Option<RenderId>, core: &CoreState) -> Option<(RenderId, &PipelineCell)> {
-    match (render_id, core.pipeline_owner.as_ref()) {
-        (Some(render_id), Some(owner)) => Some((render_id, owner)),
-        (None, None) => {
-            tracing::trace!(
-                "render configuration push skipped: mounted without a PipelineOwner, \
-                 no render object to update"
-            );
-            None
-        }
-        (None, Some(_)) => {
-            panic!("BUG: a render element with a PipelineOwner must own a RenderId during update")
-        }
-        (Some(_), None) => {
-            panic!("BUG: an active render element must have a PipelineOwner during update")
-        }
+/// Hands the live render object to the update of the element's [`RenderView`], as [`push`] does.
+///
+/// What a [`ConfiguredView`](crate::ConfiguredView) replaced is dropped last, with the object
+/// back in its slot, its impact applied and no borrow held.
+pub(crate) fn push_view<V, A>(
+    render_id: RenderId,
+    core: &ElementCore<V, A>,
+    owner: &mut crate::ElementOwner<'_>,
+) where
+    V: RenderView,
+    A: ElementArity,
+{
+    let mut updated = false;
+    let mut caught = FirstPanic::new();
+    caught.contain(|| {
+        core.view().lend_update(&mut |update| {
+            push(render_id, core, owner, |ctx, render_object| {
+                update(ctx, render_object)
+            });
+            updated = true;
+        });
+    });
+    if caught.is_held() {
+        update_unwound(core.state(), owner, TypeId::of::<V>(), updated, caught);
     }
 }
 
-/// The context [`push`] lends `update`: the borrowed tree inside a drain,
-/// tree-less outside one.
-fn update_context<'a>(
+/// The failure half of [`push_view`], compiled once. A failed update goes on, staged by [`push`].
+/// After a complete one a replaced value panicked in its `Drop`: that is recorded, and the
+/// element stays, configured by its new view.
+#[inline(never)]
+#[cold]
+fn update_unwound(
     core: &CoreState,
-    owner: &crate::ElementOwner<'a>,
-) -> RenderObjectContext<'a> {
+    owner: &mut crate::ElementOwner<'_>,
+    view_type: TypeId,
+    updated: bool,
+    caught: FirstPanic,
+) {
+    if !updated {
+        caught.resume();
+    } else if let Some(payload) = caught.held() {
+        owner.record_hook_panic(
+            core.self_id,
+            core.site,
+            view_type,
+            LifecycleHook::Update,
+            payload,
+            "dropping what an update of RenderElement replaced",
+        );
+    }
+}
+
+/// The context lent to `create` and `update`: the borrowed tree inside a
+/// drain, tree-less outside one.
+fn context<'a>(core: &CoreState, owner: &crate::ElementOwner<'a>) -> RenderObjectContext<'a> {
     match (owner.build_view, core.self_id) {
         (Some(handle), Some(element_id)) => RenderObjectContext::for_rebuild(
             owner.interaction_dispatch.as_ref(),
@@ -227,27 +385,28 @@ fn update_context<'a>(
     }
 }
 
-/// The failure half of [`push`], compiled once: records the update's panic
-/// and resumes it.
+/// The failure half of [`create`] and [`push`], compiled once: stages the
+/// hook's panic for the `build_scope` seam.
 #[inline(never)]
 #[cold]
-fn push_failed(
+fn stage_hook_panic(
     core: &CoreState,
     owner: &mut crate::ElementOwner<'_>,
     view_type: TypeId,
-    caught: FirstPanic,
+    hook: LifecycleHook,
+    context: &'static str,
+    caught: &FirstPanic,
 ) {
     if let Some(payload) = caught.held() {
         owner.record_armed_lifecycle_panic(
             core.self_id,
             core.site,
             view_type,
-            LifecycleHook::Update,
+            hook,
             payload,
-            "updating the render object of RenderElement",
+            context,
         );
     }
-    caught.resume();
 }
 
 /// Runs `release` on the render object, then removes it and its subtree from
@@ -298,6 +457,11 @@ pub(crate) fn unmount<V, A, R>(
 
 /// The view-independent half of [`unmount`]: records a panic of `release`,
 /// then removes the render object whether or not it panicked.
+///
+/// The removal runs the render object's `detach` and destructor. A panic of
+/// one is recorded like the hook's, once the render object is out of the tree:
+/// raised from here, it would leave the element half unmounted, a child of its
+/// parent with no render object behind its id.
 #[inline(never)]
 fn finish_unmount(
     slot: &mut Option<RenderId>,
@@ -307,18 +471,24 @@ fn finish_unmount(
     view_type: TypeId,
     caught: FirstPanic,
 ) {
-    if let Some(payload) = caught.held() {
-        owner.record_hook_panic(
-            core.self_id,
-            core.site,
-            view_type,
-            LifecycleHook::UnmountRenderObject,
-            payload,
-            "unmounting the render object of RenderElement",
-        );
-    }
-    // Recorded, the payload is destroyed under containment.
-    drop(caught);
-    super::behavior_commons::remove_render_object_from_tree(core, *slot, behavior_name);
-    *slot = None;
+    let mut record = |caught: FirstPanic, context: &'static str| {
+        if let Some(payload) = caught.held() {
+            owner.record_hook_panic(
+                core.self_id,
+                core.site,
+                view_type,
+                LifecycleHook::UnmountRenderObject,
+                payload,
+                context,
+            );
+        }
+        // Recorded, the payload is destroyed under containment.
+    };
+    record(caught, "unmounting the render object of RenderElement");
+    let render_id = slot.take();
+    let mut removal = FirstPanic::new();
+    removal.contain(|| {
+        super::behavior_commons::remove_render_object_from_tree(core, render_id, behavior_name);
+    });
+    record(removal, "removing the render object of RenderElement");
 }

@@ -30,7 +30,8 @@
 //! logged, and the application keeps running without an agent.
 //!
 //! In a page the endpoint is a global the launch names (`__flui_agent`, say):
-//! `connect(onLine)` opens a connection whose lines reach `onLine`, and
+//! `connect(onLine)` opens a connection whose lines, and payloads in
+//! base64, reach `onLine`, and
 //! returns `send(line)` and `close()` (flui-native's
 //! `page_export`, built for wasm32 alone). A driver calls it through the
 //! browser's remote protocol: `flui run --agent` passes a WebDriver BiDi
@@ -60,6 +61,55 @@
 // with local sockets, or in a page.
 #[cfg(driver_agent)]
 mod served;
+#[cfg(driver_agent)]
+pub(crate) use self::served::AppAccount;
+#[cfg(all(
+    driver_agent,
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+pub(crate) use self::served::LaterAccount;
+
+/// What a served agent answers of the application: a build without the agent makes none.
+#[cfg(not(driver_agent))]
+#[derive(Debug, Clone)]
+pub(crate) enum AppAccount {}
+
+/// [`AppAccount::later`]'s, which no build without the agent makes.
+#[cfg(all(
+    not(driver_agent),
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+#[derive(Debug)]
+pub(crate) enum LaterAccount {}
+
+#[cfg(all(
+    not(driver_agent),
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+impl AppAccount {
+    pub(crate) fn later(&self, _config: &crate::AppConfig) -> LaterAccount {
+        match *self {}
+    }
+}
+
+#[cfg(all(
+    not(driver_agent),
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+impl LaterAccount {
+    pub(crate) fn take_over(self) {
+        match self {}
+    }
+}
+
+// A build without the server links nothing of its sockets and draws no epoch, which the manifest
+// cannot say: it knows neither the profile nor the features (cargo's `unused_dependencies`).
+#[cfg(not(driver_agent))]
+use getrandom as _;
+#[cfg(all(any(unix, windows), not(driver_agent)))]
+use interprocess as _;
+#[cfg(all(windows, not(driver_agent)))]
+use widestring as _;
 
 // `build.rs` reads the profile's debug assertions from Cargo; a build it
 // misread fails here rather than shipping, or leaving out, the agent.
@@ -161,21 +211,42 @@ impl fmt::Debug for Disconnect {
 /// (ADR-0288 §7); otherwise `config` is left alone and nothing is created.
 /// `disconnect` is what the driver's going does under `EXIT_ON_DISCONNECT`, and
 /// `records_native` whether the loop journals its backend, so a recording can hold the
-/// `native` layer (§11). Whether the agent was installed.
+/// `native` layer (§11). What the installed agent answers of the application, which the loop
+/// replaces when it composes another; `None` when no agent was installed.
 pub(crate) fn install_from_launch(
     config: &mut crate::AppConfig,
     value: impl Fn(flui_platform::LaunchKey) -> Option<String>,
     disconnect: &Arc<Disconnect>,
     records_native: bool,
-) -> bool {
+) -> Option<AppAccount> {
     #[cfg(driver_agent)]
     if let Some(launch) = served::Launch::read(value) {
-        served::install(config, launch, disconnect, records_native);
-        return true;
+        return Some(served::install(config, launch, disconnect, records_native));
     }
     #[cfg(not(driver_agent))]
     let _ = (config, value, disconnect, records_native);
-    false
+    None
+}
+
+/// Whether a driver started this process for itself: it is launched with an endpoint to serve and
+/// ends when the driver goes. Such a process is no person's launch, to be handed to an instance
+/// that runs already.
+#[cfg(all(
+    feature = "single-instance",
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+pub(crate) fn is_a_drivers_process(
+    value: impl Fn(flui_platform::LaunchKey) -> Option<String>,
+) -> bool {
+    #[cfg(driver_agent)]
+    {
+        served::Launch::ends_with_its_driver(value)
+    }
+    #[cfg(not(driver_agent))]
+    {
+        let _ = value;
+        false
+    }
 }
 
 /// A build without the driver agent: one without debug assertions or the
@@ -204,7 +275,15 @@ mod without_the_agent {
             &Arc::new(Disconnect::default()),
             false,
         );
-        assert!(!installed, "no agent is installed");
+        assert!(installed.is_none(), "no agent is installed");
+        #[cfg(all(
+            feature = "single-instance",
+            not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+        ))]
+        assert!(!super::is_a_drivers_process(|key| {
+            read.set(read.get() + 1);
+            Some(format!("{key}"))
+        }));
         assert_eq!(read.get(), 0, "no launch value is read");
     }
 }

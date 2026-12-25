@@ -2,6 +2,8 @@
 // platforms;android-36 revision 2 (sha256 d9eb9da824d9e247a352f570f01e1169e725b2954bca9e283a71786c59b59f9a).
 // Do not edit: change members.txt beside it and run the script again.
 
+pub mod pm;
+
 use jni::bind_java_type;
 
 bind_java_type! {
@@ -57,12 +59,20 @@ bind_java_type! {
         crate::android_sdk::android::content::ContentResolver => "android.content.ContentResolver",
         crate::android_sdk::android::content::Context => "android.content.Context",
         crate::android_sdk::android::content::Intent => "android.content.Intent",
+        crate::android_sdk::android::content::pm::PackageManager => "android.content.pm.PackageManager",
+        crate::android_sdk::java::io::File => "java.io.File",
         crate::android_sdk::java::lang::ClassLoader => "java.lang.ClassLoader",
     },
     methods {
+        fn check_self_permission(arg0: JString) -> jint,
         fn get_application_context() -> crate::android_sdk::android::content::Context,
+        fn get_application_info() -> "android.content.pm.ApplicationInfo",
         fn get_class_loader() -> crate::android_sdk::java::lang::ClassLoader,
         fn get_content_resolver() -> crate::android_sdk::android::content::ContentResolver,
+        fn get_no_backup_files_dir() -> crate::android_sdk::java::io::File,
+        fn get_package_manager() -> crate::android_sdk::android::content::pm::PackageManager,
+        fn get_package_name() -> JString,
+        fn get_system_service(arg0: JString) -> JObject,
         fn start_activity(arg0: crate::android_sdk::android::content::Intent),
     },
 }
@@ -117,6 +127,7 @@ bind_java_type! {
         fn set_action(arg0: JString) -> crate::android_sdk::android::content::Intent,
         fn set_clip_data(arg0: crate::android_sdk::android::content::ClipData),
         fn set_data_and_type(arg0: crate::android_sdk::android::net::Uri, arg1: JString) -> crate::android_sdk::android::content::Intent,
+        fn set_package(arg0: JString) -> crate::android_sdk::android::content::Intent,
         fn set_type(arg0: JString) -> crate::android_sdk::android::content::Intent,
     },
 }

@@ -2,10 +2,10 @@
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Rect;
-use flui_objects::RenderClipRect;
+use flui_objects::{RectClip, RenderClipRect};
 use flui_painting::paint::Clip;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Clips its child to this widget's rectangular bounds.
 ///
@@ -20,26 +20,22 @@ pub struct ClipRect {
 }
 
 impl Default for ClipRect {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl ClipRect {
-    fn at(site: CreationSite) -> Self {
+    /// Create a rectangular clip with the default `HardEdge` behavior.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             clip_behavior: Clip::HardEdge,
             clip_shape: None,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// Create a rectangular clip with the default `HardEdge` behavior.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// Set the clip behavior (anti-aliasing / save-layer policy).
@@ -52,10 +48,9 @@ impl ClipRect {
     /// The fixed rectangle to clip to, in the widget's own coordinates.
     ///
     /// Without it the clip is the widget's whole box. This is a value compared
-    /// with `==`, not a callback with a hand-written re-clip predicate. See
-    /// [`RenderClip::set_clip_shape`](flui_objects::RenderClipRect::set_clip_shape)
-    /// for the full reasoning and for the size-dependent case it does not
-    /// cover.
+    /// with `==`, not a callback with a hand-written re-clip predicate. A shape
+    /// that depends on the size is a [`ClipShape`](flui_objects::ClipShape) of
+    /// your own, or a [`ClipPath`](crate::ClipPath).
     #[must_use]
     pub fn clipper(mut self, shape: Rect<f64>) -> Self {
         self.clip_shape = Some(shape);
@@ -70,28 +65,12 @@ impl ClipRect {
     }
 }
 
-impl RenderView for ClipRect {
+impl ConfiguredView for ClipRect {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderClipRect;
+    type Render = RenderClipRect;
 
-    fn create_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut render_object = RenderClipRect::new(self.clip_behavior);
-        let _ = render_object.set_clip_shape(self.clip_shape);
-        render_object
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_clip_shape(self.clip_shape);
-        impact
+    fn configure(&self, _: &RenderObjectContext<'_>, _: Option<&RenderClipRect>) -> RenderClipRect {
+        RenderClipRect::of(RectClip(self.clip_shape), self.clip_behavior)
     }
 
     flui_view::single_child_view_children!();

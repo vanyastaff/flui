@@ -9,7 +9,7 @@ use std::thread;
 use flui_foundation::TextDirection;
 use flui_painting::parley_text::{ParagraphLayout, ParagraphSpec};
 use flui_painting::testing::font_collection_holders;
-use flui_painting::typography::{FontWeight, TextStyle};
+use flui_painting::typography::{FontWeight, TextOverflow, TextStyle};
 use flui_painting::{FontCollection, TextContext, TextLayoutResult};
 
 const PROBE_MONO: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
@@ -29,7 +29,9 @@ fn spec(spans: &[(String, Option<TextStyle>)], max_width: Option<f32>) -> Paragr
         line_height: None,
         direction: TextDirection::Ltr,
         max_lines: None,
-        ellipsis: None,
+        wrap: true,
+        overflow: TextOverflow::Visible,
+        max_height: None,
     }
 }
 
@@ -107,10 +109,7 @@ pub(crate) fn aligned_extreme_text_keeps_finite_paint_bounds() {
     let spans = plain("A");
     let width = f32::MAX * 0.9;
     let mut paragraph = spec(&spans, Some(width));
-    let style = TextStyle {
-        font_family: Some("Roboto".into()),
-        ..Default::default()
-    };
+    let style = TextStyle::new().with_font_family("Roboto");
     paragraph.default_style = Some(&style);
     paragraph.font_size = f32::MAX / 4.0;
     paragraph.min_width = width;
@@ -118,7 +117,7 @@ pub(crate) fn aligned_extreme_text_keeps_finite_paint_bounds() {
     let layout = context
         .shape(&paragraph)
         .expect("the line geometry is finite");
-    let shaped = layout.to_shaped(None);
+    let shaped = layout.to_shaped();
     assert!(
         shaped.runs().any(|run| !run.glyphs().is_empty()),
         "the fixture must paint an actual glyph"
@@ -192,12 +191,10 @@ pub(crate) fn a_face_registered_after_the_fork_shapes_in_every_ui_runtime() {
     let fonts = FontCollection::new();
     let mut a = TextContext::new(&fonts);
     let mut b = TextContext::new(&fonts);
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Mono".into()),
-        font_weight: Some(FontWeight::W100),
-        font_size: Some(f64::from(SIZE)),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Mono")
+        .with_font_weight(FontWeight::W100)
+        .with_font_size(f64::from(SIZE));
     let spans = vec![("AAAA".to_owned(), Some(style))];
     let width = |context: &mut TextContext| {
         context

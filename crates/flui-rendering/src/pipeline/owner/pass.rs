@@ -9,14 +9,15 @@ use flui_layer::SceneWriter;
 
 use crate::constraints::BoxConstraints;
 use crate::error::RenderResult;
-use crate::pipeline::phase::{Compositing, Layout, PaintPhase, PipelinePhase, Semantics};
+use crate::pipeline::handle::DirtyKind;
+use crate::pipeline::phase::{Layout, PaintPhase, PipelinePhase, Semantics};
 
 use super::PipelineOwner;
 
 /// The pipeline owner lent to phase `P` of a frame.
 ///
 /// [`PipelineOwner::layout_pass`] lends it to layout, and each pass hands
-/// the same borrow to the next phase: layout, compositing, paint, semantics.
+/// the same borrow to the next phase: layout, paint, semantics.
 /// Each phase's `run_*` is a method of its own pass only, so a phase run out
 /// of order does not compile, and while any pass is alive the owner's own
 /// `&mut self` operations (a frame, relocation, a root change) are a second
@@ -72,11 +73,9 @@ impl PipelineOwner {
     /// passes. [`run_frame`](Self::run_frame) drives every phase; a caller
     /// that drives them by hand starts here.
     ///
-    /// A removal batch left open by a scope that unwound is closed first, so
-    /// the frame never walks a child list that names a removed node, and so
-    /// is a teardown, so no later removal waits for a parent that stays.
+    /// A teardown left open by a scope that unwound is closed first, so no
+    /// later removal waits for a parent that stays.
     pub fn layout_pass(&mut self) -> FramePass<'_, Layout> {
-        self.close_removal_batch();
         self.abandon_teardown();
         FramePass::new(self)
     }
@@ -107,20 +106,6 @@ impl<'o> FramePass<'o, Layout> {
         self.owner.layout_dirty_root(id, constraints)
     }
 
-    /// Hands the owner on to the compositing phase.
-    pub fn into_compositing(self) -> FramePass<'o, Compositing> {
-        self.next()
-    }
-}
-
-impl<'o> FramePass<'o, Compositing> {
-    /// Recomputes the compositing bits of every node that asked for it. The
-    /// walk cannot fail: a hook that panics leaves its node's old bits and
-    /// unwinds out of the pass.
-    pub fn run_compositing(&mut self) {
-        self.owner.flush_compositing_bits();
-    }
-
     /// Hands the owner on to the paint phase.
     pub fn into_paint(self) -> FramePass<'o, PaintPhase> {
         self.next()
@@ -136,7 +121,8 @@ impl<'o> FramePass<'o, PaintPhase> {
     /// [`RenderError::PaintBeforeLayout`](crate::error::RenderError::PaintBeforeLayout)
     /// when layout work is still queued, or the paint walk's first error.
     pub fn run_paint(&mut self, writer: &mut SceneWriter<'_>) -> RenderResult<()> {
-        self.owner.drain_pending_paint_marks();
+        self.owner
+            .drain_marks_of_this_frame(&[DirtyKind::Paint, DirtyKind::CompositedLayerUpdate]);
         self.owner.flush_paint(writer)
     }
 
@@ -147,12 +133,15 @@ impl<'o> FramePass<'o, PaintPhase> {
 }
 
 impl FramePass<'_, Semantics> {
-    /// Assembles the semantics of every node that asked for it.
+    /// Assembles the semantics of every node that asked for it, in this frame's layout and paint
+    /// included.
     ///
     /// # Errors
     ///
     /// The first error of the assembly.
     pub fn run_semantics(&mut self) -> RenderResult<()> {
+        self.owner
+            .drain_marks_of_this_frame(&[DirtyKind::Semantics]);
         self.owner.flush_semantics()
     }
 }

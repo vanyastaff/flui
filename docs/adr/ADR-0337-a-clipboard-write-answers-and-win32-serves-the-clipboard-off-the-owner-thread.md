@@ -159,7 +159,8 @@ can act on it and keeps the owner thread free of another process's waits.
   (500 ms, counted from when its turn came) runs out, and is then refused `Unavailable`. A request
   queued behind a slow one keeps its full patience; the wait for its turn has a bound of its own,
   `LONGEST_QUEUED` (40 s), past which it is refused `Timeout` without an attempt. Waiting and
-  attempting are states of the request (`Waiting`, then a turn holding its `OpenAttempts`): the
+  attempting are states of the request (`Queued`, which its turn consumes, then a `Turn` with its
+  `OpenAttempts`): the
   bound is measured once, as the turn comes, never against a request already attempting. That
   bounds the wait for the turn, not the answer: a request whose turn comes just inside it still makes its
   attempts and its own call to Win32, which a late or hung owner keeps up to thirty seconds, so a
@@ -172,7 +173,10 @@ can act on it and keeps the owner thread free of another process's waits.
   and answers each through its resolver; the owner thread only queues, into a channel bounded at
   `MAX_WAITING` (64) requests and `MAX_QUEUED_BYTES` (64 MiB) of write text, a write that comes
   to an empty queue taken whatever its size, and a request past either is refused `Unavailable`
-  at once. A write's text is encoded into the clipboard's global memory directly, so a queued
+  at once. The queue, its bounds and its typed answers are `clipboard::lane`'s, which the one
+  pasteboard thread of the AppKit and UIKit hosts serves from too (`clipboard::apple::lane`): a
+  pasteboard item another application provides lazily keeps that thread, not the owner's. A
+  write's text is encoded into the clipboard's global memory directly, so a queued
   write holds one copy of it and a write at its turn two. Requests are
   served in the order they were made, so a read after a write answers what the write left.
   Between attempts the thread waits in `MsgWaitForMultipleObjectsEx` on its wake event and its
@@ -213,21 +217,26 @@ can act on it and keeps the owner thread free of another process's waits.
 - Bad, because a cut deletes its selection one owner turn after the chord rather than inside it.
 - Bad, because every Win32 clipboard answer crosses a thread, and the requests behind a read of a
   late renderer wait up to Win32's thirty seconds.
-- Neutral, because AppKit, UIKit and Android still read on the owner thread: a pasteboard item
-  another application provides lazily, or an Android clip whose text is a content URI, still
-  holds it while the other application answers ([gaps](../gaps.md#clipboard-is-broken-on-two-environments)).
+- Neutral, because Android still reads on the owner thread, where it takes the item's own text and
+  opens no content URI, so no other application's answer is waited for
+  ([gaps](../gaps.md#clipboard-is-broken-on-two-environments)).
 
 ### Confirmation
 
 - `clipboard::patience` tests: `a_held_clipboard_is_tried_on_a_doubling_schedule_until_the_patience_ends`,
-  `the_queue_has_a_bound_of_its_own`, `the_delay_saturates_without_overflow`.
+  `the_delay_saturates_without_overflow`.
+- `clipboard::lane` tests: `a_request_nobody_serves_has_a_typed_answer`,
+  `a_full_queue_refuses_until_it_moves`, `a_request_waits_for_its_turn_up_to_a_bound`,
+  `a_request_whose_work_panics_is_answered_and_the_next_is_served`; `clipboard::apple::lane` tests:
+  `a_provider_that_takes_its_time_never_holds_the_owner`,
+  `every_apple_clipboard_of_the_process_shares_one_thread`.
 - `clipboard::windows::tests` on Windows: `a_write_and_a_read_while_the_clipboard_is_held_for_a_moment_land_once_it_is_let_go`,
   `a_clipboard_held_past_the_patience_refuses_the_write`, `a_write_that_cannot_be_made_leaves_the_clipboard_as_it_was`,
   `a_panicking_subscriber_leaves_the_clipboard_thread_serving`, `a_read_of_text_rendered_late_never_holds_the_caller`,
   `a_read_of_text_never_rendered_in_time_answers_timeout`,
   `a_burst_of_clipboard_writes_is_answered_in_full`, `a_concealed_write_stays_out_of_the_windows_history`,
-  `the_queue_bound_ends_at_a_requests_turn`, `a_request_dropped_unanswered_answers_gone`,
-  `the_queue_holds_write_text_up_to_its_byte_bound`,
+  `the_queue_bound_ends_at_a_requests_turn`,
+  `a_queue_holds_writes_up_to_its_byte_bound`,
   `a_writes_text_is_encoded_straight_into_its_memory`.
 - `clipboard::linux::wayland::tests::a_write_answers_ok_only_where_the_clipboard_serves_it`,
   `owner::linux::wayland::user_input::tests::the_keyboard_leaving_ends_the_last_input_for_a_selection_alone`,

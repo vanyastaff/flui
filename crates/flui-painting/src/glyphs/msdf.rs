@@ -7,6 +7,8 @@
 //! assigning distinct two-channel pairs to adjacent smooth edge spans so the
 //! fragment shader's `median(r, g, b)` reconstructs the exact wedge apex.
 
+mod texels;
+
 use zeno::{Point, Verb};
 
 use super::rasterizer::OutlineBuf;
@@ -194,47 +196,9 @@ struct FlatSegment {
     p1: Point,
     dir: Point,
     len: f32,
-    min_x: f32,
-    max_x: f32,
-    min_y: f32,
-    max_y: f32,
     color: u8,
     extend_start: bool,
     extend_end: bool,
-}
-
-#[derive(Clone, Copy)]
-struct NearestSegment {
-    dist: f32,
-    dot: f32,
-    pseudo: f32,
-}
-
-impl Default for NearestSegment {
-    fn default() -> Self {
-        Self {
-            dist: f32::INFINITY,
-            dot: 1.0,
-            pseudo: f32::INFINITY,
-        }
-    }
-}
-
-impl NearestSegment {
-    #[inline]
-    fn consider(&mut self, dist: f32, dot: f32, pseudo: f32) {
-        let eps = 1e-4;
-        let better = if (dist - self.dist).abs() <= eps {
-            dot < self.dot
-        } else {
-            dist < self.dist
-        };
-        if better {
-            self.dist = dist;
-            self.dot = dot;
-            self.pseudo = pseudo;
-        }
-    }
 }
 
 pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<GlyphImage> {
@@ -318,122 +282,16 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
         return None;
     }
 
-    let total_bytes = (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(4)?;
-    let mut data = vec![0u8; total_bytes];
-    let inv_range = 1.0 / px_range.max(1.0);
-
-    // Row 0 of `GlyphImage` is the top row (`y = top - 0.5` in Y-up outline space).
-    for row in 0..height {
-        let py = (top as f32) - (row as f32 + 0.5);
-        for col in 0..width {
-            let px = (left as f32) + (col as f32 + 0.5);
-            let p = Point::new(px, py);
-
-            let mut winding = 0i32;
-            let mut ch_r = NearestSegment::default();
-            let mut ch_g = NearestSegment::default();
-            let mut ch_b = NearestSegment::default();
-            let mut true_min = f32::INFINITY;
-
-            for seg in &segments {
-                // NonZero horizontal ray winding test (only segments straddling `py`).
-                if py >= seg.min_y && py <= seg.max_y {
-                    let y0 = seg.p0.y;
-                    let y1 = seg.p1.y;
-                    if (y0 <= py && y1 > py) || (y1 <= py && y0 > py) {
-                        let t_ray = (py - y0) / (y1 - y0);
-                        let x_hit = seg.p0.x + t_ray * (seg.p1.x - seg.p0.x);
-                        if x_hit > px {
-                            winding += if y1 > y0 { 1 } else { -1 };
-                        }
-                    }
-                }
-
-                // Prune segments whose AABB is strictly farther than the worst
-                // channel's current best distance (+ tie-break tolerance).
-                let worst_best = ch_r.dist.max(ch_g.dist).max(ch_b.dist);
-                let bound_sq = if worst_best.is_finite() {
-                    let b = worst_best + 2e-4;
-                    b * b
-                } else {
-                    f32::INFINITY
-                };
-                if bound_sq.is_finite() {
-                    let dx_box = (seg.min_x - px).max(0.0).max(px - seg.max_x);
-                    let dy_box = (seg.min_y - py).max(0.0).max(py - seg.max_y);
-                    if dx_box * dx_box + dy_box * dy_box > bound_sq {
-                        continue;
-                    }
-                }
-
-                let rel = p - seg.p0;
-                let proj = rel.x * seg.dir.x + rel.y * seg.dir.y;
-                let clamped = proj.clamp(0.0, seg.len);
-                let closest = Point::new(
-                    seg.p0.x + seg.dir.x * clamped,
-                    seg.p0.y + seg.dir.y * clamped,
-                );
-                let diff = p - closest;
-                let dist_sq = diff.x * diff.x + diff.y * diff.y;
-                if dist_sq > bound_sq {
-                    continue;
-                }
-                let euclid = dist_sq.sqrt();
-                if euclid < true_min {
-                    true_min = euclid;
-                }
-
-                let dot = if euclid > 1e-6 {
-                    ((diff.x * seg.dir.x + diff.y * seg.dir.y) / euclid).abs()
-                } else {
-                    0.0
-                };
-                // Infinite line perpendicular distance extends past sharp span ends
-                // so the median of two crossing channels forms a razor-sharp corner.
-                let perp = (rel.x * seg.dir.y - rel.y * seg.dir.x).abs();
-                let pseudo =
-                    if (proj < 0.0 && seg.extend_start) || (proj > seg.len && seg.extend_end) {
-                        perp
-                    } else {
-                        euclid
-                    };
-
-                if (seg.color & CHANNEL_R) != 0 {
-                    ch_r.consider(euclid, dot, pseudo);
-                }
-                if (seg.color & CHANNEL_G) != 0 {
-                    ch_g.consider(euclid, dot, pseudo);
-                }
-                if (seg.color & CHANNEL_B) != 0 {
-                    ch_b.consider(euclid, dot, pseudo);
-                }
-            }
-
-            let sign = if winding != 0 { 1.0_f32 } else { -1.0_f32 };
-            let encode = |d: f32| -> u8 {
-                if !d.is_finite() {
-                    return if sign > 0.0 { 255 } else { 0 };
-                }
-                let v = (0.5 + sign * d * inv_range).clamp(0.0, 1.0);
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "clamped to [0.0, 1.0] * 255.0"
-                )]
-                {
-                    (v * 255.0).round() as u8
-                }
-            };
-
-            let idx = ((row * width + col) * 4) as usize;
-            data[idx] = encode(ch_r.pseudo);
-            data[idx + 1] = encode(ch_g.pseudo);
-            data[idx + 2] = encode(ch_b.pseudo);
-            data[idx + 3] = encode(true_min);
-        }
-    }
+    let data = texels::field_texels(
+        &segments,
+        &texels::FieldBox {
+            left,
+            top,
+            width: width as usize,
+            height: height as usize,
+            inv_range: 1.0 / px_range.max(1.0),
+        },
+    );
 
     GlyphImage::try_new(left, top, width, height, GlyphContent::Msdf, data).ok()
 }
@@ -658,10 +516,6 @@ impl FlatContourSink<'_> {
             p1,
             dir: Point::new(d.x / len, d.y / len),
             len,
-            min_x: seg_min_x,
-            max_x: seg_max_x,
-            min_y: seg_min_y,
-            max_y: seg_max_y,
             color,
             extend_start,
             extend_end,

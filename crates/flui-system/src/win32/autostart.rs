@@ -167,6 +167,15 @@ const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const APPROVED: PCWSTR =
     w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
 
+/// Whether the process runs from a package, which has an identity of its own.
+pub(super) fn runs_packaged() -> bool {
+    let mut length = 0_u32;
+    // SAFETY: asks only for the length, into a live out-parameter; a
+    // process with no package answers `APPMODEL_ERROR_NO_PACKAGE`.
+    let answered = unsafe { GetCurrentPackageFullName(&raw mut length, None) };
+    answered != APPMODEL_ERROR_NO_PACKAGE
+}
+
 /// The real registry.
 struct Registry;
 
@@ -176,11 +185,7 @@ fn code(error: WIN32_ERROR) -> i32 {
 
 impl LoginRegistry for Registry {
     fn packaged(&self) -> bool {
-        let mut length = 0_u32;
-        // SAFETY: asks only for the length, into a live out-parameter; a
-        // process with no package answers `APPMODEL_ERROR_NO_PACKAGE`.
-        let answered = unsafe { GetCurrentPackageFullName(&raw mut length, None) };
-        answered != APPMODEL_ERROR_NO_PACKAGE
+        runs_packaged()
     }
 
     fn executable(&self) -> Result<PathBuf, i32> {

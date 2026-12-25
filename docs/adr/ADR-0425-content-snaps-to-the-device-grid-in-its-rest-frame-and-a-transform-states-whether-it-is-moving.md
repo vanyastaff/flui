@@ -1,12 +1,15 @@
 # ADR-0425: Content snaps to the device grid in its rest frame, and a transform states whether it is moving
 
 - **Status:** Accepted (2026-12-09)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the supersampled tile it names as a target of another density and as a rectangle fill's route: the tile is deleted, and a non-`SrcOver` rectangle fill tessellates into its target's pass, at that pass's sample count (ADR-0454 §3);
+  [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)
+  for §8's stored bounds only: a node keeps one bound, right under any upright scale
 - **Date:** 2026-12-08
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
   border, and §5 for `snap_device_edges` only; [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §4 for the kernel and the stored bound under a scale below 1, and §9 for the bits of
-  `RasterKey` only; [ADR-0411](ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) §3 for
+  `RasterKey` only; [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §3 for
   the edge at a content's root and its Consequences bullet on a scale below 1 only. Each clause is
   quoted under "What changes in accepted records".
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (§6 decides the rounding rule,
@@ -14,7 +17,7 @@
   shape and changes the clauses "What changes in accepted records" quotes);
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (§4's
   kernel and stored bound and §9's recording key, each changed in one clause);
-  [ADR-0411](ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) (§3's edge at a
+  [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) (§3's edge at a
   content's root, changed by §8);
   [ADR-0193](ADR-0193-directional-phase-names.md) (`is_animating()` is run ownership; §2 makes
   its change a notification);
@@ -33,6 +36,14 @@
   (the `flutter.googlesource.com/mirrors/engine` mirror) `flow/raster_cache_util.h`, blob
   `4489822cff3d0c534ddced94c28ceaf9e2cd2d98`. A blob id names the file's content; the two
   Gitiles pages show no line numbers, so those citations name the function.
+- **Revised:** 2026-12-23: §3 and §7 have a scope's stored kernel follow from the version, as ADR-0304
+  §4 now has it, so it loses the pixel a motion added when the motion ends; it grew by the maximum and
+  shrank only when the scope was published again. §4 names `DrawOp::BoxShadow`: a row for the outer
+  shadow without a blur, and the circle whose sharp shadow, uneven border and image stand where it
+  does. §8 reads the bound for a shrunk chain under a turning one too, as ADR-0304 §4 now keeps the
+  pixels beside a corner; it named the scale alone. §4's clip rows say what cuts a rectangle off the
+  grid since ADR-0489 has a scissor and a slot hold it, and a backdrop filter's bounds have a row of
+  their own: they were covered with a layer's
 
 ## Context and problem statement
 
@@ -61,7 +72,7 @@ ADR-0098 §6 is accepted and not built. Paths and lines are at `8803f09`.
 | A chunk's recording is keyed by the fraction of its device translation, whose bits change when a fraction that is not dyadic crosses a power of two | `crates/flui-engine/src/record/cache/key.rs:44-60`; ADR-0304 §9 |
 | `snap_device` is the extent rule of every host; `resolve_stroke_width` has no caller, and layout has no access to the ratio | `crates/flui-foundation/src/geometry/snap.rs:205-228`, `:237`; `rg -n device_pixel_ratio crates/flui-rendering/src/context` finds only `paint.rs` |
 | No layout reads a border's width: `Container` does not fold it into its padding, and a border is painted as a ring or as four rectangles from the authored widths | `crates/flui-widgets/src/container.rs:61-66`; `crates/flui-painting/src/styling/box_decoration_paint.rs:736-795` |
-| A node's stored bound and a boundary's paint take a scale above them as 1 or more | `an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares`, `crates/flui-layer/tests/scene_damage.rs:2582`; `crates/flui-rendering/src/pipeline/owner/paint/reach.rs:25-47` |
+| A node's stored bound and a boundary's paint take a scale above them as 1 or more | `Scope::out_of` measured a stored bound by the content's own maps, before ADR-0517; `crates/flui-rendering/src/pipeline/owner/paint/reach.rs:25-47` |
 
 Content that moves by a fraction of a pixel each frame and is snapped edge by edge changes size
 by a device pixel from frame to frame. Content that is never snapped is blurred and leaves the
@@ -162,7 +173,7 @@ each change builds"). *new* marks a test that does not exist at `8803f09`. The h
 | One edge reached by two expressions | `scale × (a + b)` and `scale × a + scale × b` on either side of a half land on one boundary | `two_expressions_of_one_edge_fit_alike`, a unit test beside `fit` in `flui-engine`, *new* | grid |
 | A paragraph and a box at one coordinate | the top the engine hands `placed_glyphs` and the box's fitted top edge are one device row at the same origins and ratios, an origin within the reach below a half among them | `a_paragraph_top_and_a_rect_edge_share_a_row`, a unit test beside the function that splits a `Ctm` (§3), *new* | grid |
 | A ring and a box inset by the ring's width | the ring's inner edge and the box's edge are one boundary on every side at ratios 1.25, 1.5 and 1.75 and three fractional origins, and every side of a ring with a width covers at least one device pixel | `a_ring_and_an_inset_box_share_their_edge`, batcher, *new* | grid |
-| A fill thinner than a device pixel under a scale of 0.5 | it keeps its coverage at four phases; it neither vanishes nor grows to a pixel | `a_fill_thinner_than_a_device_pixel_keeps_its_coverage`, engine readback, *new* | grid |
+| A fill thinner than a device pixel under a scale of 0.5 | it keeps its coverage at four phases; it neither vanishes nor grows to a pixel | `a_rectangle_thinner_than_a_pixel_covers_its_area` (its `Halved` placement), engine readback in `tests/thin_shape_coverage.rs` | grid |
 | Boxes under a moving translation at ratios 1, 1.25 and 1.5 | every rectangle instance has the same device width and height at 16 offsets a third of a pixel apart | `a_moving_translation_keeps_every_device_size`, batcher, *new*; `a_slide_keeps_every_device_size_between_frames`, facade readback in `composited_layer_update_readback` over `RenderAnimatedTransform` and a controller ticked by hand, *new* | grid |
 | The same offsets, once the chunks are admitted | `chunks_recorded` is 0 in every later frame, across 4096 device pixels of travel | `a_moving_translation_replays_its_recordings`, engine readback, *new* | grid |
 | A frame that repaints one boundary under a moving translation | its pixels equal a full frame's | `a_damaged_frame_under_a_moving_scope_matches_a_full_one`, engine readback with `mismatches` (`damage_readback.rs:842`), *new* | grid |
@@ -171,7 +182,7 @@ each change builds"). *new* marks a test that does not exist at `8803f09`. The h
 | Recording cost per command | the first-frame and update rows of the `raster_share` bench (`crates/flui-app`) within 2% of `main` | a run by hand on a machine with an adapter and a display server, on the branch and on `main`, dated in the change; no job holds it | grid |
 | A list scrolled at a fractional speed at a ratio of 1.25 | each row keeps its device height over 16 frames, and the last row meets the viewport's end | `scrolled_rows_keep_their_device_heights`, facade readback in `sliver_clip_readbacks`, *new* | scroll |
 | A border of one logical pixel | each side covers one device row or column at ratios 1.25 and 1.5, at three fractional origins, and a child inset by `ResolvedBorder::insets` meets it | `a_one_logical_pixel_border_is_one_device_pixel`, batcher over `paint_border`, *new* | widths |
-| A clip's shared pixel under an ancestor scale of 0.5 | the cull keeps the node, a placement damages the pixel, and a boundary's paint keeps the child | `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`, scene (replaces the test that pins the miss), and `harness_a_boundary_under_a_scaled_ancestor_keeps_the_child_its_clip_edge_shares`, harness row, *new* | §8 |
+| A clip's shared pixel under an ancestor scale of 0.5 | the cull keeps the node, a placement damages the pixel, and a boundary's paint keeps the child | `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`, scene, and `harness_a_boundary_under_a_scaled_ancestor_keeps_the_child_its_clip_edge_shares`, harness row, *new* | §8 |
 
 ### §1 The rounding rule, and a reach at the tie for content
 
@@ -279,7 +290,7 @@ included, fails to compile until it states the motion; none can reach the engine
 wrapper that fills one in. `identity`, `translation`, `rotation` and `scale` stay and are at
 rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer` and a node's
 `Placement` have no motion: they are at rest. The hit-test path
-(`crates/flui-rendering/src/protocol/context_api.rs:72`) keeps its matrix: it draws nothing.
+(`crates/flui-rendering/src/context/hit_test.rs`) keeps its matrix: it draws nothing.
 
 **Every driver of a transform, and what it states:**
 
@@ -490,13 +501,14 @@ device pixels, where the scene maps a scope out:
 - A paragraph's row takes two roundings (§4) and can land one device pixel from its unsnapped
   place: a content that holds a paragraph has a kernel of at least one.
 - A moving translation adds a rounding to everything below it. The link the scene maps through
-  holds the motion, `Link::Matrix(&Matrix4, Motion)` (`geometry.rs:39`, built at `:689`), and
-  the two functions that walk links, `Scope::through` (`:168`) and `map_out_spread` (`:392`),
-  add one device pixel for each moving translation they cross. Every path that maps out reads
-  the links: the cull, a placement's damage, and `entry_reach` (`:978`) of a child boundary
-  that is repainted alone. Nothing is stored on the layer, so a flip leaves nothing stale; an
-  ancestor's stored kernel grows by maximum and is recomputed by `Publish`, as ADR-0304 §4 has
-  it.
+  borrows the layer, which states the motion (`Link::Matrix`, `scene/geometry/links.rs`), and the
+  two functions that walk links, `Scope::through` (`scene/geometry/scope.rs`) and
+  `map_out_spread` (`scene/geometry/chain.rs`), add one device pixel for each moving translation
+  they cross. Every path that maps out reads the links: the cull, a placement's damage, and
+  `entry_reach` of a child boundary that is repainted alone. Nothing is stored on the layer, so a
+  flip leaves nothing stale; an
+  ancestor's stored kernel follows from the version, as ADR-0304 §4 has it, so it loses the pixel
+  when the motion ends.
 
 A moving matrix that is not a translation adds half a pixel times its largest scale, rounded
 up, once `Carried` is built; until then it is drawn at its true matrix and adds nothing.
@@ -576,14 +588,16 @@ snaps in the moving frame. Three rules hold on every row:
 | Image, image region, texture | a quad (`ImageQuad`, `images.rs:76-83`) | `fit_edges` on the destination; the source maps onto the fitted destination, so an image at one texel per pixel is sampled at texel centres | |
 | Repeated image | one quad for each tile (`images.rs:344-368`) | `fit_edges` on the destination and on each tile, so two tiles share the edge between them | |
 | Nine-slice | quads | `fit_edges` on the destination and on each slice, so two slices share the edge between them | |
-| Hard rectangle clip | a scissor (`state_stack.rs:590-604`) and a clip link (`transform_clip.rs:140-163`) | `fit_edges` for both; off `Direct`, `fit_cover` for the scissor, as `cover_device` does at `:594-596`, and the link as recorded | |
-| Antialiased rectangle clip | a clip link | `fit_edges`; under `Direct` it is a scissor too, since its coverage is 0 or 1 | off `Direct`, antialiased |
-| Rounded and superellipse clip | the analytic clip and a clip link | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it (`clip_rect_enclosing`, `:477-479`) | corner curves |
-| Path clip bounds, layer, blur, backdrop and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
+| Hard rectangle clip | a scissor (`state_stack.rs:590-604`) and a clip link (`transform_clip.rs:140-163`) | `fit_edges` for both; off `Direct` the link as recorded, and the scissor the pixels whose centre it holds (`held_pixels`), or for one that is turned `fit_cover` around the draw's slot (ADR-0489) | |
+| Antialiased rectangle clip | a clip link | `fit_edges`; a rectangle on whole pixels is a scissor too, since its coverage is 0 or 1 | off `Direct`, or thinner than a pixel: the draw's slot, or a mask, holds the coverage inside `fit_cover` |
+| Rounded and superellipse clip | a clip link, and a per-draw slot where the slot is the shape | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it (`clip_rect_enclosing`, `:477-479`) | corner curves |
+| Bounds of a backdrop filter | a clip link of its composite | `fit_edges`, as the fill that tints the panel: the link is hard, so at a tie its first column would be one before the fill's | |
+| Path clip bounds, layer, blur and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
+| Outer shadow of a box without a blur (`DrawOp::BoxShadow`) | the rounded rectangle fill's carrier | as that fill, at the shadow's offset. A `BoxShape::Circle` records its sharp shadow as the circle it is, drawn where it stands as the circle over it is | the corner curves |
 | Shadow or blur with a sigma above zero | its bounds | `fit_cover` | the blurred shape |
-| Inset shadow | an instance clipped to the box's silhouette (`draw_inset_shadow`, `paths.rs:455`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape |
+| Inset shadow | an instance clipped to the box's silhouette (`draw_box_shadow`, `paths.rs`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape |
 | Text and its shadow (`painter/draw.rs:300`) | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct` with one scale on both axes; under any other grid, and under `Direct` with two scales, the affine placement (`text.rs:82-131`, `:305`) | the engine fits the paragraph's top, `whole + fit(scale × y + fraction)` in `f64`, and passes it as the whole part of the cross axis with a zero offset; `placed_glyphs` adds `round(baseline × scale)` per run and keeps its floor, of zero. The terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins; all of it under the affine placement |
-| Oval, circle, arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; `is_axis_aligned` (`state_stack.rs:381`) keeps choosing a circle's route (`shapes.rs:704`) | | all of it |
+| Oval, circle (with a circle's border of uneven widths and the clip of its image, paths about its centre), arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; `is_axis_aligned` (`state_stack.rs:381`) keeps choosing a circle's route (`shapes.rs:704`) | | all of it |
 
 "Rounding to the device grid" of `crates/flui-engine/ARCHITECTURE.md` ("hard edges snap, bounds cover") becomes
 "content edges fit, bounds cover", with this table.
@@ -681,6 +695,10 @@ move by whole device pixels, every row keeps its device size, and a chunk that i
 repainted replays its recording. Under a scale above the ratio layer the step is not whole and
 rows can differ by a pixel while they scroll.
 
+`RenderSingleChildViewport` lays out one box and holds no `ViewportCore`. It places that box at
+the same position by the same rule, against the extent the box has in that layout, since the box
+is measured before it is placed.
+
 The other place is a transform: layout keeps the exact offset and the viewport's content
 translation snaps. WebRender snaps there, in its spatial tree, before the offset enters a
 transform (`snap_offset` and `set_scroll_offsets`, `spatial_node.rs:231-276`), and Firefox has
@@ -719,9 +737,9 @@ Each line follows `commit` (`animated_transform.rs:335-384`) and the setters of
   render object, the layer value in the scene, the link a footprint maps through, the `Ctm` on
   the engine's stack. Three of them outlive a frame, and each is refreshed by the level above
   it: the sample by the source's notification, `RenderTransform`'s motion by the rebuild that
-  states it, the layer by the mark the sample's commit sends. A scope's stored kernel grows by
-  maximum and `Publish` recomputes it. The link and the `Ctm` are built in the frame that reads
-  them.
+  states it, the layer by the mark the sample's commit sends. A scope's stored kernel is refitted by
+  every patch that changes what it was folded from (ADR-0304 §4). The link and the `Ctm` are built in
+  the frame that reads them.
 
 ### §8 A clip under a scale below 1
 
@@ -737,14 +755,16 @@ can keep a pixel that unsnapped ink (a glyph, a curve) outside the clip partly c
       /// For a chain that scales by 1 or more: a clip that cut content away whole keeps the
       /// strip within one device pixel of it, by the scales inside the content (today's bound).
       unshrunk: Bounds,
-      /// For a chain that scales by less than 1 anywhere: such a clip is kept whole.
+      /// For a chain that scales by less than 1 anywhere, turns or shears: such a clip is
+      /// kept whole.
       shrunk: Bounds,
   }
   ```
 
   The cull and the footprint of a placed or slotted node already map through the chain above
-  the node and take its least scale there; they read `shrunk` when it is below 1. `shrunk` is
-  the limit of the strip as the scale falls, so it is right at every scale below 1 and
+  the node; they read `shrunk` when that chain scales by less than 1 or keeps no upright rect
+  upright (ADR-0304 §4: a turned pixel reaches beside the corner of what a clip shows). `shrunk` is
+  the limit of the strip as the scale falls, so it is right at every scale and turn and
   over-reports, which ADR-0304 §4 allows. Nothing is recomputed when an ancestor's transform
   changes.
 - **Paint.** A boundary keeps, on its paint record, how much wider the `Edge` (`reach.rs:37`)
@@ -780,8 +800,8 @@ Changed:
 | ADR-0304 §4 | "Its kernel is how far, in device pixels, the filters in the subtree spread past those bounds once mapped" | Also one device pixel for a content that holds a paragraph, and one for each moving translation on the chain a scope is mapped through, added where the chain is walked (§3) |
 | ADR-0304 §4 | "A stored bound takes the chain above its node at a scale of 1 or more" | A stored bound is kept for both cases, and a chain that scales below 1 reads the one that keeps such a clip whole (§8) |
 | ADR-0304 §9 | "`RasterKey` is the canonical bits (ADR-0098 §4) of the linear part of the chunk's device transform and of the fractional part of its translation; the integer part is applied at replay" | Under `Direct` the bits are the rest frame's, with the grid's variant; the carried whole pixels are applied at replay with the integer part (§3) |
-| ADR-0411 §3 | "at a content's root it is a device pixel at the pipeline's pixel ratio" and "A scale the scene applies above the content is the one case the walk cannot see" | At a content's root it is the edge of the boundary's slot, from the factors the boundaries above it keep (§8) |
-| ADR-0411, Consequences | "Bad, because a scale below 1 that the scene applies above the content […] is not known to a paint." | Removed: the paint knows it through the kept factors (§8) |
+| ADR-0490 §3 | "at a content's root it is a device pixel at the pipeline's pixel ratio" and "A scale the scene applies above the content is the one case the walk cannot see" | At a content's root it is the edge of the boundary's slot, from the factors the boundaries above it keep (§8) |
+| ADR-0490, Consequences | "Bad, because a scale below 1 that the scene applies above the content […] is not known to a paint." | Removed: the paint knows it through the kept factors (§8) |
 
 Made exact:
 
@@ -841,7 +861,7 @@ land before it; one that does never shows its "Until then".
 | **ADR-0425 §6, scroll**: §6 with the layout contexts' `device_pixel_ratio()` and its flag (§5) | It touches layout alone and the seam closes without it | At a fractional ratio a row whose device height is not whole can differ by one device pixel between two frames of a fling or an animated scroll; at a whole ratio no size changes |
 | **ADR-0425 §3, `Carried`**: `Grid::Carried` with its kernel, its key and `NotSnapped::Carried` | It needs glyph quads carried by an affine from their rest placement, and changes only the first and last frame of a scale or rotation | A moving scale or rotation is drawn unsnapped, its text through the affine placement; §7 says how far an edge and a row move at its ends |
 | **ADR-0425 §5, widths**: `StrokeWidth`, `ResolvedBorder` in painting and the first layout readers of a width | No layout reads a width today, and a width made whole in the engine alone opens a strip against an authored inset (§5) | A border's sides can differ by one device pixel at a fractional ratio: a logical pixel is one device pixel on one side and two on the opposite one at 1.5, where `main` draws 1.5 blurred on each. Every edge is sharp and meets a child inset by the authored width |
-| **ADR-0425 §8, a scale below 1**: §8; it closes `docs/gaps.md:793-800` and rewrites ADR-0304 §4 and ADR-0411 as "Changed" lists | It touches stored bounds and the paint walk only, and no pixel of the grid change depends on it | The miss `an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares` pins |
+| **ADR-0425 §8, a scale below 1**: §8; it closes `docs/gaps.md:793-800` and rewrites ADR-0304 §4 and ADR-0490 as "Changed" lists | It touches stored bounds and the paint walk only, and no pixel of the grid change depends on it | The pixel a clip's edge shares lacks the child that a boundary's paint left out |
 | **ADR-0425, layout-driven moves**: `AnimatedPositioned`, `AnimatedAlign` and a hero's flight place their child on the device grid, as §6 does for scrolling; a `RenderFlow` delegate states the motion of a child's matrix | Each is a change of one widget | A box they move can differ by a pixel between frames at a fractional ratio |
 | **ADR-0425, followers**: a follower composed from the carried offsets of its leader's chain | The resolver works below the common ancestor and does not know the device scale above it (`follower.rs:93-178`) | Under a moving leader a follower sits within one device pixel of it and re-snaps each frame |
 | **ADR-0425, texture scopes**: a moving scope that is already a texture (a group opacity, a filter) composited at its fractional offset with linear sampling | It restores sub-pixel motion where it costs no pass; it needs the offscreen path to accept a fractional origin and a readback that tells the two apart | It moves in whole pixels like any other scope |
@@ -942,7 +962,7 @@ The grid change:
 The later changes:
 
 - Scroll: `harness_a_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` (harness row,
-  *new*: both viewports, a position at the content's end, content that grew at the old end,
+  *new*: the three viewports, a position at the content's end, content that grew at the old end,
   and an offset type of the harness whose `pixels()` does not snap) and
   `harness_a_ratio_change_lays_out_the_nodes_that_read_it` (harness row, *new*: a read in
   layout, in dry layout and in an intrinsic, each followed by a change of ratio).

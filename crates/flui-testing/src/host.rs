@@ -33,6 +33,11 @@
 //! authoritative. A dropped-frame report the UI runtime makes between pumps is
 //! raised by the next pump, before it frames. A lifecycle panic the tree recovered from (an `ErrorView`
 //! substitution) is not raised: the frame it happened in completed.
+//!
+//! A render object whose paint panics drops no frame either: the frame is presented with the
+//! object's box filled and its subtree left out (ADR-0478). The host keeps each such report, and
+//! the next pump raises the first one no test took, before it frames;
+//! [`HeadlessHost::take_paint_panics`] takes them, as a test that expects the panic does.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -65,12 +70,14 @@ use flui_view::CloseReason;
 use crate::text_store_host::RecordingTextStoreHost;
 
 mod accessibility;
+mod app_links;
 mod clock;
 mod dev_agent;
 mod errors;
 mod frame_report;
 mod input;
 mod os_drag;
+mod paint_panics;
 mod registrations;
 mod scripted_built_ins;
 mod session_end;
@@ -82,6 +89,7 @@ mod turn;
 mod window;
 mod window_control;
 mod window_lifecycle;
+mod windows;
 mod work_totals;
 
 pub(crate) use work_totals::WorkTotals;
@@ -91,6 +99,8 @@ pub use clock::HostClock;
 pub use dev_agent::HeadlessDevAgent;
 pub use errors::{NotSettled, WindowSystemMismatch};
 pub use os_drag::{HeadlessOsDrags, StartedOsDrag};
+pub(crate) use paint_panics::KeptPaintPanics;
+pub use paint_panics::PaintPanicSeen;
 // The kits' doubles this host's API hands out, beside it (ADR-0264 §4):
 // `HeadlessHost::http` returns a `ScriptedHttp`, scripted with
 // `ScriptedResponse`, `HeadlessWindow::haptic_actuator` is a `FakeHaptics`,
@@ -139,6 +149,12 @@ pub struct HeadlessHost {
     /// carries: those of the pump in progress, and any the UI runtime made
     /// between pumps, which the next pump raises before it frames.
     failures: Rc<RefCell<Vec<String>>>,
+    /// The paint panics the UI runtime reported and no test took yet
+    /// ([`Self::take_paint_panics`]).
+    paint_panics: KeptPaintPanics,
+    /// Whether [`Self::pump`] raises a paint panic no test took; the scenario
+    /// tester raises them at its own verbs instead, since its mount pumps twice.
+    raises_paint_panics: bool,
     /// The presentation report the next pump's frame requests carry
     /// ([`Self::report_presented`]).
     presented: Option<flui_platform::FramePresented>,
@@ -161,6 +177,8 @@ pub struct HeadlessHost {
     /// The closes the window's platform lets the application refuse
     /// ([`close_vetoes`](flui_runtime::owner_turn::close_vetoes)).
     close_vetoes: Vec<CloseReason>,
+    /// The links of the application its services open.
+    app_links: app_links::KitLinks,
     /// Where a quit the application or the user asked for stands.
     quit: QuitRequest,
     /// A quit no window holds any more, which the turn carries out.
@@ -179,6 +197,9 @@ pub struct HeadlessHost {
     /// ([`Self::script_text_sizing`]), which takes the runtime's frontiers
     /// after each pump.
     text_sizing: Option<Rc<std::cell::RefCell<text_sizing::ScriptedTextSizingState>>>,
+    /// The window table every window's widgets open windows through, and
+    /// what it asked of the host for the next turn (ADR-0446).
+    windows: windows::HostWindows,
 }
 
 impl std::fmt::Debug for HeadlessHost {
@@ -294,6 +315,7 @@ impl HeadlessHost {
             None,
             &AppRegistrations::new(),
             Some(plugin),
+            window.host_bridge.clone(),
         );
         Ok(Self::assemble(
             window,
@@ -346,6 +368,7 @@ impl HeadlessHost {
         let window_system = window.window_system();
         let close_handler = window.close_request_handler.take();
         let assets = window.assets.clone();
+        let snapshot = window.snapshot.take();
         let window_ids = WindowIdMint::new();
         window.id = window_ids
             .next()
@@ -397,9 +420,13 @@ impl HeadlessHost {
                 storage.as_ref(),
                 &application,
                 None,
+                window.host_bridge.clone(),
             ),
         };
         host = host.with_capabilities(registry);
+        if let Some(scripted) = snapshot {
+            host = host.with_window_snapshot(move |_, _, answer| answer(scripted.clone()));
+        }
         if let Some(flush) = &flush {
             host = host.with_flush_registry(flush.registry());
         }
@@ -441,15 +468,26 @@ impl HeadlessHost {
             &ui_runtime,
             ui_runtime.presentation_id(),
             &window,
-            close_handler,
+            close_handler.clone(),
         );
+        // A window the widgets open answers its closes as the primary one does,
+        // with the application's handler, and every window's widgets reach the
+        // one table.
+        let windows =
+            windows::HostWindows::new(ui_runtime.id(), Rc::clone(&close_asks), close_handler);
+        ui_runtime.widgets().set_windows(windows.windows());
         let failures = Rc::new(RefCell::new(Vec::new()));
         ui_runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
         let recorded = Rc::clone(&failures);
+        let mounts = windows.mount_watch();
+        let paint_panics = KeptPaintPanics::default();
+        let kept = paint_panics.clone();
         ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
             if let Some(text) = dropped_frame_text(report) {
                 recorded.borrow_mut().push(text);
             }
+            kept.keep(report);
+            mounts.witness(report);
         })));
         let primary = HostWindow {
             id: ui_runtime.presentation_id(),
@@ -468,6 +506,8 @@ impl HeadlessHost {
             window_ids,
             embedded: Vec::new(),
             failures,
+            paint_panics,
+            raises_paint_panics: true,
             presented: None,
             flush,
             flush_writes,
@@ -480,6 +520,8 @@ impl HeadlessHost {
             background_hold: false,
             session_end_releases: Rc::default(),
             text_sizing: None,
+            windows,
+            app_links: app_links::KitLinks::default(),
         }
     }
 
@@ -598,6 +640,28 @@ impl HeadlessHost {
         self.attach_to(self.primary_window(), view)
     }
 
+    /// The render objects whose paint panicked in the host's frames since the
+    /// last take, oldest first, each reported once per streak (ADR-0478 §5):
+    /// at most `PAINT_PANIC_REPORT_BOUND`, and those past it are counted only
+    /// in the message a raise panics with.
+    /// Taken, they are forgotten, and the next [`pump`](Self::pump) does not
+    /// raise them: a test that expects a paint panic takes it.
+    pub fn take_paint_panics(&mut self) -> Vec<PaintPanicSeen> {
+        self.paint_panics.take()
+    }
+
+    /// Leaves a paint panic no test took to the scenario tester, which owns
+    /// this host and raises it at its own verbs and its end: its mount pumps
+    /// twice, and a pump that raised would fail the mount instead.
+    pub(crate) fn raise_paint_panics_elsewhere(&mut self) {
+        self.raises_paint_panics = false;
+    }
+
+    /// The paint panics kept for the scenario tester that owns this host.
+    pub(crate) fn kept_paint_panics(&self) -> &KeptPaintPanics {
+        &self.paint_panics
+    }
+
     /// Advance the clock by `dt`, then run one frame through
     /// `UiRuntime::pump` at the new instant.
     ///
@@ -608,7 +672,9 @@ impl HeadlessHost {
     /// # Panics
     ///
     /// With a dropped-frame report the UI runtime made since the last pump, before
-    /// this one frames or moves the clock; with the first dropped-frame
+    /// this one frames or moves the clock; then with a render object's paint
+    /// panic an earlier frame reported and no test took
+    /// ([`Self::take_paint_panics`]); with the first dropped-frame
     /// report of this pump (a segment panic or a pipeline error the UI runtime
     /// contained), after the pump returned; or with a panic that unwound out
     /// of the pump when nothing was reported before it; after a frame that
@@ -622,6 +688,86 @@ impl HeadlessHost {
         if let Some(failure) = pending.into_iter().next() {
             panic!("{failure}");
         }
+        if self.raises_paint_panics {
+            self.paint_panics.raise_first();
+        }
+        let Turn {
+            outcome,
+            dropped,
+            escaped,
+            findings,
+        } = self.turn(dt);
+        if let Some(failure) = dropped {
+            if let Some(payload) = escaped.into_payload() {
+                tracing::error!(
+                    first_failure = %failure,
+                    "a panic unwound out of the pump or its answers after a contained frame \
+                     failure; the contained failure is raised and the later panic is discarded"
+                );
+                // Destroyed under containment (ADR-0281).
+                flui_foundation::panic::discard_payload(payload);
+            }
+            panic!("{failure}");
+        }
+        escaped.resume();
+        assert!(
+            findings.is_empty(),
+            "the frame's semantics publication found author errors, by presentation: \
+             {findings:?}"
+        );
+        outcome
+    }
+
+    /// Advance the clock by `dt` and run one frame as [`Self::pump`] does, and go on past what
+    /// failed in it, as the runner of a native app does: for a host that stands in for the app
+    /// itself, whose agent reads the failures in the window's log.
+    ///
+    /// The UI runtime has logged a dropped frame and a paint panic by itself. A panic that unwound
+    /// out of the turn, as a handler's does, is reported here as a contained callback panic
+    /// ([`FrameFailureKind::CallbackPanic`]). The turn does not tell whose handler it was, so the
+    /// primary window's log has it, whichever window it came from, and one of two in a turn. The
+    /// author errors of the frame's semantics are traced.
+    ///
+    /// # Panics
+    ///
+    /// Resumes a panic of the turn that closed the primary window, whose log would have told it. The
+    /// app this host stands in for is that window, and an app whose window breaks as it goes ends with
+    /// the panic.
+    pub fn pump_past_failures(&mut self, dt: Duration) -> FrameOutcome {
+        let mut escaped = FirstPanic::new();
+        let turn = escaped.contain(|| self.turn(dt)).unwrap_or_default();
+        escaped.absorb(turn.escaped);
+        // Told in the log, whether here or as they happened: the next frame has only its own.
+        self.failures.borrow_mut().clear();
+        drop(self.paint_panics.take());
+        let ui_runtime = self
+            .try_ui_runtime()
+            .filter(|_| !self.is_closed(self.primary_window()));
+        let Some(ui_runtime) = ui_runtime else {
+            escaped.resume();
+            return turn.outcome;
+        };
+        if let Some(payload) = escaped.held() {
+            ui_runtime.report_contained_panic(
+                flui_foundation::PresentationAddress {
+                    ui_runtime_id: ui_runtime.id(),
+                    presentation_id: ui_runtime.presentation_id(),
+                },
+                payload,
+            );
+        }
+        if !turn.findings.is_empty() {
+            tracing::error!(
+                findings = ?turn.findings,
+                "the frame's semantics publication found author errors, by presentation"
+            );
+        }
+        turn.outcome
+    }
+
+    /// One turn of the hosted app: the clock moves by `dt`, the frame runs, and the agent's settled
+    /// waits are answered. What failed is told, and nothing is raised.
+    fn turn(&mut self, dt: Duration) -> Turn {
         // The scenario's changes due at the new instant apply before the
         // turn, so their answers settle in this pump.
         self.advance(dt);
@@ -632,8 +778,9 @@ impl HeadlessHost {
         if self.is_retired() {
             // The last window closed in an earlier turn or in this one's
             // settle: there is nothing left to frame.
-            return FrameOutcome::default();
+            return Turn::default();
         }
+        self.open_app_links();
         // A frame or mode a widget set reaches the UI runtime before the frame, as a
         // window system's state notice does. Walked by position rather than
         // over a collected list, so an idle pump asks nothing of the heap.
@@ -699,6 +846,13 @@ impl HeadlessHost {
         // lineage names.
         self.track_textures();
         self.sink.claim_textures();
+        // A window whose root the turn attached is answered once its first
+        // frame has built it.
+        first_panic.contain(|| {
+            let mut answers = FirstPanic::new();
+            self.answer_mounted(&mut answers);
+            answers.resume();
+        });
         // As a raster host hands on its executor's report of a scene come to rest: the frame
         // presented last shows every track settled once the clock's tick reaches it
         // (ADR-0439 §6). Its hooks' first panic follows the pump's own.
@@ -721,29 +875,20 @@ impl HeadlessHost {
         // subscriber of its events), and that panic stays behind the frame's
         // own failure.
         first_panic.contain(|| self.answer_settled());
-        // Taken on every outcome: a failed frame's findings are its own, and
-        // the failure that is raised already fails the test.
-        let semantics_findings = self.take_semantics_findings();
-        if let Some(failure) = first_failure {
-            if let Some(payload) = first_panic.into_payload() {
-                tracing::error!(
-                    first_failure = %failure,
-                    "a panic unwound out of the pump or its answers after a contained frame \
-                     failure; the contained failure is raised and the later panic is discarded"
-                );
-                // Destroyed under containment (ADR-0281).
-                flui_foundation::panic::discard_payload(payload);
-            }
-            panic!("{failure}");
+        Turn {
+            outcome: outcome.unwrap_or_default(),
+            dropped: first_failure,
+            escaped: first_panic,
+            // Taken on every outcome: a failed frame's findings are its own.
+            findings: self.take_semantics_findings(),
         }
-        first_panic.resume();
-        let outcome = outcome.expect("BUG: a pump that unwound nothing returned its outcome");
-        assert!(
-            semantics_findings.is_empty(),
-            "the frame's semantics publication found author errors, by presentation: \
-             {semantics_findings:?}"
-        );
-        outcome
+    }
+
+    /// The time the raster side samples the scene presented last at the clock's reading now;
+    /// `None` before a scene stated a cadence.
+    pub(crate) fn shown_at(&self) -> Option<flui_layer::TrackTime> {
+        let now = flui_layer::TrackTime::from_nanos(self.event_now().as_nanos());
+        Some(self.sink.cadence()?.tick_drawn_at(now))
     }
 
     /// Hands the UI runtime the sink's report that the frame presented last shows every
@@ -774,12 +919,7 @@ impl HeadlessHost {
     /// none once the last window closed and the UI runtime retired.
     /// Every pump takes them, whatever its outcome, so a finding is never
     /// reported against a later frame.
-    fn take_semantics_findings(
-        &self,
-    ) -> Vec<(
-        flui_foundation::PresentationId,
-        Vec<flui_semantics::SemanticsDiagnostic>,
-    )> {
+    fn take_semantics_findings(&self) -> SemanticsFindings {
         let Some(ui_runtime) = self.try_ui_runtime() else {
             return Vec::new();
         };
@@ -811,6 +951,20 @@ impl HeadlessHost {
     /// embedder API, so a test reaches the UI runtime only through this host.
     pub(crate) fn enter<R>(&self, f: impl FnOnce(&UiRuntime) -> R) -> R {
         self.ui_runtime().enter(f)
+    }
+
+    /// Drops every frame of `window` while `fails` is set, as a panic in its
+    /// Scene segment does: the pump raises the dropped frame, and the runtime
+    /// marks the window for a repaint and arms its retry, so each attempt drops
+    /// again without a new mark until `fails` clears. A test of a dropped
+    /// frame's retry and backoff drives it, since a render object's paint
+    /// panic drops no frame (ADR-0478).
+    ///
+    /// # Panics
+    ///
+    /// Once the host's last window closed, which retired its UI runtime.
+    pub fn fail_frames_while(&self, window: HeadlessWindowId, fails: Rc<std::cell::Cell<bool>>) {
+        self.ui_runtime().fail_scene_for_test(window.0, fails);
     }
 
     /// The hosted UI runtime.
@@ -958,7 +1112,21 @@ impl HeadlessWindowId {
 
 /// The closes the windows' widgets asked for since the host's last turn, in
 /// order, which the turn carries out as a runner's window queue does.
-type CloseAsks = Rc<std::cell::RefCell<Vec<PresentationId>>>;
+type CloseAsks = Rc<std::cell::RefCell<Vec<(PresentationId, flui_platform::CloseAsker)>>>;
+
+/// The author errors a frame's semantics publication found, by presentation.
+type SemanticsFindings = Vec<(PresentationId, Vec<flui_semantics::SemanticsDiagnostic>)>;
+
+/// What came of one turn of a [`HeadlessHost`], and what failed in it.
+#[derive(Default)]
+struct Turn {
+    outcome: FrameOutcome,
+    /// The first dropped frame the UI runtime contained and reported, as its text.
+    dropped: Option<String>,
+    /// The first panic that unwound out of the turn, which nothing has reported.
+    escaped: FirstPanic,
+    findings: SemanticsFindings,
+}
 
 /// A window of a [`HeadlessHost`]: its presentation and what the host plays
 /// for it.
@@ -1079,7 +1247,10 @@ mod tests {
             .textures()
             .frames
             .iter()
-            .map(|(id, image)| (*id, image.data()[0]))
+            .map(|(id, image)| {
+                let pixels = image.content().pixel_bytes().expect("a frame is pixels");
+                (*id, pixels[0])
+            })
             .collect();
         assert_eq!(
             taken,
@@ -1104,7 +1275,7 @@ mod tests {
             node
         };
         let bridge = super::HeadlessAccessibility::default();
-        bridge.publish(TreeUpdate {
+        bridge.publish(&TreeUpdate {
             nodes: vec![
                 (NodeId(1), parent(vec![NodeId(2)])),
                 (NodeId(2), Node::new(Role::Label)),
@@ -1113,7 +1284,7 @@ mod tests {
             tree_id: TreeId::ROOT,
             focus: NodeId(1),
         });
-        bridge.publish(TreeUpdate {
+        bridge.publish(&TreeUpdate {
             nodes: vec![
                 (NodeId(1), parent(vec![NodeId(3)])),
                 (NodeId(3), Node::new(Role::Label)),

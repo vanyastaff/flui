@@ -70,6 +70,10 @@ impl RenderBox for RenderShimmerMask {
     type Arity = Single;
     type ParentData = BoxParentData;
 
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
@@ -118,10 +122,6 @@ impl RenderBox for RenderShimmerMask {
             return false;
         }
         self.has_child && ctx.hit_test_child_at_offset(0, Offset::ZERO)
-    }
-
-    fn always_needs_compositing(&self) -> bool {
-        self.has_child
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {

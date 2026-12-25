@@ -1,300 +1,223 @@
-//! The events an agent streams from a window (ADR-0238 §2, R19).
+//! The events an agent streams from a window (ADR-0238 §2, ADR-0421 §1).
 //!
-//! A subscription is registered on its presentation by the owner and filled by it: a frame the
-//! window presented or skipped, an input it was delivered, a tree it published at a new
-//! revision, its close. Each subscriber has a bounded queue, so a reader that falls behind costs
-//! the window nothing but its own events: the ones that do not fit are counted, and the next
-//! event that fits is preceded by an `events.gap` saying how many were missed. The same events feed the
-//! waits parked on the window, so a wait on an event and a subscription to it see the same
-//! stream.
+//! A subscription is a hold of the lease that `events.subscribe` was asked through: its filters
+//! sit in the lease's [`ObserverHolds`](super::agent_lease::ObserverHolds), and the events they
+//! select go to the lease's one stream, beside its recordings' rows. The owner fills the stream:
+//! a frame the window presented or skipped, an input it was delivered, a tree it published at a
+//! new revision, a message it announced, its close. The stream is bounded, so a reader that falls behind costs the window
+//! nothing but its own lines: the ones that do not fit are counted, and the next line that fits
+//! is preceded by an `events.gap` saying how many were missed. The same events feed the waits
+//! parked on the window, so a wait on an event and a subscription to it see the same stream.
+//!
+//! A subscription ends with `events.unsubscribe` or with its lease. A window that closes ends
+//! every lease's stream with `window.closed` for the subscriptions that select it, past the
+//! bound.
 //!
 //! An `input.entry_added` event goes out as the window's input journal takes the entry (`agent_journal`).
-//! Announcement events are accepted as filters and not emitted yet: the announcement fan-out is
-//! what they come from.
+//! `window.announcement_added` goes out after the frame whose update carried the message, as the
+//! journal of `window.announcements` has it. `app.reloaded` is the application's, not a window's: a
+//! conversation subscribes to it on its own cursor, and a lease refuses it. A filter that can
+//! select nothing is refused, by a subscription and by a wait alike (ADR-0421 §8).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use flui_foundation::PresentationId;
-use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
-use flui_protocol::{
-    events::Event, events::EventFilter, events::EventName, events::FrameEvent, events::GapEvent,
-    events::SemanticsEvent, events::WindowEvent, tree::WindowId,
+use flui_foundation::MonotonicClock as _;
+use flui_protocol::act::JournalSpan;
+use flui_protocol::events::{
+    Announcement, AnnouncementEvent, AnnouncementsParams, Event, EventFilter, EventName,
+    FrameEvent, FrameWork, SemanticsEvent, SubscribeParams, Subscription, SubscriptionNumber,
+    WindowEvent,
 };
-use flui_view::__runtime::{EventSource, Reply, WakeSlot};
-use flui_view::dev_agent::AgentEvents;
+use flui_protocol::method;
+use flui_protocol::session::Empty;
+use flui_protocol::trail::{TrailEntryId, TrailSpan};
+use flui_protocol::tree::WindowId;
+use flui_protocol::wait::Condition;
+use flui_scheduler::FramePhaseDurations;
+use flui_view::__runtime::LeaseLines;
+use web_time::{Duration, Instant};
 
-use super::agent::{AgentError, ReplySender, send_reply};
-use super::{DrainReport, UiRuntime};
-use crate::presentation::PresentationState;
+use super::UiRuntime;
+use super::agent::AgentError;
+use super::agent_lease::hold;
+use super::agent_serve::{Answer, Serve, ServeContext};
+use crate::presentation::{PresentationState, RECENT_SHOWN_CAP};
 use crate::semantics_host::SemanticsHandle;
 
-/// The most live subscriptions one presentation admits. A subscription past it is refused with
-/// [`AgentError::TooManySubscriptions`]; one whose stream was dropped no longer counts.
+/// The most subscriptions one window holds over all its leases. A subscription past it is
+/// refused with [`AgentError::TooManySubscriptions`].
 pub(crate) const MAX_SUBSCRIPTIONS: usize = 64;
 
-/// The most events one subscriber's queue holds before it counts the rest as missed.
-const QUEUE_EVENTS: usize = 256;
-
-#[derive(Default)]
-struct QueueState {
-    events: VecDeque<Event>,
-    /// Events that did not fit since the last `events.gap` was queued.
-    missed: u64,
-    /// The window closed: nothing is queued after what is there.
-    ended: bool,
-}
-
-/// One subscriber's queue, shared by its stream and the presentation's hub. The hub's clone is
-/// the only one left once the stream is dropped, which is how a dropped subscription is seen.
-#[derive(Default)]
-struct Queue {
-    state: CrossThreadMutex<QueueState>,
-    arrived: CrossThreadCondvar,
-    /// The reader's waker, woken by the hub's caller once the hub is let go.
-    wake: WakeSlot,
-}
-
-impl Queue {
-    /// Queue `event`; whether the reader is to be woken.
-    #[must_use]
-    fn push(&self, event: Event) -> bool {
-        let mut state = self.state.lock();
-        if state.ended {
-            return false;
-        }
-        if state.events.len() >= QUEUE_EVENTS {
-            state.missed = state.missed.saturating_add(1);
-            return false;
-        }
-        if state.missed > 0 {
-            let missed = std::mem::take(&mut state.missed);
-            state
-                .events
-                .push_back(Event::EventsGap(GapEvent::new(missed)));
-            if state.events.len() >= QUEUE_EVENTS {
-                // The gap took the last place: this event is missed too, and the next gap says so.
-                state.missed = 1;
-                drop(state);
-                self.arrived.notify_all();
-                return true;
-            }
-        }
-        state.events.push_back(event);
-        drop(state);
-        self.arrived.notify_all();
-        true
-    }
-
-    /// The window closed. A gap still owed, and the event that says so, are queued past the
-    /// bound: the stream never ends shorter than it says, and a reader that fell behind still
-    /// sees the window close.
-    fn end(&self, last: Option<Event>) {
-        let mut state = self.state.lock();
-        if state.missed > 0 {
-            let missed = std::mem::take(&mut state.missed);
-            state
-                .events
-                .push_back(Event::EventsGap(GapEvent::new(missed)));
-        }
-        state.events.extend(last);
-        state.ended = true;
-        drop(state);
-        self.arrived.notify_all();
-    }
-}
-
-/// Wakes each queue's reader. Called once the hub is let go: a waker is the
-/// reader's code.
-fn wake_readers(queues: Vec<Arc<Queue>>) {
-    for queue in queues {
-        queue.wake.wake();
-    }
-}
-
-/// The readers a publish queued an event for, whose wakers have not run yet, and the
-/// subscriptions it found dropped, not destroyed yet: a waker and its destructor are a reader's
-/// code, run once the hub is let go. Each waker runs contained ([`WakeSlot::wake`]) and each
-/// retired subscription is destroyed contained, so neither unwinds into the caller.
+/// The streams a publish queued a line on, whose readers' wakers have not run yet: a waker is a
+/// reader's code, run once the lease table is let go. Each runs contained
+/// ([`LeaseLines::wake`]), so none unwinds into the caller.
 #[must_use = "a reader whose waker never runs sees the event only at its next poll"]
 pub(crate) struct ReaderWakes {
-    woken: Vec<Arc<Queue>>,
-    retired: Vec<Subscriber>,
+    woken: Vec<Arc<LeaseLines>>,
 }
 
 impl ReaderWakes {
-    /// Runs the readers' wakers, then destroys the retired subscriptions.
+    /// Runs the readers' wakers.
     pub(crate) fn wake(self) {
-        wake_readers(self.woken);
-        retire(self.retired);
-    }
-}
-
-/// Destroys subscriptions the hub let go, each contained: the last copy of a queue holds its
-/// reader's waker, whose destructor is the reader's code. Call it with the hub released.
-fn retire(subscribers: Vec<Subscriber>) {
-    for subscriber in subscribers {
-        flui_foundation::panic::drop_contained(subscriber);
-    }
-}
-
-/// The reading half of a subscription: what a window's `subscribe` answers with. Dropping
-/// it ends the subscription.
-pub struct EventStream {
-    queue: Arc<Queue>,
-}
-
-impl EventStream {
-    /// The next event, if one is queued.
-    pub fn try_next(&mut self) -> Option<Event> {
-        self.queue.state.lock().events.pop_front()
-    }
-
-    /// The next event, waiting up to `timeout` for one; `None` if none came by then, and once
-    /// the stream has ended. Never call this on the UI runtime's owner thread: the owner fills
-    /// the queue only at its frame boundaries.
-    pub fn recv_timeout(&mut self, timeout: Duration) -> Option<Event> {
-        let deadline = Instant::now().checked_add(timeout);
-        let mut state = self.queue.state.lock();
-        loop {
-            if let Some(event) = state.events.pop_front() {
-                return Some(event);
-            }
-            if state.ended {
-                return None;
-            }
-            match deadline {
-                Some(deadline) => {
-                    if self.queue.arrived.wait_until(&mut state, deadline) == WaitEnd::TimedOut {
-                        return state.events.pop_front();
-                    }
-                }
-                None => {
-                    self.queue.arrived.wait(&mut state);
-                }
-            }
+        for lines in self.woken {
+            lines.wake();
         }
     }
-
-    /// Whether the stream has ended and every event it queued was taken.
-    #[must_use]
-    pub fn is_finished(&self) -> bool {
-        let state = self.queue.state.lock();
-        state.ended && state.events.is_empty()
-    }
 }
 
-impl std::fmt::Debug for EventStream {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EventStream").finish_non_exhaustive()
-    }
-}
-
-impl EventSource for EventStream {
-    fn try_next(&mut self) -> Option<Event> {
-        Self::try_next(self)
-    }
-
-    fn recv_timeout(&mut self, timeout: Duration) -> Option<Event> {
-        Self::recv_timeout(self, timeout)
-    }
-
-    fn is_finished(&self) -> bool {
-        Self::is_finished(self)
-    }
-
-    fn register(&mut self, waker: &std::task::Waker) {
-        self.queue.wake.register(waker);
-    }
-}
-
-struct Subscriber {
+/// One subscription: a hold of one lease, numbered in its window.
+pub(crate) struct Subscriber {
+    number: SubscriptionNumber,
     filters: Vec<EventFilter>,
-    queue: Arc<Queue>,
-    /// Keeps the window collecting semantics while a subscription to `window.snapshot_changed` events lives,
-    /// whoever else holds an agent.
+    /// Keeps the window collecting semantics while a subscription to `window.snapshot_changed` or
+    /// `window.announcement_added` lives, whoever else holds an agent.
     _semantics: Option<SemanticsHandle>,
 }
 
 impl Subscriber {
-    fn selects(&self, window: WindowId, event: &Event) -> bool {
-        let kind = event.name();
-        self.filters
-            .iter()
-            .any(|filter| filter.event == kind && filter.window.is_none_or(|w| w == window))
-    }
-}
-
-/// What a presentation keeps to emit its events: its subscribers, and how far it has reported.
-/// Owner thread only.
-#[derive(Default)]
-pub(crate) struct EventHub {
-    subscribers: Vec<Subscriber>,
-    /// The last tree revision a `window.snapshot_changed` event named.
-    revision: Option<flui_protocol::tree::TreeRevision>,
-    /// Frames presented and frames skipped that `window.frame` events already named.
-    frames: (u64, u64),
-}
-
-impl EventHub {
-    /// Forgets the subscribers whose stream was dropped and hands them back: the last copy of
-    /// a queue holds its reader's waker, whose destructor is the reader's code, so the caller
-    /// destroys them once the hub is let go.
-    #[must_use]
-    fn prune(&mut self) -> Vec<Subscriber> {
-        self.subscribers
-            .extract_if(.., |subscriber| Arc::strong_count(&subscriber.queue) <= 1)
-            .collect::<Vec<Subscriber>>()
-    }
-
-    fn subscribe(
-        &mut self,
+    /// Subscription `number` to what `filters` select, holding `semantics` while it lives.
+    pub(super) fn new(
+        number: SubscriptionNumber,
         filters: Vec<EventFilter>,
         semantics: Option<SemanticsHandle>,
-    ) -> Result<EventStream, AgentError> {
-        if filters.is_empty() {
-            return Err(AgentError::InvalidArgument {
-                reason: "a subscription names at least one event",
-            });
-        }
-        if self.subscribers.len() >= MAX_SUBSCRIPTIONS {
-            return Err(AgentError::TooManySubscriptions);
-        }
-        let queue = Arc::new(Queue::default());
-        self.subscribers.push(Subscriber {
+    ) -> Self {
+        Self {
+            number,
             filters,
-            queue: Arc::clone(&queue),
             _semantics: semantics,
-        });
-        Ok(EventStream { queue })
+        }
     }
 
-    /// Queues `event` for the streams that select it; the readers to wake and the dropped
-    /// subscriptions to destroy, once the hub is let go.
-    fn publish(&mut self, window: WindowId, event: &Event) -> ReaderWakes {
-        let retired = self.prune();
-        let mut woken = Vec::new();
-        for subscriber in &self.subscribers {
-            if subscriber.selects(window, event) && subscriber.queue.push(event.clone()) {
-                woken.push(Arc::clone(&subscriber.queue));
-            }
-        }
-        ReaderWakes { woken, retired }
+    /// The subscription's number in its window.
+    pub(super) fn number(&self) -> SubscriptionNumber {
+        self.number
     }
 
-    /// Ends every stream; `last` goes to the ones that select it, past their bound. The
-    /// queues whose readers are to be woken, once the hub is let go.
-    #[must_use]
-    fn end(&mut self, window: WindowId, last: &Event) -> Vec<Arc<Queue>> {
-        let mut woken = Vec::with_capacity(self.subscribers.len());
-        for subscriber in self.subscribers.drain(..) {
-            let last = subscriber.selects(window, last).then(|| last.clone());
-            subscriber.queue.end(last);
-            woken.push(subscriber.queue);
-        }
-        woken
+    /// Whether the subscription selects `event`, an event of its own window.
+    pub(super) fn selects_event(&self, event: &Event) -> bool {
+        let kind = event.name();
+        self.filters.iter().any(|filter| filter.event == kind)
     }
+}
+
+/// The last event of a window's streams: it closed.
+pub(super) fn closed_event(state: &PresentationState) -> Event {
+    Event::WindowClosed(WindowEvent::new(state.agent_window()))
+}
+
+/// How far a presentation has reported its tree and what led to its frames. Owner thread only.
+#[derive(Default)]
+pub(crate) struct EventHub {
+    /// The last tree revision a `window.snapshot_changed` event named.
+    revision: Option<flui_protocol::tree::TreeRevision>,
+    /// The number of the last announcement a `window.announcement_added` event told.
+    announced: u64,
+    shown: ShownCuts,
+}
+
+/// How much of what led to frames the ones that were shown hold.
+#[derive(Default)]
+struct ShownCuts {
+    /// What the frames before `recent` hold.
+    before: FrameCut,
+    /// The numbers of the last frames that were shown and their cuts. One of them may turn out to
+    /// have been lost, and what led to it then waits for the next one.
+    recent: VecDeque<(u64, FrameCut)>,
+}
+
+impl ShownCuts {
+    /// Up to where what ran is in a frame that was shown.
+    fn cut(&self) -> FrameCut {
+        let recent = self.recent.iter().map(|&(_, cut)| cut);
+        recent.fold(self.before, FrameCut::max)
+    }
+
+    /// Frame `number` was shown.
+    fn add(&mut self, number: u64, cut: FrameCut) {
+        if self.recent.len() == RECENT_SHOWN_CAP
+            && let Some((_, oldest)) = self.recent.pop_front()
+        {
+            self.before = self.before.max(oldest);
+        }
+        self.recent.push_back((number, cut));
+    }
+
+    /// Frame `number` was not shown after all.
+    fn take_back(&mut self, number: u64) {
+        self.recent.retain(|&(shown, _)| shown != number);
+    }
+}
+
+/// How far the window's input journal and the application's trail had come when a frame was
+/// painted, by the numbers of their last entries: what ran up to there is in the frame or in one
+/// before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FrameCut {
+    input: u64,
+    trail: u64,
+}
+
+impl FrameCut {
+    /// The later of the two in each: a sink may settle a frame after a later one.
+    fn max(self, other: Self) -> Self {
+        Self {
+            input: self.input.max(other.input),
+            trail: self.trail.max(other.trail),
+        }
+    }
+
+    /// The entries of the input journal after `shown`.
+    fn inputs_since(self, shown: Self) -> Option<JournalSpan> {
+        (self.input > shown.input).then(|| JournalSpan {
+            from: shown.input + 1,
+            to: self.input,
+        })
+    }
+
+    /// The entries of the trail after `shown`.
+    fn trail_since(self, shown: Self) -> Option<TrailSpan> {
+        TrailSpan::new(
+            TrailEntryId::from_u64(shown.trail),
+            TrailEntryId::from_u64(self.trail)?,
+        )
+    }
+}
+
+/// What a frame came to, for the agents that are told of it once its sink has answered.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SettledFrame {
+    /// The span and the phases of its build, layout and paint, once it had them.
+    pub(super) segment: Option<(Instant, Instant, FramePhaseDurations)>,
+    /// When the sink answered.
+    pub(super) submit_at: Instant,
+    pub(super) cut: FrameCut,
+}
+
+impl SettledFrame {
+    /// What the frame took, as `presentation`'s clock and display measure it.
+    fn work(&self, presentation: &PresentationState) -> Option<FrameWork> {
+        let (began, ended, phases) = self.segment?;
+        let mut work = FrameWork::new(
+            clock_us(began, presentation),
+            us(ended.saturating_duration_since(began)),
+        );
+        work.build_us = us(phases.build);
+        work.layout_us = us(phases.layout);
+        work.paint_us = us(phases.paint);
+        work.period_us = presentation.pace.interval().map(us);
+        Some(work)
+    }
+}
+
+/// `span` in microseconds.
+fn us(span: Duration) -> u64 {
+    u64::try_from(span.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// `at` in microseconds of the clock that `presentation`'s input is told on.
+fn clock_us(at: Instant, presentation: &PresentationState) -> u64 {
+    us(at.saturating_duration_since(presentation.clock().source().epoch()))
 }
 
 impl PresentationState {
@@ -303,40 +226,73 @@ impl PresentationState {
             .expect("BUG: a presentation id packs a non-zero generation")
     }
 
-    /// Emits `event` to the window's subscribers and notes it for the waits parked on it.
+    /// Emits `event` to the window's subscriptions and notes it for the waits parked on it.
     pub(crate) fn emit_agent_event(&self, event: Event) {
         self.publish_agent_event(&event).wake();
     }
 
-    /// Queues `event` for the window's subscribers and notes it for the waits parked on it,
-    /// leaving the readers' wakers to the caller: a sampling report's readers are woken as the
-    /// report is delivered, after the pass and the owner checkout.
+    /// Queues `event` on the streams of the leases whose subscriptions select it and notes it
+    /// for the waits parked on the window, leaving the readers' wakers to the caller: a sampling
+    /// report's readers are woken as the report is delivered, after the pass and the owner
+    /// checkout.
     pub(crate) fn publish_agent_event(&self, event: &Event) -> ReaderWakes {
         for wait in self.agent_waits.borrow_mut().iter_mut() {
             wait.note_event(event.name());
         }
-        let window = self.agent_window();
-        self.agent_events.borrow_mut().publish(window, event)
+        let woken = UiRuntime::with_leases(self, |leases| {
+            leases
+                .each_observed()
+                .filter(|(holds, _)| {
+                    holds
+                        .subscriptions
+                        .iter()
+                        .any(|subscriber| subscriber.selects_event(event))
+                })
+                .filter(|(_, lines)| lines.push(event.clone()))
+                .map(|(_, lines)| Arc::clone(lines))
+                .collect::<Vec<Arc<LeaseLines>>>()
+        })
+        .unwrap_or_default();
+        ReaderWakes { woken }
     }
 
-    /// A window vend starts semantics collection: with no subscriber listening, the hub counts
-    /// as having reported the frames already presented or skipped and the tree already published.
-    /// No frame reported to an agent before the presentation's first vend (ADR-0402), and after
-    /// collection stopped the tree may be a new owner's whose revisions start again. A subscriber
-    /// still listening was reported every frame since it registered, so its hub is kept.
+    /// Whether a lease of the window holds a subscription.
+    fn has_subscribers(&self) -> bool {
+        UiRuntime::with_leases(self, |leases| {
+            leases
+                .each_observed()
+                .any(|(holds, _)| !holds.subscriptions.is_empty())
+        })
+        .unwrap_or(false)
+    }
+
+    /// A window vend starts semantics collection: with no subscription listening, the hub counts
+    /// as having reported the tree already published. After collection stopped the tree may be a
+    /// new owner's whose revisions start again; the announcements outlive it, and what was spoken
+    /// before is the journal's to tell. A subscription still listening was told of every tree and
+    /// announcement since it registered, so its hub is kept.
     pub(crate) fn begin_agent_events(&self) {
-        let frames = (self.frames_rendered(), self.frames_dropped());
+        if self.has_subscribers() {
+            return;
+        }
         let revision = self.published_revision();
-        let retired = {
-            let mut hub = self.agent_events.borrow_mut();
-            let retired = hub.prune();
-            if hub.subscribers.is_empty() {
-                hub.frames = frames;
-                hub.revision = revision;
-            }
-            retired
-        };
-        retire(retired);
+        let spoken = self
+            .pipeline()
+            .with_mut(flui_rendering::pipeline::PipelineOwner::announcements)
+            .and_then(|announcements| announcements.journal(None, None).entries.pop());
+        let mut hub = self.agent_events.borrow_mut();
+        hub.revision = revision;
+        hub.announced = spoken.map_or(0, |last| last.seq);
+    }
+
+    /// The announcements the window delivered after the one numbered `since`, oldest first, as far
+    /// back as its journal goes.
+    fn announced_since(&self, since: u64) -> Vec<Announcement> {
+        let params = AnnouncementsParams::new(self.agent_window()).since(since);
+        self.pipeline().with(|pipeline| {
+            let owner = pipeline.semantics_owner();
+            owner.map_or_default(|owner| owner.announcement_journal(&params).entries)
+        })
     }
 
     /// The tree revision the semantics owner last published; revision 0 is an owner that has
@@ -350,30 +306,60 @@ impl PresentationState {
         })
     }
 
-    /// Emits what a frame left to report: the frames presented or skipped since the last report,
-    /// and the tree revision when it changed.
-    pub(crate) fn publish_frame_events(&self) {
-        // A dropped stream stops holding the window collecting semantics from here.
-        let retired = self.agent_events.borrow_mut().prune();
-        retire(retired);
-        let window = self.agent_window();
-        let (rendered, dropped) = (self.frames_rendered(), self.frames_dropped());
-        let (seen_rendered, seen_dropped) = {
-            let mut hub = self.agent_events.borrow_mut();
-            std::mem::replace(&mut hub.frames, (rendered, dropped))
+    /// The window is first handed to an agent: what ran before led to frames nobody is told of.
+    pub(super) fn begin_frame_cuts(&self) {
+        self.agent_events.borrow_mut().shown = ShownCuts {
+            before: self.frame_cut(),
+            recent: VecDeque::new(),
         };
-        let mut number = seen_rendered + seen_dropped;
-        for (count, presented) in [
-            (rendered.saturating_sub(seen_rendered), true),
-            (dropped.saturating_sub(seen_dropped), false),
-        ] {
-            for _ in 0..count.min(QUEUE_EVENTS as u64) {
-                number += 1;
-                self.emit_agent_event(Event::WindowFrame(FrameEvent::new(
-                    window, number, presented,
-                )));
+    }
+
+    /// How far the window's input journal and the application's trail have come. Input the window
+    /// holds has reached no code yet, so it ends before the first of it.
+    pub(super) fn frame_cut(&self) -> FrameCut {
+        let before_held = self.held_pointer_input().borrow().journalled_before();
+        let agent = self.dev_agent.borrow();
+        agent.as_ref().map_or_default(|agent| FrameCut {
+            input: before_held.unwrap_or_else(|| agent.journal.last_seq()),
+            trail: agent.trail.trail().last_seq(),
+        })
+    }
+
+    /// The window presented a frame, or skipped one, and counted it: that is told with the
+    /// frame's number. A sink that queues its frames gives the verdict after the frame's turn, and
+    /// no turn may follow it, so this waits for none.
+    ///
+    /// `settled` is the frame's own account; a frame that changed nothing and was lost after it
+    /// has none. It names what led to it from the last frame that presented: the one that shows
+    /// what a skipped frame did not is told of all that led to both.
+    pub(crate) fn emit_frame_event(&self, presented: bool, settled: Option<&SettledFrame>) {
+        let number = self.last_frame_number();
+        let mut told = FrameEvent::new(self.agent_window(), number, presented);
+        if let Some(settled) = settled {
+            told.time_us = Some(clock_us(settled.submit_at, self));
+            told.work = settled.work(self);
+            let mut hub = self.agent_events.borrow_mut();
+            let shown = hub.shown.cut();
+            told.inputs = settled.cut.inputs_since(shown);
+            told.trail = settled.cut.trail_since(shown);
+            if presented {
+                hub.shown.add(number, settled.cut);
             }
         }
+        self.emit_agent_event(Event::WindowFrame(Box::new(told)));
+    }
+
+    /// Frame `number`, which was told as presented, was lost: it is told again as one that was not,
+    /// and what led to it is the next one's.
+    pub(crate) fn emit_lost_frame(&self, number: u64) {
+        self.agent_events.borrow_mut().shown.take_back(number);
+        let told = FrameEvent::new(self.agent_window(), number, false);
+        self.emit_agent_event(Event::WindowFrame(Box::new(told)));
+    }
+
+    /// Emits the revision of the tree a frame published, when it changed, and the announcements
+    /// that went out with it.
+    pub(crate) fn publish_tree_revision(&self) {
         if let Some(revision) = self.published_revision() {
             let changed = {
                 let mut hub = self.agent_events.borrow_mut();
@@ -381,78 +367,142 @@ impl PresentationState {
             };
             if changed {
                 self.emit_agent_event(Event::WindowSnapshotChanged(SemanticsEvent::new(
-                    window, revision,
+                    self.agent_window(),
+                    revision,
                 )));
             }
         }
+        self.emit_announcements();
     }
 
-    /// The window closes: its last event says so, and every stream ends after it.
+    /// Emits each announcement delivered since the last one told.
+    fn emit_announcements(&self) {
+        let told = self.agent_events.borrow().announced;
+        for announcement in self.announced_since(told) {
+            self.agent_events.borrow_mut().announced = announcement.seq;
+            self.emit_agent_event(Event::WindowAnnouncementAdded(AnnouncementEvent::new(
+                self.agent_window(),
+                announcement,
+            )));
+        }
+    }
+
+    /// The window closes: the waits parked on it note its last event. Each lease's stream ends
+    /// with it as the lease is released ([`UiRuntime::end_leases_of`]).
     pub(crate) fn end_agent_events(&self) {
-        let window = self.agent_window();
-        let closed = Event::WindowClosed(WindowEvent::new(window));
+        let closed = closed_event(self);
         for wait in self.agent_waits.borrow_mut().iter_mut() {
             wait.note_event(closed.name());
         }
-        let woken = self.agent_events.borrow_mut().end(window, &closed);
-        wake_readers(woken);
     }
 }
 
 impl UiRuntime {
-    /// A subscription the drain took for `presentation`: answered `gone` when the presentation
-    /// closed after it was sent, registered otherwise.
-    pub(super) fn serve_subscription(
-        &self,
-        presentation: PresentationId,
-        filters: Vec<EventFilter>,
-        reply: Reply<AgentEvents>,
-        report: &mut DrainReport,
-    ) {
-        let window = super::agent::window_of(presentation);
-        let Some(state) = self.presentations.get(presentation) else {
-            reply.send(Err(AgentError::PresentationGone.into_error(window)));
-            report.dropped_stale += 1;
-            return;
-        };
-        let reply = ReplySender::new(reply, window, super::agent::issued_of(state), |_, _| {});
-        self.subscribe_agent_events(state, filters, &reply);
-        report.invoked += 1;
-    }
-
-    /// The owner half of `AgentWindow::subscribe`: registers the subscription and answers with
-    /// its stream.
-    pub(super) fn subscribe_agent_events(
-        &self,
-        state: &PresentationState,
-        filters: Vec<EventFilter>,
-        reply: &ReplySender<AgentEvents>,
-    ) {
-        let semantics = filters
-            .iter()
-            .any(|filter| filter.event == EventName::WindowSnapshotChanged)
-            .then(|| state.semantics_host().ensure_semantics());
-        let wants_tree = semantics.is_some();
-        // Dropped streams free their slots before the bound is checked.
-        let retired = state.agent_events.borrow_mut().prune();
-        retire(retired);
-        let result = state
-            .agent_events
-            .borrow_mut()
-            .subscribe(filters, semantics);
-        let subscribed = wants_tree && result.is_ok();
-        // Answered first: the redraw below reaches the platform's wake, which is user code.
-        send_reply(reply, None, result.map(flui_view::__runtime::agent_events));
-        if subscribed {
-            // Collection starts at the next frame: ask for one, as vending an agent does.
-            self.request_redraw_for(state);
-        }
-    }
-
-    /// Emits what the frame the owner just ran left to report, in every presentation.
-    pub(crate) fn publish_agent_events(&self) {
+    /// Emits the tree the frame the owner just ran published, in every presentation.
+    pub(crate) fn publish_tree_revisions(&self) {
         for presentation in self.presentations.iter() {
-            presentation.publish_frame_events();
+            presentation.publish_tree_revision();
         }
+    }
+}
+
+/// The events a window tells of, those a hello names (ADR-0421 §8). The application's own,
+/// `app.reloaded`, reaches a conversation on its own cursor.
+pub(crate) const WINDOW_EVENTS: &[EventName] = &[
+    EventName::WindowFrame,
+    EventName::WindowClosed,
+    EventName::WindowSnapshotChanged,
+    EventName::WindowAnnouncementAdded,
+    EventName::WindowLogEntryAdded,
+    EventName::InputEntryAdded,
+];
+
+/// Why `filter` can select nothing of what `window` tells, if it cannot: a subscription would hear
+/// nothing by it, and a wait would end at its timeout.
+fn refuse_filter(window: WindowId, filter: EventFilter) -> Option<AgentError> {
+    let reason = if filter.window.is_some_and(|named| named != window) {
+        "a subscription or a wait selects the events of the window it is asked of"
+    } else if filter.event == EventName::AppReloaded {
+        "app.reloaded is the application's event: a window's subscription or wait cannot select it"
+    } else if filter.event.is_sent_unasked() {
+        "the event is sent unasked, and no filter selects it"
+    } else if WINDOW_EVENTS.contains(&filter.event) {
+        return None;
+    } else {
+        return Some(AgentError::NotSupported {
+            capability: filter.event.name(),
+            reason: "this build tells of no such event",
+        });
+    };
+    Some(AgentError::InvalidArgument { reason })
+}
+
+/// Why `filters` cannot be one subscription of `window`'s lease, if they cannot.
+fn refuse_filters(window: WindowId, filters: &[EventFilter]) -> Option<AgentError> {
+    if filters.is_empty() {
+        return Some(AgentError::InvalidArgument {
+            reason: "a subscription names at least one event",
+        });
+    }
+    filters
+        .iter()
+        .find_map(|&filter| refuse_filter(window, filter))
+}
+
+/// Why a wait of `window` cannot hold out for `condition`, if some event it names never comes.
+pub(super) fn refuse_awaited_events(window: WindowId, condition: &Condition) -> Option<AgentError> {
+    match condition {
+        Condition::Event(filter) => refuse_filter(window, *filter),
+        Condition::All(parts) | Condition::Any(parts) => parts
+            .iter()
+            .find_map(|part| refuse_awaited_events(window, part)),
+        _ => None,
+    }
+}
+
+impl Serve for method::EventsSubscribe {
+    type Hold = hold::Subscription;
+
+    /// Adds a subscription to the call's lease, numbered in the window (module docs).
+    fn serve(
+        ctx: &mut ServeContext<'_, Subscription, hold::Subscription>,
+        params: SubscribeParams,
+    ) -> Answer<Subscription> {
+        let window = ctx.window;
+        if let Some(refused) = refuse_filters(window, &params.events) {
+            return Answer::Now(Err(refused));
+        }
+        // An announcement is taken only while semantics are collected, as a tree is published.
+        let wants_tree = params.events.iter().any(|filter| {
+            matches!(
+                filter.event,
+                EventName::WindowSnapshotChanged | EventName::WindowAnnouncementAdded
+            )
+        });
+        let semantics = wants_tree.then(|| ctx.state.semantics_host().ensure_semantics());
+        let subscribed = ctx.held.add(params.events, semantics);
+        let result = subscribed.map(|number| Subscription::new(Some(window), number));
+        if wants_tree && result.is_ok() {
+            // Collection starts at the next frame: ask for one once the answer is sent.
+            ctx.state
+                .clock()
+                .mark_demand(flui_scheduler::DemandKind::Host);
+            ctx.wake_frame_after();
+        }
+        Answer::Now(result)
+    }
+}
+
+impl Serve for method::EventsUnsubscribe {
+    type Hold = hold::Subscription;
+
+    /// Ends one subscription of the call's lease; the lease's stream stays open.
+    fn serve(
+        ctx: &mut ServeContext<'_, Empty, hold::Subscription>,
+        params: Subscription,
+    ) -> Answer<Empty> {
+        // The subscription's semantics handle may stop collection, which runs no code of the app's; it
+        // goes once the table is let go.
+        Answer::Now(ctx.held.take(params.subscription).map(|_| Empty::default()))
     }
 }

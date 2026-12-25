@@ -11,14 +11,15 @@ use std::time::{Duration, Instant};
 
 use flui_platform::capability::Abandoned;
 use flui_platform::input::keyboard::{Key, Modifiers};
-use flui_platform::launch::{ExternalUri, LaunchError, LauncherCapability, Scheme};
-use flui_platform::{SystemFailure, UnsupportedReason};
+use flui_platform::launch::{ExternalUri, LaunchError, LaunchResult, LauncherCapability, Scheme};
+use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 use flui_sdk::view::CloseReason;
 use flui_system::autostart::{
     AutostartCapability, AutostartError, AutostartRequest, AutostartState,
 };
 use flui_system::dialog::{DialogError, FileDialogCapability, OpenRequest, OpenResult};
 use flui_system::grant::{Grant, GrantCapability, GrantError, GrantKind};
+use flui_system::secrets::SecretCapability;
 use flui_system::shortcuts::{
     BoundShortcut, GlobalShortcutCapability, Shortcut, ShortcutError, ShortcutEvent, ShortcutId,
     Trigger,
@@ -88,10 +89,18 @@ fn the_portal_on_a_bus_answers_every_service_as_the_linux_plugin_does() {
         same::<flui_system::jump_list::JumpListCapability>(&on_bus),
         same::<flui_system::os::OsCapability>(&on_bus),
         same::<GrantCapability>(&on_bus),
+        same::<SecretCapability>(&on_bus),
+        same::<flui_system::notifications::NotificationCapability>(&on_bus),
+        same::<flui_system::status_icon::StatusIconCapability>(&on_bus),
     ];
     for (service, on_bus, platform) in answers {
         assert_eq!(on_bus, platform, "{service}");
     }
+    assert_eq!(
+        answer::<flui_system::os::OsCapability>(&on_bus),
+        Ok(()),
+        "what the system is needs no portal"
+    );
 }
 
 #[test]
@@ -596,6 +605,68 @@ fn a_restarted_portal_renews_the_binding_and_a_closed_session_ends_it() {
     );
 }
 
+/// A portal that is on the bus and answers nothing holds what waits for no
+/// user as long as one call may take: moving to the trash ends as
+/// unavailable, and a session never made is closed and asked for again. A
+/// request that may be waiting for the user waits on.
+#[test]
+fn a_portal_that_never_answers_holds_only_what_waits_for_the_user() {
+    let portal = StandIn::serve();
+    let plugin = portal.plugin().call_timeout(Duration::from_secs(2));
+    let (mut host, launcher) = acquire::<LauncherCapability>(&plugin);
+    let (mut binding_host, shortcuts) = acquire::<GlobalShortcutCapability>(&plugin);
+    let launcher = launcher.expect("the portal provides a launcher");
+    let shortcuts = shortcuts.expect("the portal provides shortcuts");
+    portal.hold();
+
+    let opened = outcome_slot::<Result<LaunchResult, Abandoned>>();
+    let into = Rc::clone(&opened);
+    let uri = ExternalUri::try_new("https://example.com/", &[Scheme::HTTPS]).expect("a web URI");
+    launcher
+        .open_uri(&uri)
+        .on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
+    pump_until(&mut host, "the launch reached the portal", || {
+        portal.held().len() == 1
+    });
+    let (_, waiting) = portal.held().remove(0);
+
+    let binding = shortcuts.bind(vec![record()]);
+    let file = std::env::temp_dir().join(format!("flui-unanswered-{}", std::process::id()));
+    std::fs::write(&file, b"x").expect("a scratch file");
+    let trashed = settle(&mut host, launcher.trash_path(&file));
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(
+        trashed,
+        Ok(Err(LaunchError::Unsupported(Unsupported::new(
+            UnsupportedReason::Unavailable
+        ))))
+    );
+
+    pump_until(
+        &mut binding_host,
+        "the unanswered session was given up",
+        || !portal.closed().is_empty(),
+    );
+    portal.stop_holding();
+    assert!(
+        matches!(
+            settle(&mut binding_host, binding.next()),
+            Ok(ShortcutEvent::Bound(_))
+        ),
+        "the next session is answered"
+    );
+    assert!(
+        !portal.closed().contains(&waiting),
+        "the user may still choose an application"
+    );
+    assert!(opened.borrow().is_none());
+    portal.release(&waiting, 0, Results::new());
+    pump_until(&mut host, "the launch was answered", || {
+        opened.borrow().is_some()
+    });
+    assert_eq!(opened.take(), Some(Ok(Ok(()))));
+}
+
 /// A binding the user refuses ends as denied, and its session is closed.
 #[test]
 fn a_refused_binding_ends_denied_and_closes_its_session() {
@@ -773,4 +844,80 @@ fn a_runtime_that_ends_closes_the_sessions_its_portal_still_holds() {
     }
     assert_eq!(portal.sessions_closed(), [session]);
     drop(binding);
+}
+
+/// A press on the desktop's notification, or on a button of it, asks the
+/// application for the action that opens a link, with the link; the desktop
+/// hears the requests in the order they were made.
+#[test]
+fn a_notification_names_the_applications_own_action_and_its_link() {
+    use flui_system::notifications::{Notification, NotificationCapability, NotificationId};
+    use flui_view::navigation::OpenDeclarations;
+
+    const CHAT: NotificationId = NotificationId::from_static("chat-7");
+    let portal = StandIn::serve();
+    let plugin = portal.plugin().app_id("dev.flui.Notes");
+    let mut host = HeadlessHost::with_plugin(HeadlessWindow::new(10, 10), &plugin);
+    host.set_open_declarations(OpenDeclarations::new().url_schemes(&["notes"]));
+    let notifications =
+        crate::acquire_on::<NotificationCapability>(&mut host).expect("the portal shows them");
+    let first = notifications.post(
+        &CHAT,
+        Notification::new("Ada", "notes:///7")
+            .body("Hello")
+            .button("Read", "notes:///7/read"),
+    );
+    let bare = notifications.post(&CHAT, Notification::new("Bob", "notes:///8"));
+    let withdrawn = notifications.withdraw(&CHAT);
+    for answer in [withdrawn, bare, first] {
+        assert_eq!(settle(&mut host, answer), Ok(Ok(())));
+    }
+    let calls: Vec<_> = portal
+        .calls()
+        .into_iter()
+        .filter(|call| !matches!(call, Call::Register { .. }))
+        .collect();
+    let [
+        Call::Notify { id, shown },
+        Call::Notify { shown: bare, .. },
+        Call::Withdraw { id: gone },
+    ] = calls.as_slice()
+    else {
+        panic!("{calls:?}");
+    };
+    // More at once than a runtime runs pieces of work: each waits its turn.
+    let many: Vec<_> = (0..20)
+        .map(|_| notifications.post(&CHAT, Notification::new("Ada", "notes:///7")))
+        .collect();
+    for posted in many {
+        assert_eq!(settle(&mut host, posted), Ok(Ok(())));
+    }
+    assert_eq!((id.as_str(), gone.as_str()), ("chat-7", "chat-7"));
+    let keys = |shown: &[(String, String)]| -> Vec<String> {
+        shown.iter().map(|(key, _)| key.clone()).collect()
+    };
+    let always = ["default-action", "default-action-target", "title"];
+    assert_eq!(keys(bare), always);
+    assert_eq!(
+        keys(shown),
+        [
+            "body",
+            "buttons",
+            "default-action",
+            "default-action-target",
+            "title"
+        ]
+    );
+    let of = |key: &str| {
+        let (_, value) = shown.iter().find(|(shown, _)| shown == key).expect("shown");
+        value.as_str()
+    };
+    assert!(of("default-action").contains("app.open-link"), "{shown:?}");
+    assert!(
+        of("default-action-target").contains("notes:///7\""),
+        "{shown:?}"
+    );
+    for part in ["Read", "app.open-link", "notes:///7/read"] {
+        assert!(of("buttons").contains(part), "{shown:?}");
+    }
 }

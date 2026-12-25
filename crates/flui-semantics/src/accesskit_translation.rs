@@ -8,17 +8,17 @@
 //!
 //! A node has one [`SemanticsRole`] and typed [`States`]
 //! (ADR-0206). [`resolve_role`] maps the role; a node that declares none is
-//! static text when it is named and a plain container otherwise. Conflicting
+//! static text when it is named, a group when it offers custom actions and a
+//! plain container otherwise. Conflicting
 //! roles never reach here: merging settled them
 //! ([`more_specific_role`](crate::configuration::more_specific_role)).
 //!
-//! # Full updates, not diffs
+//! # Nodes, not updates
 //!
-//! `TreeUpdate` documents that an update "should only include nodes that are new
-//! or changed". FLUI's assembly is a classic full rebuild (flui-semantics ARCHITECTURE.md, semantics assembly), so every
-//! pass yields every node and this emits all of them. Platform adapters suppress
-//! extraneous events, so that is correct but not free. Incremental diffing is a
-//! later optimisation and needs its own oracle; it is not smuggled in here.
+//! What is new or changed is not decided here: [`to_published_node`] translates
+//! one node, and the owner compares it with the one it delivered last
+//! ([`SemanticsOwner::flush`](crate::SemanticsOwner::flush)).
+//! [`tree_to_update`] is the whole rooted tree, which a new adapter needs.
 
 use accesskit::{Affine, Node, NodeId, Rect, Role, TextDirection, TreeId, TreeInfo, TreeUpdate};
 
@@ -28,6 +28,7 @@ use crate::action::{
 use crate::applicability::prohibits_name;
 use crate::attributes::{RareAttributes, SemanticsAttributes};
 use crate::collection::{Collection, SetSize, SortDirection};
+use crate::configuration::SemanticsConfiguration;
 use crate::identity::AccessibilityNodeId;
 use crate::node::SemanticsNode;
 use crate::relation::{SemanticsAnchor, SemanticsRelation};
@@ -46,9 +47,16 @@ pub(crate) struct PublishView<'a> {
     pub(crate) attrs: &'a SemanticsAttributes,
     /// Effective action bits (`blocks_user_actions` already applied).
     pub(crate) actions: u64,
+    /// Where the node's coordinate space lies in its parent's.
+    pub(crate) origin: flui_foundation::geometry::Offset,
+    /// The node's bounds, in its own space.
     pub(crate) rect: flui_foundation::geometry::Rect<f64>,
     /// No child is painted outside `rect` (AccessKit's `clips_children`).
     pub(crate) clips_children: bool,
+    /// Published with `is_page_breaking_object`, which no adapter reads: the
+    /// data of a node that is told of anew has to differ from what the adapter
+    /// has, and nothing a reader sees of it may (ADR-0483 §7).
+    pub(crate) told_anew: bool,
     pub(crate) children: SmallVec<[AccessibilityNodeId; 4]>,
     /// The node's document selection resolved to runs published beneath it
     /// (ADR-0214 §3), or `None` when it declares none or an end names no
@@ -62,14 +70,16 @@ fn has_action(bits: u64, action: SemanticsAction) -> bool {
     bits & action.value() != 0
 }
 
-/// The AccessKit role for one node.
+/// The AccessKit role for one node with these effective `actions`.
 ///
 /// The node's role when it declares one. Otherwise a node that contains a set
 /// whose size is declared (a lazy list's scroll container) is a [`Role::List`]:
 /// the size is read from the nearest ancestor the consumer keeps, and it keeps
 /// no [`Role::GenericContainer`]. A node that carries a label (a plain `Text`,
-/// a labelled `Semantics` wrapper) is a [`Role::Label`] — static text — and a
-/// node with neither becomes [`Role::GenericContainer`], present in the tree
+/// a labelled `Semantics` wrapper) is a [`Role::Label`], static text. One
+/// without a label that offers custom actions is a [`Role::Group`]: on a node
+/// that is looked through nobody is offered anything. A node with none of
+/// these becomes [`Role::GenericContainer`], present in the tree
 /// for structure but making no claim about what it is.
 ///
 /// The distinction is load-bearing at the OS boundary: AccessKit's consumer
@@ -79,17 +89,25 @@ fn has_action(bits: u64, action: SemanticsAction) -> bool {
 /// a macOS accessibility client, where the counter's two `Text`s were absent from the
 /// `AXUIElement` tree while its button was present.
 #[must_use]
-pub(crate) fn resolve_role(data: &PublishView<'_>) -> Role {
-    if let Some(role) = explicit_role(data.attrs.effective_role()) {
+pub(crate) fn resolve_role(attrs: &SemanticsAttributes, actions: u64) -> Role {
+    if let Some(role) = explicit_role(attrs.effective_role()) {
         return role;
     }
     // Static text: a label, or runs a selectable text with links publishes
     // beneath its regions (ADR-0214 §2 as amended).
-    if data.attrs.text.is_some() || has_label(data.attrs) {
+    if attrs.text.is_some() || has_label(attrs) {
         Role::Label
+    } else if has_action(actions, SemanticsAction::CustomAction) {
+        Role::Group
     } else {
         Role::GenericContainer
     }
+}
+
+/// Whether assistive technology looks through a node of `config` to its
+/// children: AccessKit's filter keeps no [`Role::GenericContainer`].
+pub(crate) fn is_transparent_to_readers(config: &SemanticsConfiguration) -> bool {
+    resolve_role(config.attributes(), config.effective_actions_as_bits()) == Role::GenericContainer
 }
 
 /// The AccessKit role for a [`SemanticsRole`], or `None` when the node
@@ -626,7 +644,7 @@ pub(crate) fn decode_request(
                 .ok_or(ActionDecodeError::InvalidTextPosition { node_id })?
         }
         (SemanticsAction::CustomAction, Some(ActionData::CustomAction(id))) => {
-            ActionCall::CustomAction(CustomActionId::from_published(*id).ok_or(mismatched)?)
+            ActionCall::custom_action(CustomActionId::from_published(*id).ok_or(mismatched)?)
         }
         (
             SemanticsAction::ScrollUp
@@ -676,8 +694,10 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
             id: data.id,
             attrs,
             actions: data.actions,
+            origin: data.origin,
             rect: data.rect,
             clips_children: data.clips_children,
+            told_anew: data.told_anew,
             children: data.children.clone(),
             text_selection: data.text_selection,
         };
@@ -720,6 +740,8 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         scroll_axis_direction: _,
         scroll_extent_max: _,
         scroll_extent_min: _,
+        // Published by `to_published_node`, once the relations are known.
+        fallback_label: _,
         // Resolved against the anchor index by `to_published_node`.
         anchors: _,
         relations: _,
@@ -732,7 +754,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         // Resolved against the enclosing text's runs by `publish_view`.
         hosted_runs: _,
     } = data.attrs.rare();
-    let role = resolve_role(data);
+    let role = resolve_role(data.attrs, data.actions);
     let mut node = Node::new(role);
 
     // ARIA 1.2 forbids a name on some text-level roles (a paragraph, code,
@@ -827,22 +849,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         });
     }
 
-    let (x0, y0, x1, y1) = (
-        data.rect.left(),
-        data.rect.top(),
-        data.rect.right(),
-        data.rect.bottom(),
-    );
-    if x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() {
-        node.set_bounds(Rect { x0, y0, x1, y1 });
-    } else {
-        node.set_bounds(Rect {
-            x0: 0.0,
-            y0: 0.0,
-            x1: 0.0,
-            y1: 0.0,
-        });
-    }
+    node.set_bounds(published_bounds(&data.rect));
 
     // A child wholly outside a node that clips is off screen, as Flutter's
     // `isHidden` marks content past a scrollable's viewport. AccessKit's
@@ -850,6 +857,9 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
     // each edge, which a reader moves to in order to scroll it in.
     if data.clips_children {
         node.set_clips_children();
+    }
+    if data.told_anew {
+        node.set_is_page_breaking_object();
     }
 
     publish_scroll(&mut node, data.attrs);
@@ -1003,6 +1013,11 @@ pub(crate) fn text_run_nodes(attrs: &SemanticsAttributes) -> Vec<(NodeId, Node)>
 /// found through a UI Automation client. The AppKit adapter reads
 /// a `Window` root the same way (`accesskit_macos`, `NodeWrapper::title`).
 ///
+/// The node's origin is its transform: AccessKit applies a node's transform to
+/// its bounds and to everything below it, which is what the origin of a
+/// semantics node's own space means, so content that moved whole is one
+/// changed node.
+///
 /// The root also carries the window's device pixel ratio as a scale
 /// transform. FLUI's tree stays in logical pixels, but every AccessKit
 /// adapter reads the transformed bounds as physical pixels relative to the
@@ -1020,16 +1035,29 @@ pub(crate) fn to_published_node(
 ) -> Node {
     let mut node = to_node(data);
     apply_relations(&mut node, data, anchors);
-    #[expect(
-        clippy::float_cmp,
-        reason = "exactly 1.0 is the identity AccessKit asks to leave unset"
-    )]
-    if is_root && device_pixel_ratio != 1.0 {
-        node.set_transform(Affine::scale(device_pixel_ratio));
+    let origin = published_space(data.origin);
+    let space = if is_root {
+        Affine::scale(device_pixel_ratio) * origin
+    } else {
+        origin
+    };
+    // AccessKit asks for the identity to be left unset.
+    if space != Affine::IDENTITY {
+        node.set_transform(space);
     }
-    // Only a root that declares no role and has no name becomes the window.
-    if is_root && data.attrs.role == SemanticsRole::None && node.role() == Role::GenericContainer {
+    // Only a root that declares no role and has no name becomes the window, whatever it offers.
+    let is_nothing_else = matches!(node.role(), Role::GenericContainer | Role::Group);
+    if is_root && data.attrs.role == SemanticsRole::None && is_nothing_else {
         node.set_role(Role::Window);
+    }
+    // A group is not named by what is in it (ARIA 1.2, "name from: author"),
+    // so one that holds presses or commands and has no name says nothing.
+    if node.role() == Role::Group
+        && node.label().is_none()
+        && node.labelled_by().is_empty()
+        && let Some(label) = &data.attrs.rare().fallback_label
+    {
+        node.set_label(label.as_str());
     }
     // The window clips the root anyway, and AccessKit would count the owner's
     // announcer nodes, which have no area, as outside it.
@@ -1037,6 +1065,32 @@ pub(crate) fn to_published_node(
         node.clear_clips_children();
     }
     node
+}
+
+/// `rect` as a published node has it; one that is not finite has no area.
+fn published_bounds(rect: &flui_foundation::geometry::Rect<f64>) -> Rect {
+    let (x0, y0, x1, y1) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    if x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() {
+        Rect { x0, y0, x1, y1 }
+    } else {
+        Rect::ZERO
+    }
+}
+
+/// The transform into the parent's space of a node whose own lies at `origin` there.
+fn published_space(origin: flui_foundation::geometry::Offset) -> Affine {
+    Affine::translate((origin.dx, origin.dy))
+}
+
+/// Whether `node`, as published under another than the window, lies where one with `rect` in a
+/// space at `origin` does.
+pub(crate) fn lies_at(
+    node: &Node,
+    origin: flui_foundation::geometry::Offset,
+    rect: &flui_foundation::geometry::Rect<f64>,
+) -> bool {
+    node.transform().copied().unwrap_or(Affine::IDENTITY) == published_space(origin)
+        && node.bounds() == Some(published_bounds(rect))
 }
 
 /// The nodes declaring each anchor (ADR-0205).
@@ -1339,14 +1393,16 @@ pub fn tree_to_update(
     tree: &crate::tree::SemanticsTree,
     focus: Option<flui_foundation::SemanticsId>,
 ) -> Option<TreeUpdate> {
-    tree_to_scaled_update(tree, focus, 1.0)
+    tree_to_scaled_update(tree, focus, 1.0, |node| tree.publish_view(node))
 }
 
-/// [`tree_to_update`] with the root scaled from logical to physical pixels.
-pub(crate) fn tree_to_scaled_update(
-    tree: &crate::tree::SemanticsTree,
+/// [`tree_to_update`] with the root scaled from logical to physical pixels, and
+/// each node as `view` has it.
+pub(crate) fn tree_to_scaled_update<'t>(
+    tree: &'t crate::tree::SemanticsTree,
     focus: Option<flui_foundation::SemanticsId>,
     device_pixel_ratio: f64,
+    view: impl Fn(&'t SemanticsNode) -> Option<PublishView<'t>>,
 ) -> Option<TreeUpdate> {
     let stable_id = |id: flui_foundation::SemanticsId| -> Option<NodeId> {
         tree.get(id)
@@ -1386,11 +1442,11 @@ pub(crate) fn tree_to_scaled_update(
     let nodes: Vec<(NodeId, Node)> = rooted
         .into_iter()
         .filter_map(|node| {
-            // `publish_view` skips an unaddressable node (returns `None`),
+            // The view skips an unaddressable node (it is `None`),
             // resolves the children into the same stable space with the
             // identical skip rule, and works from the reference already in
             // hand — no second arena lookup per node on the publish path.
-            let data = tree.publish_view(node)?;
+            let data = view(node)?;
             let node_id = NodeId(data.id.as_u64());
             let published =
                 to_published_node(&data, node_id == root_node_id, device_pixel_ratio, &anchors);
@@ -1438,8 +1494,10 @@ mod tests {
             id: AccessibilityNodeId::from(render_id(1)),
             attrs,
             actions,
+            origin: flui_foundation::geometry::Offset::ZERO,
             rect: flui_foundation::geometry::Rect::ZERO,
             clips_children: false,
+            told_anew: false,
             children: SmallVec::new(),
             text_selection: None,
         })
@@ -1605,7 +1663,7 @@ mod tests {
             character_index,
         };
         let cases: Vec<(Ak, Option<Data>, Result<ActionCall, ActionDecodeError>)> = vec![
-            (Ak::Click, None, Ok(ActionCall::Click)),
+            (Ak::Click, None, Ok(ActionCall::click())),
             (
                 Ak::ScrollDown,
                 Some(Data::ScrollUnit(accesskit::ScrollUnit::Item)),
@@ -1657,7 +1715,7 @@ mod tests {
             (
                 Ak::CustomAction,
                 Some(Data::CustomAction(9)),
-                Ok(ActionCall::CustomAction(CustomActionId::at(8))),
+                Ok(ActionCall::custom_action(CustomActionId::at(8))),
             ),
             (
                 Ak::SetValue,

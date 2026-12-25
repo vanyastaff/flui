@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use flui_objects::{RenderOpacity, RenderSizedBox};
 use flui_rendering::RenderUpdateImpact;
+use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_testing::widgets::harness::{Harness, mount};
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
@@ -55,6 +56,7 @@ enum Fail {
     #[default]
     Nothing,
     InitState,
+    Create,
     Update,
     Dispose,
 }
@@ -100,7 +102,7 @@ struct FadeState {
 
 impl StatefulRenderView for Fade {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderOpacity;
+    type RenderObject = Mounted<RenderOpacity>;
     type State = FadeState;
 
     fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
@@ -110,9 +112,14 @@ impl StatefulRenderView for Fade {
         }
     }
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+    fn create_render_object(
+        &self,
+        state: &FadeState,
+        _ctx: &RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
         self.wires.log.borrow_mut().push("create");
-        RenderOpacity::new(self.opacity)
+        assert!(self.fail != Fail::Create, "create failure");
+        Mounted::new(RenderOpacity::new(self.opacity * state.wires.factor.get()))
     }
 
     fn did_unmount_render_object(
@@ -140,11 +147,13 @@ impl RenderViewState<Fade> for FadeState {
         &self,
         view: &Fade,
         _ctx: &RenderObjectContext<'_>,
-        render_object: &mut RenderOpacity,
+        render_object: &mut Mounted<RenderOpacity>,
     ) -> RenderUpdateImpact {
         self.wires.log.borrow_mut().push("update");
         assert!(self.fail != Fail::Update, "update failure");
-        render_object.set_opacity(view.opacity * self.wires.factor.get())
+        render_object.update(&mut RenderOpacity::new(
+            view.opacity * self.wires.factor.get(),
+        ))
     }
 
     fn provide(&self, view: &Fade, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
@@ -152,7 +161,7 @@ impl RenderViewState<Fade> for FadeState {
         values.value(Tint(view.tint));
     }
 
-    fn child(&self, _view: &Fade, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn child(&self, _view: &Fade, _ctx: &dyn BuildContext) -> impl Into<flui_view::Child> {
         self.wires.log.borrow_mut().push("child");
         Reader(self.wires.clone())
     }
@@ -210,8 +219,8 @@ fn opacities(harness: &Harness) -> Vec<f64> {
         owner
             .render_tree()
             .iter()
-            .filter_map(|(_, node)| node.downcast_render_object::<RenderOpacity>())
-            .map(RenderOpacity::opacity)
+            .filter_map(|(_, node)| node.downcast_render_object::<Mounted<RenderOpacity>>())
+            .map(|node| node.configuration().opacity())
             .collect::<Vec<f64>>()
     })
 }
@@ -219,14 +228,15 @@ fn opacities(harness: &Harness) -> Vec<f64> {
 #[test]
 fn a_stateful_render_view_is_one_element_with_its_state_and_render_object() {
     let wires = Wires::new();
+    wires.factor.set(0.5);
     let mut harness = mount(Fade::new(0.5, &wires));
 
     assert_eq!(
         wires.take_log(),
-        ["create", "init", "update", "provide", "child"],
-        "the render object exists at mount; the state initializes at the first build"
+        ["init", "create", "provide", "child"],
+        "the first build initializes the state, then creates the render object from it"
     );
-    assert_eq!(opacities(&harness), [0.5]);
+    assert_eq!(opacities(&harness), [0.25], "the state's part is in it");
     assert_eq!(
         wires.seen.get(),
         Some(7),
@@ -241,6 +251,80 @@ fn a_stateful_render_view_is_one_element_with_its_state_and_render_object() {
         std::any::TypeId::of::<Reader>(),
         "no element sits between the view and the child it builds"
     );
+}
+
+/// A render object without a child, sized by its state: the view leaves
+/// `child` out.
+#[derive(Clone)]
+struct Dot {
+    side: Rc<Cell<f64>>,
+}
+
+struct DotState {
+    side: Rc<Cell<f64>>,
+}
+
+impl StatefulRenderView for Dot {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+    type State = DotState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> DotState {
+        DotState {
+            side: Rc::clone(&self.side),
+        }
+    }
+
+    fn create_render_object(
+        &self,
+        state: &DotState,
+        _ctx: &RenderObjectContext<'_>,
+    ) -> RenderSizedBox {
+        RenderSizedBox::square(state.side.get())
+    }
+}
+
+impl RenderViewState<Dot> for DotState {
+    fn update_render_object(
+        &self,
+        _view: &Dot,
+        _ctx: &RenderObjectContext<'_>,
+        render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        render_object.set_size(Some(self.side.get()), Some(self.side.get()))
+    }
+}
+
+flui_view::impl_stateful_render_view!(Dot);
+
+/// A view that builds no child is one element and one render object, in its
+/// first build and in every later one.
+#[test]
+fn a_stateful_render_view_without_a_child_is_a_leaf() {
+    let side = Rc::new(Cell::new(10.0));
+    let dot = Dot {
+        side: Rc::clone(&side),
+    };
+    let mut harness = mount(dot.clone());
+    let widths = |harness: &Harness| {
+        harness.pipeline_owner().with(|owner| {
+            owner
+                .render_tree()
+                .iter()
+                .filter_map(|(_, node)| node.downcast_render_object::<RenderSizedBox>())
+                .map(RenderSizedBox::width)
+                .collect::<Vec<_>>()
+        })
+    };
+    let root = harness.root();
+    assert_eq!(harness.children_of(root), []);
+    assert_eq!(widths(&harness), [Some(10.0)]);
+
+    side.set(20.0);
+    harness.swap_root(dot);
+    let root = harness.root();
+    assert_eq!(harness.children_of(root), []);
+    assert_eq!(widths(&harness), [Some(20.0)]);
 }
 
 #[test]
@@ -321,13 +405,27 @@ fn a_state_that_failed_to_initialize_is_not_disposed() {
 
     assert_eq!(
         wires.take_log(),
-        ["create", "init", "release"],
-        "nothing of the state runs after its init_state failed; the render object is released"
+        ["init"],
+        "nothing runs after init_state failed: no render object is created"
     );
     assert!(
         opacities(&harness).is_empty(),
-        "the element is replaced, and its render object goes with it"
+        "the element is replaced before it creates a render object"
     );
+}
+
+/// The state was initialized before the render object was to be created, so it is disposed, and
+/// there is no render object to release.
+#[test]
+fn a_create_panic_disposes_the_state_and_releases_nothing() {
+    let wires = Wires::new();
+    let mut harness = mount(Fade::new(0.5, &wires).failing(Fail::Create));
+    assert_eq!(wires.take_log(), ["init", "create", "dispose"]);
+    assert_eq!(opacities(&harness), [] as [f64; 0]);
+
+    harness.swap_root(Fade::new(0.3, &wires));
+    assert_eq!(wires.take_log(), ["init", "create", "provide", "child"]);
+    assert_eq!(opacities(&harness), [0.3]);
 }
 
 #[test]
@@ -345,10 +443,7 @@ fn an_update_panic_replaces_the_element_and_the_next_frame_runs() {
     assert_eq!(opacities(&harness), [] as [f64; 0]);
 
     harness.swap_root(Fade::new(0.3, &wires));
-    assert_eq!(
-        wires.take_log(),
-        ["create", "init", "update", "provide", "child"]
-    );
+    assert_eq!(wires.take_log(), ["init", "create", "provide", "child"]);
     assert_eq!(opacities(&harness), [0.3]);
 }
 

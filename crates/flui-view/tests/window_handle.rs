@@ -10,9 +10,9 @@ use std::rc::Rc;
 use flui_foundation::geometry::Size;
 use flui_objects::RenderSizedBox;
 use flui_platform::{
-    AdmissionError, AppTitleBar, ControlsOffset, HostNotice, SubmitError, SystemControls,
-    WindowCapabilities, WindowCommand, WindowControl, WindowFrame, WindowGeometry, WindowMode,
-    WindowState,
+    AdmissionError, AppTitleBar, ControlsOffset, HostNotice, IconImage, SubmitError,
+    SystemControls, WindowCapabilities, WindowCommand, WindowControl, WindowFrame, WindowGeometry,
+    WindowIcon, WindowMode, WindowState,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -58,7 +58,7 @@ impl WindowControl for StubControl {
         self.submitted.borrow_mut().push(admitted.command().clone());
         Ok(())
     }
-    fn request_close(&self) {
+    fn request_close(&self, _asker: flui_platform::CloseAsker) {
         self.closes.set(self.closes.get() + 1);
     }
 }
@@ -165,6 +165,10 @@ fn commands_reach_the_control_checked_and_in_order() {
     let (_source, handle) = mount(Some(control));
     let handle = handle.expect("window");
     handle.set_title("A").expect("accepted");
+    let icon: WindowIcon = IconImage::try_new(1, vec![255; 4])
+        .expect("one pixel is an image")
+        .into();
+    handle.set_icon(Some(icon.clone())).expect("accepted");
     handle.set_mode(WindowMode::Maximized).expect("accepted");
     let frame = WindowFrame::AppTitleBar(AppTitleBar::new().with_system_controls(
         SystemControls::Offset(ControlsOffset::try_new(17.0, 9.0).expect("finite offset")),
@@ -182,13 +186,19 @@ fn commands_reach_the_control_checked_and_in_order() {
         ))),
         "a size that describes no window is refused before the control"
     );
+    let attention = Some(flui_platform::Attention::UntilSeen);
+    handle.request_attention(attention).expect("accepted");
+    handle.exclude_from_capture(true).expect("accepted");
     handle.hide().expect("accepted");
     assert_eq!(
         *submitted.borrow(),
         [
             WindowCommand::SetTitle("A".into()),
+            WindowCommand::SetIcon(Some(icon)),
             WindowCommand::SetMode(WindowMode::Maximized),
             WindowCommand::SetFrame(frame),
+            WindowCommand::RequestAttention(attention),
+            WindowCommand::ExcludeFromCapture(true),
             WindowCommand::Hide
         ]
     );
@@ -260,7 +270,7 @@ impl WindowControl for Overtaken {
     fn submit(&self, _: WindowCommand) -> Result<(), SubmitError> {
         Ok(())
     }
-    fn request_close(&self) {}
+    fn request_close(&self, _asker: flui_platform::CloseAsker) {}
 }
 
 #[test]
@@ -293,6 +303,219 @@ fn a_state_published_while_subscribing_is_not_lost() {
         returned.revision.get()
     );
     host.borrow_mut().take();
+}
+
+/// A control that reports `backdrop` and, on its first read, may have the
+/// host publish `overtaken_by` first, as an owner turn interleaving with
+/// the read would.
+struct BackdropControl {
+    host: std::rc::Weak<WindowSource>,
+    backdrop: bool,
+    overtaken_by: Option<bool>,
+    reads: Cell<usize>,
+}
+
+impl BackdropControl {
+    fn state_with(backdrop: bool) -> WindowState {
+        let size = Size::new(320.0, 240.0);
+        WindowState::new(
+            WindowGeometry::try_new(None, size).expect("a finite size"),
+            flui_platform::WindowExtent::try_new(size).expect("a finite size"),
+        )
+        .with_backdrop(backdrop)
+    }
+
+    fn source(backdrop: bool, overtaken_by: Option<bool>) -> Rc<WindowSource> {
+        Rc::new_cyclic(|host| {
+            WindowSource::new(Self {
+                host: host.clone(),
+                backdrop,
+                overtaken_by,
+                reads: Cell::new(0),
+            })
+        })
+    }
+}
+
+impl WindowControl for BackdropControl {
+    fn state(&self) -> WindowState {
+        if self.reads.replace(self.reads.get() + 1) == 0
+            && let Some(newer) = self.overtaken_by
+        {
+            let host = self.host.upgrade().expect("the host is open");
+            host.publish(Self::state_with(newer));
+        }
+        Self::state_with(self.backdrop)
+    }
+    fn submit(&self, _: WindowCommand) -> Result<(), SubmitError> {
+        Ok(())
+    }
+    fn request_close(&self, _asker: flui_platform::CloseAsker) {}
+}
+
+/// What a window's frames clear to (ADR-0469 §1): the colour set through the
+/// handle, transparent while the window system draws a backdrop; the first
+/// read takes the control's backdrop unless a newer state was published
+/// while it answered, and each change, and only a change, runs the hook.
+/// Fails if a published backdrop is lost to an older answer, if an equal
+/// colour or backdrop asks for a frame, or if a closed source still asks.
+#[test]
+fn the_scene_background_follows_the_colour_and_the_backdrop_known_last() {
+    use flui_layer::SceneBackground;
+    use flui_painting::styling::OpaqueColor;
+
+    let source = BackdropControl::source(true, None);
+    let handle = source.handle();
+    let changes = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&changes);
+    source.on_background_change(move || counted.set(counted.get() + 1));
+    assert_eq!(
+        source.scene_background(),
+        SceneBackground::Transparent {
+            fallback: OpaqueColor::WHITE
+        },
+        "the first read takes the control's backdrop"
+    );
+
+    handle.set_background(OpaqueColor::WHITE).expect("open");
+    assert_eq!(changes.get(), 0, "the colour it has is no change");
+    handle.set_background(OpaqueColor::BLACK).expect("open");
+    assert_eq!(changes.get(), 1);
+
+    source.publish(BackdropControl::state_with(false));
+    assert_eq!(
+        changes.get(),
+        1,
+        "a published state runs no code the source does not own"
+    );
+    source.drain();
+    assert_eq!(changes.get(), 2, "a backdrop that goes asks for a frame");
+    assert_eq!(
+        source.scene_background(),
+        SceneBackground::Opaque(OpaqueColor::BLACK)
+    );
+    source.publish(BackdropControl::state_with(false));
+    source.drain();
+    assert_eq!(changes.get(), 2, "the backdrop it had is no change");
+
+    source.publish(BackdropControl::state_with(true));
+    source.close();
+    assert_eq!(changes.get(), 2, "a closed window asks for no frame");
+    assert_eq!(handle.set_background(OpaqueColor::WHITE), Err(WindowClosed));
+
+    let overtaken = BackdropControl::source(false, Some(true));
+    assert_eq!(
+        overtaken.scene_background(),
+        SceneBackground::Transparent {
+            fallback: OpaqueColor::WHITE
+        },
+        "a state published while the control answered is newer than its answer"
+    );
+}
+
+/// A change hook that panics loses nothing (ADR-0287): the state that changed
+/// the backdrop reaches the subscribers and the frames clear to it, the panic
+/// resumes after them, and the next change runs the hook again.
+/// Fails if `publish` runs the hook before it commits the state, or if the
+/// hook's panic skips the subscribers.
+#[test]
+fn a_panicking_background_hook_loses_no_state() {
+    use flui_layer::SceneBackground;
+    use flui_painting::styling::OpaqueColor;
+
+    let source = BackdropControl::source(true, None);
+    let handle = source.handle();
+    let _ = source.scene_background();
+    let heard = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&heard);
+    let (_, _subscription) = handle
+        .subscribe(move |state| seen.set(Some(state.backdrop)))
+        .expect("open");
+    let runs = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&runs);
+    source.on_background_change(move || {
+        counted.set(counted.get() + 1);
+        panic!("the host's wake panics");
+    });
+
+    source.publish(BackdropControl::state_with(false));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.drain()));
+    assert!(caught.is_err(), "the hook's panic resumes");
+    assert_eq!(runs.get(), 1);
+    assert_eq!(heard.get(), Some(false), "the subscribers had the state");
+    assert_eq!(
+        source.scene_background(),
+        SceneBackground::Opaque(OpaqueColor::WHITE)
+    );
+
+    source.publish(BackdropControl::state_with(true));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.drain()));
+    assert!(caught.is_err());
+    assert_eq!(runs.get(), 2, "the next change runs the hook again");
+    assert_eq!(heard.get(), Some(true));
+
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        handle.set_background(OpaqueColor::BLACK)
+    }));
+    assert!(caught.is_err());
+    assert_eq!(
+        source.scene_background(),
+        SceneBackground::Transparent {
+            fallback: OpaqueColor::BLACK
+        },
+        "the colour is set before the hook runs"
+    );
+}
+
+/// The hook runs with no borrow of the source held: it may read the
+/// background, set the colour and replace itself, and a replaced hook is
+/// dropped with no borrow held, so its captures may reach the source too.
+/// Fails with a `BorrowMutError` if either runs inside the hook's borrow.
+#[test]
+fn the_background_hook_may_reach_its_source() {
+    use flui_layer::SceneBackground;
+    use flui_painting::styling::OpaqueColor;
+
+    /// Runs its call when it is dropped.
+    struct OnDrop(Option<Box<dyn FnOnce()>>);
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            if let Some(call) = self.0.take() {
+                call();
+            }
+        }
+    }
+
+    let source = BackdropControl::source(false, None);
+    let handle = source.handle();
+    let read = Rc::new(Cell::new(None));
+    let reader = Rc::clone(&read);
+    let weak = Rc::downgrade(&source);
+    let installs_reader = OnDrop(Some(Box::new(move || {
+        let source = weak.upgrade().expect("the source is open");
+        let again = Rc::downgrade(&source);
+        source.on_background_change(move || {
+            let source = again.upgrade().expect("the source is open");
+            reader.set(Some(source.scene_background()));
+            source
+                .handle()
+                .set_background(OpaqueColor::BLACK)
+                .expect("open");
+            source.on_background_change(|| {});
+        });
+    })));
+    source.on_background_change(move || {
+        let _held = &installs_reader;
+    });
+    // Dropping the first hook installs the reader through the source.
+    source.on_background_change(|| {});
+
+    handle.set_background(OpaqueColor::BLACK).expect("open");
+    assert_eq!(
+        read.get(),
+        Some(SceneBackground::Opaque(OpaqueColor::BLACK)),
+        "the hook read the source"
+    );
 }
 
 #[test]
@@ -334,4 +557,94 @@ fn notices_arrive_once_in_order_and_are_not_replayed() {
     source.begin_close();
     assert!(handle.subscribe_notices(|_| {}).is_err());
     assert!(source.commit_notice(HostNotice::Wake).is_err());
+}
+
+const ON: WindowCommand = WindowCommand::KeepScreenOn(true);
+const OFF: WindowCommand = WindowCommand::KeepScreenOn(false);
+
+/// The window is asked for its screen with the first hold and lets it go with
+/// the last, whichever that is; one that closed is asked for nothing.
+#[test]
+fn the_screen_stays_on_until_the_last_hold_is_dropped() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let handle = handle.expect("window");
+
+    let film = handle.keep_screen_on().expect("accepted");
+    let route = handle.keep_screen_on().expect("accepted");
+    assert_eq!(*submitted.borrow(), [ON]);
+    drop(film);
+    assert_eq!(*submitted.borrow(), [ON], "the other hold still stands");
+    drop(route);
+    assert_eq!(*submitted.borrow(), [ON, OFF]);
+
+    let late = handle.keep_screen_on().expect("accepted");
+    source.expect("source").close();
+    drop(late);
+    assert_eq!(*submitted.borrow(), [ON, OFF, ON]);
+    let refused = handle.keep_screen_on().map(drop);
+    assert_eq!(refused, Err(SubmitError::Closed));
+}
+
+/// A window out of sight, by any of the ways there are, lets its screen go
+/// while the hold stands, and takes it back as it is seen again; a hold taken
+/// there waits.
+#[test]
+fn a_window_out_of_sight_lets_the_screen_go() {
+    type Hidden = fn(WindowState) -> WindowState;
+    let ways: [(&str, Hidden); 3] = [
+        ("minimized", |state| state.with_mode(WindowMode::Minimized)),
+        ("hidden", |state| state.with_visible(false)),
+        ("covered", |state| state.with_occluded(true)),
+    ];
+    for (way, hidden) in ways {
+        let control = StubControl::default();
+        let submitted = Rc::clone(&control.submitted);
+        let (source, handle) = mount(Some(control.clone()));
+        let (source, handle) = (source.expect("source"), handle.expect("window"));
+        let publish = |state| {
+            source.publish(state);
+            source.drain();
+        };
+
+        let hold = handle.keep_screen_on().expect("accepted");
+        publish(control.state().with_title(Some("renamed".to_owned())));
+        assert_eq!(*submitted.borrow(), [ON], "{way}: nothing hid the window");
+        publish(hidden(control.state()));
+        assert_eq!(*submitted.borrow(), [ON, OFF], "{way}");
+        publish(control.state());
+        assert_eq!(*submitted.borrow(), [ON, OFF, ON], "{way}: seen again");
+        publish(hidden(control.state()));
+        drop(hold);
+
+        submitted.borrow_mut().clear();
+        let waits = handle.keep_screen_on().expect("accepted");
+        assert_eq!(*submitted.borrow(), [], "{way}: nobody sees the window");
+        publish(control.state());
+        assert_eq!(*submitted.borrow(), [ON], "{way}: the hold waited");
+        drop(waits);
+    }
+}
+
+/// Where the window keeps no screen on, the caller hears it at once, though
+/// the window is out of sight and would be asked later.
+#[test]
+fn a_window_that_keeps_no_screen_on_refuses_the_hold() {
+    let control = StubControl {
+        capabilities: WindowCapabilities::NONE
+            .publish()
+            .expect("the process has publications left"),
+        ..StubControl::default()
+    };
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control.clone()));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    for state in [control.state(), control.state().with_visible(false)] {
+        source.publish(state);
+        source.drain();
+        let refused = handle.keep_screen_on().map(drop).unwrap_err();
+        assert!(refused.unsupported().is_some(), "{refused}");
+    }
+    assert_eq!(*submitted.borrow(), []);
 }

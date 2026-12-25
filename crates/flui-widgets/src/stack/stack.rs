@@ -2,14 +2,17 @@
 
 use std::fmt;
 
+use flui_foundation::CreationSite;
 use flui_objects::{RenderIndexedStack, RenderStack, StackFit};
 use flui_painting::Alignment;
 use flui_painting::AlignmentGeometry;
 use flui_painting::paint::Clip;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::BoxedView;
+use flui_view::ViewExt;
 use flui_view::ViewSeq;
 
+use crate::interaction::hidden_scope::HiddenScope;
 use crate::localization::{Directionality, resolve_alignment};
 use crate::support::generic_render_view_element;
 
@@ -29,16 +32,19 @@ pub struct Stack<C = Vec<BoxedView>> {
     fit: StackFit,
     clip_behavior: Clip,
     children: C,
+    site: CreationSite,
 }
 
 impl<C> Stack<C> {
     /// A stack of the given children with the default alignment, fit and clip.
+    #[track_caller]
     pub fn new(children: C) -> Self {
         Self {
             alignment: Alignment::TOP_LEFT.into(),
             fit: StackFit::Loose,
             clip_behavior: Clip::HardEdge,
             children,
+            site: CreationSite::here(),
         }
     }
 
@@ -80,7 +86,7 @@ impl<C: ViewSeq> fmt::Debug for Stack<C> {
             .field("fit", &self.fit)
             .field("clip_behavior", &self.clip_behavior)
             .field("children", &self.children.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -127,14 +133,15 @@ where
     }
 }
 
-generic_render_view_element!(Stack);
+generic_render_view_element!(Stack, site = site);
 
 /// Overlaps its children like [`Stack`], but displays only one child by index.
 ///
 /// All children are still laid out, so the stack's size is
 /// resolved exactly like [`Stack`]. Only the selected child participates in
 /// paint, hit testing, semantics, and baseline reporting. `index = None`
-/// displays no child.
+/// displays no child. A Router in a child it does not show takes no Back
+/// (ADR-0443 §3).
 #[derive(Clone)]
 pub struct IndexedStack<C = Vec<BoxedView>> {
     alignment: AlignmentGeometry,
@@ -142,11 +149,13 @@ pub struct IndexedStack<C = Vec<BoxedView>> {
     clip_behavior: Clip,
     index: Option<usize>,
     children: C,
+    site: CreationSite,
 }
 
 impl<C> IndexedStack<C> {
     /// An indexed stack with the default alignment, fit and clip, and
     /// `index = 0`.
+    #[track_caller]
     pub fn new(children: C) -> Self {
         Self {
             alignment: Alignment::TOP_LEFT.into(),
@@ -154,6 +163,7 @@ impl<C> IndexedStack<C> {
             clip_behavior: Clip::HardEdge,
             index: Some(0),
             children,
+            site: CreationSite::here(),
         }
     }
 
@@ -202,7 +212,7 @@ impl<C: ViewSeq> fmt::Debug for IndexedStack<C> {
             .field("clip_behavior", &self.clip_behavior)
             .field("index", &self.index)
             .field("children", &self.children.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -247,8 +257,14 @@ where
     }
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&flui_view::BoxedView)) {
-        self.children.for_each(|_index, child| visitor(child));
+        // Each child sits in a hidden scope that is lifted only for the shown
+        // one, so a Router in an unselected child takes no Back (ADR-0443 §3),
+        // as Flutter's `IndexedStack` wraps each child in a `_VisibilityScope`.
+        self.children.for_each(|index, child| {
+            let hidden = self.index != Some(index);
+            visitor(&HiddenScope::new(hidden, child.clone()).boxed());
+        });
     }
 }
 
-generic_render_view_element!(IndexedStack);
+generic_render_view_element!(IndexedStack, site = site);

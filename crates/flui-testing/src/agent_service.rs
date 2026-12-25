@@ -11,15 +11,21 @@
 //! [`HeadlessHost`]: crate::host::HeadlessHost
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::task::Waker;
 use std::time::Duration;
 
-use flui_protocol::session::AppDescription;
+use flui_foundation::AtomicIdMint;
+use flui_protocol::framing::Frame;
+use flui_protocol::session::{AppDescription, Epoch};
 use flui_runtime::agent::{Limits, Service, ServiceConfig, Session, Status};
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
 use web_time::Instant;
 
 use crate::host::HeadlessDevAgent;
+
+/// The epochs of the services this process makes: a private counter, so no two are one run.
+static RUNS: AtomicIdMint<NonZeroU32> = AtomicIdMint::new();
 
 /// The driver agent of headless hosts, served to conversations in process.
 ///
@@ -33,11 +39,46 @@ impl HeadlessAgentService {
     /// A service that admits a hello presenting `token`, introduces itself as `app`, and answers
     /// `timeout` for a request its window has not answered within `reply_timeout` of the
     /// instants the conversation is polled at.
+    ///
+    /// Each service is a run of its own: its epoch is the count of the services this process has
+    /// made, so a process that makes them in one order names the same epochs every time.
+    ///
+    /// # Panics
+    ///
+    /// Once a process has made `u32::MAX` services.
     #[must_use]
     pub fn new(token: impl Into<String>, app: AppDescription, reply_timeout: Duration) -> Self {
+        Self::serving(token.into(), app, reply_timeout, false)
+    }
+
+    /// As [`Self::new`], for a window that is given a picture
+    /// ([`HeadlessWindow::with_snapshot`](crate::host::HeadlessWindow::with_snapshot)): the
+    /// service says that it answers `window.screenshot`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new`].
+    #[must_use]
+    pub fn with_screenshots(
+        token: impl Into<String>,
+        app: AppDescription,
+        reply_timeout: Duration,
+    ) -> Self {
+        Self::serving(token.into(), app, reply_timeout, true)
+    }
+
+    fn serving(
+        token: String,
+        app: AppDescription,
+        reply_timeout: Duration,
+        serves_window_screenshot: bool,
+    ) -> Self {
+        let epoch = Epoch::try_new(|| RUNS.next().map(NonZeroU32::get))
+            .expect("BUG: a process starts fewer than u32::MAX headless agents");
         Self {
             service: Service::new(ServiceConfig {
-                token: token.into(),
+                token,
+                epoch,
                 app,
                 limits: Limits {
                     reply_timeout,
@@ -45,6 +86,8 @@ impl HeadlessAgentService {
                 },
                 on_driver_gone: None,
                 records_native: false,
+                config: None,
+                serves_window_screenshot,
             }),
         }
     }
@@ -106,9 +149,9 @@ impl DevAgentHook for ServiceHook {
     }
 }
 
-/// One conversation of a [`HeadlessAgentService`]: lines in, lines out. The contract is the
+/// One conversation of a [`HeadlessAgentService`]: lines in, frames out. The contract is the
 /// agent session's: hand over what the driver wrote, [`poll`](Self::poll) after it and after each
-/// frame, write every line [`transmit`](Self::transmit) gives, and drop the conversation once it
+/// frame, write every frame [`transmit`](Self::transmit) gives, and drop the conversation once it
 /// [is closed](Self::is_closed). Dropping it is the driver leaving: the requests it holds are let
 /// go and the input it injected is released.
 pub struct HeadlessConversation {
@@ -133,8 +176,8 @@ impl HeadlessConversation {
         self.session.poll(now, Waker::noop());
     }
 
-    /// The next line to write, its newline included.
-    pub fn transmit(&mut self) -> Option<Vec<u8>> {
+    /// The next frame to write: a line, or the payload the line before it announced.
+    pub fn transmit(&mut self) -> Option<Frame> {
         self.session.transmit()
     }
 

@@ -1797,6 +1797,10 @@ mod tests {
     /// that disagree read the answers all of them hold.
     #[test]
     fn answers_are_read_as_the_java_classes_lay_them_out() {
+        use flui_platform::capability::{
+            NOTIFICATION_EXTRA, REQUEST_PERMISSIONS_ACTION, REQUEST_PERMISSIONS_EXTRA,
+            REQUEST_PERMISSIONS_NOT_ASKED,
+        };
         let host = super::super::java_host::java_source(super::super::java_host::HOST_CLASS);
         for stated in [
             format!("static final int ANSWER_RESULT = {ANSWER_RESULT};"),
@@ -1807,6 +1811,15 @@ mod tests {
                 "static final int MAX_OPEN_PER_CAPABILITY = {MAX_OPEN_REQUESTS_PER_CAPABILITY};"
             ),
             format!("static final int ANSWER_NUMBERS = {ANSWER_NUMBERS};"),
+            format!(
+                "static final String ACTION_REQUEST_PERMISSIONS = \"{REQUEST_PERMISSIONS_ACTION}\";"
+            ),
+            format!("static final String EXTRA_PERMISSIONS = \"{REQUEST_PERMISSIONS_EXTRA}\";"),
+            format!("static final String EXTRA_NOTIFICATION = \"{NOTIFICATION_EXTRA}\";"),
+            format!(
+                "static final int RESULT_NOT_ASKED = {};",
+                REQUEST_PERMISSIONS_NOT_ASKED.raw()
+            ),
         ] {
             assert!(host.contains(&stated), "{stated:?} in FluiHost");
         }

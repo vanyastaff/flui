@@ -10,45 +10,52 @@
 //! terminal (`r` reload, `R` restart, `c` clear, `h` help, `q` quit), Ctrl-C,
 //! and the child exiting — and guarantees the child is stopped before the
 //! command returns, whichever of them ends the session. In `--json` mode the
-//! same loop narrates itself as `run.*` events and forwards the app's stdout
+//! same loop narrates itself as `run.*` events and forwards the app's output
 //! line by line as `run.app.log` so a tool driving `flui run` sees everything
 //! on one machine-readable stream.
 
 use crate::agent::browser::launch::{LaunchError, LaunchedBrowser};
 use crate::agent::browser::relay::Relay;
-use crate::agent::browser::{self, Dialect};
+use crate::agent::browser::{self, Dialect, PageOrigin};
 use crate::agent::build_report::BuildReporter;
 use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
 
 /// How long a build waits, before it is handed to the running host, for the host's agent to take
 /// the run's subscription: a host still starting takes it within this.
 const SUBSCRIBE_WAIT: Duration = Duration::from_secs(5);
+use crate::agent::app_process::{AppProcesses, ProcessRecord};
 use crate::agent::supervisor::{ReloadRequest, RunEndpoint};
 use crate::agent::{self, Session};
 use crate::build::web_page::WebPage;
 use crate::build::{BuilderContextBuilder, Platform, Profile, WebBuilder};
 use crate::config::FluiConfig;
 use crate::error::{CliError, CliResult, ResultExt};
+use crate::interrupt::Stop;
+use crate::keys::KeyReader;
 use crate::serve::DevServer;
 use crate::ui;
-use crate::watch::SourceWatcher;
+use crate::watch::{SourceWatcher, canonical_or_given};
 use console::style;
 use flui_protocol::overlay::Diagnostics;
 use flui_protocol::reload::{
     KeptBody, ProcessFallback, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
 };
-use std::io::BufRead;
+use std::ffi::OsString;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Once};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
-mod dep_info;
+use flui_foundation::sync::CrossThreadMutex;
+
+pub(super) mod built_app;
 mod dev_dylib;
+mod exploring;
 pub(crate) use dev_dylib::image_compile;
+mod app_output;
 mod image_session;
 mod kept_code;
 mod launch;
@@ -76,25 +83,39 @@ pub(crate) fn execute(
         web,
         agent,
         build_overlay,
-        register_associations,
+        asks,
     } = options;
     // `--profile release` is `--release` on every target and in every step below: one mode
     // decides the cargo profile, the ceiling, hot reload and the overlay (ADR-0398 §2).
     let release = crate::build::Profile::of_run(release, profile.as_deref())
         == crate::build::Profile::Release;
     let profile = profile.filter(|_| !release);
+    let trail_unseen = if asks.trail && !agent {
+        trail_unseen(release, profile.as_deref())?
+    } else {
+        None
+    };
     let mode = if release { "release" } else { "debug" };
     ui::intro(style(" flui run ").on_green().black())?;
     ui::info(format!("Mode: {}", style(mode).cyan()))?;
+    if let Some(why) = trail_unseen {
+        ui::warning(why)?;
+    }
 
     let selected = application_target()?;
-    crate::config::sync_app_id_env_for_current_project()?;
+    let root = std::env::current_dir().context("failed to resolve application directory")?;
+    crate::config::sync_app_env_of_project_at(&root)?;
 
     let target = resolve_target(device.as_deref())?;
     ui::info(format!("Target device: {}", style(target.label()).cyan()))?;
+    if asks.trail && target != Target::Host {
+        ui::warning(
+            "--trail prints on this desktop alone: on a device, ask the agent for `app trail`",
+        )?;
+    }
     // A run that rebuilds on saves serves its reloads too (ADR-0401 §2): a desktop application,
     // an Android device or a browser, with hot reload.
-    let serves_reloads = hot_reload && !release;
+    let serves_reloads = hot_reload && !release && target.rebuilds_on_saves();
     let (agent, run_endpoint) = if agent {
         let (session, run_endpoint) = start_agent_session(
             &selected,
@@ -109,16 +130,20 @@ pub(crate) fn execute(
     };
     ui::emit(
         "run.start",
-        &serde_json::json!({ "device": target.id(), "mode": mode, "hot_reload": hot_reload && !release }),
+        &serde_json::json!({ "device": target.id(), "mode": mode, "hot_reload": serves_reloads }),
     );
 
     if let Target::IosSimulator(udid) = &target {
-        return super::ios::run(udid, release, profile.as_deref());
+        let result = super::ios::run(udid, release, profile.as_deref(), agent.as_ref());
+        ui::emit(
+            "run.stop",
+            &serde_json::json!({ "interrupted": matches!(result, Err(CliError::Interrupted)) }),
+        );
+        return result;
     }
 
     // The overlay is the agent's, which a build keeps only with debug assertions: `dev`'s.
-    let build_overlay =
-        build_overlay && !release && profile.as_deref().is_none_or(|profile| profile == "dev");
+    let build_overlay = build_overlay && !is_optimized(release, profile.as_deref());
     let result = run_session(
         selected,
         &target,
@@ -131,7 +156,7 @@ pub(crate) fn execute(
             agent,
             run_endpoint,
             build_overlay,
-            register_associations,
+            asks,
         },
     );
     // `run.stop` closes `run.start` on every outcome; the `error` event that
@@ -155,10 +180,20 @@ pub(crate) struct RunOptions {
     /// `--no-build-overlay` turns this off: a debug run on this desktop shows
     /// each rebuild over the running app's windows (`overlay.show_build_status`).
     pub(crate) build_overlay: bool,
+    /// What this desktop's application is started with.
+    pub(crate) asks: AppAsks,
+}
+
+/// What `flui run` asks of the application it starts on this desktop, each a variable in its
+/// environment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AppAsks {
     /// `--register-associations`: a development build on this desktop
     /// registers its URL schemes and file types with Windows as a release
     /// build does.
     pub(crate) register_associations: bool,
+    /// `--trail`: the application prints which of its code runs (ADR-0496).
+    pub(crate) trail: bool,
 }
 
 /// [`RunOptions`] once `--agent` has become a session.
@@ -168,7 +203,7 @@ struct SessionExtras {
     /// Where an agent asks this run for reloads, named in the session file (ADR-0401).
     run_endpoint: Option<RunEndpoint>,
     build_overlay: bool,
-    register_associations: bool,
+    asks: AppAsks,
 }
 
 /// The part of `execute` whose outcome `run.stop` reports.
@@ -186,7 +221,7 @@ fn run_session(
         agent,
         run_endpoint,
         build_overlay,
-        register_associations,
+        asks,
     } = extras;
     if let Target::Android(device) = target {
         let mut strategy = AndroidSession::new(device.clone(), release, hot_reload, agent)?;
@@ -207,14 +242,7 @@ fn run_session(
     let build = desktop_build(&selected, release, agent.as_ref());
     require_one_instance(&root, &host, &selected.built_package(), &build.features)?;
     if !hot_reload {
-        return run_once(
-            &build,
-            release,
-            profile,
-            verbose,
-            agent.as_ref(),
-            register_associations,
-        );
+        return run_once(&build, release, profile, verbose, agent.as_ref(), asks);
     }
     // The desktops map images where ADR-0096 §2 holds (ADR-0394 §6); a development
     // dylib past a Windows DLL's export budget leaves the run on the static build
@@ -238,7 +266,7 @@ fn run_session(
             agent,
             build_report,
             floor_env,
-            register_associations,
+            asks,
         );
         return dev_loop(&mut strategy, run_endpoint);
     }
@@ -249,7 +277,7 @@ fn run_session(
         verbose,
         agent,
         build_report,
-        register_associations,
+        asks,
         staging: None,
         started: None,
         toolchain_libraries: std::cell::OnceCell::new(),
@@ -298,30 +326,40 @@ fn start_build_reporter(session: &Session) -> CliResult<Option<BuildReporter>> {
     }
 }
 
-/// The run endpoint where `flui mcp` asks this run for reloads (`app.reload`, ADR-0401), named
-/// as `run` in `session`'s file; none, with a warning, when it cannot start: the run goes on
-/// without it.
-fn serve_reloads(session: &mut Session) -> CliResult<Option<RunEndpoint>> {
-    let endpoint = match RunEndpoint::start(session.credentials().token.clone()) {
+/// The run endpoint where `flui mcp` asks this run for reloads (`app.reload`, ADR-0401) and, when
+/// the run `watches_process` (an app on this desktop), for the app's process (`app.process`) and for
+/// an exploration of it (`app.explore`), named as `run` in `session`'s file; none, with a warning, when
+/// it cannot start: the run goes on without it.
+fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Option<RunEndpoint>> {
+    let processes = watches_process.then(AppProcesses::default);
+    let explores = watches_process.then(exploring::explorer);
+    let token = session.credentials().token.clone();
+    let endpoint = match RunEndpoint::start(token, processes.clone(), explores) {
         Ok(endpoint) => endpoint,
         Err(why) => {
-            ui::warning(format!("an agent cannot ask this run for reloads: {why}"))?;
+            ui::warning(format!(
+                "an agent cannot ask this run for reloads, the app's process or explorations: {why}"
+            ))?;
             return Ok(None);
         }
     };
-    if let Err(why) = session.name_run(endpoint.address()) {
-        ui::warning(format!("an agent cannot ask this run for reloads: {why}"))?;
+    if let Err(why) = session.name_run(endpoint.address(), processes) {
+        ui::warning(format!(
+            "an agent cannot ask this run for reloads, the app's process or explorations: {why}"
+        ))?;
         return Ok(None);
     }
     Ok(Some(endpoint))
 }
 
-/// What `--agent` needs before anything is built: this desktop, an Android
-/// device or a browser with a remote protocol of its own, and an application.
-/// Then the session (endpoint, token, session file) it will launch the app
-/// with; an Android app's endpoint is an abstract socket that `adb forward`
-/// carries a loopback port to, a page's app's a global this command reaches
-/// through the browser. A debug build serves the agent as it is; a profile
+/// What `--agent` needs before anything is built: this desktop, an iOS
+/// Simulator, an Android device or a browser with a remote protocol of its
+/// own, and an application. Then the session (endpoint, token, session file)
+/// it will launch the app with; an Android app's endpoint is an abstract
+/// socket that `adb forward` carries a loopback port to, a page's app's a
+/// global this command reaches through the browser, and a simulator's app
+/// binds the desktop's Unix socket, since it runs on the Mac's own file
+/// system. A debug build serves the agent as it is; a profile
 /// without debug assertions builds with the `driver` feature. A run that `serves_reloads` names its
 /// run endpoint in the file before `run.agent.ready` reports it.
 fn start_agent_session(
@@ -342,19 +380,8 @@ fn start_agent_session(
                 .into(),
         });
     }
-    if let Target::IosSimulator(_) = target {
-        return Err(CliError::Unsupported {
-            what: format!("`flui run --agent` on {}", target.label()),
-            reason: "the iOS run launches the app once through `simctl` and carries no agent \
-                     endpoint to it; run it on this desktop, an Android device or a browser \
-                     (docs/gaps.md#the-driver-agent-cannot-reach-an-app-in-the-ios-simulator)"
-                .into(),
-        });
-    }
-    // Cargo's `dev` profile is the one known to keep debug assertions; any
-    // other may drop them, and the feature costs nothing where they stay.
-    let optimized = release || profile.is_some_and(|profile| profile != "dev");
-    let driver_feature = if optimized {
+    // The feature costs nothing where a profile keeps debug assertions.
+    let driver_feature = if is_optimized(release, profile) {
         let Some(feature) = selected.framework().feature(agent::DRIVER_FEATURE) else {
             return Err(CliError::Unsupported {
                 what: "`flui run --agent` on an optimized build of this package".into(),
@@ -369,7 +396,7 @@ fn start_agent_session(
     };
     let start = std::env::current_dir().context("could not read current directory")?;
     let workspace = find_workspace_root(&start);
-    let target_dir = agent::target_dir_override();
+    let target_dir = flui_driver::session::target_dir_override();
     let mut session = match target {
         Target::Android(device) => Session::create_forwarded(
             &start,
@@ -394,7 +421,7 @@ fn start_agent_session(
         .expect("BUG: every session `--agent` opens is listed")
         .to_owned();
     ui::success(format!(
-        "Agent session: {} (connect with `flui mcp`)",
+        "Agent session: {} (`flui mcp` drives it, `flui inspect` shows it)",
         style(file.display()).cyan()
     ))?;
     let mut ready = serde_json::json!({
@@ -408,10 +435,10 @@ fn start_agent_session(
         (agent::Endpoint::Local(address), Target::Browser(_)) => {
             ready["relayed"] = serde_json::json!(address);
         }
-        (agent::Endpoint::Local(_), _) => {}
+        _ => {}
     }
     let run_endpoint = if serves_reloads {
-        serve_reloads(&mut session)?
+        serve_reloads(&mut session, target.starts_its_own_process())?
     } else {
         None
     };
@@ -461,15 +488,11 @@ fn desktop_build(
     }
 }
 
-/// Adds what the run builds to a `cargo` command: the binary and features
-/// of `build` and the agent's credentials.
-fn with_build(cmd: &mut Command, build: &DesktopBuild, agent: Option<&Session>) {
+/// Adds what the run builds to a `cargo` command: the binary and features of `build`.
+fn with_build(cmd: &mut Command, build: &DesktopBuild) {
     cmd.args(&build.selection);
     for feature in &build.features {
         cmd.args(["--features", feature]);
-    }
-    if let Some(session) = agent {
-        session.apply(cmd);
     }
 }
 
@@ -521,12 +544,65 @@ fn require_one_instance(
     Ok(())
 }
 
-/// Ask the application `cmd` starts to register its URL schemes with
-/// Windows (`--register-associations`), as a release build does by itself.
-fn with_registration(cmd: &mut Command, register_associations: bool) {
-    if register_associations {
-        cmd.env(env::REGISTER_ASSOCIATIONS, "1");
+impl AppAsks {
+    /// Asks it of the application `cmd` starts.
+    fn hand_to(self, cmd: &mut Command) {
+        if self.register_associations {
+            cmd.env(env::REGISTER_ASSOCIATIONS, "1");
+        }
+        if self.trail {
+            cmd.env(
+                env::LOG_FILTER,
+                trail_filter(std::env::var_os(env::LOG_FILTER)),
+            );
+        }
     }
+}
+
+/// Whether the build may have no debug assertions: cargo's `dev` profile is the one known to keep
+/// them.
+fn is_optimized(release: bool, profile: Option<&str>) -> bool {
+    release || profile.is_some_and(|profile| profile != "dev")
+}
+
+/// Why `--trail` may print nothing in a run without an agent, whose `driver` feature keeps the lines of
+/// the application in any build.
+///
+/// # Errors
+///
+/// It is a release run, whose ceiling (ADR-0398 §2) leaves every line out.
+fn trail_unseen(release: bool, profile: Option<&str>) -> CliResult<Option<&'static str>> {
+    if release {
+        return Err(CliError::Usage(
+            "--trail prints the lines of the app that ran, which a release build leaves out: run it \
+             without --release, or with --agent"
+                .into(),
+        ));
+    }
+    Ok(is_optimized(release, profile).then_some(
+        "--trail prints nothing where this profile turns debug assertions off: run it without \
+         --profile, or with --agent",
+    ))
+}
+
+/// The log filter that shows the trail and the marks beside what `asked` for, or beside what is worth
+/// a person's eye where nobody asked for a filter: the application's own default is lost with the
+/// variable set, and would bury the trail under the framework's DEBUG events. A target `asked` for
+/// at some level keeps it.
+fn trail_filter(asked: Option<OsString>) -> OsString {
+    let mut filter = asked
+        .filter(|asked| !asked.is_empty())
+        .unwrap_or_else(|| "info,wgpu=warn".into());
+    let named = filter.to_string_lossy().into_owned();
+    for (target, level) in [("flui.trail", "debug"), ("flui.mark", "info")] {
+        let is_named = named
+            .split(',')
+            .any(|directive| directive.split('=').next().map(str::trim) == Some(target));
+        if !is_named {
+            filter.push(format!(",{target}={level}"));
+        }
+    }
+    filter
 }
 
 /// Point the application `cmd` starts at the project's own files for its
@@ -577,6 +653,18 @@ struct Browser {
 }
 
 impl Target {
+    /// Whether the run starts the app as a process of its own, whose exit and standard error it
+    /// can watch (`app.process`): on this machine, not on a device, a simulator or in a page.
+    const fn starts_its_own_process(&self) -> bool {
+        matches!(self, Self::Host)
+    }
+
+    /// Whether a run on it can rebuild and reload the app on saves: everywhere but the iOS
+    /// Simulator, whose run builds and launches the app once.
+    const fn rebuilds_on_saves(&self) -> bool {
+        !matches!(self, Self::IosSimulator(_))
+    }
+
     fn id(&self) -> String {
         match self {
             Self::Host => host_device_id(),
@@ -783,7 +871,7 @@ fn run_once(
     profile: Option<String>,
     verbose: bool,
     agent: Option<&Session>,
-    register_associations: bool,
+    asks: AppAsks,
 ) -> CliResult<()> {
     let mut cmd = Command::new("cargo");
     cmd.arg("run");
@@ -797,13 +885,27 @@ fn run_once(
     if verbose {
         cmd.arg("--verbose");
     }
-    with_build(&mut cmd, build, agent);
-    with_registration(&mut cmd, register_associations);
+    with_build(&mut cmd, build);
+    if let Some(session) = agent {
+        session.next_run().apply(&mut cmd);
+    }
+    asks.hand_to(&mut cmd);
     with_asset_root(&mut cmd, &root);
 
     ui::step("Building and running...")?;
-    let interrupted = install_interrupt_flag();
-    let mut child = spawn_child(cmd, "Failed to spawn application")?;
+    run_to_exit(
+        cmd,
+        "Failed to spawn application",
+        crate::interrupt::listen(),
+    )
+}
+
+/// Start `cmd`, whose process lives as long as the app, and wait for it: `run.app.start`, its
+/// output, then `run.app.exit`, or `run.app.stop` once a raised `interrupted`
+/// ([`crate::interrupt::listen`]) ended it.
+pub(super) fn run_to_exit(cmd: Command, failure: &str, interrupted: &AtomicBool) -> CliResult<()> {
+    // No `app.process`: this run ends with the app, and serves no run endpoint.
+    let mut child = spawn_child(cmd, failure, None)?;
     announce_started(&child, "Application started");
     loop {
         // The flag first: on a terminal Ctrl-C reaches the whole foreground
@@ -858,6 +960,8 @@ mod env {
     /// The desktop host reads it in `flui-native` (`assets::DEVELOPMENT_ROOT_VAR`),
     /// which the CLI does not link.
     pub(crate) const ASSET_ROOT: &str = "FLUI_ASSET_ROOT";
+    /// The filter the application's log is set up with (`flui_log::setup_with_env_fallback`).
+    pub(crate) const LOG_FILTER: &str = "RUST_LOG";
 }
 
 // ============================================================================
@@ -866,13 +970,9 @@ mod env {
 
 /// What the loop can be told to do by a key press.
 ///
-/// Only [`KeyReader`] constructs these, and it reads keys on Unix alone;
-/// the loop still matches every variant so there is one dev loop, not two.
+/// [`KeyReader`] reads keys on Unix alone; the loop still matches every one, so there is one dev
+/// loop, not two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(unix),
-    allow(dead_code, reason = "only the Unix key reader constructs a key")
-)]
 enum HotKey {
     /// `r`: apply the cheapest reload the strategy offers.
     Reload,
@@ -888,7 +988,6 @@ enum HotKey {
 
 impl HotKey {
     /// The key bound to each action; anything else is ignored.
-    #[cfg(unix)]
     fn from_byte(byte: u8) -> Option<Self> {
         match byte {
             b'r' => Some(Self::Reload),
@@ -1043,8 +1142,8 @@ trait ReloadStrategy {
 /// returns an error — so a failed `flui run` never leaves an orphaned app.
 /// The endpoint goes after it, answering what it still owes `shutting_down`.
 fn dev_loop(strategy: &mut dyn ReloadStrategy, endpoint: Option<RunEndpoint>) -> CliResult<()> {
-    let interrupted = install_interrupt_flag();
-    let keys = KeyReader::start();
+    let interrupted = crate::interrupt::listen();
+    let keys = KeyReader::start(HotKey::from_byte);
 
     ui::step("Building project...")?;
     let mut child = None;
@@ -1082,7 +1181,7 @@ fn dev_loop(strategy: &mut dyn ReloadStrategy, endpoint: Option<RunEndpoint>) ->
 /// What the loop waits on.
 struct Sources<'a> {
     interrupted: &'a AtomicBool,
-    keys: Option<&'a KeyReader>,
+    keys: Option<&'a KeyReader<HotKey>>,
     watcher: &'a SourceWatcher,
     endpoint: Option<&'a RunEndpoint>,
 }
@@ -1115,7 +1214,8 @@ fn drive(
             }
             LoopEvent::Changed(paths) => {
                 log_changed_paths(&paths);
-                ui::emit("run.change", &serde_json::json!({ "paths": paths }));
+                let texts: Vec<String> = paths.iter().map(|path| ui::path(path)).collect();
+                ui::emit("run.change", &serde_json::json!({ "paths": texts }));
                 report_reload(
                     strategy.on_change(&paths, child)?,
                     &Cause::Saved(&paths),
@@ -1145,7 +1245,14 @@ fn drive(
                         strategy.restart(child)?
                     }
                 };
-                request.answer(&report_reload(reloaded, &Cause::Requested, started));
+                let is_cut_off = matches!(reloaded.outcome, Reloaded::Failed(_))
+                    && crate::interrupt::is_ending();
+                let report = report_reload(reloaded, &Cause::Requested, started);
+                // A build the end of the run cut off says nothing of the sources: the call is let go, and its
+                // client is told that the run ended.
+                if !is_cut_off {
+                    request.answer(&report);
+                }
             }
             LoopEvent::Key(HotKey::Clear) => {
                 let _ = console::Term::stderr().clear_screen();
@@ -1249,7 +1356,8 @@ fn start_watcher(paths: Vec<(PathBuf, bool)>) -> CliResult<SourceWatcher> {
         ui::info(format!("Watching {}", style(path.display()).dim()))?;
         watched.push(path);
     }
-    ui::emit("run.watch", &serde_json::json!({ "paths": watched }));
+    let texts: Vec<String> = watched.iter().map(|path| ui::path(path)).collect();
+    ui::emit("run.watch", &serde_json::json!({ "paths": texts }));
     Ok(watcher)
 }
 
@@ -1267,169 +1375,6 @@ fn print_key_legend(strategy: &dyn ReloadStrategy) -> CliResult<()> {
         ),
     )?;
     Ok(())
-}
-
-/// The process-wide "Ctrl-C was pressed" flag.
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
-/// Ctrl-C sets [`INTERRUPTED`] instead of killing the CLI outright: the app
-/// must be stopped and reported first, or a recording ended. The listener is
-/// installed once per process; a later caller reuses it.
-pub(crate) fn install_interrupt_flag() -> &'static AtomicBool {
-    static INSTALL: Once = Once::new();
-    INSTALL.call_once(|| {
-        // A tiny current-thread runtime on its own thread hosts the async
-        // signal listener; the loop itself stays synchronous.
-        std::thread::Builder::new()
-            .name("flui-ctrl-c".into())
-            .spawn(|| {
-                // `enable_all`, not `enable_io`: on Unix the signal driver
-                // rides on the I/O driver, but on Windows `ctrl_c` uses the
-                // console handler and tokio's `signal` feature does not even
-                // expose `enable_io` there.
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    let _ = crate::ui::warning(
-                        "could not start the Ctrl-C listener; default handling applies".to_string(),
-                    );
-                    return;
-                };
-                runtime.block_on(async {
-                    while tokio::signal::ctrl_c().await.is_ok() {
-                        INTERRUPTED.store(true, Ordering::SeqCst);
-                    }
-                });
-            })
-            .ok();
-    });
-    &INTERRUPTED
-}
-
-// ============================================================================
-// Hot-keys
-// ============================================================================
-
-/// Single-key input for the dev loop.
-///
-/// Owns the terminal mode for the whole session: canonical mode and echo are
-/// switched off once at start and restored exactly once when the reader is
-/// dropped, on every exit path. Signals (`ISIG`) stay enabled, so Ctrl-C is
-/// still a real SIGINT — delivered to the CLI *and* the app in the same
-/// process group — and the interrupt flag, not a key, reports it. Reads use
-/// a 100 ms timeout (`VMIN=0`, `VTIME=1`) so the reader thread notices the
-/// stop flag and can be joined before the mode is restored; a reader stuck
-/// in a blocking read was how a previous version left the shell in raw mode.
-///
-/// Only Unix terminals are supported; elsewhere hot-keys are simply absent
-/// and the legend is not printed.
-struct KeyReader {
-    rx: mpsc::Receiver<HotKey>,
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    /// Held for its `Drop`: restores the terminal after the thread is joined.
-    #[cfg(unix)]
-    _mode: raw_mode::Guard,
-}
-
-impl KeyReader {
-    /// Start reading keys, or `None` when the session is not interactive
-    /// (CI, pipes, `--json`, `--non-interactive`) or the platform has no
-    /// raw-mode support.
-    fn start() -> Option<Self> {
-        if !ui::is_interactive() {
-            return None;
-        }
-        #[cfg(unix)]
-        {
-            let mode = raw_mode::Guard::enter().ok()?;
-            let stop = Arc::new(AtomicBool::new(false));
-            let (tx, rx) = mpsc::channel();
-            let thread_stop = Arc::clone(&stop);
-            let thread = std::thread::Builder::new()
-                .name("flui-keys".into())
-                .spawn(move || {
-                    // A `None` is the read timeout: loop around and re-check
-                    // the stop flag.
-                    while !thread_stop.load(Ordering::SeqCst) {
-                        if let Some(key) = raw_mode::read_byte().and_then(HotKey::from_byte)
-                            && tx.send(key).is_err()
-                        {
-                            return;
-                        }
-                    }
-                })
-                .ok()?;
-            Some(Self {
-                rx,
-                stop,
-                thread: Some(thread),
-                _mode: mode,
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            None
-        }
-    }
-
-    fn try_recv(&self) -> Option<HotKey> {
-        self.rx.try_recv().ok()
-    }
-}
-
-impl Drop for KeyReader {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        // `self._mode` drops after this and restores the terminal.
-    }
-}
-
-#[cfg(unix)]
-mod raw_mode {
-    //! Minimal terminal-mode handling for the hot-key reader (see
-    //! [`super::KeyReader`]), through `rustix`'s safe termios wrappers.
-
-    use rustix::termios::{LocalModes, OptionalActions, SpecialCodeIndex, Termios};
-    use std::io;
-
-    /// Restores the original terminal attributes on drop.
-    pub(super) struct Guard {
-        original: Termios,
-    }
-
-    impl Guard {
-        /// Switch stdin to non-canonical, no-echo mode with 100 ms reads.
-        pub(super) fn enter() -> io::Result<Self> {
-            let stdin = io::stdin();
-            let original = rustix::termios::tcgetattr(&stdin)?;
-            let mut raw = original.clone();
-            raw.local_modes &= !(LocalModes::ICANON | LocalModes::ECHO);
-            raw.special_codes[SpecialCodeIndex::VMIN] = 0;
-            raw.special_codes[SpecialCodeIndex::VTIME] = 1;
-            rustix::termios::tcsetattr(&stdin, OptionalActions::Now, &raw)?;
-            Ok(Self { original })
-        }
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let _ = rustix::termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.original);
-        }
-    }
-
-    /// Read one byte from stdin, or `None` after the `VTIME` timeout.
-    pub(super) fn read_byte() -> Option<u8> {
-        let mut byte = [0u8; 1];
-        match rustix::io::read(io::stdin(), &mut byte) {
-            Ok(1) => Some(byte[0]),
-            _ => None,
-        }
-    }
 }
 
 // ============================================================================
@@ -1481,6 +1426,9 @@ fn report_exit(exited: &mut AppChild, status: ExitStatus) {
 fn stop_child(child: Option<&mut AppChild>) -> bool {
     let Some(child) = child else { return false };
     if let Ok(Some(_)) = child.try_wait() {
+        // It exited since it was last polled: its last lines are forwarded and its record learns
+        // how, within the drain's bound.
+        child.drain_output();
         return false;
     }
     if let Err(e) = child.kill() {
@@ -1498,18 +1446,47 @@ fn describe_exit(status: ExitStatus) -> String {
     )
 }
 
-/// Wrap a build in `run.build.start` / `run.build.done` events and a timing line.
+/// Whose build it is: a run that explores its app for a client builds beside its own reloads, and who reads
+/// the events takes neither for the other.
+#[derive(Debug, Clone)]
+pub(super) enum BuildOf {
+    Run,
+    /// Ended by the word, once nobody waits for it.
+    Exploration(Stop),
+}
+
+impl BuildOf {
+    /// What ends it beside the user.
+    fn stop(&self) -> Stop {
+        match self {
+            Self::Run => Stop::default(),
+            Self::Exploration(stop) => stop.clone(),
+        }
+    }
+}
+
+/// Wrap a build of the run in `run.build.start` / `run.build.done` events and a timing line.
 fn timed_build(build: impl FnOnce() -> bool) -> bool {
-    ui::emit("run.build.start", &serde_json::json!({}));
+    timed_build_of(&BuildOf::Run, build)
+}
+
+/// [`timed_build`] of whoever it is `of`: an exploration's is told by `run.explore.build.*`.
+fn timed_build_of(of: &BuildOf, build: impl FnOnce() -> bool) -> bool {
+    let (start, done, built) = match of {
+        BuildOf::Run => ("run.build.start", "run.build.done", "Built"),
+        BuildOf::Exploration(_) => (
+            "run.explore.build.start",
+            "run.explore.build.done",
+            "Built to explore",
+        ),
+    };
+    ui::emit(start, &serde_json::json!({}));
     let started = Instant::now();
     let ok = build();
     let seconds = started.elapsed().as_secs_f64();
-    ui::emit(
-        "run.build.done",
-        &serde_json::json!({ "ok": ok, "seconds": seconds }),
-    );
+    ui::emit(done, &serde_json::json!({ "ok": ok, "seconds": seconds }));
     if ok {
-        let _ = ui::success(format!("Built in {seconds:.1}s"));
+        let _ = ui::success(format!("{built} in {seconds:.1}s"));
     }
     ok
 }
@@ -1526,28 +1503,76 @@ fn announce_started(child: &AppChild, what: &str) {
 /// - In `--json` mode both of the app's output streams are piped and
 ///   forwarded line by line as `run.app.log {stream, line}`, so the machine
 ///   stream on stdout stays one object per line and nothing the app says is
-///   lost to a human-only channel. In human mode both are inherited.
-fn spawn_child(mut cmd: Command, context: &str) -> CliResult<AppChild> {
+///   lost to a human-only channel. In human mode both are inherited, except a
+///   standard error the run keeps for `app.process`, which is piped and written
+///   on as it arrives ([`app_output`]).
+/// - With `processes`, the new process becomes the current one there: its
+///   standard error's lines and, once it is reaped, its exit.
+fn spawn_child(
+    mut cmd: Command,
+    context: &str,
+    processes: Option<&AppProcesses>,
+) -> CliResult<AppChild> {
+    let json = ui::is_json();
     cmd.stdin(Stdio::null());
-    if ui::is_json() {
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
+    cmd.stdout(if json {
+        Stdio::piped()
     } else {
-        cmd.stdout(Stdio::inherit());
-        cmd.stderr(Stdio::inherit());
-    }
+        Stdio::inherit()
+    });
+    cmd.stderr(if json || processes.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::inherit()
+    });
     let mut process = cmd.spawn().context(context)?;
+    let record = processes.map(AppProcesses::started);
     let mut forwarders = Vec::new();
     if let Some(stdout) = process.stdout.take() {
-        forwarders.extend(forward_app_stream("stdout", stdout));
+        let sinks = app_output::Sinks { json, record: None };
+        forwarders.extend(app_output::forward("stdout", stdout, sinks));
     }
     if let Some(stderr) = process.stderr.take() {
-        forwarders.extend(forward_app_stream("stderr", stderr));
+        let sinks = app_output::Sinks {
+            json,
+            record: record.clone(),
+        };
+        forwarders.extend(app_output::forward("stderr", stderr, sinks));
+    }
+    let process = Arc::new(CrossThreadMutex::new(process));
+    if let Some(record) = &record {
+        watch_exit(Arc::clone(&process), record.clone());
     }
     Ok(AppChild {
         process,
         forwarders,
+        record,
     })
+}
+
+/// How often [`watch_exit`] asks whether the app has exited.
+const EXIT_POLL: Duration = Duration::from_millis(50);
+
+/// Records the app's exit in `record` as soon as it happens, on a thread of its own: the run's
+/// loop reaps the app only between its own steps, and a build can hold it for minutes while
+/// `app.process` is asked how the app is doing. The thread asks without blocking, so the loop
+/// can still kill or reap the process; it ends with the process, or with the run.
+fn watch_exit(process: Arc<CrossThreadMutex<Child>>, record: ProcessRecord) {
+    let watcher = std::thread::Builder::new()
+        .name("flui-app-exit".to_owned())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(EXIT_POLL);
+                let reaped = process.lock().try_wait();
+                match reaped {
+                    Ok(Some(status)) => break record.exited(status, Instant::now()),
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+    // Without the thread the loop's reap still records the exit (`AppChild::drain_output`).
+    drop(watcher);
 }
 
 /// How long [`AppChild::drain_output`] waits for the forwarders to reach the
@@ -1562,30 +1587,39 @@ const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// so a reap alone says nothing about whether its last lines were forwarded:
 /// [`Self::drain_output`] is what orders them before `run.app.exit`.
 struct AppChild {
-    process: Child,
+    /// Shared with the thread that watches it exit for `app.process` ([`watch_exit`]).
+    process: Arc<CrossThreadMutex<Child>>,
     forwarders: Vec<std::thread::JoinHandle<()>>,
+    /// Where the run keeps this process's state for `app.process`, when it keeps one.
+    record: Option<ProcessRecord>,
 }
 
 impl AppChild {
     /// Wait, at most [`OUTPUT_DRAIN_TIMEOUT`], until every forwarder has
-    /// emitted the last line of its stream. Call it after the process is
-    /// reaped and before reporting that it exited.
+    /// emitted the last line of its stream, then record the exit of a process
+    /// that was reaped. Call it after the process is reaped and before
+    /// reporting that it exited.
     fn drain_output(&mut self) {
         drain_forwarders(&mut self.forwarders, OUTPUT_DRAIN_TIMEOUT);
+        // `try_wait` answers a reaped process's status again.
+        if let (Some(record), Ok(Some(status))) = (&self.record, self.try_wait()) {
+            record.exited(status, Instant::now());
+        }
     }
-}
 
-impl std::ops::Deref for AppChild {
-    type Target = Child;
-
-    fn deref(&self) -> &Child {
-        &self.process
+    /// The process's exit status, once it has exited; see [`Child::try_wait`].
+    fn try_wait(&self) -> std::io::Result<Option<ExitStatus>> {
+        self.process.lock().try_wait()
     }
-}
 
-impl std::ops::DerefMut for AppChild {
-    fn deref_mut(&mut self) -> &mut Child {
-        &mut self.process
+    /// Kills the process; see [`Child::kill`].
+    fn kill(&self) -> std::io::Result<()> {
+        self.process.lock().kill()
+    }
+
+    /// The process's identifier.
+    fn id(&self) -> u32 {
+        self.process.lock().id()
     }
 }
 
@@ -1602,34 +1636,11 @@ fn drain_forwarders(forwarders: &mut Vec<std::thread::JoinHandle<()>>, timeout: 
     }
 }
 
-/// Forward one of the app's output streams as `run.app.log` events.
-///
-/// Returns the forwarding thread, which ends when the stream reaches its end.
-fn forward_app_stream<R: std::io::Read + Send + 'static>(
-    stream: &'static str,
-    reader: R,
-) -> Option<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name(format!("flui-app-{stream}"))
-        .spawn(move || {
-            for line in std::io::BufReader::new(reader).lines() {
-                match line {
-                    Ok(line) => ui::emit(
-                        "run.app.log",
-                        &serde_json::json!({ "stream": stream, "line": line }),
-                    ),
-                    Err(_) => break,
-                }
-            }
-        })
-        .ok()
-}
-
 /// Wait for a child process to exit, with a timeout to prevent infinite blocking.
 ///
 /// If the child does not exit within `timeout`, it is left running. The caller
 /// should have already called `child.kill()` before invoking this.
-fn wait_with_timeout(child: &mut Child, timeout: Duration) {
+fn wait_with_timeout(child: &AppChild, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
@@ -1768,16 +1779,22 @@ impl BrowserSession {
         let (launched, mut link) =
             LaunchedBrowser::start(&executable, dialect, self.options.headless)
                 .map_err(|error| agent_start_error(&self.browser.name, error))?;
-        link.open(&browser::preload(&session.page_launch()), url)
-            .context("open the app in the browser")?;
+        let origin = PageOrigin::of(url).ok_or_else(|| CliError::Unsupported {
+            what: format!("`flui run --agent` for a page at {url}"),
+            reason: "the agent knows its page by an http or https origin".into(),
+        })?;
+        link.open(
+            &browser::preload(&origin, &session.next_run().values()),
+            url,
+        )
+        .context("open the app in the browser")?;
         let agent::Endpoint::Local(endpoint) = &session.credentials().endpoint else {
             return Err(CliError::Unsupported {
                 what: "a page's agent behind a forwarded endpoint".into(),
                 reason: "a page's session serves a local endpoint".into(),
             });
         };
-        session.clear_endpoint();
-        let relay = Relay::start(link, endpoint, session.app_endpoint().to_owned())
+        let relay = Relay::start(link, endpoint, session.app_endpoint().to_owned(), &origin)
             .context("serve the agent's endpoint")?;
         ui::info(format!(
             "Opened {url} in {} for the agent (connect with `flui mcp`)",
@@ -1820,7 +1837,7 @@ impl BrowserSession {
     /// watching.
     fn build(&self) -> CliResult<bool> {
         let (builder, ctx) = self.builder();
-        builder.validate_environment().map_err(environment_error)?;
+        builder.validate_environment()?;
         std::fs::create_dir_all(&ctx.output_dir)?;
         let ok = timed_build(|| {
             let result = self
@@ -1855,47 +1872,6 @@ fn agent_start_error(browser: &str, error: LaunchError) -> CliError {
             reason,
         },
         error => CliError::context(error, format!("start {browser} for the agent")),
-    }
-}
-
-/// A missing tool or target is the environment's fault, not the build's:
-/// exit 3 with the install hint, like `flui doctor` would report it.
-fn environment_error(error: crate::build::error::BuildError) -> CliError {
-    use crate::build::error::BuildError;
-    match error {
-        BuildError::ToolNotFound { tool, install_hint } => CliError::ToolNotFound {
-            tool,
-            suggestion: format!("install with: {install_hint}"),
-        },
-        BuildError::TargetNotInstalled {
-            target,
-            toolchain,
-            install_cmd,
-        } => CliError::ToolNotFound {
-            tool: format!("Rust target {target} in {toolchain}"),
-            suggestion: format!(
-                "install with: {install_cmd}, or build it from source with `[unstable] \
-                 build-std` in .cargo/config.toml and the `rust-src` component"
-            ),
-        },
-        error @ BuildError::BuildStdIgnored { .. } => CliError::ToolNotFound {
-            tool: "a toolchain that builds the target".into(),
-            suggestion: error.to_string(),
-        },
-        BuildError::AndroidPlatformMissing {
-            needed, installed, ..
-        } => CliError::ToolNotFound {
-            tool: format!(
-                "an Android platform at API {needed} or later (installed: {})",
-                crate::build::error::platform_levels(&installed)
-            ),
-            suggestion: format!("install with: sdkmanager \"platforms;android-{needed}\""),
-        },
-        BuildError::EnvVarError { var, reason } => CliError::ToolNotFound {
-            tool: var,
-            suggestion: reason,
-        },
-        other => CliError::Build(other),
     }
 }
 
@@ -1939,7 +1915,7 @@ impl ReloadStrategy for BrowserSession {
         let url = server.url();
         ui::emit(
             "run.web.serve",
-            &serde_json::json!({ "url": url, "dir": server.root() }),
+            &serde_json::json!({ "url": url, "dir": ui::path(server.root()) }),
         );
         ui::success(format!("Serving at {}", style(&url).cyan().underlined()))?;
         self.server = Some(server);
@@ -2116,7 +2092,10 @@ impl AndroidSession {
     /// Environment problems end the session; a compile failure returns
     /// `None` and the loop keeps watching.
     fn build(&self) -> CliResult<Option<PathBuf>> {
-        use crate::build::AndroidBuilder;
+        use crate::build::android::{AndroidBuilder, PackageFormats};
+        // The package takes its languages from `flui.toml` at each build, and
+        // the library must be compiled with the same ones.
+        crate::config::sync_app_env_of_project_at(&self.root)?;
         let native_abis = self.adb_ok(
             &["shell", "getprop", "ro.product.cpu.abilist"],
             Duration::from_secs(10),
@@ -2126,7 +2105,7 @@ impl AndroidSession {
             .trim()
             .split(',')
             .map(str::trim)
-            .find(|abi| matches!(*abi, "arm64-v8a" | "armeabi-v7a" | "x86_64" | "x86"))
+            .find(|abi| crate::build::android::ABIS.contains(abi))
             .ok_or_else(|| CliError::Unsupported {
                 what: format!("Android device {}", self.device.serial),
                 reason: format!("no supported native ABI in {native_abis:?}"),
@@ -2135,17 +2114,16 @@ impl AndroidSession {
             "Android device {}: building native ABI {abi}",
             self.device.serial
         ));
-        let builder = AndroidBuilder::new(&self.root).map_err(environment_error)?;
-        builder
-            .validate_environment(
-                abi,
-                if self.release {
-                    Profile::Release
-                } else {
-                    Profile::Debug
-                },
-            )
-            .map_err(environment_error)?;
+        let builder = AndroidBuilder::new(&self.root)?;
+        builder.validate_environment(
+            &[abi.to_owned()],
+            if self.release {
+                Profile::Release
+            } else {
+                Profile::Debug
+            },
+            PackageFormats::Apk,
+        )?;
         let floors = crate::config::project_floors(&self.root)?;
         let driver_feature = self
             .agent
@@ -2171,8 +2149,11 @@ impl AndroidSession {
                 .runtime
                 .block_on(builder.build_rust(&ctx))
                 .and_then(|artifacts| {
-                    self.runtime
-                        .block_on(builder.build_platform(&ctx, &artifacts))
+                    self.runtime.block_on(builder.build_platform(
+                        &ctx,
+                        &artifacts,
+                        PackageFormats::Apk,
+                    ))
                 });
             match result {
                 Ok(delivered) => {
@@ -2201,9 +2182,10 @@ impl AndroidSession {
         // A previous instance would keep the old library mapped.
         force_stop(self.adb(), &self.package, FORCE_STOP_TIMEOUT);
         let component = format!("{}/{ANDROID_ACTIVITY}", self.package);
+        let launch = self.agent.as_ref().map(Session::next_run);
         let mut start = vec!["shell", "am", "start", "-W", "-n", &component];
-        if let Some(session) = &self.agent {
-            start.extend(session.intent_extras());
+        if let Some(launch) = &launch {
+            start.extend(launch.intent_extras());
         }
         self.adb_ok(&start, Duration::from_secs(60))?;
         let pid = self.wait_for_pid()?;
@@ -2213,7 +2195,7 @@ impl AndroidSession {
         );
         let mut logcat = self.adb();
         logcat.args(["logcat", "--pid", &pid, "-v", "brief"]);
-        let child = spawn_child(logcat, "attach logcat")?;
+        let child = spawn_child(logcat, "attach logcat", None)?;
         announce_started(&child, &format!("{} started (pid {pid})", self.package));
         Ok(child)
     }
@@ -2370,20 +2352,6 @@ impl Outcomes {
     }
 }
 
-/// `path` canonical, or, for a file that is gone, its directory canonical
-/// with its name: the watcher and the placer then name one file one way.
-fn canonical_or_given(path: &Path) -> PathBuf {
-    if let Ok(canonical) = path.canonicalize() {
-        return canonical;
-    }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => parent
-            .canonicalize()
-            .map_or_else(|_| path.to_path_buf(), |parent| parent.join(name)),
-        _ => path.to_path_buf(),
-    }
-}
-
 /// The warning `flui run` prints for the view types a reassemble left on an earlier build's code
 /// (ADR-0394 §4), offering the restart that brings them onto this one; `None` when none is.
 fn describe_behind(behind: &ViewsBehind) -> Option<String> {
@@ -2396,7 +2364,7 @@ fn describe_behind(behind: &ViewsBehind) -> Option<String> {
     };
     Some(format!(
         "These views keep running the code of an earlier build until a restart (R, or a \
-         `flui_reload` at least at `restart`): {views}"
+         `flui drive app reload --at-least restart`): {views}"
     ))
 }
 
@@ -2473,14 +2441,17 @@ struct BuildManifest<'a> {
 }
 
 /// Write the build manifest `manifest`, naming the staged file `load_path` and the version
-/// minted for it. Written whole and renamed into place, so the app never reads half of it.
+/// minted for it. Written whole beside its place and renamed into it, so the app never reads
+/// half of it.
+///
+/// The rename is `std::fs::rename`: on Windows it replaces a file another process has open, as
+/// the app has this one while it reads or stamps it. `tempfile`'s `persist` stops at
+/// `MoveFileExW`, which refuses that with "Access is denied".
 fn write_build_manifest(
     manifest: &Path,
     load_path: &Path,
     version: placement::Version,
 ) -> CliResult<()> {
-    use std::io::Write as _;
-
     let dir = manifest.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir).context("failed to create the build manifest's directory")?;
     let json = serde_json::to_vec(&BuildManifest {
@@ -2489,15 +2460,10 @@ fn write_build_manifest(
         revision: version.revision,
     })
     .context("the staged build's path is not UTF-8")?;
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(dir).context("failed to create the build manifest")?;
-    temporary
-        .write_all(&json)
-        .context("failed to write the build manifest")?;
-    temporary
-        .persist(manifest)
-        .map_err(|failure| failure.error)
-        .with_context(|| format!("failed to write {}", manifest.display()))?;
+    let written = manifest.with_added_extension("next");
+    std::fs::write(&written, json).context("failed to write the build manifest")?;
+    std::fs::rename(&written, manifest)
+        .with_context(|| format!("failed to replace {}", manifest.display()))?;
     Ok(())
 }
 
@@ -2680,10 +2646,7 @@ pub(crate) fn execute_scene(
         "The app loads the plugin only if it installs `flui_hot_reload::ScenePluginHook`          with `AppConfig::dev_reload`",
     )?;
 
-    let builder = AndroidBuilder::new(&workspace_root).map_err(|e| CliError::BuildFailed {
-        platform: "android".to_string(),
-        details: e.to_string(),
-    })?;
+    let builder = AndroidBuilder::new(&workspace_root)?;
 
     let lib_name = "libflui_scene.so";
 
@@ -2692,12 +2655,8 @@ pub(crate) fn execute_scene(
     let start = Instant::now();
 
     let rt = tokio::runtime::Runtime::new()?;
-    let so_path = rt
-        .block_on(builder.build_scene_plugin(target, scene_crate, api_level, release))
-        .map_err(|e| CliError::BuildFailed {
-            platform: "android".to_string(),
-            details: e.to_string(),
-        })?;
+    let so_path =
+        rt.block_on(builder.build_scene_plugin(target, scene_crate, api_level, release))?;
 
     ui::success(format!(
         "Built in {:.2}s: {}",
@@ -2706,11 +2665,7 @@ pub(crate) fn execute_scene(
     ))?;
 
     ui::step(format!("Pushing to {}...", device.name))?;
-    rt.block_on(builder.push_scene_plugin(&adb, &device.serial, &so_path, &package, lib_name))
-        .map_err(|e| CliError::BuildFailed {
-            platform: "android".to_string(),
-            details: e.to_string(),
-        })?;
+    rt.block_on(builder.push_scene_plugin(&adb, &device.serial, &so_path, &package, lib_name))?;
     ui::success("Plugin pushed to device")?;
 
     // Watch scene crate src/ for changes
@@ -2749,7 +2704,7 @@ pub(crate) fn execute_scene(
         .watch(&scene_src, true)
         .map_err(|e| CliError::context(e, "Failed to watch scene crate"))?;
 
-    let interrupted = install_interrupt_flag();
+    let interrupted = crate::interrupt::listen();
     loop {
         let paths = match watcher.recv_timeout(Duration::from_millis(200)) {
             Ok(paths) => paths,
@@ -2800,6 +2755,78 @@ pub(crate) fn execute_scene(
 mod tests {
     use super::env;
 
+    /// Stopping a running app kills it and reaps it before the stop returns; an app that already
+    /// ended is not stopped again.
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_running_app_kills_and_reaps_it() {
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        let mut child = super::spawn_child(command, "sleep starts", None).expect("sleep starts");
+        assert!(
+            super::stop_child(Some(&mut child)),
+            "a running app is stopped"
+        );
+        assert!(
+            matches!(child.try_wait(), Ok(Some(_))),
+            "and reaped before the stop returns"
+        );
+        assert!(!super::stop_child(Some(&mut child)));
+    }
+
+    /// The watcher records the exit of a process that nothing else reaps, as while a rebuild
+    /// runs.
+    #[cfg(unix)]
+    #[test]
+    fn the_exit_watcher_records_a_process_nothing_else_reaps() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        use flui_foundation::sync::CrossThreadMutex;
+
+        use crate::agent::app_process::AppProcesses;
+
+        let child = std::process::Command::new("sh")
+            .args(["-c", "exit 3"])
+            .spawn()
+            .expect("sh starts");
+        let record = AppProcesses::default().started();
+        record.output_closed();
+        super::watch_exit(Arc::new(CrossThreadMutex::new(child)), record.clone());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while record.state(Instant::now()).running {
+            assert!(
+                Instant::now() < deadline,
+                "the watcher never recorded the exit"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(record.state(Instant::now()).code, Some(3));
+    }
+
+    /// Only an app on this machine is a process of the run's own, whose end `app.process` reads.
+    #[test]
+    fn only_an_app_on_this_machine_is_a_process_the_run_watches() {
+        use super::{AndroidDevice, Browser, Target};
+
+        assert!(Target::Host.starts_its_own_process());
+        let others = [
+            Target::IosSimulator("udid".to_owned()),
+            Target::Browser(Browser {
+                id: "chrome".to_owned(),
+                name: "Chrome".to_owned(),
+                launch: std::path::PathBuf::from("chrome"),
+            }),
+            Target::Android(AndroidDevice {
+                serial: "emulator-5554".to_owned(),
+                name: "Pixel".to_owned(),
+            }),
+        ];
+        for target in others {
+            assert!(!target.starts_its_own_process(), "{}", target.label());
+        }
+    }
+
     /// The views a reassemble left behind are named in the order the app gave them, with how many
     /// A watch that ended before the app reported an outcome restarts the process for the
     /// connection's end, and the outcomes are no longer watched: the next build is taken as
@@ -2843,7 +2870,7 @@ mod tests {
             super::describe_behind(&two).as_deref(),
             Some(
                 "These views keep running the code of an earlier build until a restart (R, or a \
-                 `flui_reload` at least at `restart`): \
+                 `flui drive app reload --at-least restart`): \
                  Column<(Text,)>, Row<(Text,)>"
             )
         );
@@ -3050,25 +3077,6 @@ mod tests {
         );
     }
 
-    /// Cargo's dependency information names each file once per line, with a
-    /// space in a name escaped and a Windows path's backslashes kept.
-    #[test]
-    fn dep_info_names_each_file_the_build_read() {
-        let paths: Vec<std::path::PathBuf> = super::dep_info::paths(
-            "/t/libapp.so: /src/lib.rs /src/my\\ assets/a.txt\n\n/src/lib.rs:\n\
-             C:\\t\\app.dll: C:\\src\\lib.rs\n",
-        )
-        .collect();
-        assert_eq!(
-            paths,
-            [
-                std::path::PathBuf::from("/src/lib.rs"),
-                std::path::PathBuf::from("/src/my assets/a.txt"),
-                std::path::PathBuf::from("C:\\src\\lib.rs"),
-            ]
-        );
-    }
-
     /// The env-var names are duplicated from `flui-hot-reload` so the CLI
     /// does not link the framework; this is the only place that proves they
     /// still agree.
@@ -3103,19 +3111,95 @@ mod tests {
         }
     }
 
-    /// `--register-associations` hands the application the variable it
-    /// registers its URL schemes and file types by; without it the variable
-    /// is not set.
-    fn register_associations_sets_the_application_variable() {
-        let variable = |register_associations: bool| {
-            let mut cmd = std::process::Command::new("cargo");
-            super::with_registration(&mut cmd, register_associations);
-            cmd.get_envs()
-                .find(|(name, _)| *name == env::REGISTER_ASSOCIATIONS)
-                .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+    /// The app reads and stamps the manifest while the CLI writes the next one. On Windows a
+    /// plain `MoveFileExW` refuses to replace a file that is open, so the nightly Windows job
+    /// runs this test.
+    #[test]
+    fn a_manifest_an_app_is_reading_is_replaced() {
+        use std::io::Read as _;
+
+        let temp = tempfile::tempdir().expect("fixture dir");
+        let manifest_path = temp.path().join("image.json");
+        let staged = temp.path().join("libapp-image-1.so");
+        let mut placer = super::placement::Placer::new(super::placement::Shapes::default());
+        let mut write = || {
+            let version = placer
+                .stage(placer.place(super::placement::Shapes::default(), &[], None))
+                .expect("a version");
+            super::write_build_manifest(&manifest_path, &staged, version)
         };
-        assert_eq!(variable(true).as_deref(), Some(std::ffi::OsStr::new("1")));
-        assert_eq!(variable(false), None);
+        write().expect("the first manifest is written");
+        let first = std::fs::read(&manifest_path).expect("the first manifest");
+
+        let mut reading = std::fs::File::open(&manifest_path).expect("the app opens it");
+        write().expect("the manifest is replaced while it is open");
+
+        let mut read = Vec::new();
+        reading.read_to_end(&mut read).expect("the app reads on");
+        assert_eq!(read, first, "the open file is still the first manifest");
+        let manifest = flui_hot_reload::BuildManifest::read_file(&manifest_path)
+            .expect("the manifest is readable")
+            .expect("the manifest is where the CLI wrote it");
+        let version = manifest.version().expect("the CLI mints no zero");
+        assert_eq!(version.revision.get(), 2, "the next read is the second one");
+    }
+
+    /// Each thing a run asks of the application is a variable in its environment, and what it was
+    /// not asked is none. The trail is shown beside the filter a person set.
+    fn what_a_run_asks_of_the_application_is_in_its_environment() {
+        use std::ffi::{OsStr, OsString};
+
+        let asked = |asks: super::AppAsks| {
+            let mut cmd = std::process::Command::new("cargo");
+            asks.hand_to(&mut cmd);
+            let envs = cmd.get_envs();
+            envs.map(|(name, value)| (name.to_owned(), value.map(OsStr::to_os_string)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(asked(super::AppAsks::default()), []);
+        let registers = super::AppAsks {
+            register_associations: true,
+            ..super::AppAsks::default()
+        };
+        assert_eq!(
+            asked(registers),
+            [(env::REGISTER_ASSOCIATIONS.into(), Some("1".into()))]
+        );
+        let trail = super::AppAsks {
+            trail: true,
+            ..super::AppAsks::default()
+        };
+        let filter = super::trail_filter(std::env::var_os("RUST_LOG"));
+        assert_eq!(asked(trail), [("RUST_LOG".into(), Some(filter))]);
+
+        let filter = |asked: Option<&str>| super::trail_filter(asked.map(OsString::from));
+        let shown = "info,wgpu=warn,flui.trail=debug,flui.mark=info";
+        assert_eq!(filter(None), shown);
+        assert_eq!(filter(Some("")), shown);
+        assert_eq!(
+            filter(Some("warn,notes=debug")),
+            "warn,notes=debug,flui.trail=debug,flui.mark=info"
+        );
+        // What a person asked of the trail itself stays.
+        assert_eq!(
+            filter(Some("warn, flui.trail=trace")),
+            "warn, flui.trail=trace,flui.mark=info"
+        );
+    }
+
+    /// `--trail` is refused where the build surely prints none of it, and said to be doubtful where a
+    /// profile of the project's own may turn debug assertions off.
+    fn a_trail_no_build_prints_is_told_before_the_build() {
+        assert!(super::trail_unseen(true, None).is_err());
+        assert_eq!(super::trail_unseen(false, None).ok(), Some(None));
+        assert_eq!(super::trail_unseen(false, Some("dev")).ok(), Some(None));
+        for profile in ["bench", "profiling"] {
+            let told = super::trail_unseen(false, Some(profile)).expect("it runs");
+            assert!(
+                told.is_some_and(|why| why.contains("--profile")),
+                "{profile}"
+            );
+        }
     }
 
     /// A desktop run names the project's root, absolute, as the directory the
@@ -3186,8 +3270,12 @@ mod tests {
                 the_image_manifest_is_the_one_flui_hot_reload_reads,
             ),
             (
-                "register associations sets the application variable",
-                register_associations_sets_the_application_variable,
+                "what a run asks of the application is in its environment",
+                what_a_run_asks_of_the_application_is_in_its_environment,
+            ),
+            (
+                "a trail no build prints is told before the build",
+                a_trail_no_build_prints_is_told_before_the_build,
             ),
             (
                 "a desktop run reads assets from the project",
@@ -3259,9 +3347,9 @@ mod tests {
         write("flui-native/src/lib.rs", "");
 
         let host = "x86_64-unknown-linux-gnu";
-        let args = |build: &super::DesktopBuild, agent: Option<&crate::agent::Session>| {
+        let args = |build: &super::DesktopBuild| {
             let mut cargo = std::process::Command::new("cargo");
-            super::with_build(&mut cargo, build, agent);
+            super::with_build(&mut cargo, build);
             cargo
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
@@ -3271,7 +3359,7 @@ mod tests {
         let app_id = selected.package_id().repr.clone();
         let debug = super::desktop_build(&selected, false, None);
         assert_eq!(
-            args(&debug, None),
+            args(&debug),
             ["--package", app_id.as_str(), "--bin", "app"],
             "the run names the binary the check reads"
         );
@@ -3287,7 +3375,7 @@ mod tests {
             "the application that runs is refused for its links: {plain:?}"
         );
         assert_eq!(
-            args(&super::desktop_build(&selected, true, None), None),
+            args(&super::desktop_build(&selected, true, None)),
             [
                 "--package",
                 app_id.as_str(),
@@ -3306,7 +3394,7 @@ mod tests {
         let selected = super::run_selection(&app).expect("the binary cargo runs");
         let agent = super::desktop_build(&selected, true, Some(&session));
         assert_eq!(
-            args(&agent, Some(&session)),
+            args(&agent),
             [
                 "--package",
                 app_id.as_str(),

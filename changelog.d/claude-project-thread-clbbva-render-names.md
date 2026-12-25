@@ -5,7 +5,7 @@
 - `flui_painting::typography::InvalidFontWeight` and `InvalidOpenTypeTag`, `flui_painting::scene3d::SurfaceDepthExceeded` and `flui_painting::TextPreparationPending` are renamed to `FontWeightError`, `OpenTypeTagError`, `SurfaceDepthError` and `TextPreparationPendingError`.
 - `flui_layer::Scene::of_version` and `SceneSnapshot::of_version` are renamed to `from_version`; `flui_layer::NonFinite` and `TextureIdsExhausted` to `NonFiniteError` and `TextureIdsExhaustedError`.
 - `flui_layer::ClipRectLayer::clips`, `ClipRRectLayer::clips`, `ClipSuperellipseLayer::clips`, `ClipPathLayer::clips` and `flui_painting::Clip::clips` are renamed to `is_clipping`.
-- `flui_rendering::protocol::LayoutChildCallback` and `SliverLayoutChildCallback` are removed in favour of `BoxChildLayoutCallback` and `SliverChildLayoutCallback`.
+- `flui_rendering::protocol::LayoutChildCallback` is `BoxChildLayoutCallback`, and `SliverLayoutChildCallback` is removed: a render object lays a sliver child out through its `ctx`.
 - `flui_rendering::PipelineOwner::debug_doing_layout`, `debug_doing_paint`, `debug_doing_semantics` and `debug_doing_any_phase` are renamed to `is_laying_out`, `is_painting`, `is_assembling_semantics` and `is_in_any_phase`.
 - `flui_rendering::virtualization::SpliceOutOfRange`, `storage::ErasedConstraintsMismatch` and `ErasedGeometryMismatch` are renamed to `SpliceOutOfRangeError`, `ErasedConstraintsMismatchError` and `ErasedGeometryMismatchError`.
 - `flui_objects::RenderMetaData` is renamed to `RenderMetadata`, `flui_widgets::MetaData` to `Metadata`, `RenderPhysicalModelBase` to `RenderPhysicalClip` and `RenderSliverFloatingHeaderBase` to `RenderSliverFloatingExtentHeader`.

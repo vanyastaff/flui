@@ -60,8 +60,8 @@ impl IntrinsicWidth {
 }
 
 impl Default for IntrinsicWidth {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
         Self::new()
     }
 }

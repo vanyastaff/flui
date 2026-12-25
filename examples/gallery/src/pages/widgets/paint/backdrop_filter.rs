@@ -1,5 +1,5 @@
 use flui::geometry::Point;
-use flui::painting::paint::{ColorAdjustment, ColorMatrix, ImageFilter};
+use flui::painting::paint::{ColorAdjustment, ColorMatrix, FilterLength, ImageFilter, UnitAmount};
 use flui::painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration};
 use flui::prelude::*;
 
@@ -7,6 +7,11 @@ use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
 shows!(BackdropFilter, BackdropGroup);
+
+/// The sigma or the radius of most filters here.
+const FOUR: FilterLength = FilterLength::new(4.0);
+
+const EIGHT: FilterLength = FilterLength::new(8.0);
 
 /// A filter as code writes it.
 type Filter = fn() -> ImageFilter;
@@ -48,17 +53,18 @@ fn over_stripes(filter: BackdropFilter) -> BoxedView {
 
 /// A filter of each kind, one color adjustment standing for the nine.
 const FILTERS: [(&str, Filter); 8] = [
-    ("ImageFilter::blur(4.0)", || ImageFilter::blur(4.0)),
-    ("ImageFilter::blur_directional(8.0, 0.0)", || {
-        ImageFilter::blur_directional(8.0, 0.0)
-    }),
-    ("ImageFilter::dilate(4.0)", || ImageFilter::dilate(4.0)),
-    ("ImageFilter::erode(4.0)", || ImageFilter::erode(4.0)),
+    ("ImageFilter::blur(FOUR)", || ImageFilter::blur(FOUR)),
+    (
+        "ImageFilter::blur_directional(EIGHT, FilterLength::ZERO)",
+        || ImageFilter::blur_directional(EIGHT, FilterLength::ZERO),
+    ),
+    ("ImageFilter::dilate(FOUR)", || ImageFilter::dilate(FOUR)),
+    ("ImageFilter::erode(FOUR)", || ImageFilter::erode(FOUR)),
     ("ImageFilter::matrix(ColorMatrix::grayscale())", || {
         ImageFilter::matrix(ColorMatrix::grayscale())
     }),
-    ("ImageFilter::color_adjust(Invert(1.0))", || {
-        ImageFilter::color_adjust(ColorAdjustment::Invert(1.0))
+    ("ImageFilter::color_adjust(Invert(UnitAmount::ONE))", || {
+        ImageFilter::color_adjust(ColorAdjustment::Invert(UnitAmount::ONE))
     }),
     ("ImageFilter::try_magnify(center, 2.0)", || {
         ImageFilter::try_magnify(Point::new(48.0, 24.0), 2.0)
@@ -66,7 +72,7 @@ const FILTERS: [(&str, Filter); 8] = [
     }),
     ("ImageFilter::Compose([blur, grayscale])", || {
         ImageFilter::Compose(vec![
-            ImageFilter::blur(4.0),
+            ImageFilter::blur(FOUR),
             ImageFilter::matrix(ColorMatrix::grayscale()),
         ])
     }),
@@ -93,7 +99,7 @@ pub(super) const PAGE: Page = Page {
                     264.0,
                     &[(".enabled(true)", true), (".enabled(false)", false)],
                     |enabled| {
-                        over_stripes(BackdropFilter::new(ImageFilter::blur(4.0)).enabled(enabled))
+                        over_stripes(BackdropFilter::new(ImageFilter::blur(FOUR)).enabled(enabled))
                     },
                 )
             },
@@ -102,7 +108,9 @@ pub(super) const PAGE: Page = Page {
             name: "Every blend mode of a blur of 4 with what is behind it",
             build: || {
                 stage::cases(264.0, &stage::BLEND_MODES, |blend_mode| {
-                    over_stripes(BackdropFilter::new(ImageFilter::blur(4.0)).blend_mode(blend_mode))
+                    over_stripes(
+                        BackdropFilter::new(ImageFilter::blur(FOUR)).blend_mode(blend_mode),
+                    )
                 })
             },
         },
@@ -117,7 +125,7 @@ pub(super) const PAGE: Page = Page {
                     ],
                     |grouped| {
                         let blur = || {
-                            let filter = BackdropFilter::new(ImageFilter::blur(4.0));
+                            let filter = BackdropFilter::new(ImageFilter::blur(FOUR));
                             if grouped { filter.grouped() } else { filter }
                         };
                         let panes = Stack::new((

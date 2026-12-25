@@ -159,7 +159,7 @@ fn launch_refused_by(
     let files = Rc::clone(&heard);
     let settings = crate::app::runner::OpenSettings {
         declarations: Some(flui_view::navigation::OpenDeclarations::new().url_schemes(&["myapp"])),
-        on_open_files: Some(Rc::new(move |opened: &[OpenedFile]| {
+        on_open_files: Some(Rc::new(move |opened: &[OpenedFile], _| {
             files.set(files.get() + opened.len());
         })),
         ..crate::app::runner::OpenSettings::default()
@@ -373,6 +373,15 @@ mod handler_containment {
         assert_held();
     }
 
+    fn window_back_requested() {
+        let routed = Routed::open();
+        routed
+            .routes
+            .route_back_requested(|| panic!("{APPLICATION_PANIC}"));
+        flui_platform::WindowHandler::back_requested(&*routed.routes);
+        assert_held();
+    }
+
     /// An application handler method whose route panics, called the way the
     /// platform calls it.
     fn app_method(set: fn(), call: fn(&dyn AppHandler, &OwnerPlatform)) {
@@ -423,6 +432,57 @@ mod handler_containment {
             || route_wake_deadline(|| panic!("{APPLICATION_PANIC}")),
             |handler, owner| assert_eq!(handler.wake_deadline(owner), None),
         );
+    }
+
+    fn app_turn_deadline() {
+        app_method(
+            || super::super::route_turn_deadline(|| panic!("{APPLICATION_PANIC}")),
+            |handler, owner| assert_eq!(handler.turn_deadline(owner), None),
+        );
+    }
+
+    fn app_quit_asked() {
+        app_method(
+            || super::super::route_quit_asked(|| panic!("{APPLICATION_PANIC}")),
+            assert_quit_refused,
+        );
+    }
+
+    /// A question that failed quits nothing.
+    fn assert_quit_refused(handler: &dyn AppHandler, owner: &OwnerPlatform) {
+        assert_eq!(
+            handler.quit_asked(owner),
+            flui_native::QuitAnswer::KeepRunning
+        );
+    }
+
+    fn app_opened() {
+        let kept: Rc<RefCell<Option<OwnerPlatform>>> = Rc::default();
+        let settings = crate::app::runner::OpenSettings {
+            on_open_files: Some(Rc::new(|_, _| panic!("{APPLICATION_PANIC}"))),
+            ..crate::app::runner::OpenSettings::default()
+        };
+        let into = Rc::clone(&kept);
+        let handler = crate::app::runner::opening_app_handler(settings, move |owner| {
+            into.replace(Some(owner));
+            Ok(())
+        });
+        run(Rc::clone(&handler)).expect("the run");
+        let owner = kept.take().expect("the bootstrap ran");
+        open_a_file(&*handler, &owner);
+        assert_held();
+    }
+
+    fn open_a_file(handler: &dyn AppHandler, owner: &OwnerPlatform) {
+        use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+
+        let (opened, _) = Opened::bounded(
+            std::iter::empty::<String>(),
+            [OpenedFile::new("/a.note")],
+            OpenTarget::Application,
+            Launch::Running,
+        );
+        handler.opened(owner, opened);
     }
 
     fn app_ready() {
@@ -513,6 +573,10 @@ mod handler_containment {
         );
     }
 
+    fn routing_window_back_requested() {
+        jammed_window_method(|handler| handler.back_requested(), assert_routing_held);
+    }
+
     /// A runner handler whose bootstrap keeps the owner it is handed.
     fn runner_handler(
         kept: &Rc<RefCell<Option<OwnerPlatform>>>,
@@ -571,11 +635,25 @@ mod handler_containment {
         jammed_app_method(|handler, owner| assert_eq!(handler.wake_deadline(owner), None));
     }
 
+    fn routing_app_turn_deadline() {
+        jammed_app_method(|handler, owner| assert_eq!(handler.turn_deadline(owner), None));
+    }
+
+    fn routing_app_quit_asked() {
+        jammed_app_method(assert_quit_refused);
+    }
+
+    fn routing_app_opened() {
+        jammed_app_method(open_a_file);
+    }
+
     /// ADR-0258 §4: application code that panics inside a handler method never
     /// unwinds out of the platform's call (the call point's `or_resume`, which on
     /// Win32, AppKit and UIKit is an abort), nor does a panic of the routing of
-    /// `flui-app` itself. One row per method of `AppHandler` and `WindowHandler`
-    /// for each; a row fails when the panic leaves the method.
+    /// `flui-app` itself. One row for each per method of `AppHandler` and
+    /// `WindowHandler` that a route of the run answers: a session end and a host
+    /// notice go to the UI runtimes, whose dispatch contains each step. A row
+    /// fails when the panic leaves the method.
     #[test]
     fn an_application_panic_never_leaves_a_handler() {
         crate::table_test::run_table(
@@ -586,12 +664,16 @@ mod handler_containment {
                 ("AppHandler::reopen", app_reopen),
                 ("AppHandler::exit_policy", app_exit_policy),
                 ("AppHandler::wake_deadline", app_wake_deadline),
+                ("AppHandler::turn_deadline", app_turn_deadline),
+                ("AppHandler::quit_asked", app_quit_asked),
+                ("AppHandler::opened", app_opened),
                 ("WindowHandler::input", window_input),
                 ("WindowHandler::state_changed", window_state_changed),
                 ("WindowHandler::frame_requested", window_frame_requested),
                 ("WindowHandler::close_requested", window_close_requested),
                 ("WindowHandler::closed", window_closed),
                 ("WindowHandler::surface_changed", window_surface_changed),
+                ("WindowHandler::back_requested", window_back_requested),
                 ("routing: AppHandler::ready", routing_app_ready),
                 (
                     "routing: AppHandler::quit_requested",
@@ -603,6 +685,12 @@ mod handler_containment {
                     "routing: AppHandler::wake_deadline",
                     routing_app_wake_deadline,
                 ),
+                (
+                    "routing: AppHandler::turn_deadline",
+                    routing_app_turn_deadline,
+                ),
+                ("routing: AppHandler::quit_asked", routing_app_quit_asked),
+                ("routing: AppHandler::opened", routing_app_opened),
                 ("routing: WindowHandler::input", routing_window_input),
                 (
                     "routing: WindowHandler::state_changed",
@@ -620,6 +708,10 @@ mod handler_containment {
                 (
                     "routing: WindowHandler::surface_changed",
                     routing_window_surface_changed,
+                ),
+                (
+                    "routing: WindowHandler::back_requested",
+                    routing_window_back_requested,
                 ),
             ],
         );

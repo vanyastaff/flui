@@ -51,13 +51,22 @@ const STYLES: Styles = Styles::styled()
 
 mod agent;
 mod app_id;
+mod app_store;
 mod build;
 mod commands;
+mod compiler_stand_in;
 mod config;
 mod declarations;
+mod dep_info;
 mod dependency_skills;
 mod error;
+mod https;
+mod interrupt;
+mod keys;
+mod languages;
+mod output_lines;
 mod proc;
+mod process_tree;
 mod runner;
 mod serve;
 mod skills;
@@ -78,7 +87,8 @@ mod watch;
 #[command(styles = STYLES)]
 #[command(after_help = "\
 Exit codes:
-  0 success   2 usage   3 environment   4 build/test failed
+  0 success   1 failed or refused   2 usage   3 environment
+  4 build/test failed
   5 device not found   6 not a FLUI project   7 needs a terminal   130 Ctrl-C
 
 Environment:
@@ -226,8 +236,8 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
 
-        /// Serve the app to an AI agent (this desktop, an Android device or a
-        /// browser): starts it with a local endpoint and a launch token (a
+        /// Serve the app to an AI agent (this desktop, an Android device, an iOS
+        /// Simulator or a browser): starts it with a local endpoint and a launch token (a
         /// release build with the `driver` feature), then `flui mcp` connects
         /// to it. In a browser, this command starts the browser and carries
         /// the endpoint to the page
@@ -250,20 +260,47 @@ enum Commands {
         /// `<app>.exe --flui-unregister-associations`
         #[arg(long)]
         register_associations: bool,
+
+        /// Print in the terminal what of the app's code runs, a line for each: the
+        /// handler a click or a key reached, the signals it wrote, the views built
+        /// again. On this desktop, in a build with debug assertions or one with
+        /// `--agent`; it adds `flui.trail=debug` to RUST_LOG. A `flui::mark!` prints
+        /// without it, unless RUST_LOG hides `flui.mark`
+        #[arg(long, conflicts_with = "scene")]
+        trail: bool,
     },
 
     /// Serve a running app to an AI agent over MCP (stdio)
     ///
     /// Start the app with `flui run --agent`; the MCP client launches
-    /// `flui mcp` in the same project. Tools: flui_windows, flui_read,
-    /// flui_locate, flui_act, flui_wait, flui_motion, window_log,
-    /// flui_reload. stdout carries the protocol only.
-    Mcp {
-        /// Session file written by `flui run --agent` (default: the nearest
-        /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
-        #[arg(long, value_name = "FILE")]
-        session: Option<std::path::PathBuf>,
-    },
+    /// `flui mcp` in the same project. The tools are the methods of the agent
+    /// protocol, `window_snapshot` for `window.snapshot`: with no flag those
+    /// that read a window and its log, find and act on elements, wait and
+    /// take a screenshot, and with `--caps control` the reload, the animation
+    /// clock and the app's process too. stdout carries the protocol only.
+    Mcp(commands::mcp::McpArgs),
+
+    /// Call a running app once, from the command line
+    ///
+    /// Each method of the development protocol is a command: `flui drive window
+    /// snapshot` prints the app's accessibility tree, `flui drive element tap
+    /// --name Save` presses a button, `flui drive wait until --appears
+    /// name=Saved` waits for what follows. Start the app with
+    /// `flui run --agent`. Exits 1 when the app refuses the call or a check
+    /// it answers does not hold.
+    Drive(commands::drive::DriveArgs),
+
+    /// Look into a running app in a window of its own
+    ///
+    /// Shows the app's widget, render, layer and semantics trees beside its
+    /// picture: click the picture to select what is there, select a node to
+    /// read its properties and where its widget was made, and go to another
+    /// tree to see the node that belongs to it there. It only reads, so a
+    /// person or an agent goes on using the app, and an app that is started
+    /// again is looked into again. Start the app with `flui run --agent`. The
+    /// first call builds the inspector from the FLUI sources the project
+    /// depends on.
+    Inspect(commands::inspect::InspectArgs),
 
     /// Record a running app's input to a file
     ///
@@ -276,8 +313,8 @@ enum Commands {
         /// Where the recording goes; `-` writes it to stdout
         #[arg(value_name = "FILE")]
         output: std::path::PathBuf,
-        /// The window whose runtime is recorded, as flui_windows names it
-        /// (`w3`); may be left out when the app has one window
+        /// The window whose runtime is recorded, as `flui drive window list`
+        /// names it (`w3@7f2m`); may be left out when the app has one window
         #[arg(long, value_name = "WINDOW")]
         window: Option<String>,
         /// Keep the text rows carry (typed text, input-method strings,
@@ -303,6 +340,12 @@ enum Commands {
         /// Build in release mode (optimized)
         #[arg(short, long)]
         release: bool,
+
+        /// Desktops: run the application's tests and have the compiler optimize the
+        /// application for the way they went (profile-guided optimization). Takes
+        /// about twice as long as `--release` alone
+        #[arg(long, requires = "release", conflicts_with_all = ["universal", "dry_run"])]
+        pgo: bool,
 
         /// Output directory
         #[arg(short, long)]
@@ -331,9 +374,35 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
 
+        /// macOS: have Apple notarise the signed .app, so that a downloaded copy
+        /// opens, with the API key [app_store] in flui.toml names
+        #[arg(long)]
+        notarize: bool,
+
         /// Windows: package the application as MSIX, its identity from flui.toml
         #[arg(long)]
         msix: bool,
+
+        /// iOS: also make the archive (.ipa) App Store Connect and TestFlight take
+        #[arg(long)]
+        ipa: bool,
+
+        /// Linux: also make an AppImage, one executable file, with `appimagetool`
+        #[arg(long)]
+        appimage: bool,
+
+        /// Linux: also make a Flatpak bundle, with `flatpak`
+        #[arg(long)]
+        flatpak: bool,
+
+        /// Android: also make an app bundle (.aab), the form Google Play takes,
+        /// signed with the APK's key
+        #[arg(long)]
+        aab: bool,
+
+        /// Android: build for this ABI (repeat for several) [default: arm64-v8a]
+        #[arg(long = "abi", value_name = "ABI", value_parser = build::android::ABIS)]
+        abis: Vec<String>,
     },
 
     /// Run tests
@@ -341,11 +410,11 @@ enum Commands {
         /// Test filter
         filter: Option<String>,
 
-        /// Run unit tests only
+        /// Run only the tests inside the library and the binaries
         #[arg(long, conflicts_with = "integration")]
         unit: bool,
 
-        /// Run integration tests only
+        /// Run only the tests in `tests/`
         #[arg(long)]
         integration: bool,
 
@@ -353,13 +422,63 @@ enum Commands {
         #[arg(short, long)]
         release: bool,
 
+        /// Run only the tests that failed when they last ran
+        #[arg(long)]
+        failed: bool,
+
+        /// How many tests run at once; else `--test-threads` after `--`, then `RUST_TEST_THREADS`,
+        /// then the number of hardware threads. One where `--nocapture` shows their output
+        #[arg(short, long, value_name = "N")]
+        jobs: Option<std::num::NonZeroUsize>,
+
+        /// Stop a test that runs longer, and fail it. A documentation example and a program with
+        /// `harness = false` have no limit
+        #[arg(long, value_name = "SECONDS", default_value_t = commands::test::DEFAULT_TIMEOUT_SECS)]
+        timeout: std::num::NonZeroU64,
+
+        /// Run a test that failed again, up to N times; one that then passes is reported
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        retries: u32,
+
+        /// Start no test after the first failure
+        #[arg(long)]
+        fail_fast: bool,
+
+        /// Run one part of the tests, so several machines run all of them: 1/3 is the first of
+        /// three
+        #[arg(long, value_name = "PART/PARTS")]
+        shard: Option<commands::test::Shard>,
+
         /// Write the frame capture of every step a scenario tester takes, not only of a failed
         /// one, under the commit's capture root. Needs a filter: a capture of a large tree costs
         /// tens of milliseconds
         #[arg(long, requires = "filter")]
         capture: bool,
 
-        /// Extra arguments for the test harness (after `--`)
+        /// Go on after the run: each save runs the tests it reaches, and a save of a source ends the
+        /// run it overtakes
+        #[arg(short, long, conflicts_with_all = ["failed", "shard", "junit"])]
+        watch: bool,
+
+        /// Write the run to this file as JUnit's XML, which CI services read
+        #[arg(long, value_name = "FILE")]
+        junit: Option<std::path::PathBuf>,
+
+        /// Tell which lines of the app the tests did not run, and write how often each ran to this
+        /// file in the format of `lcov`, else to `flui-coverage/lcov.info` in cargo's directory.
+        /// Needs the toolchain's `llvm-tools`
+        #[arg(
+            long,
+            value_name = "FILE",
+            num_args = 0..=1,
+            default_missing_value = "",
+            require_equals = true,
+            conflicts_with = "watch"
+        )]
+        coverage: Option<commands::test::CoverageReport>,
+
+        /// Arguments for the test harness (after `--`), such as `--exact`, `--skip NAME`,
+        /// `--ignored` or `--nocapture`; one it does not know goes to each test's process
         #[arg(last = true)]
         harness_args: Vec<String>,
     },
@@ -462,6 +581,25 @@ enum Commands {
         subcommand: PerfSubcommand,
     },
 
+    /// Upload a built application to its store
+    ///
+    /// `flui upload ios` hands the `.ipa` of `flui build ios --release --ipa`
+    /// to App Store Connect, from any host, with the API key `[app_store]` in
+    /// `flui.toml` names, and waits for App Store Connect to read it.
+    Upload {
+        /// The store's platform
+        #[arg(value_enum)]
+        target: UploadTarget,
+
+        /// The archive (default: the one the last build left)
+        #[arg(value_name = "FILE")]
+        archive: Option<PathBuf>,
+
+        /// Return once the archive is sent, before App Store Connect has read it
+        #[arg(long)]
+        no_wait: bool,
+    },
+
     /// Clean build artifacts
     Clean {
         /// Deep clean (including cargo caches)
@@ -562,8 +700,8 @@ enum PerfSubcommand {
         /// The scenario measured, named as its perf baseline file is
         #[arg(long)]
         scenario: String,
-        /// The window measured, as flui_windows names it (`w3`); may be left
-        /// out when the app has one window
+        /// The window measured, as `flui drive window list` names it (`w3@7f2m`);
+        /// may be left out when the app has one window
         #[arg(long, value_name = "WINDOW")]
         window: Option<String>,
         /// The run's number, which orders the history (a workflow's
@@ -576,6 +714,29 @@ enum PerfSubcommand {
         /// The commit the app was built from
         #[arg(long, default_value = "")]
         commit: String,
+        /// Session file written by `flui run --agent` (default: the nearest
+        /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
+        #[arg(long, value_name = "FILE")]
+        session: Option<std::path::PathBuf>,
+    },
+
+    /// Name the views that build while you use a running app, and what asks for it
+    ///
+    /// Counts from now until Enter or the end of input, as an observer, beside a
+    /// `flui mcp` or a person who drives the app. Prints one line per view type and
+    /// place of creation, the longest to build first: how often it built, how often its
+    /// parent handed it an equal one, the time its own builds took, what asked for them,
+    /// and the field that keeps it from being skipped when its parent builds. A release
+    /// build of the app names no places and no fields. Start the app with
+    /// `flui run --agent`.
+    Views {
+        /// The most views named, 64 at most
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=64))]
+        top: u32,
+        /// The window measured, as `flui drive window list` names it (`w3@7f2m`);
+        /// may be left out when the app has one window
+        #[arg(long, value_name = "WINDOW")]
+        window: Option<String>,
         /// Session file written by `flui run --agent` (default: the nearest
         /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
         #[arg(long, value_name = "FILE")]
@@ -713,6 +874,13 @@ impl Display for Platform {
     }
 }
 
+/// The stores `flui upload` hands an application to, by platform.
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
+enum UploadTarget {
+    /// App Store Connect: the App Store and TestFlight
+    Ios,
+}
+
 /// Build targets for the FLUI application.
 #[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuildTarget {
@@ -808,6 +976,14 @@ fn main() {
         commands::run::image_compile::wrap(std::path::Path::new(&record));
     }
 
+    // `flui test --coverage` and `flui build --pgo` name this program the compiler.
+    compiler_stand_in::stand_in_for_the_compiler();
+
+    // `flui test` names this program the runner of the test programs cargo starts.
+    if let Some(starts) = std::env::var_os(commands::test::COLLECT_VARIABLE) {
+        commands::test::collect(std::path::Path::new(&starts));
+    }
+
     let cli = Cli::parse();
 
     let verbosity = if cli.verbose {
@@ -901,6 +1077,7 @@ fn main() {
             agent,
             no_build_overlay,
             register_associations,
+            trail,
         } => {
             if scene {
                 let scene_crate = scene_crate
@@ -927,13 +1104,20 @@ fn main() {
                         },
                         agent,
                         build_overlay: !no_build_overlay,
-                        register_associations,
+                        asks: commands::run::AppAsks {
+                            register_associations,
+                            trail,
+                        },
                     },
                 )
             }
         }
 
-        Commands::Mcp { session } => commands::mcp::execute(session),
+        Commands::Mcp(args) => commands::mcp::execute(args),
+
+        Commands::Drive(args) => commands::drive::execute(args),
+
+        Commands::Inspect(args) => commands::inspect::execute(&args),
 
         Commands::Record {
             output,
@@ -952,23 +1136,37 @@ fn main() {
         Commands::Build {
             platform,
             release,
+            pgo,
             output,
             universal,
             unit,
             library,
             simulator,
             dry_run,
+            notarize,
             msix,
+            ipa,
+            appimage,
+            flatpak,
+            aab,
+            abis,
         } => commands::build::execute(
             platform,
             commands::build::BuildOptions {
                 release,
+                pgo,
                 universal,
                 library,
                 simulator,
                 unit,
                 dry_run,
+                notarize,
                 msix,
+                ipa,
+                appimage,
+                flatpak,
+                aab,
+                abis,
             },
             output,
         ),
@@ -980,7 +1178,25 @@ fn main() {
             release,
             capture,
             harness_args,
-        } => commands::test::execute(commands::test::TestOptions {
+            failed,
+            jobs,
+            timeout,
+            retries,
+            fail_fast,
+            shard,
+            watch,
+            junit,
+            coverage,
+        } => commands::test::execute(&commands::test::TestOptions {
+            watch,
+            junit,
+            coverage,
+            failed,
+            jobs,
+            timeout_secs: timeout,
+            retries,
+            fail_fast,
+            shard,
             filter,
             unit,
             integration,
@@ -1043,11 +1259,18 @@ fn main() {
             } => commands::perf::execute_record(commands::perf::RecordArgs {
                 output,
                 scenario,
-                window,
+                target: commands::perf::SpanTarget { window, session },
                 run,
                 platform,
                 commit,
+            }),
+            PerfSubcommand::Views {
+                top,
+                window,
                 session,
+            } => commands::perf::execute_views(commands::perf::ViewsArgs {
+                target: commands::perf::SpanTarget { window, session },
+                top,
             }),
             PerfSubcommand::Trend {
                 tonight,
@@ -1061,6 +1284,12 @@ fn main() {
                 github,
             }),
         },
+
+        Commands::Upload {
+            target: UploadTarget::Ios,
+            archive,
+            no_wait,
+        } => commands::upload::execute(archive, no_wait),
 
         Commands::Clean { deep, platform } => commands::clean::execute(deep, platform),
 

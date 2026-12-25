@@ -454,8 +454,8 @@ impl SliverGeometry {
 
     /// The geometry's CONTENT contract, checked separately from
     /// [`validation_error`](Self::validation_error): a violation here means
-    /// a widget broke its sizing contract (e.g. a persistent header's child
-    /// sized below the header's extent), not that the pipeline cannot
+    /// a widget broke its sizing contract (e.g. a sliver takes more from the layout
+    /// than it paints), not that the pipeline cannot
     /// consume the numbers.
     ///
     /// These two rules are not commit-time rejections — a release build

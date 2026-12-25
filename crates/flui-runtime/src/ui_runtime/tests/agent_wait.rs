@@ -4,15 +4,25 @@
 
 use std::time::Duration;
 
-use flui_foundation::ManualClock;
+use flui_foundation::{ManualClock, MonotonicClock as _};
+use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
+use flui_platform::{EventTime, PlatformInput};
 use flui_protocol::method;
 use flui_protocol::{
-    error::ErrorCode, error::HandleKind, error::Retry, locator::Locator, tree::WindowId,
-    wait::ClearedBy, wait::Condition, wait::SettleScope, wait::UnsettledReason, wait::WaitEnd,
-    wait::WaitOutcome, wait::WaitParams, wire::ActionName,
+    error::ErrorCode,
+    error::HandleKind,
+    error::Retry,
+    events::EventFilter,
+    events::EventName,
+    input::{InputCount, InputKind, TapParams},
+    locator::{Locator, Target},
+    tree::{ElementRef, WindowId},
+    wait::{ClearedBy, Condition, SettleScope, UnsettledReason, WaitEnd, WaitOutcome, WaitParams},
+    wire::ActionName,
 };
 
-use flui_view::dev_agent::{AgentAnswer, AgentWindow};
+use super::LeasedWindow;
+use flui_view::dev_agent::AgentAnswer;
 
 use super::agent_semantics::{act_params, counter, find, frame, read};
 use super::pump_transaction::manual_clock_ui_runtime;
@@ -26,12 +36,12 @@ fn window_id(ui_runtime: &UiRuntime) -> WindowId {
 }
 
 /// A counter on a manual clock, one frame in, and the agent that waits on it.
-fn shown() -> (UiRuntime, ManualClock, AgentWindow, ScriptedSink) {
+fn shown() -> (UiRuntime, ManualClock, LeasedWindow, ScriptedSink) {
     let clock = ManualClock::new();
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -40,7 +50,7 @@ fn shown() -> (UiRuntime, ManualClock, AgentWindow, ScriptedSink) {
 
 fn wait(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     condition: Condition,
     timeout_ms: Option<u64>,
 ) -> AgentAnswer<WaitOutcome> {
@@ -170,7 +180,7 @@ fn a_timeout_names_why_the_window_had_not_settled() {
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     // No frame has run: the attach asked for one.
     let mut reply = wait(
@@ -299,12 +309,69 @@ fn a_wait_nobody_takes_any_more_gives_up_its_place() {
     );
 }
 
+/// A wait the close itself satisfies is: on the window's last event, or on the input that closed
+/// it. One for an element is not, though the element went with its window.
+#[test]
+fn a_wait_ends_satisfied_by_the_close_it_held_out_for() {
+    let closed = || Condition::Event(EventFilter::new(EventName::WindowClosed));
+    let press = || Condition::Input(InputCount::new(InputKind::KeyDown, 1));
+    let rows = [
+        (closed(), true),
+        (press(), true),
+        (Condition::Any(vec![Condition::Frames(5), press()]), true),
+        (Condition::All(vec![closed(), press()]), true),
+        (Condition::All(vec![closed(), Condition::Settled]), false),
+        (Condition::All(vec![closed(), Condition::Frames(5)]), false),
+        (Condition::Gone(Locator::default()), false),
+        (
+            Condition::Input(InputCount::new(InputKind::KeyDown, 2)),
+            false,
+        ),
+    ];
+    for (condition, satisfied) in rows {
+        let mut ui_runtime = UiRuntime::for_test();
+        let second = ui_runtime.install_second_presentation_for_test();
+        let window = ui_runtime
+            .leased_window(second)
+            .expect("the ui_runtime hosts the second presentation");
+        let mut reply = window
+            .call::<method::WaitUntil>(WaitParams::new(window.id(), condition.clone()))
+            .expect("the inbox has room");
+        let _report = ui_runtime.drain_commands();
+        assert!(reply.try_take().is_none(), "{condition:?} is parked");
+        // Keys go to the window that last gained focus.
+        ui_runtime.notify_presentation_focus_gained(second);
+        let escape = KeyEvent::new(
+            KeyState::Down(KeyPress::First),
+            Key::Named(NamedKey::Escape),
+            Code::Escape,
+            EventTime::from_nanos(1),
+        );
+        ui_runtime.enter(|ui_runtime| {
+            ui_runtime.handle_input_addressed(second, PlatformInput::Keyboard(escape))
+        });
+
+        assert!(ui_runtime.close_presentation_entered(second));
+        let answer = reply.try_take().expect("closing answered what it held");
+        match answer {
+            Ok(outcome) => {
+                assert!(satisfied, "{condition:?}: {outcome:?}");
+                assert_eq!(outcome.end, WaitEnd::Satisfied, "{condition:?}");
+            }
+            Err(error) => {
+                assert!(!satisfied, "{condition:?}: {error:?}");
+                assert_eq!(error.code, ErrorCode::Gone, "{condition:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_window_that_closes_first_answers_its_waits_gone() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let mut reply = window
         .call::<method::WaitUntil>(WaitParams::new(window.id(), Condition::Frames(5)))
@@ -354,4 +421,116 @@ fn a_timer_the_window_waits_on_is_named_with_when_it_is_due() {
         ClearedBy::Deadline,
         "a turn at its deadline discharges a timer: {timer:?}"
     );
+}
+
+/// Puts two nodes under one identity in the primary window's tree, which nothing can publish or
+/// read, until its next frame assembles the tree again.
+fn break_tree(ui_runtime: &UiRuntime) {
+    let mut owner = flui_semantics::SemanticsOwner::new(Rc::new(|_| {}));
+    let mut insert = |place: usize| {
+        let authored = flui_foundation::RenderId::new(place);
+        owner.insert(flui_semantics::SemanticsNode::new().with_source_render_id(authored))
+    };
+    let (root, one, twin) = (insert(1), insert(2), insert(2));
+    owner.add_child(root, one);
+    owner.add_child(root, twin);
+    owner.set_root(Some(root));
+    let state = ui_runtime
+        .presentations
+        .get(ui_runtime.presentation_id())
+        .expect("the primary presentation is hosted");
+    state
+        .pipeline()
+        .with_mut(|pipeline| pipeline.set_semantics_owner(Some(owner)));
+}
+
+#[test]
+fn a_wait_outlasts_a_tree_that_cannot_be_read_and_names_it_at_its_deadline() {
+    let (ui_runtime, clock, window, mut sink) = shown();
+    break_tree(&ui_runtime);
+    let mut patient = wait(&ui_runtime, &window, appears("Increment"), Some(5000));
+    let mut brief = wait(&ui_runtime, &window, appears("Increment"), Some(50));
+    let _report = ui_runtime.drain_commands();
+    assert!(patient.try_take().is_none() && brief.try_take().is_none());
+
+    clock.advance(Duration::from_millis(60));
+    let _ = ui_runtime.drain_owner_inbox();
+    let error = brief
+        .try_take()
+        .expect("the wake at the deadline answered")
+        .expect_err("a tree nobody can read is no \"not yet\"");
+    assert_eq!(error.code, ErrorCode::Platform);
+    assert!(error.message.contains("malformed"), "{}", error.message);
+    assert!(patient.try_take().is_none(), "a frame may mend the tree");
+
+    frame(&ui_runtime, &mut sink);
+    let outcome = patient
+        .try_take()
+        .expect("the frame that mended the tree answered")
+        .expect("the wait ran");
+    assert_eq!(outcome.end, WaitEnd::Satisfied);
+}
+
+#[test]
+fn a_lease_that_ends_leaves_no_copy_of_an_idle_windows_tree() {
+    let (ui_runtime, _clock, window, _sink) = shown();
+    let _ = read(&ui_runtime, &window);
+    let keeps = || {
+        let state = ui_runtime
+            .presentations
+            .get(ui_runtime.presentation_id())
+            .expect("the primary presentation is hosted");
+        state.pipeline().with(|pipeline| {
+            let owner = pipeline.semantics_owner();
+            owner.expect("the window drew").keeps_agent_tree()
+        })
+    };
+    assert!(keeps(), "the next read of the agent finds it");
+    drop(window);
+    let _report = ui_runtime.drain_commands();
+    assert!(!keeps());
+}
+
+/// A tap whose target cannot be looked up, for the frame that shows two nodes under one identity,
+/// holds on as a wait does, and lands after the frame that mends the tree. In a window that draws
+/// no such frame it is answered at its deadline, with the tree as the reason.
+#[test]
+fn a_tap_outlasts_a_tree_that_cannot_be_read() {
+    let (ui_runtime, clock, window, mut sink) = shown();
+    let id = ui_runtime.presentation_id();
+    let handle = find(&read(&ui_runtime, &window), "Increment").id;
+    let handle = ElementRef::new(window.id(), handle);
+    for target in [Locator::named("Increment").into(), handle.into()] {
+        break_tree(&ui_runtime);
+        ui_runtime.set_presentation_hidden(id, true);
+        let tap = |timeout_ms| {
+            let mut params = TapParams::new(Target::clone(&target));
+            params.options.timeout_ms = Some(timeout_ms);
+            let asked = window.call::<method::ElementTap>(params);
+            asked.expect("the inbox has room")
+        };
+        let (mut patient, mut brief) = (tap(5000), tap(50));
+        let _report = ui_runtime.drain_commands();
+        assert!(patient.try_take().is_none() && brief.try_take().is_none());
+
+        clock.advance(Duration::from_millis(60));
+        let _ = ui_runtime.drain_owner_inbox();
+        let error = brief
+            .try_take()
+            .expect("the wake at the deadline answered")
+            .expect_err("nothing was tapped");
+        assert!(error.message.contains("malformed"), "{}", error.message);
+
+        ui_runtime.set_presentation_hidden(id, false);
+        let landed = (0..20).find_map(|_| {
+            clock.advance(Duration::from_millis(16));
+            let now = clock.now();
+            let _ = ui_runtime.enter(|ui_runtime| {
+                ui_runtime.drive_frame(now, || {}, || ui_runtime.render_frame(&mut sink))
+            });
+            patient.try_take()
+        });
+        let landed = landed.expect("a frame after the one that mended the tree answered");
+        landed.expect("the tap ran");
+    }
 }

@@ -35,6 +35,23 @@ pub struct OsVersion {
     pub patch: u32,
 }
 
+impl OsVersion {
+    /// The version `release` states: its leading dot-separated numbers (`26.04`,
+    /// `8.1.0`). `None` for one that begins with no number, as a preview's code name
+    /// does.
+    #[cfg(any(target_os = "linux", target_os = "android", test))]
+    pub(crate) fn of_release(release: &str) -> Option<Self> {
+        let mut parts = release
+            .split('.')
+            .map_while(|part| part.trim().parse::<u32>().ok());
+        Some(Self {
+            major: parts.next()?,
+            minor: parts.next().unwrap_or(0),
+            patch: parts.next().unwrap_or(0),
+        })
+    }
+}
+
 impl fmt::Display for OsVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
@@ -62,10 +79,12 @@ pub enum Architecture {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OsInfo {
-    /// The system's name as its maker writes it ("Windows 11", "macOS").
+    /// The system's name as its maker writes it ("Windows 11", "macOS",
+    /// "Fedora Linux").
     pub name: String,
-    /// Its version.
-    pub version: OsVersion,
+    /// Its version, or `None` for a system that states none: a Linux distribution
+    /// that is updated without releases, a preview of Android.
+    pub version: Option<OsVersion>,
     /// The architecture it runs on.
     pub architecture: Architecture,
 }
@@ -73,10 +92,14 @@ pub struct OsInfo {
 impl OsInfo {
     /// `name` at `version` on `architecture`.
     #[must_use]
-    pub fn new(name: impl Into<String>, version: OsVersion, architecture: Architecture) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        version: impl Into<Option<OsVersion>>,
+        architecture: Architecture,
+    ) -> Self {
         Self {
             name: name.into(),
-            version,
+            version: version.into(),
             architecture,
         }
     }
@@ -117,5 +140,33 @@ impl Os {
 impl fmt::Debug for Os {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Os").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OsVersion;
+
+    #[test]
+    fn a_release_states_the_numbers_it_begins_with() {
+        let version = |major, minor, patch| {
+            Some(OsVersion {
+                major,
+                minor,
+                patch,
+            })
+        };
+        for (release, stated) in [
+            ("15", version(15, 0, 0)),
+            ("26.04", version(26, 4, 0)),
+            ("8.1.0", version(8, 1, 0)),
+            ("20261220", version(20_261_220, 0, 0)),
+            ("14.beta", version(14, 0, 0)),
+            ("12L", None),
+            ("VanillaIceCream", None),
+            ("", None),
+        ] {
+            assert_eq!(OsVersion::of_release(release), stated, "{release:?}");
+        }
     }
 }

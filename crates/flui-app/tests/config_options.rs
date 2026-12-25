@@ -9,8 +9,8 @@ use flui_platform::window::os_options::{
 };
 use flui_platform::{
     AppTitleBar, ControlsOffset, DesktopOrigin, DisplayBounds, DisplayDescription, DisplayKey,
-    DisplayRegistry, DisplaySnapshot, InputLatency, SystemControls, WindowExtent, WindowFrame,
-    WindowMode, WindowOptions, WindowPosition, WindowReveal,
+    DisplayRegistry, DisplaySnapshot, IconImage, InputLatency, SystemControls, WindowExtent,
+    WindowFrame, WindowIcon, WindowMode, WindowOptions, WindowPosition, WindowReveal,
 };
 
 fn options(config: &AppConfig) -> WindowOptions {
@@ -19,6 +19,141 @@ fn options(config: &AppConfig) -> WindowOptions {
 
 fn the_title_is_kept() {
     assert_eq!(options(&AppConfig::new().title("Notes")).title, "Notes");
+}
+
+/// The icon reaches the options, and an application without one asks for
+/// none.
+fn the_icon_is_kept() {
+    let icon = WindowIcon::from(IconImage::try_new(1, vec![255; 4]).expect("one pixel"));
+    assert_eq!(
+        options(&AppConfig::new().icon(icon.clone())).icon,
+        Some(icon)
+    );
+    assert_eq!(options(&AppConfig::new()).icon, None);
+}
+
+/// An application kept out of captures opens its windows so; no other asks for
+/// it.
+fn being_kept_out_of_captures_is_kept() {
+    let hidden = AppConfig::new().excluded_from_capture(true);
+    assert!(options(&hidden).excluded_from_capture);
+    assert!(!options(&AppConfig::new()).excluded_from_capture);
+}
+
+/// A GIF of one red pixel at the top left of `width` by `height` transparent
+/// ones.
+#[cfg(feature = "images")]
+fn one_red_pixel(width: u16, height: u16) -> Vec<u8> {
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend(width.to_le_bytes());
+    gif.extend(height.to_le_bytes());
+    // Two colours, red and black, then a frame of one pixel of the first.
+    gif.extend([0x80, 0, 0, 255, 0, 0, 0, 0, 0]);
+    gif.extend([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B]);
+    gif
+}
+
+/// A square image file is an icon of one picture, at most as large as one may
+/// be; another shape and bytes that are no image say what they are.
+#[cfg(feature = "images")]
+#[test]
+fn an_image_file_is_an_icon_of_one_picture() {
+    use flui_app::{WindowIconDecodeError, decode_window_icon};
+
+    let pixel = decode_window_icon(&one_red_pixel(1, 1)).expect("a square image");
+    assert_eq!(
+        pixel,
+        WindowIcon::from(IconImage::try_new(1, vec![255, 0, 0, 255]).expect("one pixel"))
+    );
+
+    let large = decode_window_icon(&one_red_pixel(2048, 2048)).expect("a square image");
+    assert_eq!(sides(&large), [IconImage::MAX_SIDE]);
+
+    assert_eq!(
+        decode_window_icon(&one_red_pixel(2048, 1500)),
+        Err(WindowIconDecodeError::NotSquare {
+            width: 2048,
+            height: 1500
+        }),
+        "both sides above the largest, so equal once reduced"
+    );
+    let broken = decode_window_icon(b"no image");
+    assert!(
+        matches!(broken, Err(WindowIconDecodeError::Decode(_))),
+        "{broken:?}"
+    );
+}
+
+/// The sides of the pictures an icon was given, the smallest first.
+#[cfg(feature = "images")]
+fn sides(icon: &WindowIcon) -> Vec<u16> {
+    icon.images().iter().map(IconImage::side).collect()
+}
+
+/// An `.ico` file is an icon of the pictures drawn for it, one of each size.
+#[cfg(feature = "images")]
+#[test]
+fn an_ico_file_is_an_icon_of_its_pictures() {
+    use flui_app::decode_window_icon;
+
+    let flui = include_bytes!("../../../assets/brand/flui.ico");
+    let icon = decode_window_icon(flui).expect("FLUI's icon");
+    assert_eq!(sides(&icon), [16, 24, 32, 48, 64, 128, 256]);
+
+    // The small and the large picture of that file, in one of the test's own.
+    let (small, large) = (&flui[118..][..599], &flui[15188..][..14521]);
+    let both = decode_window_icon(&ico(&[large, small])).expect("two pictures");
+    assert_eq!(both.images(), [icon.at_side(16), icon.at_side(256)]);
+
+    let bitmap = [40; 64];
+    let mixed = decode_window_icon(&ico(&[&bitmap, large])).expect("one picture is a PNG");
+    assert_eq!(sides(&mixed), [256], "a bitmap is left out");
+
+    let named_twice = decode_window_icon(&ico(&[small, small])).expect("one picture");
+    assert_eq!(sides(&named_twice), [16]);
+}
+
+/// An `.ico` file without a picture this build reads, and one cut short
+/// anywhere, say so.
+#[cfg(feature = "images")]
+#[test]
+fn an_ico_file_without_its_pictures_is_refused() {
+    use flui_app::{WindowIconDecodeError, decode_window_icon};
+
+    let bitmaps = ico(&[&[40; 64], &[40; 32]]);
+    assert_eq!(
+        decode_window_icon(&bitmaps),
+        Err(WindowIconDecodeError::NoPng)
+    );
+    assert_eq!(
+        decode_window_icon(&ico(&[])),
+        Err(WindowIconDecodeError::NoPng)
+    );
+    // Past the signature: inside the count, the directory and the pictures.
+    for length in 4..bitmaps.len() {
+        assert_eq!(
+            decode_window_icon(&bitmaps[..length]),
+            Err(WindowIconDecodeError::Truncated),
+            "the first {length} bytes"
+        );
+    }
+}
+
+/// An `.ico` file of `pictures`, whose sizes the directory leaves unsaid.
+#[cfg(feature = "images")]
+fn ico(pictures: &[&[u8]]) -> Vec<u8> {
+    let mut file = vec![0, 0, 1, 0];
+    file.extend(u16::try_from(pictures.len()).expect("few").to_le_bytes());
+    let mut offset = 6 + 16 * pictures.len();
+    for picture in pictures {
+        file.extend([0; 8]);
+        for number in [picture.len(), offset] {
+            file.extend(u32::try_from(number).expect("small").to_le_bytes());
+        }
+        offset += picture.len();
+    }
+    file.extend(pictures.concat());
+    file
 }
 
 fn the_size_is_kept() {
@@ -158,6 +293,11 @@ fn config_to_options_keeps_every_field() {
         "config_to_options_keeps_every_field",
         &[
             ("the_title_is_kept", the_title_is_kept as fn()),
+            ("the_icon_is_kept", the_icon_is_kept as fn()),
+            (
+                "being_kept_out_of_captures_is_kept",
+                being_kept_out_of_captures_is_kept as fn(),
+            ),
             ("the_size_is_kept", the_size_is_kept as fn()),
             ("the_limits_are_kept", the_limits_are_kept as fn()),
             ("the_frame_flags_are_kept", the_frame_flags_are_kept as fn()),

@@ -12,9 +12,13 @@ use flui_painting::text_boundaries::{
     is_grapheme_boundary, next_grapheme_boundary, next_word_start, previous_grapheme_boundary,
     previous_word_start,
 };
+use flui_painting::typography::{TextAffinity, TextPosition};
 
 use flui_foundation::{ChangeNotifier, Listenable};
-use flui_interaction::text_input::{EditGeneration, committed_text};
+use flui_interaction::text_input::EditGeneration;
+
+use super::edit_history::EditHistory;
+use super::shared_text::SharedText;
 
 // ============================================================================
 // ControllerInner
@@ -42,6 +46,12 @@ pub(super) struct Selection {
     pub(super) anchor: usize,
     /// Where the caret is. The end a further extension moves.
     pub(super) caret: usize,
+    /// Which side of a soft wrap the caret is painted on when both its lines
+    /// share its offset. Upstream only where the layout answered the place (a
+    /// tap past the end of a wrapped line, End, a step between lines): an edit
+    /// or any other move leaves the caret downstream, at the start of the text
+    /// that follows it.
+    pub(super) affinity: TextAffinity,
 }
 
 impl ControllerInner {
@@ -56,8 +66,34 @@ impl ControllerInner {
         if range.is_empty() {
             return self.selection.caret;
         }
-        self.text.drain(range.clone());
+        self.text.replace(range.clone(), "");
         range.start
+    }
+
+    /// Puts `with` where `range` stands, the caret after it. False when that changes nothing.
+    fn replace(&mut self, range: Range<usize>, with: &str) -> bool {
+        if range.is_empty() && with.is_empty() {
+            return false;
+        }
+        let caret = range.start + with.len();
+        self.text.replace(range, with);
+        self.selection = Selection::collapsed(clamp_to_grapheme_boundary(&self.text, caret));
+        self.composing = None;
+        true
+    }
+
+    /// A caret at `to`, moved onto a character's boundary. Its affinity holds
+    /// for the offset it was answered for only.
+    fn caret_at(&self, to: TextPosition) -> Selection {
+        let offset = clamp_to_grapheme_boundary(&self.text, to.offset);
+        Selection {
+            affinity: if offset == to.offset {
+                to.affinity
+            } else {
+                TextAffinity::Downstream
+            },
+            ..Selection::collapsed(offset)
+        }
     }
 }
 
@@ -67,6 +103,7 @@ impl Selection {
         Self {
             anchor: offset,
             caret: offset,
+            affinity: TextAffinity::Downstream,
         }
     }
 
@@ -104,7 +141,7 @@ impl Selection {
 /// [`TextEditingController::write_session`]: a platform session applies
 /// its edits in one write and notifies once.
 pub(super) struct ControllerInner {
-    pub(super) text: String,
+    pub(super) text: SharedText,
     /// The selection, of which the caret is the collapsed case — see
     /// [`Selection`].
     pub(super) selection: Selection,
@@ -122,12 +159,44 @@ pub(super) struct ControllerInner {
     /// application edit or silently by a session or a key handler: a reader
     /// that saw this value and sees it again has nothing to diff.
     pub(super) revision: u64,
+    /// What undo and redo put back.
+    history: EditHistory,
+}
+
+impl ControllerInner {
+    /// Runs `write`, which stores an edit, a move or a session's result, between what the history
+    /// has to hear of it: what was selected before, and the committed text after. A composition
+    /// is not told until it ends.
+    fn written<R>(&mut self, write: impl FnOnce(&mut Self) -> R) -> R {
+        if self.composing.is_none() {
+            self.history.selected(self.selection);
+        }
+        let result = write(self);
+        if self.composing.is_none() {
+            self.history.committed(&self.text, self.selection);
+        }
+        result
+    }
+
+    /// Takes the text to where `step` takes the history; false without a step, and while an input
+    /// method composes, whose text no step knows.
+    fn travel(&mut self, step: fn(&mut EditHistory) -> Option<Selection>) -> bool {
+        if self.composing.is_some() {
+            return false;
+        }
+        let Some(selection) = step(&mut self.history) else {
+            return false;
+        };
+        self.text = self.history.text();
+        self.selection = selection;
+        true
+    }
 }
 
 /// A platform session's result, which
 /// [`TextEditingController::write_session`] stores in one write.
 pub(super) struct SessionWrite {
-    pub(super) text: String,
+    pub(super) text: SharedText,
     pub(super) selection: Selection,
     pub(super) composing: Option<ComposingState>,
 }
@@ -214,16 +283,11 @@ pub(super) struct ComposingState {
 /// cancellation — always drops the whole internal composing state, so the
 /// hidden-caret flag can never outlive the composition it describes.
 ///
-/// # DEFERRED (v1)
+/// # Not supported
 ///
-/// The following behaviors are absent in v1 and must not be faked:
-/// - **Multi-tap and shift-click selection**: a selection is tracked,
-///   rendered, honoured by every edit, produced by a tap or a drag on the
-///   field, and extended from the keyboard with Shift. Double-tap word
-///   selection has since landed (`EditableTextState::wrap_double_tap_word_select`,
-///   `flui-widgets`). Still absent: shift-click extension and triple-tap
-///   line selection — plus the selection handles and toolbar.
-/// - **Clipboard**: copy/paste/cut are not wired.
+/// - **Shift-click extension and triple-tap line selection.** A tap, a drag,
+///   a double tap, the touch handles and Shift with a key make every other
+///   selection.
 /// - **Input formatters**: no validation or transformation pipeline.
 ///
 /// # Left and right
@@ -354,7 +418,8 @@ impl TextEditingController {
     pub fn new() -> Self {
         Self {
             inner: Rc::new(RefCell::new(ControllerInner {
-                text: String::new(),
+                text: SharedText::default(),
+                history: EditHistory::of(SharedText::default(), Selection::collapsed(0)),
                 selection: Selection::collapsed(0),
                 composing: None,
                 generation: EditGeneration::FIRST,
@@ -367,10 +432,11 @@ impl TextEditingController {
     /// Create a controller pre-populated with `initial_text`, caret at the end.
     #[must_use]
     pub fn with_text(initial_text: impl Into<String>) -> Self {
-        let text = initial_text.into();
+        let text = SharedText::from(initial_text.into());
         let selection = Selection::collapsed(text.len());
         Self {
             inner: Rc::new(RefCell::new(ControllerInner {
+                history: EditHistory::of(text.clone(), selection),
                 text,
                 selection,
                 composing: None,
@@ -399,6 +465,11 @@ impl TextEditingController {
 
     /// A snapshot of the current text buffer.
     pub fn text(&self) -> String {
+        self.inner.borrow().text.to_string()
+    }
+
+    /// [`Self::text`], shared rather than copied.
+    pub(super) fn shared_text(&self) -> SharedText {
         self.inner.borrow().text.clone()
     }
 
@@ -414,9 +485,14 @@ impl TextEditingController {
     /// [`Self::is_composing`] is `false`.
     #[must_use]
     pub fn committed_text(&self) -> String {
+        self.committed().to_string()
+    }
+
+    /// [`Self::committed_text`], shared with the controller where nothing is being
+    /// composed.
+    pub(super) fn committed(&self) -> SharedText {
         let guard = self.inner.borrow();
-        committed_text(
-            &guard.text,
+        guard.text.committed(
             guard
                 .composing
                 .as_ref()
@@ -430,6 +506,12 @@ impl TextEditingController {
     /// last byte when the caret is at the end).
     pub fn caret_byte_offset(&self) -> usize {
         self.inner.borrow().selection.caret
+    }
+
+    /// The caret with the side of a soft wrap it is painted on.
+    pub(super) fn caret_position(&self) -> TextPosition {
+        let selection = self.inner.borrow().selection;
+        TextPosition::new(selection.caret, selection.affinity)
     }
 
     /// The selected span as a byte range into [`Self::text`], in ascending
@@ -500,10 +582,38 @@ impl TextEditingController {
     /// offset — which a pointer-move stream does constantly — does not
     /// rebuild the field on every event.
     pub fn set_selection(&self, anchor: usize, extent: usize) {
+        self.select_to(anchor, TextPosition::downstream(extent));
+    }
+
+    /// [`Self::set_selection`] to a place the field's layout answered, whose
+    /// affinity says which of two wrapped lines the caret is painted on.
+    pub(super) fn select_to(&self, anchor: usize, to: TextPosition) {
         self.app_edit(|guard| {
+            let anchor = clamp_to_grapheme_boundary(&guard.text, anchor);
             let next = Selection {
-                anchor: clamp_to_grapheme_boundary(&guard.text, anchor),
-                caret: clamp_to_grapheme_boundary(&guard.text, extent),
+                anchor,
+                ..guard.caret_at(to)
+            };
+            let moved = guard.selection != next;
+            guard.selection = next;
+            let unhid = clear_caret_hidden(guard);
+            moved || unhid
+        });
+    }
+
+    /// Moves the caret to a place the field's layout answered, leaving the
+    /// anchor when it `extend`s the selection and collapsing onto the caret
+    /// otherwise.
+    pub(super) fn move_caret_to(&self, to: TextPosition, extend: bool) {
+        self.app_edit(|guard| {
+            let caret = guard.caret_at(to);
+            let next = if extend {
+                Selection {
+                    anchor: guard.selection.anchor,
+                    ..caret
+                }
+            } else {
+                caret
             };
             let moved = guard.selection != next;
             guard.selection = next;
@@ -527,7 +637,7 @@ impl TextEditingController {
             // editor does. Deleting first and inserting at the
             // range's start keeps this one notification, not two.
             let at = guard.delete_selected_range();
-            guard.text.insert_str(at, text);
+            guard.text.replace(at..at, text);
             let caret = clamp_to_grapheme_boundary(&guard.text, at + text.len());
             guard.selection = Selection::collapsed(caret);
             guard.composing = None;
@@ -546,7 +656,7 @@ impl TextEditingController {
         self.app_edit(|guard| {
             let at = clamp_to_grapheme_boundary(&guard.text, offset);
             clear_caret_hidden(guard);
-            guard.text.insert_str(at, text);
+            guard.text.replace(at..at, text);
             let caret = clamp_to_grapheme_boundary(&guard.text, at + text.len());
             guard.selection = Selection::collapsed(caret);
             guard.composing = None;
@@ -572,12 +682,14 @@ impl TextEditingController {
     pub fn set_text(&self, text: impl Into<String>) {
         let text = text.into();
         self.app_edit(|guard| {
-            if guard.text == text {
+            if *guard.text == *text {
                 false
             } else {
                 guard.selection = Selection::collapsed(text.len());
-                guard.text = text;
+                guard.text = text.into();
+                // Another text: what the history knows is not of it.
                 guard.composing = None;
+                guard.history = EditHistory::of(guard.text.clone(), guard.selection);
                 true
             }
         });
@@ -598,6 +710,35 @@ impl TextEditingController {
         self.set_text(String::new());
     }
 
+    /// Shared body of the deletions: takes out what is selected, or with nothing selected what
+    /// `span` answers of the text and the caret, and leaves the caret there.
+    pub(super) fn delete(&self, span: impl FnOnce(&str, usize) -> Range<usize>) {
+        self.app_edit(|guard| {
+            let span = if guard.selection.is_extended() {
+                guard.selection.range()
+            } else {
+                span(&guard.text, guard.selection.caret)
+            };
+            guard.replace(span, "")
+        });
+    }
+
+    /// Puts `with` where `range` of the text stands, the caret after it: one edit.
+    pub(super) fn replace(&self, range: Range<usize>, with: &str) {
+        self.app_edit(|guard| guard.replace(range, with));
+    }
+
+    /// Puts a line break after the caret, in place of what is selected.
+    pub(super) fn open_line(&self) {
+        self.app_edit(|guard| {
+            let range = guard.selection.range();
+            let caret = Selection::collapsed(range.start);
+            let changed = guard.replace(range, "\n");
+            guard.selection = caret;
+            changed
+        });
+    }
+
     /// Delete the character immediately **before** the caret in the text
     /// (Backspace), whichever side of it that is on screen.
     ///
@@ -606,29 +747,7 @@ impl TextEditingController {
     /// [`Self::insert_str`]'s doc for why a non-IME text edit must not
     /// leave a stale composing range behind.
     pub fn backspace(&self) {
-        self.app_edit(|guard| {
-            // With a selection, Backspace deletes the selection rather than
-            // one character — the character before its start is not part of
-            // what the user asked to remove.
-            if guard.selection.is_extended() {
-                let at = guard.delete_selected_range();
-                guard.selection = Selection::collapsed(at);
-                guard.composing = None;
-                true
-            } else {
-                let caret = guard.selection.caret;
-                if caret == 0 {
-                    false
-                } else {
-                    // Walk back to the previous grapheme boundary.
-                    let prev_boundary = previous_grapheme_boundary(&guard.text, caret);
-                    guard.text.drain(prev_boundary..caret);
-                    guard.selection = Selection::collapsed(prev_boundary);
-                    guard.composing = None;
-                    true
-                }
-            }
-        });
+        self.delete(|text, caret| previous_grapheme_boundary(text, caret)..caret);
     }
 
     /// Delete the character immediately **after** the caret in the text
@@ -639,26 +758,7 @@ impl TextEditingController {
     /// doc for why a non-IME text edit must not leave a stale composing
     /// range behind.
     pub fn delete_forward(&self) {
-        self.app_edit(|guard| {
-            // Same rule as Backspace: a selection is what gets deleted.
-            if guard.selection.is_extended() {
-                let at = guard.delete_selected_range();
-                guard.selection = Selection::collapsed(at);
-                guard.composing = None;
-                true
-            } else {
-                let caret = guard.selection.caret;
-                if caret == guard.text.len() {
-                    false
-                } else {
-                    // Width of the grapheme starting at `caret`.
-                    let next_boundary = next_grapheme_boundary(&guard.text, caret);
-                    guard.text.drain(caret..next_boundary);
-                    guard.composing = None;
-                    true
-                }
-            }
-        });
+        self.delete(|text, caret| caret..next_grapheme_boundary(text, caret));
     }
 
     /// Move the selection's EXTENT one character toward the text's start,
@@ -713,6 +813,7 @@ impl TextEditingController {
             let moved = match next(guard) {
                 Some(caret) if caret != guard.selection.caret => {
                     guard.selection.caret = caret;
+                    guard.selection.affinity = TextAffinity::Downstream;
                     true
                 }
                 _ => false,
@@ -907,49 +1008,57 @@ impl TextEditingController {
     /// buffer. Clears any active composing region on an actual deletion,
     /// same reason as [`Self::backspace`].
     pub fn delete_word_backward(&self) {
-        self.app_edit(|guard| {
-            if guard.selection.is_extended() {
-                let at = guard.delete_selected_range();
-                guard.selection = Selection::collapsed(at);
-                guard.composing = None;
-                true
-            } else {
-                let caret = guard.selection.caret;
-                if caret == 0 {
-                    false
-                } else {
-                    let prev = previous_word_start(&guard.text, caret);
-                    guard.text.drain(prev..caret);
-                    guard.selection = Selection::collapsed(prev);
-                    guard.composing = None;
-                    true
-                }
-            }
-        });
+        self.delete(|text, caret| previous_word_start(text, caret)..caret);
     }
 
     /// Delete the WORD immediately after the caret in the text — Ctrl+Delete.
     /// Mirror of [`Self::delete_word_backward`], for the same reason
     /// [`Self::delete_forward`] exists beside [`Self::backspace`].
     pub fn delete_word_forward(&self) {
+        self.delete(|text, caret| caret..next_word_start(text, caret));
+    }
+
+    // =========================================================================
+    // Undo and redo
+    // =========================================================================
+
+    /// Undo the newest step: letters typed one after another up to the next word, characters
+    /// deleted one after another, or one paste, replacement, or text an input method committed.
+    /// The selection goes back to what it was before the step. Whether anything was undone: not
+    /// with nothing left to undo, and not while an input method composes.
+    ///
+    /// Every edit is a step, an application's own [`Self::insert_str`] too. [`Self::set_text`]
+    /// and [`Self::clear`] put another text in the field, and what came before it cannot be
+    /// undone. The newest thousand steps are kept, and about a mebibyte of their text.
+    pub fn undo(&self) -> bool {
+        self.travel(EditHistory::undo)
+    }
+
+    /// Make the step [`Self::undo`] took back last again. Whether anything was: an edit after the
+    /// undo leaves nothing to redo.
+    pub fn redo(&self) -> bool {
+        self.travel(EditHistory::redo)
+    }
+
+    /// Whether [`Self::undo`] would undo something now.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        self.with_inner(|inner| inner.composing.is_none() && inner.history.can_undo())
+    }
+
+    /// Whether [`Self::redo`] would redo something now.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        self.with_inner(|inner| inner.composing.is_none() && inner.history.can_redo())
+    }
+
+    fn travel(&self, step: fn(&mut EditHistory) -> Option<Selection>) -> bool {
+        let mut travelled = false;
         self.app_edit(|guard| {
-            if guard.selection.is_extended() {
-                let at = guard.delete_selected_range();
-                guard.selection = Selection::collapsed(at);
-                guard.composing = None;
-                true
-            } else {
-                let caret = guard.selection.caret;
-                if caret == guard.text.len() {
-                    false
-                } else {
-                    let next = next_word_start(&guard.text, caret);
-                    guard.text.drain(caret..next);
-                    guard.composing = None;
-                    true
-                }
-            }
+            travelled = guard.travel(step);
+            travelled
         });
+        travelled
     }
 
     // =========================================================================
@@ -1038,9 +1147,11 @@ impl TextEditingController {
         if !inner.generation.admits(generation) {
             return false;
         }
-        inner.text = text;
-        inner.selection = selection;
-        inner.composing = composing;
+        inner.written(|inner| {
+            inner.text = text;
+            inner.selection = selection;
+            inner.composing = composing;
+        });
         true
     }
 
@@ -1060,7 +1171,7 @@ impl TextEditingController {
     fn app_edit(&self, edit: impl FnOnce(&mut ControllerInner) -> bool) {
         let changed = {
             let mut guard = self.inner.borrow_mut();
-            let changed = edit(&mut guard);
+            let changed = guard.written(edit);
             if changed {
                 guard.generation.advance();
                 guard.revision = guard.revision.wrapping_add(1);

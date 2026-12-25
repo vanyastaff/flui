@@ -9,9 +9,13 @@
 
 mod attribute;
 
+pub(crate) mod argument;
 pub(crate) mod inherited_data;
 pub(crate) mod inspect;
+pub(crate) mod intent;
 pub(crate) mod lerp;
 pub(crate) mod motion_value;
+pub(crate) mod render_config;
 pub(crate) mod routable;
 pub(crate) mod view;
+pub(crate) mod view_value;

@@ -11,10 +11,18 @@
 
 /// Android platform build support
 pub(crate) mod android;
+/// The app bundle (AAB) a store takes, written without Gradle.
+mod android_bundle;
 /// The 16 KB page alignment of Android native libraries.
 mod android_elf;
 /// APK packaging with the SDK build-tools (no Gradle).
 mod android_package;
+/// The one PNG `flui.toml` names as the application's icon.
+pub(crate) mod app_icon;
+/// The icon of an iOS bundle, compiled by `actool`.
+mod apple_icon;
+/// The languages an Apple bundle names.
+mod apple_languages;
 /// What an Apple bundle's `Info.plist` states about what the application opens.
 mod apple_opening;
 /// Signing an Apple bundle: `[signing.apple]`, its entitlements and profile.
@@ -30,11 +38,21 @@ pub(crate) mod error;
 /// The dependency that carries FLUI's build switches, and the features each
 /// build mode turns on through it.
 pub(crate) mod framework;
+/// What an optimized build learned of how the application runs.
+pub(crate) mod guide;
 /// iOS platform build support
 pub(crate) mod ios;
 mod ios_package;
-/// What a Linux desktop registers about what the application opens.
-mod linux_desktop;
+/// The iOS SDK a bundle is made with, and the `Info.plist` keys that state it.
+mod ios_sdk;
+/// The `.ipa` archive of an iOS application.
+pub(crate) mod ipa;
+/// The menu sections a Linux desktop entry names.
+pub(crate) mod linux_categories;
+/// What a Linux desktop knows the application by: its entry, icon and MIME types.
+pub(crate) mod linux_desktop;
+/// The AppImage and the Flatpak bundle of a Linux application.
+pub(crate) mod linux_package;
 /// The MSIX package of a Windows application.
 pub(crate) mod msix;
 /// Staging an artifact beside its output and publishing it by rename.
@@ -53,6 +71,8 @@ pub(crate) mod app_version;
 
 mod gradle_project;
 
+/// The resource that lists an Android application's languages.
+pub(crate) mod android_locales;
 /// The generated `AndroidManifest.xml`
 pub(crate) mod android_manifest;
 

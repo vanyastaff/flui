@@ -177,14 +177,14 @@ pub(crate) enum CurveLength {
 /// this segment's configured duration. Scalar and vector owners share it, so
 /// both apply `S' = |c(τ)·S + (1 − S)|`, `D' = D·S'` identically.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Reversal<V> {
+pub struct Reversal<V> {
     adjusted_start: V,
     shortening: f64,
 }
 
 impl<V: Copy + PartialEq> Reversal<V> {
     /// A segment from `start` that does not reverse an earlier one.
-    pub(crate) const fn from_start(start: V) -> Self {
+    pub const fn from_start(start: V) -> Self {
         Self {
             adjusted_start: start,
             shortening: 1.0,
@@ -194,6 +194,14 @@ impl<V: Copy + PartialEq> Reversal<V> {
     /// The factor that scales the configured curve duration, in `[0, 1]`.
     pub(crate) const fn shortening(&self) -> f64 {
         self.shortening
+    }
+
+    /// How long this segment of a curve motion of `duration` runs, or `None` where it jumps
+    /// to its target ([`MotionSpec::is_immediate`]).
+    pub fn run_length(&self, duration: Duration) -> Option<Duration> {
+        let full = duration.as_secs_f64();
+        (full >= MIN_CURVE_SECONDS)
+            .then(|| duration.mul_f64(self.shortening.max(MIN_CURVE_SECONDS / full).min(1.0)))
     }
 
     /// The reversal of a segment toward `goal`, moving as `motion` says, that
@@ -206,7 +214,8 @@ impl<V: Copy + PartialEq> Reversal<V> {
     ///
     /// The recorded factor is the one the segment actually runs with, after the
     /// one-millisecond floor, so a later reversal shortens the motion that ran.
-    pub(crate) fn interrupt(
+    #[must_use]
+    pub fn interrupt(
         self,
         seam: V,
         goal: V,

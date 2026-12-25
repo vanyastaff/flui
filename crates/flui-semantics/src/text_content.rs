@@ -590,4 +590,11 @@ impl TextContent {
             identities: self.identities.clone(),
         })
     }
+
+    /// Moves every run by `by`.
+    pub(crate) fn translate(&mut self, by: flui_foundation::geometry::Offset) {
+        for run in &mut self.runs {
+            run.parts.rect = run.parts.rect.translate_offset(by);
+        }
+    }
 }

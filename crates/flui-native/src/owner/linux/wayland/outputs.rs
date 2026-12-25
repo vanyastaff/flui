@@ -70,7 +70,7 @@ impl OnOutputs {
 /// `xdg_toplevel.set_fullscreen` at the requested monitor when opening a
 /// fullscreen window.
 #[cfg_attr(
-    not(all(target_os = "linux", feature = "wayland")),
+    not(wayland_host),
     allow(
         dead_code,
         reason = "off Wayland the output lookup is compiled for its tests"

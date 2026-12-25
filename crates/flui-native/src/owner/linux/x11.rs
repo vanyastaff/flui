@@ -4,18 +4,19 @@
 //! # The connection
 //!
 //! [`X11Connection`] is the libxcb connection the loop reads every event of
-//! and the windows send their requests on. It is one per platform and is made
-//! when the platform is: a window's surface names it as its display, so a
-//! renderer's surface lives on the connection the window lives on. libxcb is
-//! thread-safe; the owner thread alone reads events off it.
+//! and the windows send their requests on. It is one per platform, is made
+//! when the platform is, and only the owner thread reads it: whatever another
+//! reader takes off the socket, `poll` never tells of. A window's surface
+//! therefore names a second one as its display, [`DriverConnection`], which a
+//! graphics driver reads as it likes.
 //!
 //! # The loop
 //!
 //! `X11Loop::run` waits in `poll` on two descriptors, the connection and the
 //! doorbell (an eventfd), with no timeout but a deadline something is owed at
 //! (the application's wake deadline, a drag's fetch, a window's wait for a
-//! mode change, a held key's repeat): an idle application costs no CPU. A
-//! turn of the loop:
+//! mode change or a shown frame, a held key's repeat): an idle application
+//! costs no CPU. A turn of the loop:
 //!
 //! 1. reads the doorbell, before anything it rang for is read, so a ring that
 //!    lands while the turn runs leaves the doorbell readable for the next one;
@@ -30,10 +31,11 @@
 //!    each window the turn's events may have changed read itself once
 //!    ([`LoopWindows::read_stale`]), and drives the turn (the application's
 //!    wake callback, a window's work raised on another thread);
-//! 5. delivers the frames the windows asked for, then asks the exit policy if a
-//!    window closed or the application asked again;
+//! 5. delivers the frames the windows asked for whose swap chain has room for them and
+//!    whose time has come (ADR-0495, ADR-0514), then
+//!    asks the exit policy if a window closed or the application asked again;
 //! 6. looks for an event already read, and waits only when none is and no
-//!    window waits for a frame.
+//!    window's frame can start.
 //!
 //! `X11Loop::turn` is steps 1 to 5, and the one turn there is: `run` and a
 //! test's `pump_for` both take it.
@@ -78,6 +80,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::rc::{self, Rc};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use flui_platform::capability::WayBack;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure};
 use std::sync::{Arc, Weak};
@@ -86,10 +89,10 @@ use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::transfer::data::DragTransport;
 use flui_platform::{
-    Brightness, DisplayRevision, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice,
+    DisplayRevision, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice,
     SystemPreferences, WindowId,
 };
-use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
+use rustix::event::{EventfdFlags, eventfd};
 use rustix::io::Errno;
 use x11rb::connection::{Connection as _, RequestConnection};
 use x11rb::cookie::VoidCookie;
@@ -103,8 +106,10 @@ use crate::executor::NativeExecutor;
 use crate::host;
 use crate::owner::OpenWindows;
 use crate::owner::app_delivery::AppDelivery;
+use crate::owner::frame_hold::{FrameHold, deadline_wake};
+use crate::owner::linux::ready::wait_for_work;
 use crate::owner::linux::single_instance::FirstInstance;
-use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop};
+use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop, earlier};
 use crate::owner::notices::{LifecycleHooks, NoticeChannel, StaleOnWake};
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::signal::{OwnerSignal, OwnerTurnSlot};
@@ -114,8 +119,10 @@ use crate::owner::window_delivery::WindowDelivery;
 use crate::owner::{DirectOwnerHooks, OwnerHooks, OwnerPlatform};
 use crate::platform::{AppHandler, ExitAnswer, Platform};
 
+mod driver_connection;
 mod peers;
 
+pub(crate) use driver_connection::DriverConnection;
 pub(crate) use peers::{PeerHeard, PeerInterest, PeerSelect, PeerWindows};
 
 /// The connection to the X server the platform reads events from and its
@@ -438,7 +445,8 @@ pub(crate) trait KeyTypist {
 /// and closes and sets its cursor through it. Every method runs on the owner
 /// thread, and none runs user code with a borrow of its own held.
 pub(crate) trait LoopInput: KeyTypist {
-    /// The input capabilities a window opening now has.
+    /// What a window's input can deliver here; the devices present it reads
+    /// from the input itself once it is open ([`Self::window_opened`]).
     fn capabilities(&self) -> InputCapabilities;
 
     /// `target` opened: its input is selected and delivered to it from now
@@ -455,7 +463,7 @@ pub(crate) trait LoopInput: KeyTypist {
 
     /// A run of one pointer's motions over one window, delivered as one move
     /// through them; `true` when it was input's alone.
-    fn motions(&self, run: &PointerRun) -> bool;
+    fn motions(&self, run: &Heard<'_>) -> bool;
 
     /// The turn's events are heard: what they marked changed and left to be
     /// read once (the keymap) is read now.
@@ -718,16 +726,18 @@ pub(crate) trait LoopWindows: OpenWindows {
 
     /// Each window an event of this turn, or [`refresh`](Self::refresh),
     /// marked, or whose wait for a mode change passed
-    /// ([`mode_deadline`](Self::mode_deadline)), reads itself again, once,
+    /// ([`wait_deadline`](Self::wait_deadline)), reads itself again, once,
     /// and its handler hears `state_changed` for a new revision; what the
     /// window manager supports is read first, once, if an event said it may
     /// have changed.
     fn read_stale(&self);
 
-    /// The earliest instant a window stops waiting for the window manager
-    /// to carry out a mode change it asked for, and reads itself again at
-    /// [`read_stale`](Self::read_stale): the loop wakes for it.
-    fn mode_deadline(&self) -> Option<web_time::Instant>;
+    /// The earliest instant a window stops waiting: for the window manager
+    /// to carry out a mode change it asked for, for the server to show the frame of
+    /// a resize it is to answer, or for its swap chain to take the frame it asked
+    /// for. It does what is left at [`read_stale`](Self::read_stale) or
+    /// [`deliver_frames`](Self::deliver_frames): the loop wakes for it.
+    fn wait_deadline(&self) -> Option<web_time::Instant>;
 
     /// A pointer event the server sent, asked before the input hears it:
     /// `true` when a window took it for its chrome (a press on a title bar or
@@ -736,11 +746,17 @@ pub(crate) trait LoopWindows: OpenWindows {
     fn chrome_event(&self, event: &Event) -> bool;
 
     /// Deliver a frame request to every window that asked for one since the
-    /// last call.
+    /// last call, whose swap chain has room for it and whose time has come (ADR-0514).
     fn deliver_frames(&self);
 
-    /// Whether a window waits for a frame, so the loop must not wait.
+    /// Whether a window's frame can start now, so the loop must not wait. One
+    /// its swap chain holds back cannot: the server's completion of a present wakes
+    /// the loop, or [`wait_deadline`](Self::wait_deadline).
     fn wants_frame(&self) -> bool;
+
+    /// What holds back a frame asked of every window now, the soonest of them;
+    /// `None` without a window.
+    fn frame_hold(&self) -> Option<FrameHold>;
 
     /// The application's wake deadline came due: every window is asked for a
     /// frame, the one path the deadline's work reaches.
@@ -754,8 +770,9 @@ pub(crate) trait LoopWindows: OpenWindows {
     /// [`read_stale`](Self::read_stale).
     fn refresh(&self);
 
-    /// The colour scheme the system applies changed.
-    fn observe_appearance(&self, appearance: Brightness);
+    /// What the windows follow of the system's `preferences` may have changed: the colour
+    /// scheme, and whether the machine saves energy.
+    fn observe_preferences(&self, preferences: &dyn LinuxPreferences);
 
     /// How many frames the windows' handlers produced.
     fn frames(&self) -> u64;
@@ -773,6 +790,10 @@ pub(crate) trait LoopWindows: OpenWindows {
     /// launch over: bring a shown window forward, at the time `token`, the
     /// launcher's startup id, names, else now.
     fn activate_forwarded(&self, token: Option<&str>);
+
+    /// Bring windows forward at the time of what the user chose of the
+    /// application's outside its windows, which `way_back` holds.
+    fn keep_way_back(&self, way_back: WayBack);
 }
 
 /// The X11 host's loop: the connection, the doorbell, and what the table made
@@ -942,10 +963,10 @@ impl X11Loop {
             .ends_loop(true)
     }
 
-    /// The colour scheme the portal reported, to each window.
-    fn deliver_appearance(&self) {
+    /// What the portal reported, to each window.
+    fn deliver_preferences(&self) {
         if let Some(source) = self.portal.source() {
-            self.windows.observe_appearance(source.appearance());
+            self.windows.observe_preferences(source.as_ref());
         }
     }
 
@@ -967,7 +988,7 @@ impl X11Loop {
             if web_time::Instant::now() >= until {
                 return Ok(());
             }
-            let wake_at = earliest(Some(until), self.wake_at(&mut turns));
+            let wake_at = earlier(Some(until), self.wake_at(&mut turns));
             self.wait(&mut turns, wake_at)?;
         }
     }
@@ -992,6 +1013,9 @@ impl X11Loop {
             let _ = self.signal.wake();
         }
         self.dispatch_events(turns)?;
+        // The windows hear now what the events said of their swap chains: behind the
+        // application's turn a chain would seem to have run empty late.
+        let _ = self.windows.frame_hold();
         self.text.deliver(web_time::Instant::now());
         // The application's primary selection is asked for its text here,
         // at the turn, with nothing of the loop held.
@@ -1019,16 +1043,16 @@ impl X11Loop {
     }
 
     /// When the loop wakes with nothing to read: the application's wake
-    /// deadline, a drag's fetch, a window's wait for a mode change or a held
-    /// key running out of time.
+    /// deadline, a drag's fetch, a window's wait for a mode change or for a
+    /// frame to be shown, or a held key running out of time.
     fn wake_at(&self, turns: &mut Turns) -> Option<web_time::Instant> {
-        let wake_at = earliest(
+        let wake_at = earlier(
             self.wake_deadline(&mut turns.deadline),
             self.drag.deadline(),
         );
-        let wake_at = earliest(wake_at, self.turn_deadline(&mut turns.turn_deadline));
-        let wake_at = earliest(wake_at, self.windows.mode_deadline());
-        earliest(wake_at, self.text.deadline())
+        let wake_at = earlier(wake_at, self.turn_deadline(&mut turns.turn_deadline));
+        let wake_at = earlier(wake_at, self.windows.wait_deadline());
+        earlier(wake_at, self.text.deadline())
     }
 
     /// The instant the application asks for an owner turn at, armed by the
@@ -1059,12 +1083,12 @@ impl X11Loop {
         }
         // Nothing is off the connection yet: a failure goes on from here.
         failure.resume();
-        let events = turn_events(self.connection.xcb(), &mut turns.queued).map_err(|error| {
-            PlatformError::EventLoop {
+        read_turn_events(self.connection.xcb(), &mut turns.queued, &mut turns.events).map_err(
+            |error| PlatformError::EventLoop {
                 message: format!("the X server connection failed: {error}"),
-            }
-        })?;
-        self.hear_all(events);
+            },
+        )?;
+        self.hear_all(&turns.events);
         Ok(())
     }
 
@@ -1073,9 +1097,9 @@ impl X11Loop {
     /// them runs (a handler, a listener, a `tracing` subscriber) and however
     /// it fails, the events after it are heard, and the first failure goes
     /// on after the last.
-    fn hear_all(&self, events: Vec<Event>) {
+    fn hear_all(&self, events: &[Event]) {
         let mut failure = FirstPanic::new();
-        for heard in fold_motions(events) {
+        for heard in heard_events(events) {
             failure.contain(|| self.hear(&heard));
         }
         // What the events marked and left to be read once.
@@ -1086,7 +1110,7 @@ impl X11Loop {
     /// Hand one event to the features that hear it, in their order: a run
     /// of motions is its last to every feature but the input, which reads
     /// the whole run.
-    fn hear(&self, heard: &TurnEvent) {
+    fn hear(&self, heard: &Heard<'_>) {
         let event = heard.event();
         if let Event::Error(error) = event {
             // A request on a window the server no longer has (a property
@@ -1120,9 +1144,9 @@ impl X11Loop {
         // delivered still leaves the windows the event, a focus change
         // they follow too; the first panic is raised again after.
         failure.contain(|| self.text.event(event));
-        let input = || match heard {
-            TurnEvent::Motions(run) => self.input.motions(run),
-            TurnEvent::Other(event) => self.input.event(event),
+        let input = || match event {
+            Event::XinputMotion(_) => self.input.motions(heard),
+            _ => self.input.event(event),
         };
         if failure.contain(input) != Some(true) {
             failure.contain(|| self.windows.event(event));
@@ -1138,7 +1162,7 @@ impl X11Loop {
             host_notices.deliver(self);
         }
         self.deliver_forwarded();
-        self.deliver_appearance();
+        self.deliver_preferences();
         match self.displays.snapshot() {
             Ok(snapshot) if turns.displays != Some(snapshot.revision()) => {
                 turns.displays = Some(snapshot.revision());
@@ -1199,17 +1223,13 @@ impl X11Loop {
             BeforeWait::Sleep => {}
         }
         let timeout =
-            deadline.and_then(|deadline| poll_timeout(deadline, web_time::Instant::now()));
-        let mut fds = [
-            PollFd::new(connection, PollFlags::IN),
-            PollFd::new(&*self.doorbell.0, PollFlags::IN),
-        ];
-        match poll(&mut fds, timeout.as_ref()) {
-            Ok(_) | Err(Errno::INTR) => Ok(()),
-            Err(error) => Err(PlatformError::EventLoop {
+            deadline.map(|deadline| deadline.saturating_duration_since(web_time::Instant::now()));
+        // Whatever it came back for, the next turn reads both.
+        wait_for_work(connection, false, &self.doorbell.0, timeout)
+            .map(|_| ())
+            .map_err(|error| PlatformError::EventLoop {
                 message: format!("waiting on the X server failed: {error}"),
-            }),
-        }
+            })
     }
 
     /// The loop proper, after the application's bootstrap: until a quit, an
@@ -1224,25 +1244,16 @@ impl X11Loop {
     }
 
     /// The instant the application asks the loop to wake at, armed by the
-    /// rule of [`WakeDeadline`].
+    /// rule of [`WakeDeadline`]: its work is done in the windows' frames, so the loop
+    /// wakes for it once one of them can start.
     fn wake_deadline(&self, deadline: &mut WakeDeadline) -> Option<web_time::Instant> {
         let answer = if self.signal.accepting() {
             self.app.wake_deadline().or_resume(None)
         } else {
             None
         };
-        deadline.arm(answer, self.windows.frames())
-    }
-}
-
-/// The earlier of two instants to wake at, either of which may be none.
-fn earliest(
-    first: Option<web_time::Instant>,
-    second: Option<web_time::Instant>,
-) -> Option<web_time::Instant> {
-    match (first, second) {
-        (Some(first), Some(second)) => Some(first.min(second)),
-        (first, second) => first.or(second),
+        let armed = deadline.arm(answer, self.windows.frames());
+        deadline_wake(armed, self.windows.frame_hold())
     }
 }
 
@@ -1252,6 +1263,8 @@ struct Turns {
     /// The event the last wait found already read, where `poll` cannot see
     /// it: the next turn's first.
     queued: Option<Event>,
+    /// The events of the turn, whose buffer the next reads into.
+    events: Vec<Event>,
     /// The display snapshot the windows last read themselves against.
     displays: Option<DisplayRevision>,
     /// The application's wake deadline as the turns armed it.
@@ -1277,103 +1290,68 @@ enum TurnEnd {
 /// between them.
 pub(crate) const MAX_TURN_EVENTS: usize = 256;
 
-/// The events of one turn: the one the last wait found, then those the
-/// connection has read or reads now, [`MAX_TURN_EVENTS`] at most. What is
-/// left stays with the connection, where the wait finds it before it sleeps.
-fn turn_events<S: WaitSource>(
+/// Read the events of one turn into `events`, emptied first: the one the last
+/// wait found, then those the connection has read or reads now,
+/// [`MAX_TURN_EVENTS`] at most. What is left stays with the connection, where
+/// the wait finds it before it sleeps.
+fn read_turn_events<S: WaitSource>(
     source: &S,
     queued: &mut Option<S::Event>,
-) -> Result<Vec<S::Event>, S::Error> {
-    let mut events: Vec<S::Event> = queued.take().into_iter().collect();
+    events: &mut Vec<S::Event>,
+) -> Result<(), S::Error> {
+    events.clear();
+    events.extend(queued.take());
     while events.len() < MAX_TURN_EVENTS
         && let Some(event) = source.take_event()?
     {
         events.push(event);
     }
-    Ok(events)
+    Ok(())
 }
 
-/// One event of a turn as the features hear it.
+/// One event of a turn as the features hear it, with the motions a pointer
+/// made on its way to it. Only [`heard_events`] makes one.
 #[derive(Debug)]
-enum TurnEvent {
-    /// A run of one pointer's motions over one window: the input reads the
-    /// run, every other feature its last motion.
-    Motions(PointerRun),
-    /// Any other event.
-    Other(Event),
+pub(crate) struct Heard<'a> {
+    passed: &'a [Event],
+    last: &'a Event,
 }
 
-impl TurnEvent {
-    /// What every feature but the input hears: for a run, where the pointer
-    /// is.
-    fn event(&self) -> &Event {
-        match self {
-            Self::Motions(run) => run.last(),
-            Self::Other(event) => event,
+impl<'a> Heard<'a> {
+    /// The motions before the last that one pointer made over one window with
+    /// nothing between them, oldest first; none for any other event.
+    pub(crate) fn passed(&self) -> &'a [Event] {
+        self.passed
+    }
+
+    /// The event: for a run of motions its last, where the pointer is.
+    pub(crate) fn event(&self) -> &'a Event {
+        self.last
+    }
+}
+
+/// A turn's `events` as the features hear them, in order, each run of one
+/// pointer's motions as its last: every feature hears where the pointer is,
+/// once, and the input alone reads what it passed through. Any other event
+/// between two motions keeps them apart, so nothing is heard out of its order.
+fn heard_events(events: &[Event]) -> impl Iterator<Item = Heard<'_>> {
+    events
+        .chunk_by(one_pointers_motions)
+        .filter_map(<[Event]>::split_last)
+        .map(|(last, passed)| Heard { passed, last })
+}
+
+/// Whether `later` is the next motion of the pointer that made `earlier`:
+/// XInput 2 motions of one device, from one source, over one window. The one
+/// place that says which motions belong together.
+fn one_pointers_motions(earlier: &Event, later: &Event) -> bool {
+    match (earlier, later) {
+        (Event::XinputMotion(earlier), Event::XinputMotion(later)) => {
+            (earlier.event, earlier.deviceid, earlier.sourceid)
+                == (later.event, later.deviceid, later.sourceid)
         }
+        _ => false,
     }
-}
-
-/// The motions of one pointer over one window that the server sent in one
-/// turn with nothing between them, oldest first: XInput 2 motions of one
-/// device, from one source, to one window. Only `fold_motions` builds
-/// one, and [`continued_by`](Self::continued_by) is the one place that says
-/// which motions belong together.
-#[derive(Debug)]
-pub(crate) struct PointerRun {
-    /// The motions before the last: the positions the pointer passed
-    /// through on its way to it.
-    passed: Vec<Event>,
-    /// The last motion: where the pointer is.
-    last: Event,
-}
-
-impl PointerRun {
-    /// Whether `event` is the next motion of the run's pointer, from the
-    /// same source, over the same window.
-    fn continued_by(&self, event: &Event) -> bool {
-        match (&self.last, event) {
-            (Event::XinputMotion(earlier), Event::XinputMotion(later)) => {
-                (earlier.event, earlier.deviceid, earlier.sourceid)
-                    == (later.event, later.deviceid, later.sourceid)
-            }
-            _ => false,
-        }
-    }
-
-    /// The motions before the last, oldest first.
-    pub(crate) fn passed(&self) -> &[Event] {
-        &self.passed
-    }
-
-    /// The last motion: where the pointer is.
-    pub(crate) fn last(&self) -> &Event {
-        &self.last
-    }
-}
-
-/// `events` with each run of one pointer's motions folded into one
-/// [`PointerRun`], in order: every feature hears where the pointer is, once,
-/// and the input alone reads what it passed through. Any other event between
-/// two motions keeps them apart, so nothing is heard out of its order.
-fn fold_motions(events: Vec<Event>) -> Vec<TurnEvent> {
-    let mut folded: Vec<TurnEvent> = Vec::with_capacity(events.len());
-    for event in events {
-        if let Some(TurnEvent::Motions(run)) = folded.last_mut()
-            && run.continued_by(&event)
-        {
-            run.passed.push(std::mem::replace(&mut run.last, event));
-            continue;
-        }
-        folded.push(match event {
-            Event::XinputMotion(_) => TurnEvent::Motions(PointerRun {
-                passed: Vec::new(),
-                last: event,
-            }),
-            other => TurnEvent::Other(other),
-        });
-    }
-    folded
 }
 
 /// The connection as the loop's last step before it sleeps sees it.
@@ -1431,20 +1409,6 @@ fn before_wait<S: WaitSource>(
         return Ok(BeforeWait::Frame);
     }
     Ok(BeforeWait::Sleep)
-}
-
-/// How long the loop waits for `deadline` at `now`: rounded up to the
-/// millisecond, so a deadline a fraction of one away is not a busy wait, and
-/// `None`, no limit, for one too far away to be told.
-fn poll_timeout(deadline: web_time::Instant, now: web_time::Instant) -> Option<Timespec> {
-    wait_for(deadline.saturating_duration_since(now))
-}
-
-/// [`poll_timeout`] for what remains until the deadline.
-fn wait_for(remaining: std::time::Duration) -> Option<Timespec> {
-    let millis = remaining.as_nanos().div_ceil(1_000_000);
-    let rounded = std::time::Duration::from_millis(u64::try_from(millis).ok()?);
-    Timespec::try_from(rounded).ok()
 }
 
 /// The loop's end, run as `run` returns or unwinds: the owner stops admitting
@@ -1528,7 +1492,7 @@ impl host::Loop for X11Loop {
         guard.preferences = Some(preferences);
         // A window the bootstrap opens starts in the portal's colour scheme,
         // not in the light one it would otherwise wait a turn to leave.
-        self.deliver_appearance();
+        self.deliver_preferences();
         self.app
             .ready(OwnerPlatform::new(Rc::clone(&platform), Rc::clone(&hooks)))
             .map_err(PlatformError::bootstrap)?;
@@ -1632,6 +1596,14 @@ impl host::Launch for X11Loop {
         None
     }
 
+    fn answers_the_desktop(&self) -> bool {
+        self.instance.is_some()
+    }
+
+    fn keep_way_back(&self, way_back: WayBack) {
+        self.windows.keep_way_back(way_back);
+    }
+
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         host::environment_launch_value(key)
     }
@@ -1652,14 +1624,12 @@ pub struct WindowRef {
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
-    use std::time::Duration;
 
     use x11rb::protocol::Event;
     use x11rb::protocol::xinput::ButtonPressEvent;
 
     use super::{
-        BeforeWait, MAX_TURN_EVENTS, TurnEvent, WaitSource, before_wait, fold_motions, turn_events,
-        wait_for,
+        BeforeWait, MAX_TURN_EVENTS, WaitSource, before_wait, heard_events, read_turn_events,
     };
 
     /// A window of `platform` and its X id. Hidden: the server is other
@@ -1863,7 +1833,7 @@ mod tests {
         });
         let mut failure = FirstPanic::new();
         tracing::subscriber::with_default(FailsAtADiagnostic, || {
-            failure.contain(|| owner.hear_all(vec![refused, configured(xid)]));
+            failure.contain(|| owner.hear_all(&[refused, configured(xid)]));
         });
         assert_eq!(
             failure.held().and_then(payload_text),
@@ -2045,11 +2015,14 @@ mod tests {
         source.queued.borrow_mut().extend(0..sent);
         let mut found = None;
         let mut served = Vec::new();
+        let mut events = Vec::with_capacity(MAX_TURN_EVENTS);
+        let buffer = events.as_ptr();
         let mut turns = 0;
         loop {
-            let Ok(events) = turn_events(&source, &mut found);
+            let Ok(()) = read_turn_events(&source, &mut found, &mut events);
             assert!(events.len() <= MAX_TURN_EVENTS, "{}", events.len());
-            served.extend(events);
+            assert_eq!(events.as_ptr(), buffer, "the buffer the loop keeps");
+            served.extend_from_slice(&events);
             turns += 1;
             let Ok(next) = before_wait(&source, || false);
             match next {
@@ -2281,7 +2254,8 @@ mod tests {
             let source = Wire::default();
             source.queued.borrow_mut().extend(0..sent);
             let mut queued = found;
-            let Ok(events) = turn_events(&source, &mut queued);
+            let mut events = vec![u32::MAX; 3];
+            let Ok(()) = read_turn_events(&source, &mut queued, &mut events);
             assert_eq!(
                 events.first().copied().zip(events.last().copied()),
                 ends,
@@ -2321,27 +2295,15 @@ mod tests {
     fn a_pointers_motions_fold_into_the_last() {
         /// An event as it is heard: where its motion is, `None` for a press,
         /// and where the motions it carries are.
-        type Heard = (Option<i32>, Vec<i32>);
+        type Positions = (Option<i32>, Vec<i32>);
 
-        fn heard(events: Vec<Event>) -> Vec<Heard> {
-            let x = |event: &Event| match event {
-                Event::XinputMotion(motion) => Some(motion.event_x >> 16),
-                _ => None,
-            };
-            fold_motions(events)
-                .iter()
-                .map(|folded| {
-                    let passed = match folded {
-                        TurnEvent::Motions(run) => run.passed().iter().filter_map(x).collect(),
-                        TurnEvent::Other(_) => Vec::new(),
-                    };
-                    (x(folded.event()), passed)
-                })
-                .collect()
-        }
+        let x = |event: &Event| match event {
+            Event::XinputMotion(motion) => Some(motion.event_x >> 16),
+            _ => None,
+        };
         let at = |x| motion(1, 2, 9, x);
         // (case, the turn's events, each event as it is heard)
-        let table: [(&str, Vec<Event>, Vec<Heard>); 7] = [
+        let table: [(&str, Vec<Event>, Vec<Positions>); 7] = [
             ("nothing", vec![], vec![]),
             ("one motion", vec![at(1)], vec![(Some(1), vec![])]),
             (
@@ -2371,7 +2333,13 @@ mod tests {
             ),
         ];
         for (case, events, expected) in table {
-            assert_eq!(heard(events), expected, "{case}");
+            let heard: Vec<Positions> = heard_events(&events)
+                .map(|heard| {
+                    let passed = heard.passed().iter().filter_map(x).collect();
+                    (x(heard.event()), passed)
+                })
+                .collect();
+            assert_eq!(heard, expected, "{case}");
         }
     }
 
@@ -2435,31 +2403,6 @@ mod tests {
             let Ok(outcome) = before_wait(&source, || frame);
             assert_eq!(outcome, expected, "{case}");
             assert_eq!(source.flushes.get(), 1, "{case}: one flush");
-        }
-    }
-
-    /// The wait for a deadline is rounded up to the millisecond, never down to
-    /// a busy wait, and a deadline beyond what `poll` can be told is no limit.
-    #[test]
-    fn the_wait_for_a_deadline_rounds_up_to_the_millisecond() {
-        let millis = |wait: Option<rustix::event::Timespec>| {
-            wait.map(|wait| wait.tv_sec * 1_000 + wait.tv_nsec / 1_000_000)
-        };
-        // (case, remaining, milliseconds waited)
-        let table = [
-            ("due", Duration::ZERO, Some(0)),
-            ("a nanosecond away", Duration::from_nanos(1), Some(1)),
-            ("a millisecond away", Duration::from_millis(1), Some(1)),
-            (
-                "a nanosecond past a millisecond",
-                Duration::from_nanos(1_000_001),
-                Some(2),
-            ),
-            ("seconds away", Duration::from_secs(3), Some(3_000)),
-            ("too far to tell", Duration::MAX, None),
-        ];
-        for (case, remaining, expected) in table {
-            assert_eq!(millis(wait_for(remaining)), expected, "{case}");
         }
     }
 }

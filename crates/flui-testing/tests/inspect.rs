@@ -167,7 +167,7 @@ fn render_facts_read_back_typed() {
     let rect = paragraph.rect.expect("a laid-out box has a rect");
     assert_eq!((rect.width(), rect.height()), (size.width, size.height));
     assert!(
-        paragraph.get::<bool>("soft_wrap").is_ok(),
+        paragraph.get::<bool>("wrap").is_ok(),
         "the render object's own fields are typed, apart from the facts"
     );
 }

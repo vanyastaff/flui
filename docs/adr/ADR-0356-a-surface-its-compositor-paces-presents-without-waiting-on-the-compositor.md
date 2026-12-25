@@ -17,6 +17,9 @@
 - **Supersedes:** [ADR-0254](ADR-0254-window-contract.md) §5's clause that the window's surface
   keeps ADR-0063's `WindowTarget` bound: it takes the surface target, which says who paces the
   surface.
+- **Superseded-by:** [ADR-0462](ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md)
+  §1 for the rule that a surface the display paces presents in `Fifo`: it presents in the mode the
+  application's swap mode resolves to. The rule for a surface its compositor paces stands.
 - **Related:** [ADR-0254](ADR-0254-window-contract.md) §5 (`SurfaceTarget::pre_present_notify`
   arms the frame callback), [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §5 (the window's slot configures its surface), [ADR-0243](ADR-0243-one-testing-kit-per-layer.md)
@@ -33,7 +36,7 @@
 
 The native Wayland host paces a window by its compositor: `pre_present_notify` arms the surface's
 frame callback with every present, and the window asks for its next frame only once the compositor
-answers it, or once `CALLBACK_GRACE` (one second) has run out, because a present that commits
+answers it, or once `HOLD_GRACE` (one second) has run out, because a present that commits
 nothing never brings its callback (`flui-native` `window::linux::wayland::frame`). A compositor
 answers no callback for a surface it does not draw: a minimized window, one on a hidden workspace,
 one covered on a compositor older than `xdg_toplevel` version 6's `suspended`.
@@ -61,8 +64,9 @@ How does a surface present so that no present waits on a compositor that does no
   does not rely on the present call: ADR-0347 decision 5 asks for exactly that before `Mailbox`
   enters.
 - On Wayland that pacer exists: the host withholds the next frame until the callback the present
-  carried is answered, so one frame per compositor refresh is the most a window draws.
-- On X11 and Win32 nothing else paces a frame: there the `Fifo` block is the pacer (ADR-0353).
+  carried is answered, so one frame per compositor refresh is the most a window draws. How long after
+  the callback a frame starts is ADR-0514's.
+- On X11 and Win32 no callback paces a frame: there the swap chain's own room does (ADR-0495).
 
 ## Considered options
 
@@ -95,8 +99,11 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     fn frame_pacing(&self) -> FramePacing { FramePacing::Display }
 }
 
-// flui-engine
-pub(crate) fn present_mode(pacing: FramePacing, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode;
+// flui-engine: the compositor's row of the slot's swap choice (ADR-0462 §1), whatever the
+// application's swap mode
+impl SwapChoice {
+    pub(crate) fn resolve(&self, pacing: FramePacing, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode;
+}
 ```
 
 - The Wayland host's surface target answers `Compositor`, whether its window is open or retired;
@@ -106,7 +113,8 @@ pub(crate) fn present_mode(pacing: FramePacing, offered: &[wgpu::PresentMode]) -
   window's slot after (its size, latency and colour changes, its recreation) reads it from the
   lease, so a reconfiguration after the window retired its target presents as
   before. `WindowTarget` stays the lease's crate-private handle bound (ADR-0063).
-- A surface the display paces presents in `Fifo`, as ADR-0353 states. A compositor-paced surface
+- A surface the display paces presents in the mode the application's swap mode resolves to,
+  `Fifo` by default (ADR-0462 §1, which supersedes this record's rule for it). A compositor-paced surface
   presents in `Mailbox` where the surface offers it, else `Immediate`, else `Fifo`: Mesa offers both
   on Wayland, and wgpu's GL backend offers only `Fifo` on Linux.
 
@@ -120,14 +128,16 @@ pub(crate) fn present_mode(pacing: FramePacing, offered: &[wgpu::PresentMode]) -
 - Bad, because a Wayland swapchain holds one image more under `Mailbox` than under `Fifo`.
 - Bad, because the GL fallback (ADR-0244 §1) is not covered: wgpu's GL backend offers only
   `Fifo` on Linux and sets no swap interval, so a hidden window drawn there may still wait in
-  `eglSwapBuffers` ([gaps](../gaps.md#no-present-mode-queue-depth-vrr-or-tearing-control)).
+  `eglSwapBuffers` ([gaps](../gaps.md#present-mode-and-tearing-control-has-run-on-no-device)).
 - Neutral, because `Immediate` is used only on a driver without `Mailbox`; a compositor still takes
   the committed buffer whole, so it does not tear on a composited desktop.
 
 ### Confirmation
 
-- `flui-engine`'s `surface::pacing::tests::the_pacer_chooses_the_present_mode`: the mode for each
-  pacing and each set of offered modes.
+- `flui-engine`'s `surface::pacing::tests::a_swap_mode_resolves_against_the_pacing_and_the_offered_modes`:
+  the mode for each pacing, each swap mode and each set of offered modes, the compositor's row the
+  same for every swap mode; `gpu_context::swap_mode_tests::a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing`:
+  a compositor-paced window's slot configures `Mailbox`.
 - `flui-app`'s `native_linux::an_app_whose_window_is_never_drawn_still_quits`: an animating
   application on the native Wayland host under the scripted compositor, which answers no frame
   callback, drawing through Mesa's lavapipe on its raster thread, asks to quit four seconds after it

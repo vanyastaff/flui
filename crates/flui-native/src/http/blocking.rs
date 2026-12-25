@@ -1,36 +1,55 @@
-//! An [`HttpClient`] over a blocking network stack: each request runs on a
-//! thread of its own and answers through a channel, so its future and its
-//! body need no runtime of the caller's.
+//! An [`HttpClient`] over a blocking network stack: each request runs on one
+//! of the client's threads and answers through shared state, so its future
+//! and its body need no runtime of the caller's.
+//!
+//! What a request means is decided here, over what the stack answers, so it
+//! is one thing on every host that has a blocking stack: the redirects it
+//! follows ([`HttpRequest::follow`]), the codings it offers and takes back
+//! (`coding`), its time limits (`watchdog`), and how many requests one server
+//! is sent at once (`workers`).
 //!
 //! The body travels through a queue of [`CHUNKS_IN_FLIGHT`] chunks: the
-//! request's thread reads the next chunk only when the reader made room, so a
-//! reader that stops reading stops the download. Dropping the request's
-//! future before its head, or its body before the end, aborts the connection
-//! from the dropping thread, and the request's deadline aborts it from the
-//! client's watchdog thread with [`HttpError::Timeout`]; either way the
-//! request's thread leaves at its next step, a wait for room included.
+//! worker reads the next chunk only when the reader made room, so a reader
+//! that stops reading stops the download. Dropping the request's future
+//! before its head, or its body before the end, aborts the connection from
+//! the dropping thread. The client's watchdog thread aborts it with
+//! [`HttpError::Timeout`] at the request's deadline, which counts from the
+//! send and so while it waits for a place too, and once the server is silent
+//! past the idle limit. Either way the worker leaves the request at its next
+//! step, a wait for room included.
 //!
-//! The stack is a [`Stack`]: Android's `HttpURLConnection` on the device, a
-//! scripted one in the tests beside this file.
+//! The stack is a [`Stack`]: `ureq`, WinHTTP, `NSURLSession`, Android's
+//! `HttpURLConnection`, a scripted one in the tests beside this file.
 
-use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard};
-use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, VecDeque};
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Weak};
-use std::task::{Context, Poll, Waker};
+mod body;
+pub(crate) mod coding;
+mod exchange;
+mod watchdog;
+mod workers;
+
+use std::sync::Arc;
 use std::time::Instant;
 
 use flui_platform::http::{
-    BodySource, Headers, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest,
-    HttpResponse, ResponseBody, StatusCode,
+    HeaderName, HeaderValue, Headers, HttpAuthority, HttpClient, HttpError, HttpFuture,
+    HttpRequest, HttpResponse, StatusCode,
 };
-use tokio::sync::oneshot;
 
-/// Body chunks a response holds unread before the request's thread waits for
-/// the reader.
+use self::body::{Body, Wire};
+use self::coding::{Decodes, Offered};
+use self::exchange::{Exchange, HeadFuture};
+use self::watchdog::Watchdog;
+use self::workers::{Job, Moved, Place, Workers};
+use crate::http::decoded::sent_length;
+
+/// Body chunks a response holds unread before the worker waits for the
+/// reader.
 pub(crate) const CHUNKS_IN_FLIGHT: usize = 4;
+
+/// The longest body of a redirect that is read, so that its connection can be
+/// used again; with a longer one, or one of no known length, another
+/// connection costs less than waiting for it.
+const REDIRECT_BODY: u64 = 16 * 1024;
 
 /// A response's status and headers.
 pub(crate) struct Head {
@@ -38,29 +57,41 @@ pub(crate) struct Head {
     pub(crate) headers: Headers,
 }
 
-/// A blocking network stack.
+/// A blocking network stack, which sends one request and follows nothing: it
+/// answers a redirect as it answers any status, and keeps no cookie.
+///
+/// It has no time limit of its own on what the server owes: the client counts
+/// the server's silence on every host alike.
 pub(crate) trait Stack: Send + Sync + 'static {
-    /// The connection for `request`, not yet sent. Runs on the request's
-    /// thread.
+    /// Who decodes its bodies.
+    const DECODES: Decodes;
+
+    /// The connection for `request`, not yet sent. Runs on a worker, and waits
+    /// for no server.
     ///
     /// # Errors
     ///
-    /// [`HttpError::InvalidUrl`] for a URL the stack cannot request, or the
-    /// stack's own failure.
+    /// The stack's own failure.
     fn open(&self, request: &HttpRequest) -> Result<Box<dyn Connection>, HttpError>;
 }
 
-/// One request's connection, used from the request's thread.
+/// One request's connection, used from its worker.
+///
+/// Its errors name what failed, whenever that was: the client knows whether
+/// the head had arrived, and what a failure means then.
 pub(crate) trait Connection: Send {
     /// What aborts this connection from another thread.
     fn aborter(&self) -> Arc<dyn Abort>;
 
     /// Send the request and read the response's head. Blocks.
     ///
+    /// `upload` is told how far the request's own body is, which the server
+    /// is not waited for; of a request without one it may be told nothing.
+    ///
     /// # Errors
     ///
     /// What the stack reports; an aborted connection fails here.
-    fn send(&mut self) -> Result<Head, HttpError>;
+    fn send(&mut self, upload: &dyn Fn(Upload)) -> Result<Head, HttpError>;
 
     /// The body's next chunk, `None` at its end. Blocks.
     ///
@@ -68,6 +99,20 @@ pub(crate) trait Connection: Send {
     ///
     /// What the stack reports; an aborted connection fails here.
     fn read(&mut self) -> Result<Option<Vec<u8>>, HttpError>;
+
+    /// Whether the connection carries other requests beside this one, as
+    /// HTTP/2's does; `false` while the stack cannot tell. Asked once the head
+    /// arrived, and again once the body ended.
+    fn multiplexes(&self) -> bool;
+}
+
+/// How far a request's own body is on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Upload {
+    /// The server was reached, and the body starts to go out.
+    Started,
+    /// The last of it went out.
+    Finished,
 }
 
 /// Aborts a connection from any thread: its blocked call fails at once.
@@ -79,6 +124,7 @@ pub(crate) trait Abort: Send + Sync {
 /// An [`HttpClient`] over `S`.
 pub(crate) struct BlockingClient<S> {
     stack: Arc<S>,
+    workers: Arc<Workers>,
     watchdog: Arc<Watchdog>,
     /// What [`HttpClient::authority`] names.
     authority: Arc<()>,
@@ -86,8 +132,13 @@ pub(crate) struct BlockingClient<S> {
 
 impl<S: Stack> BlockingClient<S> {
     pub(crate) fn new(stack: S) -> Self {
+        Self::with_workers(stack, Workers::new(workers::IDLE))
+    }
+
+    fn with_workers(stack: S, workers: Workers) -> Self {
         Self {
             stack: Arc::new(stack),
+            workers: Arc::new(workers),
             watchdog: Arc::default(),
             authority: Arc::default(),
         }
@@ -96,6 +147,7 @@ impl<S: Stack> BlockingClient<S> {
 
 impl<S> Drop for BlockingClient<S> {
     fn drop(&mut self) {
+        self.workers.close();
         self.watchdog.close();
     }
 }
@@ -106,30 +158,18 @@ impl<S: Stack> HttpClient for BlockingClient<S> {
     }
 
     fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {
-        let exchange = Arc::new(Exchange::with_watchdog(Arc::downgrade(&self.watchdog)));
-        // `None` past what the clock can name: no deadline to keep.
-        let due = Instant::now().checked_add(request.deadline);
-        if let Some(due) = due
-            && let Err(error) = self.watchdog.watch(due, &exchange)
-        {
+        let origin = request.url.origin().to_owned();
+        let body_limit = request.body_limit;
+        let exchange = Arc::new(Exchange::new(request, Instant::now()));
+        if let Err(error) = self.watchdog.watch(&exchange) {
             return failed(error);
         }
-        let (head_tx, head_rx) = oneshot::channel();
-        let stack = Arc::clone(&self.stack);
-        let thread = Arc::clone(&exchange);
-        let spawned = std::thread::Builder::new()
-            .name("flui-http".to_owned())
-            .spawn(move || run(stack.as_ref(), &request, &thread, head_tx));
-        if let Err(error) = spawned {
-            return failed(HttpError::Host {
-                detail: format!("starting the request's thread: {error}"),
-            });
+        let head = HeadFuture::new(Arc::clone(&exchange), body_limit);
+        let job = job(Arc::clone(&self.stack), Serving(exchange));
+        if let Err(error) = self.workers.run(&origin, job) {
+            return failed(error);
         }
-        Box::pin(HeadFuture {
-            head: head_rx,
-            exchange,
-            answered: false,
-        })
+        Box::pin(head)
     }
 }
 
@@ -137,435 +177,154 @@ fn failed(error: HttpError) -> HttpFuture<HttpResponse> {
     Box::pin(std::future::ready(Err(error)))
 }
 
-/// Runs `request` on its own thread: answers its head on `head_tx`, then
-/// queues its body for the reader.
-fn run(
-    stack: &dyn Stack,
-    request: &HttpRequest,
-    exchange: &Arc<Exchange>,
-    head_tx: oneshot::Sender<Result<HttpResponse, HttpError>>,
-) {
-    let limit = request.body_limit;
-    let mut connection = match stack.open(request) {
-        Ok(connection) => connection,
-        Err(error) => return refuse(exchange, head_tx, error),
-    };
-    if !exchange.arm(connection.aborter()) {
-        return refuse(exchange, head_tx, HttpError::Cancelled);
+/// A worker's hold of an exchange: one it leaves by a panic, or never took,
+/// ends as cancelled rather than keep its caller waiting.
+struct Serving(Arc<Exchange>);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.0.finish(Some(HttpError::Cancelled));
     }
-    let head = match connection.send() {
-        Ok(head) => head,
-        Err(error) => return refuse(exchange, head_tx, error),
+}
+
+/// What a thread does with an exchange. The request waits in the exchange, so
+/// one that is stopped gives it up at once, whenever its job's turn comes.
+fn job<S: Stack>(stack: Arc<S>, serving: Serving) -> Job {
+    Box::new(move |place| serve(stack, serving, place))
+}
+
+/// Runs the exchange's request to its end: answers its head, then queues its
+/// body for the reader. A redirect to another origin is that origin's to
+/// serve.
+fn serve<S: Stack>(stack: Arc<S>, serving: Serving, place: &Place<'_>) -> Option<Moved> {
+    let exchange = &*serving.0;
+    // Nobody waits for a request that is gone since it was queued.
+    let mut request = exchange.take_request()?;
+    let (wire, head, offered) = loop {
+        let from = request.url.clone();
+        match hop(stack.as_ref(), &mut request, exchange, place) {
+            Ok(Hop::Answered(wire, head, offered)) => break (wire, head, offered),
+            Ok(Hop::Redirected) if request.url.origin() == from.origin() => {}
+            Ok(Hop::Redirected) => {
+                let origin = Arc::from(request.url.origin());
+                exchange.put_back(request);
+                return Some(Moved {
+                    origin,
+                    job: job(stack, serving),
+                });
+            }
+            Err(error) => {
+                exchange.answer(Err(error));
+                return None;
+            }
+        }
+        if exchange.is_over() {
+            return None;
+        }
     };
-    let declared = head
-        .headers
-        .get("content-length")
-        .and_then(|length| length.to_str())
-        .and_then(|length| length.trim().parse::<u64>().ok());
-    if declared.is_some_and(|length| length > limit) {
-        return refuse(exchange, head_tx, HttpError::TooLarge { limit });
+    let Head {
+        status,
+        mut headers,
+    } = head;
+    let mut body = if request.has_body(status) {
+        Body::of(wire, &mut headers, offered)
+    } else {
+        // The head describes the body a `GET` would answer.
+        Body::AsRead(wire)
+    };
+    // By the length the reader is told: a coded body's says nothing of the
+    // document's.
+    if let Err(error) = request.admit_head(status, &headers) {
+        exchange.answer(Err(error));
+        return None;
     }
-    let body = Chunks {
-        exchange: Arc::clone(exchange),
-    };
-    let response = HttpResponse::new(head.status, head.headers, ResponseBody::new(body, limit));
-    if head_tx.send(Ok(response)).is_err() {
-        // The response, and with it its body, dropped: the exchange stopped.
-        return;
+    drop(request);
+    if !exchange.answer(Ok(Head { status, headers })) {
+        return None;
     }
     loop {
-        match connection.read() {
+        match body.read() {
             Ok(Some(chunk)) => {
                 if !exchange.push(chunk) {
-                    return;
+                    return None;
                 }
             }
-            Ok(None) => return exchange.finish(None),
-            Err(error) => return exchange.finish(Some(error)),
+            Ok(None) => {
+                body.tell(place);
+                exchange.finish(None);
+                return None;
+            }
+            Err(error) => {
+                exchange.finish(Some(error));
+                return None;
+            }
         }
     }
 }
 
-/// Answer the head with `error`, unless the exchange stopped: a passed
-/// deadline overrides what the aborted stack reported, and a request nobody
-/// waits for answers nothing.
-fn refuse(
-    exchange: &Exchange,
-    head_tx: oneshot::Sender<Result<HttpResponse, HttpError>>,
-    error: HttpError,
-) {
-    let answer = match exchange.stopped() {
-        Some(Stop::Left) => return,
-        Some(Stop::Timeout) => HttpError::Timeout,
-        None => error,
+/// What sending a request once came to.
+enum Hop<'a> {
+    /// The answer for the caller, the body to read, and what the request
+    /// offered.
+    Answered(Wire<'a>, Head, Offered),
+    /// A redirect: the request is now the next to send.
+    Redirected,
+}
+
+/// Has a body whose type the application did not give go out as bytes of no
+/// known type (RFC 9110 §8.3): two systems would call it a form's fields.
+fn name_the_body(request: &mut HttpRequest) {
+    const CONTENT_TYPE: &str = "content-type";
+
+    if !request.body.is_empty() && request.headers.get(CONTENT_TYPE).is_none() {
+        request.headers.append(
+            HeaderName::try_new(CONTENT_TYPE).expect("BUG: a header's name is a token"),
+            HeaderValue::try_new("application/octet-stream")
+                .expect("BUG: a media type is a header value"),
+        );
+    }
+}
+
+/// Sends `request` once.
+fn hop<'a, S: Stack>(
+    stack: &S,
+    request: &mut HttpRequest,
+    exchange: &'a Exchange,
+    place: &Place<'_>,
+) -> Result<Hop<'a>, HttpError> {
+    let offered = coding::offer(request, S::DECODES);
+    name_the_body(request);
+    let mut connection = stack.open(request)?;
+    if !exchange.arm(connection.aborter()) {
+        return Err(HttpError::Cancelled);
+    }
+    // A server that is not reached is silent too.
+    exchange.listen();
+    let head = connection.send(&|upload| match upload {
+        Upload::Started => exchange.heard(),
+        Upload::Finished => exchange.listen(),
+    });
+    exchange.heard();
+    let head = head?;
+    if connection.multiplexes() {
+        place.multiplexes(true);
+    }
+    let mut wire = Wire::new(connection, exchange);
+    let has_body = request.has_body(head.status);
+    if !request.follow(head.status, &head.headers)? {
+        return Ok(Hop::Answered(wire, head, offered));
+    }
+    let length = if has_body {
+        sent_length(&head.headers)
+    } else {
+        Some(0)
     };
-    let _ = head_tx.send(Err(answer));
-}
-
-/// Why an exchange stopped before its end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stop {
-    /// Nobody waits for it: its future or its body dropped.
-    Left,
-    /// Its deadline passed.
-    Timeout,
-}
-
-/// What the request's thread and its reader share.
-#[derive(Default)]
-struct Exchange {
-    state: CrossThreadMutex<State>,
-    /// Signalled when the reader makes room, and when the exchange stops.
-    room: CrossThreadCondvar,
-    /// Woken when the last handle to this exchange drops after its client closed.
-    watchdog: Option<Weak<Watchdog>>,
-}
-
-impl Exchange {
-    fn with_watchdog(watchdog: Weak<Watchdog>) -> Self {
-        Self {
-            state: CrossThreadMutex::default(),
-            room: CrossThreadCondvar::default(),
-            watchdog: Some(watchdog),
-        }
+    if length.is_some_and(|length| length <= REDIRECT_BODY) {
+        // A connection lost inside it was not needed any more: the redirect
+        // was answered. A server silent inside it is a silent server.
+        while let Ok(Some(_)) = wire.read() {}
     }
-}
-
-impl Drop for Exchange {
-    fn drop(&mut self) {
-        if let Some(watchdog) = self.watchdog.as_ref().and_then(Weak::upgrade) {
-            let closed = watchdog.lock().closed;
-            if closed {
-                watchdog.changed.notify_all();
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct State {
-    chunks: VecDeque<Vec<u8>>,
-    /// Set once the request's thread reported the body's end (`Ok`) or its
-    /// failure.
-    ended: Option<Result<(), HttpError>>,
-    stop: Option<Stop>,
-    /// The reader waiting for a chunk.
-    reader: Option<Waker>,
-    /// What aborts the connection, once it is open.
-    abort: Option<Arc<dyn Abort>>,
-}
-
-impl Exchange {
-    fn lock(&self) -> CrossThreadMutexGuard<'_, State> {
-        self.state.lock()
-    }
-
-    fn stopped(&self) -> Option<Stop> {
-        self.lock().stop
-    }
-
-    /// Stop the exchange for `why`, once: abort its connection and wake its
-    /// reader and its thread. The first reason stays.
-    fn stop(&self, why: Stop) {
-        let (abort, reader) = {
-            let mut state = self.lock();
-            if state.stop.is_some() || state.ended.is_some() {
-                return;
-            }
-            state.stop = Some(why);
-            (state.abort.take(), state.reader.take())
-        };
-        // Outside the lock: the abort calls into the stack, the waker into
-        // whoever reads. The abort lands before the request's thread wakes,
-        // so the thread never releases a connection the stop has not yet
-        // aborted.
-        if let Some(abort) = abort {
-            abort.abort();
-        }
-        self.room.notify_all();
-        if let Some(reader) = reader {
-            reader.wake();
-        }
-    }
-
-    /// Hand over what aborts the open connection; `false`, with the
-    /// connection aborted, when the exchange already stopped.
-    fn arm(&self, abort: Arc<dyn Abort>) -> bool {
-        {
-            let mut state = self.lock();
-            if state.stop.is_none() {
-                state.abort = Some(abort);
-                return true;
-            }
-        }
-        abort.abort();
-        false
-    }
-
-    /// Queue `chunk` once there is room; `false` when the exchange stopped.
-    fn push(&self, chunk: Vec<u8>) -> bool {
-        let reader = {
-            let mut state = self.lock();
-            while state.stop.is_none() && state.chunks.len() >= CHUNKS_IN_FLIGHT {
-                self.room.wait(&mut state);
-            }
-            if state.stop.is_some() {
-                return false;
-            }
-            state.chunks.push_back(chunk);
-            state.reader.take()
-        };
-        if let Some(reader) = reader {
-            reader.wake();
-        }
-        true
-    }
-
-    /// The body ended (`None`) or failed.
-    fn finish(&self, failure: Option<HttpError>) {
-        let reader = {
-            let mut state = self.lock();
-            if state.stop.is_some() {
-                // The reader learns why from the stop itself.
-                return;
-            }
-            state.ended = Some(failure.map_or(Ok(()), Err));
-            state.abort = None;
-            state.reader.take()
-        };
-        if let Some(reader) = reader {
-            reader.wake();
-        }
-    }
-}
-
-/// The head of a request in flight; dropping it before the head arrives
-/// aborts the request.
-struct HeadFuture {
-    head: oneshot::Receiver<Result<HttpResponse, HttpError>>,
-    exchange: Arc<Exchange>,
-    answered: bool,
-}
-
-impl Future for HeadFuture {
-    type Output = Result<HttpResponse, HttpError>;
-
-    fn poll(mut self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
-        let answer = std::task::ready!(Pin::new(&mut self.head).poll(ctx));
-        self.answered = true;
-        // A thread that left unanswered is one that died.
-        Poll::Ready(answer.unwrap_or(Err(HttpError::Cancelled)))
-    }
-}
-
-impl Drop for HeadFuture {
-    fn drop(&mut self) {
-        if !self.answered {
-            self.exchange.stop(Stop::Left);
-        }
-    }
-}
-
-/// A response's body, read from the exchange's queue.
-struct Chunks {
-    exchange: Arc<Exchange>,
-}
-
-impl BodySource for Chunks {
-    fn poll_chunk(
-        self: Pin<&mut Self>,
-        ctx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Vec<u8>, HttpError>>> {
-        // Cloned before the lock: a waker's clone is the caller's code.
-        let waker = ctx.waker().clone();
-        let (answer, replaced) = {
-            let mut state = self.exchange.lock();
-            if let Some(chunk) = state.chunks.pop_front() {
-                (Poll::Ready(Some(Ok(chunk))), None)
-            } else if let Some(ended) = state.ended.take() {
-                state.ended = Some(Ok(()));
-                (Poll::Ready(ended.err().map(Err)), None)
-            } else if state.stop == Some(Stop::Timeout) {
-                state.ended = Some(Ok(()));
-                (Poll::Ready(Some(Err(HttpError::Timeout))), None)
-            } else {
-                (Poll::Pending, state.reader.replace(waker))
-            }
-        };
-        if answer.is_ready() {
-            self.exchange.room.notify_all();
-        }
-        // The waker it replaced drops outside the lock.
-        drop(replaced);
-        answer
-    }
-}
-
-impl Drop for Chunks {
-    fn drop(&mut self) {
-        self.exchange.stop(Stop::Left);
-    }
-}
-
-/// A client's deadlines, kept by one thread that starts with the first
-/// request and leaves once the client is gone and no deadline is left.
-#[derive(Default)]
-struct Watchdog {
-    state: CrossThreadMutex<Watch>,
-    changed: CrossThreadCondvar,
-    #[cfg(test)]
-    fail_next_spawn: std::sync::atomic::AtomicBool,
-}
-
-#[derive(Default)]
-struct Watch {
-    due: BinaryHeap<Reverse<Due>>,
-    /// Orders deadlines that fall on one instant.
-    next: u64,
-    running: bool,
-    closed: bool,
-}
-
-/// One exchange's deadline.
-struct Due {
-    at: Instant,
-    order: u64,
-    exchange: Weak<Exchange>,
-}
-
-impl PartialEq for Due {
-    fn eq(&self, other: &Self) -> bool {
-        (self.at, self.order) == (other.at, other.order)
-    }
-}
-
-impl Eq for Due {}
-
-impl PartialOrd for Due {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Due {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (self.at, self.order).cmp(&(other.at, other.order))
-    }
-}
-
-impl Watchdog {
-    fn lock(&self) -> CrossThreadMutexGuard<'_, Watch> {
-        self.state.lock()
-    }
-
-    /// Stop `exchange` with [`Stop::Timeout`] at `at`.
-    ///
-    /// # Errors
-    ///
-    /// [`HttpError::Host`] when the watchdog's thread cannot start.
-    fn watch(self: &Arc<Self>, at: Instant, exchange: &Arc<Exchange>) -> Result<(), HttpError> {
-        {
-            let mut watch = self.lock();
-            if !watch.running {
-                #[cfg(test)]
-                if self
-                    .fail_next_spawn
-                    .swap(false, std::sync::atomic::Ordering::SeqCst)
-                {
-                    return Err(HttpError::Host {
-                        detail: "starting the deadline thread: injected failure".to_owned(),
-                    });
-                }
-                let watchdog = Arc::clone(self);
-                std::thread::Builder::new()
-                    .name("flui-http-deadlines".to_owned())
-                    .spawn(move || watchdog.keep())
-                    .map_err(|error| HttpError::Host {
-                        detail: format!("starting the deadline thread: {error}"),
-                    })?;
-                watch.running = true;
-            }
-            let order = watch.next;
-            // A tie-break, not an identity: nothing looks a deadline up by
-            // it. One is taken per request a client starts, so 2^64 is not
-            // reached; were it, deadlines of one instant would compare equal
-            // and pop in either order, all of them passed at once.
-            watch.next = watch.next.saturating_add(1);
-            watch.due.push(Reverse(Due {
-                at,
-                order,
-                exchange: Arc::downgrade(exchange),
-            }));
-        }
-        self.changed.notify_all();
-        Ok(())
-    }
-
-    fn close(&self) {
-        self.lock().closed = true;
-        self.changed.notify_all();
-    }
-
-    #[cfg(test)]
-    fn is_running(&self) -> bool {
-        self.lock().running
-    }
-
-    /// The watchdog's thread: stops each exchange whose deadline passed.
-    fn keep(&self) {
-        struct RunningReset<'a>(&'a Watchdog);
-        impl Drop for RunningReset<'_> {
-            fn drop(&mut self) {
-                self.0.lock().running = false;
-            }
-        }
-        let _reset = RunningReset(self);
-        let mut watch = self.lock();
-        loop {
-            while watch
-                .due
-                .peek()
-                .is_some_and(|Reverse(due)| due.exchange.strong_count() == 0)
-            {
-                watch.due.pop();
-            }
-            if watch.closed {
-                watch
-                    .due
-                    .retain(|Reverse(due)| due.exchange.strong_count() > 0);
-            }
-            let now = Instant::now();
-            let mut passed = Vec::new();
-            while watch.due.peek().is_some_and(|Reverse(due)| due.at <= now) {
-                if let Some(Reverse(due)) = watch.due.pop() {
-                    passed.push(due.exchange);
-                }
-            }
-            if !passed.is_empty() {
-                drop(watch);
-                // Outside the lock: a stop aborts into the stack.
-                for exchange in passed {
-                    if let Some(exchange) = exchange.upgrade() {
-                        exchange.stop(Stop::Timeout);
-                    }
-                }
-                watch = self.lock();
-                continue;
-            }
-            let next = watch.due.peek().map(|Reverse(due)| due.at);
-            match next {
-                Some(at) => {
-                    let _woken_or_due = self.changed.wait_until(&mut watch, at);
-                }
-                None if watch.closed => {
-                    watch.running = false;
-                    drop(watch);
-                    return;
-                }
-                None => self.changed.wait(&mut watch),
-            }
-        }
-    }
+    Ok(Hop::Redirected)
 }
 
 #[cfg(test)]

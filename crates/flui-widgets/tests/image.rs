@@ -197,3 +197,53 @@ fn image_widget_decoded_size_and_provider_swap() {
     image_widget_sync_provider_swap_replaces_the_displayed_image_not_the_stale_one();
     image_placement_builders_reach_the_painted_scene();
 }
+
+/// `Image::filter_quality` defaults to `FilterQuality::Low` and propagates
+/// `FilterQuality::Medium` and `FilterQuality::High` to the recorded `DisplayList`,
+/// repainting when changed on a rebuild without changing layout.
+#[test]
+fn changing_an_images_filter_quality_repaints_and_records_it() {
+    use flui_painting::DrawOp;
+    use flui_painting::paint::FilterQuality;
+    use flui_testing::scenario::Tester;
+
+    let pixels = solid_image(4, 4);
+    let image = || Image::from_image(pixels.clone());
+    let drawn_qualities = |t: &mut Tester| {
+        t.frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::ImageRegion { paint, .. } => {
+                    Some(paint.as_deref().map(|paint| paint.filter_quality))
+                }
+                _ => None,
+            })
+            .collect::<Vec<Option<FilterQuality>>>()
+    };
+
+    let mut t = Tester::mount(image());
+    assert_eq!(drawn_qualities(&mut t), [None], "default Low omits Paint");
+
+    t.replace_root(image().filter_quality(FilterQuality::Medium));
+    assert_eq!(
+        drawn_qualities(&mut t),
+        [Some(FilterQuality::Medium)],
+        "Medium reaches the DisplayList"
+    );
+
+    t.replace_root(image().filter_quality(FilterQuality::High));
+    assert_eq!(
+        drawn_qualities(&mut t),
+        [Some(FilterQuality::High)],
+        "High reaches the DisplayList"
+    );
+
+    t.replace_root(image().filter_quality(FilterQuality::Low));
+    assert_eq!(
+        drawn_qualities(&mut t),
+        [None],
+        "returning to Low clears the override"
+    );
+    t.finish();
+}

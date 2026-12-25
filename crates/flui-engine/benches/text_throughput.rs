@@ -101,10 +101,12 @@ fn shape(text_ctx: &mut TextContext, text: &str) -> Arc<ShapedParagraph> {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("benchmark text has valid shaping inputs")
-            .to_shaped(None),
+            .to_shaped(),
     )
 }
 

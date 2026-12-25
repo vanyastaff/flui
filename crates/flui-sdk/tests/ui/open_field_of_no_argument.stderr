@@ -1,0 +1,125 @@
+error[E0277]: `Product` is no type of an argument
+ --> tests/ui/open_field_of_no_argument.rs:8:17
+  |
+8 | #[derive(Clone, Intent)]
+  |                 ^^^^^^ a call cannot give a value of this type
+  |
+help: the trait `Argument` is not implemented for `Product`
+ --> tests/ui/open_field_of_no_argument.rs:6:1
+  |
+6 | struct Product;
+  | ^^^^^^^^^^^^^^
+  = note: derive `Argument` for an enum of variants without fields, or open the field with `#[argument(parse, like = "…")]`, which reads it through its `FromStr` and shows it through its `Display`
+  = help: the following other types implement trait `Argument`:
+            NoBounds
+            Option<A>
+            String
+            bool
+            f32
+            f64
+            i16
+            i32
+          and $N others
+note: required by a bound in `OpenField::<'a, A>::new`
+ --> $WORKSPACE/crates/flui-semantics/src/arguments.rs
+  |
+  | impl<'a, A: Argument> OpenField<'a, A> {
+  |             ^^^^^^^^ required by this bound in `OpenField::<'a, A>::new`
+...
+  |     pub fn new(name: &'static str, description: &'static str, value: &'a A) -> Self {
+  = note: this error originates in the derive macro `Intent` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: the method `filled` exists for struct `OpenField<'_, Product>`, but its trait bounds were not satisfied
+ --> tests/ui/open_field_of_no_argument.rs:8:17
+  |
+6 | struct Product;
+  | -------------- doesn't satisfy `Product: Argument`
+7 |
+8 | #[derive(Clone, Intent)]
+  |                 ^^^^^^ method cannot be called on `OpenField<'_, Product>` due to unsatisfied trait bounds
+  |
+  = note: the following trait bounds were not satisfied:
+          `Product: Argument`
+note: the trait `Argument` must be implemented
+ --> $WORKSPACE/crates/flui-semantics/src/arguments.rs
+  |
+  | pub trait Argument: ToValue + Sized {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: this error originates in the derive macro `Intent` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Product` is no type of an argument
+ --> tests/ui/open_field_of_no_argument.rs:8:17
+  |
+8 | #[derive(Clone, Intent)]
+  |                 ^^^^^^ a call cannot give a value of this type
+  |
+help: the trait `Argument` is not implemented for `Product`
+ --> tests/ui/open_field_of_no_argument.rs:6:1
+  |
+6 | struct Product;
+  | ^^^^^^^^^^^^^^
+  = note: derive `Argument` for an enum of variants without fields, or open the field with `#[argument(parse, like = "…")]`, which reads it through its `FromStr` and shows it through its `Display`
+  = help: the following other types implement trait `Argument`:
+            NoBounds
+            Option<A>
+            String
+            bool
+            f32
+            f64
+            i16
+            i32
+          and $N others
+note: required by a bound in `ArgumentReader::<'a>::read`
+ --> $WORKSPACE/crates/flui-semantics/src/arguments.rs
+  |
+  | impl<'a> ArgumentReader<'a> {
+...
+  |     pub fn read<A: Argument>(&mut self, name: &'static str, field: &mut A) {
+  |                    ^^^^^^^^ required by this bound in `ArgumentReader::<'a>::read`
+  = note: this error originates in the derive macro `Intent` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/open_field_of_no_argument.rs:16:24
+   |
+16 |     #[argument(least = false)]
+   |                        ^^^^^
+   |                        |
+   |                        expected `NoBounds`, found `bool`
+   |                        arguments to this method are incorrect
+   |
+note: method defined here
+  --> $WORKSPACE/crates/flui-semantics/src/arguments.rs
+   |
+   |     pub fn least(self, bound: A::Bound) -> Self {
+   |            ^^^^^
+
+error[E0277]: the trait bound `&str: Borrow<u32>` is not satisfied
+  --> tests/ui/open_field_of_no_argument.rs:20:17
+   |
+20 | #[derive(Clone, Intent)]
+   |                 ^^^^^^ the trait `Borrow<u32>` is not implemented for `&str`
+21 | struct Pack {
+22 |     #[argument(one_of = ["6", "12"])]
+   |                         ----------- required by a bound introduced by this call
+   |
+help: the trait `Borrow<str>` is implemented for `String`
+  --> $RUST/alloc/src/str.rs
+note: required by a bound in `OpenField::<'a, A>::one_of`
+  --> $WORKSPACE/crates/flui-semantics/src/arguments.rs
+   |
+   | impl<'a, A: Argument> OpenField<'a, A> {
+...
+   |     pub fn one_of<C: Borrow<A::Choice>>(mut self, choices: &(impl AsRef<[C]> + ?Sized)) -> Self {
+   |                      ^^^^^^^^^^^^^^^^^ required by this bound in `OpenField::<'a, A>::one_of`
+
+error[E0277]: the trait bound `Add: Clone` is not satisfied
+  --> tests/ui/open_field_of_no_argument.rs:28:5
+   |
+28 |     #[argument]
+   |     ^ the trait `Clone` is not implemented for `Add`
+   |
+help: consider annotating `Add` with `#[derive(Clone)]`
+   |
+27 + #[derive(Clone)]
+28 | struct Add {
+   |

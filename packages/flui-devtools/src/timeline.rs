@@ -793,18 +793,64 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
         args["region_passes"] = json!(raster.region_passes);
         args["recording_cache_hits"] = json!(raster.recording_cache_hits);
         args["recording_cache_evictions"] = json!(raster.recording_cache_evictions);
-        args["recording_cache_bytes"] = json!(raster.recording_cache_bytes);
+        args["memory_pinned_bytes"] = json!(raster.memory.pinned);
+        args["memory_cache_bytes"] = json!(raster.memory.cache);
+        args["memory_transient_bytes"] = json!(raster.memory.transient);
+        args["memory_retained_bytes"] = json!(raster.memory.retained);
+        args["memory_budget_bytes"] = json!(raster.memory.budget);
+        args["memory_overrun_bytes"] = json!(raster.memory.overrun);
+        for kind in flui_sdk::foundation::MemoryHolderKind::ALL {
+            args[format!("memory_{}_bytes", kind.name())] = json!(raster.memory.holder(kind));
+        }
         args["pipeline_builds"] = json!(raster.pipeline_builds);
+        args["ktx2_levels_decoded"] = json!(raster.ktx2_levels_decoded);
+        args["ktx2_images_refused"] = json!(raster.ktx2_images_refused);
+        args["chunks_left_out"] = json!(raster.chunks_left_out);
+        if let Some(first) = raster.first_left_out {
+            args["first_left_out_kind"] = json!(first.kind.name());
+            args["first_left_out_x"] = json!(first.bounds.left());
+            args["first_left_out_y"] = json!(first.bounds.top());
+            args["first_left_out_width"] = json!(first.bounds.width());
+            args["first_left_out_height"] = json!(first.bounds.height());
+        }
+        args["color_glyphs_unplaced"] = json!(raster.color_glyphs_unplaced);
+        args["svg_glyphs_drawn_as_fallback"] = json!(raster.svg_glyphs_drawn_as_fallback);
+        args["dashed_strokes_drawn_solid"] = json!(raster.dashed_strokes_drawn_solid);
+        args["scene3d_viewports_clamped"] = json!(raster.scene3d_viewports_clamped);
+        args["shader_images_missing"] = json!(raster.shader_images_missing);
         args["glyph_atlas_occupancy_permille"] = json!(raster.glyph_atlas_occupancy_permille);
         args["texture_atlas_occupancy_permille"] = json!(raster.texture_atlas_occupancy_permille);
         args["inbox_wait_us"] = json!(raster.inbox_wait_us);
         args["raster_cpu_us"] = json!(raster.raster_cpu_us);
+        let phases = raster.phases;
+        for (key, step) in [
+            ("raster_plan_us", phases.plan),
+            ("raster_record_us", phases.record),
+            ("raster_lower_us", phases.lower),
+            ("raster_replay_us", phases.replay),
+            ("raster_blit_us", phases.blit),
+            ("raster_overlay_us", phases.overlay),
+            ("raster_submit_us", phases.submit),
+            ("raster_present_us", phases.present),
+        ] {
+            // A step the frame did not run has no argument (ADR-0459 §2).
+            if let Some(micros) = step.micros() {
+                args[key] = json!(micros);
+            }
+        }
         args["render_passes"] = json!(raster.gpu.render_passes);
         args["pipeline_binds"] = json!(raster.gpu.pipeline_binds);
         args["bind_group_binds"] = json!(raster.gpu.bind_group_binds);
         args["draws"] = json!(raster.gpu.draws);
         args["texture_copies"] = json!(raster.gpu.texture_copies);
         args["clip_masks"] = json!(raster.gpu.clip_masks);
+        args["multisample_passes"] = json!(raster.gpu.multisample_passes);
+        args["sample_downgrades"] = json!(raster.gpu.sample_downgrades);
+        args["texture_creations"] = json!(raster.gpu.texture_creations);
+        args["bind_group_creations"] = json!(raster.gpu.bind_group_creations);
+        args["uploaded_bytes"] = json!(raster.gpu.uploaded_bytes);
+        args["copied_bytes"] = json!(raster.gpu.copied_bytes);
+        args["resolved_bytes"] = json!(raster.gpu.resolved_bytes);
     }
     TimelineEvent {
         name: format!(

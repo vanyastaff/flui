@@ -4,9 +4,10 @@
 //!
 //! The question: how long the painter takes to record, encode, submit and complete a frame (a
 //! fixed rect, gradient and text scene; ordered rect runs of 32 or 256 draws; draws over 1 or 16
-//! imported allocations), how long it takes to record warm geometry and the allocation sites of
-//! that path without a GPU, and what a partial-damage frame saves against a full repaint at
-//! 1920 × 1080 with 4, 16 and 64 layers, to compare a change to `FramePainter` before and after it.
+//! imported allocations; 60 analytic shadows by route), how long it takes to record warm
+//! geometry and the allocation sites of that path without a GPU, and what a partial-damage frame
+//! saves against a full repaint at 1920 × 1080 with 4, 16 and 64 layers, to compare a change to
+//! `FramePainter` before and after it.
 //!
 //! Benchmark groups (the damage ones are documented on their functions):
 //!
@@ -19,6 +20,11 @@
 //!   - full `painter.render()` call (GPU encode + submit)
 //!
 //! GPU-guarded: skipped when no adapter is present (headless CI).
+//!
+//! ## `path_scene`
+//!
+//! A dense and a sparse frame of paths at 1920 × 1080 and 3840 × 2160 (documented on its
+//! function).
 //!
 //! ## `alloc_micro`
 //!
@@ -79,7 +85,8 @@ fn try_create_gpu() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("bench-device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults(),
+                // The downlevel limits cap a texture at 2048 px, under the 3840x2160 scenes.
+                required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 trace: wgpu::Trace::Off,
@@ -143,7 +150,8 @@ fn build_frame(painter: &mut FramePainter, label: &std::sync::Arc<flui_painting:
     let gradient_paint = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 500.0),
         Offset::new(800.0, 600.0),
-        GRADIENT_COLORS.to_vec(),
+        flui_painting::styling::ColorRamp::try_even(GRADIENT_COLORS.iter().copied())
+            .expect("the fixture has colours"),
     ));
     painter.draw_rect(black_box(gradient_rect), &gradient_paint);
 
@@ -205,10 +213,12 @@ fn render_throughput(c: &mut Criterion) {
                 line_height: None,
                 direction: flui_foundation::TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("benchmark text has valid shaping inputs")
-            .to_shaped(None),
+            .to_shaped(),
     );
     let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
@@ -284,7 +294,7 @@ fn alloc_micro(c: &mut Criterion) {
         let paint = Paint::default();
         let key = cache.key(&path, &paint, 1.0);
         let indices: Vec<u32> = (1_u32..127).flat_map(|i| [0, i, i + 1]).collect();
-        cache.insert(&key, points, indices);
+        cache.insert(&key, &points, &indices);
 
         group.bench_function("path_cache_warm_hit", |b| {
             b.iter(|| {
@@ -323,8 +333,8 @@ fn warm_path_recording(c: &mut Criterion) {
         }
     }
     path.close();
-    // Strokes use the normal tessellated path rather than allocating an SSAA
-    // segment per draw. The benchmark measures the actual cache consumer.
+    // An aliased stroke takes the tessellated route, so the benchmark measures the path
+    // cache that route consumes.
     let paint = Paint::stroke(Color::RED, 2.0).with_anti_alias(false);
     let mut painter = FramePainter::with_shared_device(
         device,
@@ -532,7 +542,7 @@ fn damage_retained_target(c: &mut Criterion) {
         format,
         (width, height),
     );
-    let mut offscreen = SurfaceBlitter::new(Arc::clone(&device), Arc::clone(&queue));
+    let mut offscreen = SurfaceBlitter::beside(&painter);
 
     fn record(painter: &mut FramePainter, layers: u32, damage: Option<f64>, w: f64, h: f64) {
         painter.begin_frame().expect("benchmark frame begins");
@@ -540,7 +550,10 @@ fn damage_retained_target(c: &mut Criterion) {
         if let Some(side) = damage {
             let rect = Rect::from_xywh(0.0, 0.0, side, side);
             painter.clip_rect(rect, flui_painting::paint::Clip::HardEdge);
-            // The partial frame's clear, as `damage::begin_partial` draws it.
+            // A stand-in for the partial frame's clear: a window's frame draws it
+            // in the seed pass with blending off (`damage::begin_partial`, ADR-0469
+            // §2), which the crate keeps private; this opaque fill costs one more
+            // instance in the first content pass instead.
             painter.draw_rect(rect.expand(1.0), &Paint::fill(Color::WHITE));
         }
         for i in 0..layers {
@@ -818,12 +831,12 @@ fn ordered_primitives(c: &mut Criterion) {
     let linear = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 0.0),
         Offset::new(800.0, 600.0),
-        vec![Color::rgb(255, 0, 0), Color::rgb(255, 255, 0)],
+        [Color::rgb(255, 0, 0), Color::rgb(255, 255, 0)],
     ));
     let radial = Paint::fill(Color::WHITE).with_shader(Shader::simple_radial(
         Offset::new(400.0, 300.0),
         500.0,
-        vec![Color::rgb(0, 255, 0), Color::rgb(0, 255, 255)],
+        [Color::rgb(0, 255, 0), Color::rgb(0, 255, 255)],
     ));
     let mut group = c.benchmark_group("ordered_primitives");
     for count in [32_u32, 256] {
@@ -911,6 +924,95 @@ fn ordered_primitives(c: &mut Criterion) {
     group.finish();
 }
 
+/// A full-HD frame of 60 analytic shadows. Three patterns overlap at elevation 12 (sigma 12 device
+/// pixels), each 160 by 120: sharp rectangles take the exact product of their edges, rounded
+/// rectangles and ovals the eight-row integral over most of their pixels. The fourth is the rows of
+/// a list, each 920 by 28 at sigma 3, which take the product away from their corners
+/// (ADR-0479). The time is the frame's record, encode, submit and GPU completion, so the difference
+/// between the first three is the fragment cost of the route.
+fn shadow_fill(c: &mut Criterion) {
+    use flui_foundation::geometry::RRect;
+    let (device, queue) = try_create_gpu()
+        .expect("shadow_fill requires an available GPU; absence is not a benchmark result");
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let (width, height) = (1920_u32, 1080_u32);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadow-fill-target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        format,
+        (width, height),
+    );
+    let mut group = c.benchmark_group("shadow_fill");
+    for (pattern, elevation) in [
+        ("rect", 12.0),
+        ("rounded_rect", 12.0),
+        ("oval", 12.0),
+        ("list_row", 3.0),
+    ] {
+        let paths: Vec<Path> = (0..60_u32)
+            .map(|i| {
+                let rect = Rect::from_xywh(
+                    40.0 + f64::from(i % 10) * 180.0,
+                    40.0 + f64::from(i / 10) * 170.0,
+                    160.0,
+                    120.0,
+                );
+                match pattern {
+                    "rect" => Path::rectangle(rect),
+                    "rounded_rect" => Path::from_rrect(RRect::from_rect_circular(rect, 16.0)),
+                    "oval" => Path::oval(rect),
+                    _ => {
+                        let row = Rect::from_xywh(
+                            20.0 + f64::from(i % 2) * 940.0,
+                            8.0 + f64::from(i / 2) * 35.0,
+                            920.0,
+                            28.0,
+                        );
+                        Path::from_rrect(RRect::from_rect_circular(row, 12.0))
+                    }
+                }
+            })
+            .collect::<Vec<Path>>();
+        let frame = |painter: &mut FramePainter| {
+            painter.begin_frame().expect("benchmark frame begins");
+            for path in &paths {
+                painter.draw_shadow(black_box(path), Color::BLACK, elevation);
+            }
+            let mut encoder = FrameEncoder::new(&device, None);
+            painter
+                .render_to_view(&view, &mut encoder)
+                .expect("shadow benchmark scene must encode");
+            queue.submit(encoder.finish());
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("GPU completion must succeed");
+            painter.finish_frame();
+        };
+        // Warm the pipeline and the allocation state outside the measurement.
+        frame(&mut painter);
+        group.bench_function(
+            format!("{pattern}/60/cpu_observed_record_encode_submit_completion"),
+            |b| b.iter(|| frame(&mut painter)),
+        );
+    }
+    group.finish();
+}
 /// CPU recording plus encoding for repeated imported allocations. Completion
 /// is drained outside measured time; this is not a GPU timestamp benchmark.
 fn external_bindings(c: &mut Criterion) {
@@ -1016,11 +1118,239 @@ fn external_bindings(c: &mut Criterion) {
     group.finish();
 }
 
+/// The paths of `path_scene`'s dense frame: 200 icon fills under 256 px², 50
+/// large concave fills and 200 strokes from 0.5 to 3 px wide, every tenth
+/// dashed, spread over `width`.
+fn draw_dense_paths(painter: &mut FramePainter, width: f64) {
+    use flui_painting::paint::DashPattern;
+    let step = width / 25.0;
+    for icon in 0..200_u32 {
+        let x = 4.0 + f64::from(icon % 25) * step;
+        let y = 4.0 + f64::from(icon / 25) * 20.0;
+        let mut path = Path::new();
+        path.move_to(Point::new(x, y));
+        path.line_to(Point::new(x + 14.0, y + 3.0));
+        path.line_to(Point::new(x + 4.0, y + 14.0));
+        path.close();
+        painter.draw_path(&path, &Paint::fill(Color::rgb(200, 40, 40)));
+    }
+    for fill in 0..50_u32 {
+        let x = f64::from(fill % 10) * width / 10.0;
+        let y = 170.0 + f64::from(fill / 10) * 120.0;
+        let mut path = Path::new();
+        path.move_to(Point::new(x, y));
+        path.line_to(Point::new(x + 160.0, y + 10.0));
+        path.line_to(Point::new(x + 80.0, y + 40.0));
+        path.line_to(Point::new(x + 150.0, y + 110.0));
+        path.line_to(Point::new(x + 5.0, y + 90.0));
+        path.close();
+        painter.draw_path(&path, &Paint::fill(Color::rgba(40, 160, 40, 128)));
+    }
+    for stroke in 0..200_u32 {
+        let x = f64::from(stroke / 40) * width / 5.0;
+        let y = 800.0 + f64::from(stroke % 40) * 6.0;
+        let mut path = Path::new();
+        path.move_to(Point::new(x, y));
+        path.line_to(Point::new(x + 300.0, y + 9.0));
+        let mut paint = Paint::stroke(Color::rgb(30, 30, 200), 0.5 + f64::from(stroke % 6) * 0.5);
+        if stroke % 10 == 0 {
+            paint.dash_pattern = Some(DashPattern::new(vec![6.0, 4.0], 0.0));
+        }
+        painter.draw_path(&path, &paint);
+    }
+}
+
+/// The paths a `path_scene` frame draws over its rects, gradient and text.
+#[derive(Clone, Copy)]
+enum PathContent {
+    /// 450 fills and strokes.
+    Dense,
+    /// One 16x16 icon.
+    Icon,
+    /// None, so no pass opens at four samples.
+    None,
+}
+
+impl PathContent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dense => "dense",
+            Self::Icon => "sparse",
+            Self::None => "pathless",
+        }
+    }
+}
+
+/// `path_scene`: a dense frame (rects, a gradient, text and 450 paths), a
+/// sparse one (the same rects, gradient and text with one 16x16 path icon) and
+/// one with no path,
+/// at 1920x1080 and 3840x2160 in `Rgba8Unorm`, into a texture the frame
+/// loads. Each frame is encoded, submitted and waited on, so a sample is its
+/// CPU encode and its GPU time together.
+fn path_scene(c: &mut Criterion) {
+    let Some((device, queue)) = try_create_gpu() else {
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let spans = [("Frame of paths".to_owned(), None)];
+    let label = Arc::new(
+        flui_painting::TextContext::new(&flui_painting::FontCollection::new())
+            .shape(&flui_painting::parley_text::ParagraphSpec {
+                font_weight_adjustment: 0,
+                spans: &spans,
+                default_style: None,
+                font_size: 24.0,
+                max_width: None,
+                min_width: 0.0,
+                text_align: flui_painting::typography::TextAlign::Start,
+                line_height: None,
+                direction: flui_foundation::TextDirection::Ltr,
+                max_lines: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
+            })
+            .expect("benchmark text has valid shaping inputs")
+            .to_shaped(),
+    );
+    let mut group = c.benchmark_group("path_scene");
+    for (width, height) in [(1920_u32, 1080_u32), (3840, 2160)] {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("path scene target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+            (width, height),
+        );
+        for content in [PathContent::Dense, PathContent::Icon, PathContent::None] {
+            let frame = |painter: &mut FramePainter| {
+                painter.begin_frame().expect("benchmark frame begins");
+                build_frame(painter, &label);
+                match content {
+                    PathContent::Dense => draw_dense_paths(painter, f64::from(width)),
+                    PathContent::Icon => {
+                        let mut icon = Path::new();
+                        icon.move_to(Point::new(900.0, 40.0));
+                        icon.line_to(Point::new(916.0, 44.0));
+                        icon.line_to(Point::new(904.0, 56.0));
+                        icon.close();
+                        painter.draw_path(&icon, &Paint::fill(Color::BLACK));
+                    }
+                    PathContent::None => {}
+                }
+                let mut enc = FrameEncoder::new(&device, Some("path scene frame"));
+                painter
+                    .render_to_texture(&texture, &mut enc)
+                    .expect("benchmark frame encodes");
+                queue.submit(enc.finish());
+                painter.finish_frame();
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            };
+            frame(&mut painter);
+            let name = format!("{}_{width}x{height}", content.name());
+            group.bench_function(name, |b| b.iter(|| frame(&mut painter)));
+        }
+    }
+    // Resident path mesh threshold measurement (ADR-0466 §3): a single polygon
+    // of 100, 256, 1 000 and 10 000 vertices translated each frame at 1920x1080.
+    let res_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("resident path bench target"),
+        size: wgpu::Extent3d {
+            width: 1920,
+            height: 1080,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    for sides in [100_usize, 256, 1_000, 10_000] {
+        let mut path = Path::new();
+        for i in 0..sides {
+            let angle = std::f64::consts::TAU * (i as f64) / (sides as f64);
+            let p = Point::new(400.0 + 200.0 * angle.cos(), 400.0 + 200.0 * angle.sin());
+            if i == 0 {
+                path.move_to(p);
+            } else {
+                path.line_to(p);
+            }
+        }
+        path.close();
+        let paint = Paint::fill(Color::rgb(200, 60, 40));
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+            (1920, 1080),
+        );
+        let mut step = 0_u32;
+        let mut run = || {
+            step = step.wrapping_add(1);
+            let dx = f64::from(step % 64);
+            let mut canvas = flui_painting::Canvas::new();
+            canvas.save();
+            canvas.translate(dx, 0.0);
+            canvas.draw_path(black_box(&path), &paint);
+            canvas.restore();
+            let mut tree = flui_layer::LayerTree::new(flui_layer::Layer::from(
+                flui_layer::TransformLayer::at_rest(flui_foundation::geometry::Matrix4::IDENTITY),
+            ));
+            let root = tree.root();
+            tree.push_child(
+                root,
+                flui_layer::Layer::from(flui_layer::PictureLayer::new(canvas.finish())),
+            );
+            let scene = flui_layer::Scene::new(tree);
+            painter.begin_frame().expect("benchmark frame begins");
+            flui_engine::testing::record_scene_version(&mut painter, scene.version())
+                .expect("benchmark scene records");
+            let mut enc = FrameEncoder::new(&device, Some("resident path bench"));
+            painter
+                .render_to_texture(&res_tex, &mut enc)
+                .expect("benchmark frame encodes");
+            queue.submit(enc.finish());
+            painter.finish_frame();
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        };
+        // Two warmup frames so meshes >= RESIDENT_MESH_VERTICES are resident.
+        run();
+        run();
+        group.bench_function(format!("resident_vertices/{sides}"), |b| b.iter(&mut run));
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     render_throughput,
     ordered_primitives,
-    external_bindings
+    shadow_fill,
+    external_bindings,
+    path_scene
 );
 criterion_group!(alloc_benches, alloc_micro, warm_path_recording);
 criterion_group!(damage_benches, damage_scissor, damage_retained_target);

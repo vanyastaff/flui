@@ -17,10 +17,7 @@ use tokio::runtime::{Handle, Runtime};
 /// hands the host its IO runtime instead, so this one serves only a host
 /// started without one, and must never claim a full-core pool.
 #[cfg_attr(
-    not(any(
-        all(windows, feature = "single-instance"),
-        all(target_os = "linux", any(feature = "wayland", feature = "x11"))
-    )),
+    not(any(all(windows, feature = "single-instance"), linux_host)),
     allow(
         dead_code,
         reason = "only the Linux hosts and the Windows pipe run IO on tokio"
@@ -50,10 +47,7 @@ pub struct NativeExecutor(Inner);
 
 #[derive(Clone)]
 #[cfg_attr(
-    not(any(
-        all(windows, feature = "single-instance"),
-        all(target_os = "linux", any(feature = "wayland", feature = "x11"))
-    )),
+    not(any(all(windows, feature = "single-instance"), linux_host)),
     allow(
         dead_code,
         reason = "only the Linux hosts and the Windows pipe run IO on tokio"
@@ -88,10 +82,7 @@ impl NativeExecutor {
 
     /// The runtime to spawn on, starting an own runtime on first use.
     #[cfg_attr(
-        not(any(
-            all(windows, feature = "single-instance"),
-            all(target_os = "linux", any(feature = "wayland", feature = "x11"))
-        )),
+        not(any(all(windows, feature = "single-instance"), linux_host)),
         allow(
             dead_code,
             reason = "only the Linux hosts and the Windows pipe run IO on tokio"
@@ -107,10 +98,7 @@ impl NativeExecutor {
 
 impl RuntimeOwner {
     #[cfg_attr(
-        not(any(
-            all(windows, feature = "single-instance"),
-            all(target_os = "linux", any(feature = "wayland", feature = "x11"))
-        )),
+        not(any(all(windows, feature = "single-instance"), linux_host)),
         allow(
             dead_code,
             reason = "only the Linux hosts and the Windows pipe run IO on tokio"

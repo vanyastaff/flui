@@ -16,8 +16,8 @@ use flui_testing::scenario::{HeldPointer, Tester};
 use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{
     Actions, CallbackAction, ColoredBox, Column, Directionality, GestureCommand, Intent,
-    ScrollController, ScrollView, SingleChildScrollView, SizedBox, SwipeAction, SwipeActions,
-    SwipeActionsError, SwipeAlternative, SwipeEdge, Text,
+    MenuPresenter, ScrollController, ScrollView, SingleChildScrollView, SizedBox, SwipeAction,
+    SwipeActions, SwipeActionsError, SwipeAlternative, SwipeEdge, Text,
 };
 
 use crate::nested_scroll::{DEVICES, Device, at, framed, line, seq, show};
@@ -70,7 +70,7 @@ fn row(color: Color, options: Options, log: &Log) -> BoxedView {
                 action("Archive"),
             ),
         ],
-        SwipeAlternative::PresentedMenu(Rc::new(|_ctx, _request| {})),
+        SwipeAlternative::PresentedMenu(MenuPresenter::new(|_ctx, _request| {})),
     )
     .expect("three labelled actions")
     .target("Alice");
@@ -484,7 +484,7 @@ pub(crate) fn a_cancelled_swipe_returns_where_it_began() {
 
 /// A row needs an action, and its commands must be told apart.
 pub(crate) fn swipe_actions_refuse_rows_without_distinct_actions() {
-    let menu = || SwipeAlternative::PresentedMenu(Rc::new(|_ctx, _request| {}));
+    let menu = || SwipeAlternative::PresentedMenu(MenuPresenter::new(|_ctx, _request| {}));
     let none = SwipeActions::try_new(SizedBox::shrink(), [], [], menu());
     assert_eq!(none.err(), Some(SwipeActionsError::NoActions));
     let twice = SwipeActions::try_new(

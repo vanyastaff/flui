@@ -24,9 +24,9 @@ pub struct FittedBox {
 }
 
 impl Default for FittedBox {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
@@ -34,16 +34,12 @@ impl FittedBox {
     /// A `FittedBox` with the default fit (`Contain` / centered / no clip).
     #[track_caller]
     pub fn new() -> Self {
-        Self::at(CreationSite::here())
-    }
-
-    fn at(site: CreationSite) -> Self {
         Self {
             fit: BoxFit::Contain,
             alignment: Alignment::CENTER.into(),
             clip: Clip::None,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
     }
 

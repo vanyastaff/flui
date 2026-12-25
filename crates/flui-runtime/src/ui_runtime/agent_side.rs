@@ -21,14 +21,13 @@ use web_time::Instant;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::PlatformInput;
-use flui_protocol::events::EventFilter;
-use flui_protocol::record::RecordParams;
+use flui_protocol::session::ClientRole;
 use flui_protocol::wait::SettleScope;
 use flui_scheduler::FrameSnapshot;
-use flui_view::__runtime::{Reply, WindowCall};
-use flui_view::dev_agent::{AgentEvents, AgentRecording};
+use flui_view::__runtime::{LeaseId, Reply, WindowCall};
+use flui_view::dev_agent::WindowLease;
 
-use super::agent_events::ReaderWakes;
+use super::agent_events::{FrameCut, ReaderWakes, SettledFrame};
 use super::agent_held::{Frameless, Pass};
 use super::agent_inspect::StagedLayerRead;
 use super::{DrainReport, UiRuntime};
@@ -41,52 +40,66 @@ use crate::settledness::Unsettled;
 /// One implementation, [`AGENT_OWNER_SIDE`]; the trait is the seam that keeps it out of a binary
 /// that never vends a window, not a point of extension.
 pub(crate) trait AgentSide {
-    /// The leases each window's agent let go since the last drain, counted before the drain
-    /// reads its commands.
-    fn count_released_leases(&self, ui_runtime: &UiRuntime) -> Vec<(PresentationId, usize)>;
-
-    /// Release the input of the leases counted at the drain's start, then end the recordings
-    /// their readers stopped or let go.
-    fn after_drain(
-        &self,
-        ui_runtime: &UiRuntime,
-        released: Vec<(PresentationId, usize)>,
-    ) -> FirstPanic;
-
-    /// Run one window method an agent sent.
-    fn serve_window_call(
+    /// Admit a lease an agent asked of `presentation` and deliver it; one nobody takes is taken
+    /// out again (ADR-0421 §2).
+    fn open_lease(
         &self,
         ui_runtime: &UiRuntime,
         presentation: PresentationId,
+        role: ClientRole,
+        reply: Reply<WindowLease>,
+    ) -> FirstPanic;
+
+    /// Run one window method an agent sent through `lease`. A handler's panic is answered and
+    /// continues, after the owner is woken for what is queued behind it.
+    fn serve_lease_call(
+        &self,
+        ui_runtime: &UiRuntime,
+        presentation: PresentationId,
+        lease: LeaseId,
         call: WindowCall,
         report: &mut DrainReport,
     );
 
-    /// Register an event subscription an agent sent and answer with its stream.
-    fn subscribe(
+    /// End `lease`: release everything it holds, in this owner turn.
+    fn end_lease(
         &self,
         ui_runtime: &UiRuntime,
         presentation: PresentationId,
-        filters: Vec<EventFilter>,
-        reply: Reply<AgentEvents>,
-        report: &mut DrainReport,
-    );
+        lease: LeaseId,
+    ) -> FirstPanic;
 
-    /// Start a recording an agent asked for and answer with it.
-    fn record(
-        &self,
-        ui_runtime: &UiRuntime,
-        presentation: PresentationId,
-        params: &RecordParams,
-        reply: &Reply<AgentRecording>,
-    );
+    /// `presentation` closes: every lease in it ends, before the jobs parked on it are answered.
+    fn end_leases_of(&self, presentation: &PresentationState) -> FirstPanic;
 
-    /// A frame has passed: the readings agents' actions owe, the events the frame produced and
+    /// A frame has passed: the readings agents' actions owe, the tree the frame published and
     /// the waits agents parked, counted for that frame, those that hold without reading
     /// settledness evaluated.
     ///
     /// A running perf span takes the frames presented since its last pull.
     fn after_frame(&self, ui_runtime: &UiRuntime);
+
+    /// How far the input of `producer` and the application's code have come as its frame is
+    /// captured: what ran up to there led to it.
+    fn frame_cut(&self, producer: &PresentationState) -> FrameCut;
+
+    /// `presentation` counted a frame it presented, or one it skipped: its subscribers and waits
+    /// are told of it, and of what the frame came to where `settled` says it. Only readers' wakers
+    /// run, contained.
+    fn frame_counted(
+        &self,
+        presentation: &PresentationState,
+        presented: bool,
+        settled: Option<&SettledFrame>,
+    );
+
+    /// Frame `number` of `presentation`, which was told as presented, was lost: that is told in
+    /// its place. Only readers' wakers run, contained.
+    fn frame_lost(&self, presentation: &PresentationState, number: u64);
+
+    /// A frame settled, or was found faulty, after its turn: the waits agents parked that hold
+    /// without reading settledness see what it told.
+    fn after_settlement(&self, ui_runtime: &UiRuntime);
 
     /// The platform reported a frame of `presentation` shown after its snapshot was recorded
     /// (ADR-0347): a running perf span that took the frame before the report counts its inputs'
@@ -108,7 +121,7 @@ pub(crate) trait AgentSide {
 
     /// The frame boundary, before injected input goes on: the acts agents hold are attempted
     /// against the frame just committed, and one whose target passed queues its input.
-    fn advance_held_acts(&self, ui_runtime: &UiRuntime);
+    fn advance_held_acts(&self, ui_runtime: &UiRuntime, now: Instant);
 
     /// The earliest deadline of an act an agent holds, of the input an act queued, or of the
     /// reading an act owes, on a window that is not closing.
@@ -128,14 +141,15 @@ pub(crate) trait AgentSide {
     /// answered from the runtime's half at `now` alone (`SettleScope::RuntimeOnly`).
     fn answer_from_runtime_half(&self, ui_runtime: &UiRuntime, now: Instant);
 
-    /// Platform input reached `presentation`: its agent's journal records it.
+    /// Platform input reached `presentation`: its agent's journal records it. Answers how far
+    /// the journal had come before.
     fn journal_input(
         &self,
         ui_runtime: &UiRuntime,
         presentation: &PresentationState,
         input: &PlatformInput,
         injected: bool,
-    );
+    ) -> u64;
 
     /// The runtime reports a failure `presentation` contained: its agent's log journal
     /// records it, with the text `detail` keeps. The readers it queued an event for are
@@ -147,10 +161,6 @@ pub(crate) trait AgentSide {
         detail: FrameFailureDetail,
     ) -> Option<ReaderWakes>;
 
-    /// `presentation` left the runtime: the recordings of it end.
-    fn end_recordings_of(&self, ui_runtime: &UiRuntime, presentation: PresentationId)
-    -> FirstPanic;
-
     /// A frame of `producer` is captured for `scene`: the layer reads parked for it are read.
     fn stage_layer_reads(
         &self,
@@ -161,13 +171,13 @@ pub(crate) trait AgentSide {
     /// A captured frame was never shown: its layer reads wait for the next scene.
     fn restore_layer_reads(&self, producer: &PresentationState, staged: Vec<StagedLayerRead>);
 
-    /// A captured frame's verdict is known: its layer reads are answered if the window showed
-    /// it, and parked again if it did not.
+    /// A captured frame's verdict is known: its layer reads are answered with the number of the
+    /// frame that `shown` its scene, and parked again if none did.
     fn settle_layer_reads(
         &self,
         producer: &PresentationState,
         staged: Vec<StagedLayerRead>,
-        shown: bool,
+        shown: Option<u64>,
     ) -> FirstPanic;
 
     /// `presentation` closes: its window handles stop admitting calls.
@@ -176,9 +186,6 @@ pub(crate) trait AgentSide {
     /// `presentation` closes: every job an agent parked on it is answered, each delivery
     /// contained; the first panic of one is returned for the close to hold.
     fn abandon_jobs(&self, presentation: &PresentationState) -> FirstPanic;
-
-    /// The runtime goes: every recording of it ends with its `end` row.
-    fn end_all_recordings(&self, ui_runtime: &UiRuntime) -> FirstPanic;
 }
 
 /// The development agent's owner side; named only by [`UiRuntime::dev_agent_window`].
@@ -188,49 +195,38 @@ pub(super) static AGENT_OWNER_SIDE: AgentOwnerSide = AgentOwnerSide;
 pub(super) struct AgentOwnerSide;
 
 impl AgentSide for AgentOwnerSide {
-    fn count_released_leases(&self, ui_runtime: &UiRuntime) -> Vec<(PresentationId, usize)> {
-        ui_runtime.count_released_leases()
-    }
-
-    fn after_drain(
-        &self,
-        ui_runtime: &UiRuntime,
-        released: Vec<(PresentationId, usize)>,
-    ) -> FirstPanic {
-        let mut first = ui_runtime.release_counted_leases(released);
-        first.absorb(ui_runtime.sweep_agent_recordings());
-        first
-    }
-
-    fn serve_window_call(
+    fn open_lease(
         &self,
         ui_runtime: &UiRuntime,
         presentation: PresentationId,
+        role: ClientRole,
+        reply: Reply<WindowLease>,
+    ) -> FirstPanic {
+        ui_runtime.open_lease(presentation, role, reply)
+    }
+
+    fn serve_lease_call(
+        &self,
+        ui_runtime: &UiRuntime,
+        presentation: PresentationId,
+        lease: LeaseId,
         call: WindowCall,
         report: &mut DrainReport,
     ) {
-        ui_runtime.serve_window_call(presentation, call, report);
+        ui_runtime.serve_lease_call(presentation, lease, call, report);
     }
 
-    fn subscribe(
+    fn end_lease(
         &self,
         ui_runtime: &UiRuntime,
         presentation: PresentationId,
-        filters: Vec<EventFilter>,
-        reply: Reply<AgentEvents>,
-        report: &mut DrainReport,
-    ) {
-        ui_runtime.serve_subscription(presentation, filters, reply, report);
+        lease: LeaseId,
+    ) -> FirstPanic {
+        ui_runtime.end_lease(presentation, lease)
     }
 
-    fn record(
-        &self,
-        ui_runtime: &UiRuntime,
-        presentation: PresentationId,
-        params: &RecordParams,
-        reply: &Reply<AgentRecording>,
-    ) {
-        ui_runtime.start_agent_recording(presentation, params, reply);
+    fn end_leases_of(&self, presentation: &PresentationState) -> FirstPanic {
+        UiRuntime::end_leases_of(presentation)
     }
 
     fn after_frame(&self, ui_runtime: &UiRuntime) {
@@ -239,8 +235,29 @@ impl AgentSide for AgentOwnerSide {
         for presentation in ui_runtime.presentations.iter() {
             UiRuntime::complete_agent_reads(presentation);
         }
-        ui_runtime.publish_agent_events();
+        ui_runtime.publish_tree_revisions();
         ui_runtime.evaluate_agent_waits(true);
+    }
+
+    fn frame_cut(&self, producer: &PresentationState) -> FrameCut {
+        producer.frame_cut()
+    }
+
+    fn frame_counted(
+        &self,
+        presentation: &PresentationState,
+        presented: bool,
+        settled: Option<&SettledFrame>,
+    ) {
+        presentation.emit_frame_event(presented, settled);
+    }
+
+    fn frame_lost(&self, presentation: &PresentationState, number: u64) {
+        presentation.emit_lost_frame(number);
+    }
+
+    fn after_settlement(&self, ui_runtime: &UiRuntime) {
+        ui_runtime.evaluate_agent_waits(false);
     }
 
     fn frame_shown(
@@ -271,8 +288,8 @@ impl AgentSide for AgentOwnerSide {
         ui_runtime.advance_agent_input(now);
     }
 
-    fn advance_held_acts(&self, ui_runtime: &UiRuntime) {
-        ui_runtime.advance_held_acts(Pass::Boundary);
+    fn advance_held_acts(&self, ui_runtime: &UiRuntime, now: Instant) {
+        ui_runtime.advance_held_acts(Pass::Boundary(now));
     }
 
     fn next_act_deadline(&self, ui_runtime: &UiRuntime) -> Option<Instant> {
@@ -304,8 +321,8 @@ impl AgentSide for AgentOwnerSide {
         presentation: &PresentationState,
         input: &PlatformInput,
         injected: bool,
-    ) {
-        ui_runtime.journal_input(presentation, input, injected);
+    ) -> u64 {
+        ui_runtime.journal_input(presentation, input, injected)
     }
 
     fn journal_failure(
@@ -315,14 +332,6 @@ impl AgentSide for AgentOwnerSide {
         detail: FrameFailureDetail,
     ) -> Option<ReaderWakes> {
         super::agent_log::journal(presentation, report, detail)
-    }
-
-    fn end_recordings_of(
-        &self,
-        ui_runtime: &UiRuntime,
-        presentation: PresentationId,
-    ) -> FirstPanic {
-        ui_runtime.end_agent_recordings_of(presentation)
     }
 
     fn stage_layer_reads(
@@ -341,7 +350,7 @@ impl AgentSide for AgentOwnerSide {
         &self,
         producer: &PresentationState,
         staged: Vec<StagedLayerRead>,
-        shown: bool,
+        shown: Option<u64>,
     ) -> FirstPanic {
         producer.settle_agent_layer_reads(staged, shown)
     }
@@ -354,9 +363,5 @@ impl AgentSide for AgentOwnerSide {
 
     fn abandon_jobs(&self, presentation: &PresentationState) -> FirstPanic {
         presentation.abandon_agent_jobs()
-    }
-
-    fn end_all_recordings(&self, ui_runtime: &UiRuntime) -> FirstPanic {
-        ui_runtime.agent_recordings.end_all()
     }
 }

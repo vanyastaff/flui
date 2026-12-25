@@ -38,6 +38,7 @@ use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{DisplayId, DisplaySnapshot, SystemPreferences, WindowIdMint};
 
 use crate::owner::sources::SystemPreferenceSource;
+use crate::owner::wake_deadline::{ScheduledTurn, TimedTurn, TurnTimer};
 use crate::owner::watch::Watch;
 
 /// What the web host's table names for its owner thread (ADR-0151 §10): the
@@ -575,7 +576,7 @@ pub struct WebLoop {
     running: Rc<Cell<bool>>,
     /// Issues the id of every window the page opens, never one twice: a
     /// window opened after the first retired is another window.
-    pub(crate) window_ids: RefCell<WindowIdMint>,
+    pub(crate) window_ids: WindowIdMint,
     /// The page's open window: the callbacks the RAF loop dispatches frames
     /// to. Set when `open_window` creates the single browser window, taken
     /// when it retires.
@@ -621,14 +622,12 @@ pub struct WebLoop {
     /// Coalesces `WindowDelivery::after_each_run` notices into one microtask
     /// that re-arms the owner's turn and wake deadlines outside any unwind.
     rearm_posted: Cell<bool>,
-    /// The application's turn deadline, the generation of the page timer
-    /// scheduled for it, and the pending timeout handle
+    /// The page timer that asks for the application's turn deadline
     /// ([`Self::arm_turn_deadline`]).
-    turn_deadline: RefCell<(
-        crate::owner::wake_deadline::TurnDeadline,
-        u64,
-        Option<JsValue>,
-    )>,
+    turn_timer: RefCell<TurnTimer>,
+    /// The page's handle of that timer: one superseded by a nearer timer, or
+    /// left by a run that ended, does not wait out its time in the page.
+    turn_timeout: RefCell<Option<JsValue>>,
     /// The application's wake deadline, the generation of the page timer
     /// scheduled for it, and the pending timeout handle
     /// ([`Self::arm_wake_deadline`]).
@@ -754,7 +753,7 @@ impl WebLoop {
         Ok(Self {
             key,
             running: Rc::default(),
-            window_ids: RefCell::new(WindowIdMint::new()),
+            window_ids: WindowIdMint::new(),
             window: Rc::default(),
             clipboard: H::clipboard(),
             app: Rc::new(AppDelivery::new()),
@@ -772,11 +771,8 @@ impl WebLoop {
             launch,
             frame_count: crate::owner::wake_deadline::FrameCount::default(),
             rearm_posted: Cell::new(false),
-            turn_deadline: RefCell::new((
-                crate::owner::wake_deadline::TurnDeadline::default(),
-                0,
-                None,
-            )),
+            turn_timer: RefCell::default(),
+            turn_timeout: RefCell::default(),
             wake_deadline: RefCell::new((
                 crate::owner::wake_deadline::WakeDeadline::default(),
                 0,
@@ -892,7 +888,7 @@ impl WebLoop {
         WindowDelivery::counting_frames(
             handler,
             self.input.availability(),
-            self.frame_count.counter(),
+            self.frame_count.clone(),
         )
         .after_each_run(move || {
             if let Some(owner) = PageLoop::of(&state) {
@@ -937,80 +933,58 @@ impl WebLoop {
     /// asks for with a page timer (`setTimeout`): at that instant the owner
     /// gets a turn whether or not the canvas asks for frames, and no frame is
     /// asked for. Called after each owner turn and once the handler has
-    /// bootstrapped. An answer that changes the instant armed supersedes the
-    /// timer an earlier one scheduled, the same instant keeps it, and an
-    /// instant a turn served is not scheduled again ([`TurnDeadline`]).
-    ///
-    /// [`TurnDeadline`]: crate::owner::wake_deadline::TurnDeadline
+    /// bootstrapped. The canvas's request for a frame gives the owner a turn
+    /// too, so the timer runs where the browser holds that frame back without
+    /// a word (ADR-0507 §1).
     fn arm_turn_deadline(&self) {
-        let answer = if self.signal.accepting() {
+        let answer = self.turn_answer();
+        let timer = self.turn_timer.borrow_mut().arm(answer);
+        if let Some(timer) = timer {
+            self.schedule_turn_timer(timer);
+        }
+    }
+
+    /// The handler's turn deadline, `None` once it takes no turns.
+    fn turn_answer(&self) -> Option<web_time::Instant> {
+        if self.signal.accepting() {
             self.app.turn_deadline().or_resume(None)
         } else {
             None
-        };
-        let armed = {
-            let mut slot = self.turn_deadline.borrow_mut();
-            let before = slot.0.armed();
-            let armed = slot.0.arm(answer);
-            if armed == before {
-                // The timer scheduled for this instant still stands.
-                return;
-            }
-            armed
-        };
-        self.schedule_turn_timer(armed);
+        }
     }
 
-    /// Schedule the page timer for `armed`, superseding the one scheduled
-    /// before; `None` cancels any pending timer.
-    fn schedule_turn_timer(&self, armed: Option<web_time::Instant>) {
-        let (generation, previous) = {
-            let mut slot = self.turn_deadline.borrow_mut();
-            slot.1 = slot
-                .1
-                .checked_add(1)
-                .expect("BUG: a turn-deadline generation per owner turn fits in u64");
-            (slot.1, slot.2.take())
-        };
-        clear_page_timeout(previous);
-        let Some(at) = armed else {
-            return;
-        };
-        let delay = timeout_delay_ms(at);
+    /// Schedule `timer` on the page. As it fires it asks the handler again,
+    /// and gives the owner the turn that is due or schedules the rest of the
+    /// wait ([`TurnTimer`]).
+    fn schedule_turn_timer(&self, timer: ScheduledTurn) {
         let key = Arc::downgrade(&self.key);
         let fire = Closure::once_into_js(move || {
-            let Some(owner) = PageLoop::of(&key) else {
-                return;
-            };
-            let (current, due) = {
-                let mut slot = owner.turn_deadline.borrow_mut();
-                let current = slot.1 == generation;
-                if current {
-                    slot.2 = None;
-                }
-                (
-                    current,
-                    current && slot.0.take_due(web_time::Instant::now()),
-                )
-            };
-            if due {
-                let _ = owner.signal.wake();
-            } else if current {
-                // The page's clock ran the timer a little early: schedule
-                // the rest of the wait.
-                owner.schedule_turn_timer(Some(at));
+            if let Some(owner) = PageLoop::of(&key) {
+                owner.turn_timer_fired(timer);
             }
         });
-        if let Some(handle) = set_page_timeout(&fire, delay) {
-            let mut slot = self.turn_deadline.borrow_mut();
-            if slot.1 == generation {
-                slot.2 = Some(handle);
-            } else {
-                drop(slot);
-                clear_page_timeout(Some(handle));
-            }
-        } else {
+        let handle = set_page_timeout(&fire, timeout_delay_ms(timer.at));
+        let refused = handle.is_none();
+        clear_page_timeout(self.turn_timeout.replace(handle));
+        if refused {
+            self.turn_timer.borrow_mut().cancel();
             tracing::warn!("the page refused the turn deadline's timer");
+        }
+    }
+
+    fn turn_timer_fired(&self, timer: ScheduledTurn) {
+        if !self.turn_timer.borrow_mut().fired(timer) {
+            return;
+        }
+        self.turn_timeout.take();
+        let answer = self.turn_answer();
+        let turn = (self.turn_timer.borrow_mut()).asked(answer, web_time::Instant::now());
+        match turn {
+            TimedTurn::Due => {
+                let _ = self.signal.wake();
+            }
+            TimedTurn::Later(timer) => self.schedule_turn_timer(timer),
+            TimedTurn::Unasked => {}
         }
     }
 
@@ -1246,7 +1220,8 @@ impl host::Loop for WebLoop {
     fn quit(&self) {
         tracing::info!("Web platform quit requested");
         self.signal.close_in(&self.turn);
-        self.schedule_turn_timer(None);
+        self.turn_timer.borrow_mut().cancel();
+        clear_page_timeout(self.turn_timeout.take());
         self.schedule_wake_timer(None);
         let preferences = self.preferences.borrow_mut().take();
         drop(preferences);
@@ -1274,6 +1249,10 @@ impl host::Launch for WebLoop {
 
     fn page_origin(&self) -> Option<String> {
         web_sys::window()?.location().origin().ok()
+    }
+
+    fn answers_the_desktop(&self) -> bool {
+        true
     }
 }
 

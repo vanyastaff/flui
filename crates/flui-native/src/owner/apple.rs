@@ -20,30 +20,36 @@
 // the module boundary, rather than for the whole crate (see `lib.rs`). On
 // another host only the pure rule is compiled, for its tests.
 #![cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
+    apple_host,
     expect(unsafe_code, reason = "the run loop is driven through Objective-C FFI")
 )]
 
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
 #[cfg(any(target_os = "macos", test))]
+pub(crate) mod layer_frames;
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod loop_state;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod low_power;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub(crate) mod metal_layer;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 mod native_owner;
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) mod opened_urls;
 #[cfg(any(target_os = "macos", all(test, not(target_arch = "wasm32"))))]
 pub(crate) mod pump_delivery;
+#[cfg(any(target_os = "macos", test))]
+mod server_depth;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod terminate_gate;
 #[cfg(target_os = "macos")]
 pub(crate) use crate::owner::timed_frame;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 pub(crate) use native_owner::NativeOwner;
 
 #[cfg(target_os = "ios")]

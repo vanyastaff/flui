@@ -408,7 +408,7 @@ fn a_platform_min_flui_cannot_honour_is_refused_before_building() {
         (
             "desktop",
             "[platforms.ios]\nmin = \"12.0\"\n",
-            "[platforms.ios] min = \"12.0\" is below FLUI's floor for ios, 13.0",
+            "[platforms.ios] min = \"12.0\" is below FLUI's floor for ios, 15.0",
         ),
         (
             "desktop",
@@ -827,41 +827,52 @@ fn msix_reads_the_project_of_the_build_directory() {
         )));
 }
 
-/// A refusal of the package's identity reaches the user, in the text the
-/// build prints for every MSIX refusal, before the application compiles:
-/// no `build_rust` phase starts and no `target` directory is made.
+/// What `flui.toml` states that no package holds, an identity or a Windows
+/// floor, reaches the user in the text the build prints for every MSIX
+/// refusal, before the application compiles: no `build_rust` phase starts and
+/// no `target` directory is made.
 #[test]
-fn an_msix_identity_refusal_comes_before_the_compile() {
-    let project = TempDir::new().expect("empty temp dir");
+fn an_msix_refusal_of_the_project_comes_before_the_compile() {
     let long_id = "com.example.an_application_name_longer_than_a_package_takes";
-    std::fs::write(
-        project.path().join("flui.toml"),
-        format!("[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"{long_id}\"\n"),
-    )
-    .expect("a flui.toml");
-    std::fs::write(
-        project.path().join("Cargo.toml"),
-        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
-    )
-    .expect("a manifest");
-    std::fs::create_dir_all(project.path().join("src")).expect("the sources");
-    std::fs::write(project.path().join("src").join("main.rs"), "fn main() {}\n").expect("a main");
-    let output = flui()
-        .current_dir(project.path())
-        .args(["--json", "build", "windows", "--msix"])
-        .output()
-        .expect("flui build windows --msix");
-    assert!(!output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        format!("{stdout}{stderr}").contains(&format!(
-            "MSIX: flui.toml: [app] id `{long_id}` names no MSIX package"
-        )),
-        "{stdout}\n{stderr}"
-    );
-    assert!(!stdout.contains("build_rust"), "{stdout}");
-    assert!(!project.path().join("target").exists());
+    for (rest, refusal) in [
+        (
+            format!("id = \"{long_id}\"\n"),
+            format!("MSIX: flui.toml: [app] id `{long_id}` names no MSIX package"),
+        ),
+        (
+            "id = \"com.example.notes\"\n[platforms.windows]\nmin = 65536\n".to_string(),
+            "MSIX: flui.toml: [platforms.windows] min = 65536 is above 65535".to_string(),
+        ),
+    ] {
+        let project = TempDir::new().expect("empty temp dir");
+        std::fs::write(
+            project.path().join("flui.toml"),
+            format!("[app]\nname = \"notes\"\nversion = \"0.1.0\"\n{rest}"),
+        )
+        .expect("a flui.toml");
+        std::fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+        )
+        .expect("a manifest");
+        std::fs::create_dir_all(project.path().join("src")).expect("the sources");
+        std::fs::write(project.path().join("src").join("main.rs"), "fn main() {}\n")
+            .expect("a main");
+        let output = flui()
+            .current_dir(project.path())
+            .args(["--json", "build", "windows", "--msix"])
+            .output()
+            .expect("flui build windows --msix");
+        assert!(!output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            format!("{stdout}{stderr}").contains(&refusal),
+            "{stdout}\n{stderr}"
+        );
+        assert!(!stdout.contains("build_rust"), "{stdout}");
+        assert!(!project.path().join("target").exists());
+    }
 }
 
 /// A project that names no `[signing.windows] publisher` is told, before
@@ -914,4 +925,92 @@ fn an_msix_test_package_is_announced_before_the_compile() {
     if let Some(compiling) = stderr.find("Building for target") {
         assert!(announced < compiling, "{stderr}");
     }
+}
+
+/// A build that misses a program exits as `flui doctor` would, 3, and not as
+/// the project's own failure, whichever program it starts first.
+#[cfg(unix)]
+#[test]
+fn a_build_without_a_toolchain_is_the_environments_failure() {
+    let project = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        project.path().join("flui.toml"),
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+    )
+    .expect("a flui.toml");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    )
+    .expect("a manifest");
+    let nothing = TempDir::new().expect("empty temp dir");
+    for (platform, missing) in [
+        (&["windows", "--msix"][..], "cargo not found"),
+        (&["web"], "rustc not found"),
+    ] {
+        flui()
+            .current_dir(project.path())
+            .env("PATH", nothing.path())
+            .env_remove("CARGO")
+            .env_remove("RUSTC")
+            .arg("build")
+            .args(platform)
+            .assert()
+            .code(3)
+            .stderr(predicates::str::contains(missing));
+    }
+}
+
+/// An AppImage is named by the executable cargo writes, which is not always
+/// the package's name: a directory that stands there is refused before the
+/// compile.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_appimage_is_named_by_the_executable_before_the_compile() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = TempDir::new().expect("empty temp dir");
+    let bin = TempDir::new().expect("empty temp dir");
+    let write = |path: &str, content: &str| {
+        let path = project.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+        std::fs::write(path, content).expect("a file");
+    };
+    write(
+        "flui.toml",
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\
+         icon = \"icon.png\"\n",
+    );
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"my-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+         [[bin]]\nname = \"notes\"\npath = \"src/main.rs\"\n[workspace]\n",
+    );
+    write("src/main.rs", "fn main() {}\n");
+    image::RgbImage::new(1024, 1024)
+        .save(project.path().join("icon.png"))
+        .expect("an icon");
+    for tool in ["appimagetool", "file"] {
+        let tool = bin.path().join(tool);
+        std::fs::write(&tool, "#!/bin/sh\nexit 1\n").expect("a tool");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+            .expect("an executable tool");
+    }
+    // The triple `flui build linux` names on every host.
+    let package = "notes-x86_64.AppImage";
+    std::fs::create_dir_all(project.path().join("out").join(package)).expect("a directory");
+    let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("a PATH");
+    flui()
+        .current_dir(project.path())
+        .env("PATH", path)
+        .args(["build", "linux", "--appimage", "--output", "out"])
+        .assert()
+        .code(4)
+        .stderr(predicates::str::contains(format!(
+            "{package} is not a file"
+        )));
+    assert!(!project.path().join("target").exists());
 }

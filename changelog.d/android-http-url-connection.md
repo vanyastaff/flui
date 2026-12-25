@@ -1,7 +1,7 @@
 ### Added
 
 - `flui_native::http::UrlConnectionClient` (Android): an `HttpClient` over the system's
-  `HttpURLConnection`. Each request runs on a thread of its own and reads its body a chunk at a
+  `HttpURLConnection`. Each request runs on a thread of the client and reads its body a chunk at a
   time, only as fast as it is read; dropping a request or its body disconnects it, and the
   request's deadline disconnects it with `HttpError::Timeout`.
 - `HttpError::Host`: the host's bridge to its network stack failed outside the exchange.

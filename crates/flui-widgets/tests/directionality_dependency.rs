@@ -124,26 +124,42 @@ pub(crate) fn a_vertical_viewport_depends_on_directionality_but_a_horizontal_one
     );
 }
 
-/// What a [`DirectionProbe`]'s `update_render_object` read, one entry per call.
-type DirectionLog = std::rc::Rc<std::cell::RefCell<Vec<Option<TextDirection>>>>;
+/// The two hooks that configure a render object.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hook {
+    Create,
+    Update,
+}
 
-/// A leaf `RenderView` whose `update_render_object` reads the ambient
-/// `Directionality` through `RenderObjectContext::depend_on`, logs what it
-/// read, and panics on `Rtl` while `fail` is set.
+/// What the hooks of a [`DirectionProbe`] read, one entry per call.
+type DirectionLog = std::rc::Rc<std::cell::RefCell<Vec<(Hook, Option<TextDirection>)>>>;
+
+/// A leaf `RenderView` whose hooks read the ambient `Directionality` through
+/// `RenderObjectContext::depend_on`, log what they read, and panic on `Rtl`
+/// while `fail` is set.
 #[derive(Clone)]
 struct DirectionProbe {
     log: DirectionLog,
     fail: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
+impl DirectionProbe {
+    fn read(&self, hook: Hook, ctx: &flui_view::RenderObjectContext<'_>) {
+        let direction = ctx.depend_on::<Directionality, _>(|d| *flui_view::InheritedView::data(d));
+        self.log.borrow_mut().push((hook, direction));
+        assert!(
+            !(self.fail.get() && direction == Some(TextDirection::Rtl)),
+            "DirectionProbe refuses Rtl"
+        );
+    }
+}
+
 impl flui_view::RenderView for DirectionProbe {
     type Protocol = flui_rendering::protocol::BoxProtocol;
     type RenderObject = flui_objects::RenderSizedBox;
 
-    fn create_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
+        self.read(Hook::Create, ctx);
         flui_objects::RenderSizedBox::new(Some(10.0), Some(10.0))
     }
 
@@ -152,12 +168,7 @@ impl flui_view::RenderView for DirectionProbe {
         ctx: &flui_view::RenderObjectContext<'_>,
         _render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        let direction = ctx.depend_on::<Directionality, _>(|d| *flui_view::InheritedView::data(d));
-        self.log.borrow_mut().push(direction);
-        assert!(
-            !(self.fail.get() && direction == Some(TextDirection::Rtl)),
-            "DirectionProbe refuses Rtl"
-        );
+        self.read(Hook::Update, ctx);
         flui_rendering::RenderUpdateImpact::NONE
     }
 }
@@ -182,11 +193,11 @@ fn probe() -> (
     (probe, log, fail)
 }
 
-/// A parent that hands a render view a new configuration reconfigures it once,
-/// with the inherited data resolved: the update does not first push a
-/// configuration read without the tree (`None`, which a widget turns into
-/// `Ltr`) and then the real one.
-pub(crate) fn a_swapped_render_view_reconfigures_once_with_its_inherited_data() {
+/// One hook configures a render object, once, with the inherited data
+/// resolved: the creation in its first build, with no update after it, and the
+/// update when its parent hands it a new view. Neither reads the direction
+/// without the tree (`None`, which a widget turns into `Ltr`) first.
+pub(crate) fn a_render_object_is_configured_once_with_its_inherited_data() {
     let (view, log, _fail) = probe();
     let mut t = Tester::mount(in_space(Directionality::new(
         TextDirection::Rtl,
@@ -194,15 +205,15 @@ pub(crate) fn a_swapped_render_view_reconfigures_once_with_its_inherited_data() 
     )));
     assert_eq!(
         *log.borrow(),
-        [Some(TextDirection::Rtl)],
-        "the first build reconfigures the mounted render object with the ambient direction"
+        [(Hook::Create, Some(TextDirection::Rtl))],
+        "the first build creates the render object with the ambient direction"
     );
 
     log.borrow_mut().clear();
     t.replace_root(in_space(Directionality::new(TextDirection::Rtl, view)));
     assert_eq!(
         *log.borrow(),
-        [Some(TextDirection::Rtl)],
+        [(Hook::Update, Some(TextDirection::Rtl))],
         "a view swap runs update_render_object once, with the tree in reach"
     );
     t.finish();
@@ -244,7 +255,7 @@ pub(crate) fn a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view
     )));
     assert_eq!(
         log.borrow().last(),
-        Some(&Some(TextDirection::Rtl)),
+        Some(&(Hook::Update, Some(TextDirection::Rtl))),
         "the direction change reached the preserved probe as a dependency rebuild"
     );
     assert!(
@@ -259,7 +270,10 @@ pub(crate) fn a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view
         !shows_an_error_view(&mut t),
         "the next frame mounts the fixed view in the error view's place"
     );
-    assert_eq!(log.borrow().last(), Some(&Some(TextDirection::Rtl)));
+    assert_eq!(
+        log.borrow().last(),
+        Some(&(Hook::Create, Some(TextDirection::Rtl)))
+    );
     t.finish();
 }
 
@@ -538,7 +552,7 @@ pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_
 
 /// A direction flip that moves a `FittedBox`'s directional alignment moves the
 /// child's published semantics with its pixels: the fitted transform places
-/// both, so the flip re-places the child's node from the left edge to the
+/// both, so the flip moves the child's node from the left edge to the
 /// right one.
 pub(crate) fn a_fitted_child_moved_by_a_direction_flip_moves_its_semantics() {
     use crate::media_query_fields::StaticChild;

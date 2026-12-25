@@ -39,6 +39,10 @@
   (a restart composes the application again);
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   (how a new read reaches the runtime)
+- **Revised:** 2026-12-23 (§4: a tree is one list whose nodes say their depth, where its nodes held
+  their children, and an entry of `app.trail` is named by a handle; §6: where the preference mapping
+  and the policy's kind come from, the bound of a language tag, no version of the application, what
+  `installed` names, and what a development restart does to the readings, with the change that builds it), 2026-12-25 (§5: which events are emitted)
 - **Sources:** `w3c/webdriver-bidi@cce53ea8cf` `index.bs`;
   `ChromeDevTools/devtools-protocol@856c4ed751` `json/browser_protocol.json`;
   `modelcontextprotocol/modelcontextprotocol@2bbace557b` `docs/specification/2026-07-28/`;
@@ -151,7 +155,7 @@ pub const GROUPS: &[(&str, GroupKind)];
 | Group | Kind | Is | Holds |
 |-------|------|----|-------|
 | `session` | subject | the client's connection to one target | `attach`, `capabilities`, `close` |
-| `app` | subject | the application: its process, its build, its launch configuration | `launch`, `reload`, `build`, `config` |
+| `app` | subject | the application: its process, its build, its launch configuration | `launch`, `process`, `reload`, `build`, `config` |
 | `window` | subject | one window | `list`, `placement`, `environment`, `snapshot`, `screenshot`, `rendered_screenshot`, `announcements`, `log` |
 | `element` | subject | one element, named by a target | `locate`, `actionability`, the gestures, `type_text`, `press_keys`, `perform_action` |
 | `input` | instrument | the input a client plays, what of it is held, and the journal of what a window was delivered | `inject`, `perform_actions`, `release_actions`, `journal` |
@@ -223,19 +227,22 @@ group.member          lower snake case; the group is one word with no underscore
 ### §3. The names
 
 Protocol 0.43 respells 20 methods and respells the events (§5); the reads of §6 join it later.
-`METHODS` after it and after the three reads of §6 that join it later, in its order:
+`METHODS` after it and after the three reads of §6 and `app.process` (protocol 0.47, ADR-0401
+§1) that join it later, in its order:
 
 ```rust
-/// What is running: the application's name and identifier, its version, the host's build and
-/// target.
+/// What is running: the application's name and identifier, and the build of it.
 AppBuild = "app.build", Agent, ReadOnly, Control,
     $crate::session::Empty => $crate::session::AppDescription;
-/// What the application was configured with when it was last composed.
+/// What the application that runs was configured with.
 AppConfig = "app.config", Agent, ReadOnly, Control,
     $crate::session::Empty => $crate::app::AppConfigReading;
 /// Start an app with the agent attached.
 AppLaunch = "app.launch", Driver, Acts, Core,
     $crate::session::LaunchParams => $crate::session::Attached;
+/// The application's current or last process, as the run that started it sees it.
+AppProcess = "app.process", Supervisor, ReadOnly, Control,
+    $crate::session::Empty => $crate::process::ProcessState;
 /// Rebuild the application and apply the build at a tier, at least the one asked for.
 AppReload = "app.reload", Supervisor, Destructive, Control,
     $crate::reload::ReloadParams => $crate::reload::ReloadReport;
@@ -467,8 +474,16 @@ Each `try_` twin follows.
   keeps `omitted_children`. A read is narrowed by its parameters (`root`, a locator); there is
   no cursor. The audits answer one finding for each offending node and have no bound today;
   giving them one is a change to their wire shape, tracked with the driver spec.
+- **Trees.** A tree in an answer is one list, `nodes`, in reading order: each node says its `depth`,
+  and its parent is the last node before it that is a level higher (`flui_protocol::tree::Preorder`,
+  whose reader refuses a list no tree is written as). An answer nests no deeper for a deeper
+  interface. Nodes that hold their children nest a level or two of JSON for each of their own, a
+  reader follows a bounded number (`serde_json` 128), and one past it is no refusal of a call but the
+  end of the connection.
 - **Journals.** A bounded journal is read with `since` and `max_entries` and answers `entries`,
-  oldest first, each with its `seq`, and `dropped`. The last `seq` is the next `since`.
+  oldest first, each with its `seq`, and `dropped`. The last `seq` is the next `since`. The journal of
+  no window, `app.trail`, names its entries by a handle (`id`, `t47`) in place of the number, since no
+  window stands beside it to say the run ([ADR-0502](ADR-0502-a-handle-a-front-end-shows-carries-a-mark-of-its-run.md)).
 - **Errors.** `ErrorCode` and the error object stay as they are. A code names the state that
   refused, never the method. A new method uses a code the list has before it adds one; a new
   code is added by the record that needs it. `not_supported` names the missing `capability`.
@@ -540,18 +555,16 @@ pub struct EventFilter {
 - An item of a stream is the bare noun (`frame`, `row`, `gap`), as BiDi's `script.message`
   (`index.bs:13999`).
 
-Which events an app emits is as it was; the names do not change it:
+Which events an app emits, the names do not change:
 
 | Name | Today |
 |------|-------|
-| `window.frame`, `window.snapshot_changed`, `window.closed`, `window.log_entry_added`, `input.entry_added` | emitted to a subscription that selects it |
-| `events.gap`, `recording.row`, `recording.native_line` | sent unasked; a filter that names one selects nothing (ADR-0288 §11) |
-| `window.opened`, `window.announcement_added` | named and accepted by a filter, emitted by nothing: a wait on one ends at its timeout. `window.opened` is the half of the old `window` event that no code sends (`publish_frame_events` in `crates/flui-runtime/src/ui_runtime/agent_events.rs` sends the close alone) |
+| `window.frame`, `window.snapshot_changed`, `window.closed`, `window.announcement_added`, `window.log_entry_added`, `input.entry_added` | emitted to a subscription that selects it |
+| `events.gap`, `recording.row`, `recording.native_line` | sent unasked (ADR-0288 §11); a filter that names one is refused (ADR-0421 §8) |
+| `window.opened` | named, emitted by nothing, and refused in a filter and in a wait (ADR-0421 §8). It is the half of the old `window` event that no code sends (`closed_event` in `crates/flui-runtime/src/ui_runtime/agent_events.rs` is the close alone) |
 
-The two names nothing emits are in the vocabulary now because a name added later is a value
-added to a closed union, a break (ADR-0342). Whether a filter for an event that is sent unasked
-or not emitted should be refused is a question of delivery, left to the record named in
-"Context".
+The name nothing emits is in the vocabulary now because a name added later is a value added to a
+closed union, a break (ADR-0342).
 
 ### §6. Reads of the application's state
 
@@ -576,11 +589,11 @@ pub struct Environment {
     pub motion_preference: Option<Motion>,          // `preferences::Motion`
     pub text_scale: Option<f64>,
     pub text_weight: Option<TextWeight>,            // `preferences::TextWeight`
-    /// BCP 47 tags, preferred first, at most 32.
+    /// BCP 47 tags, preferred first: at most 32, none longer than 128 bytes.
     pub locales: Option<Vec<String>>,
-    /// How many tags past the 32 were left out.
+    /// How many tags those two bounds left out.
     pub omitted_locales: u32,
-    pub regional: Option<Regional>,                 // `preferences::Regional`
+    pub regional: Option<Box<Regional>>,            // `preferences::Regional`
     pub accent_color: Option<[f32; 4]>,
     pub scroll_bar_visibility: Option<ScrollBarVisibility>,  // `preferences::`
     pub scroll_track_click: Option<ScrollTrackClick>,        // `preferences::`
@@ -617,14 +630,13 @@ pub struct AppDescription {
     pub pid: Option<u32>,
     pub target: String,
     pub id: Option<String>,              // the application identifier, where it declares one
-    pub version: Option<String>,         // the application's, where it states one
     pub arch: Option<String>,
     pub debug_assertions: Option<bool>,  // of the crate that hosts the agent
     pub flui: Option<String>,            // FLUI's version; the service fills it
 }
 
 // flui_protocol::app
-/// What the application was configured with when it was last composed: each value as
+/// What the application that runs was configured with: each value as
 /// configured, not as in effect now.
 #[non_exhaustive]
 pub struct AppConfigReading {
@@ -634,7 +646,7 @@ pub struct AppConfigReading {
     pub performance_overlay: bool,
     pub window: WindowDefaults,
     pub storage: StorageReading,
-    pub installed: Vec<InstalledHook>,
+    pub installed: Vec<InstalledHook>,            // the hooks it is configured with
 }
 pub struct WindowDefaults {
     pub title: String,
@@ -657,16 +669,15 @@ pub struct ServiceConfig {
     /* token, limits, on_driver_gone, records_native as today */
 }
 impl Service {
-    /// Replace what `app.build` and `app.config` answer, whole. A host calls it each time it
-    /// composes the application.
+    /// Replace what `app.build` and `app.config` answer, whole. A host calls it when another
+    /// application takes over.
     pub fn describe(&self, app: AppDescription, config: Option<AppConfigReading>);
 }
 ```
 
 - **`window.environment`** is a window method, served in the agent's window dispatch from two
   values the runtime holds. The observed fields come from the host's snapshot of the system's
-  preferences, whose fields are `Option` (`UiRuntime::preferences`,
-  `crates/flui-runtime/src/ui_runtime/mod.rs:187`; `SystemPreferences`,
+  preferences, whose fields are `Option` (`UiRuntime::preferences`; `SystemPreferences`,
   `crates/flui-platform/src/preferences.rs`): a host that delivered no snapshot, or observed
   nothing for a field, answers that field absent, never the default the root fills in for it.
   `motion` and `text_sizing` come from the presentation's root media query, which holds what
@@ -674,13 +685,11 @@ impl Service {
   window's state. The read has no record of which value a development override set: the root
   keeps one merged value for each. `Placement` loses `platform` in the same version; the size,
   scale and safe area stay there.
-- **Two things the read needs.** A public read of the policy's kind on
-  `flui_painting::TextSizing`, whose policy is private today
-  (`crates/flui-painting/src/text_painter/sizing.rs:47`, `:67`). And the mapping from
-  `SystemPreferences` to the wire's preference types: it exists once, in `flui-native`'s
-  journal codec (`crates/flui-native/src/journal/codec/preferences.rs:47`), which
-  `flui-runtime` cannot reach, so the read's is a second mapping of the same fields, and
-  `flui-app`, which links both, holds them equal with a test.
+- **Where the parts come from.** The policy's kind is `flui_painting::TextSizing::kind`, whose
+  answer of a factor or of none is all a reader outside measurement may have. The mapping from
+  `SystemPreferences` to the wire's preference types is the one a window's input recording is
+  written through (`crates/flui-runtime/src/recording_wire.rs`), so a read and a recording of
+  the same runtime spell a preference alike by construction.
 - **`app.build`** answers the hello's `AppDescription`: one type and one source, the value every
   service is made with. The service has one place that stores a description, and both
   `Service::new` and `Service::describe` store through it: it fills `flui` with the service's
@@ -690,37 +699,53 @@ impl Service {
   optional, so the hello stays additive. `name` keeps the value the hello gives it today, the
   title the application was configured with: `AppIdentity`'s name is a placeholder where an
   application declares none, so it is not put in its place, and `id` carries the identifier
-  where one was declared. `version` is absent until `AppIdentity` can carry one.
+  where one was declared. The application's own version is not in it: `AppIdentity` carries none, so
+  no host could fill the field, and the change that gives it one adds the field here.
 - **`app.config`** is answered where a host handed a reading and refused `not_supported`,
   naming `app.config`, where it handed none; the hello then does not list the method. Only a
   host that composed an `AppConfig` has one to hand: `flui-app`. The headless kit's and a
   test's services pass `None` and claim no configuration. What leaves the app is held by the
   reading's types: `StorageDir` has no path, `InstalledHook` has no payload, and the place that
   stores the reading cuts the title to 256 bytes. `flui-app` builds the reading by taking
-  `AppConfig` apart field by field, with no `..`, and names each hook in a match with no `_`
-  arm, so a field or a hook added to `AppConfig` does not compile until the reading states it
-  or says why it is left out. Left out today, for want of a wire type: `position`,
-  `os_options`, `frame_latency`, `input_latency`, `pointer_resampling`, `surface_color`,
-  `frame_failure_detail`, `executors`, `services` and `memory_reclaimers`.
-- **When the readings change.** They are replaced whole each time the application is composed.
-  Launch is the only composition built today. A Restart reload composes the application again
-  (ADR-0393) and is not built: which service outlives it, where in a composition the reading
-  is taken, and what a connected client is told when a description changes under it are
-  decided with that work, and tracked in the driver spec. A value the app changes while it
-  runs is not in `app.config`, which keeps what was configured: a motion override shows in
-  `window.environment`'s `motion`, and the performance overlay's live state has no read yet.
+  `AppConfig` apart field by field, with no `..`, so a field added to `AppConfig` does not
+  compile until the reading states it or leaves it out by name. Left out today, for want of a
+  wire type: `icon`, `position`, `os_options`, `debug_overlays`, `frame_latency`, `swap_mode`,
+  `input_latency`, `pointer_resampling`, `surface_color`, `background`, `frame_failure_detail`,
+  `memory_budget`, `executors`, `services`, `memory_reclaimers` and `fragment_programs`. A value
+  the wire has no name for (a window mode added to the platform before the protocol) leaves the
+  application with no reading, never one that names another value.
+- **`installed` names the application's own hooks**, those its configuration holds. The reading is
+  taken before the runner adds the driver agent, so `dev_agent` in it is a tool of the application's
+  own beside the agent that answers, which every answer proves is there. After a development restart
+  it says what the later configuration holds. Of those hooks the loop keeps the two it started with,
+  `dev_reload` and `dev_agent`, and the later application's others are installed with it.
+  A hook stated later is a value added to a closed vocabulary, so it is a new version of the protocol
+  like any other.
+- **When the readings change.** They are replaced whole each time another application takes over.
+  A development restart composes the application again in the same process (ADR-0393 §4), under
+  the agent and the service the loop started with, so the loop keeps the agent's account of the
+  application (`AppAccount`) and replaces it: the later application's readings are taken from
+  the configuration its entry handed over and stand once the restart has succeeded, with its main
+  window installed where it opens one. A restart that fails, in its entry, its composition, its window
+  or what it starts, leaves the earlier ones: those of the last application that started. A client
+  hears of the change as `app.reloaded`, whose
+  `restarted` outcome is reported after the readings are replaced: what its hello said of the
+  application is a copy from the handshake, and `app.build` and `app.config` answer what stands. A
+  client that does not wait for it may see the later window before the later readings. A value the
+  app changes while it runs is not in `app.config`, which keeps what was configured: a motion
+  override shows in `window.environment`'s `motion`, and the performance overlay's live state has no
+  read yet.
 - **Text.** `title` and `name` are fields the trace writer already redacts by name
-  (`TEXT_FIELDS`, `crates/flui-driver/src/trace/redact.rs:23`); each new string field is put on
+  (`TEXT_FIELDS`, `crates/flui-driver/src/trace/redact.rs`); each new string field is put on
   one side by `every_text_field_of_the_wire_is_redacted_or_named_as_kept`.
 - **There is no `app.theme`.** A theme is a value a package publishes down a subtree, which the
   runtime cannot name and which differs by element. Its home is `inspect.inherited`, the
   inherited values in effect at an element as inspected nodes, which needs a walk `flui-view`
   does not expose and an `Inspect` description the theme types do not have.
 - **Overrides are `emulation`'s, when it is built.** The runtime has one cell for the motion
-  override, which the application also writes
-  (`crates/flui-runtime/src/ui_runtime/mod.rs:188`), so a client's override and its end need a
-  layer the runtime does not have. That, and a read of what an override set, are decided with
-  `emulation`.
+  override, which the application also writes (`UiRuntime::motion_override`), so a client's
+  override and its end need a layer the runtime does not have. That, and a read of what an override set,
+  are decided with `emulation`.
 
 A read added later is a window method served in `agent_serve`, or a value a host hands the
 service. It adds no call from the runtime's own paths (ADR-0402 §1), and its row and type state
@@ -764,8 +789,7 @@ shipped server have it until the record named in "Context" decides it.
 - Bad, because the theme, the resolved locale and the text direction stay unread until
   `inspect.inherited` is built, the performance overlay's live state has no read, and
   `window.environment` maps the host's preferences a second time beside `flui-native`'s codec.
-- Bad, because two event names are published that nothing emits, so a wait on one is accepted
-  and ends at its timeout.
+- Bad, because an event name is published that nothing emits: a filter that names it is refused.
 - Bad, because the test of the kit's verbs sees the verbs its table lists: a verb added to
   `Tester` and left out of the table is not seen by it.
 - Neutral, because `flui run --json` keeps its own event names (`run.reload`, `build.phase`):
@@ -773,9 +797,10 @@ shipped server have it until the record named in "Context" decides it.
 
 ### Confirmation
 
-Two changes build this record: the names, events and conventions with protocol 0.43, and
-`window.environment`, `app.build` and `app.config` in a later version.
-`docs/gaps.md` has a bullet for the `Tester` verb table of §3, one for §6 and one for §7.
+Two changes built this record: the names, events and conventions with protocol 0.43, and
+`window.environment`, `app.build` and `app.config` with 0.67.
+`docs/gaps.md` has a bullet for the `Tester` verb table of §3, one for §5 and one for the version of the
+application in §6.
 
 | Rule | Held by |
 |------|---------|
@@ -794,11 +819,11 @@ Two changes build this record: the names, events and conventions with protocol 0
 | The old wire is refused, with no alias | `flui-runtime`'s `a_method_under_a_dropped_name_is_refused_as_no_such_method` (the twenty old names), `a_subscription_filter_that_names_its_event_kind_is_refused`; `flui-protocol`'s `an_event_filter_that_spells_its_event_kind_is_refused`, `matches_read_no_truncated_flag_as_omitted` |
 | The core set and its bound | `the_core_set_is_the_thirteen_tools_mcp_lists_by_default`, with the new names |
 | A method verb of `Tester` is named for its row, and every window method has its verb or the reason it has none | `flui-testing`'s `every_method_verb_is_its_methods_member`: a table made by a macro from each verb's own call, over a connection that records the methods sent. It fails a listed verb that sends another row or carries another name, and a window method with no entry |
-| `window.environment` answers a preference the host did not observe as absent, and `motion` and `text_sizing` as the root holds them | `flui-runtime`'s `an_unobserved_preference_is_absent_from_a_windows_environment`, on a host with no snapshot and on one with some fields observed; `a_windows_environment_answers_the_roots_motion_and_sizing`, with a fixed, a linear and an exact policy |
-| The read and the native journal spell one preference alike | `flui-app`'s `the_environment_and_the_native_journal_spell_a_preference_alike`, over every field the two share |
-| An event of §5's table that is emitted reaches a subscription under its new name, and the two nothing emits are accepted | `flui-runtime`'s `each_emitted_event_arrives_under_its_name`; `a_filter_for_an_event_nothing_emits_is_accepted_and_selects_nothing` |
+| `window.environment` answers a preference the host did not observe as absent, and `motion` and `text_sizing` as the root holds them | `flui-runtime`'s `an_unobserved_preference_is_absent_from_a_windows_environment`, on a host with no snapshot and on one with some fields observed; `a_windows_environment_answers_every_preference_until_it_is_withdrawn`, over the whole answer; `a_windows_environment_answers_the_roots_motion_and_sizing`, with a fixed, a linear and an exact policy |
+| A development restart that succeeds replaces what the agent answers of the application, and one that fails leaves it | `flui-app`'s `an_agent_answers_for_the_application_a_restart_started`, over a run on the headless platform; `an_application_composed_after_a_restart_is_the_one_the_agent_answers_for` |
+| An event of §5's table that is emitted reaches a subscription under its new name, and the one nothing emits is refused | `flui-runtime`'s `each_emitted_event_arrives_under_its_name`; `a_filter_that_can_select_nothing_is_refused` |
 | Every service answers `app.build` bounded and with FLUI's version, after a `describe` as after `new`; one handed no reading refuses `app.config` and does not list it | `flui-runtime`'s `a_description_is_bounded_and_versioned_however_it_was_stored`, `a_service_refuses_a_configuration_it_was_not_given`; `flui-testing`'s `the_headless_service_claims_no_configuration` |
-| `app.config` states every field of `AppConfig` or leaves it out by name, sends no path, and a hook as its name alone | the compiler, over the reading's builder in `flui-app` (no `..`, no `_` arm); the types `StorageDir` and `InstalledHook`; `flui-app`'s `a_configured_storage_directory_is_answered_as_custom` |
+| `app.config` states every field of `AppConfig` or leaves it out by name, sends no path, and a hook as its name alone | the compiler, over the reading's builder in `flui-app` (no `..`); the types `StorageDir` and `InstalledHook`; `flui-app`'s `a_configured_storage_directory_is_answered_as_custom`, `a_configuration_names_the_hooks_it_installed_and_no_other` |
 | A new string field is redacted in a trace or named as kept | `flui-driver`'s `every_text_field_of_the_wire_is_redacted_or_named_as_kept` |
 | A trace recorded under the old names is not replayed | `flui-driver`'s `a_trace_of_another_protocol_is_refused_before_any_command`, which exists: replay refuses a trace of any other protocol than the app's |
 | A read links nothing into a release binary | the `size` job, and the reader of a change to `ui_runtime` (ADR-0402) |

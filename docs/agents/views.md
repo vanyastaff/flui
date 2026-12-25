@@ -1,0 +1,35 @@
+# Views, widgets and catalogs
+
+For `flui-view`, `flui-widgets`, `flui-interaction`, the packages, the gallery and the examples. The
+two headings are the lists [`AGENTS.md`](../../AGENTS.md) describes; [rust](rust.md) applies too. The
+steps to add a widget, its constructor and its names are in [extending](../extending.md).
+
+## Current forms
+
+| Need | Use | Not |
+|------|-----|-----|
+| A state's signals and capability handles | created in `StatefulView::create_state(&self, ctx)`, so the state is born bound | an `Option` field that `init_state` fills with `Some(ctx.…)` |
+| A widget navigates, opens a dialog or pops its page | `Router::<R>::of(ctx)` and `PageHandle::of(ctx)` resolved in `build`, the handle moved into the callback; a dialog or menu is a `PopupRoute` pushed with `PageHandle::push_popup` (ADR-0330) | `NavigatorHandle`: in `flui-widgets` only the navigator, the `Router` and the menus' popup placement hold it |
+| Show text, a span tree included | `Text::new` or `Text::rich`, which read the ambient style, text sizing and bold text, a `SelectionArea` and `on_link` | a bare `RichText`, its gallery page apart (ADR-0409 §2): it reads only `Directionality`, so it neither scales, selects nor opens links |
+| A custom painter draws text | `ctx.text()` of `CustomPainter::paint(&self, ctx: &mut CustomPaintContext)` and a `TextPainter` | text shaped outside `paint`, a `TextContextHandle` or a font collection held by the painter |
+| The platform whose conventions a widget follows (chords, handles, menus, transitions) | `flui_view::environment::PlatformConvention::of`, installed above every root (ADR-0028) | a theme's platform field, a `Default` that reads the build host |
+| A widget keeps an application's callback | a `#[track_caller]` builder that stores it through `flui_view::handler`: `event_callback`, `value_callback`, `ref_callback`, or `Handler` for another shape (ADR-0496 §1) | the closure boxed as it came: an agent is told that no handler ran |
+| An element holds the view it was built from | the shared `Rc<V>` that `View::create_element(self: Rc<Self>)` receives (ADR-0245) | a clone of the view beside the parent's `BoxedView`, a `Weak` kept to compare identity |
+
+## Rules a reader holds
+
+- **A derived view skips the rebuild of an equal view**, by its `PartialEq` where it has one
+  (ADR-0412) and else field by field through `ViewValue` (ADR-0448), so `build` reads nothing but its
+  fields, its state and what the framework tracks. Stale content comes from a `PartialEq` that leaves
+  a field out, one over a cell the view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), and a `ViewValue`
+  written by hand over such a cell: mark the view `#[view(always_rebuild)]` or read the value through
+  a signal.
+- **Signals are read in `build`**, and created or written nowhere in it: the refusal is a run-time
+  panic, so only a path a test runs shows it (ADR-0074).
+- **Gallery** (ADR-0409 §3). A new name of a catalog root gets a page whose stories mount every name
+  its `shows!` lists. In `examples/gallery/coverage.toml` a name under `support` is not a view, and
+  `pending` gains no name; the gallery's test accepts both lists as they are.
+- **`flui-view`'s `element/`** (ADR-0405). A helper whose body names nothing of the view but its
+  `TypeId` takes `CoreState` and the `TypeId`, not `&ElementCore<V, A>`; a body that runs only after a
+  hook panicked is `#[inline(never)]` and `#[cold]` behind `FirstPanic::is_held`. A generic one is
+  compiled again for every view type.

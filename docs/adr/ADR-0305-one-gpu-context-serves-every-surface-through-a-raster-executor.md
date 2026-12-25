@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
+- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too)
 - **Supersedes:**
   - [ADR-0045](ADR-0045-raster-lane.md) decisions 1 to 7, as the table in More information maps
     each: what stands is restated here as accepted, and the rest is replaced (one value crossing
@@ -26,10 +27,32 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms
   it.
-  [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
-  for §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a
-  second format and the keyed variants, where a worker's panic lands, what a device rebuild
-  orders, and when the pipeline cache is saved).
+  [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
+  for §1's warm-up, cache-save and rebuild-cache clauses only (which pipelines the worker builds,
+  who builds a second format and the keyed variants, where a worker's panic lands, what a device
+  rebuild orders, when the pipeline cache is saved, and whether a device rebuild starts a cold
+  cache or reseeds from the retained verified payload; ADR-0420 replaced the warm-up and
+  cache-save clauses first, and ADR-0456 supersedes it).
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md)
+  for §1's clause "An atlas entry ages by queue submission" for the glyph atlas only (how a full
+  glyph page makes room, and which glyphs a frame may evict).
+  [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+  for the same clause for the image cache (an image entry ages by the ledger's draw tick, and
+  only an entry the current turn used is immune from the budget).
+  [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)
+  for §1's clause that a new glyph atlas advances the recording cache's `ResourceEpoch` only: the
+  atlas outlives a change of the font source, and each source has an epoch of its own.
+  [ADR-0513](ADR-0513-a-pipeline-is-built-once-a-device-by-whoever-needs-it-first-and-found-in-one-table.md)
+  for §1's `GpuContext::pipelines` field, §7's clause that the pipeline library of a painter a panic took
+  is kept for the next painter, and §9's clause that a frame waits for the warm-up worker only: the
+  pipelines are the device's, in one table, and a frame waits for the build of one it draws with.
+  [ADR-0519](ADR-0519-on-direct3d-12-the-engine-compiles-its-shaders-itself-and-keeps-their-bytecode-between-runs.md)
+  for §1's clause that nothing is kept between runs on a backend but Vulkan: on Direct3D 12 the engine keeps
+  bytecode under the same name and in the same envelope.
+  [ADR-0500](ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)
+  for §2's "The executor makes no surface either" only, on a window its host composes of layers: the
+  slot makes a surface on each layer, and asks for a replacement where the window shows neither them
+  nor a swap chain of its own.
 - **Amends:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3, §4 and §7
   (their shape: the executor owns the context, and a slot per presentation holds what §4 calls
   its raster owner state and §7's external textures);
@@ -86,9 +109,10 @@ what does each failure cost?
 
 - One device, one pipeline per key and format, and one glyph atlas serve every window
   (ADR-0091 §3).
-- The owner thread never waits on raster work, except a bounded teardown wait (ADR-0045
-  decisions 1 and 7); with one owner thread for every runtime (ADR-0266), a GPU wait there costs
-  every window's input.
+- The owner thread waits on raster work in two places: where a surface comes or goes, for as long as
+  the thread gets on (§9; ADR-0045 decisions 1 and 7), and in a step of a live resize on Win32, for
+  at most a tenth of a second at a time (ADR-0523 §3). With one owner thread for every runtime
+  (ADR-0266), a GPU wait there costs every window's input.
 - A surface is made on the owner thread, and that is a type, not a comment.
 - No lock and no `Send` the compiler did not ask for (ADR-0136; AGENTS.md, "The frame path is
   synchronous").
@@ -137,8 +161,9 @@ pub struct GpuContext {
 - **What is keyed by content is shared; what is keyed by the presentation is the slot's.** The
   context holds pipelines, rasterised glyphs, decoded images and tessellated paths. Their keys
   hold everything the value depends on: a `GlyphKey` names the face by a font blob id, the glyph,
-  the exact size bits, the variation, the subpixel bin, hinting and synthesis
-  (`crates/flui-painting/src/glyphs/key.rs:154-162`), blob ids come from a process-wide counter
+  the size rounded to a quarter pixel, the variation, the subpixel bin, hinting, the MSDF flag,
+  synthesis and a `COLR` glyph's foreground
+  (`crates/flui-painting/src/glyphs/key.rs:213-223`), blob ids come from a process-wide counter
   that never repeats (`linebender_resource_handle`, its src/blob.rs line 90), and the atlas's registry
   holds each blob while an entry names it (`crates/flui-engine/src/resources/glyph_atlas.rs:7-11`); a
   `TextureKey` holds the image handle, so its address cannot be reused while cached
@@ -154,7 +179,8 @@ pub struct GpuContext {
   glyph atlas, the image cache, the path caches and the chunk recordings derived from them
   (`crates/flui-engine/src/record/cache.rs`). A frame takes the painter, is lent its slot's
   external textures, and puts it back. Holding the caches and the recordings in one owner is
-  what keeps a recording from outliving the texels it names: whatever moves those texels
+  what keeps a recording from outliving the texels it names: a recording holds the generation of
+  each glyph and image it names and misses once one moved (ADR-0461 §3), a new glyph atlas
   advances the recording cache's `ResourceEpoch` (ADR-0304 §9), and a painter that is dropped
   takes its recordings with it. The headless renderer and the benches draw with a
   `FramePainter` of their own, so the caches keep one owning form.
@@ -198,15 +224,24 @@ pub struct GpuContext {
   time on the owner thread and past it starts a cold cache, which the warm-up still saves, since
   an IO pool may run on that thread (an application whose pool the owner drives never loads
   one). A
-  lost device's data is not saved, and a rebuild starts a cold cache on the new device. This is
+  lost device's data is not saved, and a rebuild reseeds the new device's cache from the last
+  valid payload when the adapter's cache key matches, starting cold only on an adapter change,
+  validation refusal or corruption invalidation
+  ([ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
+  §6). This is
   what a driver without a disk cache of its own (Android's Vulkan drivers) needs between
   launches; lavapipe stores only a header in it.
-- **An atlas entry ages by queue submission.** The glyph atlas and the image cache stamp an entry
-  with the submission that last used it; the counter advances once per `queue.submit`, and an
-  entry used at or after the start of the oldest shown slot's latest frame is immune from
-  eviction. Work recorded and not yet submitted therefore never loses an entry, every shown
-  window keeps its working set, and an upload into an evicted region reaches the GPU after every
-  submission that read it, in queue order. The growth rule of ADR-0067 is unchanged.
+- **An atlas entry ages by the memory ledger's clock.** The glyph atlas follows
+  [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md):
+  a full glyph page grows before it evicts, and only at the device limit evicts the tile of glyphs
+  drawn from longest ago, by an earlier frame. The image cache follows
+  [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+  §2 and §3: an entry records the draw tick of its last use, the tick advances once per executor
+  turn, and the budget's order never takes an entry the current turn used. Work recorded and not
+  yet submitted therefore never loses an entry; a window that drew on an earlier turn can lose
+  entries to another window's turn when their working sets together pass the budget. An upload
+  into an evicted region reaches the GPU after every submission that read it, in queue order. The
+  growth rule of ADR-0067 is unchanged.
 
 §2. **The owner makes surfaces through a factory over the context's instance, and the instance's
 display is the platform's connection.**
@@ -249,9 +284,12 @@ pub struct GpuInit {
   built from its window's target today; shared, an instance built that way would panic on the
   next window's surface once its first window had closed, because a retired target answers
   `Unavailable` from then on (`crates/flui-engine/src/surface/target.rs:63-69`). Each host hands
-  out one `DisplayConnection` for its life: the X11 and Wayland connections, winit's
-  `OwnedDisplayHandle`, and on hosts without a connection a constant handle. A host's connection
-  answers the same `RawDisplayHandle` as its targets.
+  out one `DisplayConnection` for its life: the Wayland connection, on X11 one beside the loop's,
+  winit's `OwnedDisplayHandle`, and on hosts without a connection a constant handle. A host's
+  connection answers the same `RawDisplayHandle` as its targets. The X11 loop hands its own to no
+  driver: Mesa's Vulkan swap chain keeps a thread that sleeps on the connection it presents on
+  (`x11_manage_event_queue`), and an event of the window that such a read takes off the socket waits
+  in libxcb's queue, where the loop's `poll` does not see it.
 - **The factory is owner-local.** `SurfaceFactory` is `!Send` and `!Sync`, so code that makes a
   surface on the raster thread does not compile; that is where the Apple and Android targets
   answer `Unavailable` (`surface_target.rs:18-25`). It probes the target before creating, as
@@ -292,6 +330,7 @@ pub enum RasterCommand {
 pub enum SlotTarget { Window(PendingSurface), Offscreen { size: DeviceSize, format: wgpu::TextureFormat } }
 pub enum SlotChange {
     Size(DeviceSize), Visibility(SlotVisibility), DisplayColor(DisplayColor), FrameLatency(FrameLatency),
+    SwapMode(SwapMode),                               // ADR-0462
 }
 pub enum RasterSendError { Full(RasterCommand), StaleSlot(RasterCommand), Gone(RasterCommand) }
 ```
@@ -302,9 +341,9 @@ pub enum RasterSendError { Full(RasterCommand), StaleSlot(RasterCommand), Gone(R
   command naming a stale `SlotId` is refused with `StaleSlot`. A slot is bound to the
   `PresentationAddress` it was attached with, and a frame stamped with another address is refused
   with `StaleSlot`, as the former raster owner refused it with `AddressMismatch`.
-- **Carriers.** `Attach`, `Release`, `Restore`, `Detach` and `RetryDevice` travel in order on a
+- **Carriers.** `Attach`, `Release`, `Restore`, `Detach`, `RetryDevice` and `Snapshot` (ADR-0472) travel in order on a
   bounded lifecycle queue (`LIFECYCLE_CAPACITY`, 64); a full queue answers `Full` with the command,
-  and the owner sends it again after the executor's next wake. `Frame` and `Configure` coalesce
+  and the owner sends it again after the executor's next wake (or refuses `Busy` for a snapshot). `Frame` and `Configure` coalesce
   in the slot's inbox: a later frame supersedes a pending one for presentation, the scene state
   the superseded frame carried folds into it as ADR-0304 decides, and each kind of change keeps
   its latest value. `Trim` coalesces per context to the strongest level, applied before the next
@@ -345,7 +384,10 @@ impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> 
   leaves the regions of the last presented frame in force.
 - The executor writes each settlement into the slot's record, never a queued verdict; the record
   holds every undrained settlement in a ring of the placement's depth, and the executor starts no
-  frame of a slot whose ring is full, so none is overwritten. A frame superseded in the inbox never
+  frame of a slot whose ring is full, so none is overwritten. Ticketed window snapshot answers
+  (ADR-0472) sit in a separate four-place record beside the frame settlement ring, so snapshot
+  answers never occupy the 1- or 2-deep frame ring or stall frames, and the owner drains them in
+  the same drain as frames. A frame superseded in the inbox never
   renders and gets no settlement: the UI runtime folds its record when the sink names its stamp
   in `QueuedReplacing` (from the sender's `SendOutcome::Replaced`), so the records a presentation
   keeps pending stay within the placement's depth and one. Then the executor calls the host's
@@ -377,6 +419,9 @@ impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> 
 - The slot calls its `SurfaceTarget::pre_present_notify` directly, immediately before
   `queue.present` and only for a frame that will present; `flui-engine` already reaches
   `flui-platform` (`crates/flui-engine/Cargo.toml:50-52`), so no hook closure is installed.
+- Threaded, the owner tells the target of each frame it sends (`SurfaceTarget::frame_sent_notify`),
+  and of the end of one that will not present, by the frame's stamp, so a host that counts its swap
+  chain's room counts a frame on its way too (ADR-0495 §2).
 - `FallbackWake`'s deadline applies only when the slot's in-flight count is zero and its last
   settlement did not present. While a frame is in flight `UiRuntime::next_wake` keeps a floor, the
   next multiple of 50 ms since the oldest pending frame was handed to its sink, which the host
@@ -545,8 +590,8 @@ executor runs each command under its own catch, in both placements.
   up, since the page has no `retry_render_device` to ask again with; the application is not told
   of builds that keep failing.
 
-§9. **Teardown is bounded and the executor's health is typed.** ADR-0045 decision 7 stands per
-executor and slot.
+§9. **The owner waits for a slow thread, not for a wedged one, and the executor's health is typed.**
+ADR-0045 decision 7 stands per executor and slot.
 
 - `ExecutorHealth { Running, ShutDown, Died }` rides the executor's record; the two non-running
   states log at `error`. Once it is not `Running`, every send answers `Gone` with its command, and
@@ -559,19 +604,29 @@ executor and slot.
   during returns, except that its stop still takes each slot down in the backend:
   that stop settles or drops what the inboxes hold.
 - `Detach` and `Release` complete before the native window is destroyed or its surface given
-  back. Inline they complete within the call. Threaded, the owner waits for the slot's record with
-  a deadline (`DETACH_DEADLINE`, two seconds, above wgpu's one-second acquire timeout), with no
-  borrow of the host or a runtime held. It waits the same way for an attach's answer, inside the
-  host's borrow, and for the thread's stop wherever the handle drops; a window procedure a sent
-  message reaches during those two may run with the host borrowed (`docs/gaps.md`). It waits
-  through the platform's `flui_platform::OwnerWait` where the platform
-  has one (`Platform::owner_wait`), which the thread notifies after each turn and once it
-  stopped, and on a condition variable otherwise. On Win32 that wait serves sent messages only
-  (`MsgWaitForMultipleObjectsEx` with `QS_SENDMESSAGE`, then `PeekMessageW` with
+  back. Inline they complete within the call. Threaded, the owner waits for the slot's record as
+  long as the thread gets something done every `WEDGED_AFTER` (five seconds), with no
+  borrow of the host or a runtime held. Each call of the backend that returns is something done, and
+  so is each pipeline built, by the frame or by the warm-up worker the frame waits for and the
+  threads that build for it (`pulse`): a process's first frame on Direct3D 12 waits two to
+  four seconds for its pipelines where one thread builds them all, and a deadline over the whole wait
+  takes that for a wedge where another window opens or closes meanwhile. Five seconds are meant to be
+  above what one call takes that still returns: an
+  acquire waits one second, and Windows resets a GPU that hangs once it finds one busy for two
+  (`TdrDelay`), after which the call fails and §8 rebuilds the device. It waits the same way for an
+  attach's answer, inside the host's borrow, and for the thread's stop wherever the handle drops; a
+  window procedure a sent message reaches during those two may run with the host borrowed
+  (`docs/gaps.md`). It waits through the platform's `flui_platform::OwnerWait` where the platform
+  has one (`Platform::owner_wait`), and on a condition variable otherwise. The thread notifies either
+  once it has answered a turn's lifecycle commands, after each turn and once it stopped, so an
+  answered owner waits for no frame that turn goes on to draw. On Win32 the platform's wait serves
+  sent messages only (`MsgWaitForMultipleObjectsEx` with `QS_SENDMESSAGE`, then `PeekMessageW` with
   `PM_QS_SENDMESSAGE`): a present can send a message to the window's thread, and a message thread
   that waits on the render thread without serving it deadlocks (Microsoft's DXGI guidance, below).
-- On a timeout the window is quarantined, not closed, and the executor is marked `Died`. A raster
-  thread wedged past the deadline holds the context, so every window stops drawing, not one: the
+  `ExecutorHandle::await_frames`, the wait of a resize step, has a bound of its own and declares
+  nothing dead (ADR-0523 §3).
+- On a timeout the window is quarantined, not closed, and the executor is marked `Died`. A
+  wedged raster thread holds the context, so every window stops drawing, not one: the
   owner asks every open window for a frame, and each window's wake settles the frames its slot
   still holds `NoPresent` (finished, nothing shown), so its UI runtime commits the tree they were
   painted from and the input held for that commit replays. Any settlement it drains after the
@@ -636,7 +691,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   placements.
 - Threaded, the owner's host waits for the thread's answer to a window's attach
   (`ExecutorHandle::await_attach`), so a window the thread refuses is refused at its attach as it
-  is inline; a thread that does not answer within the detach deadline is wedged at the attach as
+  is inline; a thread that gets nothing done meanwhile is wedged at the attach as
   at a detach (§9). Then, or when the thread died of anything else before it answered, the window
   is not refused, since the thread or its queue may still hold its surface;
   it is quarantined as §9 says. It answers a frame `Queued`, or `QueuedReplacing` with the epoch the
@@ -666,18 +721,19 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   the thread (`ExecutorHandle::detach`) once the host's borrow is released, or at once through the
   host's link to the thread when it meets the host busy, since the window goes when the detach
   returns.
-- The desktop loop places its executor on its raster thread on the Wayland host, in every build
-  (`desktop_placement` in `crates/flui-app/src/app/runner/raster_host.rs`), by the run the
-  Confirmation records. X11 stays inline until a run on a real X server meets the budget: Xvfb
-  has no vsync, so its pacing could not be judged, and an unmapped window's `Fifo` present may
-  block (`docs/gaps.md`), which on the one raster thread would hold every window's frames.
-  Windows and macOS stay inline until a run on each meets the budget; the headless host and
-  every run of `flui_app::testing` stay inline. No switch chooses the placement.
+- The desktop loop places its executor on its raster thread on the Wayland, X11 and Win32 hosts, in
+  every build (`desktop_placement` in `crates/flui-app/src/app/runner/raster_host.rs`), by the runs
+  the Confirmation records. macOS stays inline until a run on it meets the
+  budget; the headless host and every run of `flui_app::testing` stay inline, and so does an
+  application whose development hook draws scenes (ADR-0391 §2). No other switch chooses the
+  placement. On Win32 a step of a live resize returns once its frame is drawn (ADR-0523). On X11 the
+  manager's request to resize is answered once the server has completed the present of a frame drawn
+  for it, whichever thread made it, or after 100 ms.
 - `render_immediate` serves the hot-reload plugin's scene, lent by reference for the length of one
   call (`ScenePlugin::own_frame` in `crates/flui-app/src/app/hot_reload.rs`, through
   `RasterHost::render_immediate` on every native host, ADR-0391).
   It exists only on the executor the owner holds, which a threaded placement does not have, so a
-  lent scene cannot cross a thread: a window on a raster thread does not ask the plugin for one.
+  lent scene cannot cross a thread: an application with such a plugin is placed inline.
 
 §11. **wgpu is the only rasteriser.** There is no CPU raster backend; the single-rasteriser stance
 of `crates/flui-engine/ARCHITECTURE.md`'s introduction stands. A machine without a usable GPU gets
@@ -731,9 +787,9 @@ the facade. Every production use of `with_backend` becomes:
   can delay another's; the per-platform run measures it before a platform is threaded.
 - Bad, because a raster thread wedged past the teardown deadline stops every window, where a
   wedged per-window lane stopped one.
-- Neutral, because `WindowPolicy::Shared` stays refused: slots remove its raster reason
-  (`crates/flui-app/src/app/runner/secondary_window.rs:924-930`), and ADR-0037 §11's element forest
-  is still missing.
+- Neutral, because a UI runtime still draws one presentation: slots remove the raster reason a
+  runtime could not draw a second window, ADR-0037 §11's element forest is still missing, and a
+  window beyond the first is a UI runtime of its own (ADR-0446).
 - Neutral, because the web build's `fragile-send-sync-non-atomic-wasm` feature is justified by
   "flui-app's Send-bounded frame callbacks" (`crates/flui-engine/Cargo.toml:115-118`), which §12
   removes; the change that moves the web runner onto the executor drops the feature once no `Send`
@@ -757,16 +813,13 @@ the facade. Every production use of `with_backend` becomes:
   - `a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines`: the panicking frame
     settles `Retry` and keeps its committed image, no pipeline is built again;
   - `a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full`;
-  - `the_first_slots_attach_builds_its_pipelines_on_a_worker_once`,
-    `a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inline` and
-    `a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices` and, in `headless.rs`,
-    `a_new_renderer_warms_its_capture_pipelines_and_the_first_capture_takes_them` (the warm-up of
-    §1), with the cold first frame timed by `crates/flui-engine/benches/first_frame.rs`;
+  - `a_device_rebuild_ends_the_warm_up_and_orders_the_new_devices_pipelines` and the warm-up's own tests
+    (ADR-0513), with the cold first frame timed by `crates/flui-engine/benches/first_frame.rs`;
   - the persisted cache of §1: `pipelines::store::tests::bytes_the_envelope_does_not_prove_are_refused_with_their_reason`,
     `a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold`,
     `a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter`,
     `a_saved_pipeline_cache_seeds_the_next_context`
-    and `a_device_rebuild_restarts_the_pipeline_cache_cold`.
+    and `a_device_rebuild_reseeds_the_pipeline_cache_for_the_same_adapter`.
 - Tests to be added through the public API, without a GPU, in `flui-engine`'s `tests/` against
   the testing backend: `a_full_lifecycle_queue_returns_the_command`,
   `a_stale_slot_id_is_refused_after_detach`,
@@ -837,16 +890,14 @@ the facade. Every production use of `with_backend` becomes:
   `an_inline_device_request_asks_the_windows_for_the_frame_that_installs_it`, and `gpu_context/tests.rs`'s
   `a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device`.
 - Runs: a platform's placement becomes threaded only with its run recorded in
-  `docs/platform-parity.md` (§10, the row `frames-drawn-on-a-raster-thread`). Wayland is threaded
-  on this run of two windows, one occluded, on lavapipe and on no device:
+  `docs/platform-parity.md` (§10, the row `frames-drawn-on-a-raster-thread`), which holds Win32's
+  and X11's.
+  Wayland is threaded on this run of two windows, one occluded, on lavapipe and on no device:
   - Wayland under Weston: threaded, a median interval of 26.6 ms (p99 29–31 ms) and none of
     1108 intervals under 5 ms; inline, a median of 26.5 ms. The compositor runs at about 26 ms.
   - The raster share: an update frame takes about 0.3 ms on the owner's thread and 0.7–4.3 ms of
     raster CPU (`crates/flui-app/benches/raster_share.rs`).
 
-  X11 under Xvfb, which has no vsync, did not judge its pacing: there the occluded window did
-  not slow the visible one (threaded 1.13/1.43/11.0 ms median/p90/max, inline
-  1.71/2.08/24.1 ms), and X11 stays inline until a run on a real X server.
 - The floor of §5: `crates/flui-app/src/app/runner/raster_host/tests.rs`'s
   `a_window_the_raster_thread_settled_owes_no_floor_beside_one_it_renders`, and for any
   deadline on a host that holds frames back, `flui-native`'s `wayland_scripted` case
@@ -938,5 +989,5 @@ Win32, each when its run meets the budget.
 - Revisit the placement of a platform when its run shows the threaded placement missing the budget
   where the inline one meets it; revisit the shared caches if a measured workload shows one
   window's eviction costing another's frame time.
-- `LIFECYCLE_CAPACITY` (64) and `DETACH_DEADLINE` (two seconds) are argued, not measured; each is
+- `LIFECYCLE_CAPACITY` (64) and `WEDGED_AFTER` (five seconds) are argued, not measured; each is
   a constant, not a contract, and moves when a run shows another value wins.

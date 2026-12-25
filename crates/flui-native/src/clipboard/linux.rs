@@ -19,5 +19,5 @@ pub(crate) mod x11;
 /// handle shares one read among all its readers, so each waiting read is
 /// another handle's; more are refused at once as
 /// [`ClipboardError::Unavailable`](flui_platform::ClipboardError::Unavailable).
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub(crate) const MAX_READERS: usize = 4;

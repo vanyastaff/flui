@@ -21,13 +21,7 @@ fn thread_boundary_ui() {
         "crates/flui-objects/tests/compile_fail/clip_source_token_has_no_raw_value.rs",
     );
     cases.compile_fail("tests/ui/thread_boundary/*.rs");
-    // A catalog's controllers are reachable exactly with its feature.
-    if cfg!(feature = "material") {
-        cases.compile_fail("tests/ui/thread_boundary/material/*.rs");
-    }
-    if cfg!(feature = "cupertino") {
-        cases.compile_fail("tests/ui/thread_boundary/cupertino/*.rs");
-    }
+
     // The unstable input vocabulary is reachable exactly when the additive
     // feature is on (ADR-0213 §5, ADR-0210 §9); trybuild builds the fixtures
     // with this crate's features.
@@ -40,13 +34,6 @@ fn thread_boundary_ui() {
     // every target, an entry Android could not call.
     cases.pass("tests/ui/entry/pass/*.rs");
     cases.compile_fail("tests/ui/entry/fail/*.rs");
-    // A second window is reachable exactly with `unstable-windows`, until
-    // ADR-0091 §3–§5 are built; the entry point is desktop-only.
-    if cfg!(feature = "unstable-windows") {
-        cases.pass("tests/ui/unstable_windows/*.rs");
-    } else {
-        cases.compile_fail("tests/ui/unstable_windows/*.rs");
-    }
     // The escape hatch exists exactly with the `native` feature, and each
     // system's module exactly on that system (ADR-0254 §8, R3.9).
     const HOST_WINDOW: &str = "tests/ui/native/host_window_needs_native.rs";

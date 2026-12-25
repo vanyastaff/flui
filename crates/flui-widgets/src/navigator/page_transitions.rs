@@ -23,6 +23,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::CreationSite;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt, impl_inherited_view};
 
@@ -205,16 +206,20 @@ pub struct PageTransitions {
     page: Option<Rc<dyn PageTransitionBuilder>>,
     popup: Option<Rc<dyn PageTransitionBuilder>>,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl PageTransitions {
     /// A scope over `child` that fills no slot yet.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             page: None,
             popup: None,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

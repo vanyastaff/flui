@@ -9,7 +9,7 @@ use std::time::Duration;
 use flui_sdk::animation::{
     Animation, AnimationController, AnimationStatus, DrivenController, MotionPolicy,
 };
-use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
 use flui_sdk::geometry::Point;
 use flui_sdk::interaction::FocusNode;
 use flui_sdk::interaction::{ButtonChange, PointerDispatch, PointerEvent};
@@ -17,13 +17,16 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::HitTestBehavior;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::handler::event_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::{
     ActionBinding, ActionBindings, ControlCursor, ControlTap, Description, InteractiveNode,
+    Pressable,
 };
+use flui_sdk::widgets::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_sdk::widgets::{
-    Action, ActionOutcome, ActivateIntent, ButtonActivateIntent, CustomPaint, PressHold,
-    WidgetState, WidgetStateProperty, WidgetStatesController,
+    Action, ActionOutcome, ActivateIntent, BoundPress, ButtonActivateIntent, CustomPaint,
+    PressHold, WidgetState, WidgetStateProperty, WidgetStatesController,
 };
 
 use crate::ripple::{Indication, IndicationPainter, IndicationStyle, RippleScope};
@@ -198,7 +201,7 @@ impl PressSet {
 #[derive(Clone, StatefulView)]
 pub struct InkWell {
     child: Option<BoxedView>,
-    on_tap: Option<TapCallback>,
+    press: Option<BoundPress>,
     overlay_color: WidgetStateProperty<Option<Color>>,
     shape: MaterialShape,
     states_controller: Option<WidgetStatesController>,
@@ -211,9 +214,12 @@ pub struct InkWell {
     /// is enabled or not whatever its handler. `None` takes the switch from
     /// the handler, as Flutter's `isWidgetEnabled` does.
     enabled: Option<bool>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for InkWell {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -224,10 +230,11 @@ impl InkWell {
     /// color configured (paints nothing extra), and the plain rectangle
     /// shape. Flutter's `InkWell.child` is nullable: a well without one
     /// sizes to its constraints' smallest box and still takes hits.
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             child: None,
-            on_tap: None,
+            press: None,
             overlay_color: WidgetStateProperty::all(None),
             shape: MaterialShape::default(),
             states_controller: None,
@@ -235,6 +242,7 @@ impl InkWell {
             focus_indicator: FocusIndicator::Ring,
             seldom: None,
             enabled: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -249,11 +257,20 @@ impl InkWell {
     /// `InkWell` interactive — see [`InkWell`]'s docs's `enabled`
     /// section.
     #[must_use]
+    #[track_caller]
     pub fn on_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_tap = Some(crate::event_callback::press_callback(callback));
+        self.press = Some(BoundPress::from(event_callback(callback)));
+        self
+    }
+
+    /// Sets what the well does when it is pressed, as [`Press::host`](flui_sdk::widgets::Press::host) gives it
+    /// to the control the well stands for. `None` leaves the well with no tap handler.
+    #[must_use]
+    pub(crate) fn press(mut self, press: Option<BoundPress>) -> Self {
+        self.press = press;
         self
     }
 
@@ -341,7 +358,7 @@ impl InkWell {
     /// The presses the well has a handler for.
     fn presses(&self) -> PressSet {
         PressSet {
-            tap: self.on_tap.is_some(),
+            tap: self.press.is_some(),
             ..self
                 .seldom
                 .as_deref()
@@ -357,32 +374,35 @@ impl InkWell {
     /// Sets the handler of a double tap. A well with one waits for the
     /// double-tap timeout before a lone tap fires, as Flutter's does.
     #[must_use]
+    #[track_caller]
     pub fn on_double_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.seldom_mut().double_tap = Some(crate::event_callback::press_callback(callback));
+        self.seldom_mut().double_tap = Some(event_callback(callback));
         self
     }
 
     /// Sets the handler of a long press, which assistive technology is
     /// offered as *show context menu*.
     #[must_use]
+    #[track_caller]
     pub fn on_long_press<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.seldom_mut().long_press = Some(crate::event_callback::press_callback(callback));
+        self.seldom_mut().long_press = Some(event_callback(callback));
         self
     }
 
     /// Sets the handler of a tap of the secondary button.
     #[must_use]
+    #[track_caller]
     pub fn on_secondary_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.seldom_mut().secondary_tap = Some(crate::event_callback::press_callback(callback));
+        self.seldom_mut().secondary_tap = Some(event_callback(callback));
         self
     }
 }
@@ -390,7 +410,7 @@ impl InkWell {
 impl std::fmt::Debug for InkWell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InkWell")
-            .field("on_tap", &self.on_tap.is_some())
+            .field("press", &self.press)
             .field("enabled", &self.enabled)
             .field("overlay_color", &self.overlay_color)
             .field("shape", &self.shape)
@@ -412,7 +432,7 @@ struct Activation {
 /// that hold the other presses.
 #[derive(Default)]
 struct Handlers {
-    on_tap: Option<TapCallback>,
+    press: Option<BoundPress>,
     seldom: Option<Rc<SeldomParts>>,
 }
 
@@ -453,31 +473,36 @@ impl Core {
         drop(taken);
     }
 
+    /// What the last build gave the well to do when it is pressed: cloned out, so the slot is free while it
+    /// runs. A well that is off or has none cannot be operated, and its node delivers no activation; an
+    /// activation that arrives anyway finds none here and shows no press.
+    fn current_press(&self) -> Option<BoundPress> {
+        self.handlers.borrow().press.clone()
+    }
+
     /// One activation for a tap and for the keyboard: Flutter's
     /// `activateOnIntent` (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:882-899`) is both what its
     /// `ActivateIntent`/`ButtonActivateIntent` actions run and what the tap
-    /// runs. A well that is off or has no handler cannot be operated, and its
-    /// node delivers neither; the check keeps an activation that arrives
-    /// anyway from showing a press.
-    fn activate(&self, ctx: &mut flui_sdk::view::EventContext<'_>) -> ActionOutcome {
-        // Cloned out, so the slot is free while the handler runs.
-        let Some(handler) = self.handlers.borrow().on_tap.clone() else {
-            return ActionOutcome::NotPerformed;
-        };
+    /// runs.
+    fn activate(
+        &self,
+        press: &BoundPress,
+        ctx: &mut flui_sdk::view::EventContext<'_>,
+    ) -> ActionOutcome {
         // Flutter order (`activateOnIntent`, `flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:882-899`):
         // `WidgetState.pressed` is set FIRST, THEN `widget.onTap?.call()`
         // fires, and only after that does the hold start. A handler that
         // reads the states set (e.g. to resolve its own overlay) observes
         // `Pressed`.
         let hold = self.indication.states().hold_pressed();
-        handler(ctx);
+        let outcome = press.press(ctx);
         self.cancel_pending_deactivation();
         // The new hold is taken before the old one goes, so `Pressed` stays
         // set across a second activation.
         let outgoing = self.activation.borrow_mut().hold.replace(hold);
         drop(outgoing);
         self.begin_press_deactivation();
-        ActionOutcome::Performed
+        outcome
     }
 
     /// Starts the [`PRESS_DEACTIVATION_DELAY`] timer that ends the
@@ -551,14 +576,37 @@ impl Core {
     /// once, then the activation. A disabled well's node keeps these
     /// bindings declared and switched off, so the intent stops at the well.
     fn activate_by_key(&self, ctx: &mut flui_sdk::view::EventContext<'_>) -> ActionOutcome {
-        if self.handlers.borrow().on_tap.is_none() {
+        let Some(press) = self.current_press() else {
             return ActionOutcome::NotPerformed;
-        }
+        };
         // A key activation has no contact: its wave grows from the centre
         // and is released at once.
         self.indication.press(None, None);
         self.indication.release(None);
-        self.activate(ctx)
+        self.activate(&press, ctx)
+    }
+}
+
+impl Pressable for Core {
+    fn press(
+        &self,
+        ctx: &mut flui_sdk::view::EventContext<'_>,
+        given: &ArgumentValues,
+    ) -> Result<ActionOutcome, WrongArguments> {
+        let Some(press) = self.current_press() else {
+            return Ok(ActionOutcome::NotPerformed);
+        };
+        // Judged before the well shows a press.
+        let press = press.with(given)?;
+        Ok(self.activate(&press, ctx))
+    }
+
+    fn arguments(&self) -> ArgumentForms {
+        let handlers = self.handlers.borrow();
+        handlers
+            .press
+            .as_ref()
+            .map_or_default(BoundPress::arguments)
     }
 }
 
@@ -676,7 +724,7 @@ impl StatefulView for InkWell {
         );
         let core = Rc::new_cyclic(|this| Core {
             handlers: RefCell::new(Handlers {
-                on_tap: self.on_tap.clone(),
+                press: self.press.clone(),
                 seldom: self.seldom.clone(),
             }),
             activation: RefCell::default(),
@@ -790,7 +838,7 @@ impl ViewState<InkWell> for InkWellState {
         // The replaced handler is dropped after the slot's borrow ends: its
         // `Drop` is the author's.
         let replaced = self.core.handlers.replace(Handlers {
-            on_tap: view.on_tap.clone(),
+            press: view.press.clone(),
             seldom: view.seldom.clone(),
         });
         drop(replaced);
@@ -924,10 +972,7 @@ fn press_feedback(core: &Rc<Core>, presses: PressSet) -> ControlTap {
     // double tap delays every lone tap, and a long press offers a context
     // menu.
     if presses.tap {
-        let tap = Rc::clone(core);
-        feedback = feedback.on_tap(move |ctx| {
-            tap.activate(ctx);
-        });
+        feedback = feedback.on_press(Rc::clone(core) as Rc<dyn Pressable>);
     }
     if presses.double_tap {
         let core = Rc::clone(core);

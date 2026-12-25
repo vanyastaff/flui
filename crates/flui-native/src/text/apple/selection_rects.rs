@@ -2,21 +2,15 @@
 //! handles by (`selectionRectsForRange:`): one per line the range crosses,
 //! each with the way its line's text runs and whether it holds the range's
 //! start or its end. Pure, over the field's read session, so it runs on every
-//! host; the iOS responder hands UIKit what it answers.
-//!
-//! The store's contract is line-agnostic (ADR-0090): it answers a range's
-//! bounding rectangle and the caret at an offset, and nothing about lines.
-//! The lines come from the carets: a caret whose middle lies below the bottom
-//! of a line's first caret sits on a later line. Carets only descend as the
-//! offset grows in horizontal text, so a binary search finds where each line
-//! ends in O(log n) caret reads, and a line's rectangle is the store's
-//! rectangle of its part of the range. A caret at a line break is taken to
-//! sit at the start of the later line, as the field's carets do.
+//! host; the iOS responder hands UIKit what it answers. The lines are the ones
+//! [`lines`](super::lines) finds from the field's carets.
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Bounds, Point, Size};
-use flui_platform::text::store::utf16::{OffsetError, Utf16Offset, Utf16Range};
+use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{PressTarget, TextStoreError, TextStoreRead};
+
+use super::lines::{Toward, caret, line_end};
 
 /// The most rectangles one answer holds: the lines from the last one on are
 /// covered by the last rectangle, so one UIKit query reads a bounded number
@@ -218,9 +212,6 @@ fn lines(
         } else {
             line_end(session, start, line, last)?
         };
-        // Carets that do not descend with the offset (a store outside the
-        // contract) leave no line to step over: the rest is one rectangle.
-        let end = if end > start { end } else { last };
         let part =
             Utf16Range::try_new(start, end).expect("BUG: a line's part ends after it starts");
         rects.push(SelectionRect {
@@ -236,38 +227,6 @@ fn lines(
     }
 }
 
-/// Which way an offset that splits a surrogate pair moves to reach a scalar
-/// boundary.
-#[derive(Clone, Copy)]
-enum Toward {
-    Start,
-    End,
-}
-
-/// The caret at `at`, or at the scalar boundary `toward` it when `at` splits
-/// a surrogate pair, and the boundary it is at.
-fn caret(
-    session: &dyn TextStoreRead,
-    at: Utf16Offset,
-    toward: Toward,
-) -> Result<(Utf16Offset, Bounds<f64>), TextStoreError> {
-    match session.rect_for_range(Utf16Range::collapsed(at)) {
-        Ok(rect) => Ok((at, rect.bounds)),
-        Err(TextStoreError::Offset(OffsetError::SplitsSurrogatePair(_))) => {
-            // An offset inside a pair has a unit on each side of it.
-            let at = Utf16Offset::new(match toward {
-                Toward::Start => at.get().saturating_sub(1),
-                Toward::End => at.get().saturating_add(1),
-            });
-            Ok((
-                at,
-                session.rect_for_range(Utf16Range::collapsed(at))?.bounds,
-            ))
-        }
-        Err(error) => Err(error),
-    }
-}
-
 /// The end of the scalar that starts at `at`, a boundary before the
 /// document's end.
 fn scalar_end(session: &dyn TextStoreRead, at: Utf16Offset) -> Result<Utf16Offset, TextStoreError> {
@@ -277,35 +236,6 @@ fn scalar_end(session: &dyn TextStoreRead, at: Utf16Offset) -> Result<Utf16Offse
         Toward::End,
     )?;
     Ok(end)
-}
-
-/// The first offset after `start`, up to `last`, whose caret sits on a later
-/// line than `line`, the caret at `start`; `last` when every caret up to it
-/// sits on that line.
-fn line_end(
-    session: &dyn TextStoreRead,
-    start: Utf16Offset,
-    line: Bounds<f64>,
-    last: Utf16Offset,
-) -> Result<Utf16Offset, TextStoreError> {
-    let later = |bounds: Bounds<f64>| bounds.center().y > line.bottom();
-    if !later(caret(session, last, Toward::End)?.1) {
-        return Ok(last);
-    }
-    // The caret at `before` sits on the line, the one at `after` below it.
-    // `after` is always a scalar boundary; `before` may lie inside a pair,
-    // whose caret is the one at the pair's start.
-    let (mut before, mut after) = (start.get(), last.get());
-    while after - before > 1 {
-        let middle = before + (after - before) / 2;
-        let (boundary, bounds) = caret(session, Utf16Offset::new(middle), Toward::Start)?;
-        if later(bounds) {
-            after = boundary.get();
-        } else {
-            before = middle;
-        }
-    }
-    Ok(Utf16Offset::new(after))
 }
 
 /// Which way text runs from the scalar `start..end`: right to left when the
@@ -340,155 +270,11 @@ fn is_finite(bounds: Bounds<f64>) -> bool {
 mod tests {
     use flui_foundation::TextDirection;
     use flui_foundation::geometry::{Bounds, Point, Size};
-    use flui_platform::text::store::utf16::{self, Utf16Offset, Utf16Range};
-    use flui_platform::text::store::{
-        Composition, PointMode, PressTarget, RangeRect, Selection, TextStoreError, TextStoreRead,
-    };
+    use flui_platform::text::store::PressTarget;
+    use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 
+    use super::super::lines::testing::{LINE, LaidOutLines, WIDTH, span};
     use super::{SelectionRect, caret_in, gesture_begins, selection_rects};
-
-    /// Each scalar's advance.
-    const ADVANCE: f64 = 10.0;
-    /// Each line's height.
-    const LINE: f64 = 20.0;
-    /// The width a right-to-left line runs from.
-    const WIDTH: f64 = 100.0;
-
-    /// A document laid out on lines that start at the given UTF-16 offsets,
-    /// each running its way, one advance per scalar: the field's geometry as
-    /// the store's contract gives it, a caret at a line's start on that line.
-    struct LaidOutLines {
-        text: String,
-        lines: Vec<(usize, TextDirection)>,
-        /// The field's box: the part of the text it shows.
-        visible: Bounds<f64>,
-    }
-
-    impl LaidOutLines {
-        fn new(text: &str, lines: &[(usize, TextDirection)]) -> Self {
-            Self {
-                text: text.to_owned(),
-                lines: lines.to_vec(),
-                visible: Bounds::new(Point::new(0.0, 0.0), Size::new(1000.0, 1000.0)),
-            }
-        }
-
-        /// This layout in a field whose box shows only `(x, y, width,
-        /// height)` of it: the text scrolled under the box.
-        fn shown_in(self, (x, y, width, height): (f64, f64, f64, f64)) -> Self {
-            Self {
-                visible: Bounds::new(Point::new(x, y), Size::new(width, height)),
-                ..self
-            }
-        }
-
-        /// The line `at` sits on, and the scalars between its start and `at`.
-        fn place(&self, at: usize) -> (usize, TextDirection, usize) {
-            let index = self
-                .lines
-                .iter()
-                .rposition(|&(start, _)| start <= at)
-                .expect("a test layout's first line starts at 0");
-            let (start, direction) = self.lines[index];
-            let prefix = utf16::byte_offset(&self.text, Utf16Offset::new(start))
-                .expect("a line starts on a scalar boundary");
-            let end = utf16::byte_offset(&self.text, Utf16Offset::new(at))
-                .expect("a place is asked for at a scalar boundary");
-            (index, direction, self.text[prefix..end].chars().count())
-        }
-
-        /// The edge `column` scalars into a line running `direction`.
-        fn x(direction: TextDirection, column: usize) -> f64 {
-            let advance = column as f64 * ADVANCE;
-            match direction {
-                TextDirection::Ltr => advance,
-                TextDirection::Rtl => WIDTH - advance,
-            }
-        }
-
-        fn top(line: usize) -> f64 {
-            line as f64 * LINE
-        }
-
-        fn caret(&self, at: usize) -> Bounds<f64> {
-            let (line, direction, column) = self.place(at);
-            Bounds::new(
-                Point::new(Self::x(direction, column), Self::top(line)),
-                Size::new(0.0, LINE),
-            )
-        }
-
-        /// The box of the scalar that starts at `at`.
-        fn scalar_box(&self, at: usize) -> Bounds<f64> {
-            let (line, direction, column) = self.place(at);
-            let (a, b) = (Self::x(direction, column), Self::x(direction, column + 1));
-            Bounds::from_corners(
-                Point::new(a.min(b), Self::top(line)),
-                Point::new(a.max(b), Self::top(line) + LINE),
-            )
-        }
-    }
-
-    impl TextStoreRead for LaidOutLines {
-        fn document_len(&self) -> Utf16Offset {
-            utf16::utf16_len(&self.text)
-        }
-
-        fn text(&self, range: Utf16Range) -> Result<String, TextStoreError> {
-            Ok(self.text[utf16::byte_range(&self.text, range)?].to_owned())
-        }
-
-        fn selection(&self) -> Selection {
-            Selection::collapsed(Utf16Offset::ZERO)
-        }
-
-        fn composition(&self) -> Option<Composition> {
-            None
-        }
-
-        /// The union of the range's scalar boxes, the caret for an empty one.
-        fn rect_for_range(&self, range: Utf16Range) -> Result<RangeRect, TextStoreError> {
-            let bytes = utf16::byte_range(&self.text, range)?;
-            let bounds = if range.is_empty() {
-                self.caret(range.start().get())
-            } else {
-                self.text[bytes.clone()]
-                    .char_indices()
-                    .map(|(byte, _)| {
-                        let at = utf16::utf16_offset(&self.text, bytes.start + byte)
-                            .expect("a scalar starts on a boundary");
-                        self.scalar_box(at.get())
-                    })
-                    .reduce(|union, scalar| union.union(&scalar))
-                    .expect("a non-empty range holds a scalar")
-            };
-            Ok(RangeRect {
-                bounds,
-                clipped: false,
-            })
-        }
-
-        fn document_bounds(&self) -> Result<Bounds<f64>, TextStoreError> {
-            Ok(self.visible)
-        }
-
-        fn index_at_point(
-            &self,
-            _point: Point<f64>,
-            _mode: PointMode,
-        ) -> Result<Utf16Offset, TextStoreError> {
-            Err(TextStoreError::NoLayout)
-        }
-
-        fn visible_bounds(&self) -> Result<Option<Bounds<f64>>, TextStoreError> {
-            Ok(Some(self.visible))
-        }
-    }
-
-    fn span(start: usize, end: usize) -> Utf16Range {
-        Utf16Range::try_new(Utf16Offset::new(start), Utf16Offset::new(end))
-            .expect("a test span starts first")
-    }
 
     fn rect(
         (x, y, width): (f64, f64, f64),

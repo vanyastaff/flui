@@ -55,7 +55,7 @@
 //! # What a capture reads
 //!
 //! The framework emits a `frame` span from `UpdateScheduler::drive_frame` and `build`, `layout`,
-//! `paint`, `compositing`, `semantics`, `commit` and `submit` spans from the pipeline and the
+//! `paint`, `semantics`, `commit` and `submit` spans from the pipeline and the
 //! runtime. The `profiling` feature also turns on animation instrumentation through the SDK:
 //! registry walks, source sampling and listener or future delivery become
 //! [`Phase::AnimationTick`], [`Phase::AnimationSampling`] and [`Phase::AnimationListeners`].

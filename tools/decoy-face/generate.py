@@ -72,6 +72,9 @@ class FaceSpec:
     #: `arab` that turns the glyphs of the two codepoints, in logical order,
     #: into one glyph of that advance, unmapped in `cmap`.
     ligature: tuple[int, int, int] | None = None
+    #: `(first, second, extra)`: a `GPOS` `kern` pair that widens the glyph of
+    #: `second` by `extra` where it follows the glyph of `first`.
+    pair: tuple[int, int, int] | None = None
 
     @property
     def mapped_letters(self) -> tuple[int, ...]:
@@ -81,7 +84,7 @@ class FaceSpec:
         return self.advances[index] if self.advances else self.space_advance
 
     def glyph_of(self, code: int) -> int:
-        return 2 + self.mapped_letters.index(code)
+        return 1 if code == 0x0020 else 2 + self.mapped_letters.index(code)
 
     @property
     def num_glyphs(self) -> int:
@@ -324,6 +327,47 @@ def gsub_table(spec: FaceSpec) -> bytes:
     )
 
 
+def gpos_table(spec: FaceSpec) -> bytes:
+    """A `GPOS` holding the one `kern` pair of `spec.pair` under script `DFLT`.
+
+    A type 2 lookup with one PairPosFormat1 subtable, whose value belongs to
+    the second glyph of the pair (`valueFormat2`), its advance alone.
+    """
+    first, second, extra = spec.pair
+
+    lang_sys = struct.pack(">HHHH", 0, 0xFFFF, 1, 0)
+    script = struct.pack(">HH", 4, 0) + lang_sys
+    script_list = struct.pack(">H4sH", 1, b"DFLT", 8) + script
+    feature = struct.pack(">HHH", 0, 1, 0)
+    feature_list = struct.pack(">H4sH", 1, b"kern", 8) + feature
+    coverage = struct.pack(">HHH", 1, 1, spec.glyph_of(first))
+    pair_set = struct.pack(">HHh", 1, spec.glyph_of(second), extra)
+    # posFormat, coverageOffset, valueFormat1, valueFormat2 (X_ADVANCE),
+    # pairSetCount, one offset
+    pos_header = 12
+    subtable = (
+        struct.pack(">HHHHHH", 1, pos_header, 0, 0x0004, 1, pos_header + len(coverage))
+        + coverage
+        + pair_set
+    )
+    lookup = struct.pack(">HHHH", 2, 0, 1, 8) + subtable
+    lookup_list = struct.pack(">HH", 1, 4) + lookup
+
+    header = 10
+    return (
+        struct.pack(
+            ">HHHHH",
+            1, 0,
+            header,
+            header + len(script_list),
+            header + len(script_list) + len(feature_list),
+        )
+        + script_list
+        + feature_list
+        + lookup_list
+    )
+
+
 def tables_for(spec: FaceSpec) -> dict[bytes, bytes]:
     tables = {
         b"OS/2": os2_table(spec),
@@ -345,6 +389,8 @@ def tables_for(spec: FaceSpec) -> dict[bytes, bytes]:
         tables[b"fvar"] = fvar_table(spec)
     if spec.ligature is not None:
         tables[b"GSUB"] = gsub_table(spec)
+    if spec.pair is not None:
+        tables[b"GPOS"] = gpos_table(spec)
     return tables
 
 
@@ -448,6 +494,19 @@ FACES = [
         advances=(300, 400, 500, 450),
         space_advance=250,
         ligature=(0x0644, 0x0627, 650),
+    ),
+    # A letter that is wider after a space: an `A` takes 500, and 700 where a
+    # space stands before it, so a word that starts with one is narrower at
+    # the start of a line than inside it. The face a test of line widths added
+    # up word by word lays out.
+    FaceSpec(
+        family="FLUI Probe Edge",
+        postscript="FLUIProbeEdge",
+        subfamily="Regular",
+        out="probe-kern-past-space.ttf",
+        codepoints=(0x0041, 0x0042, 0x006F),
+        space_advance=500,
+        pair=(0x0020, 0x0041, 200),
     ),
 ]
 

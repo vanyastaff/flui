@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_sdk::animation::Vsync;
-use flui_sdk::foundation::TextDirection;
 use flui_sdk::foundation::panic::FirstPanic;
+use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::foundation::{Listenable, Subscription};
 use flui_sdk::geometry::{EdgeInsets, Rect, Size};
 use flui_sdk::painting::paint::Paint;
@@ -17,6 +17,7 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::rendering::objects::CrossAxisAlignment;
 use flui_sdk::semantics::{SemanticsAnchor, SemanticsRole};
 use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::handler::{ValueCallback, value_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, RebuildHandle};
 use flui_sdk::widgets::__private::node::Description;
@@ -65,6 +66,8 @@ pub(crate) const TAB_LABEL_HORIZONTAL_PADDING: f64 = 16.0;
 pub struct Tab {
     content: TabContent,
     height: Option<f64>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 /// What a [`Tab`] shows: a label with an optional icon above it, or an icon
@@ -88,29 +91,35 @@ enum TabLabel {
 impl Tab {
     /// A tab labelled with `text`.
     #[must_use]
+    #[track_caller]
     pub fn text(text: impl Into<String>) -> Self {
         Self::labelled(TabLabel::Text(text.into()))
     }
 
     /// A tab labelled with an arbitrary view in place of text.
     #[must_use]
+    #[track_caller]
     pub fn child(child: impl IntoView) -> Self {
         Self::labelled(TabLabel::View(child.into_view().boxed()))
     }
 
     /// A tab that shows `icon` and no label.
     #[must_use]
+    #[track_caller]
     pub fn icon_only(icon: impl IntoView) -> Self {
         Self {
             content: TabContent::Icon(icon.into_view().boxed()),
             height: None,
+            site: CreationSite::here(),
         }
     }
 
+    #[track_caller]
     fn labelled(label: TabLabel) -> Self {
         Self {
             content: TabContent::Label { label, icon: None },
             height: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -304,13 +313,16 @@ pub struct TabBar {
     controller: Option<TabController>,
     indicator_weight: f64,
     indicator_animation: TabIndicatorAnimation,
-    on_tap: Option<crate::event_callback::ValueCallback<usize>>,
+    on_tap: Option<ValueCallback<usize>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl TabBar {
     /// The M3 secondary tab bar over `tabs`. See the module/type docs for
     /// why this is the only constructor this crate ships.
     #[must_use]
+    #[track_caller]
     pub fn secondary(tabs: Vec<Tab>) -> Self {
         Self {
             tabs,
@@ -318,6 +330,7 @@ impl TabBar {
             indicator_weight: 2.0,
             indicator_animation: TabIndicatorAnimation::Linear,
             on_tap: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -341,11 +354,12 @@ impl TabBar {
     /// A callback fired with the tapped tab's index, in addition to (not
     /// instead of) the default `controller.animate_to(index)` dispatch.
     #[must_use]
+    #[track_caller]
     pub fn on_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, usize) -> R + 'static,
     ) -> Self {
-        self.on_tap = Some(crate::event_callback::value_callback(callback));
+        self.on_tap = Some(value_callback(callback));
         self
     }
 }
@@ -837,7 +851,7 @@ fn build_tab_cell(
     resolved: &ResolvedTabBarStyle,
     indicator_weight: f64,
     controller: &TabController,
-    on_tap: Option<&crate::event_callback::ValueCallback<usize>>,
+    on_tap: Option<&ValueCallback<usize>>,
 ) -> BoxedView {
     let (label_color, label_style) = if selected {
         (resolved.label_color, resolved.label_style.clone())

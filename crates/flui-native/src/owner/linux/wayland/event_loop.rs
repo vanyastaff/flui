@@ -4,24 +4,23 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
+use flui_platform::capability::WayBack;
 use flui_platform::transfer::data::DragTransport;
 use flui_platform::{
     DisplayId, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice, WindowId,
 };
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::io::Errno;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_compositor::WlCompositor;
-use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::{Connection, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
@@ -31,14 +30,16 @@ use web_time::Instant;
 
 use super::PointerOffer;
 use super::activation::{ActivationToken, LAUNCH_TOKEN_VARIABLE, launch_token};
-use super::wait::{BeforePoll, Flush, LoopTurn, before_poll, deadline_wake, poll_timeout};
+use super::wait::{BeforePoll, Flush, LoopTurn, before_poll, poll_timeout};
 use crate::error::PlatformError;
 use crate::executor::NativeExecutor;
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
 use crate::owner::call_point::Called;
+use crate::owner::frame_hold::{FrameHold, deadline_wake};
+use crate::owner::linux::ready::wait_for_work;
 use crate::owner::linux::single_instance::FirstInstance;
-use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop};
+use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop, earlier};
 use crate::owner::notices::{LifecycleHooks, NoticeChannel};
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::signal::{OwnerSignal, OwnerTurnSlot};
@@ -54,6 +55,7 @@ mod output_names;
 mod presentation;
 mod seat;
 mod state;
+mod toplevel_icons;
 mod waker;
 mod windows;
 
@@ -71,6 +73,7 @@ pub(crate) use seat::{
 };
 use state::LoopGlobals;
 pub(crate) use state::{MAX_OUTPUTS, SUSPENSION_VERSION, WaylandState, bindable};
+pub(crate) use toplevel_icons::ToplevelIcons;
 pub(crate) use waker::LoopWaker;
 pub(crate) use windows::{LoopWindow, WindowTable};
 
@@ -113,6 +116,13 @@ pub(crate) struct WaylandProtocol {
     /// `xdg_activation_v1`, through which a window asks the compositor to
     /// activate it; `None` where the compositor takes no such request.
     pub(crate) activation: Option<XdgActivationV1>,
+    /// `xdg_toplevel_icon_manager_v1`, which gives a window an icon of its
+    /// own; `None` where the compositor takes none.
+    pub(crate) icons: Option<ToplevelIcons>,
+    /// `zwp_idle_inhibit_manager_v1`, which keeps the outputs a surface is on
+    /// from idling; `None` where the compositor leaves that to the desktop's
+    /// session.
+    pub(crate) idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
     /// The last user input the seats reported, which an activation token
     /// names.
     pub(crate) last_input: LastInput,
@@ -144,7 +154,7 @@ pub(crate) struct WindowSeed {
     pub(crate) notices: Rc<dyn NoticeChannel>,
     /// The loop's frame count, which the window's handler counts into
     /// each frame it produces.
-    pub(crate) frames: Arc<AtomicU64>,
+    pub(crate) frames: FrameCount,
     /// The seats' input, which the window joins as it opens and leaves
     /// as it closes, and which shows its cursor.
     pub(crate) input: Rc<dyn WaylandInput>,
@@ -233,14 +243,6 @@ fn lost(error: impl std::fmt::Display) -> PlatformError {
     }
 }
 
-/// `duration` as `poll` takes it.
-fn timespec(duration: Duration) -> Timespec {
-    Timespec {
-        tv_sec: i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
-        tv_nsec: duration.subsec_nanos().into(),
-    }
-}
-
 impl WaylandLoop {
     /// Connect to the compositor the environment names and bind its
     /// globals, for host `H`, whose table makes the displays, the notice
@@ -273,7 +275,6 @@ impl WaylandLoop {
         let devices = DataDevices::new();
         let clipboard = H::clipboard(last_input.clone(), devices.clone());
         let mut state = WaylandState {
-            outputs: Vec::new(),
             live: live.clone(),
             input: Rc::clone(&input),
             clipboard: Rc::clone(&clipboard),
@@ -298,6 +299,8 @@ impl WaylandLoop {
             exporter,
             presentation,
             activation,
+            icons,
+            idle_inhibit,
         } = state
             .starting
             .take()
@@ -308,6 +311,14 @@ impl WaylandLoop {
             tracing::error!("Wayland: the compositor announces no xdg_wm_base");
             crate::version::requirement::missing(crate::version::requirement::XDG_WM_BASE)
         })?;
+        // An icon's pixels are given in shared memory alone.
+        let icons = icons
+            .zip(shm.clone())
+            .map(|((manager, sizes), shm)| ToplevelIcons {
+                manager,
+                sizes,
+                shm,
+            });
         // A theme cursor is drawn with the loop's own globals.
         if let Some(shm) = &shm {
             input.cursor_globals(CursorGlobals {
@@ -372,6 +383,8 @@ impl WaylandLoop {
                 exporter,
                 presentation,
                 activation,
+                icons,
+                idle_inhibit,
                 last_input,
                 live,
             },
@@ -430,7 +443,7 @@ impl WaylandLoop {
             turn: Rc::clone(&self.turn),
             waker: Arc::downgrade(&self.waker),
             notices: Rc::clone(&self.notices),
-            frames: self.frames.counter(),
+            frames: self.frames.clone(),
             input: Rc::clone(&self.input),
             drag: Rc::clone(&self.drag),
             executor: self.executor.clone(),
@@ -523,6 +536,18 @@ impl WaylandLoop {
         self.protocol.activation.is_some()
     }
 
+    /// Whether a window can have an icon of its own: the compositor takes one
+    /// (`xdg-toplevel-icon`).
+    pub(crate) fn shows_icons(&self) -> bool {
+        self.protocol.icons.is_some()
+    }
+
+    /// Whether the compositor keeps the outputs a surface is on from idling
+    /// (`idle-inhibit`).
+    pub(crate) fn inhibits_idling(&self) -> bool {
+        self.protocol.idle_inhibit.is_some()
+    }
+
     /// What the compositor offers a window's pointer: shared memory for
     /// a cursor image, the constraints and relative motion of a grab.
     pub(crate) fn pointer_offer(&self) -> PointerOffer {
@@ -559,27 +584,17 @@ impl WaylandLoop {
 
     /// The loop's binding of `output`, while the compositor announces it.
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn output_proxy(&self, output: OutputName) -> Option<WlOutput> {
-        self.dispatching(|_, state| {
-            state
-                .outputs
-                .iter()
-                .find(|(name, _)| *name == output)
-                .map(|(_, proxy)| proxy.clone())
-        })
+    pub(crate) fn output_proxy(
+        &self,
+        output: OutputName,
+    ) -> Option<wayland_client::protocol::wl_output::WlOutput> {
+        self.protocol.live.proxy(output)
     }
 
-    /// The loop's binding of the live output matching `display`, if any.
-    pub(crate) fn output_for_display(&self, display: DisplayId) -> Option<WlOutput> {
-        let live = self.protocol.live.names();
-        let output = self.displays.output_of(display, &live)?;
-        self.dispatching(|_, state| {
-            state
-                .outputs
-                .iter()
-                .find(|(name, _)| *name == output)
-                .map(|(_, proxy)| proxy.clone())
-        })
+    /// The live output matching `display`, if any.
+    pub(crate) fn output_for_display(&self, display: DisplayId) -> Option<OutputName> {
+        self.displays
+            .output_of(display, &self.protocol.live.names())
     }
 
     /// Dispatch what the compositor already sent: the windows record it.
@@ -611,8 +626,10 @@ impl WaylandLoop {
         // The drags the devices recorded reach their windows, and each
         // drag's source is answered, with no lock of the loop held.
         failure.contain(|| self.drag.deliver());
-        for window in self.windows.values() {
-            failure.contain(|| window.settle());
+        for window in self.windows.walk() {
+            // The handle goes inside the containment: it is the last one of a
+            // window its handler closed, which lets go of the handler.
+            failure.contain(move || window.settle());
         }
         failure.resume();
         // A due turn deadline is the owner's turn below, window or not,
@@ -627,23 +644,20 @@ impl WaylandLoop {
             return Ok(true);
         }
         let now = Instant::now();
-        let windows = self.windows.values();
         let due = self.deadline.borrow_mut().take_due(now, self.frames.get());
-        if due {
-            for window in &windows {
-                window.request_frame();
-            }
-        }
-        let frame_due = windows.iter().any(|window| window.frame_due());
-        let frame_wait = windows
-            .iter()
-            .filter_map(|window| window.frame_wait())
-            .min();
-        let mode_due = windows.iter().filter_map(|window| window.mode_due()).min();
+        let mut frame_wait: Option<Instant> = None;
+        let mut mode_due: Option<Instant> = None;
         // The wake deadline is served by the windows' frames: the loop
         // wakes for it once one of them can take a frame.
-        let first_release = windows.iter().map(|window| window.frame_hold()).min();
-        drop(windows);
+        let mut first_release: Option<FrameHold> = None;
+        for window in self.windows.walk() {
+            if due {
+                window.request_frame();
+            }
+            frame_wait = earlier(frame_wait, window.frame_wait(now));
+            mode_due = earlier(mode_due, window.mode_due());
+            first_release = earlier(first_release, Some(window.frame_hold(now)));
+        }
         // A loop that stopped accepting work asks for no deadline, as the
         // X11 and Win32 loops do.
         let answer = if self.signal.accepting() {
@@ -663,7 +677,6 @@ impl WaylandLoop {
         let turn_deadline = self.turn_deadline.borrow_mut().arm(turn_answer);
         let timeout = poll_timeout(
             LoopTurn {
-                frame_due,
                 frame_wait,
                 input_due: self.input.next_due(),
                 mode_due,
@@ -763,33 +776,9 @@ impl WaylandLoop {
         let (BeforePoll::Poll { writable }, Some(guard)) = (next, guard) else {
             return Ok(());
         };
-        let (compositor, woken) = {
-            let connection = guard.connection_fd();
-            let watched = if writable {
-                PollFlags::IN | PollFlags::OUT
-            } else {
-                PollFlags::IN
-            };
-            let mut descriptors = [
-                PollFd::new(&connection, watched),
-                PollFd::new(&self.waker.0, PollFlags::IN),
-            ];
-            let timeout = timeout.map(timespec);
-            loop {
-                match poll(&mut descriptors, timeout.as_ref()) {
-                    Ok(_) => break,
-                    Err(Errno::INTR) => {}
-                    Err(error) => return Err(lost(error)),
-                }
-            }
-            let ready = |descriptor: &PollFd<'_>| {
-                descriptor
-                    .revents()
-                    .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
-            };
-            (ready(&descriptors[0]), ready(&descriptors[1]))
-        };
-        if compositor {
+        let ready = wait_for_work(&guard.connection_fd(), writable, &self.waker.0, timeout)
+            .map_err(lost)?;
+        if ready.server {
             match guard.read() {
                 Ok(_) => {}
                 Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -799,7 +788,7 @@ impl WaylandLoop {
             // Dropping the guard cancels the read.
             drop(guard);
         }
-        if woken {
+        if ready.doorbell {
             self.waker.drain();
         }
         Ok(())
@@ -842,7 +831,7 @@ impl WaylandLoop {
     /// before its handler is released.
     fn finish(&self, mut failure: FirstPanic) {
         self.stop_sources();
-        for window in self.windows.values() {
+        for window in self.windows.walk() {
             window.release();
         }
         self.input.release();
@@ -949,6 +938,14 @@ impl host::Launch for WaylandLoop {
         None
     }
 
+    fn answers_the_desktop(&self) -> bool {
+        self.instance.is_some()
+    }
+
+    fn keep_way_back(&self, way_back: WayBack) {
+        self.windows.keep_way_back(way_back);
+    }
+
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         host::environment_launch_value(key)
     }
@@ -1051,21 +1048,18 @@ mod tests {
     use wayland_client::protocol::wl_seat::WlSeat;
     use wayland_client::protocol::wl_surface::WlSurface;
 
+    use crate::owner::frame_hold::FrameHold;
     use crate::owner::linux::wayland::user_input::UserInput;
-    use crate::owner::linux::wayland::wait::FrameHold;
 
     /// A window the table holds that does nothing on a turn.
     struct Idle;
 
     impl LoopWindow for Idle {
         fn settle(&self) {}
-        fn frame_due(&self) -> bool {
-            false
-        }
-        fn frame_wait(&self) -> Option<Instant> {
+        fn frame_wait(&self, _now: Instant) -> Option<Instant> {
             None
         }
-        fn frame_hold(&self) -> FrameHold {
+        fn frame_hold(&self, _now: Instant) -> FrameHold {
             FrameHold::Free
         }
         fn mode_due(&self) -> Option<Instant> {
@@ -1087,11 +1081,7 @@ mod tests {
         let issue = || table.issue().expect("the table issues an id");
         let (first, second, third) = (issue(), issue(), issue());
         assert!(
-            table
-                .windows
-                .borrow_mut()
-                .insert(first, Rc::new(Idle))
-                .is_none(),
+            table.windows.add(first, Rc::new(Idle)).is_ok(),
             "a window held before"
         );
         assert!(

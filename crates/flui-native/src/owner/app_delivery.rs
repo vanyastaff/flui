@@ -103,13 +103,7 @@ impl<R> Asked<R> {
     /// panicked, for a caller with no frame to unwind into (an OS callback):
     /// the question's panic and a report's after the answer are logged under
     /// `handler` and their payloads discarded, and the answer stands.
-    #[cfg(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "ios",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(target_os = "windows", apple_host, target_arch = "wasm32", test))]
     pub(crate) fn or_contain(self, fallback: R, handler: &'static str) -> R {
         let Self { answer, after } = self;
         if let Some(after) = after {
@@ -528,15 +522,7 @@ impl AppDelivery {
     /// Ask the handler for its wake deadline ([`AppHandler::wake_deadline`]);
     /// vacant with no handler to ask.
     #[cfg_attr(
-        not(any(
-            windows,
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "android",
-            target_arch = "wasm32",
-            linux_host,
-            test
-        )),
+        not(any(native_loop, test)),
         expect(dead_code, reason = "the headless host has no idle wait")
     )]
     pub(crate) fn wake_deadline(&self) -> Asked<Option<web_time::Instant>> {

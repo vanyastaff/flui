@@ -68,7 +68,7 @@ read a field by type with `node.get::<f64>("width")` and a fact with
 | `with_size(size)` | `Self` | Tight root size |
 | `run_mount()` | `LayoutRun` | Mounted, not laid out (what a render object describes before its first layout) |
 | `run_layout()` | `LayoutRun` | Layout phase only (geometry / offsets) |
-| `run_frame()` | `FrameRun` | Full frame (layout → compositing → paint → semantics) |
+| `run_frame()` | `FrameRun` | Full frame (layout → paint → semantics) |
 
 ### `LayoutRun`
 
@@ -97,7 +97,7 @@ Implements [`Probe`](../src/testing/inspect.rs) and [`BoxQueryRun`](../src/testi
 | `pump_frames(n)` | `n` consecutive frames, collect reports |
 | `pump_idle_frames(n)` | Skip `n` settled frames (panics if anything paints) |
 | `update::<T>(id, edit)` | Layout mutation (Box or Sliver) |
-| `update_paint::<T>(id, edit)` | Paint mutation (+ compositing bits refresh) |
+| `update_paint::<T>(id, edit)` | Paint mutation |
 | `advance_layout::<T>(id, edit)` | `update` + `pump` |
 | `advance_paint::<T>(id, edit)` | `update_paint` + `pump` |
 | `simulate(ticks, \|t, run\| …)` | Per-tick callback then auto-`pump` |
@@ -142,12 +142,13 @@ the boxes it asked, those it left stale and those never laid out.
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderOpacity};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{BoxQueryRun, RenderTester, box_node};
 use flui_foundation::geometry::Size;
 
 let constraints = flui_rendering::constraints::BoxConstraints::new(0.0, 200.0, 0.0, 200.0);
 let mut run = RenderTester::mount(
-    box_node(RenderOpacity::opaque())
+    box_node(Mounted::new(RenderOpacity::opaque()))
         .child(box_node(RenderColoredBox::red(40.0, 40.0))),
 )
 .with_constraints(constraints)
@@ -268,7 +269,7 @@ assert_eq!(
 );
 
 // Opacity — assert via layer tree
-run.advance_paint::<RenderOpacity>(fade, |o| o.set_opacity(0.5));
+run.advance_paint::<Mounted<RenderOpacity>>(fade, |o| o.update(&mut RenderOpacity::new(0.5)));
 assert!(run.structure().contains(&"Opacity"));
 assert_eq!(run.paint().opacities(), [0.5]);
 ```
@@ -306,15 +307,14 @@ Sub-project A of render-harness 2.0 adds three integrated capabilities:
 
 ### A.1 — Phase-granular run handles
 
-`RenderTester` now has four drive verbs instead of two:
+`RenderTester` drives a frame up to the phase a test needs:
 
 | Method | Returns | Stops after |
 |--------|---------|-------------|
 | `run_layout()` | `LayoutRun` | Layout — geometry / offsets available |
-| `run_to_compositing()` | `CompositingRun` | Compositing-bits update (no layer tree) |
 | `run_to_paint()` | `PaintRun` | Paint — cheapest handle with a `LayerTree` |
-| `run_frame()` | `FrameRun` | Full frame (layout → compositing → paint → semantics) |
-| `run_to_semantics()` | `SemanticsRun` | All four phases (semantics stub; B's finders come later) |
+| `run_frame()` | `FrameRun` | Full frame (layout → paint → semantics) |
+| `run_to_semantics()` | `SemanticsRun` | All three phases (semantics stub; B's finders come later) |
 
 Each handle drives the owner's passes (`FramePass`) up to its phase and stops.
 The guarantee is **compile-time**: `LayoutRun` has no `snapshot` method — calling it is a
@@ -335,7 +335,7 @@ assert!(run.layer_tree().is_some());
 // let _ = layout.snapshot(); // error[E0599]: no method named `snapshot`
 ```
 
-`CompositingRun` exposes no layer tree; use `run_to_paint` or `run_frame` when you need
+`LayoutRun` exposes no layer tree; use `run_to_paint` or `run_frame` when you need
 painted output.
 
 ### A.2 — Structural paint snapshot
@@ -361,10 +361,11 @@ Offset dx=0.00 dy=0.00
 
 ```rust
 use flui_objects::RenderDecoratedBox;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{RenderTester, box_node};
 use flui_foundation::geometry::Size;
 
-let run = RenderTester::mount(box_node(RenderDecoratedBox::new(/* decoration */)))
+let run = RenderTester::mount(box_node(Mounted::new(RenderDecoratedBox::new(/* decoration */))))
     .with_size(Size::new(80.0, 60.0))
     .run_to_paint();                    // or .run_frame()
 
@@ -424,22 +425,24 @@ surface the error instead:
 | Method | Returns | Use for |
 |--------|---------|---------|
 | `try_run_layout()` | `Result<LayoutRun, RenderError>` | Layout errors (`UnboundedConstraint`, `ContractViolation`, …) |
-| `try_run_frame()` | `Result<FrameRun, RenderError>` | Paint panics captured as `RenderError::Poisoned` |
+| `try_run_frame()` | `Result<FrameRun, RenderError>` | Layout errors, and a frame in which a paint panicked: the run is returned and `FrameRun::paint_panics` lists the panics |
 
-A render object whose `paint_raw` panics surfaces as `RenderError::Poisoned` — the pipeline
-wraps every paint body with `catch_unwind`:
+A render object whose `paint_raw` panics does not fail the frame (ADR-0478): the walk fills its
+box with `flui_rendering::error::error_fill`, leaves its subtree out, and the owner reports it.
+`run_frame` and `FrameRun::pump` panic on such a report; `try_run_frame` and
+`FrameRun::try_pump` keep it:
 
 ```rust
-use flui_rendering::error::RenderError;
 use flui_rendering::testing::{RenderTester, box_node};
 
 // PanicPaintBox is any RenderObject whose paint_raw panics.
-let err = RenderTester::mount(box_node(PanicPaintBox::new()))
+let run = RenderTester::mount(box_node(PanicPaintBox::new()))
     .with_size(flui_foundation::geometry::Size::new(10.0, 10.0))
     .try_run_frame()
-    .expect_err("a panicking paint must yield Err");
+    .expect("a paint panic is contained in its node");
 
-assert!(matches!(err, RenderError::Poisoned { .. }));
+assert_eq!(run.paint_panics().len(), 1);
+assert_eq!(run.paint_panics()[0].render_object, "PanicPaintBox");
 ```
 
 #### Reading an overflow answer

@@ -307,7 +307,7 @@ impl InMemoryTextStore {
         if let Some(observer) = &observer {
             if moved || composition_changed {
                 let change = if changed {
-                    TextStoreChange::Text(text_change(&old.text, &doc.text))
+                    TextStoreChange::Text(TextChange::between(&old.text, &doc.text))
                 } else if composition_changed {
                     TextStoreChange::Composition
                 } else {
@@ -497,6 +497,10 @@ impl TextStore for InMemoryTextStore {
         ran
     }
 
+    fn pending_grants(&self) -> usize {
+        self.arbiter.pending()
+    }
+
     fn set_commit_gate(&self, gate: CommitGate) {
         self.arbiter.set_gate(gate);
     }
@@ -511,31 +515,6 @@ impl TextStore for InMemoryTextStore {
 
     fn screen_moved(&self) {
         self.report(Notice::Layout);
-    }
-}
-
-/// The net application change across a publication, in UTF-16 units.
-fn text_change(old: &str, new: &str) -> TextChange {
-    let prefix: usize = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(old, new)| old == new)
-        .map(|(character, _)| character.len_utf8())
-        .sum();
-    let suffix: usize = old[prefix..]
-        .chars()
-        .rev()
-        .zip(new[prefix..].chars().rev())
-        .take_while(|(old, new)| old == new)
-        .map(|(character, _)| character.len_utf8())
-        .sum();
-    let units = |text: &str, byte: usize| {
-        utf16::utf16_offset(text, byte).expect("BUG: a whole-scalar prefix ends on a boundary")
-    };
-    TextChange {
-        start: units(old, prefix),
-        old_end: units(old, old.len() - suffix),
-        new_end: units(new, new.len() - suffix),
     }
 }
 

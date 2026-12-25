@@ -109,9 +109,9 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
     runtime
         .attach_root_widget_to_for_test(b, &flui_widgets::SizedBox::square(10.0))
         .expect("second root");
-    let a_window = runtime.dev_agent_window(a).expect("A agent");
-    let b_window = runtime.dev_agent_window(b).expect("B agent");
-    let edit = |window: &flui_view::dev_agent::AgentWindow, request| {
+    let a_window = runtime.leased_window(a).expect("A agent");
+    let b_window = runtime.leased_window(b).expect("B agent");
+    let edit = |window: &super::LeasedWindow, request| {
         let mut answer = window
             .call::<method::ClockSet>(ClockParams::new(window.id(), request))
             .expect("admitted");
@@ -245,7 +245,7 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
 
     let mut runtime = mount_root_here();
     let a = runtime.presentation_id();
-    let window = runtime.dev_agent_window(a).expect("agent");
+    let window = runtime.leased_window(a).expect("agent");
     let edit = |runtime: &mut UiRuntime, request| {
         let mut answer = window
             .call::<method::ClockSet>(ClockParams::new(window.id(), request))
@@ -601,7 +601,7 @@ pub(crate) fn n_ticks_under_backpressure_wake_the_platform_exactly_once_then_rea
 /// not merely be observable if some unrelated caller happens to
 /// pump again. Without the unconditional wake in
 /// `set_presentation_hidden`, this demand would strand: nothing
-/// self-wakes an idle `ControlFlow::Wait` loop.
+/// self-wakes a loop blocked with nothing due.
 pub(crate) fn occlude_then_dirty_then_unocclude_wakes_exactly_once_and_produces_exactly_once() {
     let (wake, wake_count) = super::counting_wake();
     let ui_runtime = super::new_runtime(wake).expect("runtime");

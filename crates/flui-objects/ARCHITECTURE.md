@@ -16,8 +16,9 @@ recorded so far.
 |---|---|---|
 | `RenderSliverFixedExtentList` | [`src/sliver/sliver_fixed_extent_list.rs`](src/sliver/sliver_fixed_extent_list.rs) | Index math + request-strategy retain band; see mapping decision below. |
 | `RenderSliverGrid` | [`src/sliver/sliver_grid.rs`](src/sliver/sliver_grid.rs) | Delegate-windowed geometry + the same finite-domain scroll-window policy. |
-| `RenderViewport` | [`src/sliver/viewport/viewport.rs`](src/sliver/viewport/viewport.rs) | `center`/`anchor` layout over the shared `ViewportCore` ([`src/sliver/viewport/core.rs`](src/sliver/viewport/core.rs)): offset subscription, child walk, paint, hit testing, clips. |
+| `RenderViewport` | [`src/sliver/viewport/viewport.rs`](src/sliver/viewport/viewport.rs) | `center`/`anchor` layout over the shared `ViewportCore` ([`src/sliver/viewport/core.rs`](src/sliver/viewport/core.rs)): child walk, paint, hit testing, clips. |
 | `RenderShrinkWrappingViewport` | [`src/sliver/viewport/shrink_wrapping.rs`](src/sliver/viewport/shrink_wrapping.rs) | Main axis sized to its slivers, over the same `ViewportCore`. |
+| `RenderSingleChildViewport` | [`src/sliver/viewport/single_child.rs`](src/sliver/viewport/single_child.rs) | One box, no slivers; takes that box's size within its constraints. All three viewports hold their offset and its relayout subscription as a `SubscribedOffset` ([`src/sliver/viewport/subscribed_offset.rs`](src/sliver/viewport/subscribed_offset.rs)). |
 
 ---
 
@@ -140,6 +141,9 @@ unchanged text geometry.
 
 ### A paragraph's links are parts of its hit and nodes of their own
 
+A paragraph keeps its links and its selection in one `Interaction`, made by the first setter
+that gives it one, since most text has neither.
+
 A span's link and cursor cover its children unless a child sets its own.
 `RenderParagraph` cuts its text into runs where either changes and answers a
 pointer from the layout it committed, so it follows the text scale (ADR-0183):
@@ -155,7 +159,9 @@ is a semantics boundary with explicit child nodes, and its regions publish, in
 reading order, one `Link` node per link (with a `Click` action through the
 route) and one node per stretch of text between links, each bounded by the
 union of its glyph boxes, so nothing is read twice. A stretch that `max_lines`
-or an ellipsis cut has no glyphs and publishes nothing. Link nodes are
+cut publishes nothing. One an ellipsis stands for has the ellipsis for its box, and
+a link with no glyph that is shown, behind an ellipsis or past the edge of a
+paragraph that clips, is read as text in the node it had (ADR-0503 §5). Link nodes are
 focusable, focused while their link holds the primary focus
 (`set_link_focus`), and take a `Focus` action through the route; with a
 visible focus the paragraph paints the `FocusRingStyle` bands just outside
@@ -164,8 +170,11 @@ each of the link's glyph boxes. A link's node is keyed by its route's
 assistive technology keeps its place when links before it come and go; a
 link that encloses another is cut in two by it, and the later part is counted
 in a key space of its own. After each layout that changes it, the paragraph
-tells its `ShownLinksListener` which links have glyphs, so a link `max_lines`
-or an ellipsis cut can stop taking focus. A link whose children all set their own links covers no text
+tells its `ShownLinksListener` which links have a glyph that is shown, so a link
+`max_lines`, an ellipsis or the edge of the box hides can stop taking focus;
+`set_text` asks for a layout when
+the links change, even where the glyphs do not, since the listener is told by
+a link's place in the text. A link whose children all set their own links covers no text
 (`TextSpan::link_covers_text`): it is no link at all, neither numbered nor
 routed. A textless span's semantics label has no glyphs of its own, so its
 node is bounded by the paragraph and still read in its place. The widget rows
@@ -220,19 +229,47 @@ cancels, subscribes and retires outgoing ownership through `FirstPanic`.
 Since callback identity is available before registration, even an unacknowledged
 registration can attempt cancellation. After a failure, outgoing ownership is
 destroyed under the same `FirstPanic` containment (ADR-0281 §3).
-`harness_viewport_owner_release_cancels_offset_callbacks` and
+`harness_viewport_owner_release_cancels_offset_callbacks`,
+`harness_viewport_subscribes_while_it_is_bound`,
+`harness_viewport_reports_what_its_offset_raises` and
 `harness_viewport_replacement_finishes_subscription_migration_after_failure`
-cover both viewport types, competing failures, stale callbacks and recovery.
+cover the three viewport types, competing failures, stale callbacks and recovery.
 
 ### A viewport is a repaint boundary
 
-`RenderViewport` and `RenderShrinkWrappingViewport` answer `true` from
-`is_repaint_boundary`, as Flutter's `RenderViewportBase` does (ADR-0441). A
-scroll view's slivers record into the viewport's own content, so a repaint above
+`RenderViewport`, `RenderShrinkWrappingViewport` and `RenderSingleChildViewport`
+answer `true` from `is_repaint_boundary`, as Flutter's viewports do (ADR-0441). A
+scroll view's content records apart from the boundary above it, so a repaint above
 the viewport places its slot without walking the rows the clip hides, and a
 repaint inside it stays in its content. `harness_viewport_is_a_repaint_boundary`
-checks both types and that a sibling's repaint paints as many nodes over 400 rows
+checks each type and that a sibling's repaint paints as many nodes over 400 rows
 as over 4.
+
+### A viewport over one box takes the box's size
+
+A sliver is told its cross extent before it lays out, so a viewport of slivers
+needs a bounded cross axis, and `RenderViewport`, which fills its main axis, a
+bounded main one: under an unbounded axis it refuses the layout with
+`InvalidGeometry`. A list's row is unbounded along the list, and so is a child of
+a column, so a scroll view built over a sliver viewport could be neither without a
+box of a fixed size around it.
+
+`RenderSingleChildViewport` lays its one box out unbounded along the scroll axis,
+under its own constraints across it, and takes the size that comes back within
+its constraints on both axes. The rule is one for every constraint, so a scroll
+view does not change its size by jumping from filling to fitting when an axis
+becomes unbounded, and an axis with no bound has nothing to scroll along it.
+Flutter 3.50.1's `_RenderSingleChildViewport` sizes itself the same way.
+Two answers are FLUI's own. The intrinsic extent across the scroll axis is
+asked of the child with no extent along it, since layout gives the child none.
+What its semantics keep past the edge is the cache extent of a sliver viewport.
+
+It answers no baseline: the child's moves with the scroll, and a parent that
+aligns by it would move with it. `harness_single_child_viewport_*` pin the size
+under each kind of constraint, the placement in the four directions, the clip and
+the predictions, and `a_scroll_view_is_an_item_of_each_scrolling_host` the scroll
+view as an item of the measured, fixed-extent and varied-extent lists, a grid and
+a column.
 
 ### Delegate subscriptions own cancellation and revoke callbacks before callouts
 
@@ -312,14 +349,12 @@ between children, and each child starts after the one before it in index order o
 before; NaN spacing fails the comparison and scans the same way. The search runs only while every
 child declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`
 ([ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
-`RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`,
-`RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`,
-`RenderTable`, `RenderWrap`, `RenderGrid`, `RenderParagraph`, `RenderRepaintBoundary` and
-`RenderOpacity` declare it: each one's `hit_test` misses outside its size before anything else,
-and none has a hit-test transform or an expanded hit area. A type that is hit outside its size on
-purpose (`RenderTransform`, `RenderFractionalTranslation`, `RenderRotatedBox`,
-`RenderAnimatedTransform`, a follower, `RenderContainer` with a transform, `RenderHitSlop`) must
-not declare it. `RenderTable::hit_test` binary-searches its `row_tops` and calls
+A box whose `hit_test` misses outside its size before anything else, and that has no hit-test
+transform and no expanded hit area, declares it; `each_box_says_whether_it_is_hit_outside_its_size`
+(`tests/harness/flex_hit.rs`) holds the catalog to that and lists the boxes that are hit outside
+their size on purpose or test their child first (`RenderTransform`, `RenderHitSlop`, a follower,
+`RenderContainer`, which may hold a transform). Those must not declare it.
+`RenderTable::hit_test` binary-searches its `row_tops` and calls
 `try_hit_test_children_in_sequence` on each candidate row's horizontal range while every cell
 stayed inside its row interval, falling back to scanning otherwise. `RenderWrap::hit_test` tests
 any shown overflow indicator first, then binary-searches its committed cross-axis run intervals
@@ -339,9 +374,9 @@ wider than the bar may be, and takes a row when the children and their spacing f
 width, else a column as wide as that maximum. Flutter 3.50.1 keeps its counterpart private;
 FLUI exports it because `flui-widgets` cannot reach a private type of another crate. Its
 children carry `BoxParentData`, so a flex child under it meets the parent-data diagnostic of
-`flui-view` at mount. Like Flutter's, it does not clip: a column taller than a bounded height
-paints below the bar, and hit testing stops at the bar's own size. Where it differs from
-Flutter's `_RenderOverflowBar`, on purpose:
+`flui-view` in its first build. Like Flutter's, it does not clip: a column taller than a
+bounded height paints below the bar, and hit testing stops at the bar's own size. Where it
+differs from Flutter's `_RenderOverflowBar`, on purpose:
 
 - **The fit has a tolerance.** A row fits when it is no wider than the maximum width within
   `PRECISION_ERROR_TOLERANCE`, so a sum of widths that rounds a hair over the width it was
@@ -504,11 +539,9 @@ for none, and that one without a controller never snaps.
 ### Hidden layout retention does not imply accessibility retention
 
 Static box and sliver opacity omit child semantics at exactly zero opacity,
-including when a layer is forced, unless `always_include_semantics` is set,
-which keeps them at any opacity. The flag's setter republishes semantics only
-when the visit changes, and repaints too when the node still paints at zero
-(a forced layer), since the same visit gates the input regions a painted frame
-restages (`harness_static_opacity_setters_report_their_exact_impact`).
+unless `always_include_semantics` is set, which keeps them at any opacity. A
+change of the flag republishes semantics only when the visit changes
+(`harness_static_opacity_changes_report_their_exact_impact`).
 Nonzero opacity retains accessibility even
 when raster alpha rounds toward zero. Box opacity retains its independent
 pointer hit-testing contract. `RenderSliverOffstage` excludes the whole
@@ -519,7 +552,7 @@ action contracts are pinned by
 
 `RenderVisibility` lays its child out even when hidden. Its child participates
 in semantics only when visible or explicitly retained with `maintain_semantics`.
-This uses `RenderBox::visits_child_for_semantics`, independently of paint and
+This uses the `visits` hook of its configuration, independently of paint and
 hit testing. A visibility change requests paint and, unless semantics is
 retained, a semantics update. Changing retention while hidden requests only
 semantics; changing it while visible changes no current presentation.
@@ -575,8 +608,8 @@ slot a panicking `listen` left empty.
 ### An overflow clip is one answer, written when layout commits
 
 `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`, `RenderFittedBox`,
-`RenderAnimatedSize`, `RenderConstraintsTransformBox` and `RenderAnimatedInset`
-keep whether they must clip to their size in one `OverflowClip`
+`RenderAnimatedSize`, `RenderConstraintsTransformBox`, `RenderAnimatedInset` and
+`RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
 answer, and ends with `commit`. An early
@@ -592,9 +625,11 @@ says what its split and its room keep.
 `paint` pushes the clip, and
 `describe_approximate_paint_clip` returns the same rectangle, so the semantics
 walk and the input-region walk cut a child where paint does, as they do under a
-`RenderClipRect`. No object overrides the semantics clip: a child wholly outside
+`RenderClipRect`. The viewport alone overrides the semantics clip, to keep its cache extent;
+under the others a child wholly outside
 publishes what it would publish under `RenderClipRect` (nothing alone, hidden
-under a scrollable). The public `has_visual_overflow()` reads the record, so it
+under a scrollable). The public `has_visual_overflow()`, which every one of them but
+`RenderSingleChildViewport` has, reads the record, so it
 is `true` before the first layout and after a pass that commits no answer, and
 `RenderIndexedStack` answers for the displayed child only. The record is a bool,
 not a rectangle: the hook builds the rectangle from the size the walk hands it
@@ -683,11 +718,11 @@ both sides is a composited-layer update, a crossing marks paint, and no layer on
 either side marks nothing. The engine reads the matrix alone until the grid
 change; the motion moves no pixel yet.
 
-**Track:** `RenderTransform::set_track` states a translation the raster side animates
+**Track:** `RenderTransform::set_track` states a movement the raster side animates
 (ADR-0439 §2). A tracked transform owns a layer, `TransformLayer::tracked` over its matrix,
 stated `Moving`; a change of track on a layer that stays is a composited-layer update, and a
 track that brings or removes the layer marks paint. `hit_test_transform(size, at)` answers the track's
-translation at the query's time over the matrix, and `apply_paint_transform` the one at rest.
+matrix at the query's time over its own, and `apply_paint_transform` the one at rest.
 `harness_a_tracked_transform_is_hit_where_its_track_puts_it` hits the node within half a pixel
 of where `TransformLayer::sample` draws it at the start, mid-flight, at the settle time and at
 rest.
@@ -712,18 +747,29 @@ paints 3 here.
 `harness_animated_transform_states_its_motion` and
 `harness_a_moving_translation_owns_a_layer`.
 
-**Track:** `RenderAnimatedTransform::set_track` states a slide's or a translation's whole
-motion over the animation's value, in that value's units (ADR-0439 §2): fractions of the node's
-size for a slide, its `dx` mirrored under right-to-left, logical pixels for a translation. The
-node keeps the stated track and draws a copy in logical pixels at the size and pixel ratio of its
-last layout, at rest within half a device pixel (`TransformTrack::try_scaled`). While a drawn
-track exists the node owns a layer over its sample, stated `Moving`, whatever the sample's class
-short of degenerate; `hit_test_transform(size, at)` answers the drawn track at the query's time
-over the sample's matrix, and `apply_paint_transform` the one at rest. `track_settled` drops the
-drawn copy once the track rests at the reported time on the sample itself (a track that rests
-away from it stays drawn, or dropping it would move the child) and keeps the stated one, so the
-widget stating the same track again changes nothing. A scale or a rotation takes no track.
+**Track:** `RenderAnimatedTransform::set_track` states the whole motion of the value as a
+`ValueTrack` in that value's units (ADR-0439 §2): fractions of the node's size for a slide, its
+`dx` mirrored under right-to-left, logical pixels for a translation, a factor or turns about the
+centre for the other two. The node keeps the stated track and draws a matrix of it at the size and
+pixel ratio of its last layout, at rest once no corner is half a device pixel from where it stops
+(`MotionTrack::try_scaled`). The drawn track takes the place of the sample, whose animation the
+widget holds at the track's rest: the node owns a layer stated `Moving` whatever the sample's class,
+so a scale that rests at nothing is drawn on its way there; `hit_test_transform(size, at)` answers
+the drawn track at the query's time, and `apply_paint_transform` the one at rest. `track_settled`
+drops the drawn copy once the track rests at the reported time on the sample itself (a track that
+rests away from it stays drawn, or dropping it would move the child) and keeps the stated one, so
+the widget stating the same track again changes nothing.
 flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
+`RenderAnimatedOpacity::set_track` does the same for an alpha: the node owns an `OpacityLayer` that
+carries the `MotionTrack` until it settles, over a sample of nothing too, while semantics read the
+sample (`harness_animated_opacity_states_its_fade`).
+`RenderAnimatedBlur` does it for the standard deviation of a blur. Its layer stays at a deviation of
+zero, which the engine draws with no group and a tick's damage does not widen for. The paint holds for the strongest blur
+of the motion, so the enclosing boundary is painted once as a motion starts and once as it rests, where the
+step of that reach differs, and never between
+(`harness_animated_blur_states_its_sample_and_its_track`).
+`RenderAnimatedBackdropBlur` shares its `BlurMotion` and records a backdrop scope in its paint, so it is stated and settled by a
+paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket
@@ -901,23 +947,43 @@ asserts the label does.
 
 ### Subtree anchor rebinding preserves mounted identity
 
-`RenderSubtreeAnchor::set_anchor` transfers its mounted `RenderId` to a new
-`SubtreeAnchor`, clearing the old slot only if it still contains this node's ID.
-Detach uses the same ownership check, so a sibling swapping slots or taking over
-a slot cannot have its publication erased by the previous publisher. Before attach or after detach, rebinding
-publishes nothing. Reusing the same slot is a no-op. This identity-only operation
-does not invalidate geometry or replace the child. `AnchoredBox` calls it during
-render-object updates, so reconciliation preserves child state when its anchor changes.
-This extends FLUI's identity proxy contract. The `harness_subtree_anchor_attach_*` and `harness_subtree_anchor_detach_*` rows of
+An update of a mounted `RenderSubtreeAnchor` moves its `RenderId` to a new `SubtreeAnchor` and
+clears the old slot only if it still names this node. Detach uses the same ownership check, so a
+sibling swapping slots or taking over a slot cannot have its name erased by the previous one. An
+update that keeps the slot changes nothing, and a node outside the tree is named nowhere. The move
+does not invalidate geometry or replace the child, so reconciliation preserves child state when the
+anchor of an `AnchoredBox` changes. The `harness_subtree_anchor_*` rows of
 `family_layer_links` cover publication lifetime, and the widgets `anchored_box` regression rebuilds the
 real element tree and checks preserved render IDs and child state.
+
+---
+
+### `RenderParagraph` asks its painter at paint whether its text leaves the box
+
+A paragraph whose overflow is not `Visible` clips the selection and the text to its box where
+`TextPainter::overflows` says that some of it is laid out past the size it is painted at (ADR-0503 §1).
+Nothing is kept from the layout for it: a recolour can add a background behind the blanks a line ends
+with, and it repaints without a layout. The clip is one of the canvas, open for the text alone, so the
+focus ring of a link is drawn past the edge as it is elsewhere, and a paragraph that fits records no clip.
+The leaders of a selection's handles stand under a clip layer of the same box: a handle whose end the box
+cuts off is hidden, as one scrolled out of a viewport is. What the clip cuts is not shown to a pointer
+either: a hit, a cursor, the ring, the semantics of a link and `ShownLinksListener` read glyph boxes
+through the same `ShownGlyphs`, which holds the clip.
+
+A selection area asks the paragraph the same way, with the size it is laid out at: `shown_bounds` ranks the
+texts around a press, `shown_position` finds the byte under it, and `shown_caret` is where an end's handle
+hangs and how high its line is. That caret stands at the side of the box, not a rounding past it, while some of
+the character it is beside is shown. **Tests:** `harness/paragraph_overflow.rs`, and in `flui-widgets`
+`a_press_below_a_clipped_text_finds_the_text_there`, `a_handle_past_the_edge_of_a_clipped_text_takes_no_touch`,
+`a_handle_hangs_from_the_shown_part_of_a_clipped_line` and
+`an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection`.
 
 ---
 
 ### Text objects measure through the context their layout lends
 
 `RenderParagraph` and `RenderEditable` acquire fallible `ctx.text()?` loans for every
-`TextPainter` measurement: `perform_layout`, the four intrinsics,
+measurement of their text: `perform_layout`, the four intrinsics,
 `compute_dry_layout` and `compute_dry_baseline`. The context is the UI runtime's
 `TextContext`, lent by the pipeline (flui-rendering's "Layout and paint contexts lend the
 UI runtime's text context"), so a paragraph measures with its own UI runtime's fonts
@@ -1035,8 +1101,8 @@ How much one layout asks depends on what the count is:
 | Endless (`usize::MAX`) | the same | estimated |
 
 The render object holds a count, never an unknown one: the lazy element probes an
-`ItemCount::Unknown` builder to a finite count at mount, which the first two rows
-take, and only a builder the probe finds endless hands over `usize::MAX`.
+`ItemCount::Unknown` builder to a finite count in its first build, which the first
+two rows take, and only a builder the probe finds endless hands over `usize::MAX`.
 
 `EAGER_EXTENT_LIMIT` is a budget of delegate calls in one layout, held by the
 `flui-widgets` perf scenario `varied_extent_list_eager_layout`; it is not
@@ -1352,16 +1418,24 @@ shadow is cut by the viewport's clip while the content overflows, and the object
 `BoxDecoration::paint` keeps no state, so Flutter's `BoxPainter`, disposed when the decoration
 changes, and its `ImageConfiguration` have no counterpart, and the background is anti-aliased
 (`RenderDecoratedBox`'s switch exists for `ColoredBox`, which has no sliver form).
-`DecorationPosition` is a module of its own (`decoration_position.rs`), since `proxy` imports
-`sliver`. The rows of `harness/sliver_decorated.rs` and the pass-through rows pin it.
+`DecorationPosition` and `paint_decoration` are modules of their own (`decoration_position.rs`,
+`decoration_paint.rs`), since `proxy` imports `layout` and `sliver`, which paint decorations too. The
+rows of `harness/sliver_decorated.rs` and the pass-through rows pin it.
 
 ### Editable text scrolls its content within the allocated viewport
 
-`RenderEditable` keeps full text layout for single-line caret movement while
-clipping text, selection, composition and caret to the allocated viewport.
-Painting subtracts the horizontal displacement; pointer lookup adds it back.
-Caret movement reveals the active caret without changing the allocated width.
-An absent caret-height override resolves to the shaped single-line height.
+`RenderEditable` lays its text out, one line in a `TextPainter` and many in a
+`LongTextPainter` (`text/editable/field_text.rs`), where an edit lays out the blocks
+it touches and the field paints the ones it shows
+([ADR-0492](../../docs/adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)), and clips text, selection,
+composition and caret to the allocated viewport. A field of one line
+(`FieldLines::ONE`) displaces its text sideways by an offset of its own; a field
+of many wraps at its width and displaces it down its lines by the
+`ScrollPosition` it is lent, which `perform_layout` corrects (ADR-0485 §2, the
+rows of `harness/editable_lines.rs`). Painting subtracts the displacement;
+pointer lookup adds it back. Caret movement reveals the active caret without
+changing the allocated size.
+An absent caret-height override resolves to the shaped height of one line.
 Paint and collapsed-range/IME rectangles use that same resolved height;
 dry layout and intrinsics derive it from their own text measurement. Explicit
 heights remain logical lengths. The mounted widget contract
@@ -1413,11 +1487,12 @@ bounded layout and recorded paint for every fit at tiny scales, and
 
 Its colour reaches every drawn region as a `ColorFilter::Mode` in its colour
 blend mode, source-in by default so that a tint keeps the image's transparent
-pixels transparent, and its opacity as the alpha of the region's paint. The
-engine filters each source texel before it multiplies by the paint's colour,
+pixels transparent, its opacity as the alpha of the region's paint, and its
+filter quality on that paint (`FilterQuality::Low` by default). The
+engine filters the image's colour before it multiplies by the paint's colour,
 so the tint applies first and the fade after it, as Flutter 3.50.1's Impeller
 draws an image whose paint has a colour filter (`Canvas::DrawImageRect` defers
-the texture's opacity to the filter). Both are paint-only: a change marks
+the texture's opacity to the filter). All are paint-only: a change marks
 paint alone and the value already held marks nothing, the opacity compared
 after it is clamped
 (`harness_image_paint_properties_mark_paint_only_on_a_change`). The facade's
@@ -1635,10 +1710,12 @@ out is a second, nested surface with its own set of regions, for which no use wa
 ### A proxy box is a one-child `RenderBox`, not a base object
 
 Flutter's `RenderProxyBox` is a base class that sizes itself to its child and forwards every
-query. FLUI has no such object to instantiate: a proxy is a type that implements `RenderBox` with `type Arity = Single` (`RenderOpacity`,
-`RenderClip`, `RenderIgnoreBaseline` and most of `src/proxy/`, whose leaves and sliver anchor are
-not proxies), and the queries it passes
-through unchanged go through `flui_rendering::context::proxy_queries`. Nothing of Flutter's
+query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
+over `Children = Through` (`RenderOpacity`, `RenderClip`, ADR-0521), whose queries `Mounted`
+passes through, or one that implements `RenderBox` with `type Arity = Single`
+(`RenderAnimatedOpacity`, `RenderPhysicalModel` and others of `src/proxy/`, whose
+leaves and sliver anchor are not proxies) and passes them through
+`flui_rendering::context::proxy_queries`. Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of
 `tests/harness/configuration.rs`: `every_box_predicts_its_own_layout` (its intrinsics, dry
 layout and dry baseline agree with its layout), `every_frame_is_finite_and_the_next_one_is_idle`

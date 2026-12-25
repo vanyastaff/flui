@@ -33,7 +33,7 @@
   - the layout and configuration enums of the render objects (`MainAxisAlignment`,
     `CrossAxisAlignment`, `MainAxisSize`, `StackFit`, `VerticalDirection`, `WrapAlignment`,
     `WrapCrossAlignment`, `OverflowBoxFit`, `HitShape`, `TrackSize` (formerly `TableColumnWidth`),
-    `TranslationFraction`, `Oval`, `ShimmerBand`, `FocusRingStyle`, `CarouselLayout` and its
+    `TranslationFraction`, `ShimmerBand`, `FocusRingStyle`, `CarouselLayout` and its
     error and kind, `MAX_ITEM_EXTENT`, `SliverCrossAxisExtentError`,
     `FloatingHeaderSnapConfiguration`, `OverScrollHeaderStretchConfiguration`,
     `StretchTrigger`): `flui::rendering::objects`;

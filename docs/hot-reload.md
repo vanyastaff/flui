@@ -211,7 +211,7 @@ Terminal 2 — run the host, a FLUI application that installs `ScenePluginHook` 
 cargo run -p flui-hot-reload --features host-hook --example scene_render
 ```
 
-The hook checks the library for an update each frame; when it changes, the host reloads it without restarting and draws the new plugin's scene in place of the widget tree. Until a plugin is loaded, the window shows a view that says what to build. On the Wayland desktop host the hook is not asked for a frame, and the window draws its widget tree ([gaps](gaps.md#a-scene-plugin-draws-nothing-on-the-wayland-desktop-host)).
+The hook checks the library for an update each frame; when it changes, the host reloads it without restarting and draws the new plugin's scene in place of the widget tree. Until a plugin is loaded, the window shows a view that says what to build. A desktop application with this hook draws its windows on the thread that runs its widgets, also where they are otherwise drawn on a thread of their own (Linux and Windows): the plugin lends its scene for one call.
 
 > **Windows note:** stop the host before rebuilding if the linker cannot overwrite a locked DLL. On Unix, `RTLD_LOCAL` avoids symbol collisions across reloads.
 

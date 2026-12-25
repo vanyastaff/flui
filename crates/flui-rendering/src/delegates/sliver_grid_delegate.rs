@@ -35,10 +35,16 @@ pub struct SliverGridLayout {
 }
 
 impl SliverGridLayout {
+    /// The columns the index arithmetic divides by: a delegate that answers none gets one, as
+    /// [`SliverGridDelegateWithFixedCrossAxisCount`] does.
+    fn columns(&self) -> usize {
+        self.cross_axis_count.max(1)
+    }
+
     /// Returns the scroll offset of the child at the given index.
     #[must_use]
     pub fn scroll_offset_of_child(&self, index: usize) -> f64 {
-        let row = index / self.cross_axis_count;
+        let row = index / self.columns();
         row as f64 * self.main_axis_stride
     }
 
@@ -51,13 +57,13 @@ impl SliverGridLayout {
     /// cross-axis spacing.
     #[must_use]
     pub fn cross_axis_offset_of_child(&self, index: usize) -> f64 {
-        let column = index % self.cross_axis_count;
+        let column = index % self.columns();
         let cross_axis_start = column as f64 * self.cross_axis_stride;
 
         if self.reverse_cross_axis {
             // crossAxisCount*stride − start − childExtent − (stride − childExtent),
             // which simplifies to (crossAxisCount − 1 − column) * stride.
-            let total = self.cross_axis_count as f64 * self.cross_axis_stride;
+            let total = self.columns() as f64 * self.cross_axis_stride;
             total
                 - cross_axis_start
                 - self.child_cross_axis_extent
@@ -75,7 +81,7 @@ impl SliverGridLayout {
             return 0;
         }
         let row = (scroll_offset / self.main_axis_stride).floor() as usize;
-        row.saturating_mul(self.cross_axis_count)
+        row.saturating_mul(self.columns())
     }
 
     /// Returns the maximum child index reachable by the given scroll offset.
@@ -94,7 +100,7 @@ impl SliverGridLayout {
         let main_axis_count = (scroll_offset / self.main_axis_stride).ceil() as usize;
         // `saturating_sub` is the `usize` form of `max(0, … - 1)`:
         // at `scroll_offset == 0` the count is 0 and the result clamps to 0.
-        self.cross_axis_count
+        self.columns()
             .saturating_mul(main_axis_count)
             .saturating_sub(1)
     }
@@ -109,7 +115,7 @@ impl SliverGridLayout {
         if child_count == 0 {
             return 0.0;
         }
-        let row_count = ((child_count - 1) / self.cross_axis_count) + 1;
+        let row_count = ((child_count - 1) / self.columns()) + 1;
         let main_axis_spacing = self.main_axis_stride - self.child_main_axis_extent;
         self.main_axis_stride * row_count as f64 - main_axis_spacing
     }

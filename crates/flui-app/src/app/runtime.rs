@@ -26,8 +26,6 @@ use std::sync::mpsc::Receiver;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_native::OwnerPlatform;
 use flui_painting::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed};
-#[cfg(target_os = "android")]
-use flui_platform::WindowExecutionState;
 use flui_platform::{PlatformWindow, RedrawRequester};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -203,63 +201,6 @@ pub enum ExitPolicy {
     OnLastWindowClosed,
     /// Remain alive without windows until explicitly asked to quit.
     ExplicitQuit,
-}
-
-/// What a second top-level window shares with the windows already open on
-/// this thread. Chosen when the window opens
-/// (`open_secondary_window`, under `unstable-windows`); nothing in its widget tree or
-/// its `BuildContext` names the policy afterwards.
-///
-/// FLUI calls the unit a window belongs to a *UI runtime*: its own widget state,
-/// `GlobalKey` scope and frame scheduler.
-///
-/// The choice decides whether the two windows can disturb each other:
-///
-/// - [`WindowPolicy::Isolated`] (the default): the new window gets its own
-///   state, keys and scheduler, as if it were a separate application that
-///   shares only the GPU and font services. The same `GlobalKey` can be
-///   mounted in both windows. Their UI state and scheduling are independent;
-///   managed windows still execute serially on the same owner thread.
-/// - [`WindowPolicy::Shared`]: the new window is a second view of the same
-///   session — for example a detached inspector panel. Both windows share one
-///   `GlobalKey` scope, so mounting the same key in both fails at the second
-///   mount (ADR-0043), and one scheduler and async driver, so a slow frame in
-///   either window can delay the other's next frame.
-///
-/// `#[non_exhaustive]`: a future policy (joining a named session, say) must
-/// not break an exhaustive match.
-#[doc(alias = "ui_runtime")]
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-// Only the desktop's secondary windows read it; elsewhere its one path is the
-// public re-export, which iOS never has and every target has only under
-// `unstable-windows` (see `lib.rs`).
-#[cfg_attr(
-    any(
-        target_os = "ios",
-        all(
-            not(feature = "unstable-windows"),
-            any(target_os = "android", target_arch = "wasm32")
-        )
-    ),
-    expect(
-        dead_code,
-        reason = "secondary-window policy; its re-export is gated out on this target"
-    )
-)]
-pub enum WindowPolicy {
-    /// The new window gets its own state, `GlobalKey` scope and scheduler,
-    /// sharing host services. UI state and scheduler ownership are isolated;
-    /// a long synchronous callback can still delay other managed windows on
-    /// the same owner thread.
-    #[doc(alias = "SeparateRuntimes")]
-    #[default]
-    Isolated,
-    /// The new window is a second window of the same session: it shares
-    /// widget state, the `GlobalKey` scope and the scheduler with the first
-    /// window opened on this thread.
-    #[doc(alias = "SharedRuntime")]
-    Shared,
 }
 
 /// Cross-thread wake capability for the platform event loop.
@@ -465,6 +406,8 @@ pub(crate) struct AppRuntime {
     /// One strong logical/native owner, retained by active callback completion.
     pub(super) installed_host: InstalledHost,
     pub(super) owner_turn_wake: Option<Rc<dyn Fn() -> bool>>,
+    /// The pace of the turns of runtimes that run no frames (ADR-0507).
+    pub(super) background_pace: super::runner::BackgroundPace,
     /// The commands application code queued for its windows; applied at the
     /// start of each owner turn.
     pub(super) window_commands: Rc<super::window_control::WindowCommandQueues>,
@@ -573,6 +516,8 @@ pub(crate) struct AppRuntime {
     /// Process-level engine services. Deliberately **not** resolved in
     /// [`AppRuntime::new`] -- see [`AppRuntime::ensure_services`] for why.
     services: OnceCell<SharedEngineServices>,
+    /// How the services' host font feed starts when they resolve.
+    launch_host_feed: Cell<LaunchHostFeed>,
     /// The collection's generation the UI runtimes were last told of
     /// ([`Self::take_font_change`]).
     fonts_announced: Cell<u64>,
@@ -690,6 +635,7 @@ impl AppRuntime {
             installed_host: InstalledHost::new(),
             clock: flui_scheduler::ClockSource::Platform,
             owner_turn_wake: None,
+            background_pace: super::runner::BackgroundPace::default(),
             hosts_loop: false,
             owner_platform: None,
             owner_install_generation: 0,
@@ -725,6 +671,7 @@ impl AppRuntime {
             ))]
             main_host_lifecycle: flui_scheduler::AppLifecycleState::Detached,
             services: OnceCell::new(),
+            launch_host_feed: Cell::new(LAUNCH_HOST_FEED),
             fonts_announced: Cell::new(0),
             fallback_locale: RefCell::new(None),
             preference_reads: Cell::new(0),
@@ -854,15 +801,35 @@ impl AppRuntime {
                 .take()
                 .expect("BUG: the fallback requests are launched with the feed");
             let ask = Arc::clone(&services.ask_host);
-            if let Some((order, requests)) =
-                LAUNCH_HOST_FEED(feed, requests, Arc::clone(&ask), self.frame_wake_callback())
-            {
+            if let Some((order, requests)) = self.launch_host_feed.get()(
+                feed,
+                requests,
+                Arc::clone(&ask),
+                self.frame_wake_callback(),
+            ) {
                 // Before the first frame: the generation the change raises
                 // is announced like the feed's own.
                 services.fallback.keep_inline(order, requests, ask);
             }
         }
         services
+    }
+
+    /// Has this thread's applications shape over the faces their collection is
+    /// built with and those registered on it: the host font feed is dropped
+    /// unrun. The feed lands from a thread of its own at a moment no test
+    /// chooses, and its faces differ from machine to machine.
+    ///
+    /// The choice is the thread's, as the collection is, and nothing takes it
+    /// back: every later application of the thread runs without the host's
+    /// fonts too. On a thread whose services resolved before, it changes
+    /// nothing: the faces a feed added stay, and a feed still running lands.
+    #[cfg(all(
+        any(test, feature = "testing"),
+        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+    ))]
+    pub(super) fn leave_out_host_fonts(&self) {
+        self.launch_host_feed.set(|_, _, _, _| None);
     }
 
     /// Starts a preference read: what [`Self::follow_locale`] takes, so the
@@ -1260,9 +1227,13 @@ impl AppRuntime {
     /// iteration has already returned and every UI runtime slot is back in
     /// place.
     ///
+    /// A runtime that runs no frames has its deadlines in
+    /// [`Self::turn_deadline`]: a window nobody sees is given no frame to serve
+    /// them in.
+    ///
     /// Folds logical runtime, native text-sizing, window placement, desktop
-    /// presentation deadlines and the raster work of each window whose frames
-    /// run (`RasterHost::wake_deadline`). Logical runtime checkout must have
+    /// presentation deadlines and the raster work each window's frames serve
+    /// (`RasterHost::wake_deadline`). Logical runtime checkout must have
     /// returned; desktop pacing metadata remains readable while a native frame
     /// driver is leased. The wake hook of every window loop asks it.
     #[must_use]
@@ -1288,12 +1259,17 @@ impl AppRuntime {
         #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
         let frame = None;
         // The raster work a window's own frame serves (its owed surface, the
-        // device's next rebuild), for each window whose frames run: a window
+        // device's next rebuild), as its runtime has it asked for: a window
         // whose frames are off would hand the loop a deadline no wake moves.
         // `None` while the raster host is turning: that turn answers it.
+        let logical = self.installed_host.logical();
         let raster = self
             .raster_host
-            .try_read(|host| host.wake_deadline(|address| self.frames_run(address)))
+            .try_read(|host| {
+                host.wake_deadline(|address, at| {
+                    (logical.frame_due_for(address.ui_runtime_id, at).ok()).flatten()
+                })
+            })
             .flatten();
         [
             runtime,
@@ -1307,8 +1283,10 @@ impl AppRuntime {
     }
 
     /// When the owner needs a turn for work no frame serves: an expiring
-    /// clipboard entry's clear (ADR-0363) and an inline raster executor's idle
-    /// release (`RasterHost::idle_release_at`), on every host; on the desktop, a
+    /// clipboard entry's clear (ADR-0363), an inline raster executor's idle
+    /// release, a paced fragment-program sync retry (`RasterHost::turn_deadline`),
+    /// and the work of the runtimes no window of which is seen, or whose
+    /// frames do not come (ADR-0507), on every host; on the desktop, a
     /// window placement held back by the write throttle or retrying a refused
     /// write, and a window waiting for its placement read, which opens at the
     /// read's bound. The loop gives that turn with or without a window open
@@ -1337,24 +1315,29 @@ impl AppRuntime {
         #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
         let desktop: [Option<web_time::Instant>; 0] = [];
         // `None` while the raster host is turning: that turn is the executor's.
-        let raster_idle = self
+        let raster_turn = self
             .raster_host
-            .try_read(super::runner::raster_host::RasterHost::idle_release_at)
+            .try_read(super::runner::raster_host::RasterHost::turn_deadline)
             .flatten();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let way_back = self.installed_host.out_of_reach().next_due();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let way_back = None;
+        // The timers and tasks of the runtimes whose windows get no frame
+        // (`serve_unseen_runtimes`), at the pace of their turns. No deadline
+        // while an owner turn runs: the loop asks again after it.
+        let background = self.background_pace.next_turn(
+            self.installed_host
+                .logical()
+                .next_background_wake()
+                .ok()
+                .flatten(),
+        );
         desktop
             .into_iter()
-            .chain([clipboard, raster_idle])
+            .chain([clipboard, raster_turn, way_back, background])
             .flatten()
             .min()
-    }
-
-    /// Whether `address`'s UI runtime runs frames, which is what serves the
-    /// raster work of its window.
-    fn frames_run(&self, address: flui_foundation::PresentationAddress) -> bool {
-        self.installed_host
-            .logical()
-            .runtime_status(address.ui_runtime_id)
-            .is_ok_and(|status| status.frames_enabled)
     }
 
     pub(super) fn close_requests(&self) -> Rc<flui_runtime::owner_turn::CloseRequestRouter> {
@@ -1418,28 +1401,6 @@ impl AppRuntime {
         }
     }
 
-    /// Owner-thread poke used only to continue bounded owner work. Unlike a
-    /// frame wake it does not mark the UI runtime dirty; operations in the batch
-    /// request a frame themselves when their effects require one.
-    #[cfg(target_os = "android")]
-    pub(super) fn owner_turn_window_poke(&self) -> Rc<dyn Fn() -> bool> {
-        let redraw_windows = Rc::clone(&self.redraw_registry.windows);
-        Rc::new(move || {
-            let windows: Vec<Rc<dyn PlatformWindow>> =
-                redraw_windows.borrow().iter().cloned().collect();
-            let mut poked = false;
-            let mut first = flui_foundation::panic::FirstPanic::new();
-            for window in windows {
-                if window.state().execution == WindowExecutionState::Running {
-                    poked = true;
-                    first.contain(|| window.request_redraw());
-                }
-            }
-            first.resume();
-            poked
-        })
-    }
-
     /// A `Send + Sync`, `'static` capability that sets `needs_redraw` and
     /// pokes the installed window — safe to hand to an `UpdateScheduler` lifecycle
     /// hook, an `on_frame_scheduled` hook, or a spawned future's `Waker`,
@@ -1447,15 +1408,17 @@ impl AppRuntime {
     /// (see [`FrameWakeHandle`]'s doc).
     pub(super) fn frame_wake_callback(&self) -> Arc<dyn Fn() + Send + Sync> {
         let wake = self.wake_handle().into_callback();
-        #[cfg(target_os = "ios")]
-        if let Some(owner) = &self.owner_platform {
-            let proxy = owner.proxy();
-            return Arc::new(move || {
-                wake();
-                let _ = proxy.wake();
-            });
-        }
-        wake
+        // A window nobody sees gets no frame for the redraw it is asked for, so
+        // the owner's own turn serves what a runtime without frames waits for
+        // (ADR-0507): this callback cannot tell which windows those are.
+        let Some(owner) = &self.owner_platform else {
+            return wake;
+        };
+        let proxy = owner.proxy();
+        Arc::new(move || {
+            wake();
+            let _ = proxy.wake();
+        })
     }
 
     /// Wake the platform event loop so the next frame is rendered: sets
@@ -1613,14 +1576,6 @@ impl AppRuntime {
 
     /// What the installed platform offers capability providers beyond the
     /// window, shared with every registry this host builds.
-    #[cfg_attr(
-        any(target_os = "ios", target_arch = "wasm32"),
-        expect(
-            dead_code,
-            reason = "the Android host installs its Activity and a desktop host names the \
-                      application; iOS and the web do neither yet"
-        )
-    )]
     pub(super) fn host_bridge(&self) -> flui_platform::capability::HostBridge {
         self.host_bridge.clone()
     }
@@ -1725,7 +1680,8 @@ impl AppRuntime {
 /// feed ran on the owner thread, so the owner serves the requests. This
 /// crate's unit tests park it instead (`park_host_feed`), so no feed lands
 /// in the middle of a test that counts generations or redraws;
-/// `spawn_host_feed` has its own test.
+/// `spawn_host_feed` has its own test. A headless run launches none
+/// (`AppRuntime::leave_out_host_fonts`).
 type LaunchHostFeed = fn(
     HostFontFeed,
     Receiver<Request>,

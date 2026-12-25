@@ -735,7 +735,7 @@ pub(crate) fn an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves()
             config.set_label("split");
             config.add_action(
                 SemanticsAction::Click,
-                Rc::new(move |_| taps.set(taps.get() + 1)),
+                flui_semantics::SemanticsActionHandler::new(move |_| taps.set(taps.get() + 1)),
             );
             let mut region = SemanticsRegion::new(
                 SemanticsRegionKey(1),
@@ -836,7 +836,9 @@ pub(crate) fn custom_painter_regions_follow_semantics_only_updates_and_layout_si
             identity,
             "same host/key retains identity across widget updates"
         );
-        let bounds = node.bounds().expect("region has committed bounds");
+        let bounds = tree
+            .window_bounds(&node)
+            .expect("region has committed bounds");
         assert_eq!(
             (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0),
             (width / 2.0, 20.0)
@@ -844,11 +846,11 @@ pub(crate) fn custom_painter_regions_follow_semantics_only_updates_and_layout_si
     }
 }
 
-/// A field's text runs keep their identities while their text stays, take
-/// new ones when it changes, and, once the identity space is exhausted, the
+/// A field's text runs keep their identities through an edit, a run the edit adds takes a
+/// new one, and, once the identity space is exhausted, the
 /// field is published without runs or selection rather than with runs it
 /// cannot name.
-pub(crate) fn a_fields_runs_keep_their_identities_until_their_text_changes() {
+pub(crate) fn a_fields_runs_keep_their_identities_through_an_edit() {
     use flui_foundation::geometry::{Point, Rect, Size};
     use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
     use flui_semantics::{
@@ -937,17 +939,20 @@ pub(crate) fn a_fields_runs_keep_their_identities_until_their_text_changes() {
     assert_eq!(runs(&laid).0, first, "the same text keeps its runs");
 
     laid.pump_widget(view("ab\nce"));
-    let edited = runs(&laid).0;
-    assert_eq!(edited[0], first[0], "an unchanged line keeps its run");
-    assert_ne!(edited[1], first[1], "an edited line is a new run");
+    assert_eq!(runs(&laid).0, first, "an edited line keeps its run");
+
+    laid.pump_widget(view("0\nab\nce"));
+    let added = runs(&laid).0;
+    assert_eq!(added[1..], first, "the lines an edit moved keep their runs");
+    assert!(!first.contains(&added[0]), "a line added is a new run");
 
     laid.pipeline_owner()
         .with_mut(flui_rendering::pipeline::PipelineOwner::exhaust_semantics_identities);
-    laid.pump_widget(view("ab\ncf"));
+    laid.pump_widget(view("0\nab\nce\nf"));
     let (withheld, selection) = runs(&laid);
     assert!(
         withheld.is_empty(),
-        "no identity for the edited line: no runs"
+        "no identity for the line added: no runs"
     );
     assert!(
         selection.is_none(),
@@ -1504,7 +1509,7 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
     laid.invoke_semantics_action(request(Action::Click, lower_back, None))
         .expect("lower action initially works");
     assert_eq!(calls.get(), 1);
-    let bounds = field.bounds().expect("lower editor laid out");
+    let bounds = before.window_bounds(&field).expect("lower editor laid out");
     laid.dispatch_pointer_down(bounds.x0 + 2.0, f64::midpoint(bounds.y0, bounds.y1));
     laid.dispatch_pointer_up(bounds.x0 + 2.0, f64::midpoint(bounds.y0, bounds.y1));
     laid.tick();
@@ -1783,12 +1788,13 @@ pub(crate) fn an_action_invoked_outside_its_ui_runtime_is_dropped_with_a_warning
             owner.resolve_semantics_action(SemanticsActionRequest {
                 node_id: AccessibilityNodeId::from_u64(node_id.0)
                     .expect("an exported node id is non-zero"),
-                call: ActionCall::Click,
+                call: ActionCall::click(),
             })
         })
         .expect("the node advertises a tap");
-    let ((), log) = flui_testing::log_capture::capture(|| invocation.invoke());
+    let (did, log) = flui_testing::log_capture::capture(|| invocation.invoke());
 
+    assert_eq!(did, Ok(flui_widgets::ActionOutcome::NotPerformed));
     assert_eq!(activations.get(), 0, "the handler did not run");
     assert!(
         log.contains("a semantics action was dropped"),
@@ -1824,7 +1830,7 @@ pub(crate) fn rebuilding_with_fresh_handlers_keeps_the_configuration_and_runs_th
     assert!(
         before == after,
         "a rebuild that changes only the closure must keep the configuration \
-         equal, or every rebuild re-assembles this node's semantics"
+         equal, or every rebuild describes this node's semantics again"
     );
 
     laid.invoke_semantics_action(request(Action::Click, node_id, None))
@@ -1879,7 +1885,7 @@ pub(crate) fn a_detached_mount_advertises_no_actions() {
     let render = host()
         .on_click(|_ctx| {})
         .create_render_object(&flui_view::RenderObjectContext::detached());
-    let configuration = render.configuration();
+    let configuration = render.configuration().configuration();
     assert!(
         configuration.label().is_some(),
         "the detached node still carries its own configuration"
@@ -1897,8 +1903,8 @@ fn mounted_configuration(laid: &LaidOut) -> flui_semantics::SemanticsConfigurati
     };
     laid.pipeline_owner().with(|owner| {
         owner
-            .render_object::<flui_objects::RenderSemanticsAnnotations>(id)
-            .map(|render| render.configuration().clone())
+            .render_object::<flui_rendering::layout::Mounted<flui_objects::RenderSemanticsAnnotations>>(id)
+            .map(|render| render.configuration().configuration().clone())
             .expect("the wrapper is a RenderSemanticsAnnotations")
     })
 }
@@ -2362,8 +2368,8 @@ pub(crate) fn animated_slide_publishes_bounds_at_its_current_sample() {
                     .child(SizedBox::new(40.0, 40.0)),
             )
             .text_direction(direction);
-        // The nested boundary is the partial pass's anchor. Its unchanged
-        // ancestors still contribute translation and scale to every graft.
+        // The pass keeps everything beside the nested boundary, whose unchanged
+        // ancestors still contribute translation and scale.
         let (content, x, y, sx, sy) = if anchored {
             (
                 Transform::new(
@@ -2656,30 +2662,12 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
             .clone()
             .expect("the adapter was published to")
     };
-    let logical = || {
-        published()
-            .find_by_label("Physical")
-            .expect("premise: the button is published")
-            .bounds()
-            .expect("premise: the button has bounds")
-    };
-    // The column offset (30) less the scroll offset (10) reached the rect.
-    let before = logical();
-    assert!(
-        (before.y0 - 20.0).abs() < 1e-9 && (before.height() - 40.0).abs() < 1e-9,
-        "premise: the semantics rect is logical and scrolled, got {before:?}"
-    );
-    let scaled = |rect: flui_testing::a11y::A11yRect, ratio: f64| {
-        (
-            rect.x0 * ratio,
-            rect.y0 * ratio,
-            rect.x1 * ratio,
-            rect.y1 * ratio,
-        )
-    };
+    // The column offset (30) less the scroll offset (10) reaches the rect, over the button's 40
+    // logical pixels of height; its width is the window's, which has 200 pixels at every ratio.
+    let scaled = |ratio: f64| (0.0, 20.0 * ratio, 200.0, 60.0 * ratio);
     assert_rect_near(
         effective_bounds(&published(), "Physical"),
-        scaled(before, 1.5),
+        scaled(1.5),
         "at a ratio of 1.5",
     );
 
@@ -2693,7 +2681,7 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
     laid.tick();
     assert_rect_near(
         effective_bounds(&published(), "Physical"),
-        scaled(logical(), 2.0),
+        scaled(2.0),
         "after the ratio changed to 2.0",
     );
 }
@@ -3545,7 +3533,7 @@ pub(crate) fn semantics_turned_on_later_publish_the_tree_of_semantics_on_from_th
 
 /// Where `label` lands on the window, read once per step after the root is
 /// rebuilt with `content(step)`. Each step only changes a transform, so the
-/// semantics pass re-places the moved subtree; in debug builds it also
+/// semantics pass keeps what moved as a whole; in debug builds it also
 /// checks the result against a full assembly and panics on a difference.
 fn placements<V: flui_view::View>(
     content: impl Fn(f64) -> V,
@@ -3757,15 +3745,24 @@ fn content_moved_out_of_its_row_and_back() {
 
 /// Pumps `content` through `steps` and checks after each move that the
 /// published tree is what building that step afresh publishes, compared by
-/// id: the flat description would not show which node holds which.
+/// id: the flat description would not show which node holds which. Each node is
+/// placed in the window for it: the space a moved node keeps its rects in is not
+/// the one a node built where it stands has.
 fn publishes_as_built_afresh<V: flui_view::View>(content: impl Fn(f64) -> V, steps: &[f64]) {
     let published = |laid: &crate::common::LaidOut| {
-        let mut nodes = laid
-            .a11y_tree()
-            .expect("semantics enabled")
-            .raw()
-            .nodes
-            .clone();
+        let tree = laid.a11y_tree().expect("semantics enabled");
+        let mut nodes: Vec<_> = tree
+            .nodes()
+            .map(|node| {
+                let mut placed = node.raw().clone();
+                placed.clear_transform();
+                placed.clear_bounds();
+                if let Some(bounds) = tree.window_bounds(&node) {
+                    placed.set_bounds(bounds);
+                }
+                (node.id(), placed)
+            })
+            .collect();
         nodes.sort_by_key(|(id, _)| id.0);
         nodes
     };
@@ -3828,17 +3825,17 @@ fn a_transform_collapsed_to_scale_zero_grows_back() {
 
 /// A transform that only moves its subtree moves every semantics node in
 /// it, nested ones and text regions included, and leaves the siblings
-/// outside where they were. The cases cover the shapes the re-placing pass
-/// either handles in place or hands back to a full assembly: a clip that
+/// outside where they were. The cases cover the shapes the pass keeps and the
+/// ones it describes again: a clip that
 /// cuts the moved node, one that hides it, reading order inside a
 /// selectable document, and a transform that collapses to scale zero.
 ///
 /// Red-check: report `PAINT` alone from `RenderTransform::set_transform`
-/// (the moved nodes keep their old bounds), or leave the formed nodes the
-/// re-placing walk finds out of its anchors (the same).
-pub(crate) fn a_moved_transform_re_places_the_semantics_inside_it() {
+/// (the moved nodes keep their old bounds), or keep a subtree whose transform to
+/// the window is not the recorded one (the same).
+pub(crate) fn a_moved_transform_moves_the_semantics_inside_it() {
     crate::common::cases::run_cases(
-        "re-placed semantics",
+        "moved semantics",
         &[
             ("nested", nested_nodes_move_with_the_transform),
             ("sibling stays", a_sibling_outside_the_transform_stays),
@@ -4197,4 +4194,34 @@ pub(crate) fn a_descendant_painted_past_its_holder_keeps_the_holder_unclipped() 
         "the moved content is painted past the holder"
     );
     assert!(!clips("inner"), "and past the inner container");
+}
+
+/// Whoever asks a node for an action is told whether it was done, whichever kind of handler it reaches: a
+/// closure that says nothing did it, and one that says it did not is believed.
+#[test]
+fn an_action_answers_whether_its_handler_did_it() {
+    use flui_widgets::ActionOutcome;
+
+    for did in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
+        let (laid, _tree, node) = pump_labelled(
+            host()
+                .on_click(move |_| did)
+                .on_set_value(move |_, _: &str| did)
+                .on_replace_selected_text(move |_, _: &str| did)
+                .custom_action("Mute", move |_| did)
+                .on_scroll_into_view(|_, _| {})
+                .child(SizedBox::new(40.0, 20.0)),
+        );
+        let text = || Some(ActionData::Value("half".into()));
+        for (action, data, expected) in [
+            (Action::Click, None, did),
+            (Action::SetValue, text(), did),
+            (Action::ReplaceSelectedText, text(), did),
+            (Action::CustomAction, Some(ActionData::CustomAction(1)), did),
+            (Action::ScrollIntoView, None, ActionOutcome::Performed),
+        ] {
+            let answer = laid.invoke_semantics_action(request(action, node, data));
+            assert_eq!(answer.expect("it is offered"), expected, "{action:?}");
+        }
+    }
 }

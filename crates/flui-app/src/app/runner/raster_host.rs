@@ -30,9 +30,10 @@ use web_time::Instant;
 
 use flui_engine::{
     Error as EngineError, RasterExecutor, RasterPlacement, RasterSender, SurfaceFactory,
+    executor::StepOutcome,
     executor::{
         FrameOutcome, PainterEpoch, RasterBackend, RasterSendError, SlotId, SlotSize,
-        SlotVisibility,
+        SlotVisibility, Ticks,
     },
     surface::SurfaceState,
 };
@@ -40,8 +41,9 @@ use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, PresentationAddress};
-use flui_layer::{DamageMode, RasterBase, SurfaceKey};
-use flui_platform::{DisplayColor, FramePacing, RedrawRequester, SurfaceTarget};
+use flui_layer::{DamageMode, RasterBase, SurfaceKey, TrackTime};
+use flui_platform::{DisplayColor, FramePacing, RedrawRequester, SubpixelOrder, SurfaceTarget};
+use flui_runtime::sink::{TracksDrawn, TracksRedraw};
 
 /// Which backend the loop's executor is placed on.
 #[derive(Clone, Default)]
@@ -78,15 +80,20 @@ impl std::fmt::Debug for RasterFactory {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod bounded_wait;
+mod device_reports;
 mod device_retry;
 mod executor_turn;
 mod frame_submit;
+mod programs;
 mod raster_slot;
 mod shared_host;
-mod slot_lifecycle;
+pub(super) mod slot_lifecycle;
 mod slot_surface;
+mod snapshot;
 #[cfg(not(target_arch = "wasm32"))]
 mod thread_link;
+pub(crate) use device_reports::DeviceReports;
+pub(crate) use programs::HostPrograms;
 pub(crate) use raster_slot::RasterSlot;
 #[cfg(all(test, feature = "testing"))]
 use raster_slot::SlotFrame;
@@ -94,21 +101,41 @@ use raster_slot::SlotFrame;
 pub(crate) use raster_slot::ThreadSettled;
 pub(crate) use shared_host::SharedRasterHost;
 #[cfg(not(target_arch = "wasm32"))]
-use thread_link::{DetachWait, ThreadLink};
+use thread_link::{SlotWait, ThreadLink};
+
+/// What a window's slot on a retired executor leaves to its next one.
+#[derive(Default)]
+struct CarriedSlot {
+    /// The textures it kept.
+    textures: flui_layer::TextureUpdates,
+    /// The ticks of its motion tracks, those of the slots before it among them.
+    ticks: flui_layer::TrackTicks,
+}
 
 /// The executor, once placed, and every window's slot on it.
 #[derive(Default)]
 pub(crate) struct RasterHost {
     factory: RasterFactory,
     placement: RasterPlacement,
+    memory_budget: Option<u64>,
     placed: Option<Placed>,
-    /// The textures each window's slot kept on an executor its owner
-    /// retired, for the slot attached for it next (the web, ADR-0305 §8).
-    carried: rustc_hash::FxHashMap<PresentationAddress, flui_layer::TextureUpdates>,
-    /// The detaches a raster thread owes, which the shared host waits for
+    /// The report of the placed executor's device, which the application's
+    /// handle reads, shared with the [`SharedRasterHost`].
+    device_reports: DeviceReports,
+    /// Fragment programs registered before or during the run, shared with
+    /// [`SharedRasterHost`] and the application handle.
+    programs: HostPrograms,
+    /// The first panic caught while syncing host-wide state during a turn where
+    /// no inline slot owned it; transferred to [`SharedRasterHost`] once its
+    /// borrow is released.
+    deferred_panic: FirstPanic,
+    /// What each window's slot leaves of an executor its owner retired, for
+    /// the slot attached for it next (the web, ADR-0305 §8).
+    carried: rustc_hash::FxHashMap<PresentationAddress, CarriedSlot>,
+    /// The slots and surfaces a raster thread is to let go of, which the shared host waits for
     /// once its borrow is released.
     #[cfg(not(target_arch = "wasm32"))]
-    detaching: Vec<DetachWait>,
+    leaving: Vec<SlotWait>,
     /// The windows a death an attach found wakes, once the shared host's
     /// borrow is released (ADR-0305 §9).
     #[cfg(not(target_arch = "wasm32"))]
@@ -117,6 +144,12 @@ pub(crate) struct RasterHost {
     /// busy, shared with the [`SharedRasterHost`].
     #[cfg(not(target_arch = "wasm32"))]
     link: Rc<RefCell<ThreadLink>>,
+    /// Snapshot callbacks ready to be invoked once `SharedRasterHost` releases
+    /// its borrow of `RasterHost` (ADR-0472 §1, ADR-0287).
+    snapshot_deliveries: Vec<snapshot::SnapshotDelivery>,
+    /// Windows that need a redraw for a `keep_image` snapshot retry, woken
+    /// once `SharedRasterHost` releases its borrow of `RasterHost`.
+    snapshot_redraws: Vec<Arc<dyn RedrawRequester>>,
 }
 
 struct Placed {
@@ -138,15 +171,21 @@ struct Placed {
     retries_unadopted: u64,
     /// The working vectors of a texture frame's damage, kept between
     /// frames.
-    texture_damage: flui_layer::TextureDamageScratch,
-    /// The next tick an inline executor draws a moving scene at, as its last turn answered:
-    /// the owner turns it again by then (ADR-0439 §3). `None` while no track moves, after a
-    /// turn that panicked, and for a raster thread.
-    next_tick: Option<flui_layer::TrackTime>,
+    texture_damage: flui_layer::RedrawScratch,
     /// Whether an inline executor owed its idle release after the last turn.
     idle_owed: bool,
-    /// An idle release became owed since the loop was last asked for an owner turn: a loop
-    /// that reads its turn deadline only after such a turn (AppKit) has not read this one.
+    /// When a full threaded lifecycle queue should next retry syncing desired
+    /// fragment programs (`RasterHost::program_retry_at`).
+    program_retry_at: Option<Instant>,
+    /// Whether `sync_programs` already ran in the current `SharedRasterHost::try_with`
+    /// turn, avoiding a duplicate attempt in `run_deferred`.
+    programs_attempted_in_turn: bool,
+    /// Latched once the placed sender reports `ShutDown`, `Died`, or `Gone`, so
+    /// unsynced fragment programs neither schedule retries nor repeat warnings.
+    sender_closed: bool,
+    /// An idle release or initial program-sync retry became owed since the loop
+    /// was last asked for an owner turn: a loop that reads its turn deadline
+    /// only after such a turn (AppKit) has not read this one.
     owner_turn_owed: bool,
 }
 
@@ -162,16 +201,14 @@ enum Executor {
 }
 
 impl Executor {
-    /// Turn an inline executor; a raster thread turns on its own, rung by
-    /// every send.
-    ///
-    /// Answers the next tick an inline executor draws a moving scene at, `None` while no track
-    /// moves and for a raster thread, which waits for its ticks itself (ADR-0439 §3).
-    fn turn(&mut self) -> Option<flui_layer::TrackTime> {
+    /// Turn an inline executor, which draws the `ticks` of moving scenes asked for, and answer
+    /// what it did; a raster thread turns on its own, rung by every send, and draws its
+    /// ticks itself (ADR-0439 §3).
+    fn turn(&mut self, ticks: Ticks) -> StepOutcome {
         match self {
-            Self::Inline(executor) => executor.step().next_tick,
+            Self::Inline(executor) => executor.step_with(ticks),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Threaded(_) => None,
+            Self::Threaded(_) => StepOutcome::default(),
         }
     }
 
@@ -263,7 +300,14 @@ struct HostSlot {
     /// The newest image of each texture the context this slot replaced
     /// kept, given to the slot with its first frame.
     carried: flui_layer::TextureUpdates,
+    /// The ticks of the slots this one replaced.
+    ticks_before: flui_layer::TrackTicks,
     display: Option<DisplayColor>,
+    /// The stripes the slot was last told its text takes.
+    text_stripes: Option<SubpixelOrder>,
+    debug_overlays: flui_engine::DebugOverlays,
+    swap_mode: flui_foundation::SwapMode,
+    frame_latency: flui_foundation::FrameLatency,
     visibility: SlotVisibility,
     /// The size the window's frames last asked for: a surface owed at a
     /// size the device refused waits for the window's next size, not its
@@ -287,6 +331,17 @@ struct HostSlot {
     /// ([`in_flight_limit`]), by who paces the surface target, which says so
     /// once, when the slot is attached.
     in_flight_limit: NonZeroUsize,
+    /// Who paces the window's surface, as its target said when the slot was
+    /// attached: with the grant, whether the host paces the window's frames
+    /// by the refresh period (`RasterHost::paces_by_refresh`).
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        expect(
+            dead_code,
+            reason = "only the desktop loop paces by the refresh deadline; a mobile display link and a browser's animation frame come once a refresh"
+        )
+    )]
+    pacing: flui_platform::FramePacing,
     /// The frames a raster thread holds for the slot, oldest first: what the
     /// verdict of each needs once it settles (ADR-0305 §4).
     pending: Vec<PendingFrame>,
@@ -297,6 +352,21 @@ struct HostSlot {
     /// Raster counters from the last inline frame settled on this slot, until
     /// `SlotFrame`'s `take_raster_counters` takes them.
     last_counters: Option<flui_foundation::RasterCounters>,
+    /// What the GPU refused of the last inline frame settled on this slot,
+    /// until `SlotFrame`'s `take_gpu_fault` takes it.
+    last_fault: Option<flui_foundation::GpuFault>,
+    /// What the window's last presented frame was presented with (ADR-0462
+    /// §3), replaced by each settlement that presented, inline or from a
+    /// raster thread; `None` until the window presented a frame.
+    present_grant: Option<flui_engine::PresentGrant>,
+    /// Per-window ticket mint for live window snapshots (ADR-0472 §1).
+    snapshot_tickets: flui_foundation::IdMint<std::num::NonZeroU64>,
+    /// Pending snapshot tickets for this window, bounded at
+    /// `MAX_PENDING_SNAPSHOTS` (4).
+    pending_snapshots: Vec<snapshot::PendingSnapshotTicket>,
+    /// The frame drawn in full into the window's retained image that its waiting
+    /// snapshots are sent again after (ADR-0472 §2).
+    kept_image: snapshot::KeptImageFrame,
 }
 
 /// What the owner keeps of a frame a raster thread holds, to settle it.
@@ -324,6 +394,14 @@ impl HostSlot {
                 state,
                 SurfaceState::NeedsRestore | SurfaceState::Rejected | SurfaceState::Released
             )
+    }
+
+    /// The ticks the window drew its motion tracks at, in this slot and in
+    /// those it replaced.
+    fn track_ticks(&self, sender: &RasterSender) -> flui_layer::TrackTicks {
+        let status = sender.slot_status(self.slot);
+        self.ticks_before
+            .and(status.map_or_default(|status| status.ticks))
     }
 
     /// Whether the window's pace, rather than its next frame, brings its
@@ -378,8 +456,11 @@ impl RestorePace {
 /// §5).
 ///
 /// A surface its display paces takes the placement's depth: a raster thread
-/// holds one frame rendering and one in its inbox, and the present, which
-/// waits for the display, paces both. A surface its compositor paces takes
+/// holds one frame rendering and one in its inbox, and the display paces both,
+/// by the present, which waits for it, or by the host, which counts the frames on
+/// their way (`SurfaceTarget::frame_sent_notify`) and starts the next once the
+/// swap chain has room for it, as late before its refresh as the frames before
+/// allow (ADR-0514). A surface its compositor paces takes
 /// one frame whatever the placement. The host withholds such a window's next
 /// frame only from the present that arms its frame callback
 /// (`SurfaceTarget::pre_present_notify`) until the compositor answers it, and
@@ -439,40 +520,71 @@ impl Placed {
             redraws,
             retries_sent: 0,
             retries_unadopted: 0,
-            texture_damage: flui_layer::TextureDamageScratch::default(),
-            next_tick: None,
+            texture_damage: flui_layer::RedrawScratch::default(),
             idle_owed: false,
+            program_retry_at: None,
+            programs_attempted_in_turn: false,
+            sender_closed: false,
             owner_turn_owed: false,
         }
     }
 
-    /// Turn the executor and keep the next tick it answers. The tick is cleared first, so a
-    /// turn that panics leaves no past tick to wake the loop for again and again. A turn that
-    /// leaves an idle release owed where none was owes the loop an owner turn, after which the
-    /// loop reads its turn deadline.
+    /// Turn the executor for anything but the tracks of a window's scene.
     fn turn_executor(&mut self) {
-        self.next_tick = None;
-        self.next_tick = self.executor.turn();
+        let _none = self.turn_with(Ticks::None);
+    }
+
+    /// Turn the executor, which draws the `ticks` asked for, and answer what it did. A
+    /// turn that leaves an idle release owed where none was owes the loop an owner turn, after
+    /// which the loop reads its turn deadline.
+    fn turn_with(&mut self, ticks: Ticks) -> StepOutcome {
+        let outcome = self.executor.turn(ticks);
         let owed = self
             .executor
             .inline()
             .is_some_and(|executor| executor.idle_release_at().is_some());
         self.owner_turn_owed |= owed && !self.idle_owed;
         self.idle_owed = owed;
+        outcome
     }
 }
 
 impl RasterHost {
-    /// When the owner turns an inline executor again to draw a moving scene's next tick
-    /// (ADR-0439 §3): the tick on the executor's clock, the run's clock its placement gives
-    /// it. `None` while no track moves, and for a raster thread, which draws its ticks
-    /// itself. The loop wakes for it and the wake's dirty gate counts it, so the frame's turn
-    /// draws the tick ([`Self::before_frame`]).
-    pub(crate) fn track_tick_at(&self) -> Option<Instant> {
-        let tick = self.placed.as_ref()?.next_tick?;
-        let epoch = flui_foundation::MonotonicClock::epoch(&super::run_clock());
-        // A tick past what an instant holds is never due.
-        epoch.checked_add(std::time::Duration::from_nanos(tick.as_nanos()))
+    /// Whether `address`'s window shows a scene whose tracks an inline executor moves in the
+    /// window's frames ([`draw_tracks`](Self::draw_tracks)). Never for a raster thread, which
+    /// draws its ticks itself.
+    pub(super) fn tracks_move(&self, address: PresentationAddress) -> bool {
+        let moves = |placed: &Placed| {
+            let slot = placed.slots.get(&address)?.slot;
+            Some(placed.executor.inline()?.tracks_move(slot))
+        };
+        self.placed.as_ref().and_then(moves).unwrap_or(false)
+    }
+
+    /// Draw the scene `address`'s window shows again as of `at`, the time of the window's frame
+    /// that is running, unless it shows that time already or stands at rest (ADR-0439 §3).
+    pub(super) fn draw_tracks(
+        &mut self,
+        address: PresentationAddress,
+        at: TrackTime,
+    ) -> TracksDrawn {
+        let mut redraw = TracksRedraw::NotDrawn;
+        if self.tracks_move(address)
+            && let Some(placed) = self.placed.as_mut()
+            && let Some(slot) = placed.slots.get(&address).map(|slot| slot.slot)
+        {
+            let (_turned, outcome) = Self::turn_ticks(placed, address, Ticks::InFrame { slot, at });
+            // The turn draws the ticks of this slot alone.
+            if outcome.ticks_presented > 0 {
+                redraw = TracksRedraw::Presented;
+            } else if outcome.ticks > 0 {
+                redraw = TracksRedraw::Unchanged;
+            }
+        }
+        TracksDrawn::InFrame {
+            redraw,
+            moving: self.tracks_move(address),
+        }
     }
 
     /// When an inline executor gives its transient pools back unless a slot
@@ -492,16 +604,48 @@ impl RasterHost {
         self.placed.as_ref()?.executor.inline()?.idle_release_at()
     }
 
-    /// Turn an inline executor whose idle release is due by `now`, which
-    /// gives its transient pools back; nothing before that instant, and
-    /// nothing for a raster thread.
-    pub(crate) fn release_idle(&mut self, now: Instant) {
-        if self.idle_release_at().is_none_or(|at| at > now) {
-            return;
+    /// When a full lifecycle queue should next retry syncing desired fragment
+    /// programs; `None` once synced or once the placed sender is no longer
+    /// `Running`.
+    pub(crate) fn program_retry_at(&self) -> Option<Instant> {
+        if self.programs.is_synced() {
+            return None;
         }
-        if let Some(placed) = self.placed.as_mut() {
+        let placed = self.placed.as_ref()?;
+        if placed.sender_closed
+            || placed.sender.health() != flui_engine::executor::ExecutorHealth::Running
+        {
+            return None;
+        }
+        placed.program_retry_at
+    }
+
+    /// Earliest non-frame owner-turn deadline this host owes: an inline
+    /// executor's idle release, a paced fragment-program sync retry, or the
+    /// windows' snapshots (a pending inline map's poll, the end of a wait for a
+    /// kept image, ADR-0472 §2, §3).
+    pub(crate) fn turn_deadline(&self) -> Option<Instant> {
+        [
+            self.idle_release_at(),
+            self.program_retry_at(),
+            self.snapshot_turn_at(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Turn an inline executor whose idle release is due by `now`, which
+    /// gives its transient pools back, and poll/drain any pending window
+    /// snapshots across all slots (including idle or hidden windows that run
+    /// no frames, ADR-0472 §2, §3).
+    pub(crate) fn release_idle(&mut self, now: Instant) {
+        if self.idle_release_at().is_some_and(|at| at <= now)
+            && let Some(placed) = self.placed.as_mut()
+        {
             placed.turn_executor();
         }
+        self.poll_and_drain_snapshots(now);
     }
 
     /// Whether an idle release became owed since the loop was last asked for
@@ -581,11 +725,14 @@ fn damage_mode() -> DamageMode {
 }
 
 /// Where the desktop loop's executor turns on `host` (ADR-0305 §10): on its
-/// raster thread on the Wayland host, where the two-window run met the
-/// pacing budget, and inline on every other host until a run on it does.
-/// X11 waits for a run on a real X server, since Xvfb has no vsync and an
-/// unmapped window's `Fifo` present may block the one thread every window
-/// shares; the headless host stays inline, as ADR-0305 §10 places it.
+/// raster thread on the Wayland, X11 and Win32 hosts, whose runs the parity row
+/// `frames-drawn-on-a-raster-thread` records, and inline on every other host
+/// until a run on it meets the pacing budget. X11's host and
+/// Win32's start a frame once its swap chain does not hold it back (ADR-0495), so what a
+/// thread takes off the owner there is the encoding and the submission, not a
+/// wait. The headless host stays inline, as ADR-0305 §10 places it, and so does
+/// every host whose development hook draws scenes (`draws_scenes`, ADR-0391 §2):
+/// a scene lent for one call is drawn within it.
 #[cfg_attr(
     all(
         any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
@@ -593,14 +740,27 @@ fn damage_mode() -> DamageMode {
     ),
     expect(dead_code, reason = "only the desktop loop turns a raster thread")
 )]
-pub(crate) fn desktop_placement(host: flui_native::CurrentHost) -> RasterPlacement {
-    #[cfg(target_os = "linux")]
-    if host == flui_native::CurrentHost::Wayland {
-        return RasterPlacement::Threaded;
+pub(crate) fn desktop_placement(
+    host: flui_native::CurrentHost,
+    draws_scenes: bool,
+) -> RasterPlacement {
+    match host {
+        _ if draws_scenes => RasterPlacement::Inline,
+        #[cfg(target_os = "linux")]
+        flui_native::CurrentHost::Wayland | flui_native::CurrentHost::X11 => {
+            RasterPlacement::Threaded
+        }
+        #[cfg(windows)]
+        flui_native::CurrentHost::Windows => RasterPlacement::Threaded,
+        _ => RasterPlacement::Inline,
     }
-    let _ = host;
-    RasterPlacement::Inline
 }
 
 #[cfg(all(test, feature = "testing"))]
+mod gpu_fault_tests;
+#[cfg(all(test, feature = "testing"))]
+mod snapshot_tests;
+#[cfg(all(test, feature = "testing"))]
 pub(super) mod tests;
+#[cfg(all(test, feature = "testing"))]
+mod track_tests;

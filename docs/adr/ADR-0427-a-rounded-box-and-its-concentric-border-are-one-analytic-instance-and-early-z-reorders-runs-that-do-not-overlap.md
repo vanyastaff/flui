@@ -2,10 +2,16 @@
 
 - **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-09
-- **Related:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) (every pipeline
+- **Superseded-by:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)
+  for which clipped runs §3 admits only,
+  [ADR-0510](ADR-0510-the-runs-of-a-segment-have-one-order-and-every-pass-draws-in-it.md)
+  for the order §3 batches the families in and which of its draws take a clipped pipeline only
+- **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (every pipeline
   here is built with the set, none on the frame path),
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
-  (a band's edges go through `fit_ring` like any ring)
+  (a band's edges go through `fit_ring` like any ring),
+  [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
+  (how the runs of a segment are joined)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
@@ -31,7 +37,7 @@ raising the register cost of the common rectangle on tiling mobile GPUs?
 - Paint order is the contract: a reordered draw is exact or it is not reordered.
 - The fragment shader of the most common primitive (a rounded box) keeps its register count: a
   border adds one flat varying and two ALU operations, not a second distance field.
-- No pipeline is compiled on the frame path (ADR-0420): new variants are members of the set.
+- No pipeline is compiled on the frame path (ADR-0456): new variants are members of the set.
 - Every walk the replay adds per frame is bounded, and a warm frame allocates nothing
   (`warm_frame_allocations`).
 - Edges of a band land where a fill at the same coordinate lands (ADR-0425 §4).
@@ -47,7 +53,7 @@ For the shape:
    rectangles from one instance layout.
 3. A border pipeline of its own beside the fill pipeline: a second family breaks every card's run
    in two.
-4. An uber-shader that also evaluates the shadow's `erf_approx` and four elliptical corners:
+4. An uber-shader that also evaluates the shadow's blur ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)) and four elliptical corners:
    one family fewer, but every rectangle pays the shadow's registers, which lowers occupancy on
    tiling GPUs where the rectangle is most of the fragments.
 
@@ -85,10 +91,35 @@ outer shape and the outer shape deflated by `w`. The recorder routes there:
 - a stroked `draw_rrect` with a solid `SrcOver` paint, no dash, circular corners that are all
   rounded or a round join: the outer shape is the rounded box inflated by half the width.
 
-Every other ring keeps its route. Shadows keep their own pipeline (`erf_approx`). A circle or oval
-is a rounded box whose radius is half its side and draws through the same instance, and an
-eccentric `DRRect` with four independent elliptical radii is a light variant beside it; both are
-listed in [`docs/gaps.md`](../gaps.md) until built.
+A box whose corners are not all circular draws through `EllipticalRectInstance`, the light
+variant beside `RectInstance` (`rect_elliptical.wgsl`), so a circular box keeps its one-radius
+field. It carries four independent `(rx, ry)` corners and draws three forms:
+
+- the fill of a solid `SrcOver` `draw_rrect`;
+- a stroked `draw_rrect` whose paint a band would take (solid `SrcOver`, no dash, corners all
+  rounded or a round join): its ink is every point within half the width of the contour,
+  `|d| <= w/2`. The offset of an ellipse is not an ellipse, so no deflated box bounds it, and
+  the field is the Euclidean distance on both sides of the contour: Chatfield's trig-free
+  iteration finds an arc's nearest point, and inside the box beside a narrow corner the distance
+  to the arc's tangent, since a point there can be nearer the arc than any side;
+- a solid `SrcOver` `draw_drrect` that is not the concentric band, when the inner shape provably
+  nests in the outer one (`rrect_strictly_nests`): the outer box's coverage less the inner box's.
+  A border whose inner radii are the outer ones less the width, sides inset by different widths
+  and inner corners of their own all take it. A corner of the hole that a band leaves of the box's
+  may be longer than the hole's side, which cuts the arc (`fitted_hole` in `rings.rs`). A ring that
+  does not nest is the path of their difference, and so is one whose hole has such an arc and is
+  under two device pixels on both axes.
+
+A stroke is the band half its width out of the contour, drawn as a band is (`bandCoverage`), and
+off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart is drawn as a
+path (`band_sides_stay_apart`). A ring is its box's coverage less its hole's,
+each box drawn as `subpixelShape` describes where it is thinner than a pixel. The instance grows to
+148 bytes for the hole's insets and radii and the stroke's width. The stroke of an inverted box,
+and a stroke whose width grid fitting or the cast to `f32` takes to zero, are drawn as paths, as is every other ring and stroke; the stroke of a box with a coordinate that is not
+finite draws nothing, as its fill does. Shadows keep their own pipeline
+([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)).
+A circle or oval is a rounded box whose radius is half its side and draws through the same
+instance; it is listed in [`docs/gaps.md`](../gaps.md) until built.
 
 ### §2 Arcs read the clip table
 
@@ -107,19 +138,22 @@ draw before the other, or past `MAX_REORDERED_RUNS` runs, the segment takes the 
 Shadows are a family whose depth rides in `ShadowInstance`'s second flag word (zero outside
 early-Z), drawn by `shadow_z` from the same shader.
 
-A clipped run is admitted when no coverage mask is needed: its clip chain is a pixel-exact
-rectangle its instances' scissors hold, or one intersecting rounded link its instances'
-`clip_id` names. Compact rounded and glyph
-instances carry `clip_id` and their scissor, packed as four `u16` attachment texels, which the
-vertex shader applies by clamping the quad; a segment with a clip table draws them with the
-clipped Z variants, and an unclipped segment keeps the unclipped ones, so the common case pays no
-clip arithmetic.
+A clipped run is admitted when its scissor or its slot is the clip
+([ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)):
+its chain is rectangles on whole pixels its instances' scissors hold, with at most one rounded
+shape among them, which its instances' `clip_id` names. A clip table entry carries both semi-axes of
+each corner (`ClipSlot`), so the table names any rounded rectangle with positive area up to 2^62
+across, circular or elliptical. A box without area installs no entry, and its segment takes the ordered
+path. Compact rounded and glyph instances carry `clip_id` and their scissor, packed as
+four `u16` attachment texels, which the vertex shader applies by clamping the quad; a segment
+with a clip table draws them with the clipped Z variants, and an unclipped segment keeps the
+unclipped ones, so the common case pays no clip arithmetic.
 
 ### §4 A stroke's miter limit is the paint's
 
-`Paint::stroke_miter_limit` (default 4.0, the Flutter and SVG default) reaches Lyon's
-`StrokeOptions::with_miter_limit`, clamped to Lyon's floor of 1.0; a non-finite value is the
-default.
+`Paint::stroke_miter_limit` (default 4.0, the Flutter and SVG default) reaches Lyon with SVG's
+meaning, as ADR-0455 §3 states: a limit of 1 or less bevels every join and a non-finite limit
+fails the stroke.
 
 ### Consequences
 
@@ -127,10 +161,14 @@ default.
 - Good, because a rounded rectangle's shader gains one flat varying; the shadow's registers stay
   in the shadow pipeline.
 - Bad, because `RectInstance` grows by 4 bytes on every rectangle, compact rounded instances by
-  16 and compact glyph instances by 12.
+  16 and compact glyph instances by 12, and an elliptical fill carries the 52 bytes of a ring
+  and a stroke it does not use.
+- Bad, because a fragment in an elliptical corner's radius box, or inside the box level with
+  one, runs three steps of the nearest-point iteration for each such corner, in the clip table's
+  elliptical field too.
 - Bad, because a segment with more than `MAX_REORDERED_RUNS` translucent runs, or whose overlaps
   make two families each draw before the other, still draws run by run.
-- Bad, because a segment holds at most 63 distinct clips (`MAX_SEGMENT_CLIPS`), so 100 cards
+- Bad, because a segment holds at most 159 distinct clips (`MAX_SEGMENT_CLIPS`), so 200 cards
   that each clip their content span two segments and draw in up to eight calls.
 - Neutral, because the scan is quadratic in runs up to its bound; a grid replaces it if a scene
   shows the bound in a profile.
@@ -148,6 +186,28 @@ default.
 - `concentric_borders_match_the_area_oracle` (`crates/flui-engine/src/tests/aa_oracle.rs`)
   compares concentric bands, circular corners, under a rotation and a non-uniform scale, against
   the 8x8 supersampled oracle.
+- `crates/flui-engine/src/tests/elliptical_stroke_readback.rs` reads back a stroke
+  (`an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour`), a border
+  (`an_elliptical_border_is_the_outer_box_less_the_inner_one`) and a ring with unequal sides and
+  corners (`a_ring_with_unequal_sides_and_corners_is_the_outer_box_less_the_inner_one`) of a box
+  with four independent corners, one square, at four pixel phases, upright, under a non-uniform
+  grid scale, turned and turned under a non-uniform scale, against the exact contour in `f64`,
+  and the same hard-edged (`a_hard_edged_stroke_and_ring_cover_the_pixels_whose_centres_are_ink`),
+  under a scissor and a rounded clip (`a_clipped_elliptical_stroke_covers_the_clip_less_the_rest`,
+  `a_clipped_elliptical_ring_covers_the_clip_less_the_rest`), and one, two and 0.4 device pixels
+  wide on the grid (`thin_elliptical_borders_land_where_the_grid_fits_their_edges`);
+  `an_elliptical_fill_covers_its_box`, `an_elliptical_clip_cuts_at_its_box`,
+  `an_elliptical_gradient_fill_covers_its_box` and
+  `an_eccentric_stroke_covers_the_points_within_half_its_width_of_the_contour` read the corner
+  field back through the fill, the clip, a gradient and a stroke, on corners up to 31:1;
+  `elliptical_strokes_and_nested_rings_draw_as_one_instance` and
+  `draws_an_elliptical_instance_cannot_draw_keep_their_routes` hold which strokes and rings are
+  one instance and which a path.
+- `several_rounded_clips_in_a_frame_cut_at_their_own_corners`
+  (`crates/flui-engine/src/painter/tests/rounded_clip.rs`) reads back three clipped cards a frame
+  against their contours and counts the masks: none for a rounded rectangle the table names,
+  one a card for any other; `a_rounded_clip_installs_the_slot_of_its_shape`
+  (`crates/flui-engine/src/record/state_stack.rs`) holds which shapes those are.
 - `arc_reads_its_rounded_clip_from_the_table` (`crates/flui-engine/src/painter/tests.rs`) holds
   §2. §4 gets a stroke readback of a sharp join under a limit below its miter ratio when it is
   built ([`docs/gaps.md`](../gaps.md)).

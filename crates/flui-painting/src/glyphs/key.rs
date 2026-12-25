@@ -132,8 +132,13 @@ impl SubpixelBin {
 /// Synthetic styling applied at raster time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Synthesis {
-    /// Synthetic bold (painting ARCHITECTURE, mapping decision 10).
-    pub embolden: bool,
+    /// The weight synthetic bold adds to the face's own, in OpenType weight
+    /// units (`usWeightClass`); `0` draws the outline as the face has it.
+    /// The outline grows by the fake-bold width scaled by this over
+    /// [`Self::FULL_EMBOLDEN_WEIGHT`] (painting ARCHITECTURE, mapping
+    /// decision 10). Past [`Self::MAX_EMBOLDEN_WEIGHT`] a key is not
+    /// rasterized.
+    pub embolden_weight: u16,
     /// Synthetic oblique angle in whole degrees; `0` for none. A key skewed
     /// past [`Self::MAX_SKEW_DEGREES`] either way is not rasterized.
     pub skew_degrees: i8,
@@ -144,6 +149,58 @@ impl Synthesis {
     /// grows without bound, and so would the bitmap; cosmic-text's fake
     /// italic is 14°.
     pub const MAX_SKEW_DEGREES: u8 = 45;
+
+    /// The lightest weight a face is emboldened to: OpenType's SemiBold, the
+    /// CSS bold threshold (`font-weight` 600).
+    pub const BOLD_THRESHOLD: f32 = 600.0;
+
+    /// The added weight that grows an outline by the whole fake-bold width:
+    /// Regular (400) drawn as Bold (700).
+    pub const FULL_EMBOLDEN_WEIGHT: u16 = 300;
+
+    /// The most weight synthesis adds: a Thin (100) face drawn as Black
+    /// (900) stops at twice the Bold growth, past which counters fill in.
+    pub const MAX_EMBOLDEN_WEIGHT: u16 = 2 * Self::FULL_EMBOLDEN_WEIGHT;
+
+    /// The weight to add to a face of weight `face` that has no `wght` axis
+    /// when the style asks for `requested`: the difference, rounded and
+    /// capped at [`Self::MAX_EMBOLDEN_WEIGHT`], when `requested` is at least
+    /// [`Self::BOLD_THRESHOLD`] and at least 100 above the face; `0`
+    /// otherwise, and for a weight that is not finite.
+    #[must_use]
+    pub fn embolden_weight_for(requested: f32, face: f32) -> u16 {
+        let added = requested - face;
+        if !(requested >= Self::BOLD_THRESHOLD && added >= 100.0) {
+            return 0;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 100..=MAX_EMBOLDEN_WEIGHT, which u16 holds"
+        )]
+        let added = added.round().min(f32::from(Self::MAX_EMBOLDEN_WEIGHT)) as u16;
+        added
+    }
+
+    /// The share of the fake-bold width this synthesis grows an outline by:
+    /// `embolden_weight / FULL_EMBOLDEN_WEIGHT`, `0.0` for none.
+    #[must_use]
+    pub fn embolden_scale(self) -> f32 {
+        f32::from(self.embolden_weight) / f32::from(Self::FULL_EMBOLDEN_WEIGHT)
+    }
+
+    /// The total outline growth this synthesis draws at `size` px: the
+    /// fake-bold width times [`Self::embolden_scale`]. The width is
+    /// `size * ratio`, the ratio interpolated linearly from 1/24 at 9 px to
+    /// 1/32 at 36 px and clamped outside (painting ARCHITECTURE, mapping
+    /// decision 10), so it is at most `size / 24` at any size.
+    #[must_use]
+    pub fn embolden_width(self, size: f32) -> f32 {
+        const KEYS: [f32; 2] = [9.0, 36.0];
+        const RATIOS: [f32; 2] = [1.0 / 24.0, 1.0 / 32.0];
+        let t = ((size - KEYS[0]) / (KEYS[1] - KEYS[0])).clamp(0.0, 1.0);
+        size * (t * (RATIOS[1] - RATIOS[0]) + RATIOS[0]) * self.embolden_scale()
+    }
 }
 
 /// Identifies one rasterized bitmap (ADR-0416 §5). Names no shaper and no
@@ -161,17 +218,51 @@ pub struct GlyphKey {
     x_bin: SubpixelBin,
     hinted: bool,
     msdf: bool,
+    subpixels: bool,
     synthesis: Synthesis,
     foreground: Option<[u8; 4]>,
 }
 
 impl GlyphKey {
-    /// Hinted, default instance, no synthesis. `size` is in device pixels and
-    /// kept exactly (bit equality); `-0.0` is stored as `0.0`.
+    /// The step a key's size is rounded to, in device pixels.
+    ///
+    /// A size animated through layout (a font size that grows each frame)
+    /// asks for a new size every frame; rounded to this step, it asks for
+    /// one bitmap per step it passes instead. A grid glyph is a hinted mask
+    /// drawn at whole texels, so the bitmap is not scaled to the exact size
+    /// (that would resample the hinting away): the step is fine enough that
+    /// the rounded size is within an eighth of a pixel of the exact one, so
+    /// a glyph an em wide draws at most an eighth of a pixel larger or
+    /// smaller, half the quarter-pixel [`SubpixelBin`] placement already
+    /// rounds to. The pen positions come from the exact size. FreeType takes
+    /// a character size in 26.6 fixed point, a 1/64 px step. The canonical
+    /// distance field size (48) is a multiple of the step and keeps its
+    /// value.
+    pub const SIZE_STEP: f32 = 0.25;
+
+    /// The size a key made with `size` holds: the nearest multiple of
+    /// [`Self::SIZE_STEP`], a half step rounded away from zero.
+    ///
+    /// A size under half a step, of either sign, rounds to `0.0`, which the
+    /// rasterizer refuses, so a glyph that small draws nothing, as one keyed
+    /// at its exact size inked nothing visible. A negative size from half a
+    /// step down stays negative and is refused too. `-0.0` is held as
+    /// `0.0`, and a size that is not finite is kept as given.
+    #[must_use]
+    pub fn rounded_size(size: f32) -> f32 {
+        if size.is_finite() {
+            // `-0.0 + 0.0` is `+0.0`; every other value is unchanged.
+            (size / Self::SIZE_STEP).round() * Self::SIZE_STEP + 0.0
+        } else {
+            size
+        }
+    }
+
+    /// Hinted, default instance, no synthesis. `size` is in device pixels,
+    /// held as [`Self::rounded_size`] gives it.
     #[must_use]
     pub fn new(face: FaceKey, glyph_id: u16, size: f32, x_bin: SubpixelBin) -> Self {
-        // `-0.0 + 0.0` is `+0.0`; every other value is unchanged.
-        let size = size + 0.0;
+        let size = Self::rounded_size(size);
         Self {
             face,
             glyph_id,
@@ -180,8 +271,9 @@ impl GlyphKey {
             x_bin,
             hinted: true,
             msdf: false,
+            subpixels: false,
             synthesis: Synthesis {
-                embolden: false,
+                embolden_weight: 0,
                 skew_degrees: 0,
             },
             foreground: None,
@@ -209,19 +301,33 @@ impl GlyphKey {
         self.msdf = msdf;
         if msdf {
             self.x_bin = SubpixelBin::Zero;
+            self.subpixels = false;
         }
         self
     }
 
-    /// Sets the caller foreground RGBA colour for `COLR` glyphs that reference
-    /// `CPAL` index `0xFFFF` (foreground).
+    /// Requests a coverage mask of the three stripes of an LCD pixel
+    /// ([`GlyphContent::Subpixel`]) in place of one of the whole pixel. A
+    /// distance field has none, and a colour glyph draws as it would.
+    ///
+    /// [`GlyphContent::Subpixel`]: super::GlyphContent::Subpixel
+    #[must_use]
+    pub const fn with_subpixels(mut self, subpixels: bool) -> Self {
+        self.subpixels = subpixels && !self.msdf;
+        self
+    }
+
+    /// Sets the caller foreground RGBA colour of a colour glyph: what a
+    /// `COLR` paint of `CPAL` index `0xFFFF` and an `SVG ` glyph's
+    /// `currentColor` draw in.
     #[must_use]
     pub const fn with_foreground(mut self, rgba: [u8; 4]) -> Self {
         self.foreground = Some(rgba);
         self
     }
 
-    /// The caller foreground RGBA colour for `COLR` `0xFFFF` lookups, if set.
+    /// The caller foreground RGBA colour a colour glyph's `COLR` `0xFFFF`
+    /// and `SVG ` `currentColor` read, if set.
     #[must_use]
     pub const fn foreground(self) -> Option<[u8; 4]> {
         self.foreground
@@ -239,7 +345,8 @@ impl GlyphKey {
         self.glyph_id
     }
 
-    /// The size in device pixels.
+    /// The size in device pixels the bitmap is drawn at: the size the key was
+    /// made with, rounded to [`Self::SIZE_STEP`].
     #[must_use]
     pub const fn size(self) -> f32 {
         f32::from_bits(self.size_bits)
@@ -267,6 +374,12 @@ impl GlyphKey {
     #[must_use]
     pub const fn msdf(self) -> bool {
         self.msdf
+    }
+
+    /// Whether the key requests the coverage of a pixel's three stripes.
+    #[must_use]
+    pub const fn subpixels(self) -> bool {
+        self.subpixels
     }
 
     /// The synthetic styling.

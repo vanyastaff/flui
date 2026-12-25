@@ -10,22 +10,31 @@
 //! # What a span counts
 //!
 //! A frame is one the window presented. Its frame time is the owner thread's work on it: its
-//! segment, from the start of build to the end of paint (compositing and freezing the scene
+//! segment, from the start of build to the end of paint (freezing the scene
 //! included). The submit is not part of it: the instant the telemetry takes after the submit
-//! includes the wait for the next vsync on a backend whose present blocks (wgpu's Fifo on
-//! Vulkan and Wayland), and no instant separates that wait from the encoding and raster before
+//! includes the wait for the next vsync where the present blocks (a full `Fifo` swap chain whose
+//! host did not wait for room), and no instant separates that wait from the encoding and raster before
 //! it. So a frame time is comparable across backends and holds no vsync wait, and raster work,
 //! on the owner thread inside the submit or on a raster thread after the hand-off, is not
 //! counted; the `submit` phase of a worst frame reports the submit's span, vsync wait included.
 //!
-//! Each frame is judged against the refresh period of the display the window is on when the
-//! frame is taken, right after it is presented. A frame whose work exceeds one period missed
+//! A window whose motion tracks move while nothing else in it changes draws the scene it shows
+//! again at each tick of theirs (ADR-0439 §3), on a raster thread or, with an inline executor,
+//! on this one. That is no frame of the owner's: it builds, lays out and paints nothing, so there
+//! is no segment to time and nothing here judges it. The report counts these ticks apart, those
+//! shown and those passed over, where the host counts them
+//! ([`RuntimeHostServices::with_track_ticks`](crate::ui_runtime::RuntimeHostServices::with_track_ticks)).
+//!
+//! Each frame is judged against the time to the window's next one as the frame is taken, right
+//! after it is presented: the refresh period of the display the window is on, or several of them
+//! where the host shows a frame for more than one (ADR-0518). A frame whose work exceeds one period missed
 //! its present deadline and is dropped; a dropped frame whose work also exceeds
 //! `jank_multiplier` periods is janky too, so `janky` counts the hitches among the dropped
 //! frames and a budget on `dropped` holds them. A frame taken while the period was unknown
 //! leaves both counts unjudged (`None`) for the span. The report's `refresh_period_ms` is the
 //! period every frame was judged against, or `None` once frames were judged against different
-//! ones (the window moved to another display) or one had none; a span with no frame reports
+//! ones (the window moved to another display, the machine began to save energy) or one had none; a
+//! span with no frame reports
 //! the period at its stop.
 //!
 //! A span keeps the frame times of its last [`MAX_SAMPLES`] frames, the slowest
@@ -40,51 +49,59 @@
 //! (ADR-0347): from its routing to the showing, split into the wait for the frame's start, the
 //! frame's build, layout and paint, and the submit to the showing. The report usually comes with
 //! a later frame's request: a frame taken before it counts when it arrives
-//! ([`PerfSampling::shown`]), and one already shown when taken counts then, so each counts once.
+//! ([`UiRuntime::sample_agent_shown`]), and one already shown when taken counts then, so each counts once.
 //! A frame shown after `perf.stop` is not counted, nor one no host reports, so a host whose
-//! windows report no presentation reports `input_to_present` as `None`. The last
+//! windows report no presentation reports `input_to_present` as `None`. A window whose
+//! `WindowCapabilities::reports_presentation` is `Emulated` (X11 under a compositing manager)
+//! names the frame's copy for the compositor, one pass before the showing. The last
 //! [`MAX_LATENCIES`] inputs are kept, and a span waits on the showing of its last
 //! [`MAX_AWAITING_SHOWN`] frames with input.
 //!
+//! # What a view cost
+//!
+//! A span also counts what each view built, why and for how long, unless it was asked for no
+//! views ([`view_costs`]). It counts from `perf.start` to `perf.stop`, in the frames the window
+//! presented and in those it did not: a build is work whether or not a frame shows it.
+//!
 //! # Whose a span is
 //!
-//! A span is its caller's: the input lease the call was asked through ([`LeaseId`], minted
-//! for one holder and never reused by the window), which over the wire is one connection's (a
-//! connection holds one lease per window, ADR-0400 §2). `perf.start` and `perf.stop` asked
-//! through no lease are refused `invalid_argument`, so no two callers share a span. A window
-//! keeps one span per caller, at most [`MAX_SPANS`]: measuring only reads, so one caller's span
-//! never refuses another's start, and a development tool that measures beside the driver
-//! leaves the driver's span alone. A caller's span goes when its lease is released, at the
-//! drain that releases what the lease holds
-//! ([`DevAgentSlot::take_released`](super::agent::DevAgentSlot::take_released)), so a
-//! connection that ends without `perf.stop` leaves nothing behind.
+//! A span is a hold of the lease the call was asked through (ADR-0421 §1): the lease's
+//! [`ObserverHolds`](super::agent_lease::ObserverHolds) keep at most one, so a window keeps at
+//! most one span per lease, eight at most with its driver and seven observers. Measuring only
+//! reads: one lease's span never refuses another's start, and a development tool that measures
+//! beside the driver leaves the driver's span alone. A span goes with its lease, in the owner
+//! turn that ends it, so a connection that ends without `perf.stop` leaves nothing behind.
 //!
 //! # Edges
 //!
-//! - `perf.start` while the caller's own span runs is refused `invalid_argument`, and the
-//!   span keeps its frames; with [`MAX_SPANS`] spans running it is refused `busy`.
-//! - `perf.stop` from a caller with no span running is refused `invalid_argument`; the other
-//!   callers' spans run on.
+//! - `perf.start` while the lease's own span runs is refused `invalid_argument`, and the span
+//!   keeps its frames.
+//! - `perf.stop` through a lease with no span running is refused `invalid_argument`; the other
+//!   leases' spans run on.
 //! - A window that closes between the two drops its spans with it; `perf.stop` answers `gone`,
 //!   as every call on a closed window does.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use flui_foundation::{FrameEpoch, PresentationId};
+use flui_foundation::{FrameEpoch, PresentationAddress, PresentationId};
+use flui_layer::TrackTicks;
 use flui_protocol::method;
 use flui_protocol::perf::{
     Distribution, FramePhase, FrameSample, Latency, PerfReport, PerfStartParams, PhaseTime,
+    TickCount,
 };
 use flui_protocol::session::{Empty, WindowParams};
 use flui_scheduler::{FrameId, FrameSnapshot, PresentOutcome};
-use flui_view::__runtime::LeaseId;
 use web_time::Duration;
+
+mod view_costs;
 
 use super::UiRuntime;
 use super::agent::AgentError;
+use super::agent_lease::hold;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::presentation::PresentationState;
+use view_costs::ViewCosts;
 
 /// How many frame times a span keeps for its percentiles: a minute at 60 Hz.
 pub(super) const MAX_SAMPLES: usize = 3600;
@@ -101,23 +118,12 @@ pub(super) const MAX_LATENCIES: usize = 1024;
 /// report will name.
 pub(super) const MAX_AWAITING_SHOWN: usize = 16;
 
-/// How many spans a window keeps at once, one per caller: twice the connections the agent's
-/// service admits by default, with room for callers in the process. Each holds about 60 KiB.
-pub(super) const MAX_SPANS: usize = 8;
-
 /// How many slowest frames a span reports when `worst` is absent.
 const DEFAULT_WORST: usize = 5;
 
 /// The refresh periods of work that make a dropped frame janky when `jank_multiplier` is
 /// absent: JankStats' default.
 const DEFAULT_JANK_MULTIPLIER: f64 = 2.0;
-
-/// A window agent's frame sampling: the spans `perf.start` began, one per caller. Owner thread
-/// only.
-#[derive(Debug, Default)]
-pub(crate) struct PerfSampling {
-    spans: RefCell<Vec<PerfSpan>>,
-}
 
 /// One slow frame, as the report names it.
 #[derive(Debug, Clone, Copy)]
@@ -157,11 +163,9 @@ impl PeriodsSeen {
     }
 }
 
-/// The frames of one caller's span between `perf.start` and `perf.stop`.
+/// The frames of one lease's span between `perf.start` and `perf.stop`.
 #[derive(Debug)]
 pub(super) struct PerfSpan {
-    /// Whose it is: only this caller stops it, and its release ends it.
-    caller: LeaseId,
     /// The last snapshot taken; the next pull starts after it.
     cursor: Option<FrameId>,
     jank_multiplier: f64,
@@ -181,6 +185,11 @@ pub(super) struct PerfSpan {
     awaiting_shown: VecDeque<FrameEpoch>,
     /// The latencies of the last [`MAX_LATENCIES`] inputs counted, oldest first.
     inputs: VecDeque<InputLatency>,
+    /// What each view built since the span began; `None` for a span that reports none.
+    pub(super) views: Option<ViewCosts>,
+    /// The host's count of the ticks of the window's motion tracks as the span began: none for a
+    /// window that had no slot yet.
+    ticks: TrackTicks,
 }
 
 /// One input's latency and its phases, in milliseconds.
@@ -214,26 +223,11 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-/// The refresh period of the display `presentation` is on, when known.
-fn refresh_period(presentation: &PresentationState) -> Option<Duration> {
-    presentation
-        .window_display
-        .get()
-        .and_then(|display| display.refresh_period)
-        .map(flui_platform::RefreshPeriod::get)
-}
-
 impl PerfSpan {
-    /// `caller`'s span keeping `worst_kept` slowest frames, judging jank at `jank_multiplier`
+    /// A span keeping `worst_kept` slowest frames, judging jank at `jank_multiplier`
     /// periods, taking the frames recorded after `cursor`.
-    pub(super) fn new(
-        caller: LeaseId,
-        cursor: Option<FrameId>,
-        jank_multiplier: f64,
-        worst_kept: usize,
-    ) -> Self {
+    pub(super) fn new(cursor: Option<FrameId>, jank_multiplier: f64, worst_kept: usize) -> Self {
         Self {
-            caller,
             cursor,
             jank_multiplier,
             worst_kept,
@@ -246,18 +240,20 @@ impl PerfSpan {
             periods: PeriodsSeen::NoFrame,
             awaiting_shown: VecDeque::new(),
             inputs: VecDeque::with_capacity(MAX_LATENCIES),
+            views: None,
+            ticks: TrackTicks::default(),
         }
     }
 
-    /// Takes the frames `presentation` presented since the cursor, judged against its
-    /// display's period now.
+    /// Takes the frames `presentation` presented since the cursor, judged against the interval of
+    /// its frames now.
     pub(super) fn pull(&mut self, presentation: &PresentationState) {
         let snapshots = presentation.clock().frames_since(self.cursor);
         let Some(last) = snapshots.last() else {
             return;
         };
         self.cursor = Some(last.frame_id);
-        let period = refresh_period(presentation);
+        let period = presentation.pace.interval();
         for snapshot in snapshots
             .iter()
             .filter(|snapshot| snapshot.present_outcome == PresentOutcome::Presented)
@@ -323,7 +319,7 @@ impl PerfSpan {
         }
     }
 
-    /// The report over the span, with `period_now` the display's period at the stop.
+    /// The report over the span, with `period_now` the interval of the window's frames at the stop.
     pub(super) fn report(&self, period_now: Option<Duration>) -> PerfReport {
         let mut sorted: Vec<f64> = self.times.iter().copied().collect();
         sorted.sort_by(f64::total_cmp);
@@ -351,7 +347,17 @@ impl PerfSpan {
             .iter()
             .map(frame_sample)
             .collect::<Vec<FrameSample>>();
+        if let Some(views) = &self.views {
+            report.views = views.report();
+        }
         report
+    }
+
+    /// The ticks of the window's motion tracks over the span, `now` being the host's count at
+    /// its end.
+    fn ticks(&self, now: Option<TrackTicks>) -> Option<TickCount> {
+        let ticks = now?.since(self.ticks);
+        Some(TickCount::new(ticks.shown, ticks.passed_over))
     }
 }
 
@@ -419,149 +425,102 @@ fn frame_sample(frame: &SlowFrame) -> FrameSample {
     ])
 }
 
-impl PerfSampling {
-    /// How many spans run.
-    #[cfg(test)]
-    pub(super) fn running(&self) -> usize {
-        self.spans.borrow().len()
+/// A span from what `presentation` recorded so far, with `params`' options.
+fn start_span(
+    presentation: &PresentationState,
+    params: &PerfStartParams,
+) -> Result<PerfSpan, AgentError> {
+    let jank_multiplier = params.jank_multiplier.unwrap_or(DEFAULT_JANK_MULTIPLIER);
+    if !(jank_multiplier.is_finite() && jank_multiplier >= 1.0) {
+        return Err(AgentError::InvalidArgument {
+            reason: "jank_multiplier is a finite number of refresh periods, at least 1",
+        });
     }
-
-    /// Takes the frames `presentation` presented since each running span's last pull.
-    pub(super) fn after_frame(&self, presentation: &PresentationState) {
-        for span in self.spans.borrow_mut().iter_mut() {
-            span.pull(presentation);
-        }
-    }
-
-    /// The platform reported `snapshot` shown: each running span that took it already counts its
-    /// inputs.
-    pub(super) fn shown(&self, snapshot: &FrameSnapshot) {
-        for span in self.spans.borrow_mut().iter_mut() {
-            span.shown(snapshot);
-        }
-    }
-
-    /// Lets go the spans `released` started: their callers have gone.
-    pub(super) fn forget(&self, released: &[LeaseId]) {
-        self.spans
-            .borrow_mut()
-            .retain(|span| !released.contains(&span.caller));
-    }
-
-    /// Starts `caller`'s span, from what `presentation` recorded so far.
-    fn start(
-        &self,
-        presentation: &PresentationState,
-        caller: LeaseId,
-        params: &PerfStartParams,
-    ) -> Result<(), AgentError> {
-        let jank_multiplier = params.jank_multiplier.unwrap_or(DEFAULT_JANK_MULTIPLIER);
-        if !(jank_multiplier.is_finite() && jank_multiplier >= 1.0) {
-            return Err(AgentError::InvalidArgument {
-                reason: "jank_multiplier is a finite number of refresh periods, at least 1",
-            });
-        }
-        let worst_kept = params
-            .worst
-            .map_or(DEFAULT_WORST, |worst| {
-                usize::try_from(worst).unwrap_or(MAX_WORST)
-            })
-            .min(MAX_WORST);
-        let mut spans = self.spans.borrow_mut();
-        if spans.iter().any(|span| span.caller == caller) {
-            return Err(AgentError::InvalidArgument {
-                reason: "this caller's perf span already runs on this window; its perf.stop ends it",
-            });
-        }
-        if spans.len() == MAX_SPANS {
-            return Err(AgentError::TooManyPerfSpans);
-        }
-        let cursor = presentation
-            .clock()
-            .frames_since(None)
-            .last()
-            .map(|snapshot| snapshot.frame_id);
-        spans.push(PerfSpan::new(caller, cursor, jank_multiplier, worst_kept));
-        Ok(())
-    }
-
-    /// Ends `caller`'s span and reports it, its last frames taken first.
-    fn stop(
-        &self,
-        presentation: &PresentationState,
-        caller: LeaseId,
-    ) -> Result<PerfReport, AgentError> {
-        let mut spans = self.spans.borrow_mut();
-        let Some(at) = spans.iter().position(|span| span.caller == caller) else {
-            return Err(AgentError::InvalidArgument {
-                reason: "this caller has no perf span on this window; perf.start begins one",
-            });
-        };
-        let mut span = spans.swap_remove(at);
-        span.pull(presentation);
-        Ok(span.report(refresh_period(presentation)))
-    }
-}
-
-/// What `perf.start` or `perf.stop` asked through no lease answers: a span is its caller's,
-/// and the lease is the caller.
-fn unleased() -> AgentError {
-    AgentError::InvalidArgument {
-        reason: "perf.start and perf.stop are asked through an input lease, whose span it is",
-    }
+    let worst_kept = params
+        .worst
+        .map_or(DEFAULT_WORST, |worst| {
+            usize::try_from(worst).unwrap_or(MAX_WORST)
+        })
+        .min(MAX_WORST);
+    let cursor = presentation
+        .clock()
+        .frames_since(None)
+        .last()
+        .map(|snapshot| snapshot.frame_id);
+    let mut span = PerfSpan::new(cursor, jank_multiplier, worst_kept);
+    span.views = ViewCosts::start(presentation, params.views);
+    Ok(span)
 }
 
 impl UiRuntime {
-    /// A frame has passed: every window agent's running perf spans take the frames presented
-    /// since their last pull.
+    /// The host's count of the ticks of `presentation`'s motion tracks.
+    fn track_ticks(&self, presentation: &PresentationState) -> Option<TrackTicks> {
+        let address = PresentationAddress {
+            ui_runtime_id: self.id(),
+            presentation_id: presentation.id(),
+        };
+        self.track_ticks.as_ref().and_then(|ticks| ticks(address))
+    }
+
+    /// A frame has passed: the span of every lease of every window takes the frames presented
+    /// since its last pull.
     pub(super) fn sample_agent_perf(&self) {
         for presentation in self.presentations.iter() {
-            if let Some(slot) = &*presentation.dev_agent.borrow() {
-                slot.perf.after_frame(presentation);
-            }
+            Self::with_leases(presentation, |leases| {
+                for span in leases.spans_mut() {
+                    span.pull(presentation);
+                }
+            });
         }
     }
 
-    /// The platform reported `frame` of `presentation` shown: its window agent's running perf
-    /// spans that took the frame count its inputs.
+    /// The platform reported `frame` of `presentation` shown: the span of each of its leases
+    /// that took the frame counts its inputs.
     pub(super) fn sample_agent_shown(&self, presentation: PresentationId, frame: &FrameSnapshot) {
         let Some(presentation) = self.presentations.get(presentation) else {
             return;
         };
-        if let Some(slot) = &*presentation.dev_agent.borrow() {
-            slot.perf.shown(frame);
-        }
+        Self::with_leases(presentation, |leases| {
+            for span in leases.spans_mut() {
+                span.shown(frame);
+            }
+        });
     }
 }
 
 impl Serve for method::PerfStart {
-    /// Begins keeping the window's presented frames for the caller (module docs, "Edges").
-    fn serve(ctx: &mut ServeContext<'_, Empty>, params: PerfStartParams) -> Answer<Empty> {
-        let slot = ctx.state.dev_agent.borrow();
-        let Some(slot) = slot.as_ref() else {
-            return Answer::Now(Err(AgentError::PresentationGone));
-        };
-        let Some(caller) = ctx.lease else {
-            return Answer::Now(Err(unleased()));
-        };
-        Answer::Now(
-            slot.perf
-                .start(ctx.state, caller, &params)
-                .map(|()| Empty::default()),
-        )
+    type Hold = hold::Span;
+
+    /// Begins keeping the window's presented frames for the call's lease (module docs, "Edges").
+    fn serve(
+        ctx: &mut ServeContext<'_, Empty, hold::Span>,
+        params: PerfStartParams,
+    ) -> Answer<Empty> {
+        let ticks = ctx.runtime.track_ticks(ctx.state);
+        let started = ctx.held.start(|| {
+            let mut span = start_span(ctx.state, &params)?;
+            span.ticks = ticks.unwrap_or_default();
+            Ok(span)
+        });
+        Answer::Now(started.map(|()| Empty::default()))
     }
 }
 
 impl Serve for method::PerfStop {
-    /// Ends the caller's span and reports its frames (module docs).
-    fn serve(ctx: &mut ServeContext<'_, PerfReport>, _: WindowParams) -> Answer<PerfReport> {
-        let slot = ctx.state.dev_agent.borrow();
-        let Some(slot) = slot.as_ref() else {
-            return Answer::Now(Err(AgentError::PresentationGone));
+    type Hold = hold::Span;
+
+    /// Ends the lease's span and reports its frames (module docs).
+    fn serve(
+        ctx: &mut ServeContext<'_, PerfReport, hold::Span>,
+        _: WindowParams,
+    ) -> Answer<PerfReport> {
+        let mut span = match ctx.held.take() {
+            Ok(span) => span,
+            Err(error) => return Answer::Now(Err(error)),
         };
-        let Some(caller) = ctx.lease else {
-            return Answer::Now(Err(unleased()));
-        };
-        Answer::Now(slot.perf.stop(ctx.state, caller))
+        span.pull(ctx.state);
+        let mut report = span.report(ctx.state.pace.interval());
+        report.track_ticks = span.ticks(ctx.runtime.track_ticks(ctx.state));
+        Answer::Now(Ok(report))
     }
 }

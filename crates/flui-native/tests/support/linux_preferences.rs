@@ -16,10 +16,34 @@ pub mod linux {
         atomic::{AtomicBool, AtomicU32, Ordering},
     };
 
+    const APPEARANCE: &str = "org.freedesktop.appearance";
+    const GNOME: &str = "org.gnome.desktop.interface";
+    const GNOME_A11Y: &str = "org.gnome.desktop.a11y.interface";
+
+    /// What a portal's `ReadAll` answers: the settings of each namespace.
+    type Answer = std::collections::HashMap<String, Keys>;
+    type Keys = std::collections::HashMap<String, zbus::OwnedVariant>;
+
+    /// The answer to a read of `namespaces` by a portal that has `settings`.
+    fn answer(
+        namespaces: &[String],
+        settings: impl IntoIterator<Item = (&'static str, &'static str, zbus::OwnedVariant)>,
+    ) -> Answer {
+        let mut answer = Answer::new();
+        for (namespace, key, value) in settings {
+            if namespaces.iter().any(|asked| asked == namespace) {
+                answer
+                    .entry(namespace.to_owned())
+                    .or_default()
+                    .insert(key.to_owned(), value);
+            }
+        }
+        answer
+    }
+
     #[derive(Debug, zbus::DBusError)]
     #[zbus(prefix = "org.freedesktop.portal.Error")]
     enum SettingsError {
-        NotFound(String),
         Failed(String),
     }
 
@@ -39,72 +63,66 @@ pub mod linux {
 
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
     impl Settings {
-        fn read_one(
-            &self,
-            namespace: &str,
-            key: &str,
-        ) -> Result<zbus::OwnedVariant, SettingsError> {
+        fn read_all(&self, namespaces: Vec<String>) -> Result<Answer, SettingsError> {
             if self.state.failing.load(Ordering::SeqCst) {
-                if namespace == "org.freedesktop.appearance" && key == "reduced-motion" {
-                    self.state.failed.notify_one();
-                }
+                self.state.failed.notify_one();
                 return Err(SettingsError::Failed("temporary backend failure".into()));
             }
-            if self.absent {
-                return Err(SettingsError::NotFound("unsupported setting".into()));
-            }
-            if !self.gnome && namespace == "org.freedesktop.appearance" && key == "reduced-motion" {
-                Ok(self.state.value.load(Ordering::SeqCst).into())
-            } else if !self.gnome
-                && namespace == "org.freedesktop.appearance"
-                && key == "color-scheme"
-            {
-                Ok(self.state.scheme.load(Ordering::SeqCst).into())
-            } else if self.gnome
-                && namespace == "org.gnome.desktop.interface"
-                && key == "enable-animations"
-            {
-                Ok((self.state.value.load(Ordering::SeqCst) != 1).into())
+            let value = self.state.value.load(Ordering::SeqCst);
+            let settings = if self.absent {
+                Vec::new()
+            } else if self.gnome {
+                vec![(GNOME, "enable-animations", (value != 1).into())]
             } else {
-                Err(SettingsError::NotFound("unknown setting".into()))
-            }
+                vec![
+                    (APPEARANCE, "reduced-motion", value.into()),
+                    (
+                        APPEARANCE,
+                        "color-scheme",
+                        self.state.scheme.load(Ordering::SeqCst).into(),
+                    ),
+                ]
+            };
+            Ok(answer(&namespaces, settings))
         }
     }
 
-    struct LegacySettings {
-        value: u32,
+    /// The answers of a portal's backends, one after another as
+    /// `xdg-desktop-portal` lists them: a namespace two of them have is there
+    /// twice, which no map can hold.
+    struct Backends(Vec<Answer>);
+
+    impl zbus::Type for Backends {
+        const SIGNATURE: &'static zbus::Signature = Answer::SIGNATURE;
     }
 
-    #[zbus::interface(name = "org.freedesktop.portal.Settings")]
-    impl LegacySettings {
-        fn read(&self, namespace: &str, key: &str) -> Result<zbus::OwnedVariant, SettingsError> {
-            if namespace == "org.freedesktop.appearance" && key == "reduced-motion" {
-                Ok(
-                    zbus::OwnedVariant::try_from(zbus::Variant::Variant(Box::new(
-                        self.value.into(),
-                    )))
-                    .expect("legacy double variant"),
-                )
-            } else {
-                Err(SettingsError::NotFound("unknown setting".into()))
-            }
+    impl serde::Serialize for Backends {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_map(self.0.iter().flatten())
         }
     }
 
-    /// A portal that answers a key it lacks with D-Bus's `UnknownProperty`
-    /// instead of its own `NotFound`, and has only GNOME's `enable-animations`.
-    struct UnknownPropertySettings {
-        value: u32,
-    }
+    /// A portal with two backends. The preferred one has high contrast and no
+    /// motion setting; the other has reduced motion and normal contrast.
+    struct TwoBackends;
 
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
-    impl UnknownPropertySettings {
-        fn read_one(&self, namespace: &str, key: &str) -> zbus::fdo::Result<zbus::OwnedVariant> {
-            if namespace == "org.gnome.desktop.interface" && key == "enable-animations" {
-                Ok((self.value != 1).into())
-            } else {
-                Err(zbus::fdo::Error::UnknownProperty("unknown setting".into()))
-            }
+    impl TwoBackends {
+        #[expect(
+            clippy::unused_self,
+            reason = "a method the interface serves takes the served object"
+        )]
+        fn read_all(&self, namespaces: Vec<String>) -> Backends {
+            Backends(vec![
+                answer(&namespaces, [(APPEARANCE, "contrast", 1u32.into())]),
+                answer(
+                    &namespaces,
+                    [
+                        (APPEARANCE, "contrast", 0u32.into()),
+                        (APPEARANCE, "reduced-motion", 1u32.into()),
+                    ],
+                ),
+            ])
         }
     }
 
@@ -113,11 +131,11 @@ pub mod linux {
         "full",
         "unknown-number",
         "gnome",
-        "gnome-unknown-property",
         "live",
         "recovery",
         "restart",
-        "legacy",
+        "second-backend",
+        "theme",
         "unsupported",
         "no-service",
         "late-proxy",
@@ -132,6 +150,8 @@ pub mod linux {
         "accent-color",
         "overlay-scrolling",
         "accent-withdrawn",
+        "power-saver",
+        "power-profile-unanswered",
     ];
 
     /// The X11 platform on the harness's X server, shared as `run_shared` takes it.
@@ -168,9 +188,9 @@ pub mod linux {
     struct Values {
         gnome: bool,
         high_contrast: AtomicBool,
-        /// `f64` bits; zero is no key.
+        /// `f64` bits.
         text_scale: std::sync::atomic::AtomicU64,
-        /// Wakes whoever waits for the source to read `text-scaling-factor`.
+        /// Wakes whoever waits for the source to read the settings.
         scale_read: Arc<tokio::sync::Notify>,
         /// `accent-color`'s red, green and blue; out of range is unset, and
         /// `None` is a backend without the key.
@@ -180,42 +200,49 @@ pub mod linux {
 
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
     impl Values {
-        fn read_one(
-            &self,
-            namespace: &str,
-            key: &str,
-        ) -> Result<zbus::OwnedVariant, SettingsError> {
+        fn read_all(&self, namespaces: Vec<String>) -> Answer {
+            self.scale_read.notify_waiters();
+            let high_contrast = self.high_contrast.load(Ordering::SeqCst);
             let scale = f64::from_bits(self.text_scale.load(Ordering::SeqCst));
-            if key == "text-scaling-factor" {
-                self.scale_read.notify_waiters();
+            let accent = *self.accent.lock();
+            let mut settings = vec![
+                (APPEARANCE, "reduced-motion", 0u32.into()),
+                (APPEARANCE, "color-scheme", 0u32.into()),
+                if self.gnome {
+                    (GNOME_A11Y, "high-contrast", high_contrast.into())
+                } else {
+                    (APPEARANCE, "contrast", u32::from(high_contrast).into())
+                },
+                (
+                    GNOME,
+                    "overlay-scrolling",
+                    self.overlay_scrolling.load(Ordering::SeqCst).into(),
+                ),
+                (GNOME, "text-scaling-factor", scale.into()),
+            ];
+            if let Some(accent) = accent {
+                let accent = zbus::OwnedVariant::try_from(zbus::Variant::from(accent))
+                    .expect("an accent tuple is an owned value");
+                settings.push((APPEARANCE, "accent-color", accent));
             }
-            match (namespace, key) {
-                ("org.freedesktop.appearance", "reduced-motion" | "color-scheme") => {
-                    Ok(0u32.into())
-                }
-                ("org.freedesktop.appearance", "contrast") if !self.gnome => {
-                    Ok(u32::from(self.high_contrast.load(Ordering::SeqCst)).into())
-                }
-                ("org.gnome.desktop.a11y.interface", "high-contrast") if self.gnome => {
-                    Ok(self.high_contrast.load(Ordering::SeqCst).into())
-                }
-                ("org.gnome.desktop.interface", "text-scaling-factor") if scale != 0.0 => {
-                    Ok(scale.into())
-                }
-                ("org.freedesktop.appearance", "accent-color") => {
-                    let accent = *self.accent.lock();
-                    match accent {
-                        Some(accent) => {
-                            Ok(zbus::OwnedVariant::try_from(zbus::Variant::from(accent))
-                                .expect("an accent tuple is an owned value"))
-                        }
-                        None => Err(SettingsError::NotFound("no accent-color".into())),
-                    }
-                }
-                ("org.gnome.desktop.interface", "overlay-scrolling") => {
-                    Ok(self.overlay_scrolling.load(Ordering::SeqCst).into())
-                }
-                _ => Err(SettingsError::NotFound("unknown setting".into())),
+            answer(&namespaces, settings)
+        }
+    }
+
+    /// The portal's power profile, which it tells through another interface
+    /// than its settings.
+    struct PowerProfile {
+        /// `None` is a portal that never answers for it.
+        saves: Option<bool>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.portal.PowerProfileMonitor")]
+    impl PowerProfile {
+        #[zbus(property, name = "power-saver-enabled")]
+        async fn power_saver_enabled(&self) -> bool {
+            match self.saves {
+                Some(saves) => saves,
+                None => std::future::pending().await,
             }
         }
     }
@@ -229,6 +256,7 @@ pub mod linux {
         /// `None` is no accent.
         Accent(Option<flui_platform::SrgbColor>),
         ScrollBars(flui_platform::ScrollBarVisibility),
+        EnergySaver(bool),
     }
 
     impl Value {
@@ -238,6 +266,7 @@ pub mod linux {
                 Self::TextScale(value) => preferences.text_scale() == value,
                 Self::Accent(value) => preferences.accent_color() == value,
                 Self::ScrollBars(value) => preferences.scroll_bars().visibility() == Some(value),
+                Self::EnergySaver(value) => preferences.energy_saver() == Some(value),
             }
         }
     }
@@ -253,6 +282,8 @@ pub mod linux {
         /// Another portal takes the bus name, one whose backend has no
         /// `accent-color`; no setting signal is sent.
         PortalWithoutAccent,
+        /// The power profile alone changes, which no setting signal tells of.
+        EnergySaver(bool),
     }
 
     impl Change {
@@ -268,6 +299,7 @@ pub mod linux {
                 Self::OverlayScrolling(false) => {
                     Value::ScrollBars(flui_platform::ScrollBarVisibility::Always)
                 }
+                Self::EnergySaver(saves) => Value::EnergySaver(saves),
             }
         }
     }
@@ -334,6 +366,12 @@ pub mod linux {
                 Value::ScrollBars(flui_platform::ScrollBarVisibility::WhenScrolling),
                 Change::OverlayScrolling(false),
             ),
+            "power-saver" => (
+                1.25,
+                None,
+                Value::EnergySaver(true),
+                Change::EnergySaver(false),
+            ),
             _ => (1.25, None, Value::Contrast(true), Change::Contrast(false)),
         };
         let scale_read = Arc::new(tokio::sync::Notify::new());
@@ -359,6 +397,15 @@ pub mod linux {
                     .await
             })
             .expect("isolated portal service");
+        let unanswered = case == "power-profile-unanswered";
+        if unanswered || matches!(after, Change::EnergySaver(_)) {
+            let profile = PowerProfile {
+                saves: (!unanswered).then_some(true),
+            };
+            let served = runtime
+                .block_on((service.object_server()).at("/org/freedesktop/portal/desktop", profile));
+            assert!(matches!(served, Ok(None)), "a portal with a power profile");
+        }
         let (start, begin) = tokio::sync::oneshot::channel::<PlatformProxy>();
         // One message per owner turn that saw `before`.
         let (turned, mut turns) = tokio::sync::mpsc::unbounded_channel::<()>();
@@ -387,7 +434,7 @@ pub mod linux {
                     read.as_mut().enable();
                     emit_value(
                         &connection,
-                        "org.gnome.desktop.interface",
+                        GNOME,
                         "text-scaling-factor",
                         zbus::Variant::from(refused),
                     )
@@ -401,6 +448,10 @@ pub mod linux {
                 owner.wake().expect("owner turn after the refusal");
                 turns.recv().await.expect("the owner ran its turn");
             }
+            if matches!(after, Change::EnergySaver(_)) {
+                // It is not in the first seed, which waits for the settings alone.
+                turns.recv().await.expect("the owner saw the profile");
+            }
             let (namespace, key, value) = match after {
                 Change::Contrast(high) => {
                     server
@@ -409,17 +460,9 @@ pub mod linux {
                         .high_contrast
                         .store(high, Ordering::SeqCst);
                     if gnome {
-                        (
-                            "org.gnome.desktop.a11y.interface",
-                            "high-contrast",
-                            zbus::Variant::from(high),
-                        )
+                        (GNOME_A11Y, "high-contrast", zbus::Variant::from(high))
                     } else {
-                        (
-                            "org.freedesktop.appearance",
-                            "contrast",
-                            zbus::Variant::from(u32::from(high)),
-                        )
+                        (APPEARANCE, "contrast", zbus::Variant::from(u32::from(high)))
                     }
                 }
                 Change::TextScale(scale) => {
@@ -428,20 +471,12 @@ pub mod linux {
                         .await
                         .text_scale
                         .store(scale.to_bits(), Ordering::SeqCst);
-                    (
-                        "org.gnome.desktop.interface",
-                        "text-scaling-factor",
-                        zbus::Variant::from(scale),
-                    )
+                    (GNOME, "text-scaling-factor", zbus::Variant::from(scale))
                 }
                 Change::UnsetAccent => {
                     let unset = (-1.0_f64, -1.0_f64, -1.0_f64);
                     *server.get().await.accent.lock() = Some(unset);
-                    (
-                        "org.freedesktop.appearance",
-                        "accent-color",
-                        zbus::Variant::from(unset),
-                    )
+                    (APPEARANCE, "accent-color", zbus::Variant::from(unset))
                 }
                 Change::OverlayScrolling(overlay) => {
                     server
@@ -449,11 +484,20 @@ pub mod linux {
                         .await
                         .overlay_scrolling
                         .store(overlay, Ordering::SeqCst);
-                    (
-                        "org.gnome.desktop.interface",
-                        "overlay-scrolling",
-                        zbus::Variant::from(overlay),
-                    )
+                    (GNOME, "overlay-scrolling", zbus::Variant::from(overlay))
+                }
+                Change::EnergySaver(saves) => {
+                    let profile = connection
+                        .object_server()
+                        .interface::<_, PowerProfile>("/org/freedesktop/portal/desktop")
+                        .await
+                        .expect("the served power profile");
+                    let mut told = profile.get_mut().await;
+                    told.saves = Some(saves);
+                    told.power_saver_enabled_changed(profile.signal_emitter())
+                        .await
+                        .expect("the power profile's change");
+                    return;
                 }
                 Change::PortalWithoutAccent => {
                     // The same values but no accent, behind another
@@ -496,20 +540,32 @@ pub mod linux {
         platform
             .run_shared(crate::app::on_ready(move |owner| {
                 let initial = owner.preferences().expect("initial owner observation");
-                assert!(
-                    before.observed(&initial),
-                    "the first runtime seed must observe {before:?}, got {initial:?}"
-                );
+                let unknown = move |preferences: &flui_platform::SystemPreferences| {
+                    matches!(before, Value::EnergySaver(_)) && preferences.energy_saver().is_none()
+                };
+                if before.observed(&initial) {
+                    let _ = turned.send(());
+                } else {
+                    assert!(
+                        unknown(&initial),
+                        "the first runtime seed must observe {before:?}, got {initial:?}"
+                    );
+                }
                 assert_environment_languages(&initial);
                 let proxy = owner.proxy();
+                let started = std::time::Instant::now();
                 owner.on_wake(Box::new(move || {
                     let current = owner_preferences(&reader);
                     if after.observed(&current) {
-                        witness.store(true, Ordering::SeqCst);
+                        // The portal is given 5 s to answer for the power profile: the change of
+                        // another setting does not wait for that.
+                        if !unanswered || started.elapsed() < std::time::Duration::from_secs(3) {
+                            witness.store(true, Ordering::SeqCst);
+                        }
                         proxy.request_quit().expect("value owner quit");
                     } else if before.observed(&current) {
                         let _ = turned.send(());
-                    } else {
+                    } else if !unknown(&current) {
                         eprintln!("owner observed neither {before:?} nor {after:?}: {current:?}");
                         proxy.request_quit().expect("stop failed observation");
                     }
@@ -539,11 +595,7 @@ pub mod linux {
                 "/org/freedesktop/portal/desktop",
                 "org.freedesktop.portal.Settings",
                 "SettingChanged",
-                &(
-                    "org.freedesktop.appearance",
-                    key,
-                    zbus::Variant::from(value),
-                ),
+                &(APPEARANCE, key, zbus::Variant::from(value)),
             )
             .await
             .expect("native setting change");
@@ -580,8 +632,163 @@ pub mod linux {
         }
     }
 
-    /// A portal whose backend answers `color-scheme` alone: every other read
-    /// is `NotFound`, both motion keys included.
+    /// A portal whose theme changes whole, in five settings.
+    struct Theme {
+        changed: Arc<AtomicBool>,
+        reads: Arc<AtomicU32>,
+        /// Whether the signals of the change are out. A read of the changed
+        /// theme is answered once they are.
+        signalled: tokio::sync::watch::Receiver<bool>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.portal.Settings")]
+    impl Theme {
+        async fn read_all(&self, namespaces: Vec<String>) -> Answer {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let changed = self.changed.load(Ordering::SeqCst);
+            if changed {
+                let mut signalled = self.signalled.clone();
+                signalled
+                    .wait_for(|signalled| *signalled)
+                    .await
+                    .expect("the case outlives the portal");
+            }
+            answer(&namespaces, theme(changed))
+        }
+    }
+
+    /// The settings of the theme before and after it `changed`.
+    fn theme(changed: bool) -> [(&'static str, &'static str, zbus::OwnedVariant); 5] {
+        [
+            (APPEARANCE, "color-scheme", u32::from(changed).into()),
+            (APPEARANCE, "contrast", u32::from(changed).into()),
+            (APPEARANCE, "reduced-motion", u32::from(changed).into()),
+            (
+                GNOME,
+                "text-scaling-factor",
+                if changed { 1.5 } else { 1.0 }.into(),
+            ),
+            (GNOME, "overlay-scrolling", (!changed).into()),
+        ]
+    }
+
+    /// A theme change that signals five settings is read once as it starts and
+    /// once more for what was signalled meanwhile, and reaches the owner
+    /// whole: no turn sees one setting of the new theme beside another of the
+    /// old. The start is one read, and the signals of settings nobody observes
+    /// cost none.
+    fn run_theme_case() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("fixture runtime");
+        let changed = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicU32::new(0));
+        let (signalled, wait) = tokio::sync::watch::channel(false);
+        let portal = Theme {
+            changed: Arc::clone(&changed),
+            reads: Arc::clone(&reads),
+            signalled: wait,
+        };
+        let service = runtime
+            .block_on(async {
+                zbus::connection::Builder::session()
+                    .name("org.freedesktop.portal.Desktop")
+                    .serve_at("/org/freedesktop/portal/desktop", portal)
+                    .build()
+                    .await
+            })
+            .expect("isolated portal service");
+        let (start, begin) = tokio::sync::oneshot::channel::<PlatformProxy>();
+        let (saw, seen) = tokio::sync::oneshot::channel::<()>();
+        let connection = service.clone();
+        let asked = Arc::clone(&reads);
+        let unobserved = Arc::new(AtomicBool::new(false));
+        let idle = Arc::clone(&unobserved);
+        let update = runtime.spawn(async move {
+            let Ok(owner) = begin.await else {
+                return;
+            };
+            changed.store(true, Ordering::SeqCst);
+            for (namespace, key, value) in theme(true) {
+                emit_value(&connection, namespace, key, value.into()).await;
+            }
+            signalled.send(true).expect("the portal waits for it");
+            seen.await.expect("the owner saw the new theme");
+            // What the signals still asked for is read by then.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let settled = asked.load(Ordering::SeqCst);
+            // Settings of the same namespace the snapshot does not observe.
+            for size in 24..29_i32 {
+                emit_value(&connection, GNOME, "cursor-size", size.into()).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            idle.store(asked.load(Ordering::SeqCst) == settled, Ordering::SeqCst);
+            owner.request_quit().expect("theme owner quit");
+        });
+        let watchdog = runtime.spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            eprintln!("Linux preference owner did not complete within 30 seconds");
+            std::process::exit(2);
+        });
+        let platform = x11_platform();
+        let reader = Rc::downgrade(&platform);
+        let at_start = Arc::clone(&reads);
+        let mixed = Arc::new(AtomicBool::new(false));
+        let mixture = Arc::clone(&mixed);
+        platform
+            .run_shared(crate::app::on_ready(move |owner| {
+                // The new theme and the old one, by each setting.
+                let is_new = |preferences: &flui_platform::SystemPreferences| {
+                    [
+                        preferences.high_contrast() == Some(true),
+                        preferences.motion() == Some(MotionPreference::Reduce),
+                        preferences.text_scale() == Some(1.5),
+                        preferences.scroll_bars().visibility()
+                            == Some(flui_platform::ScrollBarVisibility::Always),
+                    ]
+                };
+                let initial = owner.preferences().expect("initial owner observation");
+                assert_eq!(is_new(&initial), [false; 4], "{initial:?}");
+                assert_eq!(initial.text_scale(), Some(1.0), "the portal was read");
+                assert_eq!(at_start.load(Ordering::SeqCst), 1, "the start is one read");
+                let mut saw = Some(saw);
+                owner.on_wake(Box::new(move || {
+                    match is_new(&owner_preferences(&reader)) {
+                        [false, false, false, false] => {}
+                        [true, true, true, true] => {
+                            if let Some(saw) = saw.take() {
+                                saw.send(()).expect("the case waits for it");
+                            }
+                        }
+                        _ => mixture.store(true, Ordering::SeqCst),
+                    }
+                }));
+                start.send(owner.proxy()).expect("start the theme change");
+                Ok(())
+            }))
+            .expect("owner loop");
+        drop(service);
+        update.abort();
+        watchdog.abort();
+        assert!(
+            !mixed.load(Ordering::SeqCst),
+            "the owner saw the theme half changed"
+        );
+        let reads = reads.load(Ordering::SeqCst);
+        assert!(
+            (2..=3).contains(&reads),
+            "one read at the start, and one or two for the change: {reads}"
+        );
+        assert!(
+            unobserved.load(Ordering::SeqCst),
+            "a signal of a setting nobody observes was read for"
+        );
+        println!("Linux preference case theme passed");
+    }
+
+    /// A portal whose backend answers `color-scheme` alone.
     struct SchemeOnly;
 
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
@@ -590,40 +797,26 @@ pub mod linux {
             clippy::unused_self,
             reason = "a method the interface serves takes the served object"
         )]
-        fn read_one(
-            &self,
-            namespace: &str,
-            key: &str,
-        ) -> Result<zbus::OwnedVariant, SettingsError> {
-            if (namespace, key) == ("org.freedesktop.appearance", "color-scheme") {
-                Ok(0u32.into())
-            } else {
-                Err(SettingsError::NotFound(format!("{namespace} {key}")))
-            }
+        fn read_all(&self, namespaces: Vec<String>) -> Answer {
+            answer(&namespaces, [(APPEARANCE, "color-scheme", 0u32.into())])
         }
     }
 
     /// A portal whose backend is not up yet: as `xdg-desktop-portal` does,
-    /// it answers `NotFound` for every key until the backend is, and then
-    /// reduced motion, with no signal and no change of owner on the bus.
+    /// it answers no setting until the backend is, and then reduced motion,
+    /// with no signal and no change of owner on the bus.
     struct LateBackend {
         up: Arc<AtomicBool>,
     }
 
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
     impl LateBackend {
-        fn read_one(
-            &self,
-            namespace: &str,
-            key: &str,
-        ) -> Result<zbus::OwnedVariant, SettingsError> {
-            if self.up.load(Ordering::SeqCst)
-                && (namespace, key) == ("org.freedesktop.appearance", "reduced-motion")
-            {
-                Ok(1u32.into())
-            } else {
-                Err(SettingsError::NotFound(format!("{namespace} {key}")))
-            }
+        fn read_all(&self, namespaces: Vec<String>) -> Answer {
+            let motion = (APPEARANCE, "reduced-motion", 1u32.into());
+            answer(
+                &namespaces,
+                self.up.load(Ordering::SeqCst).then_some(motion),
+            )
         }
     }
 
@@ -785,11 +978,11 @@ pub mod linux {
         watchdog.abort();
         let measured = *counts.lock();
         let (first, last) = measured.expect("the listener measured before the owner quit");
-        assert!(first > 0, "the owner's start read the portal");
+        assert_eq!(first, 1, "the owner's start is one read of the portal");
         assert_eq!(
             last - first,
             0,
-            "no read of the portal for {QUIET_FOR:?} after the first ({first} calls)"
+            "no read of the portal for {QUIET_FOR:?} after the first"
         );
         println!("Linux preference case {case} passed");
     }
@@ -804,8 +997,13 @@ pub mod linux {
                 | "accent-color"
                 | "overlay-scrolling"
                 | "accent-withdrawn"
+                | "power-saver"
+                | "power-profile-unanswered"
         ) {
             return run_value_case(case);
+        }
+        if case == "theme" {
+            return run_theme_case();
         }
         if case == "late-backend" {
             return run_late_backend_case();
@@ -818,6 +1016,7 @@ pub mod linux {
         let restart = case == "restart";
         let scheme = case == "color-scheme";
         let unsupported = case == "unsupported";
+        let second_backend = case == "second-backend";
         let initial = match case {
             "full" => 0,
             "unknown-number" => 42,
@@ -851,22 +1050,10 @@ pub mod linux {
                 let builder = zbus::connection::Builder::session();
                 if case == "no-service" {
                     builder.build().await
-                } else if case == "legacy" {
+                } else if case == "second-backend" {
                     builder
                         .name("org.freedesktop.portal.Desktop")
-                        .serve_at(
-                            "/org/freedesktop/portal/desktop",
-                            LegacySettings { value: 1 },
-                        )
-                        .build()
-                        .await
-                } else if case == "gnome-unknown-property" {
-                    builder
-                        .name("org.freedesktop.portal.Desktop")
-                        .serve_at(
-                            "/org/freedesktop/portal/desktop",
-                            UnknownPropertySettings { value: 1 },
-                        )
+                        .serve_at("/org/freedesktop/portal/desktop", TwoBackends)
                         .build()
                         .await
                 } else {
@@ -967,6 +1154,13 @@ pub mod linux {
                     "the first runtime seed must observe the portal before a user window exists"
                 );
                 assert_environment_languages(&initial);
+                if second_backend {
+                    assert_eq!(
+                        initial.high_contrast(),
+                        Some(true),
+                        "the preferred backend's contrast wins"
+                    );
+                }
                 if unsupported {
                     assert_eq!(
                         initial.high_contrast(),

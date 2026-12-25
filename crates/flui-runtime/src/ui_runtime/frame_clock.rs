@@ -127,15 +127,6 @@ impl UiRuntime {
         self.request_redraw_for(self.presentations.primary());
     }
 
-    /// [`Self::request_redraw`], addressed to exactly `presentation` rather
-    /// than always the primary: still
-    /// sets the UI runtime-wide coalesced flag (needed either way — it is what
-    /// wakes an idle event loop at all) but marks the ADDRESSED
-    /// presentation's own pump wake bit, never a sibling's, so an
-    /// idle-and-quiet sibling presentation is not woken by a redraw request
-    /// that was never its own (the platform-window half of this same
-    /// requirement is each presentation's own `on_need_visual_update`
-    /// wiring, `presentation.rs`).
     /// [`Self::request_redraw_for`] for presentation `id`; nothing when this
     /// UI runtime no longer hosts it (its close was delivered first).
     pub(crate) fn request_redraw_of(&self, id: PresentationId) {
@@ -144,6 +135,9 @@ impl UiRuntime {
         }
     }
 
+    /// [`Self::request_redraw`] for `presentation` rather than the primary: the wake bit it marks
+    /// is that presentation's own, so a sibling with nothing to draw is not woken. The flag of the
+    /// whole UI runtime is set either way, since it wakes an idle event loop.
     pub(super) fn request_redraw_for(&self, presentation: &PresentationState) {
         self.mark_redraw_for(presentation);
         // The flags alone are inert while the event loop is parked: nothing
@@ -353,8 +347,8 @@ impl UiRuntime {
     /// owns the lost device.
     ///
     /// The primary is the right address because a UI runtime has content in its
-    /// primary presentation only: `flui-app` admits content in a secondary
-    /// window only under `WindowPolicy::Isolated`, which gives the window its
+    /// primary presentation only: `flui-app` opens a window beyond the first
+    /// through `Windows`, which gives the window its
     /// own UI runtime, so a device is never shared with a content-bearing
     /// non-primary presentation. A shared UI runtime that admits content in
     /// several presentations would have to address the presentation that owns
@@ -510,8 +504,8 @@ impl UiRuntime {
     /// A deferred pump's segment already ran and produced a real (withheld)
     /// scene — see `FrameClock`'s module doc — so
     /// `poll` already cleared that demand; there is nothing retained for a
-    /// bare `lift()` alone to produce from. There is no retained-scene
-    /// layer to fall back on and re-composite (see
+    /// bare `lift()` alone to produce from. The withheld scene was never
+    /// shown, so nothing on screen holds it (see
     /// `RenderingBinding::redirty_root_for_represent`'s own doc for
     /// the identical problem that method exists to solve), so this method
     /// re-dirties the root itself whenever it actually lifts an active
@@ -538,10 +532,9 @@ impl UiRuntime {
         }
     }
 
-    /// Records a compositor/platform-delivered frame-request signal — a
-    /// native `RedrawRequested` the platform actually paces (Wayland's
+    /// Records a frame request the platform itself paces (Wayland's
     /// per-surface frame callbacks; see `docs/adr/ADR-0044-driver-loop-hybrid.md`'s
-    /// per-platform table for which backends genuinely deliver one) —
+    /// per-platform table for which backends genuinely deliver one)
     /// against the primary presentation's
     /// [`FrameClock`](flui_scheduler::FrameClock). See
     /// [`FrameClock::record_compositor_tick`](flui_scheduler::FrameClock::record_compositor_tick)
@@ -566,6 +559,26 @@ impl UiRuntime {
         self.presentations
             .primary()
             .set_performance_overlay(enabled);
+    }
+
+    /// Draw `overlays` over the primary presentation's frames (ADR-0459 §4).
+    ///
+    /// The raster side draws them, not the scene: the host hands them to the
+    /// window's slot before its next frame, which a change asks for here, so
+    /// an idle window shows a set overlay and loses a cleared one.
+    pub fn set_debug_overlays(&self, overlays: flui_foundation::DebugOverlays) {
+        let primary = self.presentations.primary();
+        if primary.debug_overlays() != overlays {
+            primary.set_debug_overlays(overlays);
+            self.request_redraw_for(primary);
+        }
+    }
+
+    /// The overlays drawn over the primary presentation's frames.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn debug_overlays(&self) -> flui_foundation::DebugOverlays {
+        self.presentations.primary().debug_overlays()
     }
 
     /// The primary presentation's haptics handle, as its widgets acquire it
@@ -606,10 +619,11 @@ impl UiRuntime {
     /// its [tree work](Self::has_pending_tree_work), its
     /// [input work](Self::has_pending_input_work) or its
     /// [due work](Self::has_pending_due_work).
-    /// The runner's frame gate keeps itself open on it. Production may host
-    /// multiple presentations, although secondary windows are contentless
-    /// today, so the union must remain presentation-wide rather than assuming
-    /// the primary is the UI runtime's only source of pending work.
+    /// The runner's frame gate keeps itself open on it. A UI runtime can host
+    /// several presentations (`assemble_presentation`), though the runners
+    /// give each window a runtime of its own, so the union stays
+    /// presentation-wide rather than assuming the primary is the UI runtime's
+    /// only source of pending work.
     /// This observation applies no invalidation, queries no deadline extension
     /// and invokes no observer or diagnostics. Queued requests, including ones
     /// whose attachment later retired, contribute until the next owner turn.
@@ -634,16 +648,25 @@ impl UiRuntime {
     /// A frame that showed nothing and left tree work behind is what a runner
     /// paces (ADR-0353 decision 4).
     pub fn has_pending_tree_work(&self) -> bool {
-        self.presentations.iter().any(|presentation| {
-            !presentation.clock().is_hidden()
-                && presentation.failure_retry_at().is_none()
-                && !presentation.frames_in_flight().is_saturated()
-                && !presentation.device_abandoned()
-                && (presentation.has_pending_work_snapshot()
-                    || presentation.has_eligible_completion()
-                    || presentation.owes_texture_frame()
-                    || presentation.owes_lost_content())
+        self.presentations.iter().any(Self::owes_frame)
+    }
+
+    /// Whether presentation `id` still has the work a frame run again for its text sizes is for:
+    /// another frame may have drawn it since.
+    pub(crate) fn presentation_owes_frame(&self, id: PresentationId) -> bool {
+        self.presentations.get(id).is_some_and(|presentation| {
+            super::text_preparation::holds_layout(presentation) || Self::owes_frame(presentation)
         })
+    }
+
+    fn owes_frame(presentation: &PresentationState) -> bool {
+        !presentation.clock().is_hidden()
+            && presentation.failure_retry_at().is_none()
+            && !presentation.frames_in_flight().is_saturated()
+            && !presentation.device_abandoned()
+            && (presentation.has_pending_work_snapshot()
+                || presentation.has_eligible_completion()
+                || presentation.owes_publication())
     }
 
     /// Whether a presentation carries input its frames continue: pointer
@@ -694,14 +717,105 @@ impl UiRuntime {
 
     /// Whether a wake of this runtime runs a frame rather than a background
     /// turn ([`Self::pump_background`](crate::ui_runtime::UiRuntime::pump_background)):
-    /// frames are enabled (some window is seen), or a frame of a covered
+    /// frames are enabled (some window is seen) and the window system gives the
+    /// ones it asks for ([`Self::owner_turn_due`]), or a frame of a covered
     /// window's own window serves the frame it owes its surface
     /// ([`Self::owed_frame_served`]), which runs while no window is seen.
     /// Every runner's wake gate and the headless host ask this, not the
     /// scheduler, so none can leave the owed frame out.
     #[must_use]
     pub fn runs_frames(&self) -> bool {
-        self.scheduler.frames_enabled() || self.owed_frame_served()
+        self.scheduler.frames_run() || self.owed_frame_served()
+    }
+
+    /// Whether the window system withholds the frames of windows that may be
+    /// seen, so the owner's turns serve the runtime meanwhile (ADR-0507 §1).
+    fn frames_withheld(&self) -> bool {
+        self.scheduler.frames_enabled() && !self.scheduler.frames_run()
+    }
+
+    /// When a window of this runtime is to be asked for a frame, for the
+    /// earliest deadline a frame serves. While the frames asked for do not
+    /// come, that is a deadline only a frame serves (a frame to try again
+    /// among them), named once after it has passed: the rest are the owner's
+    /// turn's ([`Self::owner_turn_due`]).
+    #[must_use]
+    pub fn frame_due(&self) -> Option<web_time::Instant> {
+        if self.runs_frames() {
+            return self.next_wake();
+        }
+        if !self.frames_withheld() {
+            return None;
+        }
+        let now = flui_foundation::MonotonicClock::now(&self.clock);
+        self.frame_wait.to_ask_at(now, |visit| {
+            self.visit_frame_deadlines(&mut |_, at| visit(at));
+        })
+    }
+
+    /// When a window of this runtime is to be asked for a frame that serves
+    /// `at`, a deadline of the host's own (the surface a window is owed), by
+    /// the rule of [`Self::frame_due`]: never while the frames are off, and
+    /// once after it has passed while none comes.
+    #[must_use]
+    pub fn frame_due_for(&self, at: web_time::Instant) -> Option<web_time::Instant> {
+        if self.frames_withheld() {
+            let now = flui_foundation::MonotonicClock::now(&self.clock);
+            return self.frame_wait.to_ask_at(now, |visit| visit(at));
+        }
+        self.scheduler.frames_enabled().then_some(at)
+    }
+
+    /// When a turn of the owner that carries no frame is to serve this runtime
+    /// (ADR-0507 §1), if nothing else does first.
+    ///
+    /// Without frames that is its earliest deadline: what is ready already
+    /// asked for a turn as it was queued. With them the frame comes first, and
+    /// the turn is due once something has waited for it a tenth of a second:
+    /// a deadline, work that is ready, or the frame itself, asked for and not
+    /// given. Work queued meanwhile asks for nothing, since the frame is asked
+    /// for already, so the wait has to begin with the frame's own.
+    #[must_use]
+    pub fn owner_turn_due(&self) -> Option<web_time::Instant> {
+        if !self.scheduler.frames_enabled() {
+            return self.next_wake();
+        }
+        let due = self.next_turn_deadline();
+        if self.frames_withheld() {
+            // What is ready asked for a turn as it was queued.
+            return due;
+        }
+        let ready =
+            self.has_ready_work() || self.needs_redraw() || self.scheduler.is_frame_scheduled();
+        let now = flui_foundation::MonotonicClock::now(&self.clock);
+        self.frame_wait.over_at(now, due, ready)
+    }
+
+    /// The earliest deadline a turn without a frame serves.
+    fn next_turn_deadline(&self) -> Option<web_time::Instant> {
+        let mut earliest = self.next_agent_deadline();
+        self.visit_turn_deadlines(&mut |_, at| keep_earlier(&mut earliest, at));
+        earliest
+    }
+
+    /// The owner takes a turn that carries no frame: whether it serves this
+    /// runtime. It serves one that runs no frames, and from
+    /// [`Self::owner_turn_due`] on one whose frames do not come, until a window
+    /// of it is given a frame again.
+    pub(crate) fn served_by_owner_turn(&self) -> bool {
+        if self.scheduler.frames_run()
+            && let Some(due) = self.owner_turn_due()
+            && due <= flui_foundation::MonotonicClock::now(&self.clock)
+        {
+            self.scheduler.withhold_frames();
+        }
+        !self.runs_frames()
+    }
+
+    /// Whether a woken task or a queued command waits for the next turn, a
+    /// frame or not.
+    fn has_ready_work(&self) -> bool {
+        self.owner_frame.ready_task_count() != 0 || self.has_queued_work()
     }
 
     /// Whether a frame its own window delivered serves the frame a covered
@@ -805,9 +919,7 @@ impl UiRuntime {
     #[must_use]
     pub fn next_wake(&self) -> Option<web_time::Instant> {
         let mut earliest = self.next_agent_deadline();
-        self.visit_armed_deadlines(&mut |_, at| {
-            earliest = Some(earliest.map_or(at, |known| known.min(at)));
-        });
+        self.visit_armed_deadlines(&mut |_, at| keep_earlier(&mut earliest, at));
         earliest
     }
 
@@ -846,7 +958,46 @@ impl UiRuntime {
         &self,
         visit: &mut dyn FnMut(Option<PresentationId>, web_time::Instant),
     ) {
+        self.visit_turn_deadlines(visit);
+        self.visit_frame_deadlines(visit);
+    }
+
+    /// The deadlines a frame alone serves: a turn of the owner that carries none leaves them as
+    /// they are.
+    fn visit_frame_deadlines(
+        &self,
+        visit: &mut dyn FnMut(Option<PresentationId>, web_time::Instant),
+    ) {
         let ui_runtime_id = self.id();
+        for presentation in self
+            .presentations
+            .iter()
+            .filter(|presentation| !presentation.closing_requested.get())
+        {
+            let deadlines = [
+                presentation.frame_rate_hold(),
+                // The frame an unseen window owes its surface is not here: the
+                // presentation asks its own window for it (`owed_frame_requests`,
+                // ADR-0389).
+                presentation.retry_served_at(),
+                presentation.in_flight_floor().filter(|_| {
+                    self.owes_floor(PresentationAddress {
+                        ui_runtime_id,
+                        presentation_id: presentation.id(),
+                    })
+                }),
+            ];
+            for at in deadlines.into_iter().flatten() {
+                visit(Some(presentation.id()), at);
+            }
+        }
+    }
+
+    /// The deadlines every turn of the owner serves, a frame or not.
+    fn visit_turn_deadlines(
+        &self,
+        visit: &mut dyn FnMut(Option<PresentationId>, web_time::Instant),
+    ) {
         for presentation in self
             .presentations
             .iter()
@@ -860,17 +1011,6 @@ impl UiRuntime {
                 presentation.gesture_geometry.borrow().next_wake(),
                 presentation.text_preparation.borrow().next_wake(),
                 presentation.haptics().next_wake(),
-                presentation.frame_rate_hold(),
-                // The frame an unseen window owes its surface is not here: the
-                // presentation asks its own window for it (`owed_frame_requests`,
-                // ADR-0389).
-                presentation.retry_served_at(),
-                presentation.in_flight_floor().filter(|_| {
-                    self.owes_floor(PresentationAddress {
-                        ui_runtime_id,
-                        presentation_id: presentation.id(),
-                    })
-                }),
             ];
             for at in deadlines.into_iter().flatten() {
                 visit(Some(presentation.id()), at);
@@ -926,4 +1066,9 @@ impl UiRuntime {
             .get(id)
             .map(PresentationState::take_redraw_pending)
     }
+}
+
+/// The earlier of the instant `kept` and `at`, in `kept`.
+fn keep_earlier(kept: &mut Option<web_time::Instant>, at: web_time::Instant) {
+    *kept = Some(kept.map_or(at, |known| known.min(at)));
 }

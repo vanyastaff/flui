@@ -53,7 +53,6 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use flui_foundation::Single;
 use flui_foundation::geometry::Size;
-use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{RenderColoredBox, RenderFlex};
 use flui_rendering::{
     constraints::BoxConstraints,
@@ -110,10 +109,6 @@ impl RenderBox for IntrinsicQueryingDriver {
 
     fn hit_test(&self, _ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
         false
-    }
-
-    fn hit_test_behavior(&self) -> HitTestBehavior {
-        HitTestBehavior::Opaque
     }
 }
 

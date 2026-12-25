@@ -1,5 +1,5 @@
 //! `Tester` drives an application through its window's agent: it finds by
-//! locator, acts through the input lease, and fails with what the window shows.
+//! locator, acts through the driver lease, and fails with what the window shows.
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -551,19 +551,11 @@ fn title_field() -> Tester {
 
 /// The field's editable render object's `name` field, as an agent inspects it.
 fn editable_field(t: &mut Tester, name: &str) -> Option<flui_testing::tester::InspectValue> {
-    fn find_editable(
-        nodes: &[flui_testing::tester::InspectNode],
-    ) -> Option<&flui_testing::tester::InspectNode> {
-        nodes.iter().find_map(|node| {
-            if node.kind == "RenderEditable" {
-                Some(node)
-            } else {
-                find_editable(&node.children)
-            }
-        })
-    }
     let reading = t.inspect_render_tree();
-    let node = find_editable(&reading.roots).expect("the field has an editable render object");
+    let mut nodes = reading.nodes.iter();
+    let node = nodes
+        .find(|node| node.kind == "RenderEditable")
+        .expect("the field has an editable render object");
     node.fields
         .iter()
         .find(|field| field.name == name)

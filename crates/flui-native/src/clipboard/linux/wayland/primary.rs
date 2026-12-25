@@ -50,9 +50,10 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 use web_time::Instant;
 
-use super::{MAX_WRITERS, TRANSFER_TIMEOUT, clipboard_of};
+use super::clipboard_of;
 use crate::clipboard::linux::offered::{SelectionText, answer_with, ask, drop_retired};
 use crate::clipboard::text::TextForm;
+use crate::host::{MAX_TRANSFERS, TRANSFER_TIMEOUT};
 use crate::owner::linux::wayland::WaylandState;
 use crate::transfer::linux::wayland::{DeviceOffers, OfferData, ToldOffers, pipe};
 
@@ -324,9 +325,12 @@ impl super::SeatClipboard {
             Read::Ask(text) => answer_with(text, answer),
             Read::Offer(offer, form, mime) => {
                 let admitted = self.primary.borrow_mut().reads.admit(offer.id(), answer);
-                super::read_offer(admitted, form, "flui-wayland-primary", |pipe| {
-                    offer.receive(mime, pipe);
-                });
+                super::read_offer(
+                    admitted,
+                    "flui-wayland-primary",
+                    |pipe| offer.receive(mime, pipe),
+                    move |pipe| super::read_text_as(form, pipe),
+                );
             }
         }
     }
@@ -523,7 +527,7 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, SourceData> for WaylandState {
                 let mut primary = clipboard.primary.borrow_mut();
                 // Bounded as the writers are: a client asking faster
                 // than the loop turns is answered with nothing past it.
-                if primary.sends.len() < MAX_WRITERS {
+                if primary.sends.len() < MAX_TRANSFERS {
                     primary.sends.push(Request {
                         source: source.clone(),
                         form,

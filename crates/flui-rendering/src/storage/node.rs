@@ -61,25 +61,10 @@ impl RenderNode {
         Self::Box(RenderEntry::new(render_object))
     }
 
-    /// Creates a new Box protocol node at `depth`.
-    #[must_use]
-    pub fn new_box_at_depth(render_object: Box<dyn RenderObject<BoxProtocol>>, depth: u16) -> Self {
-        Self::Box(RenderEntry::with_depth(render_object, depth))
-    }
-
     /// Creates a new Sliver protocol node.
     #[must_use]
     pub fn new_sliver(render_object: Box<dyn RenderObject<SliverProtocol>>) -> Self {
         Self::Sliver(RenderEntry::new(render_object))
-    }
-
-    /// Creates a new Sliver protocol node at `depth`.
-    #[must_use]
-    pub fn new_sliver_at_depth(
-        render_object: Box<dyn RenderObject<SliverProtocol>>,
-        depth: u16,
-    ) -> Self {
-        Self::Sliver(RenderEntry::with_depth(render_object, depth))
     }
 }
 
@@ -456,25 +441,6 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().flags().take_paint_changed())
     }
 
-    /// Returns true if `NEEDS_SEMANTICS` is set on this node's state.
-    /// Legacy accessor for future flag-based callers; current semantics
-    /// scheduling uses queue-scan dedup, not this flag.
-    #[inline]
-    pub fn needs_semantics(&self) -> bool {
-        with_entry!(self, entry => entry
-            .state()
-            .flags()
-            .contains(crate::storage::flags::RenderFlags::NEEDS_SEMANTICS))
-    }
-
-    /// Returns true if `NEEDS_COMPOSITING` is set on this node's
-    /// state. Additive accessor (see
-    /// [`Self::needs_semantics`] doc for usage notes).
-    #[inline]
-    pub fn needs_compositing(&self) -> bool {
-        with_entry!(self, entry => entry.state().needs_compositing())
-    }
-
     /// Returns true if this is a repaint boundary.
     ///
     /// Reads the static `RenderObject::is_repaint_boundary()` trait answer.
@@ -495,11 +461,9 @@ impl RenderNode {
     /// Reads the `IS_REPAINT_BOUNDARY` storage flag.
     ///
     /// The flag is bootstrapped on insert from the trait answer via
-    /// `PipelineOwner::bootstrap_repaint_boundary_flag`. The compositing-bits
-    /// walk consults the flag (not the trait answer directly) so that future
-    /// dynamic repaint-boundary scenarios — and the
-    /// `WAS_REPAINT_BOUNDARY` paint-phase write-back — share a single
-    /// source of truth.
+    /// `PipelineOwner::bootstrap_repaint_boundary_flag`. The scheduler
+    /// reads the flag, not the trait answer, so that a mark runs no code of the
+    /// render object.
     #[inline]
     pub fn is_repaint_boundary_flag(&self) -> bool {
         with_entry!(self, entry => entry.state().flags().is_repaint_boundary())
@@ -517,19 +481,8 @@ impl RenderNode {
 
     /// Returns true if this node is a relayout boundary.
     ///
-    /// Reads the per-instance `IS_RELAYOUT_BOUNDARY`
-    /// storage flag (set by [`RenderState::compute_relayout_boundary`] during
-    /// layout: `!parent_uses_size || sized_by_parent || constraints.is_tight() || !has_parent`).
-    /// Prior behaviour returned the hardcoded `RenderObject::is_relayout_boundary()`
-    /// trait answer; that value was never consulted in production (zero
-    /// callers via grep) and reflected the type-level default rather than
-    /// runtime layout context.
-    ///
-    /// The trait-level static answer is still available via
-    /// `entry.render_object().is_relayout_boundary()` for the rare callers
-    /// that genuinely want the type-default.
-    ///
-    /// [`RenderState::compute_relayout_boundary`]: crate::storage::RenderState::compute_relayout_boundary
+    /// The node's last layout recorded it
+    /// ([`RenderState::compute_relayout_boundary`](crate::storage::RenderState::compute_relayout_boundary)).
     #[inline]
     pub fn is_relayout_boundary(&self) -> bool {
         with_entry!(self, entry => entry.state().is_relayout_boundary())
@@ -622,7 +575,7 @@ impl RenderNode {
     /// Whether this node's render object requests that child paint be skipped.
     ///
     /// Returns `true` when the node is fully transparent (e.g. `RenderOpacity`
-    /// at alpha=0 without the `always_needs_compositing` flag). The pipeline
+    /// at alpha=0). The pipeline
     /// owner calls this before recording child fragments to avoid invisible GPU
     /// draws.
     #[inline]
@@ -637,8 +590,8 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object().reports_input_regions())
     }
 
-    /// This node's own paint effects (opacity, clip, transform), resolved at
-    /// its committed size.
+    /// This node's own paint effects (opacity, clip, filter, transform),
+    /// resolved at its committed size.
     ///
     /// The laid-out size is resolved from
     /// [`RenderState`](crate::storage::RenderState) (geometry's sole owner)
@@ -647,9 +600,13 @@ impl RenderNode {
     /// size. See [`RenderObject::paint_effects`] for the value's purity
     /// contract — pure in `(self, size)`, no user code, safe to call outside
     /// a paint walk.
+    ///
+    /// The opacity, its fade and the filter are left out while the node has no child and draws
+    /// nothing itself ([`RenderObject::draws_itself`]): some of them colour or clear pixels
+    /// nothing is drawn on.
     #[inline]
     pub fn paint_effects(&self) -> crate::traits::PaintEffects {
-        match self {
+        let mut effects = match self {
             Self::Box(entry) => {
                 let size = entry
                     .state()
@@ -661,7 +618,19 @@ impl RenderNode {
                 let size = entry.state().absolute_paint_size();
                 entry.render_object().paint_effects(size)
             }
+        };
+        let layers =
+            effects.filter.is_some() || effects.opacity.is_some() || effects.fade.is_some();
+        if layers && self.children().is_empty() && !self.draws_itself() {
+            effects.filter = None;
+            effects.opacity = None;
+            effects.fade = None;
         }
+        effects
+    }
+
+    fn draws_itself(&self) -> bool {
+        with_entry!(self, entry => entry.render_object().draws_itself())
     }
 
     /// This node's committed laid-out size, or `None` before its first layout.
@@ -683,7 +652,10 @@ impl RenderNode {
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local space
-    /// into this node's local space.
+    /// into this node's local space, as this node draws it: a layer is drawn on the plane of the
+    /// one around it and keeps no depth for it, so the step is the map the object's matrix makes
+    /// of the plane ([`Matrix4::flattened`](flui_foundation::geometry::Matrix4::flattened),
+    /// ADR-0437).
     ///
     /// `None` when this node has **not been laid out**, and the caller must not
     /// treat that as "no transform": a size-dependent object — a `FittedBox`, a
@@ -706,9 +678,11 @@ impl RenderNode {
         transform: &mut flui_foundation::geometry::Matrix4,
     ) -> Option<()> {
         let size = self.laid_out_size()?;
+        let mut step = flui_foundation::geometry::Matrix4::IDENTITY;
         with_entry!(self, entry => entry
             .render_object()
-            .apply_paint_transform(child, child_offset, size, transform));
+            .apply_paint_transform(child, child_offset, size, &mut step));
+        *transform *= step.flattened();
         Some(())
     }
 
@@ -749,6 +723,16 @@ impl RenderNode {
     #[inline]
     pub fn offset(&self) -> flui_foundation::geometry::Offset {
         with_entry!(self, entry => entry.state().offset())
+    }
+
+    /// The offset `parent`'s layout starts this child from, see
+    /// `RenderState::offset_placed_by`.
+    #[inline]
+    pub(crate) fn offset_placed_by(
+        &self,
+        parent: flui_foundation::RenderId,
+    ) -> flui_foundation::geometry::Offset {
+        with_entry!(self, entry => entry.state().offset_placed_by(parent))
     }
 
     /// Sets this node's parent-relative offset.
@@ -930,23 +914,11 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().clear_needs_layout());
     }
 
-    /// Reads the `RenderObject::always_needs_compositing()` static trait
-    /// answer.
-    ///
-    /// Consulted by the compositing-bits walk to force `NEEDS_COMPOSITING`
-    /// regardless of subtree state — used by render objects that apply
-    /// per-frame compositor effects (e.g., shader masks, backdrop filters).
-    #[inline]
-    pub fn always_needs_compositing(&self) -> bool {
-        with_entry!(self, entry => entry.render_object().always_needs_compositing())
-    }
-
     /// Reads the `WAS_REPAINT_BOUNDARY` storage flag.
     ///
     /// Set by the paint phase after a node was painted as a repaint
-    /// boundary. The compositing-bits walk consults this to detect the
-    /// "lost-boundary-status" transition (`!is_repaint_boundary &&
-    /// was_repaint_boundary`).
+    /// boundary: with `IS_REPAINT_BOUNDARY`, it holds output of its own that a
+    /// repaint or a layer update can stop at.
     #[inline]
     pub fn was_repaint_boundary(&self) -> bool {
         with_entry!(self, entry => entry.state().flags().was_repaint_boundary())
@@ -954,57 +926,11 @@ impl RenderNode {
 
     /// Writes the `WAS_REPAINT_BOUNDARY` storage flag.
     ///
-    /// Called by the paint phase after a node is painted so subsequent
-    /// compositing-bits walks can detect boundary-status transitions.
+    /// Called by the paint phase before a node paints, so the paint marks that
+    /// follow know which boundaries hold output of their own.
     #[inline]
     pub(crate) fn set_was_repaint_boundary(&self, was_boundary: bool) {
         with_entry!(self, entry => entry.state().flags().set_was_repaint_boundary(was_boundary));
-    }
-
-    /// Sets the `NEEDS_COMPOSITING` flag.
-    ///
-    /// The per-frame compositing-bits walk (`_updateCompositingBits`) marks a
-    /// node through it.
-    #[inline]
-    pub(crate) fn mark_needs_compositing(&self) {
-        with_entry!(self, entry => entry.state().flags().mark_needs_compositing());
-    }
-
-    /// Clears the `NEEDS_COMPOSITING` flag.
-    #[inline]
-    pub(crate) fn clear_needs_compositing(&self) {
-        with_entry!(self, entry => entry.state().flags().clear_needs_compositing());
-    }
-
-    /// Reads the `NEEDS_COMPOSITING_BITS_UPDATE` flag.
-    ///
-    /// Set by `markNeedsCompositingBitsUpdate` (parent chain walks up to
-    /// the first repaint boundary or already-dirty ancestor) and consulted
-    /// by `_updateCompositingBits` to short-circuit subtrees that have
-    /// nothing to do.
-    #[inline]
-    pub fn needs_compositing_bits_update(&self) -> bool {
-        with_entry!(self, entry => entry.state().flags().needs_compositing_bits_update())
-    }
-
-    /// Sets the `NEEDS_COMPOSITING_BITS_UPDATE` flag.
-    #[inline]
-    pub(crate) fn mark_needs_compositing_bits_update(&self) {
-        with_entry!(self, entry => entry.state().flags().mark_needs_compositing_bits_update());
-    }
-
-    /// Clears the `NEEDS_COMPOSITING_BITS_UPDATE` flag.
-    #[inline]
-    pub(crate) fn clear_needs_compositing_bits_update(&self) {
-        with_entry!(self, entry => entry.state().flags().clear_needs_compositing_bits_update());
-    }
-
-    /// Clears the semantics dirty flag without scheduling work.
-    pub(crate) fn clear_needs_semantics(&self) {
-        match self {
-            Self::Box(entry) => entry.state().flags().clear_needs_semantics(),
-            Self::Sliver(entry) => entry.state().flags().clear_needs_semantics(),
-        }
     }
 }
 
@@ -1022,6 +948,39 @@ impl CheckedOutObject {
         match self {
             Self::Box(object) => object.as_mut(),
             Self::Sliver(object) => object.as_mut(),
+        }
+    }
+}
+
+/// What a node leaves behind when it goes out of the tree: the render object
+/// and any parent data, the values whose destructors are the application's
+/// code. They drop in this order, once the caller's own records are in order;
+/// the rest of the node went with its slot.
+#[must_use = "dropping it runs the application's destructors"]
+pub(crate) struct RemovedNode {
+    #[expect(dead_code, reason = "held for its destructor")]
+    object: Option<CheckedOutObject>,
+    #[expect(dead_code, reason = "held for its destructor")]
+    parent_data: Option<Box<dyn crate::parent_data::ParentData>>,
+}
+
+impl std::fmt::Debug for RemovedNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemovedNode").finish_non_exhaustive()
+    }
+}
+
+impl RenderNode {
+    /// Takes out what must outlive the node's slot, which leaves nothing in
+    /// the node whose destructor is not this crate's own.
+    pub(super) fn take_remains(&mut self) -> RemovedNode {
+        let object = match self {
+            Self::Box(entry) => entry.take_render_object().map(CheckedOutObject::Box),
+            Self::Sliver(entry) => entry.take_render_object().map(CheckedOutObject::Sliver),
+        };
+        RemovedNode {
+            object,
+            parent_data: self.take_parent_data(),
         }
     }
 }

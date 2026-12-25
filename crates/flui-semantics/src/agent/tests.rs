@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::Rect as LogicalRect;
 use flui_foundation::{RenderId, SemanticsId};
-use flui_protocol::tree::outline;
+use flui_protocol::tree::{Place, outline};
 
 use super::*;
 use crate::accesskit_translation::resolve_role;
@@ -29,13 +29,13 @@ fn e(index: u32) -> ElementId {
 }
 
 fn noop() -> crate::SemanticsActionHandler {
-    std::rc::Rc::new(|_| {})
+    crate::SemanticsActionHandler::new(|_| {})
 }
 
 fn placement() -> Placement {
     Placement::new(
         DevicePixelRatio::try_new(2.0).expect("2 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     )
 }
 
@@ -76,8 +76,16 @@ impl Fixture {
 
     fn only(&self, element: ElementId) -> Node {
         let tree = self.read(&ReadQuery::new().root(element));
-        tree.roots.into_iter().next().expect("one root")
+        at(&tree, &[]).node().clone()
     }
+}
+
+/// The node a path of child indexes leads to from `tree`'s root.
+fn at<'t>(tree: &'t Tree, path: &[usize]) -> Place<'t, Node> {
+    path.iter()
+        .fold(tree.nodes.first().expect("a root"), |node, &index| {
+            node.children().nth(index).expect("a child of that index")
+        })
 }
 
 fn published_role(role: SemanticsRole, label: bool) -> accesskit::Role {
@@ -86,15 +94,7 @@ fn published_role(role: SemanticsRole, label: bool) -> accesskit::Role {
         label: label.then(|| "label".into()),
         ..Default::default()
     };
-    resolve_role(&crate::accesskit_translation::PublishView {
-        id: flui_foundation::RenderId::new(1).into(),
-        attrs: &attrs,
-        actions: 0,
-        rect: flui_foundation::geometry::Rect::ZERO,
-        clips_children: false,
-        children: smallvec::SmallVec::new(),
-        text_selection: None,
-    })
+    resolve_role(&attrs, 0)
 }
 
 /// ADR-0095's "Mapping pinned": every semantics role reads as a wire role
@@ -349,6 +349,12 @@ fn every_wire_action_routes_to_a_semantics_action() {
             Ak::ShowContextMenu,
             SemanticsAction::ShowContextMenu,
         ),
+        // Nor a command: the request is AccessKit's `CustomAction` with the id its label stands for.
+        (
+            ActionName::Command,
+            Ak::CustomAction,
+            SemanticsAction::CustomAction,
+        ),
     ];
 
     let listed: Vec<ActionName> = table.iter().map(|(name, _, _)| *name).collect();
@@ -402,15 +408,15 @@ fn generic_containers_are_lifted_and_hidden_subtrees_dropped() {
 
     let tree = f.read(&ReadQuery::new());
     assert_eq!(
-        outline(&tree.roots),
+        outline(&tree.nodes),
         format!(
             "- window [ref={}] [window=w1]\n  - button \"Kept\" [ref={}]\n",
             e(1),
             e(3)
         )
     );
-    assert_eq!((tree.count, tree.truncated), (2, false));
-    assert_eq!(tree.roots[0].native_role, "Window");
+    assert_eq!((tree.nodes.len(), tree.truncated), (2, false));
+    assert_eq!(at(&tree, &[]).native_role, "Window");
     assert_eq!(
         f.owner.read_wire(&ReadQuery::new().root(e(2)), placement()),
         Err(WireReadError::NotFound { element: e(2) }),
@@ -443,7 +449,7 @@ fn focus_is_reported_where_a_node_claims_it_and_nowhere_else() {
         c.set_label("Idle");
     });
     assert!(
-        !f.read(&ReadQuery::new()).roots[0].focused,
+        !at(&f.read(&ReadQuery::new()), &[]).focused,
         "AccessKit's fallback focus on the root is not a claim"
     );
     f.add(Some(root), 3, |c| {
@@ -451,14 +457,14 @@ fn focus_is_reported_where_a_node_claims_it_and_nowhere_else() {
         c.set_focused(true);
     });
     let tree = f.read(&ReadQuery::new());
-    let focused: Vec<ElementId> = tree.roots[0]
-        .children
+    let focused: Vec<ElementId> = tree
+        .nodes
         .iter()
         .filter(|n| n.focused)
         .map(|n| n.id)
         .collect();
     assert_eq!(focused, [e(3)]);
-    assert!(!tree.roots[0].focused);
+    assert!(!at(&tree, &[]).focused);
 }
 
 #[test]
@@ -595,7 +601,9 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
         c.set_expanded(expanded);
         let handler = || -> crate::SemanticsActionHandler {
             let log = Rc::clone(&log);
-            std::rc::Rc::new(move |call: ActionCall| log.borrow_mut().push(call.action()))
+            crate::SemanticsActionHandler::new(move |call: ActionCall| {
+                log.borrow_mut().push(call.action());
+            })
         };
         c.add_action(SemanticsAction::Click, handler());
         if matches!(shape, Disclosure::Explicit) {
@@ -645,12 +653,13 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
     f.owner
         .resolve_action(wire)
         .expect("the owner routes the wire request")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 
     let platform = |action| accesskit::ActionRequest {
         action,
         target_tree: accesskit::TreeId::ROOT,
-        target_node: accesskit::NodeId(e(2).get()),
+        target_node: accesskit::NodeId(e(2).as_u64()),
         data: None,
     };
     let translated = crate::semantics_action_request_for(&platform(ak_allowed))
@@ -658,7 +667,8 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
     f.owner
         .resolve_action(translated)
         .expect("the owner routes the platform request")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [reaches, reaches]);
 
     let reverse = crate::semantics_action_request_for(&platform(ak_refused))
@@ -718,7 +728,7 @@ fn set_value_reaches_the_handler_with_its_payload() {
         c.set_role(SemanticsRole::TextInput);
         c.add_action(
             SemanticsAction::SetValue,
-            std::rc::Rc::new(move |call| {
+            crate::SemanticsActionHandler::new(move |call| {
                 sink.borrow_mut().push(call);
             }),
         );
@@ -732,7 +742,8 @@ fn set_value_reaches_the_handler_with_its_payload() {
     f.owner
         .resolve_action(request)
         .expect("the resolved request reaches the node's handler")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [ActionCall::SetValue("hello".into())]);
 
     let without_value = f
@@ -772,6 +783,153 @@ fn set_value_reaches_the_handler_with_its_payload() {
     }
 }
 
+/// A node lists the commands an assistive technology is offered there, by their labels, and the one asked
+/// for by its label reaches its own handler: the one done is the one read, whatever came before it.
+#[test]
+fn a_command_is_read_and_done_by_its_label() {
+    let done = Rc::new(RefCell::new(Vec::new()));
+    let mut f = Fixture::new();
+    let root = f.add(None, 1, |_| {});
+    let says = |what: &'static str| -> crate::SemanticsActionHandler {
+        let done = Rc::clone(&done);
+        crate::SemanticsActionHandler::new(move |_| done.borrow_mut().push(what))
+    };
+    f.add(Some(root), 2, |c| {
+        c.set_label("Alice");
+        c.add_action(SemanticsAction::Click, noop());
+        c.add_custom_action("Archive Alice", says("archive"));
+        c.add_custom_action("Pin \"Alice\"", says("pin"));
+        c.add_custom_action("Mute", says("one mute"));
+        c.add_custom_action("Mute", says("another"));
+    });
+    f.add(Some(root), 3, |c| {
+        c.set_label("Bob");
+        c.add_custom_action("Archive Bob", says("bob"));
+        c.set_blocks_user_actions(true);
+    });
+    f.add(Some(root), 4, |c| {
+        c.set_label("Carol");
+        c.add_custom_action("Archive Carol", says("carol"));
+        c.set_enabled(Some(false));
+    });
+    // One that is nothing else by itself is a group, which is not looked through.
+    f.add(Some(root), 5, |c| {
+        c.add_custom_action("Undo", says("undo"));
+    });
+    // Where it offers nothing it is looked through.
+    f.add(Some(root), 6, |c| {
+        c.add_custom_action("Redo", says("redo"));
+        c.set_blocks_user_actions(true);
+    });
+
+    let alice = f.only(e(2));
+    assert_eq!(
+        alice.commands,
+        ["Archive Alice", "Pin \"Alice\"", "Mute", "Mute"]
+    );
+    assert_eq!(alice.actions, [ActionName::Invoke], "none is an action");
+    assert!(f.only(e(3)).commands.is_empty(), "nothing is offered there");
+    let unnamed = f.only(e(5));
+    assert_eq!(
+        (unnamed.role, unnamed.commands),
+        (Role::Group, vec!["Undo".to_owned()])
+    );
+
+    let asked = |element, label: &str| {
+        let request = ActionRequest::command(element, label);
+        let resolved = f.owner.resolve_wire_action(&request)?;
+        f.owner
+            .resolve_action(resolved)
+            .expect("the owner routes what the wire resolved")
+            .invoke()
+            .expect("the call gives no arguments");
+        Ok(())
+    };
+    asked(e(2), "Pin \"Alice\"").expect("it is offered");
+    asked(e(2), "Archive Alice").expect("it is offered");
+    assert_eq!(*done.borrow(), ["pin", "archive"]);
+
+    let unsupported = |element| Err(WireActionError::CommandUnsupported { element });
+    assert_eq!(asked(e(2), "archive alice"), unsupported(e(2)));
+    assert_eq!(asked(e(3), "Archive Bob"), unsupported(e(3)));
+    assert_eq!(
+        asked(e(4), "Archive Carol"),
+        Err(WireActionError::Disabled { element: e(4) })
+    );
+    let refused = |request: ActionRequest| {
+        let answer = f.owner.resolve_wire_action(&request);
+        assert!(
+            matches!(answer, Err(WireActionError::InvalidArgument { .. })),
+            "{request:?}: {answer:?}"
+        );
+    };
+    assert_eq!(
+        asked(e(2), "Mute"),
+        Err(WireActionError::CommandAmbiguous { element: e(2) })
+    );
+    assert_eq!(
+        asked(e(6), "Redo"),
+        Err(WireActionError::NotFound { element: e(6) })
+    );
+    refused(ActionRequest::new(e(2), ActionName::Command));
+    let mut both = ActionRequest::command(e(2), "Archive Alice");
+    both.value = Some("now".to_owned());
+    refused(both);
+    let mut click = ActionRequest::new(e(2), ActionName::Invoke);
+    click.command = Some("Archive Alice".to_owned());
+    refused(click);
+    assert_eq!(done.borrow().len(), 2, "nothing else was done");
+}
+
+/// What a request lacks or holds too much of is told before the element is looked at, so the answer
+/// does not change with what the tree shows.
+#[test]
+fn a_request_of_the_wrong_shape_is_told_so_whatever_the_element_is() {
+    let mut f = Fixture::new();
+    let root = f.add(None, 1, |_| {});
+    f.add(Some(root), 2, |c| {
+        c.set_label("Send");
+        c.set_enabled(Some(false));
+        c.add_action(SemanticsAction::Click, noop());
+    });
+    let value = Some("now".to_owned());
+    let command = Some("Archive Alice".to_owned());
+    for element in [e(1), e(2), e(40)] {
+        for (action, value, command) in [
+            (ActionName::Invoke, None, command.clone()),
+            (ActionName::Invoke, value.clone(), None),
+            (ActionName::SetValue, None, None),
+            (ActionName::SetValue, value.clone(), command.clone()),
+            (ActionName::Command, None, None),
+            (ActionName::Command, value.clone(), command.clone()),
+        ] {
+            let mut request = ActionRequest::new(element, action);
+            request.value = value;
+            request.command = command;
+            let answer = f.owner.resolve_wire_action(&request);
+            assert!(
+                matches!(answer, Err(WireActionError::InvalidArgument { .. })),
+                "{request:?}: {answer:?}"
+            );
+        }
+    }
+}
+
+/// The root of a window is the window whatever it offers, and offers it as any element does.
+#[test]
+fn a_root_with_commands_is_the_window_still() {
+    for is_barred in [false, true] {
+        let mut f = Fixture::new();
+        f.add(None, 1, |c| {
+            c.add_custom_action("Undo", noop());
+            c.set_blocks_user_actions(is_barred);
+        });
+        let root = f.only(e(1));
+        assert_eq!(root.role, Role::Window, "barred: {is_barred}");
+        assert_eq!(root.commands.len(), usize::from(!is_barred));
+    }
+}
+
 /// What one node publishes for `set_value`: a text value, a numeric range,
 /// and which handlers it registers.
 struct ValueShape {
@@ -790,7 +948,7 @@ fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<Semantic
     let log = Rc::clone(&received);
     let handler = move || -> crate::SemanticsActionHandler {
         let log = Rc::clone(&log);
-        std::rc::Rc::new(move |call| log.borrow_mut().push(call))
+        crate::SemanticsActionHandler::new(move |call| log.borrow_mut().push(call))
     };
     let mut f = Fixture::new();
     let root = f.add(None, 1, |_| {});
@@ -837,7 +995,8 @@ fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<Semantic
     f.owner
         .resolve_action(request)
         .expect("the owner resolves an advertised set_value to a handler")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     let call = match expected {
         SemanticsAction::SetNumericValue => ActionCall::SetNumericValue(7.0),
         _ => ActionCall::SetValue("7".into()),
@@ -954,20 +1113,20 @@ fn read_honours_max_depth_and_max_nodes_and_says_truncated() {
     f.add(Some(root), 4, |c| c.set_label("third"));
 
     let whole = f.read(&ReadQuery::new());
-    assert_eq!((whole.count, whole.truncated), (6, false));
+    assert_eq!((whole.nodes.len(), whole.truncated), (6, false));
 
     let shallow = f.read(&ReadQuery::new().max_depth(0));
-    assert_eq!((shallow.count, shallow.truncated), (1, true));
-    assert_eq!(shallow.roots[0].omitted_children, Some(3));
+    assert_eq!((shallow.nodes.len(), shallow.truncated), (1, true));
+    assert_eq!(at(&shallow, &[]).omitted_children, Some(3));
 
     let one_level = f.read(&ReadQuery::new().max_depth(1));
-    assert_eq!((one_level.count, one_level.truncated), (4, true));
-    assert_eq!(one_level.roots[0].children[0].omitted_children, Some(2));
+    assert_eq!((one_level.nodes.len(), one_level.truncated), (4, true));
+    assert_eq!(at(&one_level, &[0]).omitted_children, Some(2));
 
     let budget = f.read(&ReadQuery::new().max_nodes(3));
-    assert_eq!((budget.count, budget.truncated), (3, true));
+    assert_eq!((budget.nodes.len(), budget.truncated), (3, true));
     assert_eq!(
-        outline(&budget.roots),
+        outline(&budget.nodes),
         format!(
             "- window [ref={}] [window=w1]\n  - label \"first\" [ref={}]\n    - label \
              \"first.a\" [ref={}]\n    - … 1 more children not read\n  - … 2 more \
@@ -979,9 +1138,10 @@ fn read_honours_max_depth_and_max_nodes_and_says_truncated() {
     );
 
     let scoped = f.read(&ReadQuery::new().root(e(2)));
-    assert_eq!(scoped.count, 3);
+    assert_eq!(scoped.nodes.len(), 3);
     assert_eq!(
-        scoped.roots[0].window, None,
+        at(&scoped, &[]).window,
+        None,
         "only a window's root names it"
     );
 }
@@ -1007,8 +1167,9 @@ fn a_read_tree_round_trips_through_json() {
         flui_protocol::version::PROTOCOL_VERSION.to_string()
     );
     assert_eq!(
-        json["roots"][0]["children"][0],
+        json["nodes"][1],
         serde_json::json!({
+            "depth": 1,
             "id": e(2).to_string(),
             "role": "button",
             "native_role": "Button",
@@ -1042,7 +1203,7 @@ fn a_surface_rect_applies_the_owners_published_ratio_once() {
 
     let tree = f.read(&ReadQuery::new());
     assert_eq!(
-        tree.roots[0].children[0].surface_rect,
+        at(&tree, &[0]).surface_rect,
         Some(Rect {
             x: 20,
             y: 40,
@@ -1110,7 +1271,7 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
         c.set_label("Tap");
         c.add_action(
             SemanticsAction::ShowContextMenu,
-            std::rc::Rc::new(move |call| {
+            crate::SemanticsActionHandler::new(move |call| {
                 sink.borrow_mut().push(call);
             }),
         );
@@ -1147,7 +1308,8 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
     f.owner
         .resolve_action(request)
         .expect("the resolved request reaches the node's handler")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [ActionCall::ShowContextMenu]);
     assert_eq!(
         f.owner
@@ -1161,18 +1323,19 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
 }
 
 /// A heading whose level changed, and a node of no selection role whose selection changed, are
-/// reported as a change of state.
+/// reported as a change of state, and a command that came as one of its actions.
 #[test]
 fn a_changed_level_or_selection_is_a_change_of_state() {
     use crate::properties::HeadingLevel;
     use flui_protocol::snapshot::ChangedField;
 
     type Configure = fn(&mut SemanticsConfiguration);
-    let rows: [(&str, Configure, Configure); 2] = [
+    let rows: [(&str, Configure, Configure, ChangedField); 3] = [
         (
             "a heading's level",
             |c| c.set_heading_level(HeadingLevel::H1),
             |c| c.set_heading_level(HeadingLevel::H2),
+            ChangedField::State,
         ),
         (
             "a label's selection",
@@ -1184,9 +1347,19 @@ fn a_changed_level_or_selection_is_a_change_of_state() {
                 c.set_label("Home");
                 c.set_selected(true);
             },
+            ChangedField::State,
+        ),
+        (
+            "what a row offers",
+            |c| c.set_label("Alice"),
+            |c| {
+                c.set_label("Alice");
+                c.add_custom_action("Archive", noop());
+            },
+            ChangedField::Actions,
         ),
     ];
-    for (name, before, after) in rows {
+    for (name, before, after, field) in rows {
         let snapshot = |configure: Configure| {
             let mut f = Fixture::new();
             let root = f.add(None, 1, |_| {});
@@ -1201,7 +1374,7 @@ fn a_changed_level_or_selection_is_a_change_of_state() {
             .iter()
             .map(|change| (change.node.id, change.changed.clone()))
             .collect();
-        assert_eq!(changed, [(e(2), vec![ChangedField::State])], "{name}");
+        assert_eq!(changed, [(e(2), vec![field])], "{name}");
     }
 }
 
@@ -1230,7 +1403,7 @@ fn disabled_ancestor_refuses_descendant_user_actions_in_owner_and_agent() {
         f.owner
             .resolve_action(SemanticsActionRequest::new(
                 child_node_id,
-                ActionCall::Click
+                ActionCall::click()
             ))
             .err(),
         Some(SemanticsActionError::Disabled {

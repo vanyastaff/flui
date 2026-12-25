@@ -4,8 +4,8 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Point, Size};
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
@@ -17,13 +17,13 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, WriterSource};
 
 use crate::support::retirement::Terminal;
-use crate::support::{ValueCallback, value_callback};
 use crate::{
     Action, ActionOutcome, Actions, ActivateIntent, ButtonActivateIntent, ClipRect, Column,
     CustomPaint, Directionality, Flexible, Focus, GestureDetector, Intent, LayoutBuilder,
     MergeSemantics, Row, Semantics,
 };
 use flui_semantics::{SemanticsAnchor, SemanticsRole};
+use flui_view::handler::{ValueCallback, value_callback};
 
 /// The application-owned state of a [`Disclosure`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -77,6 +77,8 @@ pub struct Disclosure {
     indicator_color: Color,
     label: Terminal<Option<String>>,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Disclosure {
@@ -104,6 +106,7 @@ impl Clone for Disclosure {
             indicator_color: self.indicator_color,
             label,
             identifier: self.identifier.clone(),
+            site: self.site,
         }
     }
 }
@@ -121,6 +124,7 @@ impl Drop for Disclosure {
 impl Disclosure {
     /// Create a disabled section with application-owned `state` and children.
     #[must_use]
+    #[track_caller]
     pub fn new(state: ExpansionState, header: impl IntoView, body: impl IntoView) -> Self {
         let mut header = Terminal::new(header);
         let mut body = Terminal::new(body);
@@ -135,11 +139,13 @@ impl Disclosure {
             indicator_color: Color::BLACK,
             label: Terminal::new(None),
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 
     /// Enable activation and report proposed state changes in their event.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ExpansionState) -> R + 'static,
@@ -237,22 +243,24 @@ impl Drop for LiveDisclosure {
     }
 }
 
+/// Ask the application for `target`, the other state where there is none; the state it is in already
+/// is what was asked for.
 fn propose(
     live: &Rc<RefCell<LiveDisclosure>>,
     ctx: &mut EventContext<'_>,
     target: Option<ExpansionState>,
-) -> bool {
+) -> ActionOutcome {
     let (handler, writer, target) = {
         let current = live.borrow();
         if !current.mounted {
-            return false;
+            return ActionOutcome::NotPerformed;
         }
         let target = target.unwrap_or_else(|| current.state.toggled());
         if target == current.state {
-            return false;
+            return ActionOutcome::Performed;
         }
         let Some(handler) = current.handler.as_ref() else {
-            return false;
+            return ActionOutcome::NotPerformed;
         };
         (
             Terminal::new(Rc::clone(handler)),
@@ -262,10 +270,10 @@ fn propose(
         )
     };
     if writer.check_context(ctx).is_err() {
-        return false;
+        return ActionOutcome::NotPerformed;
     }
     handler(ctx, target);
-    true
+    ActionOutcome::Performed
 }
 
 impl StatefulView for Disclosure {
@@ -381,17 +389,11 @@ impl ViewState<Disclosure> for DisclosureState {
                 let expand = Rc::clone(&live);
                 let collapse = Rc::clone(&live);
                 semantics = semantics
-                    .on_click(move |ctx| {
-                        let _ = propose(&activate, ctx, None);
-                    })
+                    .on_click(move |ctx| propose(&activate, ctx, None))
                     .expandable(
                         expanded,
-                        move |ctx| {
-                            let _ = propose(&expand, ctx, Some(ExpansionState::Expanded));
-                        },
-                        move |ctx| {
-                            let _ = propose(&collapse, ctx, Some(ExpansionState::Collapsed));
-                        },
+                        move |ctx| propose(&expand, ctx, Some(ExpansionState::Expanded)),
+                        move |ctx| propose(&collapse, ctx, Some(ExpansionState::Collapsed)),
                     );
             }
             let changed = Rc::clone(&focused);
@@ -461,11 +463,7 @@ impl<T: Intent> Action<T> for DisclosureActivate {
     }
 
     fn invoke(&self, ctx: &mut EventContext<'_>, _intent: &T) -> ActionOutcome {
-        if propose(&self.live, ctx, None) {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        propose(&self.live, ctx, None)
     }
 }
 

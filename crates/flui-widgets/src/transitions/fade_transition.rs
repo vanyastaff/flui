@@ -1,5 +1,6 @@
 //! [`FadeTransition`] — animates its child's opacity without rebuilding its child.
 
+use flui_foundation::CreationSite;
 use flui_view::LifecycleContext;
 use std::rc::Rc;
 
@@ -12,7 +13,7 @@ use flui_view::{Child, IntoView, RenderObjectContext, RenderView, ViewState, imp
 /// Fades its child in and out as an [`Animation<f64>`] (the opacity) changes.
 ///
 /// Backed by `RenderAnimatedOpacity`. The render object listens to `opacity` directly,
-/// so a tick marks paint/compositing work without rebuilding the element tree.
+/// so a tick marks its layer or a paint without rebuilding the element tree.
 /// `0.0` is fully transparent, `1.0` fully opaque; the child is always laid out.
 ///
 /// ```rust,ignore
@@ -25,15 +26,19 @@ pub struct FadeTransition {
     opacity: std::rc::Rc<dyn Animation<f64>>,
     child: Child,
     always_include_semantics: bool,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl FadeTransition {
     /// A fade driven by `opacity`, with no child yet.
+    #[track_caller]
     pub fn new(opacity: std::rc::Rc<dyn Animation<f64>>) -> Self {
         Self {
             opacity,
             child: Child::empty(),
             always_include_semantics: false,
+            site: CreationSite::here(),
         }
     }
 

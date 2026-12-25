@@ -124,13 +124,18 @@ impl PresentationState {
         if let Some(side) = agent_side {
             side.withdraw_window(self);
         }
-        let agent = self.dev_agent.take();
         if let Some(side) = agent_side {
-            // A delivery's panic is held like any other step's failure: the close goes on,
-            // preserving.
+            // Every lease in the window ends first, each recording with its `end` row and each
+            // stream that selects it with `window.closed`, so a reader finds them in its stream
+            // before the answers below; no code of the application runs in it. Then each job an
+            // agent parked is answered `gone` (ADR-0421 §2). A delivery's panic is held like any
+            // other step's failure: the close goes on, preserving.
+            let ended = side.end_leases_of(self);
+            failure.invoke(|| ended.resume());
             let abandoned = side.abandon_jobs(self);
             failure.invoke(|| abandoned.resume());
         }
+        let agent = self.dev_agent.take();
         // A closed presentation settles no frame it queued: a later settlement finds no record
         // and is stale.
         failure.retire(self.take_pending_frames());
@@ -270,7 +275,11 @@ impl PresentationState {
         let keys = self.widgets.withdraw_owner_authority();
         let mut failure = self.agent_side.get().map_or_default(|side| {
             side.withdraw_window(self);
-            side.abandon_jobs(self)
+            // The leases end before the parked jobs are answered, as in `close_impl`, and run no
+            // code of the application: the siblings are not withdrawn yet.
+            let mut failure = side.end_leases_of(self);
+            failure.absorb(side.abandon_jobs(self));
+            failure
         });
         failure.retire(self.take_pending_frames());
         flui_interaction::__runtime::withdraw_focus(&self.focus);
@@ -341,8 +350,10 @@ impl PresentationState {
         }
     }
     /// Answers every job an agent parked on this presentation when it closes before a frame
-    /// could finish them: a reading an action owes is failed (the action ran), a wait is `gone`,
-    /// and every event stream ends after a last `window.closed` event. The first panic of a delivery is
+    /// could finish them: a reading an action owes is failed (the action ran), a wait that notes
+    /// `window.closed` is satisfied where that, or the input that closed the window, was what it
+    /// held out for, and everything else parked is answered `gone`. The leases ended
+    /// before this, so each stream already holds its last line. The first panic of a delivery is
     /// returned for the close to hold.
     #[must_use = "a delivery's panic is held by the close"]
     pub(crate) fn abandon_agent_jobs(&self) -> FirstPanic {
@@ -354,13 +365,15 @@ impl PresentationState {
             self.end_agent_events();
         });
         let owed = std::mem::take(&mut *self.agent_reads.borrow_mut());
-        let reads = deliver_each(owed, crate::ui_runtime::PendingActRead::abandon);
+        let reads = deliver_each(owed, |read: crate::ui_runtime::PendingActRead| {
+            read.abandon(self);
+        });
         let acts = self.agent_acts.borrow_mut().abandon();
         let held = deliver_each(acts, crate::ui_runtime::HeldAct::abandon);
         let injected = self.agent_input.borrow_mut().abandon();
         let inputs = deliver_each(injected, crate::ui_runtime::AbandonedInput::answer);
         let waits = std::mem::take(&mut *self.agent_waits.borrow_mut());
-        let waited = deliver_each(waits, crate::ui_runtime::PendingWait::abandon);
+        let waited = deliver_each(waits, |wait| wait.abandon(self));
         let layers = self.abandon_agent_layer_reads();
         for stage in [reads, held, inputs, waited, layers] {
             ended.absorb(stage);

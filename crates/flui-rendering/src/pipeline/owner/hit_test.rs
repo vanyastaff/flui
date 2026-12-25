@@ -155,10 +155,9 @@ impl PipelineOwner {
             if !child.was_placed_by(parent_id, parent.layout_generation()) {
                 return false;
             }
-            let drawn = parent
-                .children()
-                .iter()
-                .position(|&sibling| sibling == child_id)
+            let drawn = self
+                .render_tree
+                .child_index(parent_id, child_id)
                 .is_some_and(|slot| self.last_paint_drew_slot(parent_id, slot));
             if !drawn {
                 return false;
@@ -249,6 +248,11 @@ impl PipelineOwner {
 
         // Borrowed, not copied: the walk only reads the tree.
         let children = node.children();
+        // A node whose paint panicked is a filled box in the frame, its
+        // subtree left out (ADR-0478): it is hit itself, and none of its
+        // children is. Its object still sees its children, as its arity
+        // promises, and finds none of them hit.
+        let hole = self.paint_poison.contains(id);
         // The generation this node's last layout stamped onto the children it
         // laid out; anything else was not part of that pass.
         let parent_generation = node.layout_generation();
@@ -314,7 +318,13 @@ impl PipelineOwner {
         // and maps the position, so the node's `hit_test` receives its
         // position already in the transformed (child) space and no object
         // re-derives or re-inverts its own matrix.
-        let hit_transform = render_object.hit_test_transform(own_size, walk.time());
+        //
+        // It is the map the matrix makes of the plane: the renderer keeps no depth from one
+        // layer to the next (ADR-0437), and a depth left in the inverse would move the entries
+        // of a subtree under a second turn out of the plane.
+        let hit_transform = render_object
+            .hit_test_transform(own_size, walk.time())
+            .map(|transform| transform.flattened());
         // A resolved follower offset rides the SAME transform-stack
         // lifecycle as `hit_test_transform` (flui-rendering ARCHITECTURE.md, follower hit-testing) — the same
         // translation the paint/GPU path applies via
@@ -326,7 +336,7 @@ impl PipelineOwner {
         // The position handed into this node's own subtree is shifted by the
         // resolved offset in `hit_follower` below — the SAME position-shift
         // pattern `hit_child` applies for ordinary child offsets, applied by
-        // the WALK rather than the object: `RenderFollowerLayer::hit_test`
+        // the WALK rather than the object: `RenderFollowerLayer`'s hit test
         // stays a plain structural forward (flui-rendering ARCHITECTURE.md, follower hit-testing).
         let slop_area = render_object.hit_slop_area(own_size, walk.kind());
         // The size gate above tests the position this node's parent handed
@@ -351,6 +361,9 @@ impl PipelineOwner {
                                  override_pos: Option<Offset>,
                                  local_transform: Option<Matrix4>|
              -> bool {
+                if hole {
+                    return false;
+                }
                 let Some(&child_id) = children.get(index) else {
                     return false;
                 };
@@ -366,13 +379,12 @@ impl PipelineOwner {
                     return false;
                 }
                 // `local_transform` is the object's own FORWARD (paint-direction)
-                // transform, accumulated by its ctx-level `push_transform`/
-                // `push_offset` calls (`RawBoxHitTestContext::composed_transform`).
+                // transform, composed of the scopes (`with_transform`, `with_offset`) its
+                // `BoxHitTestContext` holds open around this child call.
                 // `with_paint_transform` pushes its INVERSE onto the shared
                 // `HitTestResult`, matching every other forward-transform push
-                // in this walk (`hit_test_transform` above, the follower offset).
-                // Scoped to exactly this one child recursion — the ctx that accumulated it already
-                // scoped the push/pop to the same call.
+                // in this walk (`hit_test_transform` above, the follower offset),
+                // for exactly this one child recursion.
                 let mut dispatch_child =
                     |result: &mut flui_interaction::pointer::HitTestResult| -> bool {
                         if child_node.as_sliver().is_some() {
@@ -443,44 +455,16 @@ impl PipelineOwner {
                 // the callback above; the ancestor follows. The transform
                 // is still on the stack, so this entry captures it.
                 //
-                // A render object that listens for pointer events (RenderListener)
-                // advertises its data-only pointer target here; it rides on the
-                // entry so dispatch can resolve the owner-local handler. Every
-                // other render object returns `None`, leaving a target-less entry.
                 // A hit that chose its own target and cursor (a paragraph's
                 // link) overrides the node-wide ones.
-                let entry = flui_interaction::pointer::HitTestEntry::new(id)
-                    .subtree_entries(result.len() - entries_before);
-                let entry = match hit
-                    .pointer_target
-                    .or_else(|| render_object.pointer_target())
-                {
-                    Some(target) => entry.pointer_target(target),
-                    None => entry,
-                };
-                let entry = match render_object.scroll_target() {
-                    Some(target) => entry.scroll_target(target),
-                    None => entry,
-                };
-                let entry = match render_object.pan_zoom_target() {
-                    Some(target) => entry.pan_zoom_target(target),
-                    None => entry,
-                };
-                let entry = match render_object.smart_zoom_target() {
-                    Some(target) => entry.smart_zoom_target(target),
-                    None => entry,
-                };
-                let entry = entry
-                    .cursor_request(hit.cursor.unwrap_or_else(|| render_object.mouse_cursor()));
-                let entry = match render_object.metadata() {
-                    Some(payload) => entry.metadata(payload),
-                    None => entry,
-                };
-                let entry = match render_object.mouse_tracker_annotation(id) {
-                    Some(annotation) => entry.mouse_annotation(annotation),
-                    None => entry,
-                };
-                result.add(entry);
+                let mut targets = render_object.targets();
+                targets.pointer = hit.pointer_target.or(targets.pointer);
+                targets.cursor = hit.cursor.unwrap_or(targets.cursor);
+                result.add(
+                    targets
+                        .into_entry(id)
+                        .subtree_entries(result.len() - entries_before),
+                );
                 if render_object.blocks_hit_slop() {
                     walk.record_barrier();
                 }
@@ -735,6 +719,9 @@ impl PipelineOwner {
             return false;
         }
         let children = node.children();
+        // A sliver whose paint panicked hits as a box does (ADR-0478): none of
+        // its children is hit.
+        let hole = self.paint_poison.contains(id);
         let parent_generation = node.layout_generation();
         let render_object = entry.render_object();
         // Absolute paint size from RenderState — threaded into
@@ -745,13 +732,14 @@ impl PipelineOwner {
         let entries_before = result.len();
         let mut hit_child = |index: usize,
                              override_pos: Option<MainAxisPosition>,
-                             // The sliver protocol's ctx-level transform stack is a
-                             // permanent no-op (`RawSliverHitTestContext::push_transform`) —
-                             // this is threaded only for signature uniformity with
-                             // the shared `RenderObject::hit_test_raw` trait method
-                             // and is always `None`.
+                             // A sliver places its children along the main axis and
+                             // opens no transform of its own, so this is always `None`:
+                             // the shared `RenderObject::hit_test_raw` carries it for boxes.
                              _local_transform: Option<Matrix4>|
          -> bool {
+            if hole {
+                return false;
+            }
             let Some(&child_id) = children.get(index) else {
                 return false;
             };
@@ -831,24 +819,17 @@ impl PipelineOwner {
         };
 
         let hit = render_object.hit_test_raw(position, children.len(), own_size, &mut hit_child);
-        if hit.add_self {
-            let entry = flui_interaction::pointer::HitTestEntry::new(id)
-                .cursor_request(hit.cursor.unwrap_or_else(|| render_object.mouse_cursor()))
-                .subtree_entries(result.len() - entries_before);
-            let entry = match render_object.mouse_tracker_annotation(id) {
-                Some(annotation) => entry.mouse_annotation(annotation),
-                None => entry,
-            };
-            // Attached on the sliver path as well as the box one, with a
-            // matching `RenderSliver::metadata` hook so a sliver can actually
-            // supply one. No shipped sliver does today -- `RenderMetadata` is a
-            // box proxy -- but a walk that reads a hook no implementor can
-            // override is a claim of support that is not there.
-            let entry = match render_object.metadata() {
-                Some(payload) => entry.metadata(payload),
-                None => entry,
-            };
-            result.add(entry);
+        let joins_below =
+            !hit.add_self && render_object.joins_hits_below() && result.len() > entries_before;
+        if hit.add_self || joins_below {
+            let mut targets = render_object.targets();
+            targets.pointer = hit.pointer_target.or(targets.pointer);
+            targets.cursor = hit.cursor.unwrap_or(targets.cursor);
+            result.add(
+                targets
+                    .into_entry(id)
+                    .subtree_entries(result.len() - entries_before),
+            );
             if render_object.blocks_hit_slop() {
                 walk.record_barrier();
             }

@@ -3,7 +3,8 @@
 //! The list pins the package imports, plus `painting::DrawOp`,
 //! which the design systems' paint tests read, `painting::Shadow` and
 //! `painting::BlurSigma`, which a text style's shadows and the op a
-//! paragraph's shadow records name (ADR-0309), `painting::scene3d`, the 3D scene a
+//! paragraph's shadow records name (ADR-0309), `painting::BoxShadowSide`, which the op a box's
+//! shadow records names, `painting::scene3d`, the 3D scene a
 //! `Scene3dView` paints (ADR-0436 §4), the four decoration types
 //! `TextStyle::decoration` names (ADR-0310), `view::dev_reload`, the
 //! hook `flui-hot-reload`'s host drivers implement (ADR-0311 §1), and
@@ -20,6 +21,7 @@
 //! `painting`), as the facade places them.
 //! The typed inspection model the flui-driver spec places in the SDK (ADR-0242 §4) follows:
 //! the trait with its derive, the snapshot a package's tests read, the diff and the renderer.
+//! `rendering::layout` is where a render object written as its configuration lives (ADR-0521).
 //! `rendering::Motion` and `rendering::PaintTransform` let a package state a transform's
 //! motion (ADR-0425 §2).
 //! `custom_recognizer` proves the extension surface with a recognizer written
@@ -77,8 +79,9 @@ mod measured {
     };
     use flui_sdk::geometry::{EdgeInsets as _, RRect as _, Radius as _};
     use flui_sdk::hooks::{
-        LayerTree as _, PluginFrameError as _, PluginPipeline as _, Scene as _, SceneError as _,
-        TextContextHandle as _,
+        LayerTree as _, PAINT_PANIC_REPORT_BOUND as _, PaintPanic as _, PaintPanicSite as _,
+        PluginFrameError as _, PluginPipeline as _, Scene as _, SceneError as _,
+        TakenPaintPanics as _, TextContextHandle as _,
     };
     use flui_sdk::interaction::{
         ArenaMembership as _, BeginContactError as _, CancelOutcome as _, CompositionBranch as _,
@@ -116,6 +119,7 @@ mod measured {
     };
     // A text style's shadows and the op a paragraph's shadow records (ADR-0309).
     use flui_sdk::painting::BlurSigma as _;
+    use flui_sdk::painting::BoxShadowSide as _;
     use flui_sdk::painting::styling::Shadow as _;
     // A text style's decoration (ADR-0310).
     use flui_sdk::foundation::TextDirection as _;
@@ -143,7 +147,7 @@ mod measured {
     use flui_sdk::painting::{SemanticsRegion as _, SemanticsRegionKey as _};
     use flui_sdk::pipeline::ScrollDirection as _;
     use flui_sdk::rendering::objects::{
-        PathClipConfiguration as _, RenderPhysicalShape as _, TranslationFraction as _,
+        RenderPhysicalModel as _, SurfaceOutline as _, TranslationFraction as _,
     };
     // The capability seam a package declares, provides and acquires with
     // (ADR-0152), the clipboard, its first capability, and the primary
@@ -178,6 +182,10 @@ mod measured {
         SystemPreferences as _, TargetPlatform as _, TextWeightPreference as _,
         WheelPreferences as _, WheelStep as _, WindowMode as _, WindowState as _,
     };
+    use flui_sdk::rendering::layout::{
+        Children as _, Hooks as _, Mounted as _, Render as _, RenderConfig as _, Shown as _,
+        Through as _,
+    };
     use flui_sdk::rendering::objects::{
         CarouselLayout as _, CrossAxisAlignment as _, FloatingHeaderSnapConfiguration as _,
         FocusRingStyle as _, HitShape as _, MainAxisAlignment as _, MainAxisSize as _,
@@ -204,7 +212,7 @@ mod measured {
     };
     use flui_sdk::view::LifecycleContextExt as _;
     use flui_sdk::view::dev_agent::{
-        AgentAnswer as _, AgentEvents as _, AgentWindow as _, DevAgentHook as _,
+        AgentAnswer as _, AgentWindow as _, DevAgentHook as _, LeaseStream as _, WindowLease as _,
     };
     use flui_sdk::view::dev_reload::{DevReloadHook as _, ReloadEvent as _, ReloadWake as _};
     use flui_sdk::view::element::ElementKind as _;
@@ -214,12 +222,12 @@ mod measured {
     use flui_sdk::view::prelude::{BuildContext as _, InheritedData as _, StatelessView as _};
     use flui_sdk::view::{
         AnimatedView as _, BoxedView as _, BuildContext as _, BuildContextExt as _, Child as _,
-        FieldMask as _, GlobalKey as _, HostNoticeSubscription as _, InheritedData as _,
-        InheritedView as _, IntoView as _, LifecycleHandle as _, RebuildHandle as _,
-        RebuildReason as _, RenderObjectContext as _, RenderView as _, StatefulView as _,
-        View as _, ViewExt as _, ViewState as _, WindowClosed as _, WindowHandle as _,
-        WindowSubscription as _, impl_animated_view as _, impl_inherited_view as _,
-        impl_render_view as _, single_child_view_children as _,
+        ConfiguredView as _, FieldMask as _, GlobalKey as _, HostNoticeSubscription as _,
+        InheritedData as _, InheritedView as _, IntoView as _, LifecycleHandle as _,
+        RebuildHandle as _, RebuildReason as _, RenderObjectContext as _, RenderView as _,
+        StatefulView as _, View as _, ViewExt as _, ViewState as _, WindowClosed as _,
+        WindowHandle as _, WindowSubscription as _, impl_animated_view as _,
+        impl_inherited_view as _, impl_render_view as _, single_child_view_children as _,
     };
     use flui_sdk::widgets::__private::{
         AnchoredBox as _, FlightSeat as _, SeatClaim as _, SeatHold as _, TextFormFieldConfig as _,
@@ -433,6 +441,7 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::scene3d::Scene3d) -> flui_sdk::painting::scene3d::Scene3d = |x| x;
     let _: fn(flui::painting::scene3d::SceneHit) -> flui_sdk::painting::scene3d::SceneHit = |x| x;
     let _: fn(flui::painting::BlurSigma) -> flui_sdk::painting::BlurSigma = |x| x;
+    let _: fn(flui::painting::BoxShadowSide) -> flui_sdk::painting::BoxShadowSide = |x| x;
     let _: fn(flui::painting::styling::Shadow) -> flui_sdk::painting::styling::Shadow = |x| x;
     let _: fn(
         flui::painting::typography::TextDecoration,
@@ -458,11 +467,11 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::rendering::HitTestBehavior) -> flui_sdk::rendering::HitTestBehavior = |x| x;
     let _: fn(flui::rendering::BoxProtocol) -> flui_sdk::rendering::BoxProtocol = |x| x;
     let _: fn(
-        flui::rendering::objects::PathClipConfiguration,
-    ) -> flui_sdk::rendering::objects::PathClipConfiguration = |x| x;
+        flui::rendering::objects::SurfaceOutline,
+    ) -> flui_sdk::rendering::objects::SurfaceOutline = |x| x;
     let _: fn(
-        flui::rendering::objects::RenderPhysicalShape,
-    ) -> flui_sdk::rendering::objects::RenderPhysicalShape = |x| x;
+        flui::rendering::objects::RenderPhysicalModel,
+    ) -> flui_sdk::rendering::objects::RenderPhysicalModel = |x| x;
     let _: fn(
         flui::rendering::objects::TranslationFraction,
     ) -> flui_sdk::rendering::objects::TranslationFraction = |x| x;
@@ -671,10 +680,12 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_objects::MainAxisSize;",
         "pub use flui_objects::StackFit;",
         "pub use flui_objects::TrackSize;",
-        "pub use flui_objects::{PathClipConfiguration, RenderPhysicalShape, TranslationFraction};",
+        "pub use flui_objects::{RenderPhysicalModel, SurfaceOutline, TranslationFraction};",
         "pub use flui_painting::Alignment;",
         "pub use flui_painting::AlignmentDirectional;",
+        "pub use flui_painting::AlignmentGeometry;",
         "pub use flui_painting::BlurSigma;",
+        "pub use flui_painting::BoxShadowSide;",
         "pub use flui_painting::Canvas;",
         "pub use flui_painting::DrawOp;",
         "pub use flui_painting::LiveValue;",
@@ -792,7 +803,12 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_rendering::delegates::MultiChildLayoutContext;",
         "pub use flui_rendering::delegates::MultiChildLayoutDelegate;",
         "pub use flui_rendering::delegates::SingleChildLayoutDelegate;",
+        "pub use flui_rendering::layout;",
         "pub use flui_rendering::parent_data::TableCellVerticalAlignment;",
+        "pub use flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND;",
+        "pub use flui_rendering::pipeline::PaintPanic;",
+        "pub use flui_rendering::pipeline::PaintPanicSite;",
+        "pub use flui_rendering::pipeline::TakenPaintPanics;",
         "pub use flui_rendering::pipeline::TextContextHandle;",
         "pub use flui_rendering::protocol::BoxProtocol;",
         "pub use flui_rendering::traits::{Motion, PaintTransform};",

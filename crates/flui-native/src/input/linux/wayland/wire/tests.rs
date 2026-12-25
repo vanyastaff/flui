@@ -644,7 +644,7 @@ fn a_pinch_is_one_pan_zoom_about_the_cursor() {
         &lines[1..],
         [
             // A pinch's gesture object is announced by its first reading.
-            "s1 added Trackpad",
+            "all added Trackpad",
             "s1 pinch p2 Trackpad start at 100,80",
             "s1 pinch p2 Trackpad update 1.500 0.000 at 100,80",
             "s1 pinch p2 Trackpad update 3.000 1.571 at 110,75",
@@ -702,7 +702,7 @@ fn a_swipe_is_one_gesture_where_the_cursor_rests() {
     assert_eq!(
         &lines[1..],
         [
-            "s1 added Trackpad",
+            "all added Trackpad",
             "s1 swipe p2 3 Start at 100,80",
             "s1 swipe p2 3 travel (-12.5, 2) at 100,80",
             "s1 swipe p2 3 travel (-32.5, 2) at 100,80",

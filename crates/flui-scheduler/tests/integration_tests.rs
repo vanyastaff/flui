@@ -48,7 +48,7 @@ fn a_post_frame_callback_runs_once_after_the_pipeline() {
 /// it must carry the display period the runtime set, not the 60 Hz the
 /// scheduler starts with.
 #[test]
-fn frame_span_carries_the_display_period() {
+fn frame_span_carries_the_frame_interval() {
     use flui_foundation::sync::CrossThreadMutex;
     use std::time::Duration;
 
@@ -99,7 +99,7 @@ fn frame_span_carries_the_display_period() {
         };
         drive();
         // 119.88 Hz: the span reports whole microseconds.
-        scheduler.set_display_period(Duration::from_nanos(8_341_675));
+        scheduler.set_frame_interval(Duration::from_nanos(8_341_675));
         drive();
     });
     let seen = seen.lock();

@@ -62,14 +62,6 @@ single-instance = ["flui-native/single-instance"]
 # is absent and the runner keeps no list of host windows.
 native = []
 
-# Additional top-level windows (ADR-0091): `open_window`, `open_secondary_window`
-# and `WindowPolicy`. Off, the application has one window: ADR-0091 §3–§5 are not
-# built (a `Shared` window is refused, an open answers only that it was admitted),
-# so the multi-window surface stays out of the stable API until they are
-# (`docs/gaps.md`). The runner builds the secondary-window machinery regardless;
-# the facade's `unstable-windows` forwards here.
-unstable-windows = []
-
 # The `testing` module (ADR-0243): an application run on the headless platform,
 # driven from the test thread, through the headless host's doubles and
 # controls (`flui-native`'s `scripted`, at `flui_native::testing`), and an
@@ -82,8 +74,9 @@ testing = ["flui-engine/testing", "flui-native/scripted", "flui-view/testing"]
 # The driver agent (ADR-0239) in an optimized build: a debug build always
 # carries it. It serves the app's windows only when the launch names an
 # endpoint (`flui_protocol::launch`); with none, nothing is created. The facade's
-# `driver` feature forwards here.
-driver = []
+# `driver` feature forwards here. It keeps the creation sites, by which an act's
+# answer names the lines that ran (ADR-0496).
+driver = ["flui-foundation/creation-site"]
 
 # The release ceiling (ADR-0398 §1): no `trace!` or `debug!` call site in a
 # build without debug assertions. The facade's `release-max-level-info`
@@ -142,6 +135,9 @@ tokio = { workspace = true, features = ["sync"] }
 # The driver agent (ADR-0239): the launch's names and the app's introduction.
 # The conversation is flui-runtime's (ADR-0288).
 flui-protocol = { workspace = true }
+# The epoch that tells one run of the app from another to the agent's clients
+# (ADR-0421 §5): the operating system's random source, the page's in a browser.
+getrandom = { workspace = true }
 
 # `CancellationToken`, which the task/worker/service lifecycle layer
 # (ADR-0049) derives from the execution services' cancellation root. Native
@@ -173,6 +169,9 @@ widestring = { workspace = true }
 # Web/WASM platform (runner spawns the frame loop via spawn_local)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = { workspace = true }
+# The page is handed a payload as text (`Frame::into_page_message`).
+flui-protocol = { workspace = true, features = ["page"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 # Android platform (android_main entry point needs AndroidApp type)
 [target.'cfg(target_os = "android")'.dependencies]
@@ -197,12 +196,14 @@ flui-engine = { workspace = true, features = ["vulkan"] }
 flui-testing = { workspace = true }
 # `CountingWaker`, the waker whose wakes a served-page test counts.
 flui-foundation = { workspace = true, features = ["testing"] }
+# The page transport, whose tests run on every host.
+flui-protocol = { workspace = true, features = ["page"] }
 # The session controller's installer type, which the desktop tests build.
 anyhow = { workspace = true }
 # The `testing` kit, for this crate's integration tests; `http`, so the
-# built-in HTTP provider is tested with the crate; and the multi-window
-# entry points.
-flui-app = { path = ".", features = ["testing", "http", "unstable-windows", "single-instance"] }
+# built-in HTTP provider is tested with the crate; and `single-instance`, so
+# the second-launch hand-off is tested with the crate.
+flui-app = { path = ".", features = ["testing", "http", "single-instance"] }
 static_assertions.workspace = true
 # A throwaway data root for the host storage tests.
 tempfile.workspace = true
@@ -221,9 +222,7 @@ flui-platform = { workspace = true, features = ["testing"] }
 # construct synthetic pointer events via `events::make_*_event`. Feature
 # unification keeps these helpers out of the release `flui-app` binary.
 flui-interaction = { workspace = true, features = ["testing"] }
-# Enable flui-rendering's `testing` feature in test builds so wiring tests can
-# seed pending child-build requests via `push_pending_child_request_for_test`.
-# Same dev-only feature-unification pattern; helper stays out of release builds.
+# Enable flui-rendering's `testing` feature in test builds. Same dev-only pattern.
 flui-rendering = { workspace = true, features = ["testing"] }
 # Enable flui-view's `testing` feature in test builds so the
 # wiring test can plant a layout-builder registry entry. Same pattern; the

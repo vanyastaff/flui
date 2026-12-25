@@ -7,27 +7,32 @@
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{
     DevicePixelRatio, EdgeInsets, Matrix4, Offset, Point, RRect, RSuperellipse, Rect, Size,
 };
+use flui_foundation::{Single, TextDirection};
 use flui_objects::{
-    RenderBackdropFilter, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect,
-    RenderCustomPaint, RenderFlex, RenderFollowerLayer, RenderLeaderLayer, RenderOpacity,
-    RenderPadding, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
+    ClipShape, RectClip, RenderBackdropFilter, RenderBlendGroup, RenderClip, RenderClipRect,
+    RenderCustomPaint, RenderFlex, RenderFollowerLayer, RenderLeaderLayer, RenderMask,
+    RenderOpacity, RenderPadding, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
 };
-use flui_painting::TextPainter;
+use flui_painting::BoxShadowSide;
 use flui_painting::paint::{
-    BlendMode, Clip, ClipOp, Image, ImageFilter, Paint, Path, PointMode, Shader,
+    BlendMode, Clip, ClipOp, FilterLength, Image, ImageFilter, Paint, Path, PointMode, Shader,
 };
-use flui_painting::styling::{Color, linear_to_srgb};
+use flui_painting::styling::{Color, LinearGradient, linear_to_srgb};
 use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
+use flui_painting::{TextConstraints, TextPainter};
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, ContrastUnknown, TextContrast};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
-    PipelineOwner, TextContextHandle,
+    PipelineOwner, RenderResult, TextContextHandle,
     constraints::BoxConstraints,
+    context::BoxLayoutContext,
     delegates::{CustomPaintContext, CustomPainter},
+    parent_data::BoxParentData,
     testing::{SceneHost, TreeNode, box_node, tree},
+    traits::{PaintClip, PaintEffects, PaintOpacity, RenderBox},
 };
 
 const TEXT: &str = "Contrast";
@@ -55,6 +60,43 @@ fn right_part(ctx: &CustomPaintContext<'_>) -> Rect<f64> {
     Rect::from_ltrb(30.0, 0.0, ctx.size().width, ctx.size().height)
 }
 
+/// A clip whose shape stands at one place of the box, whatever the box's size.
+#[derive(Debug, Clone, PartialEq)]
+struct At<S>(S);
+
+impl ClipShape for At<RRect> {
+    const KIND: &'static str = "RenderClipAtRRect";
+
+    fn cut(&self, _size: Size, behavior: Clip) -> PaintClip {
+        PaintClip::RRect {
+            rrect: self.0,
+            behavior,
+        }
+    }
+}
+
+impl ClipShape for At<RSuperellipse> {
+    const KIND: &'static str = "RenderClipAtRSuperellipse";
+
+    fn cut(&self, _size: Size, behavior: Clip) -> PaintClip {
+        PaintClip::RSuperellipse {
+            rsuperellipse: self.0,
+            behavior,
+        }
+    }
+}
+
+impl ClipShape for At<Path> {
+    const KIND: &'static str = "RenderClipAtPath";
+
+    fn cut(&self, _size: Size, behavior: Clip) -> PaintClip {
+        PaintClip::Path {
+            path: self.0.clone(),
+            behavior,
+        }
+    }
+}
+
 /// A painter that runs a closure: one per case.
 struct Draw(Box<dyn Fn(&mut CustomPaintContext<'_>)>);
 
@@ -76,6 +118,35 @@ impl CustomPainter for Draw {
 
 fn draw(paint: impl Fn(&mut CustomPaintContext<'_>) + 'static) -> Rc<dyn CustomPainter> {
     Rc::new(Draw(Box::new(paint)))
+}
+
+/// Holds its child under an opacity layer of 1, which `RenderOpacity` never pushes.
+#[derive(Debug)]
+struct FullOpacity;
+
+impl flui_foundation::inspect::Inspect for FullOpacity {
+    fn kind(&self) -> &'static str {
+        "FullOpacity"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for FullOpacity {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> RenderResult<Size> {
+        let constraints = *ctx.constraints();
+        ctx.layout_child(0, constraints)
+    }
+
+    fn paint_effects(&self, _size: Size) -> PaintEffects {
+        PaintEffects::NONE.with_opacity(PaintOpacity::new(1.0))
+    }
 }
 
 /// A leaf that paints with `paint`.
@@ -109,7 +180,7 @@ fn write_span(ctx: &mut CustomPaintContext<'_>, span: TextSpan) {
     ctx.text()
         .expect("the paint pass lends the text context")
         .measurement()
-        .layout(&mut label, 0.0, width)
+        .layout(&mut label, TextConstraints::of_width(0.0, width))
         .expect("the label lays out");
     label.paint(ctx.canvas(), AT);
 }
@@ -126,6 +197,11 @@ fn write(ctx: &mut CustomPaintContext<'_>, color: Color, size: f64, weight: Font
 /// Paints [`TEXT`] in black at 16 px.
 fn write_black(ctx: &mut CustomPaintContext<'_>) {
     write(ctx, Color::BLACK, 16.0, FontWeight::NORMAL);
+}
+
+/// A gradient of a text both ends of which stand out on white.
+fn dark_to_darker() -> LinearGradient {
+    LinearGradient::horizontal([Color::rgb(40, 40, 40), Color::BLACK])
 }
 
 /// Fills the whole box with `color`.
@@ -350,12 +426,33 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
                 paint.shader = Some(Shader::simple_linear(
                     Offset::ZERO,
                     Offset::new(area.width(), 0.0),
-                    vec![Color::WHITE, Color::BLACK],
+                    [Color::WHITE, Color::BLACK],
                 ));
                 ctx.canvas().draw_rect(area, &paint);
                 write_black(ctx);
             }),
             Expect::NotChecked(ContrastUnknown::UnresolvedBackdrop),
+        ),
+        (
+            "a text in a gradient of two colours that each stand out",
+            leaf(|ctx| {
+                fill(ctx, Color::WHITE);
+                let filled = TextStyle::default().with_gradient(dark_to_darker());
+                write_span(ctx, TextSpan::styled(TEXT, filled));
+            }),
+            Expect::NotChecked(ContrastUnknown::GradientFill),
+        ),
+        (
+            "a black text whose last letters are in a gradient",
+            leaf(|ctx| {
+                fill(ctx, Color::WHITE);
+                let (black, filled) = TEXT.split_at(3);
+                let filled =
+                    TextSpan::styled(filled, TextStyle::default().with_gradient(dark_to_darker()));
+                let style = TextStyle::default().with_color(Color::BLACK);
+                write_span(ctx, TextSpan::styled(black, style).with_child(filled));
+            }),
+            Expect::NotChecked(ContrastUnknown::GradientFill),
         ),
         (
             "nothing behind the text",
@@ -515,7 +612,7 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a text under a half opacity layer",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderOpacity::new(0.5)).child(leaf(write_black)),
+                box_node(Mounted::new(RenderOpacity::new(0.5))).child(leaf(write_black)),
                 nothing,
             ),
             unresolved,
@@ -524,7 +621,8 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a fill under a half opacity layer, behind the text",
             around(
                 nothing,
-                box_node(RenderOpacity::new(0.5)).child(leaf(move |ctx| fill(ctx, white))),
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
+                    .child(leaf(move |ctx| fill(ctx, white))),
                 write_black,
             ),
             unresolved,
@@ -533,10 +631,10 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a fill under a path clip layer, behind the text",
             around(
                 nothing,
-                box_node(
-                    RenderClipPath::hard_edge()
-                        .with_clip_shape(Path::oval(Rect::from_ltrb(0.0, 0.0, 320.0, 80.0))),
-                )
+                box_node(Mounted::new(RenderClip::of(
+                    At(Path::oval(Rect::from_ltrb(0.0, 0.0, 320.0, 80.0))),
+                    Clip::HardEdge,
+                )))
                 .child(leaf(move |ctx| fill(ctx, white))),
                 write_black,
             ),
@@ -546,10 +644,10 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a fill a clip rect layer cuts to part of the text",
             around(
                 nothing,
-                box_node(
-                    RenderClipRect::hard_edge()
-                        .with_clip_shape(Rect::from_ltrb(0.0, 0.0, 30.0, 80.0)),
-                )
+                box_node(Mounted::new(RenderClipRect::of(
+                    RectClip(Some(Rect::from_ltrb(0.0, 0.0, 30.0, 80.0))),
+                    Clip::HardEdge,
+                )))
                 .child(leaf(move |ctx| fill(ctx, white))),
                 write_black,
             ),
@@ -559,7 +657,10 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a backdrop filter over the fill behind the text",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderBackdropFilter::new(ImageFilter::blur(4.0))).child(leaf(nothing)),
+                box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
+                    FilterLength::new(4.0),
+                ))))
+                .child(leaf(nothing)),
                 write_black,
             ),
             unresolved,
@@ -726,7 +827,7 @@ fn black_text_box(ctx: &mut CustomPaintContext<'_>) -> Rect<f64> {
     ctx.text()
         .expect("the paint pass lends the text context")
         .measurement()
-        .layout(&mut label, 0.0, width)
+        .layout(&mut label, TextConstraints::of_width(0.0, width))
         .expect("the label lays out");
     Rect::from_origin_size(Point::new(AT.dx, AT.dy), label.size())
 }
@@ -956,7 +1057,7 @@ fn a_fill_is_the_colour_behind_a_text_only_where_it_surely_covers_the_whole_box(
         paint.shader = Some(Shader::simple_linear(
             Offset::ZERO,
             Offset::new(300.0, 0.0),
-            vec![Color::WHITE, Color::BLACK],
+            [Color::WHITE, Color::BLACK],
         ));
         paint
     };
@@ -1136,86 +1237,146 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             write_black,
         )
     };
-    let full_opacity = || {
-        let mut opacity = RenderOpacity::new(1.0);
-        let _ = opacity.set_always_needs_compositing(true);
-        opacity
-    };
     let (link, follow) = (flui_layer::LayerLink::new(), flui_layer::LayerLink::new());
     let rows: Vec<(&'static str, TreeNode, Expect)> = vec![
         (
             "a clip rect layer that clips cuts the fill",
-            under(box_node(RenderClipRect::hard_edge().with_clip_shape(part))),
+            under(box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(part)),
+                Clip::HardEdge,
+            )))),
             backdrop,
         ),
         (
             "a clip rect layer at Clip::None does not",
-            under(box_node(
-                RenderClipRect::new(Clip::None).with_clip_shape(part),
-            )),
+            under(box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(part)),
+                Clip::None,
+            )))),
             Expect::Meets(4.5),
         ),
         (
             "a clip rrect layer that clips cuts the fill",
-            under(box_node(
-                RenderClipRRect::hard_edge().with_clip_shape(RRect::from_rect_circular(part, 4.0)),
-            )),
+            under(box_node(Mounted::new(RenderClip::of(
+                At(RRect::from_rect_circular(part, 4.0)),
+                Clip::HardEdge,
+            )))),
             backdrop,
         ),
         (
             "a clip rrect layer at Clip::None does not",
-            under(box_node(
-                RenderClipRRect::new(Clip::None)
-                    .with_clip_shape(RRect::from_rect_circular(part, 4.0)),
-            )),
+            under(box_node(Mounted::new(RenderClip::of(
+                At(RRect::from_rect_circular(part, 4.0)),
+                Clip::None,
+            )))),
             Expect::Meets(4.5),
         ),
         (
             "a clip path layer at Clip::None does not",
-            under(box_node(
-                RenderClipPath::new(Clip::None).with_clip_shape(Path::oval(part)),
-            )),
+            under(box_node(Mounted::new(RenderClip::of(
+                At(Path::oval(part)),
+                Clip::None,
+            )))),
             Expect::Meets(4.5),
         ),
         (
             "a clip superellipse layer that clips leaves the fill unresolved",
-            under(box_node(
-                RenderClipRSuperellipse::hard_edge()
-                    .with_clip_shape(RSuperellipse::from_rect_circular(part, 4.0)),
-            )),
+            under(box_node(Mounted::new(RenderClip::of(
+                At(RSuperellipse::from_rect_circular(part, 4.0)),
+                Clip::HardEdge,
+            )))),
             unresolved,
         ),
         (
             "a clip superellipse layer at Clip::None does not",
-            under(box_node(
-                RenderClipRSuperellipse::new(Clip::None)
-                    .with_clip_shape(RSuperellipse::from_rect_circular(part, 4.0)),
-            )),
+            under(box_node(Mounted::new(RenderClip::of(
+                At(RSuperellipse::from_rect_circular(part, 4.0)),
+                Clip::None,
+            )))),
             Expect::Meets(4.5),
         ),
         (
             "a fill under an opacity layer of 1, behind the text",
-            under(box_node(full_opacity())),
+            under(box_node(FullOpacity)),
             Expect::Meets(4.5),
         ),
         (
             "a text under an opacity layer of 1",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(full_opacity()).child(leaf(write_black)),
+                box_node(FullOpacity).child(leaf(write_black)),
                 nothing,
             ),
             Expect::Meets(4.5),
         ),
         (
+            "a text in an isolated group at full alpha",
+            around(
+                move |ctx| fill(ctx, white),
+                box_node(Mounted::new(RenderBlendGroup::new(BlendMode::SrcOver)))
+                    .child(leaf(write_black)),
+                nothing,
+            ),
+            Expect::Meets(4.5),
+        ),
+        (
+            "a text in a group that multiplies",
+            around(
+                move |ctx| fill(ctx, white),
+                box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply)))
+                    .child(leaf(write_black)),
+                nothing,
+            ),
+            unresolved,
+        ),
+        (
+            "a group that multiplies, over the text",
+            around(
+                move |ctx| {
+                    fill(ctx, white);
+                    write_black(ctx);
+                },
+                box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply)))
+                    .child(leaf(move |ctx| fill(ctx, white))),
+                nothing,
+            ),
+            Expect::NotChecked(ContrastUnknown::PaintedOver),
+        ),
+        (
+            "a group that multiplies, clear of the text",
+            around(
+                move |ctx| {
+                    fill(ctx, white);
+                    write_black(ctx);
+                },
+                box_node(RenderPadding::new(EdgeInsets::only_left(200.0))).child(
+                    box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply)))
+                        .child(leaf(move |ctx| fill(ctx, white))),
+                ),
+                nothing,
+            ),
+            Expect::Meets(4.5),
+        ),
+        (
+            "a text in the content of a mask",
+            around(
+                move |ctx| fill(ctx, white),
+                box_node(RenderMask::new())
+                    .child(leaf(write_black))
+                    .child(leaf(nothing)),
+                nothing,
+            ),
+            Expect::NotChecked(ContrastUnknown::PaintedOver),
+        ),
+        (
             "a text under a shader mask",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderShaderMask::new(Shader::simple_linear(
+                box_node(Mounted::new(RenderShaderMask::new(Shader::simple_linear(
                     Offset::ZERO,
                     Offset::new(100.0, 0.0),
-                    vec![Color::WHITE, Color::BLACK],
-                )))
+                    [Color::WHITE, Color::BLACK],
+                ))))
                 .child(leaf(write_black)),
                 nothing,
             ),
@@ -1226,8 +1387,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             around(
                 move |ctx| fill(ctx, white),
                 box_node(RenderPadding::new(EdgeInsets::only_left(200.0))).child(
-                    box_node(RenderBackdropFilter::new(ImageFilter::blur(4.0)))
-                        .child(leaf(nothing)),
+                    box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
+                        FilterLength::new(4.0),
+                    ))))
+                    .child(leaf(nothing)),
                 ),
                 write_black,
             ),
@@ -1256,8 +1419,9 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                         &Paint::fill(Color::WHITE),
                     );
                 },
-                box_node(RenderPadding::new(EdgeInsets::only_left(100.0)))
-                    .child(box_node(RenderLeaderLayer::new(link)).child(leaf(write_black))),
+                box_node(RenderPadding::new(EdgeInsets::only_left(100.0))).child(
+                    box_node(Mounted::new(RenderLeaderLayer::new(link))).child(leaf(write_black)),
+                ),
                 nothing,
             ),
             Expect::Meets(4.5),
@@ -1272,15 +1436,17 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                     );
                 },
                 box_node(RenderFlex::row())
-                    .child(box_node(RenderLeaderLayer::new(follow)).child(box_node(
-                        RenderCustomPaint::new(None, None, Size::new(40.0, 40.0)),
-                    )))
                     .child(
-                        box_node(RenderRepaintBoundary::new()).child(
-                            box_node(
+                        box_node(Mounted::new(RenderLeaderLayer::new(follow))).child(box_node(
+                            RenderCustomPaint::new(None, None, Size::new(40.0, 40.0)),
+                        )),
+                    )
+                    .child(
+                        box_node(Mounted::new(RenderRepaintBoundary)).child(
+                            box_node(Mounted::new(
                                 RenderFollowerLayer::new(follow)
                                     .with_offset(Offset::new(100.0, 0.0)),
-                            )
+                            ))
                             .child(leaf(write_black)),
                         ),
                     ),
@@ -1443,10 +1609,14 @@ fn a_shape_painted_over_the_text_box_is_unresolved_and_one_away_from_it_is_not()
         }),
         ("vertices", |ctx, at| {
             ctx.canvas().draw_vertices(
-                vec![at.top_left(), at.top_right(), at.bottom_right()],
-                None,
-                None,
-                vec![0, 1, 2],
+                flui_painting::VertexMesh::new(
+                    flui_painting::paint::VertexMode::Triangles,
+                    vec![at.top_left(), at.top_right(), at.bottom_right()],
+                    None,
+                    None,
+                    vec![0, 1, 2],
+                ),
+                flui_painting::paint::VertexBlendMode::Modulate,
                 &Paint::fill(Color::BLACK),
             );
         }),
@@ -1508,6 +1678,28 @@ fn a_shape_painted_over_the_text_box_is_unresolved_and_one_away_from_it_is_not()
     }
 }
 
+/// The black shadow, moved `dy` down and blurred by a sigma of 2, of a box that ends 12 above
+/// `text`.
+fn box_shadow_above(
+    ctx: &mut CustomPaintContext<'_>,
+    text: Rect<f64>,
+    side: BoxShadowSide,
+    dy: f64,
+) {
+    ctx.canvas().draw_box_shadow(
+        RRect::from_rect(Rect::from_ltrb(
+            text.left(),
+            text.top() - 24.0,
+            text.right(),
+            text.top() - 12.0,
+        )),
+        side,
+        Offset::new(0.0, dy),
+        flui_painting::BlurSigma::try_new(2.0).expect("a sigma in range"),
+        Color::BLACK,
+    );
+}
+
 /// The blur radius of [`shadow_below`]'s shadow: a sigma of about 2 px.
 const SHADOW_RADIUS: f64 = 2.6;
 
@@ -1538,7 +1730,7 @@ fn shadow_below(ctx: &mut CustomPaintContext<'_>, text: Rect<f64>, gap_in_sigmas
     ctx.text()
         .expect("the paint pass lends the text context")
         .measurement()
-        .layout(&mut label, 0.0, width)
+        .layout(&mut label, TextConstraints::of_width(0.0, width))
         .expect("the label lays out");
     label.paint(ctx.canvas(), at);
 }
@@ -1678,6 +1870,23 @@ fn a_shapes_reach_is_its_extent_plus_its_stroke_width_or_spread() {
             |ctx, text| shadow_below(ctx, text, 6.0),
             Expect::Meets(4.5),
         ),
+        (
+            "a box's shadow reaches three sigmas past where its offset puts it",
+            |ctx, text| box_shadow_above(ctx, text, BoxShadowSide::Outer, 7.0),
+            backdrop,
+        ),
+        (
+            "a box's shadow six sigmas clear of the box does not touch it",
+            |ctx, text| box_shadow_above(ctx, text, BoxShadowSide::Outer, 0.0),
+            Expect::Meets(4.5),
+        ),
+        (
+            "a shadow inside a box stays inside it",
+            |ctx, text| {
+                box_shadow_above(ctx, text, BoxShadowSide::Inset { spread: 0.0 }, 7.0);
+            },
+            Expect::Meets(4.5),
+        ),
     ];
     for (name, probe, expect) in probes {
         let texts = judged(leaf(move |ctx| {
@@ -1687,6 +1896,78 @@ fn a_shapes_reach_is_its_extent_plus_its_stroke_width_or_spread() {
             write_black(ctx);
         }));
         assert_eq!(found(name, &texts), expect, "{name}: {texts:#?}");
+    }
+}
+
+/// A shadow blurs by its transform's largest scale the same along both device axes, so under a
+/// scale of 4 by 0.25 one of sigma 2 reaches 24 pixels down, where 6 local units are 1.5. The
+/// shadow of a box, of a paragraph and of a path lifted by an elevation of 2 are each judged by
+/// the text a gap below their silhouette.
+///
+/// Red-check: grow the silhouette by the reach in its own space and no shadow touches the text.
+#[test]
+fn a_shadows_reach_grows_by_the_largest_scale_on_both_axes() {
+    type Cast = fn(&mut CustomPaintContext<'_>, f64);
+    // Each casts from a silhouette 400 local units wide that ends at the local height it is
+    // handed.
+    let casts: [(&str, Cast); 3] = [
+        ("a box's shadow", |ctx, bottom| {
+            ctx.canvas().draw_box_shadow(
+                RRect::from_rect(Rect::from_ltrb(0.0, bottom - 8.0, 400.0, bottom)),
+                BoxShadowSide::Outer,
+                Offset::ZERO,
+                flui_painting::BlurSigma::try_new(2.0).expect("a sigma in range"),
+                Color::BLACK,
+            );
+        }),
+        ("a paragraph's shadow", |ctx, bottom| {
+            let style = TextStyle::default()
+                .with_color(Color::TRANSPARENT)
+                .with_font_size(16.0)
+                .with_shadow(flui_painting::styling::Shadow::new(
+                    Color::BLACK,
+                    Offset::ZERO,
+                    SHADOW_RADIUS,
+                ));
+            let mut label = TextPainter::new()
+                .with_text(TextSpan::styled(TEXT, style))
+                .with_text_direction(TextDirection::Ltr);
+            ctx.text()
+                .expect("the paint pass lends the text context")
+                .measurement()
+                .layout(&mut label, TextConstraints::of_width(0.0, 400.0))
+                .expect("the label lays out");
+            let top = bottom - label.size().height;
+            label.paint(ctx.canvas(), Offset::new(0.0, top));
+        }),
+        ("a path's shadow", |ctx, bottom| {
+            ctx.canvas().draw_shadow(
+                &Path::rectangle(Rect::from_ltrb(0.0, bottom - 8.0, 400.0, bottom)),
+                Color::BLACK,
+                2.0,
+            );
+        }),
+    ];
+    for (what, cast) in casts {
+        for (gap, expect) in [
+            (
+                10.0,
+                Expect::NotChecked(ContrastUnknown::UnresolvedBackdrop),
+            ),
+            (40.0, Expect::Meets(4.5)),
+        ] {
+            let texts = judged(leaf(move |ctx| {
+                fill(ctx, Color::WHITE);
+                let text = black_text_box(ctx);
+                ctx.canvas().save();
+                ctx.canvas().scale(4.0, 0.25);
+                cast(ctx, (text.top() - gap) / 0.25);
+                ctx.canvas().restore();
+                write_black(ctx);
+            }));
+            let name = format!("{what} {gap} pixels above the text");
+            assert_eq!(found(&name, &texts), expect, "{name}: {texts:#?}");
+        }
     }
 }
 
@@ -1781,4 +2062,28 @@ fn a_paint_whose_extent_is_not_finite_touches_every_text_before_it() {
             "{name}: {texts:#?}"
         );
     }
+}
+
+/// A text under two turns out of the plane, one inside the other, is judged where it is drawn,
+/// on the fill drawn with it: each turn keeps no depth for the next (ADR-0437), where the
+/// product of the two has no width and shows the text nowhere.
+#[test]
+fn a_text_under_two_turns_is_judged_on_the_fill_it_is_drawn_on() {
+    let turned = |child| {
+        box_node(RenderTransform::new(Matrix4::rotation_y(
+            std::f64::consts::FRAC_PI_4,
+        )))
+        .child(child)
+    };
+    let texts = judged(around(
+        |ctx| fill(ctx, Color::BLACK),
+        turned(turned(leaf(|ctx| {
+            fill(ctx, Color::WHITE);
+            write_black(ctx);
+        }))),
+        nothing,
+    ));
+    let (meets, reading) = reading_of("two turns", &texts);
+    assert!(meets, "{reading:?}");
+    assert_eq!(reading.background, Color::WHITE);
 }

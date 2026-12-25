@@ -2,13 +2,13 @@
 //! over the window's committed tree and last frame, a planted violation is found on its
 //! element, and a rule the agent cannot run keeps the report from `pass`.
 
+use super::LeasedWindow;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextStyle;
 use flui_platform::TargetPlatform;
 use flui_protocol::audit::{AuditParams, AuditReport, AuditRule};
 use flui_protocol::method;
 use flui_protocol::verdict::Verdict;
-use flui_view::dev_agent::AgentWindow;
 use flui_widgets::{ColoredBox, Column, RawButton, Row, Text};
 
 use super::agent_semantics::{answer, find, frame, read};
@@ -34,7 +34,7 @@ impl StatelessView for Planted {
 }
 
 /// A runtime showing [`Planted`], one frame in, and its window.
-fn planted() -> (UiRuntime, AgentWindow, ScriptedSink) {
+fn planted() -> (UiRuntime, LeasedWindow, ScriptedSink) {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
         .enter(|ui_runtime| {
@@ -42,24 +42,23 @@ fn planted() -> (UiRuntime, AgentWindow, ScriptedSink) {
         })
         .expect("the page attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
     (ui_runtime, window, sink)
 }
 
-/// The first button with no name under `nodes`, in tree order.
-fn unnamed_button(nodes: &[flui_protocol::tree::Node]) -> Option<flui_protocol::tree::ElementId> {
-    nodes.iter().find_map(|node| {
-        (node.role == flui_protocol::wire::Role::Button && node.name.is_none())
-            .then_some(node.id)
-            .or_else(|| unnamed_button(&node.children))
-    })
+/// The first button of `tree` with no name, in tree order.
+fn unnamed_button(tree: &flui_protocol::tree::Tree) -> Option<flui_protocol::tree::ElementId> {
+    tree.nodes
+        .iter()
+        .find(|node| node.role == flui_protocol::wire::Role::Button && node.name.is_none())
+        .map(|node| node.id)
 }
 
 /// The report of `rules` over `window`.
-fn audit(ui_runtime: &UiRuntime, window: &AgentWindow, rules: &[AuditRule]) -> AuditReport {
+fn audit(ui_runtime: &UiRuntime, window: &LeasedWindow, rules: &[AuditRule]) -> AuditReport {
     let mut params = AuditParams::new(window.id());
     params.rules = rules.to_vec();
     let reply = window
@@ -96,10 +95,10 @@ fn an_audit_finds_each_planted_violation_on_its_element() {
     let tree = read(&ui_runtime, &window);
     let faint = find(&tree, "Faint").id;
     let named = find(&tree, "Named").id;
-    let unnamed = unnamed_button(&tree.roots).unwrap_or_else(|| {
+    let unnamed = unnamed_button(&tree).unwrap_or_else(|| {
         panic!(
             "no unnamed button in\n{}",
-            flui_protocol::tree::outline(&tree.roots)
+            flui_protocol::tree::outline(&tree.nodes)
         )
     });
 
@@ -179,7 +178,7 @@ fn a_rule_the_agent_cannot_run_makes_the_audit_cannot_verify() {
 fn an_audit_before_the_first_frame_checks_nothing_and_says_so() {
     let ui_runtime = UiRuntime::for_test();
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let report = audit(
         &ui_runtime,
@@ -284,7 +283,7 @@ fn target_size_judges_against_the_platform_primary_pointer_minimum() {
             })
             .expect("the page attaches");
         let window = ui_runtime
-            .dev_agent_window(ui_runtime.presentation_id())
+            .leased_window(ui_runtime.presentation_id())
             .expect("the ui_runtime hosts its primary presentation");
         let mut sink = ScriptedSink::always_presents();
         frame(&ui_runtime, &mut sink);
@@ -340,7 +339,7 @@ fn text_contrast_with_texts_it_cannot_judge_reports_a_partial_check() {
         })
         .expect("the page attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -415,7 +414,7 @@ fn text_contrast_lists_a_disabled_controls_text_as_not_checked() {
             })
             .expect("the page attaches");
         let window = ui_runtime
-            .dev_agent_window(ui_runtime.presentation_id())
+            .leased_window(ui_runtime.presentation_id())
             .expect("the ui_runtime hosts its primary presentation");
         let mut sink = ScriptedSink::always_presents();
         frame(&ui_runtime, &mut sink);
@@ -461,7 +460,7 @@ fn text_contrast_does_not_judge_a_text_whose_control_the_read_did_not_reach() {
         })
         .expect("the page attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -527,7 +526,7 @@ fn an_audit_reports_a_bounded_number_of_findings_and_counts_the_rest() {
         })
         .expect("the page attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);

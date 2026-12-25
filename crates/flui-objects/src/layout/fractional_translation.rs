@@ -151,8 +151,7 @@ impl RenderFractionalTranslation {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.translation = translation;
-        flui_rendering::RenderUpdateImpact::PAINT
-            | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        flui_rendering::RenderUpdateImpact::PAINT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// Updates the hit-test transform flag, which schedules no pipeline pass.
@@ -239,15 +238,9 @@ impl RenderBox for RenderFractionalTranslation {
             return false;
         }
         if self.transform_hit_tests {
-            // The visual content is shifted by `pixel_offset()`; record this
-            // offset in the transform stack before testing the child.
-            let offset = self.pixel_offset(ctx.own_size());
-            ctx.push_offset(offset);
-            let child_position =
-                Offset::new(ctx.position().dx - offset.dx, ctx.position().dy - offset.dy);
-            let hit = ctx.hit_test_child(0, child_position);
-            ctx.pop_transform();
-            hit
+            // The offset is a paint effect the layout did not record, so the child is tested at
+            // it and its entry carries it.
+            ctx.hit_test_child_at_offset(0, self.pixel_offset(ctx.own_size()))
         } else {
             // No transform: test at child's layout offset only
             ctx.hit_test_child_at_layout_offset(0)

@@ -1,7 +1,7 @@
 //! The seats' text inputs as the dispatch reaches them: what a seat's text
 //! input reported reaches its window in order with the seat's going.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::unix::net::UnixStream;
 use std::rc::{Rc, Weak};
 
@@ -12,11 +12,13 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Proxy};
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
 
-use super::{SeatTexts, WindowText};
+use super::{SeatTexts, SeatWire, WindowText};
 use crate::owner::linux::wayland::{
     SeatText, SeatWindowText, TextEvent, TextRecorder, TextWire, WaylandState,
 };
+use crate::text::linux::text_input::{TextInputClient, TextInputWire};
 
 /// The seats' queue as the dispatch fills it.
 #[derive(Default)]
@@ -32,6 +34,25 @@ impl TextRecorder for Queued {
     fn record_text(&self, wire: TextWire) {
         self.0.borrow_mut().push(wire);
     }
+}
+
+/// Mutter and KWin answer an `enable` alone with the preedit they have: the field of a
+/// window that a seat's text input enters is enabled past a `disable` of its own.
+#[test]
+fn a_seats_text_input_is_disabled_before_it_is_enabled() {
+    let (socket, _compositor) = UnixStream::pair().expect("a socket pair");
+    let connection = Connection::from_socket(socket).expect("a connection over the socket");
+    let wire = Rc::new(SeatWire {
+        object: ZwpTextInputV3::inert(connection.backend().downgrade()),
+        commits: Cell::new(0),
+        last_word: RefCell::default(),
+    });
+    let client = TextInputClient::new();
+    client.focus_store(Some(InMemoryTextStore::new("") as Rc<dyn TextStore>));
+    client.entered(Rc::clone(&wire) as Rc<dyn TextInputWire>);
+    assert_eq!(wire.commits(), 2);
+    client.focus_store(Some(InMemoryTextStore::new("") as Rc<dyn TextStore>));
+    assert_eq!(wire.commits(), 4);
 }
 
 #[test]

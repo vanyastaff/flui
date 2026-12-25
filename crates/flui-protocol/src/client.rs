@@ -11,15 +11,30 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::act::{ActOutcome, Effect, JournalSpan};
-use crate::audit::AuditRule;
 use crate::error::{ErrorCode, ErrorObject};
 use crate::input::{ActionSequence, InputPath};
 use crate::method::WindowMethod;
 use crate::report::{CheckFailure, UnpassedCheck};
+use crate::tree::WindowId;
 use crate::wait::{Condition, WaitOutcome};
+
+mod end;
+pub use end::{EndChecks, SETTLE_LIMIT};
+
+/// How long an expectation holds out on a connection that was told no other limit.
+pub const EXPECT_LIMIT: Duration = Duration::from_secs(5);
 
 /// A connection to one window of an application: see the [module docs](self).
 pub trait Connection {
+    /// The window the connection drives: the one every call, wait, input and end addresses. An
+    /// application still starting has none yet, so its connection holds out until the first shows
+    /// content, for as long as it was opened to wait.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::call`]; [`ErrorCode::NotFound`] when no window showed content in time.
+    fn window(&mut self) -> Result<WindowId, CallError>;
+
     /// One request to the connection's window. Parameters that name no window are sent to it
     /// ([`Addressed::address`]). A read runs no frame; an act or a wait may run frames and move
     /// the clock for as long as serving it takes, and the connection's input path may compose
@@ -42,6 +57,12 @@ pub trait Connection {
     /// As [`Self::call`].
     fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError>;
 
+    /// How long a test over the connection waits for what it expects, when the test does not say: the
+    /// target's own, since one that draws on a processor needs longer than one that does not.
+    fn expect_limit(&self) -> Duration {
+        EXPECT_LIMIT
+    }
+
     /// Perform `actions` on the window, by the connection's input path.
     ///
     /// # Errors
@@ -51,6 +72,15 @@ pub trait Connection {
 
     /// Where the connection's clock stands.
     fn now(&self) -> ClockReading;
+
+    /// The checks the end of a test asks of this connection ([`Self::finish`]): every one, unless
+    /// the connection cannot make some of them on any window. One that reaches an application
+    /// over a wire reads no drop ledger and no exact frame, so it leaves those out, and a test
+    /// that ends there is judged by what it could check. A check asked of [`Self::finish`]
+    /// against this answer is still named as cannot-verify.
+    fn end_checks(&self) -> EndChecks {
+        EndChecks::default()
+    }
 
     /// The end of a test (ADR-0400 §7): the connection performs and releases what it can of
     /// `checks`, and hands back every check that did not pass, a check it cannot make among
@@ -63,6 +93,87 @@ pub trait Connection {
     /// [`FrameCaptureWrite::NoFrame`], as this default does.
     fn write_frame_capture(&mut self, _step: u64, _directory: &Path) -> FrameCaptureWrite {
         FrameCaptureWrite::NoFrame
+    }
+}
+
+/// A borrowed connection drives the window its lender does: a test that goes on with what only its target has
+/// lends it to a tester for the steps between. The end of that tester is an [end](Connection::finish) of the
+/// connection, so what is left to go on with is the connection's own: one to an application that runs by
+/// itself has let go of its input, and one that hosts the application has closed it.
+impl<C: Connection> Connection for &mut C {
+    fn window(&mut self) -> Result<WindowId, CallError> {
+        C::window(self)
+    }
+
+    fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError> {
+        C::call::<M>(self, params)
+    }
+
+    fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError> {
+        C::wait(self, condition, limit)
+    }
+
+    fn expect_limit(&self) -> Duration {
+        C::expect_limit(self)
+    }
+
+    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+        C::perform(self, actions)
+    }
+
+    fn now(&self) -> ClockReading {
+        C::now(self)
+    }
+
+    fn end_checks(&self) -> EndChecks {
+        C::end_checks(self)
+    }
+
+    fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
+        C::finish(self, checks)
+    }
+
+    fn write_frame_capture(&mut self, step: u64, directory: &Path) -> FrameCaptureWrite {
+        C::write_frame_capture(self, step, directory)
+    }
+}
+
+/// One frame at 60 Hz: the step a virtual clock moves by between two frames.
+pub const FRAME: Duration = Duration::from_millis(16);
+
+/// A target whose clock the test moves (ADR-0400 §1).
+///
+/// It is not a [`Connection`] bound: a device's clock is the wall's, so a scenario that pumps,
+/// settles or freezes a frame compiles only for a target that has one.
+pub trait VirtualClock {
+    /// Move the clock by `by`, running the frames due on the way.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError`] once the target can no longer run frames, as after the end of the test.
+    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError>;
+}
+
+/// A borrowed target moves the clock its lender does.
+impl<C: VirtualClock> VirtualClock for &mut C {
+    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
+        C::advance(self, by)
+    }
+}
+
+/// What moving a virtual clock ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Advanced {
+    /// The frames presented on the way.
+    pub frames: u64,
+}
+
+impl Advanced {
+    /// A move that presented `frames`.
+    #[must_use]
+    pub const fn new(frames: u64) -> Self {
+        Self { frames }
     }
 }
 
@@ -85,24 +196,17 @@ pub enum FrameCaptureWrite {
 pub enum CallError {
     /// The application, or the connection on its behalf, refused the call or failed it: the
     /// error says which code, whether to retry, and how much of an action reached the app.
-    Failed(Box<ErrorObject>),
+    Failed(ErrorObject),
     /// The call's answer did not arrive. The connection has asked the agent to release the
     /// input its lease holds; `released` says whether the agent answered that it did, never
     /// assumed.
     Unanswered {
-        /// Whether the call may have reached the application: an acting call is never resent.
+        /// Whether the call may have reached the application and is never resent: one that does
+        /// not repeat ([`Method::repeats`](crate::method::Method::repeats)).
         may_have_run: bool,
         /// Whether the agent answered that it released what the lease holds.
         released: bool,
     },
-}
-
-impl CallError {
-    /// The error `object`, refused or failed.
-    #[must_use]
-    pub fn failed(object: ErrorObject) -> Self {
-        Self::Failed(Box::new(object))
-    }
 }
 
 impl fmt::Display for CallError {
@@ -194,75 +298,5 @@ impl From<ActOutcome> for Performed {
             effect: outcome.effect,
             observed: outcome.observed,
         }
-    }
-}
-
-/// The checks a test's end asks of its connection (ADR-0400 §7). The default asks them all, with
-/// the audit of [`AuditRule::Unnamed`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct EndChecks {
-    /// Settle the window first, within the settle bound.
-    pub settle: bool,
-    /// Audit the settled frame by these rules; none audits nothing.
-    pub audit: Vec<AuditRule>,
-    /// Check that every value the test dropped was dropped.
-    pub drop_ledger: bool,
-    /// Check that nothing is left behind: no timer, ticker or background work, and once the root
-    /// is unmounted no node in the window's element, render or semantics tree or in its retained
-    /// scene, its root and the debug overlays' nodes aside (a window that runs no frame at the
-    /// end, being hidden, assembles no semantics and retires no scene, so neither is read).
-    pub left_behind: bool,
-}
-
-impl Default for EndChecks {
-    fn default() -> Self {
-        Self {
-            settle: true,
-            audit: vec![AuditRule::Unnamed],
-            drop_ledger: true,
-            left_behind: true,
-        }
-    }
-}
-
-impl EndChecks {
-    /// No check: the connection only releases what it holds.
-    #[must_use]
-    pub const fn none() -> Self {
-        Self {
-            settle: false,
-            audit: Vec::new(),
-            drop_ledger: false,
-            left_behind: false,
-        }
-    }
-
-    /// With the settle asked for or not.
-    #[must_use]
-    pub const fn settle(mut self, settle: bool) -> Self {
-        self.settle = settle;
-        self
-    }
-
-    /// Auditing by `rules`.
-    #[must_use]
-    pub fn audit(mut self, rules: Vec<AuditRule>) -> Self {
-        self.audit = rules;
-        self
-    }
-
-    /// With the drop ledger checked or not.
-    #[must_use]
-    pub const fn drop_ledger(mut self, check: bool) -> Self {
-        self.drop_ledger = check;
-        self
-    }
-
-    /// With what is left behind checked or not.
-    #[must_use]
-    pub const fn left_behind(mut self, check: bool) -> Self {
-        self.left_behind = check;
-        self
     }
 }

@@ -1,117 +1,57 @@
-//! `RenderIgnorePointer` — single-child proxy that, when active, makes
-//! its entire subtree invisible to pointer events. Pointers pass
-//! through to whatever is painted *behind* the stack.
-//!
-//! # Design
-//!
-//! * `ignoring` is a typed `bool` boundary; setter returns
-//!   `bool` change-flag for pipeline `mark_needs_paint` /
-//!   `mark_needs_layout` short-circuit.
-//! * Layout / paint are pure pass-through — only `hit_test` differs
-//!   from a transparent proxy. The semantic difference between
-//!   `RenderIgnorePointer` and [`crate::RenderAbsorbPointer`]
-//!   ("ignore = pointers pass through" vs "absorb = pointer caught
-//!   here, nothing below sees it") lives entirely in `hit_test`.
+//! `RenderIgnorePointer`: hides its child from pointers, in a box tree and in a sliver tree.
 
-use flui_foundation::Single;
-use flui_foundation::geometry::Offset;
+use flui_foundation::inspect::Inspect;
+use flui_rendering::{
+    RenderUpdateImpact,
+    layout::{Hit, Hooks, Render, RenderConfig, Through},
+};
 
-use flui_rendering::{context::BoxHitTestContext, parent_data::BoxParentData, traits::RenderBox};
-
-/// A render object that, when `ignoring` is true, returns `false` from
-/// hit testing — making the subtree (and itself) invisible to pointer
-/// events, so the gesture system sees through to siblings below.
+/// A render object that, while `ignoring`, is hit nowhere, and neither is its child: a pointer
+/// sees through to what lies below.
 ///
-/// Layout and paint pass through transparently in all cases.
-#[derive(Debug, Clone)]
+/// Layout and paint are the child's. It serves a box tree and a sliver tree alike.
+/// [`RenderAbsorbPointer`](crate::RenderAbsorbPointer) keeps the position from what lies below
+/// too.
+#[derive(Debug, RenderConfig, Inspect)]
 pub struct RenderIgnorePointer {
+    #[affects(by = reach)]
+    #[inspect(default)]
     ignoring: bool,
-    has_child: bool,
+}
+
+/// What a change of `ignoring` marks. The input regions say whether presses reach the subtree and
+/// are collected on composited frames, so it marks a paint beside the semantics.
+fn reach(shown: &bool, next: &bool) -> RenderUpdateImpact {
+    if shown == next {
+        RenderUpdateImpact::NONE
+    } else {
+        RenderUpdateImpact::SEMANTICS | RenderUpdateImpact::PAINT
+    }
 }
 
 impl RenderIgnorePointer {
-    /// Creates an ignore-pointer render object with the given flag.
+    /// A child hidden from pointers while `ignoring`.
+    #[must_use]
     pub const fn new(ignoring: bool) -> Self {
-        Self {
-            ignoring,
-            has_child: false,
-        }
-    }
-
-    /// Returns whether pointer events are currently ignored.
-    #[inline]
-    pub fn ignoring(&self) -> bool {
-        self.ignoring
-    }
-
-    /// Updates the ignoring flag and reports semantics when changed. The input regions say
-    /// whether presses reach the subtree and are collected on composited frames, so a change
-    /// marks paint too.
-    pub fn set_ignoring(&mut self, ignoring: bool) -> flui_rendering::RenderUpdateImpact {
-        if self.ignoring == ignoring {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.ignoring = ignoring;
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-            .union(flui_rendering::RenderUpdateImpact::PAINT)
+        Self { ignoring }
     }
 }
 
-impl Default for RenderIgnorePointer {
-    /// Defaults to `ignoring = true`.
-    fn default() -> Self {
-        Self::new(true)
-    }
+impl Render for RenderIgnorePointer {
+    type Children = Through;
+
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .hit(|node| {
+            if node.ignoring {
+                Hit::NOTHING
+            } else {
+                Hit::CHILD
+            }
+        })
+        // Presses here reach nothing of the subtree, so under an application's title bar a
+        // press-taking descendant keeps moving the window instead of leaving a dead cut-out.
+        .passes_presses(|node| node.ignoring)
+        // What a pointer cannot reach here, an assistive technology cannot act on either: the
+        // subtree stays announced and its actions are blocked.
+        .semantics(|node, semantics| semantics.set_blocks_user_actions(node.ignoring));
 }
-
-impl flui_foundation::inspect::Inspect for RenderIgnorePointer {
-    fn kind(&self) -> &'static str {
-        "RenderIgnorePointer"
-    }
-
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("ignoring", &self.ignoring).default(&false);
-    }
-}
-
-impl RenderBox for RenderIgnorePointer {
-    type Arity = Single;
-    type ParentData = BoxParentData;
-
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    // paint: default pass-through (splices the child in order).
-
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
-        if self.ignoring {
-            // Pointer events pass straight through to siblings below.
-            return false;
-        }
-        if !ctx.is_within_own_size() {
-            return false;
-        }
-        if self.has_child {
-            ctx.hit_test_child_at_offset(0, Offset::ZERO)
-        } else {
-            false
-        }
-    }
-
-    /// Presses here reach nothing of the subtree, so under an application's title bar a
-    /// press-taking descendant keeps moving the window instead of leaving a dead cut-out.
-    fn describe_input_regions(
-        &self,
-        _size: flui_foundation::geometry::Size,
-        regions: &mut flui_rendering::input_regions::InputRegionSink,
-    ) {
-        if self.ignoring {
-            regions.pass_presses_through();
-        }
-    }
-}
-
-// ===========================================================================
-// Tests
-// ===========================================================================

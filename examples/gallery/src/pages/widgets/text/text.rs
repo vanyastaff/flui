@@ -1,13 +1,14 @@
 use flui::foundation::TextDirection;
+use flui::painting::styling::LinearGradient;
 use flui::painting::typography::{
-    FontStyle, FontWeight, TextAlign, TextDecoration, TextSpan, TextStyle,
+    FontStyle, FontWeight, TextAlign, TextDecoration, TextOverflow, TextSpan, TextStyle,
 };
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
-shows!(Text);
+shows!(LinkedText, Text);
 
 /// A paragraph long enough to wrap in a cell.
 pub(super) const PARAGRAPH: &str =
@@ -17,7 +18,7 @@ pub(super) const PARAGRAPH: &str =
 type Styled = fn() -> TextStyle;
 
 /// One style field each.
-const STYLES: [(&str, Styled); 7] = [
+const STYLES: [(&str, Styled); 8] = [
     (".with_font_size(24.0)", || {
         TextStyle::new().with_font_size(24.0)
     }),
@@ -29,6 +30,9 @@ const STYLES: [(&str, Styled); 7] = [
     }),
     (".with_color(..)", || {
         TextStyle::new().with_color(swatch::SUBJECT)
+    }),
+    (".with_gradient(LinearGradient::horizontal(..))", || {
+        TextStyle::new().with_gradient(LinearGradient::horizontal([swatch::SUBJECT, swatch::OTHER]))
     }),
     (".with_letter_spacing(4.0)", || {
         TextStyle::new().with_letter_spacing(4.0)
@@ -49,6 +53,16 @@ pub(super) const ALIGNS: [(&str, TextAlign); 6] = [
     ("TextAlign::Justify", TextAlign::Justify),
 ];
 
+/// Every way to treat what a box cannot show; what `Visible` lets past its cell covers nothing
+/// where it comes last.
+const OVERFLOWS: [(&str, TextOverflow); 5] = [
+    ("TextOverflow::Clip", TextOverflow::Clip),
+    ("TextOverflow::Ellipsis", TextOverflow::Ellipsis),
+    ("TextOverflow::StartEllipsis", TextOverflow::StartEllipsis),
+    ("TextOverflow::MiddleEllipsis", TextOverflow::MiddleEllipsis),
+    ("TextOverflow::Visible", TextOverflow::Visible),
+];
+
 /// A text that counts the times its link opens.
 #[derive(Clone, StatefulView)]
 struct Linked;
@@ -67,16 +81,13 @@ impl ViewState<Linked> for Opened {
     fn build(&self, _view: &Linked, ctx: &dyn BuildContext) -> impl IntoView {
         let opened = self.0;
         let count = opened.get(ctx);
-        Column::new((
-            Text::rich(
-                TextSpan::new("the FLUI repository")
-                    .with_link("https://github.com/vanyastaff/flui")
-                    .with_style(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
-            )
-            .on_link(move |ctx, _link| opened.update(ctx, |count| *count += 1)),
-            Text::new(format!("Opened {count} times")),
-        ))
-        .spacing(8.0)
+        let link: LinkedText = Text::rich(
+            TextSpan::new("the FLUI repository")
+                .with_link("https://github.com/vanyastaff/flui")
+                .with_style(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
+        )
+        .on_link(move |ctx, _link| opened.update(ctx, |count| *count += 1));
+        Column::new((link, Text::new(format!("Opened {count} times")))).spacing(8.0)
     }
 }
 
@@ -131,6 +142,31 @@ pub(super) const PAGE: Page = Page {
                     240.0,
                     &[(".max_lines(1)", 1), (".max_lines(2)", 2)],
                     |lines| Text::new(PARAGRAPH).max_lines(lines).boxed(),
+                )
+            },
+        },
+        Story {
+            name: "A line with no room, under each overflow",
+            build: || {
+                stage::cases(240.0, &OVERFLOWS, |overflow| {
+                    Text::new(PARAGRAPH).wrap(false).overflow(overflow).boxed()
+                })
+            },
+        },
+        Story {
+            name: "As many lines as a box 48 high holds",
+            build: || {
+                stage::cases(
+                    160.0,
+                    &[
+                        ("TextOverflow::Clip", TextOverflow::Clip),
+                        ("TextOverflow::Ellipsis", TextOverflow::Ellipsis),
+                    ],
+                    |overflow| {
+                        SizedBox::height(48.0)
+                            .child(Text::new(PARAGRAPH).overflow(overflow))
+                            .boxed()
+                    },
                 )
             },
         },

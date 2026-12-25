@@ -215,8 +215,8 @@ impl RenderSliverList {
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
-    /// Updates the estimate for unmeasured children without discarding
-    /// measurements already committed by layout.
+    /// Replaces the estimate the list starts from. It counts only while no child is
+    /// measured: from then on the layout estimates from its own measurements.
     pub fn set_default_extent_estimate(
         &mut self,
         estimate: f64,
@@ -229,8 +229,13 @@ impl RenderSliverList {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.default_extent_estimate = estimate;
-        let changed = self.virtualizer.set_default_estimate(estimate);
-        debug_assert!(changed);
+        // Once a child is measured the layout keeps the estimate itself, at the mean of what the
+        // band measured, and moves the scroll offset with it so the content on screen stays put.
+        // The caller's value would move that content, and the next layout would take it back.
+        if self.virtualizer.measured_count() > 0 || !self.virtualizer.set_default_estimate(estimate)
+        {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
         flui_rendering::RenderUpdateImpact::LAYOUT
     }
 

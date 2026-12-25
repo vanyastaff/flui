@@ -9,5 +9,5 @@
   `lane::wayland::WaylandLane` (the `wayland` feature) sends input through libei, from a
   compositor's EIS socket or the RemoteDesktop portal, only into a compositor of the run's own, and
   reads the app through AT-SPI too. `lane::atspi::roles` is the AT-SPI role table.
-- A launched app on Linux leads a process group of its own, which the session ends, and dies with
-  the driver (`PR_SET_PDEATHSIG`), however the driver goes, whatever thread launched it.
+- A launched app on Linux is in a process group of its own, which the session ends, and which ends
+  with the driver, however the driver goes, whatever thread launched it.

@@ -36,24 +36,9 @@ impl<K, V, const N: usize> SmallLru<K, V, N> {
     where
         K: PartialEq<Q>,
     {
-        if let Some(idx) = self
-            .slots
-            .iter()
-            .position(|s| s.as_ref().is_some_and(|(k, _)| *k == *key))
-        {
-            self.slots[..=idx].rotate_right(1);
-            return &mut self.slots[0]
-                .as_mut()
-                .expect("BUG: hit slot rotated to index 0")
-                .1;
-        }
-        let entry = (to_key(), make());
-        self.slots.rotate_right(1);
-        self.slots[0] = Some(entry);
-        &mut self.slots[0]
-            .as_mut()
-            .expect("BUG: inserted entry at index 0")
-            .1
+        let Ok(value) =
+            self.try_get_or_insert_with(key, to_key, || Ok::<V, std::convert::Infallible>(make()));
+        value
     }
 
     /// Fallible variant of [`Self::get_or_insert_with`]: if `make` returns
@@ -67,25 +52,59 @@ impl<K, V, const N: usize> SmallLru<K, V, N> {
     where
         K: PartialEq<Q>,
     {
-        if let Some(idx) = self
-            .slots
-            .iter()
-            .position(|s| s.as_ref().is_some_and(|(k, _)| *k == *key))
-        {
-            self.slots[..=idx].rotate_right(1);
-            return Ok(&mut self.slots[0]
-                .as_mut()
-                .expect("BUG: hit slot rotated to index 0")
-                .1);
+        if self.promote(key) {
+            return Ok(self.front());
         }
         let value = make()?;
         let entry = (to_key(), value);
         self.slots.rotate_right(1);
         self.slots[0] = Some(entry);
-        Ok(&mut self.slots[0]
-            .as_mut()
-            .expect("BUG: inserted entry at index 0")
-            .1)
+        Ok(self.front())
+    }
+
+    /// Moves the entry `key` names to slot `0`; `false` when there is none.
+    fn promote<Q: ?Sized>(&mut self, key: &Q) -> bool
+    where
+        K: PartialEq<Q>,
+    {
+        let held = self
+            .slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|(held, _)| *held == *key));
+        if let Some(index) = held {
+            self.slots[..=index].rotate_right(1);
+        }
+        held.is_some()
+    }
+
+    /// The value at slot `0`, which the caller has just filled or promoted.
+    fn front(&mut self) -> &mut V {
+        let (_, value) = self.slots[0].as_mut().expect("BUG: slot 0 holds an entry");
+        value
+    }
+
+    /// Returns the cached value for `key`, promoting it to MRU slot `0`, or
+    /// `None` when the cache does not hold it.
+    pub(crate) fn get<Q: ?Sized>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: PartialEq<Q>,
+    {
+        self.promote(key).then(|| self.front())
+    }
+
+    /// Stores `value` under `key` at MRU slot `0`, replacing the value `key`
+    /// held, or else evicting the LRU slot if full.
+    pub(crate) fn insert(&mut self, key: K, value: V)
+    where
+        K: PartialEq,
+    {
+        let end = self
+            .slots
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|(k, _)| *k == key))
+            .unwrap_or(N - 1);
+        self.slots[..=end].rotate_right(1);
+        self.slots[0] = Some((key, value));
     }
 
     /// Retains only entries for which `keep` returns `true`, preserving MRU
@@ -108,6 +127,11 @@ impl<K, V, const N: usize> SmallLru<K, V, N> {
         removed
     }
 
+    /// The cached entries, most recently used first.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.slots.iter().flatten().map(|(k, v)| (k, v))
+    }
+
     /// Drops all cached entries.
     pub(crate) fn clear(&mut self) {
         for slot in &mut self.slots {
@@ -122,7 +146,6 @@ impl<K, V, const N: usize> SmallLru<K, V, N> {
     }
 
     /// Returns the number of cached entries.
-    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn len(&self) -> usize {
         self.slots.iter().filter(|s| s.is_some()).count()
     }
@@ -156,6 +179,17 @@ mod tests {
         // Fallible miss leaves existing entries untouched.
         let err: Result<&mut &str, &str> = lru.try_get_or_insert_with(&99, || 99, || Err("fail"));
         assert_eq!(err, Err("fail"));
+
+        // Order [2, 4, 1]: a lookup promotes 1, so an insert evicts 4, and
+        // an insert of a held key replaces its value and evicts nothing.
+        assert_eq!(lru.get(&3), None);
+        assert_eq!(lru.get(&1).copied(), Some("a"));
+        lru.insert(5, "e");
+        assert_eq!(lru.get(&4), None);
+        lru.insert(1, "a2");
+        assert_eq!(lru.get(&1).copied(), Some("a2"));
+        assert_eq!(lru.get(&2).copied(), Some("b2"));
+        assert_eq!(lru.get(&5).copied(), Some("e"));
 
         assert!(lru.retain(|k, _| *k == 2));
         assert!(!lru.retain(|k, _| *k == 2));

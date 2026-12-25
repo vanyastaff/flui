@@ -17,6 +17,7 @@ use std::{
 };
 
 use flui_foundation::{Leaf, geometry::Size};
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::{LocalRenderInvalidationHandle, PipelineOwner};
 use flui_rendering::testing::SceneHost;
 use flui_rendering::{
@@ -286,7 +287,7 @@ pub(crate) fn subtree_cleanup_withdraws_all_selected_handles_before_user_code() 
             .mark_needs_paint()
             .expect("outside subtree stays attached");
         if let Some(token) = token {
-            owner.adopt_render_child(parent, root);
+            flui_rendering::testing::append_child(&mut owner, parent, root);
             owner
                 .attach_render_subtrees(token)
                 .expect("same subtree, fresh intervals");
@@ -354,8 +355,8 @@ pub(crate) fn local_marks_survive_a_failed_wake_and_coalesce() {
     owner.insert(probe(log.clone()));
     let handle = log.captured_handle();
     owner.set_on_need_visual_update(|| panic!("local wake failure"));
-    let impact = flui_rendering::RenderUpdateImpact::PAINT
-        | flui_rendering::RenderUpdateImpact::COMPOSITING_BITS;
+    let impact =
+        flui_rendering::RenderUpdateImpact::PAINT | flui_rendering::RenderUpdateImpact::SEMANTICS;
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             handle.request_update(impact).expect("live attachment");
@@ -593,14 +594,6 @@ static_assertions::assert_not_impl_any!(
 // Reparent = remove + insert (no dedicated API in this codebase)
 // ────────────────────────────────────────────────────────────────────────
 
-// ────────────────────────────────────────────────────────────────────────
-// Sliver-protocol coverage: no insertion path called `attach` for a Sliver
-// child before this fix. `insert_child_render_object` was hard-coded to
-// `BoxProtocol`. This test exercises the fixed call site: the new
-// `insert_sliver_child_render_object` (the Sliver-protocol counterpart of
-// `insert_child_render_object`).
-// ────────────────────────────────────────────────────────────────────────
-
 /// Paint must not change geometry: a layout mark made while painting is
 /// asserted against in debug builds and otherwise applies next frame.
 pub(crate) fn a_layout_mark_during_paint_is_diagnosed() {
@@ -660,7 +653,7 @@ pub(crate) fn a_relocated_subtree_takes_its_new_depth() {
     let token = owner
         .detach_render_subtrees(&[moved])
         .expect("attached subtree");
-    owner.adopt_render_child(deep, moved);
+    flui_rendering::testing::append_child(&mut owner, deep, moved);
     owner
         .attach_render_subtrees(token)
         .expect("same subtree, new position");
@@ -670,4 +663,54 @@ pub(crate) fn a_relocated_subtree_takes_its_new_depth() {
         .map(|&id| owner.render_tree().depth(id))
         .collect();
     assert_eq!(depths, [Some(2), Some(3), Some(4)]);
+}
+
+/// A child moved under a parent that lays it out and does not position it stands at the origin:
+/// the offset it kept was decided by the parent it left, in that parent's coordinates. A child
+/// that stays under such a parent keeps its place.
+#[test]
+pub(crate) fn a_relocated_child_leaves_its_old_offset_behind() {
+    use flui_foundation::geometry::{EdgeInsets, Offset};
+    use flui_objects::{RenderColoredBox, RenderFlex, RenderOpacity, RenderPadding};
+    use flui_rendering::testing::inspect::render_offset;
+
+    let mut owner = crate::common::fresh_layout_pipeline();
+    let insert = |owner: &mut PipelineOwner, parent, object: BoxedRenderObject| {
+        owner
+            .insert_child_render_object(parent, object)
+            .expect("live parent")
+    };
+    let root = owner.set_root_render_object(Box::new(RenderFlex::column()) as BoxedRenderObject);
+    let padding = insert(
+        &mut owner,
+        root,
+        Box::new(RenderPadding::new(EdgeInsets::all(10.0))),
+    );
+    let moved = insert(
+        &mut owner,
+        padding,
+        Box::new(RenderColoredBox::red(20.0, 20.0)),
+    );
+    let opacity = insert(
+        &mut owner,
+        root,
+        Box::new(Mounted::new(RenderOpacity::new(0.5))),
+    );
+    let mut owner = crate::common::laid_out_tight_300x100(owner, root);
+    assert_eq!(
+        render_offset(&owner, moved),
+        Some(Offset::new(10.0, 10.0)),
+        "premise: the padding placed the child"
+    );
+
+    let token = owner
+        .detach_render_subtrees(&[moved])
+        .expect("attached subtree");
+    flui_rendering::testing::append_child(&mut owner, opacity, moved);
+    owner
+        .attach_render_subtrees(token)
+        .expect("same subtree, new position");
+    owner.layout_pass().run_layout().expect("layout succeeds");
+
+    assert_eq!(render_offset(&owner, moved), Some(Offset::ZERO));
 }

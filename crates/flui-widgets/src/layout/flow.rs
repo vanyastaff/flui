@@ -4,6 +4,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderFlow;
 use flui_painting::paint::Clip;
 use flui_rendering::delegates::FlowDelegate;
@@ -26,16 +27,19 @@ pub struct Flow<C = Vec<BoxedView>> {
     delegate: Rc<dyn FlowDelegate>,
     clip_behavior: Clip,
     children: C,
+    site: CreationSite,
 }
 
 impl<C> Flow<C> {
     /// A flow of the given children, driven by `delegate`, with the
     /// default `Clip::HardEdge` clip behavior.
+    #[track_caller]
     pub fn new(delegate: impl FlowDelegate + 'static, children: C) -> Self {
         Self {
             delegate: Rc::new(delegate),
             clip_behavior: Clip::HardEdge,
             children,
+            site: CreationSite::here(),
         }
     }
 
@@ -88,4 +92,4 @@ where
     }
 }
 
-generic_render_view_element!(Flow);
+generic_render_view_element!(Flow, site = site);

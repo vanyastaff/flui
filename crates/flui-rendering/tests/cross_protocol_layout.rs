@@ -17,18 +17,21 @@
 //!   * `crates/flui-rendering/src/protocol/box_protocol.rs` `ErasedBoxLayoutContext::layout_sliver_child`
 
 use parking_lot::Mutex;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_foundation::Variable;
 use flui_foundation::geometry::Size;
-use flui_objects::RenderColoredBox;
+use flui_foundation::{Leaf, Variable};
+use flui_objects::{RenderColoredBox, RenderSliverToBoxAdapter};
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::{
     constraints::{BoxConstraints, GrowthDirection, SliverConstraints, SliverGeometry},
-    context::BoxLayoutContext,
-    parent_data::BoxParentData,
+    context::{BoxLayoutContext, SliverLayoutContext},
+    error::RenderError,
+    parent_data::{BoxParentData, SliverParentData},
     protocol::BoxProtocol,
-    traits::{RenderBox, RenderObject},
+    traits::{RenderBox, RenderObject, RenderSliver},
     view::ScrollDirection,
 };
 
@@ -182,4 +185,152 @@ pub(crate) fn cross_protocol_layout_sliver_child_on_box_child_returns_zero_and_p
          walks and the parent's NEEDS_LAYOUT is cleared — its geometry with \
          the child's ZERO stand-in is the same value any retry would produce",
     );
+}
+
+/// What a sliver child answers of its last layout.
+type Settled = Option<(SliverConstraints, SliverGeometry)>;
+
+/// Asks for its sliver child's last layout before it lays the child out, which it does unless the
+/// answer is for the constraints it offers, and records both answers of each pass.
+#[derive(Debug)]
+struct AsksBeforeLayout {
+    answers: Rc<RefCell<Vec<[Settled; 2]>>>,
+    offered: Rc<Cell<SliverConstraints>>,
+}
+
+impl flui_foundation::inspect::Inspect for AsksBeforeLayout {
+    fn kind(&self) -> &'static str {
+        "AsksBeforeLayout"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for AsksBeforeLayout {
+    type Arity = Variable;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        let before = ctx.settled_sliver_child(0);
+        let offered = self.offered.get();
+        if before.is_none_or(|(constraints, _)| constraints != offered) {
+            ctx.layout_sliver_child(0, offered)?;
+        }
+        let after = ctx.settled_sliver_child(0);
+        self.answers.borrow_mut().push([before, after]);
+        Ok(ctx.constraints().biggest())
+    }
+}
+
+/// A sliver child answers with its last layout from the pass that committed it on, and with
+/// nothing while it owes a layout.
+#[test]
+fn a_sliver_child_answers_with_its_last_layout_until_it_owes_another() {
+    let answers = Rc::default();
+    let offered = Rc::new(Cell::new(make_sliver_constraints()));
+    let mut owner = fresh_layout_pipeline();
+    let root = owner.set_root_render_object(Box::new(AsksBeforeLayout {
+        answers: Rc::clone(&answers),
+        offered: Rc::clone(&offered),
+    }));
+    let sliver = owner
+        .insert_child_render_object(root, Box::new(RenderSliverToBoxAdapter::new()))
+        .expect("the sliver attaches");
+    owner
+        .insert_child_render_object(sliver, Box::new(RenderColoredBox::red(300.0, 50.0)))
+        .expect("the box attaches");
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(300.0, 600.0))));
+
+    let mut pass = |marked: &[flui_foundation::RenderId]| {
+        for &id in marked {
+            owner.mark_needs_layout(id);
+        }
+        owner.layout_pass().run_layout().expect("the tree lays out");
+        answers.borrow_mut().pop().expect("the root laid out")
+    };
+    let [before, after] = pass(&[]);
+    assert_eq!(before, None, "the child has no layout yet");
+    let (constraints, geometry) = after.expect("the child has just laid out");
+    assert_eq!(constraints, make_sliver_constraints());
+    assert_eq!(geometry.scroll_extent, 50.0);
+
+    assert_eq!(pass(&[root]), [after, after], "nothing changed below");
+    assert_eq!(pass(&[root, sliver]), [None, after], "the child owed one");
+}
+
+/// A sliver 50 pixels long whose layout fails while `broken` says so.
+#[derive(Debug)]
+struct Breaks {
+    broken: Rc<Cell<bool>>,
+}
+
+impl flui_foundation::inspect::Inspect for Breaks {
+    fn kind(&self) -> &'static str {
+        "Breaks"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderSliver for Breaks {
+    type Arity = Leaf;
+    type ParentData = SliverParentData;
+
+    fn perform_layout(
+        &mut self,
+        _: &mut SliverLayoutContext<'_, Leaf, SliverParentData>,
+    ) -> flui_rendering::RenderResult<SliverGeometry> {
+        if self.broken.get() {
+            return Err(RenderError::contract_violation("Breaks", "is broken"));
+        }
+        Ok(SliverGeometry::new(50.0, 50.0, 0.0))
+    }
+}
+
+/// A clean child that fails under new constraints still holds its older layout, but does not answer
+/// with it, not under the former constraints either: what is below it may have followed the failed
+/// layout.
+#[test]
+fn a_sliver_child_whose_layout_failed_does_not_answer_with_an_older_one() {
+    let answers = Rc::default();
+    let offered = Rc::new(Cell::new(make_sliver_constraints()));
+    let broken = Rc::new(Cell::new(false));
+    let mut owner = fresh_layout_pipeline();
+    let root = owner.set_root_render_object(Box::new(AsksBeforeLayout {
+        answers: Rc::clone(&answers),
+        offered: Rc::clone(&offered),
+    }));
+    owner
+        .insert_child_render_object(
+            root,
+            Box::new(Breaks {
+                broken: Rc::clone(&broken),
+            }),
+        )
+        .expect("the sliver attaches");
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(300.0, 600.0))));
+
+    let mut pass = |marked: &[flui_foundation::RenderId]| {
+        for &id in marked {
+            owner.mark_needs_layout(id);
+        }
+        owner.layout_pass().run_layout().expect("the root lays out");
+        answers.borrow_mut().pop().expect("the root laid out")
+    };
+    let [_, healthy] = pass(&[]);
+    assert!(healthy.is_some());
+
+    broken.set(true);
+    offered.set(SliverConstraints {
+        cross_axis_extent: 200.0,
+        ..make_sliver_constraints()
+    });
+    assert_eq!(pass(&[root]), [healthy, None], "the new layout failed");
+
+    broken.set(false);
+    offered.set(make_sliver_constraints());
+    assert_eq!(pass(&[root]), [None, healthy], "the child lays out again");
 }

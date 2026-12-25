@@ -107,10 +107,13 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
             let mut segment = Box::new(segment());
             let mut order = Vec::<DrawItem>::new();
             let mut pool = SegmentPool::new();
+            let mut ramps = crate::record::ramps::Ramps::default();
             let mut target = RecordTarget {
                 segment: &mut segment,
                 order: &mut order,
                 pool: &mut pool,
+                ramps: &mut ramps,
+                blends: crate::shaders::keys::BlendSources::Two,
             };
 
             // A rectangle fill, anti-aliased and not, and the box beside it.
@@ -175,13 +178,11 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
                 1e-6,
             );
 
-            // A blended rectangle takes the four-vertex route, which seals the segment.
+            // A rectangle under another mode takes the four-vertex route.
             let clear = Paint::fill(Color::RED).with_blend_mode(BlendMode::Clear);
             batcher.draw_rect(&mut target, &state, BOX, &clear);
-            let Some(DrawItem::Segment(sealed)) = target.order.last() else {
-                panic!("{at}: a blended rect seals its segment");
-            };
-            let quad = &sealed.vertices[sealed.vertices.len() - 4..];
+            let vertices = &target.segment.vertices;
+            let quad = &vertices[vertices.len() - 4..];
             let xs = quad.iter().map(|v| f64::from(v.position[0]));
             let ys = quad.iter().map(|v| f64::from(v.position[1]));
             let device = Rect::from_ltrb(
@@ -224,14 +225,12 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
                 }
             }
 
-            // A rounded clip: its slot holds bounds on the grid.
+            // A rounded clip: its slot, mapped back to the device, is on the grid.
             let mut rounded = placed(ratio, origin);
             rounded.clip_rrect(rounded.fit_rrect_bounds(rrect), SURFACE, false);
-            let [x, y, w, h, ..] = rounded.active_clip().rrect.map(f64::from);
-            let local = Rect::from_xywh(x, y, w, h);
             assert_on_edges(
                 &format!("{at}: a rounded clip's slot"),
-                true_device(&rounded, local),
+                rounded.active_clip().upright_box(),
                 truth,
                 1e-2,
             );
@@ -276,10 +275,13 @@ fn sizes_under(ratio: f64, offset: f64, motion: Motion) -> Vec<(f64, f64)> {
     let mut segment = Box::new(segment());
     let mut order = Vec::<DrawItem>::new();
     let mut pool = SegmentPool::new();
+    let mut ramps = crate::record::ramps::Ramps::default();
     let mut target = RecordTarget {
         segment: &mut segment,
         order: &mut order,
         pool: &mut pool,
+        ramps: &mut ramps,
+        blends: crate::shaders::keys::BlendSources::Two,
     };
     for rect in [BOX, BESIDE, Rect::from_ltrb(2.2, 6.15, 9.7, 11.05)] {
         batcher.draw_rect(&mut target, &state, rect, &Paint::fill(Color::RED));

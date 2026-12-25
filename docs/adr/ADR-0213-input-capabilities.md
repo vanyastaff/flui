@@ -72,7 +72,8 @@ returning `None` (and `HapticCapabilities`, ADR-0210), `text_input()` for IME.
 2. **Implemented is not present.** `Availability` states what the backend implements. Whether a
    matching device is attached is a separate answer, `present()`, taken from the backend's
    `DeviceRegistry` (`flui-native/src/input/assembly/`), the same registry that assigns `DeviceId`s,
-   so presence and the device ids in events cannot disagree. `Native` with no pen attached is a
+   so presence and the device ids in events cannot disagree: a window reads the registry when it
+   tells the value, and no backend keeps a second copy. `Native` with no pen attached is a
    normal state.
 3. **Snapshot, then changes, as events.** *(Superseded-by ADR-0254 §4 in part: see the header.)*
    Every backend computes an initial

@@ -40,16 +40,17 @@ use objc2_foundation::{
     NSArray, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSPoint, NSRunLoop,
     NSRunLoopCommonModes, NSSet, NSString, NSValue,
 };
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CADisplayLink, CALayer, CAMetalLayer};
 use objc2_ui_kit::{
-    NSValueUIGeometryExtensions, UIEvent, UIGestureRecognizer, UIGestureRecognizerDelegate,
-    UIGestureRecognizerState, UIHoverGestureRecognizer, UIKeyboardAnimationCurveUserInfoKey,
-    UIKeyboardAnimationDurationUserInfoKey, UIKeyboardDidChangeFrameNotification,
-    UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification,
-    UIKeyboardWillHideNotification, UIKeyboardWillShowNotification, UIPanGestureRecognizer,
-    UIPinchGestureRecognizer, UIPress, UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer,
-    UIScreen, UIScrollTypeMask, UITouch, UITouchType, UITraitCollection, UITraitEnvironment,
-    UIUserInterfaceStyle, UIView, UIWindow, UIWindowScene,
+    NSValueUIGeometryExtensions, UIColor, UIEvent, UIGestureRecognizer,
+    UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer,
+    UIKeyboardAnimationCurveUserInfoKey, UIKeyboardAnimationDurationUserInfoKey,
+    UIKeyboardDidChangeFrameNotification, UIKeyboardFrameEndUserInfoKey,
+    UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification,
+    UIKeyboardWillShowNotification, UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPress,
+    UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer, UIScreen, UIScrollTypeMask, UITouch,
+    UITouchType, UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle, UIView, UIWindow,
+    UIWindowScene,
 };
 
 use crate::host;
@@ -75,6 +76,7 @@ use crate::text::TextInput;
 use crate::window::capabilities::{pointer_absence, pointer_lock_absence, scene_capabilities};
 use crate::window::installation::{PendingWindowInstallation, WindowInstallation};
 use crate::window::keyboard;
+use crate::window::screen_on::ScreenOn;
 use crate::window::state::{ReportedFacts, Sample, SampledGeometry, WindowStateCell};
 use crate::{BootstrapError, PlatformError, PlatformProxy};
 use flui_foundation::geometry::{EdgeInsets, Size};
@@ -91,6 +93,9 @@ use status_bar::FluiViewController;
 pub(crate) use status_bar::IOSSystemChrome;
 
 mod pointer_lock;
+mod screen;
+#[cfg(target_abi = "sim")]
+pub(crate) mod simulator_metal;
 
 /// Where a content view stands between its scene attachments, which decides
 /// whether it may report metrics and for which window.
@@ -148,6 +153,9 @@ pub struct FluiViewIvars {
     /// Whether [`FluiView::with_input_frame`] is running: an input UIKit delivers inside
     /// another leaves the frame to the outer call, so the two never run one each.
     input_dispatching: std::cell::Cell<bool>,
+    /// The size `layoutSubviews` last served. Apart from `metrics`, whose size the samples of the safe
+    /// area and the keyboard commit too, and those may come before the layout.
+    laid_out: std::cell::Cell<Size<f64>>,
     /// The rate the window last asked for; the link asks for it whenever it
     /// starts, changes screens or the hint changes.
     frame_rate_hint: std::cell::Cell<flui_platform::FrameRateHint>,
@@ -453,6 +461,9 @@ define_class!(
             });
         }
 
+        /// UIKit lays the view out: the metrics are sampled, and the frame a new size asks for runs here,
+        /// not at the next tick. In the first rotation after a launch the system sends no tick for half a
+        /// second, and the old frame would be shown stretched meanwhile.
         #[unsafe(method(layoutSubviews))]
         fn layout_subviews(&self) {
             os_entry("layoutSubviews", (), AfterPanic::Answer(|()| ()), || {
@@ -462,7 +473,13 @@ define_class!(
                 // The annotation pins the return type, which `msg_send!` cannot
                 // infer for a `void` super call.
                 let _: () = unsafe { msg_send![super(self), layoutSubviews] };
-                crate::owner::panic_boundary::contain_owner_callback(|| self.sample_metrics());
+                crate::owner::panic_boundary::contain_owner_callback(|| {
+                    self.sample_metrics();
+                    let size = self.ivars().metrics.borrow().size;
+                    if self.ivars().laid_out.replace(size) != size {
+                        self.run_resized_frame();
+                    }
+                });
             });
         }
 
@@ -649,6 +666,7 @@ impl FluiView {
             frame_demand: Arc::default(),
             tick_held: std::cell::Cell::new(true),
             input_dispatching: std::cell::Cell::new(false),
+            laid_out: std::cell::Cell::new(Size::new(0.0, 0.0)),
             frame_rate_hint: std::cell::Cell::new(flui_platform::FrameRateHint::Default),
             displays: display.displays,
             screen: display.screen,
@@ -688,7 +706,7 @@ impl FluiView {
         // argument the center sends, and the four names are UIKit's constant
         // strings, set before any code of the app runs and never written. The
         // center does not retain its observer and drops a selector observer
-        // when it deallocates (iOS 9 and later, below the iOS 13 floor), so
+        // when it deallocates (iOS 9 and later, below the floor), so
         // no removal is owed; a `nil` object observes every sender's
         // keyboard.
         unsafe {
@@ -731,6 +749,9 @@ impl FluiView {
                 );
             }
         }
+        // Until the first frame the window shows this colour, which is that of the empty launch
+        // screen the bundle declares, light or dark: the launch screen seems to stay.
+        this.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
         // A GPU-rendered surface is opaque, so tell UIKit not to composite
         // anything behind it.
         this.setOpaque(true);
@@ -769,16 +790,14 @@ impl FluiView {
                 Some(sel!(onMouseWheel:)),
             )
         };
-        // A scroll is no touch: each pan takes none, only the scroll events of
-        // iOS 13.4, which it does not know before. A trackpad's continuous
-        // scroll and a wheel's discrete notches get one recognizer each, so
-        // the notches never read as fingers.
-        if scroll.respondsToSelector(sel!(setAllowedScrollTypesMask:)) {
-            scroll.setAllowedScrollTypesMask(UIScrollTypeMask::Continuous);
-            install(&scroll, &NSArray::<NSNumber>::new());
-            wheel.setAllowedScrollTypesMask(UIScrollTypeMask::Discrete);
-            install(&wheel, &NSArray::<NSNumber>::new());
-        }
+        // A scroll is no touch: each pan takes none, only the scroll events
+        // (`allowedScrollTypesMask`, iOS 13.4, below the floor). A trackpad's
+        // continuous scroll and a wheel's discrete notches get one recognizer
+        // each, so the notches never read as fingers.
+        scroll.setAllowedScrollTypesMask(UIScrollTypeMask::Continuous);
+        install(&scroll, &NSArray::<NSNumber>::new());
+        wheel.setAllowedScrollTypesMask(UIScrollTypeMask::Discrete);
+        install(&wheel, &NSArray::<NSNumber>::new());
         // SAFETY: as for the scroll.
         let pinch = unsafe {
             UIPinchGestureRecognizer::initWithTarget_action(
@@ -1065,18 +1084,72 @@ impl FluiView {
             let _outer = outer.then(|| std::mem::DropGuard::new(flag, |flag| flag.set(false)));
             dispatch()
         };
-        if idle
-            && !self.ivars().tick_held.get()
-            && self.window().is_some()
-            && self.ivars().frame_demand.take()
-        {
-            let link = self.ivars().display_link.borrow().clone();
-            if let Some(link) = link {
-                link.setPaused(false);
-            }
-            self.delivery().dispatch_frame(crate::frame_request_now());
+        if idle {
+            self.run_asked_frame();
         }
         dispatched
+    }
+
+    /// Runs the frame a new size asks for so that the layout pass that brought the size shows it: with
+    /// `presentsWithTransaction` set, wgpu waits until Metal scheduled the frame and puts its drawable in
+    /// the current transaction, the one a rotation animates. The frame renders on this thread, and the
+    /// wait holds it, so the flag is cleared after the frame. The text sizes the frame lacks are answered
+    /// on this thread, and the runtime draws it again inside this one delivery (ADR-0183).
+    fn run_resized_frame(&self) {
+        let metal = self.metal_layers().pop();
+        if let Some(metal) = &metal {
+            metal.setPresentsWithTransaction(true);
+        }
+        let _metal = std::mem::DropGuard::new(metal, |metal| {
+            if let Some(metal) = metal {
+                metal.setPresentsWithTransaction(false);
+            }
+        });
+        self.run_asked_frame();
+    }
+
+    /// The layers wgpu's surfaces draw into, the live one last: each surface adds its own over the
+    /// others, and none leaves the view with its surface.
+    fn metal_layers(&self) -> Vec<Retained<CAMetalLayer>> {
+        // SAFETY: `layer` is a `UIView` property that is never nil; it is sent to this view on the main
+        // thread, and the annotation states its type.
+        let layer: Retained<CALayer> = unsafe { msg_send![self, layer] };
+        // SAFETY: the array is read here, on the main thread, and no layer is added or removed meanwhile.
+        let layers = unsafe { layer.sublayers() };
+        layers.map_or_else(Vec::new, |layers| {
+            layers
+                .iter()
+                .filter_map(|layer| layer.downcast::<CAMetalLayer>().ok())
+                .collect()
+        })
+    }
+
+    /// Takes out the layers of surfaces released before the last one. The last keeps the picture on the
+    /// screen until the surface about to be made has drawn over it.
+    fn remove_covered_layers(&self) {
+        let mut layers = self.metal_layers();
+        layers.pop();
+        for covered in layers {
+            covered.removeFromSuperlayer();
+        }
+    }
+
+    /// Runs the frame the window was asked for now, if one is wanted and the lifecycle lets the window
+    /// draw, instead of at the link's next tick. The request carries the reading, since the link reported
+    /// no vsync for it, and the link runs on, so its next tick serves a frame this one asked for or
+    /// pauses it again.
+    fn run_asked_frame(&self) {
+        if self.ivars().tick_held.get()
+            || self.window().is_none()
+            || !self.ivars().frame_demand.take()
+        {
+            return;
+        }
+        let link = self.ivars().display_link.borrow().clone();
+        if let Some(link) = link {
+            link.setPaused(false);
+        }
+        self.delivery().dispatch_frame(crate::frame_request_now());
     }
 
     /// The window's input asks for a frame (a handler took the input): the same demand a redraw
@@ -1531,7 +1604,7 @@ pub struct IOSWindow {
     screen: Rc<Cell<ScreenIdentity>>,
     id: WindowId,
     /// Why the window does not set the pointer's shape on this device; `None`
-    /// on an iPad running iOS 13.4 or later.
+    /// on an iPad.
     pointer: Option<flui_platform::CapabilityAbsence>,
     /// The `UIPointerInteraction` installed on the view when `pointer.is_none()`.
     pointer_cursor: Option<crate::window::mobile_cursor::ios::uikit::PointerCursor>,
@@ -1541,6 +1614,10 @@ pub struct IOSWindow {
     /// The process's lock owner, which says whether the system holds this
     /// window's scene's pointer locked.
     locks: Rc<PointerLocks>,
+    /// The application's idle timer, off while the window keeps the screen lit.
+    idle_timer: Rc<screen::IdleTimer>,
+    /// The device's screen it keeps lit.
+    screen_on: ScreenOn<screen::LitScreen>,
     /// The input regions last projected, and the screen edges they reach.
     input_regions: RefCell<(
         crate::input::regions::ProjectedInputRegions,
@@ -1569,7 +1646,7 @@ impl IOSWindow {
         touches: Box<dyn ViewTouches>,
         positions: &WindowPositions<ViewRef>,
         handler: SceneDelivery,
-        locks: &Rc<PointerLocks>,
+        SharedByWindows { locks, idle_timer }: &SharedByWindows,
     ) -> Self {
         let screen = Rc::new(Cell::new(ScreenIdentity::default()));
         let delivery = Rc::new(
@@ -1591,12 +1668,8 @@ impl IOSWindow {
             keyboard: flui_platform::SoftKeyboard::HIDDEN,
         }));
         let dark = Rc::new(Cell::new(false));
-        let pointer = pointer_absence(displays.version(), displays.shows_a_pointer());
-        let pointer_lock = pointer_lock_absence(
-            displays.version(),
-            displays.shows_a_pointer(),
-            locks.tells_locks(),
-        );
+        let pointer = pointer_absence(displays.shows_a_pointer());
+        let pointer_lock = pointer_lock_absence(displays.shows_a_pointer(), locks.tells_locks());
         let status_bar = status_bar::StatusBar::new(
             mtm,
             pointer_lock.is_none().then(|| status_bar::PreferredLock {
@@ -1667,6 +1740,8 @@ impl IOSWindow {
             pointer_cursor,
             pointer_lock,
             locks: Rc::clone(locks),
+            idle_timer: Rc::clone(idle_timer),
+            screen_on: ScreenOn::default(),
             input_regions: RefCell::default(),
             snapshot: WindowStateCell::new(WindowState::new(
                 WindowGeometry::EMPTY,
@@ -1715,6 +1790,9 @@ impl SceneWindow for IOSWindow {
         let controller = self.status_bar.attach_controller(marker, rect_edge(edges));
         controller.setView(Some(&native.view));
         let window = UIWindow::initWithWindowScene(marker.alloc(), scene);
+        // Behind the view, as in its turns: the colour the view shows, the launch screen's until a frame
+        // named the window's own ([`HostWindow::set_uncovered_color`]).
+        window.setBackgroundColor(native.view.backgroundColor().as_deref());
         window.setRootViewController(Some(&controller));
         *native.attachment.borrow_mut() = Some(NativeAttachment {
             window: window.clone(),
@@ -1884,6 +1962,7 @@ impl SceneWindow for IOSWindow {
         // `closed` is already set, so nothing later releases what this close
         // skips. The first panic resumes at the end.
         let mut failure = flui_foundation::panic::FirstPanic::new();
+        self.screen_on.let_go();
         failure.contain(|| self.begin_retirement());
         // A closed window's snapshot is detached, hidden and unfocused.
         failure.contain(|| self.delivery.publish_state());
@@ -2033,6 +2112,8 @@ impl IOSWindow {
                 },
                 // The system stacks the scene.
                 level: flui_platform::WindowLevel::Normal,
+                // No material: the system draws nothing behind the content.
+                backdrop: false,
             }
             .onto(state)
         });
@@ -2182,6 +2263,9 @@ impl IOSWindow {
             // The surface comes back before the snapshot that runs the frames
             // again. A panicking rebuild still lets the frames run again.
             Foreground => {
+                if let Some(marker) = MainThreadMarker::new() {
+                    failure.contain(|| self.native.get(marker).view.remove_covered_layers());
+                }
                 if let Some(rebuilt) = failure
                     .contain(|| {
                         self.delivery
@@ -2216,12 +2300,18 @@ impl std::fmt::Debug for IOSWindow {
 
 /// Makes the iOS windows: one per scene session, which a scene connection
 /// attaches, each with what the table's window-level positions make for it.
-/// The loop keeps the windows it made; they share one pointer-lock owner.
+/// The loop keeps the windows it made; they share what the application has one
+/// of.
 pub struct IOSWindows {
     positions: WindowPositions<ViewRef>,
-    /// The windows' lock owner, made on the main thread with the first
-    /// window.
-    locks: std::sync::OnceLock<NativeOwner<Rc<PointerLocks>>>,
+    /// What the windows share, made on the main thread with the first of them.
+    shared: std::sync::OnceLock<NativeOwner<SharedByWindows>>,
+}
+
+/// What the application has one of, whichever of its windows asks.
+struct SharedByWindows {
+    locks: Rc<PointerLocks>,
+    idle_timer: Rc<screen::IdleTimer>,
 }
 
 impl IOSWindows {
@@ -2230,15 +2320,21 @@ impl IOSWindows {
     pub(crate) fn new(positions: WindowPositions<ViewRef>) -> Self {
         Self {
             positions,
-            locks: std::sync::OnceLock::new(),
+            shared: std::sync::OnceLock::new(),
         }
     }
 
-    /// The windows' lock owner, on the main thread `marker` proves; made with
+    /// What the windows share, on the main thread `marker` proves; made with
     /// the first window.
-    fn locks(&self, marker: MainThreadMarker) -> &Rc<PointerLocks> {
-        self.locks
-            .get_or_init(|| NativeOwner::new(PointerLocks::new(), marker))
+    fn shared(&self, marker: MainThreadMarker) -> &SharedByWindows {
+        self.shared
+            .get_or_init(|| {
+                let shared = SharedByWindows {
+                    locks: PointerLocks::new(),
+                    idle_timer: Rc::default(),
+                };
+                NativeOwner::new(shared, marker)
+            })
             .get(marker)
     }
 }
@@ -2271,7 +2367,7 @@ impl SceneWindows for IOSWindows {
             touches,
             &self.positions,
             handler,
-            self.locks(marker),
+            self.shared(marker),
         ));
         window
             .delivery
@@ -2298,10 +2394,9 @@ impl host::Window<IOSLoop> for IOSWindow {
     /// What every scene's window honours; the lock where the windows' lock
     /// owner, read on the main thread the loop runs on, is told of locks.
     fn capabilities(owner: &IOSLoop, windows: &IOSWindows) -> WindowCapabilities {
-        let tells_locks =
-            MainThreadMarker::new().is_some_and(|marker| windows.locks(marker).tells_locks());
+        let tells_locks = MainThreadMarker::new()
+            .is_some_and(|marker| windows.shared(marker).locks.tells_locks());
         scene_capabilities(pointer_lock_absence(
-            owner.displays.version(),
             owner.displays.shows_a_pointer(),
             tells_locks,
         ))
@@ -2335,6 +2430,26 @@ impl crate::host_window::HostWindow for IOSWindow {
     /// A scene in the background may not draw, and UIKit tells no covering.
     fn occluded_surface(&self) -> flui_platform::OccludedSurface {
         flui_platform::OccludedSurface::Discarded
+    }
+
+    /// The view's own layer shows while a rotation animates it from the old size and the frame's layer
+    /// already has the new one; the `UIWindow` shows around the turning view.
+    fn set_uncovered_color(&self, color: flui_painting::styling::OpaqueColor) {
+        let Some(marker) = MainThreadMarker::new() else {
+            return;
+        };
+        let [red, green, blue, _] = color.color().to_rgba_f32_array().map(f64::from);
+        let color = UIColor::colorWithRed_green_blue_alpha(red, green, blue, 1.0);
+        let native = self.native.get(marker);
+        native.view.setBackgroundColor(Some(&color));
+        let window = native
+            .attachment
+            .borrow()
+            .as_ref()
+            .map(|attached| attached.window.clone());
+        if let Some(window) = window {
+            window.setBackgroundColor(Some(&color));
+        }
     }
 
     fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {
@@ -2506,8 +2621,7 @@ impl PlatformWindow for IOSWindow {
     }
 
     /// Each window's `CADisplayLink` asks for the rate the hint names
-    /// (`preferredFrameRateRange` from iOS 15, `preferredFramesPerSecond`
-    /// before). A closed window answers `NoWindow`. The owner lane is the main
+    /// (`preferredFrameRateRange`). A closed window answers `NoWindow`. The owner lane is the main
     /// thread: a call from another thread is a caller's mistake, answered
     /// `Unavailable` while the capability stays `Native`, which the owner's
     /// next hint makes good.
@@ -2543,9 +2657,9 @@ impl PlatformWindow for IOSWindow {
         None
     }
 
-    /// Apply a `UIPointerStyle` on an iPad running iOS 13.4+ through the
-    /// view's `UIPointerInteraction`; refuses on iPhone, below iOS 13.4, or
-    /// for custom RGBA cursor images.
+    /// Apply a `UIPointerStyle` on an iPad through the view's
+    /// `UIPointerInteraction`; refuses on iPhone, or for custom RGBA cursor
+    /// images.
     fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError> {
         if self.admission.closed.get() {
             return Err(flui_platform::Unsupported::new(
@@ -2565,7 +2679,8 @@ impl PlatformWindow for IOSWindow {
             return Err(ApplyError::Closed);
         }
         // The system owns the surface: admission refuses every command but a
-        // close, a pointer lock where the device takes one, and what the
+        // close, a screen that stays on, a pointer lock where the device takes
+        // one, and what the
         // scene always is: the normal mode and level. A scene cannot bring
         // itself to the foreground: the user and the system decide which app
         // is shown.
@@ -2588,8 +2703,13 @@ impl PlatformWindow for IOSWindow {
                 self.delivery.publish_state();
                 Ok(())
             }
+            WindowCommand::KeepScreenOn(on) => self
+                .screen_on
+                .keep(on, || Ok(self.idle_timer.hold(self.main))),
             WindowCommand::SetMode(flui_platform::WindowMode::Normal)
-            | WindowCommand::SetLevel(flui_platform::WindowLevel::Normal) => Ok(()),
+            | WindowCommand::SetLevel(flui_platform::WindowLevel::Normal)
+            | WindowCommand::RequestAttention(None)
+            | WindowCommand::ExcludeFromCapture(false) => Ok(()),
             other => Err(crate::window::state::not_carried_out(&other)),
         }
     }
@@ -2651,6 +2771,9 @@ impl RedrawRequester for IOSRedraw {
             if let Some(view) = view.get(marker).load() {
                 view.run_link_if_wanted();
             }
+            // A link that does not tick (a scene the system covered) serves no
+            // request, so the loop asks when the owner's turn does.
+            crate::owner::apple::ios::after_delivery();
         };
         match MainThreadMarker::new() {
             Some(marker) => resume(marker),
@@ -2795,7 +2918,8 @@ pub enum IOSSceneEvent {
         /// Failed attachment, whose native resources have been retired.
         attachment: IOSSceneAttachmentId,
     },
-    /// Terminal session disposal. This persistent identity cannot reconnect.
+    /// Terminal session disposal. The system may still connect a scene to the identity it discarded,
+    /// as a new session; one the application closed cannot reconnect.
     Discarded {
         /// Persistent session identity.
         session: IOSSceneSessionId,

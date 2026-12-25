@@ -51,6 +51,121 @@ pub(crate) fn a_color_fill_makes_the_extent_unbounded() {
     );
 }
 
+/// A mark the font raises over its letter, or hangs below it, takes the ink as
+/// far as it moved.
+pub(crate) fn a_mark_off_the_baseline_takes_the_ink_with_it() {
+    use flui_foundation::TextDirection;
+    use flui_painting::typography::{TextSpan, TextStyle};
+    use flui_painting::{FontCollection, TextContext, TextPainter};
+
+    let mut ctx = TextContext::new(&FontCollection::new());
+    // The ink's top and bottom, and the highest and lowest pen of its glyphs.
+    let mut ink = |text: &str| {
+        let style = TextStyle::new().with_font_size(40.0);
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::styled(text, style))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut ctx, 0.0, f64::INFINITY)
+            .expect("lays out");
+        let paragraph = flui_painting::testing::record(|canvas| {
+            painter.paint(canvas, flui_foundation::geometry::Offset::ZERO);
+        })
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Paragraph { paragraph, .. } => Some(std::sync::Arc::clone(paragraph)),
+            _ => None,
+        })
+        .expect("a paragraph is drawn");
+        let pens = paragraph
+            .runs()
+            .flat_map(|run| run.glyphs().iter().map(|glyph| f64::from(glyph.dy)))
+            .fold((0.0_f64, 0.0_f64), |(high, low), dy| {
+                (high.min(dy), low.max(dy))
+            });
+        let ink = paragraph.ink_bounds().expect("Roboto states its bounds");
+        (ink.min.y, ink.max.y, pens)
+    };
+    let (top, bottom, level) = ink("Q");
+    assert_eq!(level, (0.0, 0.0));
+    let mut moved = (0.0_f64, 0.0_f64);
+    for text in ["Q\u{301}", "Q\u{323}", "Q\u{327}"] {
+        let (high, low, pens) = ink(text);
+        assert!(
+            (high - (top + pens.0)).abs() < 1e-3,
+            "{text:?}: top {high}, {pens:?}"
+        );
+        assert!(
+            (low - (bottom + pens.1)).abs() < 1e-3,
+            "{text:?}: bottom {low}, {pens:?}"
+        );
+        moved = (moved.0.min(pens.0), moved.1.max(pens.1));
+    }
+    assert!(
+        moved.0 < 0.0 && moved.1 > 0.0,
+        "one mark is raised and one hangs: {moved:?}"
+    );
+}
+
+/// A glyph's ink box is its face's bounds about its pen: it grows with the size of
+/// the text and the constant margin does not, a leaning face reaches as far again on
+/// either side, and a second glyph moves the right edge by the first one's advance.
+pub(crate) fn an_ink_box_is_the_faces_bounds_about_the_pens() {
+    use flui_foundation::TextDirection;
+    use flui_painting::typography::{FontStyle, TextBaseline, TextSpan, TextStyle};
+    use flui_painting::{FontCollection, TextContext, TextPainter};
+
+    let mut ctx = TextContext::new(&FontCollection::new());
+    // The box, its top and bottom told from the baseline.
+    let mut ink = |text: &str, style: TextStyle| {
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::styled(text, style))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut ctx, 0.0, f64::INFINITY)
+            .expect("lays out");
+        let baseline = painter.compute_distance_to_actual_baseline(TextBaseline::Alphabetic);
+        let ink = flui_painting::testing::record(|canvas| {
+            painter.paint(canvas, flui_foundation::geometry::Offset::ZERO);
+        })
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Paragraph { paragraph, .. } => paragraph.ink_bounds(),
+            _ => None,
+        })
+        .expect("Roboto states its bounds");
+        let sides = [
+            -ink.min.x,
+            baseline - ink.min.y,
+            ink.max.x,
+            ink.max.y - baseline,
+        ];
+        (sides, painter.width())
+    };
+    let sized = |size| TextStyle::new().with_font_size(size);
+    let near = |was: f64, is: f64| (was - is).abs() < 0.05;
+
+    let (small, advance) = ink("n", sized(40.0));
+    let (large, _) = ink("n", sized(80.0));
+    for (small, large) in small.into_iter().zip(large) {
+        let margin = 2.0 * small - large;
+        assert!(near(margin, 2.0), "{small} at 40 px, {large} at 80 px");
+        assert!(small > 2.0 + 0.05 * 40.0, "the face has bounds: {small}");
+    }
+
+    let (two, _) = ink("nn", sized(40.0));
+    assert!(near(two[2], small[2] + advance), "{two:?}, {small:?}");
+    assert!(near(two[0], small[0]), "{two:?}, {small:?}");
+
+    let (leaning, _) = ink("n", sized(40.0).with_font_style(FontStyle::Italic));
+    let lean = leaning[0] - small[0];
+    assert!(
+        lean > 1.0,
+        "a synthetic oblique leans: {leaning:?}, {small:?}"
+    );
+    assert!(near(leaning[2], small[2] + lean), "{leaning:?}, {small:?}");
+}
+
 /// Every glyph bitmap the rasterizer produces for a paragraph lies inside
 /// the list's damage extent, however far the ink reaches past the laid-out
 /// box: under a line height a third of the font size, the glyphs' ascenders
@@ -73,7 +188,27 @@ pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
     let scan = flui_painting::HostFonts::scan();
     let host = FontCollection::with_host_fonts(&scan);
     let size = TextStyle::new().with_font_size(40.0);
-    let rows: [(&str, &str, TextStyle, bool); 6] = [
+    let rows: [(&str, &str, TextStyle, bool); 8] = [
+        // The heaviest weight under a skew, at a display size where the
+        // emboldener's miters at the apexes reach farthest, and at a size
+        // below 9 px, where the fake-bold ratio is widest.
+        (
+            "synthetic_black_italic",
+            "WAVE",
+            TextStyle::new()
+                .with_font_size(200.0)
+                .with_font_weight(FontWeight::W900)
+                .with_font_style(FontStyle::Italic),
+            false,
+        ),
+        (
+            "synthetic_black_small",
+            "WAVE",
+            TextStyle::new()
+                .with_font_size(8.0)
+                .with_font_weight(FontWeight::W900),
+            false,
+        ),
         ("latin", "Hello, FLUI!", size.clone(), false),
         (
             "tight_line_height",
@@ -84,19 +219,13 @@ pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
         (
             "synthetic_bold",
             "Hamburg",
-            TextStyle {
-                font_weight: Some(FontWeight::W700),
-                ..size.clone()
-            },
+            size.clone().with_font_weight(FontWeight::W700),
             false,
         ),
         (
             "synthetic_italic",
             "Hamburg",
-            TextStyle {
-                font_style: Some(FontStyle::Italic),
-                ..size.clone()
-            },
+            size.clone().with_font_style(FontStyle::Italic),
             false,
         ),
         ("multi_line", "Hg\nqy\n", size.clone(), false),
@@ -107,7 +236,7 @@ pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
             println!("{name}: skipped, no host face covers {text:?}");
             continue;
         }
-        let tight = style.height.is_some();
+        let tight = style.height().is_some();
         let mut painter = TextPainter::new()
             .with_text(TextSpan::new(text).with_style(style))
             .with_text_direction(TextDirection::Ltr);
@@ -237,6 +366,169 @@ pub(crate) fn shadow_extent_spreads_by_the_largest_scale_on_both_axes() {
     );
 }
 
+/// A draw an engine route blurs through its paint's mask filter (a
+/// rectangle, an oval, a rounded rectangle and superellipse, a circle, a line,
+/// a set of points, a path) covers three sigma of the blur and a pixel past
+/// its ink, spread on both axes of the target: under `scale(4, 0.25)` the
+/// compressed axis gets the full reach times four. An image, whose mask filter
+/// is dropped (ADR-0455 §2), and the same rectangle without a mask filter,
+/// spread nothing.
+///
+/// Red-check: return `extent` unchanged from `mask_blurred` and every blurred
+/// row covers its bare ink only.
+pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
+    use flui_foundation::geometry::{Point, RRect, RSuperellipse};
+    use flui_painting::DamageExtent;
+    use flui_painting::paint::{BlurStyle, Image, MaskFilter, Path, PointMode, StrokeJoin};
+
+    let rect = Rect::from_xywh(10.0, 20.0, 30.0, 40.0);
+    let sigma = 4.0;
+    // Three sigma and a pixel.
+    let reach = 13.0;
+    let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a positive sigma");
+    let blurred = Paint::fill(Color::RED).with_mask_filter(filter);
+    type Draw<'a> = &'a dyn Fn(&mut flui_painting::Canvas, &Paint);
+    let draws: [(&str, Draw<'_>, Rect<f64>); 10] = [
+        ("rectangle", &|c, p| c.draw_rect(rect, p), rect),
+        ("oval", &|c, p| c.draw_oval(rect, p), rect),
+        (
+            "rounded rectangle",
+            &|c, p| c.draw_rrect(RRect::from_rect_circular(rect, 4.0), p),
+            rect,
+        ),
+        (
+            "rounded superellipse",
+            &|c, p| c.draw_rsuperellipse(RSuperellipse::from_rect_circular(rect, 4.0), p),
+            rect,
+        ),
+        (
+            "circle",
+            &|c, p| c.draw_circle(Point::new(25.0, 40.0), 15.0, p),
+            Rect::from_ltrb(10.0, 25.0, 40.0, 55.0),
+        ),
+        (
+            "line",
+            &|c, p| c.draw_line(Point::new(10.0, 20.0), Point::new(40.0, 20.0), p),
+            // A fill-style line reaches two stroke widths of at least one pixel.
+            Rect::from_ltrb(8.0, 18.0, 42.0, 22.0),
+        ),
+        (
+            "points (width 0 hairline)",
+            &|c, p| c.draw_points_with_mode(PointMode::Points, vec![Point::new(10.0, 20.0)], p),
+            Rect::from_ltrb(8.0, 18.0, 12.0, 22.0),
+        ),
+        (
+            "points (lines)",
+            &|c, p| {
+                c.draw_points_with_mode(
+                    PointMode::Lines,
+                    vec![Point::new(10.0, 20.0), Point::new(40.0, 20.0)],
+                    p,
+                );
+            },
+            Rect::from_ltrb(8.0, 18.0, 42.0, 22.0),
+        ),
+        (
+            "points (polygon)",
+            &|c, p| {
+                c.draw_points_with_mode(
+                    PointMode::Polygon,
+                    vec![
+                        Point::new(10.0, 20.0),
+                        Point::new(40.0, 20.0),
+                        Point::new(40.0, 50.0),
+                    ],
+                    p,
+                );
+            },
+            Rect::from_ltrb(8.0, 18.0, 42.0, 52.0),
+        ),
+        ("path", &|c, p| c.draw_path(&Path::rectangle(rect), p), rect),
+    ];
+    for (name, draw, ink) in draws {
+        let list = flui_painting::testing::record(|canvas| draw(canvas, &blurred));
+        assert_eq!(
+            list.damage_extent(),
+            Some(DamageExtent::Bounded {
+                rect: ink,
+                spread: reach
+            }),
+            "{name}"
+        );
+        let scaled = flui_painting::testing::record(|canvas| {
+            canvas.scale(4.0, 0.25);
+            draw(canvas, &blurred);
+        });
+        let device = Matrix4::scaling(4.0, 0.25, 1.0).transform_rect(&ink);
+        assert_eq!(
+            bounded(&scaled),
+            device.expand(4.0 * reach),
+            "{name} under scale(4, 0.25)"
+        );
+    }
+
+    let sharp = flui_painting::testing::record(|canvas| {
+        canvas.draw_rect(rect, &Paint::fill(Color::RED));
+        canvas.draw_image(Image::from_rgba8(1, 1, vec![255; 4]), rect, Some(&blurred));
+    });
+    assert_eq!(sharp.damage_extent(), Some(DamageExtent::rect(rect)));
+
+    // Stroked points of positive width and mitred polylines combine their
+    // stroke reach in `rect` with the `3 * sigma + 1` blur spread.
+    let stroked_point = flui_painting::testing::record(|canvas| {
+        canvas.draw_points_with_mode(
+            PointMode::Points,
+            vec![Point::new(50.0, 60.0)],
+            &Paint::stroke(Color::RED, 6.0).with_mask_filter(filter),
+        );
+    });
+    assert_eq!(
+        stroked_point.damage_extent(),
+        Some(DamageExtent::Bounded {
+            rect: Rect::from_ltrb(38.0, 48.0, 62.0, 72.0),
+            spread: reach,
+        }),
+        "stroked point width 6"
+    );
+    let stroked_lines = flui_painting::testing::record(|canvas| {
+        canvas.draw_points_with_mode(
+            PointMode::Lines,
+            vec![Point::new(10.0, 20.0), Point::new(40.0, 20.0)],
+            &Paint::stroke(Color::RED, 6.0).with_mask_filter(filter),
+        );
+    });
+    assert_eq!(
+        stroked_lines.damage_extent(),
+        Some(DamageExtent::Bounded {
+            rect: Rect::from_ltrb(-2.0, 8.0, 52.0, 32.0),
+            spread: reach,
+        }),
+        "stroked lines width 6"
+    );
+    let mitred_poly = flui_painting::testing::record(|canvas| {
+        canvas.draw_points_with_mode(
+            PointMode::Polygon,
+            vec![
+                Point::new(16.0, 56.0),
+                Point::new(60.0, 64.0),
+                Point::new(16.0, 72.0),
+            ],
+            &Paint::stroke(Color::RED, 12.0)
+                .with_stroke_join(StrokeJoin::Miter)
+                .with_stroke_miter_limit(8.0)
+                .with_mask_filter(filter),
+        );
+    });
+    assert_eq!(
+        mitred_poly.damage_extent(),
+        Some(DamageExtent::Bounded {
+            rect: Rect::from_ltrb(16.0, 56.0, 60.0, 72.0).expand(48.0),
+            spread: reach,
+        }),
+        "mitred polygon width 12 limit 8"
+    );
+}
+
 /// A line and a point are stroked whatever the paint's style: the renderer
 /// draws a fill-style `draw_line` at its raw `stroke_width`, and a point as a
 /// circle of half of it, so their extents reach that far too rather than
@@ -263,6 +555,136 @@ pub(crate) fn fill_style_lines_and_points_reach_their_stroke_width() {
     assert!(
         extent.contains_rect(&Rect::from_ltrb(47.0, 47.0, 53.0, 53.0)),
         "the point's 3 px radius is covered: {extent:?}"
+    );
+}
+
+/// A mitred join reaches `limit / 2` stroke widths past its corner before it is bevelled
+/// (ADR-0455 §3), past the two widths a square cap on a corner reaches once the limit passes 4:
+/// a path, a polyline of points and a pie cover their miter tips at limits of 8 and 16, and a
+/// bevelled or rounded join, or a miter under a limit of 4, keeps the two widths.
+pub(crate) fn a_mitred_join_extent_reaches_its_miter_limit() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::{Path, PointMode, StrokeCap, StrokeJoin};
+
+    // An acute V with its corner at (60, 64): its segments meet at about 20.6 degrees, a miter
+    // ratio of 1 / sin(10.3 degrees) ~= 5.59, so a 12-wide miter's tip is at x ~= 93.5.
+    let corner = [
+        Point::new(16.0, 56.0),
+        Point::new(60.0, 64.0),
+        Point::new(16.0, 72.0),
+    ];
+    let tip = Rect::from_ltrb(60.0, 63.0, 93.6, 65.0);
+    let mut v = Path::new();
+    v.move_to(corner[0]);
+    v.line_to(corner[1]);
+    v.line_to(corner[2]);
+    let mitred = Paint::stroke(Color::RED, 12.0).with_stroke_miter_limit(8.0);
+
+    let path = flui_painting::testing::record(|canvas| canvas.draw_path(&v, &mitred));
+    let extent = bounded(&path);
+    assert!(extent.contains_rect(&tip), "a path's miter tip: {extent:?}");
+
+    let polyline = flui_painting::testing::record(|canvas| {
+        canvas.draw_points_with_mode(PointMode::Polygon, corner.to_vec(), &mitred);
+    });
+    let extent = bounded(&polyline);
+    assert!(
+        extent.contains_rect(&tip),
+        "a polyline's miter tip: {extent:?}"
+    );
+
+    // A pie of 8 degrees around (64, 64), radius 40: its centre join, of the same 8 degrees,
+    // has a ratio of 1 / sin(4 degrees) ~= 14.3, so at a limit of 16 a 12-wide miter reaches
+    // 86 left of the centre, past the oval's rect and two widths around it.
+    let pie_paint = mitred.clone().with_stroke_miter_limit(16.0);
+    let pie = flui_painting::testing::record(|canvas| {
+        canvas.draw_arc(
+            Rect::from_ltrb(24.0, 24.0, 104.0, 104.0),
+            (-4.0_f64).to_radians(),
+            8.0_f64.to_radians(),
+            true,
+            &pie_paint,
+        );
+    });
+    let extent = bounded(&pie);
+    assert!(
+        extent.contains_rect(&Rect::from_ltrb(-21.5, 63.0, 64.0, 65.0)),
+        "a pie's centre miter: {extent:?}"
+    );
+
+    // Under a limit of 4 a miter reaches less than the two widths a square cap on a corner
+    // does, and the extent keeps those two widths.
+    for limit in [1.0, 2.0, 3.0] {
+        let paint = mitred
+            .clone()
+            .with_stroke_miter_limit(limit)
+            .with_stroke_cap(StrokeCap::Square);
+        let path = flui_painting::testing::record(|canvas| canvas.draw_path(&v, &paint));
+        assert_eq!(
+            bounded(&path),
+            Rect::from_ltrb(16.0, 56.0, 60.0, 72.0).expand(24.0),
+            "a miter limit of {limit}: two widths"
+        );
+    }
+
+    for join in [StrokeJoin::Bevel, StrokeJoin::Round] {
+        let paint = mitred.clone().with_stroke_join(join);
+        let path = flui_painting::testing::record(|canvas| canvas.draw_path(&v, &paint));
+        assert_eq!(
+            bounded(&path),
+            Rect::from_ltrb(16.0, 56.0, 60.0, 72.0).expand(24.0),
+            "{join:?}: two widths"
+        );
+    }
+}
+
+/// An extent that leaves the `f64` range is unbounded: a miter limit whose reach overflows, a
+/// finite reach that carries an edge past `f64::MAX`, a scale that carries a finite extent past
+/// it, and a spread that grows a finite rect past it. No damage is published with an infinite
+/// edge, which a transform's zero entries would turn into `NaN`.
+pub(crate) fn an_extent_past_the_f64_range_is_unbounded() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::DamageExtent;
+    use flui_painting::paint::Path;
+
+    let mut v = Path::new();
+    v.move_to(Point::new(0.0, 0.0));
+    v.line_to(Point::new(40.0, 20.0));
+    v.line_to(Point::new(0.0, 40.0));
+    let huge_limit = Paint::stroke(Color::RED, 12.0).with_stroke_miter_limit(f64::MAX);
+    let list = flui_painting::testing::record(|canvas| canvas.draw_path(&v, &huge_limit));
+    assert_eq!(
+        list.damage_extent(),
+        Some(DamageExtent::Unbounded),
+        "a miter reach past f64"
+    );
+
+    let mut far = Path::new();
+    far.move_to(Point::new(0.0, 0.0));
+    far.line_to(Point::new(1.7e308, 0.0));
+    far.line_to(Point::new(0.0, 40.0));
+    let wide = Paint::stroke(Color::RED, 1e307);
+    let list = flui_painting::testing::record(|canvas| canvas.draw_path(&far, &wide));
+    assert_eq!(
+        list.damage_extent(),
+        Some(DamageExtent::Unbounded),
+        "a finite reach of 2e307 past an edge at 1.7e308"
+    );
+
+    let near = Rect::from_ltrb(0.0, 0.0, 1e308, 1e308);
+    assert_eq!(
+        DamageExtent::rect(near).transformed(&Matrix4::scaling(4.0, 4.0, 1.0)),
+        DamageExtent::Unbounded,
+        "a scale of 4 past f64"
+    );
+    assert_eq!(
+        DamageExtent::Bounded {
+            rect: near,
+            spread: 1e308,
+        }
+        .covering_rect(),
+        None,
+        "a spread of 1e308 past f64"
     );
 }
 
@@ -405,7 +827,7 @@ pub(crate) fn every_blend_mode_is_classified_by_its_cpu_blend() {
         let scaled = |k: f32| -> [f32; 4] { std::array::from_fn(|i| destination[i] * k) };
         let rgb = |c: [f32; 4]| [c[0], c[1], c[2], 0.0];
         let factor_matches = match class {
-            // `One` or `1 - srcAlpha`.
+            // `One`, `1 - srcAlpha`, or `1 - src`, which is `One` for black.
             CoverageClass::Absorbing => {
                 close(rgb(left), rgb(destination), 2.0 / 255.0)
                     || close(rgb(left), rgb(scaled(1.0 - alpha)), 2.0 / 255.0)
@@ -490,7 +912,11 @@ pub(crate) fn every_blend_mode_is_classified_by_its_cpu_blend() {
 /// `ColorFilter::Mode` per blend mode, is
 /// `every_blend_mode_is_classified_by_its_cpu_blend`.
 pub(crate) fn transparent_black_predicates() {
-    use flui_painting::paint::{BlendMode, ColorFilter};
+    use flui_painting::paint::{
+        BlendMode, ColorAdjustment, ColorFilter, ColorMatrix, FilterAmount, FilterLength,
+        ImageFilter,
+    };
+    let [one, two] = [1.0, 2.0].map(FilterLength::new);
 
     assert!(
         !ColorFilter::Mode {
@@ -502,34 +928,91 @@ pub(crate) fn transparent_black_predicates() {
     assert!(!ColorFilter::grayscale().modifies_transparent_black());
     let mut offset = [0.0_f32; 20];
     offset[19] = 1.0;
-    assert!(ColorFilter::matrix(offset).modifies_transparent_black());
+    let visible = ColorMatrix::new(offset);
+    assert!(ColorFilter::matrix(visible).modifies_transparent_black());
     assert!(!ColorFilter::linear_to_srgb_gamma().modifies_transparent_black());
 
     // An image filter answers as the colour matrix it applies, through a
     // composition too; a blur or a morphology keeps transparent transparent.
-    use flui_painting::paint::ImageFilter;
-    use flui_painting::paint::{ColorAdjustment, ColorMatrix};
-    let visible = ColorMatrix::new(offset);
-    let mut colour_only = ColorMatrix::identity();
-    colour_only.values[4] = 1.0;
+    let mut colour_only = *ColorMatrix::identity().values();
+    colour_only[4] = 1.0;
+    let colour_only = ColorMatrix::new(colour_only);
     assert!(ImageFilter::Matrix(visible).modifies_transparent_black());
     assert!(!ImageFilter::Matrix(colour_only).modifies_transparent_black());
     assert!(
         ImageFilter::ColorAdjust(ColorAdjustment::Matrix(visible)).modifies_transparent_black()
     );
     assert!(
-        !ImageFilter::ColorAdjust(ColorAdjustment::Brightness(0.5)).modifies_transparent_black()
+        !ImageFilter::ColorAdjust(ColorAdjustment::Brightness(FilterAmount::new(0.5)))
+            .modifies_transparent_black()
     );
     assert!(
-        ImageFilter::Compose(vec![ImageFilter::blur(2.0), ImageFilter::Matrix(visible)])
+        ImageFilter::Compose(vec![ImageFilter::blur(two), ImageFilter::Matrix(visible)])
             .modifies_transparent_black()
     );
     for filter in [
-        ImageFilter::blur(2.0),
-        ImageFilter::dilate(2.0),
-        ImageFilter::erode(2.0),
-        ImageFilter::Compose(vec![ImageFilter::blur(2.0), ImageFilter::dilate(1.0)]),
+        ImageFilter::blur(two),
+        ImageFilter::dilate(two),
+        ImageFilter::erode(two),
+        ImageFilter::Compose(vec![ImageFilter::blur(two), ImageFilter::dilate(one)]),
     ] {
         assert!(!filter.modifies_transparent_black(), "{filter:?}");
     }
+}
+
+/// A box's outer shadow changes the pixels of its silhouette at its offset and,
+/// past them, three sigma of its blur and one pixel in every direction of the
+/// target; a sharp one changes nothing past the silhouette, and an inner one
+/// nothing outside its box. `bounds()` holds the same reach.
+///
+/// Red-check: drop the offset, or answer with the elevation's 3.5 times the
+/// blur radius, and the outer rows differ.
+pub(crate) fn a_box_shadow_extent_is_its_moved_silhouette_and_its_blur() {
+    use flui_foundation::geometry::{Offset, RRect};
+    use flui_painting::{BlurSigma, BoxShadowSide};
+
+    let rect = Rect::from_xywh(10.0, 20.0, 40.0, 60.0);
+    let offset = Offset::new(-6.0, 8.0);
+    let moved = Rect::from_xywh(4.0, 28.0, 40.0, 60.0);
+    let blurred = BlurSigma::try_new(4.0).expect("a sigma in range");
+    let shadow = |side: BoxShadowSide, sigma: BlurSigma, scale: (f64, f64)| {
+        flui_painting::testing::record(|canvas| {
+            canvas.scale(scale.0, scale.1);
+            canvas.draw_box_shadow(
+                RRect::from_rect_circular(rect, 6.0),
+                side,
+                offset,
+                sigma,
+                Color::BLACK,
+            );
+        })
+    };
+    let inset = BoxShadowSide::Inset { spread: 3.0 };
+    for (what, side, sigma, covered) in [
+        (
+            "blurred outside",
+            BoxShadowSide::Outer,
+            blurred,
+            moved.expand(13.0),
+        ),
+        (
+            "sharp outside",
+            BoxShadowSide::Outer,
+            BlurSigma::ZERO,
+            moved,
+        ),
+        ("blurred inside", inset, blurred, rect),
+        ("sharp inside", inset, BlurSigma::ZERO, rect),
+    ] {
+        let list = shadow(side, sigma, (1.0, 1.0));
+        assert_eq!(bounded(&list), covered, "{what}");
+        assert_eq!(list.bounds(), Some(covered), "{what}: the layout box");
+    }
+    // The renderer blurs with one sigma of the largest scale on both axes.
+    let stretched = shadow(BoxShadowSide::Outer, blurred, (4.0, 0.25));
+    assert_eq!(
+        bounded(&stretched),
+        Rect::from_ltrb(16.0, 7.0, 176.0, 22.0).expand(52.0),
+        "under scale(4, 0.25)"
+    );
 }

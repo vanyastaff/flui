@@ -15,14 +15,12 @@ fn style(
     letter_spacing: f64,
     height: f64,
 ) -> TextStyle {
-    TextStyle {
-        sizing: Some(TextSizingIntent::Profile(profile)),
-        font_size: Some(font_size),
-        font_weight: Some(font_weight),
-        letter_spacing: Some(letter_spacing),
-        height: Some(height),
-        ..TextStyle::default()
-    }
+    TextStyle::new()
+        .with_sizing(TextSizingIntent::Profile(profile))
+        .with_font_size(font_size)
+        .with_font_weight(font_weight)
+        .with_letter_spacing(letter_spacing)
+        .with_height(height)
 }
 
 /// The M3 2021 `englishLike` type scale — 15 roles, geometry only (no color).

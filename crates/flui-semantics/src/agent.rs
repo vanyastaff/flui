@@ -4,8 +4,9 @@
 //!
 //! # One derivation for both backends
 //!
-//! The projection starts from [`SemanticsOwner::to_accesskit_tree_update`],
-//! exactly what the platform adapter is handed, and reads it through
+//! The projection reads the tree the platform adapter is handed, built whole from
+//! [`SemanticsOwner::to_accesskit_tree_update`] and then brought up to date by each
+//! publication ([`KeptTree`]), through
 //! `accesskit_consumer`, the layer every AccessKit adapter sits on. Filtering
 //! (a hidden subtree dropped, a `GenericContainer` lifted into its parent),
 //! the name a static text is given, and which UI Automation patterns a node
@@ -37,21 +38,37 @@
 //! as [`Node::surface_rect`] and `rect`, which is screen pixels, is left out:
 //! the UI runtime knows no window position.
 
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 
 use accesskit::{Action, NodeId, Toggled, TreeId};
 use accesskit_consumer::{FilterResult, NodeRef};
-use flui_foundation::geometry::{DevicePixelRatio, Rect as LogicalRect, device_rect_covering};
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::geometry::{
+    AxisDirection, DevicePixelRatio, Rect as LogicalRect, device_rect_covering,
+};
 use flui_protocol::{
-    act::ActionRequest, tree::ElementId, tree::Node, tree::ReadQuery, tree::Rect, tree::Tree,
+    act::ActionRequest, arguments::ActionForm, arguments::ArgumentValues, tree::ElementId,
+    tree::Node, tree::Preorder, tree::PreorderWriter, tree::ReadQuery, tree::Rect, tree::Tree,
     tree::TreeDiagnostic, tree::WindowId, wire::ActionName, wire::Checked, wire::Role,
 };
 use rustc_hash::FxHashMap;
 
-use crate::action::{ActionCall, SemanticsAction, SemanticsActionRequest};
+use crate::action::{ActionCall, CustomActionId, SemanticsAction, SemanticsActionRequest};
 use crate::identity::AccessibilityNodeId;
 use crate::owner::SemanticsOwner;
+use crate::role::SemanticsRole;
+
+/// How far a scrollable's content reaches past what it shows, in its own space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct ScrollRange {
+    /// The way its content goes on: down for a list, up for a reversed one.
+    pub goes: AxisDirection,
+    /// The pixels of content that scrolling back brings out.
+    pub behind: f64,
+    /// The pixels of content that scrolling on brings out.
+    pub ahead: f64,
+}
 
 /// Where a presentation's tree sits: the window it is the root of, and the
 /// scale from its logical pixels to the surface's physical ones.
@@ -88,8 +105,9 @@ pub enum WireReadError {
         /// The scope the read asked for.
         element: ElementId,
     },
-    /// The published tree could not be read (a duplicate child, a child with
-    /// no node): the same tree would fail in the platform adapter.
+    /// The tree breaks what AccessKit asks of one, and a read answers this until a frame mends it. A
+    /// cycle, a child under two parents and an identity two nodes share are never handed to the
+    /// platform; a child that names no node is, and its adapter fails on the same update.
     #[error("the published semantics tree is malformed")]
     Malformed,
 }
@@ -122,7 +140,19 @@ pub enum WireActionError {
         /// The action it does not offer.
         action: ActionName,
     },
-    /// `set_value` without a value, or a value on another action.
+    /// The element offers no command of the label asked for now.
+    #[error("element {element} offers no command of that label; its `commands` are what it offers")]
+    CommandUnsupported {
+        /// The element the action addressed.
+        element: ElementId,
+    },
+    /// The element offers several commands of the label asked for, which nothing on the wire tells apart.
+    #[error("element {element} offers several commands of that label")]
+    CommandAmbiguous {
+        /// The element the action addressed.
+        element: ElementId,
+    },
+    /// A value or a command's label that is missing, is no such thing or is given to another action.
     #[error("{reason}")]
     InvalidArgument {
         /// What is wrong with the request.
@@ -139,8 +169,8 @@ pub enum WireActionError {
 /// routes to a click-only node's click handler (mapping decision 5);
 /// `set_value` sets text, or the number on a numeric node without a text value
 /// ([`SemanticsOwner::resolve_wire_action`]); `scroll_into_view` is
-/// `ScrollIntoView`; `show_context_menu`, which UI Automation offers no pattern
-/// for, is `ShowContextMenu`.
+/// `ScrollIntoView`; `show_context_menu` and `command`, which UI Automation offers no pattern
+/// for, are `ShowContextMenu` and `CustomAction`.
 ///
 /// `None` for a wire action FLUI has no route for; `ActionName` is
 /// `#[non_exhaustive]`, so a tool added to the vocabulary lands here.
@@ -154,8 +184,14 @@ pub(crate) fn semantics_action_for_wire(action: ActionName) -> Option<SemanticsA
         ActionName::Focus => SemanticsAction::Focus,
         ActionName::ScrollIntoView => SemanticsAction::ScrollIntoView,
         ActionName::ShowContextMenu => SemanticsAction::ShowContextMenu,
+        ActionName::Command => SemanticsAction::CustomAction,
         _ => return None,
     })
+}
+
+/// Whether `action` is one of the names a click goes by, after what the element is.
+fn clicks(action: ActionName) -> bool {
+    semantics_action_for_wire(action) == Some(SemanticsAction::Click)
 }
 
 /// The `accesskit_windows` release [`wire_role`], `offers_selection_item` and
@@ -430,6 +466,19 @@ fn wire_actions(node: &NodeRef<'_>) -> Vec<ActionName> {
     actions
 }
 
+/// The commands assistive technology is offered on `node`, each with the id it is asked for by.
+fn offered_commands<'s>(node: &NodeRef<'s>) -> impl Iterator<Item = (CustomActionId, &'s str)> {
+    let offered = if node.supports_action(Action::CustomAction, &unclipped_filter) {
+        node.data().custom_actions()
+    } else {
+        &[]
+    };
+    offered.iter().filter_map(|command| {
+        let id = CustomActionId::from_published(command.id)?;
+        Some((id, &*command.description))
+    })
+}
+
 /// What an agent reads and acts on: AccessKit's common filter without its
 /// clipping rule, so every built node, rows a list keeps past its viewport
 /// included, as `flutter_test`'s finders search them. Whether one is shown is
@@ -451,17 +500,34 @@ impl AgentFilter {
     }
 
     pub(crate) fn apply(self, node: &NodeRef<'_>) -> FilterResult {
-        // A field's text runs carry its text for assistive technology; an
-        // agent reads the text as the field's value.
-        if node.role() == accesskit::Role::TextRun
-            || self
-                .announcers
-                .is_some_and(|announcers| announcers.contains(&node.locate().0))
-        {
+        if self.leaves_out(node) {
             FilterResult::ExcludeSubtree
         } else {
             unclipped_filter(node)
         }
+    }
+
+    /// [`Self::apply`] of a node reached through its parent, which the filter
+    /// answered `parent`: the walk down asks each node once, where `apply`
+    /// climbs.
+    fn apply_under(self, node: &NodeRef<'_>, parent: FilterResult) -> FilterResult {
+        if self.leaves_out(node) {
+            return FilterResult::ExcludeSubtree;
+        }
+        own_filter(node).unwrap_or(match parent {
+            FilterResult::ExcludeSubtree => FilterResult::ExcludeSubtree,
+            _ => FilterResult::Include,
+        })
+    }
+
+    /// Whether the node is none of the interface's. A field's text runs carry
+    /// its text for assistive technology; an agent reads the text as the
+    /// field's value.
+    fn leaves_out(self, node: &NodeRef<'_>) -> bool {
+        node.role() == accesskit::Role::TextRun
+            || self
+                .announcers
+                .is_some_and(|announcers| announcers.contains(&node.locate().0))
     }
 }
 
@@ -470,31 +536,53 @@ impl AgentFilter {
 /// generic container or a text run is passed through. Matches
 /// `accesskit_consumer`'s `common_filter_base` and its walk up the parents.
 fn unclipped_filter(node: &NodeRef<'_>) -> FilterResult {
+    // The nearest node, this one first, that says for itself decides; above
+    // this one only what leaves out all below it counts.
+    let decided = std::iter::successors(Some(*node), NodeRef::parent)
+        .enumerate()
+        .find_map(|(above, node)| Some((above, own_filter(&node)?)));
+    match decided {
+        Some((0, own)) => own,
+        Some((_, FilterResult::ExcludeSubtree)) => FilterResult::ExcludeSubtree,
+        _ => FilterResult::Include,
+    }
+}
+
+/// What a node says for itself in [`unclipped_filter`]; none when its parents
+/// decide.
+fn own_filter(node: &NodeRef<'_>) -> Option<FilterResult> {
     if node.is_focused() {
-        return FilterResult::Include;
+        Some(FilterResult::Include)
+    } else {
+        unfocused_filter(node)
     }
+}
+
+/// [`own_filter`] of a node that does not hold the focus.
+fn unfocused_filter(node: &NodeRef<'_>) -> Option<FilterResult> {
     if node.is_hidden() {
-        return FilterResult::ExcludeSubtree;
-    }
-    if node.is_graft()
+        Some(FilterResult::ExcludeSubtree)
+    } else if node.is_graft()
         || matches!(
             node.role(),
             accesskit::Role::GenericContainer | accesskit::Role::TextRun
         )
     {
-        return FilterResult::ExcludeNode;
+        Some(FilterResult::ExcludeNode)
+    } else {
+        None
     }
-    if node
-        .parent()
-        .is_some_and(|parent| unclipped_filter(&parent) == FilterResult::ExcludeSubtree)
-    {
-        return FilterResult::ExcludeSubtree;
-    }
-    FilterResult::Include
+}
+
+/// Whether the tree shows `node`, one it shows now, only while it holds the
+/// focus.
+fn needs_the_focus(node: &NodeRef<'_>) -> bool {
+    unfocused_filter(node).is_some()
 }
 
 /// A read's budget and what it left out.
 struct Walk<'q> {
+    owner: &'q SemanticsOwner,
     query: &'q ReadQuery,
     placement: Placement,
     /// The ratio the owner scales its published root by, which every
@@ -557,13 +645,63 @@ impl Walk<'_> {
         Some(surface_rect(logical, self.placement))
     }
 
-    /// `node` as a wire node, its filtered children below it within the
-    /// depth and node budget.
-    fn node(&mut self, node: &NodeRef<'_>, id: ElementId, depth: usize) -> Node {
-        let mut out = wire_node(node, id, self.root_claims_focus);
+    /// `start` and its filtered descendants within the depth and node budget, `window` on the first
+    /// of them where it is a window's root. The walk keeps its own stack, so a deep tree does not
+    /// grow the thread's.
+    fn tree(
+        mut self,
+        start: &NodeRef<'_>,
+        id: ElementId,
+        window: Option<WindowId>,
+    ) -> (Preorder<Node>, bool, Vec<TreeDiagnostic>) {
+        let mut tree = PreorderWriter::new();
+        if self.remaining == 0 {
+            return (tree.finish(), true, self.diagnostics);
+        }
+        self.remaining -= 1;
+        let (mut root, children) = self.node(start, id, 0);
+        root.window = window;
+        tree.open(root);
+        // What is left of the children of each open node: a child is as deep as there are of them.
+        let mut path = vec![children];
+        while let Some(siblings) = path.last_mut() {
+            let Some(child) = siblings.next() else {
+                path.pop();
+                tree.close();
+                continue;
+            };
+            if self.remaining == 0 {
+                self.truncated = true;
+                if let Some(parent) = tree.innermost() {
+                    parent.omitted_children = Some(1 + siblings.len());
+                }
+                *siblings = Vec::new().into_iter();
+                continue;
+            }
+            let Some(child_id) = element_id(&child) else {
+                continue;
+            };
+            self.remaining -= 1;
+            let (node, children) = self.node(&child, child_id, path.len());
+            tree.open(node);
+            path.push(children);
+        }
+        (tree.finish(), self.truncated, self.diagnostics)
+    }
+
+    /// `node` as a wire node, and those of its filtered children the depth lets the read go on to.
+    fn node<'s>(
+        &mut self,
+        node: &NodeRef<'s>,
+        id: ElementId,
+        depth: usize,
+    ) -> (Node, std::vec::IntoIter<NodeRef<'s>>) {
+        let mut out = self
+            .owner
+            .with_forms(wire_node(node, id, self.root_claims_focus));
         out.surface_rect = self.rect(node);
         let filter = self.filter;
-        let children: Vec<NodeRef<'_>> = node
+        let children: Vec<NodeRef<'s>> = node
             .filtered_children(|child| filter.apply(child))
             .collect();
         // An identifier on a node the read lifts into this one selects
@@ -597,9 +735,6 @@ impl Walk<'_> {
                     parent: id,
                 });
         });
-        if children.is_empty() {
-            return out;
-        }
         // Every child of a node the read reaches is checked, even one the
         // budget then leaves out: the clash is the parent's, and its ids
         // read on with `root`.
@@ -613,25 +748,12 @@ impl Walk<'_> {
                 elements,
             });
         }
-        if self.query.max_depth.is_some_and(|max| depth >= max) {
+        if self.query.max_depth.is_some_and(|max| depth >= max) && !children.is_empty() {
             out.omitted_children = Some(children.len());
             self.truncated = true;
-            return out;
+            return (out, Vec::new().into_iter());
         }
-        for (index, child) in children.iter().enumerate() {
-            if self.remaining == 0 {
-                out.omitted_children = Some(children.len() - index);
-                self.truncated = true;
-                break;
-            }
-            let Some(child_id) = element_id(child) else {
-                continue;
-            };
-            self.remaining -= 1;
-            let child = self.node(child, child_id, depth + 1);
-            out.children.push(child);
-        }
-        out
+        (out, children.into_iter())
     }
 }
 
@@ -734,6 +856,48 @@ fn wire_element_id(id: AccessibilityNodeId) -> Option<ElementId> {
     ElementId::from_u64(id.as_u64())
 }
 
+impl SemanticsOwner {
+    /// The render object that contributes `element` to the published tree: its own, or for a region
+    /// (a link of a paragraph) the one that authored it. `None` when the tree does not hold it.
+    #[must_use]
+    pub fn render_object_of(&self, element: ElementId) -> Option<flui_foundation::RenderId> {
+        let node = self.tree().get(self.node_of(element)?)?;
+        node.source_render_id()
+            .or_else(|| node.hosted_region().map(|(host, _)| host))
+    }
+
+    /// Which way the content goes on of the scrollable whose node `render` contributes, and how much of it
+    /// lies either way of what shows. `None` where the node says of no scrolling, or there is none, and for
+    /// the slider in a scroll view that stands for its position: the scroll view says the same.
+    #[must_use]
+    pub fn scroll_range_of(&self, render: flui_foundation::RenderId) -> Option<ScrollRange> {
+        let id = AccessibilityNodeId::from(render);
+        let config = self
+            .tree()
+            .get(self.tree().find_by_accessibility_id(id)?)?
+            .config();
+        if config.role() == SemanticsRole::Slider {
+            return None;
+        }
+        let at = config.scroll_position().unwrap_or(0.0);
+        // An extent the node does not name has no end that is known.
+        Some(ScrollRange {
+            goes: config.scroll_axis_direction()?,
+            behind: config
+                .scroll_extent_min()
+                .map_or(f64::INFINITY, |min| at - min),
+            ahead: config
+                .scroll_extent_max()
+                .map_or(f64::INFINITY, |max| max - at),
+        })
+    }
+
+    fn node_of(&self, element: ElementId) -> Option<flui_foundation::SemanticsId> {
+        let id = AccessibilityNodeId::from_u64(element.as_u64())?;
+        self.tree().find_by_accessibility_id(id)
+    }
+}
+
 /// Whether UI Automation exposes `node` through the `Value` pattern, which
 /// the desktop backend reads and writes ahead of `RangeValue`: a text value
 /// that is not the node's name.
@@ -744,52 +908,21 @@ fn has_text_value(node: &NodeRef<'_>) -> bool {
 /// `node`'s own fields, without children or bounds.
 pub(crate) fn wire_node(node: &NodeRef<'_>, id: ElementId, root_claims_focus: bool) -> Node {
     let ak_role = node.role();
-    let mut out = Node::new(id, wire_role(ak_role), format!("{ak_role:?}"));
-    // UI Automation's `Name`: a static text is named by its value.
-    out.name = if node.label_comes_from_value() {
-        node.value()
-    } else {
-        node.label()
-    }
-    .filter(|name| !name.is_empty());
-    // UI Automation's `FullDescription`: a role ARIA forbids a name carries
-    // its text here.
-    out.description = node.description().filter(|text| !text.is_empty());
-    // The author's identifier (ADR-0240), as published in `author_id`. It is
-    // not `automation_id`, which only an OS backend fills (ADR-0080).
-    out.identifier = node.author_id().map(str::to_owned);
-    // The `Value` pattern's value: not for a static text, whose value is its
-    // name, and never a password field's. A numeric node without text reads
-    // its `RangeValue` number, spelled as the desktop backend spells it.
-    if !node.label_comes_from_value() && ak_role != accesskit::Role::PasswordInput {
-        out.value = if has_text_value(node) {
-            node.value()
-        } else {
-            node.numeric_value().map(|number| number.to_string())
-        };
-    }
-    out.disabled = node.is_disabled();
-    out.focused = node.is_focused() && (!node.is_root() || root_claims_focus);
-    out.focusable = node.is_focusable(&unclipped_filter);
-    if node.toggled().is_some() && !offers_selection_item(node) {
-        out.checked = node.toggled().map(|state| match state {
-            Toggled::True => Checked::True,
-            Toggled::False => Checked::False,
-            Toggled::Mixed => Checked::Mixed,
-        });
-    }
-    if node.supports_expand_collapse() {
-        out.expanded = node.data().is_expanded();
-    }
-    // A selection item reads its selection as UI Automation's `SelectionItem` does (a radio
-    // button's is its toggled state); any other node with a selected state reports it too, as
-    // Flutter 3.50.1's `SemanticsFlag.isSelected` belongs to no role. The normalized outline
-    // keeps only the first kind, the one an OS backend can read.
-    out.selected = if offers_selection_item(node) {
-        Some(reads_selected(node))
-    } else {
-        node.is_selected()
+    let fields = WireFields {
+        node,
+        root_claims_focus,
     };
+    let mut out = Node::new(id, wire_role(ak_role), format!("{ak_role:?}"));
+    out.name = fields.name().map(Cow::into_owned);
+    out.description = fields.description().map(str::to_owned);
+    out.identifier = fields.identifier().map(str::to_owned);
+    out.value = fields.value().map(Cow::into_owned);
+    out.disabled = fields.disabled();
+    out.focused = fields.focused();
+    out.focusable = node.is_focusable(&unclipped_filter);
+    out.checked = fields.checked();
+    out.expanded = fields.expanded();
+    out.selected = fields.selected();
     // AccessKit's level is zero-based; the wire's, like `aria-level`, starts at 1.
     if matches!(
         ak_role,
@@ -802,32 +935,180 @@ pub(crate) fn wire_node(node: &NodeRef<'_>, id: ElementId, root_claims_focus: bo
             .and_then(|level| u8::try_from(level).ok());
     }
     out.actions = wire_actions(node);
+    out.commands = offered_commands(node)
+        .map(|(_, label)| label.to_owned())
+        .collect();
     out
 }
 
+/// The fields of a wire node a locator reads, each derived from the published node where it is
+/// asked for: what a search compares is what [`wire_node`] reports, and a search copies no text
+/// the node holds whole.
+#[derive(Clone, Copy)]
+struct WireFields<'n, 's> {
+    node: &'n NodeRef<'s>,
+    /// See [`Walk::root_claims_focus`].
+    root_claims_focus: bool,
+}
+
+impl<'s> WireFields<'_, 's> {
+    /// UI Automation's `Name`: a static text is named by its value.
+    fn name(self) -> Option<Cow<'s, str>> {
+        let node = self.node;
+        let name = if node.label_comes_from_value() {
+            text_value(node)
+        } else {
+            match node.data().label() {
+                Some(label) => Some(Cow::Borrowed(label)),
+                None => node.label().map(Cow::Owned),
+            }
+        };
+        name.filter(|name| !name.is_empty())
+    }
+
+    /// UI Automation's `FullDescription`: a role ARIA forbids a name carries its text here.
+    fn description(self) -> Option<&'s str> {
+        self.node
+            .data()
+            .description()
+            .filter(|text| !text.is_empty())
+    }
+
+    /// The author's identifier (ADR-0240), as published in `author_id`. It is not
+    /// `automation_id`, which only an OS backend fills (ADR-0080).
+    fn identifier(self) -> Option<&'s str> {
+        self.node.data().author_id()
+    }
+
+    /// The `Value` pattern's value: not for a static text, whose value is its name, and never a
+    /// password field's. A numeric node without text reads its `RangeValue` number, spelled as the
+    /// desktop backend spells it.
+    fn value(self) -> Option<Cow<'s, str>> {
+        let node = self.node;
+        if node.label_comes_from_value() || node.role() == accesskit::Role::PasswordInput {
+            return None;
+        }
+        if has_text_value(node) {
+            text_value(node)
+        } else {
+            node.numeric_value()
+                .map(|number| Cow::Owned(number.to_string()))
+        }
+    }
+
+    fn disabled(self) -> bool {
+        self.node.is_disabled()
+    }
+
+    fn focused(self) -> bool {
+        self.node.is_focused() && (!self.node.is_root() || self.root_claims_focus)
+    }
+
+    fn checked(self) -> Option<Checked> {
+        let toggled = self.node.toggled()?;
+        (!offers_selection_item(self.node)).then_some(match toggled {
+            Toggled::True => Checked::True,
+            Toggled::False => Checked::False,
+            Toggled::Mixed => Checked::Mixed,
+        })
+    }
+
+    fn expanded(self) -> Option<bool> {
+        self.node
+            .supports_expand_collapse()
+            .then(|| self.node.data().is_expanded())
+            .flatten()
+    }
+
+    /// A selection item reads its selection as UI Automation's `SelectionItem` does (a radio
+    /// button's is its toggled state); any other node with a selected state reports it too, as
+    /// Flutter 3.50.1's `SemanticsFlag.isSelected` belongs to no role. The normalized outline
+    /// keeps only the first kind, the one an OS backend can read.
+    fn selected(self) -> Option<bool> {
+        if offers_selection_item(self.node) {
+            Some(reads_selected(self.node))
+        } else {
+            self.node.is_selected()
+        }
+    }
+}
+
+/// The text `node`'s value shows: masked where it is a password, the text of its runs where it
+/// holds none itself.
+fn text_value<'s>(node: &NodeRef<'s>) -> Option<Cow<'s, str>> {
+    match node.data().value() {
+        Some(value) if node.role() != accesskit::Role::PasswordInput => Some(Cow::Borrowed(value)),
+        _ => node.value().map(Cow::Owned),
+    }
+}
+
 impl SemanticsOwner {
-    /// Builds the AccessKit tree the adapter would be handed and runs `read`
-    /// over it, with whether the root really claims focus.
+    /// Runs `read` over the AccessKit tree the adapter holds, or would be handed at the next
+    /// flush, with whether the root really claims focus.
+    ///
+    /// The tree of the last publication is kept between reads and follows the publications after
+    /// it; one with changes that wait for a flush is built once for the state it is in
+    /// ([`KeptTree`]). `read` may read again.
     pub(crate) fn with_published<R>(
         &self,
         read: impl FnOnce(&accesskit_consumer::TreeState, bool) -> R,
     ) -> Result<R, Published> {
-        let update = self
-            .to_accesskit_tree_update(None)
-            .ok_or(Published::NoTree)?;
         let root_claims_focus = self
             .tree()
             .root()
             .and_then(|root| self.tree().get(root))
             .is_some_and(|root| root.config().is_focused());
-        // `accesskit_consumer` panics on a tree that breaks its contract (a
-        // duplicate child, a child with no node). The adapter would panic on
-        // the same update; a read reports it instead of unwinding through
-        // the caller's owner turn.
-        let tree = FirstPanic::new()
-            .contain(|| accesskit_consumer::Tree::new(update, true))
-            .ok_or(Published::Malformed)?;
-        Ok(read(tree.state(), root_claims_focus))
+        let now = self.tree_stamp();
+        let wanted = if self.is_delivered() {
+            Wanted::Delivered
+        } else {
+            Wanted::Now
+        };
+        let trees = self.agent_trees();
+        if let Kept::Nothing = trees.read(wanted, &now) {
+            if self.tree().root().is_none() {
+                return Err(Published::NoTree);
+            }
+            // A tree that cannot be published (a cycle, two nodes under one identity) is no tree
+            // that has yet to come.
+            let built = self.to_accesskit_tree_update(None).and_then(kept::whole);
+            trees.keep(wanted, &now, built);
+        }
+        match trees.read(wanted, &now) {
+            Kept::Tree(tree) => Ok(read(tree.state(), root_claims_focus)),
+            Kept::Malformed => Err(Published::Malformed),
+            Kept::Nothing => unreachable!("BUG: what was built is kept"),
+        }
+    }
+
+    /// `node` with the arguments its click and its commands take. They are read off the configuration that
+    /// gave the commands their labels: the tree a read asks is that of the owner's present state, delivered
+    /// or not.
+    pub(super) fn with_forms(&self, mut node: Node) -> Node {
+        let mut clicks = node
+            .actions
+            .iter()
+            .copied()
+            .filter(|&action| clicks(action))
+            .peekable();
+        if clicks.peek().is_none() && node.commands.is_empty() {
+            return node;
+        }
+        let config = self
+            .node_of(node.id)
+            .and_then(|id| Some(self.tree().get(id)?.config()));
+        let Some(config) = config else {
+            return node;
+        };
+        let click = config.offered_click_arguments();
+        let clicks = clicks.map(|action| ActionForm::new(action, click.to_vec()));
+        let commands = config.offered_custom_actions().map(|command| {
+            ActionForm::command(command.label, command.handler.arguments().to_vec())
+        });
+        let forms = clicks.chain(commands);
+        let forms: Vec<ActionForm> = forms.filter(|form| !form.arguments.is_empty()).collect();
+        node.forms = forms;
+        node
     }
 
     /// The tree as an agent reads it: ADR-0080's wire nodes, projected from
@@ -853,13 +1134,14 @@ impl SemanticsOwner {
                 }
                 Some(id) => {
                     let node = state
-                        .node_by_tree_local_id(NodeId(id.get()), TreeId::ROOT)
+                        .node_by_tree_local_id(NodeId(id.as_u64()), TreeId::ROOT)
                         .filter(|node| AgentFilter::of(self).apply(node) == FilterResult::Include)
                         .ok_or(WireReadError::NotFound { element: id })?;
                     (node, id, node.is_root())
                 }
             };
-            let mut walk = Walk {
+            let walk = Walk {
+                owner: self,
                 query,
                 placement,
                 published_ratio: self.device_pixel_ratio(),
@@ -871,15 +1153,11 @@ impl SemanticsOwner {
                 lifted_reported: 0,
                 filter: AgentFilter::of(self),
             };
-            if walk.remaining == 0 {
-                return Ok(Tree::new(Vec::new(), true));
-            }
-            walk.remaining -= 1;
-            let mut root = walk.node(&start, id, 0);
-            if is_window_root {
-                root.window = Some(placement.window);
-            }
-            Ok(Tree::new(vec![root], walk.truncated).diagnostics(walk.diagnostics))
+            let window = is_window_root.then_some(placement.window);
+            let (nodes, truncated, diagnostics) = walk.tree(&start, id, window);
+            Ok(Tree::new(nodes, truncated)
+                .revision(self.revision())
+                .diagnostics(diagnostics))
         });
         match read {
             Ok(result) => result,
@@ -909,16 +1187,17 @@ impl SemanticsOwner {
         request: &ActionRequest,
     ) -> Result<SemanticsActionRequest, WireActionError> {
         let element = request.element;
+        let asked = Asked::by(request)?;
         let checked = self.with_published(|state, root_claims_focus| {
             let node = state
-                .node_by_tree_local_id(NodeId(element.get()), TreeId::ROOT)
+                .node_by_tree_local_id(NodeId(element.as_u64()), TreeId::ROOT)
                 .filter(|node| AgentFilter::of(self).apply(node) == FilterResult::Include)
                 .ok_or(WireActionError::NotFound { element })?;
             let wire = wire_node(&node, element, root_claims_focus);
             // Focus and reveal move the cursor or the viewport, not the
             // control, so they stay available on a disabled element, as the
             // owner's rule has it.
-            if (self.is_element_or_ancestor_disabled(element.get())
+            if (self.is_element_or_ancestor_disabled(element.as_u64())
                 || actionability::disabled_through_ancestors(&node))
                 && !matches!(
                     request.action,
@@ -927,64 +1206,130 @@ impl SemanticsOwner {
             {
                 return Err(WireActionError::Disabled { element });
             }
-            if !wire.actions.contains(&request.action) {
-                return Err(WireActionError::ActionUnsupported {
-                    element,
-                    action: request.action,
-                });
+            let unsupported = WireActionError::ActionUnsupported {
+                element,
+                action: request.action,
+            };
+            match asked {
+                Asked::Command(label, arguments) => {
+                    command_labelled(&node, element, label).map(|id| ActionCall::CustomAction {
+                        id,
+                        arguments: arguments.clone(),
+                    })
+                }
+                _ if !wire.actions.contains(&request.action) => Err(unsupported),
+                Asked::Click(arguments) => Ok(ActionCall::Click {
+                    arguments: arguments.clone(),
+                }),
+                Asked::Value(text) => value_for(&node, text),
+                Asked::Plain(action) => semantics_action_for_wire(action)
+                    .and_then(ActionCall::without_payload)
+                    .ok_or(unsupported),
             }
-            // The desktop backend writes through the `Value` pattern whenever
-            // the node has one and falls back to `RangeValue` only without
-            // it, so a node with both a text value and a number takes text
-            // here too, and both backends reach the same handler.
-            Ok(node
-                .numeric_value()
-                .filter(|_| !has_text_value(&node))
-                .map(|_| (node.min_numeric_value(), node.max_numeric_value())))
         });
-        let numeric = match checked {
+        let call = match checked {
             Ok(result) => result?,
             Err(Published::NoTree) => return Err(WireActionError::NoTree),
             Err(Published::Malformed) => return Err(WireActionError::Malformed),
         };
-
-        let call = match (request.action, &request.value) {
-            (ActionName::SetValue, Some(text)) if numeric.is_some() => {
-                let value = text
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|value| value.is_finite())
-                    .ok_or(WireActionError::InvalidArgument {
-                        reason: "numeric set_value needs a finite number",
-                    })?;
-                if numeric.is_some_and(|(min, max)| {
-                    min.is_some_and(|min| value < min) || max.is_some_and(|max| value > max)
-                }) {
-                    return Err(WireActionError::InvalidArgument {
-                        reason: "numeric set_value lies outside the published range",
-                    });
-                }
-                ActionCall::SetNumericValue(value)
-            }
-            (ActionName::SetValue, Some(text)) => ActionCall::SetValue(text.clone()),
-            (ActionName::SetValue, None) => {
-                return Err(WireActionError::InvalidArgument {
-                    reason: "set_value needs a value",
-                });
-            }
-            (_, Some(_)) => {
-                return Err(WireActionError::InvalidArgument {
-                    reason: "only set_value takes a value",
-                });
-            }
-            (action, None) => semantics_action_for_wire(action)
-                .and_then(ActionCall::without_payload)
-                .ok_or(WireActionError::ActionUnsupported { element, action })?,
-        };
-        let node_id = AccessibilityNodeId::from_u64(element.get())
+        let node_id = AccessibilityNodeId::from_u64(element.as_u64())
             .ok_or(WireActionError::NotFound { element })?;
         Ok(SemanticsActionRequest::new(node_id, call))
     }
+}
+
+/// What a request asks for, with the fields its action takes. A request that leaves one out or fills
+/// another is wrong whatever the tree shows, so it is told that before the element is looked at.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    /// The command of this label, with these fields of its operation set otherwise.
+    Command(&'a str, &'a ArgumentValues),
+    /// The value to set.
+    Value(&'a str),
+    /// The click, with these fields of its operation set otherwise.
+    Click(&'a ArgumentValues),
+    /// An action that takes nothing.
+    Plain(ActionName),
+}
+
+impl<'a> Asked<'a> {
+    fn by(request: &'a ActionRequest) -> Result<Self, WireActionError> {
+        let ActionRequest {
+            action,
+            value,
+            command,
+            arguments,
+            ..
+        } = request;
+        let reason = match (*action, value.as_deref(), command.as_deref()) {
+            (ActionName::Command, None, Some(_)) | (_, None, None)
+                if arguments.bytes() > ArgumentValues::MAX_BYTES =>
+            {
+                "the arguments of a call are larger than 64 KiB"
+            }
+            (ActionName::Command, None, Some(label)) => {
+                return Ok(Self::Command(label, arguments));
+            }
+            (action, None, None) if clicks(action) => return Ok(Self::Click(arguments)),
+            (action, _, _) if action != ActionName::Command && !arguments.is_empty() => {
+                "only a click and command take arguments"
+            }
+            (ActionName::SetValue, Some(value), None) => return Ok(Self::Value(value)),
+            (ActionName::Command, _, None) => {
+                "command needs the label of one of the element's commands"
+            }
+            (ActionName::SetValue, None, _) => "set_value needs a value",
+            (ActionName::Command, Some(_), Some(_)) | (_, Some(_), None) => {
+                "only set_value takes a value"
+            }
+            (_, _, Some(_)) => "only command takes the label of a command",
+            (action, None, None) => return Ok(Self::Plain(action)),
+        };
+        Err(WireActionError::InvalidArgument { reason })
+    }
+}
+
+/// The call that gives `node` the value `text`: a number within its ends where the node holds one.
+///
+/// The desktop backend writes through the `Value` pattern whenever the node has one and falls back to
+/// `RangeValue` only without it, so a node with both a text value and a number takes text here too, and
+/// both backends reach the same handler.
+fn value_for(node: &NodeRef<'_>, text: &str) -> Result<ActionCall, WireActionError> {
+    if node.numeric_value().is_none() || has_text_value(node) {
+        return Ok(ActionCall::SetValue(text.to_owned()));
+    }
+    let value = text
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .ok_or(WireActionError::InvalidArgument {
+            reason: "numeric set_value needs a finite number",
+        })?;
+    if node.min_numeric_value().is_some_and(|min| value < min)
+        || node.max_numeric_value().is_some_and(|max| value > max)
+    {
+        return Err(WireActionError::InvalidArgument {
+            reason: "numeric set_value lies outside the published range",
+        });
+    }
+    Ok(ActionCall::SetNumericValue(value))
+}
+
+/// The command `node` offers under `label`. Two of one label are the same to whoever reads them, so
+/// neither is done.
+fn command_labelled(
+    node: &NodeRef<'_>,
+    element: ElementId,
+    label: &str,
+) -> Result<CustomActionId, WireActionError> {
+    let mut labelled = offered_commands(node).filter(|(_, of)| *of == label);
+    let (id, _) = labelled
+        .next()
+        .ok_or(WireActionError::CommandUnsupported { element })?;
+    if labelled.next().is_some() {
+        return Err(WireActionError::CommandAmbiguous { element });
+    }
+    Ok(id)
 }
 
 /// Why no published tree could be read.
@@ -995,14 +1340,20 @@ pub(crate) enum Published {
 
 mod actionability;
 mod delta;
+mod derive;
+mod focus;
+mod kept;
 mod locate;
+mod outline;
 mod wait;
 
 pub use actionability::ActionabilityReading;
 pub(crate) use actionability::shown_bounds;
-pub use delta::TreeSnapshot;
+pub use focus::FocusReading;
+pub(crate) use kept::KeptTree;
+use kept::{Kept, Wanted};
 pub use locate::WireLocateError;
-pub use wait::{Evaluation, EventSet, WaitFacts, counts_frames};
+pub use wait::{EventSet, InputCounts, WaitFacts, Watch, awaits_input, counts_frames};
 
 #[cfg(test)]
 mod tests;

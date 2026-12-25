@@ -18,12 +18,12 @@ use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
 
 use super::{
     RasterFactory, RasterHost, RasterSlot, RestorePace, SharedRasterHost, damage_mode_from,
-    raster_slot::ThreadSettled,
+    raster_slot::ThreadSettled, slot_surface::SurfaceWants,
 };
 
-const SIZE: (u32, u32) = (640, 480);
+pub(super) const SIZE: (u32, u32) = (640, 480);
 
-fn address() -> PresentationAddress {
+pub(super) fn address() -> PresentationAddress {
     PresentationAddress {
         ui_runtime_id: UiRuntimeId::new(1),
         presentation_id: PresentationId::new(1),
@@ -95,7 +95,7 @@ fn ten_by_ten_chunk(
 }
 
 /// A retained scene: a root slotting one 10x10 boundary placed at `at`.
-struct TestScene {
+pub(super) struct TestScene {
     owner: flui_layer::SceneOwner,
     child: flui_layer::SceneNodeId,
     /// The epoch of the frame last submitted, as the UI runtime mints it.
@@ -108,7 +108,7 @@ const PRODUCER_SURFACE: flui_layer::SurfaceKey = flui_layer::SurfaceKey {
 };
 
 impl TestScene {
-    fn new(at: Offset<f64>) -> Self {
+    pub(super) fn new(at: Offset<f64>) -> Self {
         use flui_layer::{BoundaryContent, SceneOp};
         let mut owner = flui_layer::SceneOwner::new();
         let child;
@@ -182,7 +182,7 @@ impl TestScene {
     }
 
     /// Submit the newest version and acknowledge it once shown.
-    fn submit(&mut self, host: &mut RasterHost) -> SubmitVerdict {
+    pub(super) fn submit(&mut self, host: &mut RasterHost) -> SubmitVerdict {
         let publication = self.publication();
         let id = publication.scene.id();
         let verdict = host.submit(address(), SIZE, self.next_epoch(), publication);
@@ -193,7 +193,7 @@ impl TestScene {
     }
 }
 
-const AT: Offset<f64> = Offset::new(100.0, 50.0);
+pub(super) const AT: Offset<f64> = Offset::new(100.0, 50.0);
 
 /// A boundary that changed reaches the executor as the rectangle it covers;
 /// only the window's first frame is full.
@@ -587,7 +587,7 @@ fn a_full_frame_reads_no_texture_users() {
     let scratch = &host.placed.as_ref().expect("placed").texture_damage;
     assert_eq!(
         format!("{scratch:?}"),
-        format!("{:?}", flui_layer::TextureDamageScratch::default()),
+        format!("{:?}", flui_layer::RedrawScratch::default()),
         "no texture user was read"
     );
 }
@@ -1114,20 +1114,41 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
 
 /// A window drawn through a slot of an inline host over scripted slots, its
 /// first frame presented.
-fn window_shown() -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
-    let mut ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
-    ui_runtime
-        .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 20.0))
-        .expect("the root attaches");
-    let at = PresentationAddress {
-        ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
-    };
-    let slots = ScriptedSlots::new();
-    let shared = SharedRasterHost::new(
-        RasterFactory::Scripted(slots.clone()),
-        RasterPlacement::Inline,
+pub(in crate::app::runner) fn window_shown()
+-> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
+    window_showing(&flui_widgets::SizedBox::new(20.0, 20.0))
+}
+
+/// [`window_shown`] with `root` in the window.
+pub(super) fn window_showing(
+    root: &(impl flui_view::View + Clone + 'static),
+) -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
+    let (mut ui_runtime, mut slot, slots) = window_placed(root, RasterPlacement::Inline);
+    assert!(
+        window_frame(&mut slot, &mut ui_runtime),
+        "the first frame presents"
     );
+    (ui_runtime, slot, slots)
+}
+
+/// A window of `root` over scripted slots whose executor is placed on `placement`, before its
+/// first frame.
+pub(super) fn window_placed(
+    root: &(impl flui_view::View + Clone + 'static),
+    placement: RasterPlacement,
+) -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
+    let ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
+    ui_runtime
+        .attach_root_widget(root)
+        .expect("the root attaches");
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(RasterFactory::Scripted(slots.clone()), placement);
+    let slot = slot_of(&ui_runtime, shared);
+    (ui_runtime, slot, slots)
+}
+
+/// Give the window at `at` a slot on `shared`'s executor.
+pub(super) fn attach_window(shared: &SharedRasterHost, at: PresentationAddress) {
     shared
         .try_with(|host| {
             host.attach_target(
@@ -1141,23 +1162,33 @@ fn window_shown() -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlo
         })
         .expect("the host is idle")
         .expect("the scripted backend attaches any window");
-    let mut slot = RasterSlot {
+}
+
+/// The first slot of `shared`, for `ui_runtime`'s window.
+pub(super) fn slot_of(
+    ui_runtime: &crate::app::ui_runtime::UiRuntime,
+    shared: SharedRasterHost,
+) -> RasterSlot {
+    let at = PresentationAddress {
+        ui_runtime_id: ui_runtime.id(),
+        presentation_id: ui_runtime.active_presentation_for_test(),
+    };
+    attach_window(&shared, at);
+    RasterSlot {
         host: shared,
         address: at,
         size: SIZE,
         device: DeviceHealth::Healthy,
         renderer_dead: false,
-    };
-    assert!(
-        window_frame(&mut slot, &mut ui_runtime),
-        "the first frame presents"
-    );
-    (ui_runtime, slot, slots)
+    }
 }
 
 /// One frame of `slot`'s window, in full; a panic it resumes (a scripted
 /// one) is dropped. Answers whether it presented.
-fn window_frame(slot: &mut RasterSlot, ui_runtime: &mut crate::app::ui_runtime::UiRuntime) -> bool {
+pub(in crate::app::runner) fn window_frame(
+    slot: &mut RasterSlot,
+    ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
+) -> bool {
     let mut caught = flui_foundation::panic::FirstPanic::new();
     let presented = caught.contain(|| {
         ui_runtime.mark_primary_needs_full_repaint();
@@ -1411,14 +1442,21 @@ fn a_due_surface_is_made_by_its_wake_without_a_frame() {
 
     // The wake at the deadline: refused again, the deadline moves on.
     let wake = first + std::time::Duration::from_millis(1);
-    assert!(!host.before_frame(address(), wake, None, false).repaint);
+    assert!(
+        !host
+            .before_frame(address(), wake, SurfaceWants::default(), false)
+            .repaint
+    );
     assert_eq!(restores(&slots), 2);
     let second = owed_surface(&host).expect("a later deadline");
     assert!(second > wake, "the deadline is never left in the past");
 
     // The next wake: the backend makes it.
     let wake = second + std::time::Duration::from_millis(1);
-    assert!(host.before_frame(address(), wake, None, false).repaint);
+    assert!(
+        host.before_frame(address(), wake, SurfaceWants::default(), false)
+            .repaint
+    );
     assert_eq!(restores(&slots), 3);
     assert_eq!(hold(&host), SurfaceState::Attached);
     assert_eq!(owed_surface(&host), None);
@@ -1548,7 +1586,7 @@ fn a_surface_is_paced_only_for_a_shown_window_at_a_size_the_device_takes() {
     // would not admit: its first frame makes it.
     let tried = restores(&slots);
     assert!(
-        host.before_frame(address(), before_refusal, None, false)
+        host.before_frame(address(), before_refusal, SurfaceWants::default(), false)
             .repaint
     );
     assert_eq!(restores(&slots), tried + 1);
@@ -1687,11 +1725,14 @@ fn a_surface_deadline_is_only_its_own_windows() {
         .try_read(|host| {
             assert_eq!(host.window_deadline(other), None);
             assert_eq!(
-                host.wake_deadline(|address| address == other),
+                host.wake_deadline(|address, at| (address == other).then_some(at)),
                 None,
                 "the loop does not wake for it while only the other window's frames run"
             );
-            assert!(host.wake_deadline(|address| address != other).is_some());
+            assert!(
+                host.wake_deadline(|address, at| (address != other).then_some(at))
+                    .is_some()
+            );
         })
         .expect("the host is idle");
 }
@@ -1729,17 +1770,20 @@ pub(in crate::app::runner) fn owe_a_surface(
         .expect("the host is idle")
 }
 
-/// Attach `at`'s window to `shared`, as the loop does when it opens one.
+/// Attach `at`'s window to `shared`, as the loop does when it opens one; the
+/// window answers what its host was told.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(in crate::app::runner) fn attach_a_window(
     shared: &SharedRasterHost,
     at: PresentationAddress,
     window: std::ffi::c_ulong,
-) {
+) -> Arc<FakeWindow> {
+    let window = Arc::new(FakeWindow::new(window));
+    let target: Arc<dyn flui_platform::SurfaceTarget> = Arc::clone(&window) as _;
     shared
         .try_with(|host| {
             host.attach_target(
-                Arc::new(FakeWindow::new(window)),
+                target,
                 None,
                 at,
                 &crate::app::AppConfig::default(),
@@ -1749,11 +1793,12 @@ pub(in crate::app::runner) fn attach_a_window(
         })
         .expect("the host is idle")
         .expect("the scripted backend attaches any window");
+    window
 }
 
 /// What the loop would wake for if every window's frames ran.
 fn owed_surface(host: &RasterHost) -> Option<web_time::Instant> {
-    host.wake_deadline(|_| true)
+    host.wake_deadline(|_, at| Some(at))
 }
 
 /// Each verdict the executor settles a frame with reaches the UI runtime as
@@ -1900,7 +1945,7 @@ fn an_owner_replaced_device_is_never_given_up_to_the_application() {
 
 /// A host whose executor turns on its own raster thread over scripted slots,
 /// with one window attached whose redraw requests are counted.
-fn threaded_host() -> (
+pub(super) fn threaded_host() -> (
     SharedRasterHost,
     ScriptedSlots,
     Arc<std::sync::atomic::AtomicUsize>,
@@ -1909,7 +1954,7 @@ fn threaded_host() -> (
 }
 
 /// [`threaded_host`] with its window at `at`, drawing `textures`.
-fn threaded_host_at(
+pub(super) fn threaded_host_at(
     at: PresentationAddress,
     textures: Option<flui_layer::TextureRegistry>,
 ) -> (
@@ -1961,7 +2006,7 @@ pub(in crate::app::runner) const THREAD_WAIT: std::time::Duration =
 
 /// Submit `scene`'s newest version through the shared host and answer its
 /// epoch and verdict.
-fn submit_threaded(
+pub(super) fn submit_threaded(
     shared: &SharedRasterHost,
     scene: &mut TestScene,
 ) -> (flui_foundation::FrameEpoch, SubmitVerdict) {
@@ -1974,7 +2019,7 @@ fn submit_threaded(
 }
 
 /// Drain the window's settlements until `count` arrived, or the wait ends.
-fn settle_threaded(shared: &SharedRasterHost, count: usize) -> Vec<FrameSettlement> {
+pub(super) fn settle_threaded(shared: &SharedRasterHost, count: usize) -> Vec<FrameSettlement> {
     let started = std::time::Instant::now();
     let mut settled = Vec::new();
     while settled.len() < count && started.elapsed() < THREAD_WAIT {
@@ -2035,15 +2080,59 @@ fn a_threaded_frame_is_queued_and_settles_through_the_windows_drain() {
     );
 }
 
+/// A frame the raster thread refuses was told of as sent, and is over with its
+/// wake: the window's host hears that no frame is on its way.
+///
+/// Red-check: leave a refused frame among the pending, and its host counts a
+/// frame on its way for good.
+#[test]
+fn a_frame_the_raster_thread_refuses_is_over_with_its_wake() {
+    let window = Arc::new(FakeWindow::new(1));
+    let (shared, _slots, _wakes) = threaded_host_over(Arc::clone(&window) as _, address(), None);
+    let mut scene = TestScene::new(AT);
+    submit_threaded(&shared, &mut scene);
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    shared
+        .try_with(|host| {
+            let placed = host.placed.as_mut().expect("an executor");
+            let slot = placed.slots[&address()].slot;
+            placed
+                .sender
+                .send(flui_engine::executor::RasterCommand::Detach { slot })
+        })
+        .expect("the host is idle")
+        .expect("the slot is attached");
+
+    scene.republish_child(AT, 3);
+    let (_, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Failed);
+    assert_eq!(window.frames_sent().len(), 2, "each was told as sent");
+    let slot = RasterSlot {
+        host: shared,
+        address: address(),
+        size: SIZE,
+        device: DeviceHealth::Healthy,
+        renderer_dead: false,
+    };
+    slot.notify_if_settled();
+    assert_eq!(
+        window.frames_settled().last(),
+        Some(&flui_platform::SettledFrames::All)
+    );
+}
+
 /// A frame waiting in the slot's inbox behind one the thread renders is
 /// taken over by the next: answered `QueuedReplacing` with the epoch it
-/// replaced, which never settles, while the other two do.
+/// replaced, which never settles, while the other two do. The window's host is
+/// told of each as it goes to the thread, and that the one replaced ended.
 ///
 /// Red-check: answer every accepted frame `Queued` and the third frame
-/// claims a place the replaced one still holds.
+/// claims a place the replaced one still holds; tell the host nothing of the
+/// replaced one and it counts a frame on its way for good.
 #[test]
 fn a_threaded_frame_replaces_the_one_waiting_behind_a_render() {
-    let (shared, slots, _wakes) = threaded_host();
+    let window = Arc::new(FakeWindow::new(1));
+    let (shared, slots, _wakes) = threaded_host_over(Arc::clone(&window) as _, address(), None);
     let held = slots.hold_next_render();
     let mut scene = TestScene::new(AT);
     let (first, verdict) = submit_threaded(&shared, &mut scene);
@@ -2058,6 +2147,17 @@ fn a_threaded_frame_replaces_the_one_waiting_behind_a_render() {
     scene.republish_child(AT, 4);
     let (third, verdict) = submit_threaded(&shared, &mut scene);
     assert_eq!(verdict, SubmitVerdict::QueuedReplacing(second));
+    let sent: Vec<_> = window
+        .frames_sent()
+        .iter()
+        .map(|sent| (sent.address, sent.epoch))
+        .collect();
+    assert_eq!(sent, [first, second, third].map(|epoch| (address(), epoch)));
+    let ended = window.frames_sent()[1];
+    assert_eq!(
+        window.frames_settled(),
+        [flui_platform::SettledFrames::Undrawn(ended)]
+    );
     held.release();
     let epochs: Vec<_> = settle_threaded(&shared, 2)
         .into_iter()
@@ -2366,8 +2466,10 @@ fn a_frame_drawn_after_a_panicked_upload_does_not_move_the_base() {
     assert_eq!(shown, None, "the base is forgotten");
 }
 
-/// The desktop loop turns its executor on a raster thread on the Wayland host
-/// alone, and inline on the X11 and headless hosts (ADR-0305 §10).
+/// The desktop loop turns its executor on a raster thread on the Wayland, X11 and
+/// Win32 hosts, and inline on the AppKit and headless hosts (ADR-0305 §10).
+/// It turns inline on every one of them for an application whose development hook
+/// draws scenes, which are lent for one call (ADR-0391 §2).
 #[test]
 fn the_host_places_the_desktop_executor() {
     use flui_native::CurrentHost;
@@ -2379,14 +2481,19 @@ fn the_host_places_the_desktop_executor() {
     #[cfg(target_os = "linux")]
     hosts.extend([
         (CurrentHost::Wayland, RasterPlacement::Threaded),
-        (CurrentHost::X11, RasterPlacement::Inline),
+        (CurrentHost::X11, RasterPlacement::Threaded),
     ]);
     #[cfg(windows)]
-    hosts.push((CurrentHost::Windows, RasterPlacement::Inline));
+    hosts.push((CurrentHost::Windows, RasterPlacement::Threaded));
     #[cfg(target_os = "macos")]
     hosts.push((CurrentHost::MacOs, RasterPlacement::Inline));
     for (host, placement) in hosts {
-        assert_eq!(super::desktop_placement(host), placement, "{host:?}");
+        assert_eq!(super::desktop_placement(host, false), placement, "{host:?}");
+        assert_eq!(
+            super::desktop_placement(host, true),
+            RasterPlacement::Inline,
+            "{host:?}, lent scenes"
+        );
     }
 }
 
@@ -2806,6 +2913,76 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
     );
 }
 
+/// A window's surface goes back to the platform, which may hide the window or close
+/// its native one at once, only after the raster thread let go of it: a frame the thread is
+/// in the middle of ends first, whether the host was free or busy with the call the
+/// platform's callback came from. One given back within the same call is not taken again
+/// when that call ends.
+///
+/// Red-check: drop the host's wait from `RasterHost::set_surface_held`, or the busy one from
+/// `SharedRasterHost::set_surface`, and the call returns inside the frame; keep the deferred
+/// release's wait past the deferred restore, and the new surface is released.
+#[test]
+fn a_surface_goes_back_once_the_raster_thread_let_go_of_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for busy in [false, true] {
+        let (shared, slots, _wakes) = threaded_host();
+        let mut scene = TestScene::new(AT);
+        let render = slots.hold_next_render();
+        let (_epoch, verdict) = submit_threaded(&shared, &mut scene);
+        assert_eq!(verdict, SubmitVerdict::Queued);
+        assert!(render.has_begun_within(THREAD_WAIT), "the thread draws");
+        let ended = Arc::new(AtomicBool::new(false));
+        let ending = Arc::clone(&ended);
+        let drawing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            ending.store(true, Ordering::SeqCst);
+            render.release();
+        });
+        let taken_away = || {
+            assert!(!shared.set_surface(address(), false));
+            assert!(
+                ended.load(Ordering::SeqCst),
+                "the surface went back inside the frame; busy: {busy}"
+            );
+            assert!(
+                slots
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, SlotCall::Release(_))),
+                "the backend let go of the surface; busy: {busy}"
+            );
+        };
+        if busy {
+            shared
+                .try_with(|_host| {
+                    taken_away();
+                    assert!(shared.set_surface(address(), true));
+                })
+                .expect("the host is idle");
+        } else {
+            taken_away();
+            assert!(
+                shared.set_surface(address(), true),
+                "a surface on its way is drawn to in full"
+            );
+        }
+        drawing.join().expect("the drawing thread ends");
+        let started = std::time::Instant::now();
+        while shared
+            .try_read(hold)
+            .is_none_or(|held| held != SurfaceState::Attached)
+        {
+            assert!(
+                started.elapsed() < THREAD_WAIT,
+                "the window has its new surface; busy: {busy}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
 /// A raster thread that stops answering quarantines its windows: a detach
 /// past the deadline marks the executor dead and asks every open window for
 /// a frame; that window's wake settles the frames the executor holds as
@@ -2821,7 +2998,7 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
 ///
 /// Red-check: leave the dead executor's held frames in `drain_settled` and the
 /// held pointer down never replays; drop `settle_death` and the
-/// runtime reports no recovery; drop the keep from `DetachWait::wait`, or the
+/// runtime reports no recovery; drop the keep from `SlotWait::wait`, or the
 /// target from the link, and the closed window is not kept; drop the busy
 /// detach's `keep_every_window` and a window still open is not kept.
 #[test]
@@ -3077,7 +3254,6 @@ pub(in crate::app::runner) fn unattached_threaded_host() -> (SharedRasterHost, S
 /// answers and `second`'s through none. For the wake tests that read the
 /// in-flight floors of a window the raster thread settled beside one it
 /// renders.
-#[cfg(not(target_os = "android"))]
 pub(in crate::app::runner) fn attach_two(
     shared: &SharedRasterHost,
     first: PresentationAddress,
@@ -3157,13 +3333,16 @@ fn an_inline_device_request_asks_the_windows_for_the_frame_that_installs_it() {
 
 /// The GPU times the executor read back for a window's frames reach the
 /// runtime through the window's sink, under the epochs of the frames they
-/// timed, once a later frame of the window was rendered (ADR-0388).
+/// timed, once a later frame of the window was rendered (ADR-0388). The window is
+/// told of them too (ADR-0514).
 ///
 /// Red-check: keep `FrameSink::take_gpu_times`'s default on `SlotFrame` and
 /// the sink hands back nothing.
 #[test]
 fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
-    let (shared, slots, _wakes) = threaded_host();
+    let window = Arc::new(FakeWindow::new(1));
+    let target = Arc::clone(&window) as Arc<dyn flui_platform::SurfaceTarget>;
+    let (shared, slots, _wakes) = threaded_host_over(target, address(), None);
     let mut scene = TestScene::new(AT);
     let (first, verdict) = submit_threaded(&shared, &mut scene);
     assert_eq!(verdict, SubmitVerdict::Queued);
@@ -3196,6 +3375,7 @@ fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
     );
     flui_runtime::sink::FrameSink::take_gpu_times(&mut frame, &mut times);
     assert_eq!(times.len(), 1, "each time is handed back once");
+    assert_eq!(window.gpu_times(), times, "and told once");
 }
 
 /// Raster counters with distinct non-zero counts and no timings.
@@ -3212,11 +3392,12 @@ fn distinct_counters() -> flui_foundation::RasterCounters {
     counters
 }
 
-/// `counters` without the two timings the executor measures and writes over
-/// whatever its backend reported.
+/// `counters` without the timings the executor and its backend measure:
+/// the queue wait, the render call and the render call's phases.
 fn counts(mut counters: flui_foundation::RasterCounters) -> flui_foundation::RasterCounters {
     counters.inbox_wait_us = 0;
     counters.raster_cpu_us = 0;
+    counters.phases = flui_foundation::RasterPhases::default();
     counters
 }
 
@@ -3356,19 +3537,20 @@ fn hiding_windows_keeps_the_shared_gpu_caches_warm() {
 }
 
 /// The cadence a frame states reaches the executor on the snapshot the host builds (ADR-0439
-/// §3): a scene whose track still moves leaves the host owing the executor's next tick, after
-/// the frame's time and on the executor's clock, which the loop's window deadline and the
-/// web's dirty gate read. The same scene stated with no cadence is drawn at rest and owes none.
+/// §3): the window's frames move the scene's tracks on from there. The same scene stated with
+/// no cadence is drawn at rest and moves in no frame.
 ///
-/// Fails if the host drops the publication's cadence, or forgets a turn's `next_tick`.
+/// Fails if the host drops the publication's cadence, or takes a draw that changed nothing on
+/// the screen for a present.
 #[test]
-fn a_frame_cadence_reaches_the_executor_and_its_next_tick_is_owed() {
+fn a_frame_cadence_reaches_the_executor() {
     use flui_layer::{
         BoundaryContent, CubicBezier, CubicBezierTrack, MotionTrack, SceneOp, TrackCadence,
         TrackTime, TransformLayer, TransformTrack,
     };
+    use flui_runtime::sink::{TracksDrawn, TracksRedraw};
 
-    let (mut host, _slots) = host();
+    let (mut host, slots) = host();
     let mut scene = TestScene::new(AT);
     let now = TrackTime::now(&flui_foundation::SystemClock);
     let axis = |from: f64| {
@@ -3411,9 +3593,8 @@ fn a_frame_cadence_reaches_the_executor_and_its_next_tick_is_owed() {
         SubmitVerdict::Presented
     );
     scene.acknowledge(id);
-    assert_eq!(
-        host.track_tick_at(),
-        None,
+    assert!(
+        !host.tracks_move(address()),
         "a scene with no cadence is drawn at rest"
     );
 
@@ -3421,18 +3602,27 @@ fn a_frame_cadence_reaches_the_executor_and_its_next_tick_is_owed() {
     let interval = std::time::Duration::from_millis(16);
     let mut publication = scene.publication();
     publication.cadence = TrackCadence::try_new(now, interval);
-    let framed_at = std::time::Instant::now();
     assert_eq!(
         host.submit(address(), SIZE, scene.next_epoch(), publication),
         SubmitVerdict::Presented
     );
-    let tick = host
-        .track_tick_at()
-        .expect("a moving track owes the next tick");
-    assert!(
-        tick > framed_at.checked_sub(interval).expect("a recent instant"),
-        "the tick follows the frame on the executor's clock: {tick:?}, framed at {framed_at:?}"
-    );
+    assert!(host.tracks_move(address()));
+
+    // Only a draw the window presented is told as one: no display paces the frame after another.
+    let mut drawn_at = |millis| {
+        let at = now.saturating_add(std::time::Duration::from_millis(millis));
+        host.draw_tracks(address(), at)
+    };
+    let moves = |redraw| TracksDrawn::InFrame {
+        redraw,
+        moving: true,
+    };
+    assert_eq!(drawn_at(16), moves(TracksRedraw::Presented));
+    assert_eq!(drawn_at(16), moves(TracksRedraw::NotDrawn), "shown already");
+    slots.script_render(ScriptedAnswer::Answer(
+        flui_engine::executor::PresentOutcome::NoDamage,
+    ));
+    assert_eq!(drawn_at(32), moves(TracksRedraw::Unchanged));
 }
 
 /// An inline executor's idle release is the owner's turn's work, not a frame's: the host
@@ -3463,7 +3653,7 @@ fn an_inline_executors_idle_release_is_the_owners_turns_and_no_frames() {
         "the release follows the frame on the executor's clock: {release:?}, framed at {framed_at:?}"
     );
     assert_eq!(host.window_deadline(address()), None, "no frame serves it");
-    assert_eq!(host.wake_deadline(|_| true), None);
+    assert_eq!(host.wake_deadline(|_, at| Some(at)), None);
 
     // A turn before the release is not the executor's: nothing is asked of the backend.
     let calls = slots.calls().len();
@@ -3493,4 +3683,1370 @@ fn an_inline_executors_idle_release_is_the_owners_turns_and_no_frames() {
         Some(&SlotCall::ReclaimTransient),
         "the backend gave its transient pools back"
     );
+}
+
+/// A window slot asks its surface for premultiplied alpha only where the
+/// window can draw a material (ADR-0469 §3): its material capability is
+/// available. A window whose material is absent on this platform, this
+/// device or this host keeps an opaque surface.
+///
+/// Red-check: compare the capability with `NOT_ON_THIS_PLATFORM` alone and
+/// the windows below the device's or the host's gate show a material; drop
+/// `may_show_material` from `slot_config` and no window does.
+#[test]
+fn a_window_slot_shows_a_material_only_where_the_window_can_draw_one() {
+    use flui_platform::{
+        CapabilityAbsence, PlatformWindow, WindowCapabilities, WindowCommand, WindowMaterial,
+        WindowOptions,
+    };
+
+    use crate::app::runner::window_routes::OpenRouted as _;
+
+    let material = WindowCommand::SetMaterial(WindowMaterial::System);
+    for (absence, shows) in [
+        (None, true),
+        (Some(CapabilityAbsence::NOT_ON_THIS_DEVICE), false),
+        (Some(CapabilityAbsence::NOT_YET_ON_THIS_HOST), false),
+        (Some(CapabilityAbsence::NOT_ON_THIS_PLATFORM), false),
+    ] {
+        let parts = match absence {
+            Some(absence) => WindowCapabilities::ALL.unavailable(&material, absence),
+            None => WindowCapabilities::ALL,
+        };
+        let window: std::rc::Rc<dyn flui_native::HostWindow> =
+            flui_native::testing::HeadlessPlatform::new()
+                .with_window_capabilities(parts.publish().expect("a publication is left"))
+                .open_routed(WindowOptions::default())
+                .expect("a headless window opens");
+        let window: std::rc::Rc<dyn PlatformWindow> = window;
+        let config = super::slot_lifecycle::slot_config(
+            window.as_ref(),
+            super::slot_lifecycle::SurfaceRequest::of(&crate::app::AppConfig::default()),
+            None,
+        );
+        assert_eq!(config.may_show_material, shows, "material {absence:?}");
+    }
+}
+
+/// The swap mode an application asks for reaches its windows' slots: the
+/// desktop attach hands it to the executor in the slot's configuration, and
+/// the request the web runner keeps (`SurfaceRequest::of`) configures a slot
+/// in it through `slot_config`, the two calls its canvas's attach makes once
+/// its device arrives. The web attach itself awaits a WebGPU device and runs
+/// on wasm32 only.
+///
+/// Red-check: drop `.swap_mode(..)` from `surface_config`, or leave the mode
+/// out of `SurfaceRequest::of`, and both slots ask for `Paced`.
+#[test]
+fn app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps() {
+    use flui_engine::SwapMode;
+    use flui_platform::{PlatformWindow, WindowOptions};
+
+    use super::slot_lifecycle::{SurfaceRequest, slot_config};
+    use crate::app::runner::window_routes::OpenRouted as _;
+
+    let config = crate::app::AppConfig::default().swap_mode(SwapMode::Newest);
+    let window: std::rc::Rc<dyn flui_native::HostWindow> =
+        flui_native::testing::HeadlessPlatform::new()
+            .open_routed(WindowOptions::default())
+            .expect("a headless window opens");
+    let window: std::rc::Rc<dyn PlatformWindow> = window;
+
+    let slots = ScriptedSlots::new();
+    let mut host = RasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Inline,
+    );
+    host.attach(window.as_ref(), address(), &config, None, None)
+        .expect("the scripted backend attaches any window");
+    assert_eq!(
+        slots
+            .attach_configs()
+            .iter()
+            .map(|(_, attached)| attached.swap_mode)
+            .collect::<Vec<SwapMode>>(),
+        [SwapMode::Newest],
+        "the desktop attach"
+    );
+
+    let kept = SurfaceRequest::of(&config);
+    assert_eq!(
+        slot_config(window.as_ref(), kept, None).swap_mode,
+        SwapMode::Newest,
+        "the web runner's copy"
+    );
+}
+
+/// What a window's last presented frame was presented with is the host's
+/// from its settlement on, inline and from a raster thread, until a later
+/// presented frame replaces it, and a frame that showed nothing keeps it; a
+/// window whose surface the display paces and whose present does not wait is
+/// paced by the refresh deadline, one whose compositor paces it never is.
+///
+/// Red-check: leave `HostSlot::present_grant` unset in `RasterHost::submit`
+/// or in `RasterHost::drain_settled` and the grant stays `None`; write it
+/// for every settlement and the frame that showed nothing clears it; drop
+/// the pacing from `paces_by_refresh` and the compositor-paced window is
+/// paced by the refresh.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing() {
+    use flui_engine::{PresentGrant, PresentedMode, SwapMode};
+
+    let tearing = PresentGrant::new(SwapMode::Tearing, PresentedMode::Immediate, true);
+    let fifo = PresentGrant::new(SwapMode::Tearing, PresentedMode::Fifo, false);
+
+    let (mut ui_runtime, mut slot, slots) = window_shown();
+    let at = slot.address;
+    let read = |slot: &RasterSlot| {
+        slot.host
+            .try_read(|host| (host.present_grant(at), host.paces_by_refresh(at)))
+            .expect("the host is idle")
+    };
+    assert_eq!(read(&slot), (None, false), "nothing presented yet");
+    slots.answer_present_grant(Some(tearing));
+    assert!(
+        window_frame(&mut slot, &mut ui_runtime),
+        "the frame presents"
+    );
+    assert_eq!(read(&slot), (Some(tearing), true), "inline");
+    slots.answer_present_grant(Some(fifo));
+    assert!(
+        window_frame(&mut slot, &mut ui_runtime),
+        "the frame presents"
+    );
+    assert_eq!(read(&slot), (Some(fifo), false), "a later present");
+    slots.answer_present_grant(Some(tearing));
+    slots.script_render(ScriptedAnswer::Answer(
+        flui_engine::executor::PresentOutcome::NotShown,
+    ));
+    assert!(
+        !window_frame(&mut slot, &mut ui_runtime),
+        "the frame shows nothing"
+    );
+    assert_eq!(
+        read(&slot),
+        (Some(fifo), false),
+        "a frame that showed nothing keeps the last present's grant"
+    );
+
+    for (surface_target, paced) in [
+        (
+            Arc::new(FakeWindow::new(1)) as Arc<dyn flui_platform::SurfaceTarget>,
+            true,
+        ),
+        (Arc::new(CompositorPaced(FakeWindow::new(2))), false),
+    ] {
+        let (shared, slots, _wakes) = threaded_host_over(surface_target, address(), None);
+        slots.answer_present_grant(Some(tearing));
+        let mut scene = TestScene::new(AT);
+        let (_, verdict) = submit_threaded(&shared, &mut scene);
+        assert_eq!(verdict, SubmitVerdict::Queued);
+        assert_eq!(settle_threaded(&shared, 1).len(), 1, "the frame settles");
+        assert_eq!(
+            shared
+                .try_read(|host| (
+                    host.present_grant(address()),
+                    host.paces_by_refresh(address())
+                ))
+                .expect("the host is idle"),
+            (Some(tearing), paced),
+            "a raster thread's settlement, paced by the display: {paced}"
+        );
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+fn test_fragment_program(label: &str) -> flui_painting::paint::FragmentProgram {
+    flui_painting::paint::FragmentProgram::try_new(
+        label,
+        "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(0.1, 0.7, 0.3, 1.0);
+        }",
+        0,
+    )
+    .expect("valid fragment program")
+}
+
+/// Fragment programs pre-registered on `AppConfig::fragment_program` reach the
+/// placed backend before the first window slot attaches (and survive executor
+/// retirement and replacement), and runtime `AppHandle::register_fragment_program`
+/// / `unregister_fragment_program` validate shaders, enforce
+/// `MAX_REGISTERED_PROGRAMS`, and flush updates ahead of the next frame.
+///
+/// Red-check: skip `self.programs.seed_backend(&mut *backend)` in
+/// `RasterHost::place` and `slots.registered_programs()` is empty when frame 1
+/// draws; skip `RasterHost::flush_programs_for_slot` in `RasterHost::submit`
+/// and runtime registrations never reach `slots`.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_ahead_of_frames() {
+    use crate::app::runner::terminal::RunRaising as _;
+
+    use crate::{
+        AppConfig, FragmentProgramError, MAX_REGISTERED_PROGRAMS, ProgramDraws,
+        app::application_control::Ingress,
+    };
+
+    let boot = test_fragment_program("boot_program");
+    let runtime_prog = test_fragment_program("runtime_program");
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Inline,
+    );
+
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let returned = std::rc::Rc::clone(&saved);
+    Box::new(flui_native::testing::HeadlessPlatform::new())
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            returned.replace(Some(owner));
+            Ok(())
+        }))
+        .expect("headless owner");
+    let owner = saved.take().expect("owner delivered");
+    let ingress = Ingress::new(
+        owner.proxy(),
+        false,
+        shared.device_reports(),
+        shared.programs(),
+    );
+    let handle = ingress.handle();
+
+    // A program that shadows a WGSL built-in (`clamp`) passes `flui-painting`'s
+    // standalone validator (`FragmentProgram::try_new`), yet fails engine host
+    // module validation because `fragment_program_host.wgsl` calls 3-arg `clamp`.
+    // Both `AppConfig::fragment_program` and `AppHandle::register_fragment_program`
+    // reject it before any backend registration changes.
+    let shadows_clamp = flui_painting::paint::FragmentProgram::try_new(
+        "shadows_clamp",
+        "fn clamp(x: f32) -> f32 { return x; }\n\
+         fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {\n\
+             return vec4<f32>(clamp(0.5), 0.0, 0.0, 1.0);\n\
+         }",
+        0,
+    )
+    .expect("standalone painting validator accepts shadowing predeclared clamp");
+
+    // Repeated register/unregister churn before placement stays bounded to
+    // desired state and converges without growing an unbounded log.
+    for _ in 0..256 {
+        handle
+            .register_fragment_program(ProgramDraws::new(runtime_prog.clone()))
+            .expect("pre-placement register");
+        handle
+            .unregister_fragment_program(&runtime_prog)
+            .expect("pre-placement unregister");
+    }
+
+    let config = AppConfig::new()
+        .fragment_program(ProgramDraws::new(boot.clone()))
+        .fragment_program(ProgramDraws::new(boot.clone()).mesh(true))
+        .fragment_program(ProgramDraws::new(shadows_clamp.clone()));
+    shared
+        .programs()
+        .install_configured(&config.fragment_programs);
+
+    shared
+        .try_with(|host| {
+            host.attach_target(
+                Arc::new(FakeWindow::new(1)),
+                None,
+                address(),
+                &config,
+                None,
+                None,
+            )
+        })
+        .expect("host idle")
+        .expect("first window attaches");
+
+    let initial = slots.registered_programs();
+    assert_eq!(initial.len(), 1, "duplicate program id replaced in place");
+    assert_eq!(initial[0].program().id(), boot.id());
+
+    // Runtime registration via `AppHandle` flushes on an idle owner wake
+    // (`SharedRasterHost::flush_programs`) without requiring a frame submission.
+    handle
+        .register_fragment_program(ProgramDraws::new(runtime_prog.clone()))
+        .expect("valid runtime program registers");
+    shared.flush_programs();
+    assert_eq!(
+        slots
+            .registered_programs()
+            .iter()
+            .map(|draws| draws.program().id())
+            .collect::<Vec<_>>(),
+        vec![boot.id(), runtime_prog.id()],
+        "idle owner wake flushed runtime registration without a frame"
+    );
+
+    let scene = TestScene::new(Offset::ZERO);
+    let publication = scene.publication();
+    let verdict = shared
+        .try_with(|host| {
+            host.submit(
+                address(),
+                SIZE,
+                flui_foundation::FrameEpoch::ZERO.next(),
+                publication,
+            )
+        })
+        .expect("host idle");
+    assert_eq!(verdict, SubmitVerdict::Presented);
+
+    // `AppHandle::register_fragment_program` returns `FragmentProgramError::InvalidShader`
+    // for a `FragmentProgram` that fails engine host-module validation, leaving
+    // registered state untouched.
+    assert!(matches!(
+        handle.register_fragment_program(ProgramDraws::new(shadows_clamp)),
+        Err(FragmentProgramError::InvalidShader { ref label, .. }) if label == "shadows_clamp"
+    ));
+
+    // Unregistering while idle and running a `Critical` memory trim flushes the
+    // unregistration onto the backend before `ReclaimTransient` executes.
+    let transient_prog = test_fragment_program("transient_before_trim");
+    handle
+        .register_fragment_program(ProgramDraws::new(transient_prog.clone()))
+        .expect("transient program registers");
+    shared.flush_programs();
+    assert!(
+        slots
+            .registered_programs()
+            .iter()
+            .any(|draws| draws.program().id() == transient_prog.id())
+    );
+    handle
+        .unregister_fragment_program(&transient_prog)
+        .expect("transient program unregisters");
+    shared.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+    assert!(
+        !slots
+            .registered_programs()
+            .iter()
+            .any(|draws| draws.program().id() == transient_prog.id()),
+        "Critical trim flushed pending unregistration without waiting for a frame"
+    );
+
+    // Bound of `MAX_REGISTERED_PROGRAMS` is enforced, and unregistration frees room.
+    for index in 2..MAX_REGISTERED_PROGRAMS {
+        let extra = test_fragment_program(&format!("extra_{index}"));
+        handle
+            .register_fragment_program(ProgramDraws::new(extra))
+            .expect("within MAX_REGISTERED_PROGRAMS");
+    }
+    let overflow = test_fragment_program("overflow");
+    assert_eq!(
+        handle.register_fragment_program(ProgramDraws::new(overflow.clone())),
+        Err(FragmentProgramError::LimitReached {
+            limit: MAX_REGISTERED_PROGRAMS,
+        })
+    );
+    handle
+        .unregister_fragment_program(&runtime_prog)
+        .expect("unregistration succeeds");
+    handle
+        .register_fragment_program(ProgramDraws::new(overflow.clone()))
+        .expect("unregistration freed a slot");
+
+    let second_scene = TestScene::new(Offset::new(1.0, 1.0));
+    let second_publication = second_scene.publication();
+    let second_verdict = shared
+        .try_with(|host| {
+            host.submit(
+                address(),
+                SIZE,
+                flui_foundation::FrameEpoch::ZERO.next().next(),
+                second_publication,
+            )
+        })
+        .expect("host idle");
+    assert_eq!(second_verdict, SubmitVerdict::Presented);
+    let flushed_ids: Vec<_> = slots
+        .registered_programs()
+        .into_iter()
+        .map(|draws| draws.program().id())
+        .collect();
+    assert_eq!(flushed_ids.len(), MAX_REGISTERED_PROGRAMS);
+    assert!(!flushed_ids.contains(&runtime_prog.id()));
+    assert_eq!(flushed_ids.last().copied(), Some(overflow.id()));
+
+    // Retiring and replacing the executor re-applies the current registered set
+    // onto a clean backend.
+    shared
+        .try_with(RasterHost::retire_executor)
+        .expect("retired");
+    for held in slots.registered_programs() {
+        flui_engine::executor::RasterBackend::unregister_fragment_program(
+            &mut slots.clone(),
+            held.program(),
+        );
+    }
+    assert!(
+        slots.registered_programs().is_empty(),
+        "cleared from scripted backend before re-placement"
+    );
+    shared
+        .try_with(|host| {
+            host.attach_target(
+                Arc::new(FakeWindow::new(2)),
+                None,
+                address(),
+                &config,
+                None,
+                None,
+            )
+        })
+        .expect("host idle")
+        .expect("re-placed executor attaches");
+    let ids: Vec<_> = slots
+        .registered_programs()
+        .into_iter()
+        .map(|draws| draws.program().id())
+        .collect();
+    assert_eq!(ids.len(), MAX_REGISTERED_PROGRAMS);
+    assert!(!ids.contains(&runtime_prog.id()));
+    assert_eq!(ids.first().copied(), Some(boot.id()));
+    assert_eq!(ids.last().copied(), Some(overflow.id()));
+
+    ingress.close();
+    assert_eq!(
+        handle.register_fragment_program(ProgramDraws::new(boot.clone())),
+        Err(FragmentProgramError::Control(
+            crate::AppControlError::OwnerGone
+        ))
+    );
+    assert_eq!(
+        handle.unregister_fragment_program(&boot),
+        Err(crate::AppControlError::OwnerGone)
+    );
+}
+
+/// On a threaded raster executor whose lifecycle queue is temporarily full
+/// while a render is in flight, `flush_programs` retains unsynced program
+/// registrations in `HostPrograms` instead of dropping them, and delivers them
+/// once the raster thread drains the lifecycle queue.
+///
+/// Red-check: drain pending registrations destructively before sending in
+/// `sync_programs` and `slots.registered_programs()` stays empty after the
+/// blocked render releases.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn threaded_full_lifecycle_queue_retains_unsynced_programs_until_drained() {
+    use crate::app::runner::terminal::RunRaising as _;
+    use crate::{ProgramDraws, app::application_control::Ingress};
+
+    let (shared, slots, _wakes) = threaded_host();
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let returned = std::rc::Rc::clone(&saved);
+    Box::new(flui_native::testing::HeadlessPlatform::new())
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            returned.replace(Some(owner));
+            Ok(())
+        }))
+        .expect("headless owner");
+    let owner = saved.take().expect("owner delivered");
+    let ingress = Ingress::new(
+        owner.proxy(),
+        false,
+        shared.device_reports(),
+        shared.programs(),
+    );
+    let handle = ingress.handle();
+
+    let held = slots.hold_next_render();
+    let mut scene = TestScene::new(AT);
+    let (_first_epoch, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    assert!(held.has_begun_within(THREAD_WAIT));
+
+    // Fill the placed threaded sender's lifecycle ring completely while the
+    // raster thread is blocked inside `held`.
+    let filler = test_fragment_program("lifecycle_filler");
+    let mut hit_full = false;
+    shared
+        .try_with(|host| {
+            let placed = host.placed.as_mut().expect("placed");
+            for _ in 0..256 {
+                if matches!(
+                    placed.sender.send(
+                        flui_engine::executor::RasterCommand::UnregisterFragmentProgram {
+                            program: filler.clone(),
+                        },
+                    ),
+                    Err(flui_engine::executor::RasterSendError::Full(_))
+                ) {
+                    hit_full = true;
+                    break;
+                }
+            }
+        })
+        .expect("host idle");
+    assert!(hit_full, "lifecycle ring filled to capacity");
+
+    let prog = test_fragment_program("queued_while_lifecycle_full");
+    handle
+        .register_fragment_program(ProgramDraws::new(prog.clone()))
+        .expect("staged in HostPrograms");
+    shared.flush_programs();
+    assert!(
+        !shared.programs().is_synced(),
+        "unsent registration remains unsynced while lifecycle queue is full"
+    );
+
+    held.release();
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+
+    // Wait for the raster thread to drain the lifecycle queue, then flush.
+    let started = std::time::Instant::now();
+    while !shared.programs().is_synced() && started.elapsed() < THREAD_WAIT {
+        shared.flush_programs();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        shared.programs().is_synced(),
+        "registration synced after queue drained"
+    );
+
+    // Submit one more frame and wait for settlement so the raster thread has
+    // definitely processed the `RegisterFragmentProgram` command before reading `slots`.
+    scene.republish_child(AT, 3);
+    let (_second_epoch, second_verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(second_verdict, SubmitVerdict::Queued);
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    assert_eq!(
+        slots
+            .registered_programs()
+            .into_iter()
+            .map(|draws| draws.program().id())
+            .collect::<Vec<_>>(),
+        vec![prog.id()]
+    );
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+struct OwnerTurnWakeGuard {
+    previous: Option<std::rc::Rc<dyn Fn() -> bool>>,
+    wakes: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+impl OwnerTurnWakeGuard {
+    fn install() -> Self {
+        let wakes = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let counter = std::rc::Rc::clone(&wakes);
+        let previous = crate::app::runner::host::APP_RUNTIME.with(|slot| {
+            slot.borrow_mut()
+                .owner_turn_wake
+                .replace(std::rc::Rc::new(move || {
+                    counter.set(counter.get() + 1);
+                    true
+                }))
+        });
+        Self { previous, wakes }
+    }
+
+    fn count(&self) -> usize {
+        self.wakes.get()
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+impl Drop for OwnerTurnWakeGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        crate::app::runner::host::APP_RUNTIME.with(|slot| {
+            slot.borrow_mut().owner_turn_wake = previous;
+        });
+    }
+}
+
+/// A full threaded lifecycle queue arms a paced `turn_deadline` and requests
+/// one owner turn on the initial `None -> Some` transition without re-arming
+/// `owner_turn_owed` on pre-deadline wakes or spinning while still full; once
+/// the deadline arrives and space opens, the pending registration drains and
+/// clears `turn_deadline`.
+///
+/// Red-check: set `placed.owner_turn_owed = true` unconditionally on `Full` and
+/// `wakes.count()` climbs on every pre-deadline `flush_programs_on_owner_turn`.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn threaded_full_program_sync_paces_retries_without_busy_spin() {
+    use crate::app::runner::terminal::RunRaising as _;
+    use crate::{ProgramDraws, app::application_control::Ingress};
+
+    let wakes = OwnerTurnWakeGuard::install();
+    let (shared, slots, _redraw_wakes) = threaded_host();
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let returned = std::rc::Rc::clone(&saved);
+    Box::new(flui_native::testing::HeadlessPlatform::new())
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            returned.replace(Some(owner));
+            Ok(())
+        }))
+        .expect("headless owner");
+    let owner = saved.take().expect("owner delivered");
+    let ingress = Ingress::new(
+        owner.proxy(),
+        false,
+        shared.device_reports(),
+        shared.programs(),
+    );
+    let handle = ingress.handle();
+
+    let held = slots.hold_next_render();
+    let mut scene = TestScene::new(AT);
+    let (_first_epoch, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    assert!(held.has_begun_within(THREAD_WAIT));
+
+    // Fill the placed threaded sender's lifecycle ring completely while the
+    // raster thread is blocked inside `held`.
+    let filler = test_fragment_program("pace_filler");
+    let mut hit_full = false;
+    shared
+        .try_with(|host| {
+            let placed = host.placed.as_mut().expect("placed");
+            for _ in 0..256 {
+                if matches!(
+                    placed.sender.send(
+                        flui_engine::executor::RasterCommand::UnregisterFragmentProgram {
+                            program: filler.clone(),
+                        },
+                    ),
+                    Err(flui_engine::executor::RasterSendError::Full(_))
+                ) {
+                    hit_full = true;
+                    break;
+                }
+            }
+        })
+        .expect("host idle");
+    assert!(hit_full, "lifecycle ring filled to capacity");
+
+    let prog = test_fragment_program("paced_retry_program");
+    handle
+        .register_fragment_program(ProgramDraws::new(prog.clone()))
+        .expect("staged in HostPrograms");
+
+    // The host reads the run's clock at the end of each access too. It stands still here, or a busy
+    // machine passes the deadline in the middle of the turns before it.
+    let clock = flui_scheduler::ClockSource::Manual(flui_foundation::ManualClock::new());
+    let _installed = crate::app::runner::run_clock::install(clock);
+    let before_wakes = wakes.count();
+    let start = crate::app::runner::run_clock::now();
+    shared.flush_programs();
+    let first_deadline = shared
+        .try_read(RasterHost::turn_deadline)
+        .flatten()
+        .expect("Full arms a paced turn_deadline");
+    assert!(
+        first_deadline > start,
+        "retry deadline must be paced in the future"
+    );
+    assert_eq!(
+        wakes.count(),
+        before_wakes + 1,
+        "initial None -> Some retry transition requests exactly one owner turn"
+    );
+
+    // Pre-deadline owner turns and idle-release checks neither re-arm
+    // `owner_turn_owed` nor shift the armed deadline.
+    for _ in 0..5 {
+        shared.flush_programs_on_owner_turn(start);
+        shared.release_idle(start);
+    }
+    assert_eq!(
+        wakes.count(),
+        before_wakes + 1,
+        "pre-deadline wakes must not re-arm owner_turn_owed"
+    );
+    assert_eq!(
+        shared.try_read(RasterHost::turn_deadline).flatten(),
+        Some(first_deadline),
+        "pre-deadline wakes keep the armed retry deadline"
+    );
+
+    // Reaching the deadline while the queue is still full advances the deadline
+    // without firing an immediate owner-turn wake.
+    shared.flush_programs_on_owner_turn(first_deadline);
+    let second_deadline = shared
+        .try_read(RasterHost::turn_deadline)
+        .flatten()
+        .expect("still-full queue re-arms a later deadline");
+    assert!(second_deadline > first_deadline);
+    assert_eq!(
+        wakes.count(),
+        before_wakes + 1,
+        "owner-turn retry while still full relies on turn_deadline, not ask_owner_turn"
+    );
+
+    // Release the blocked render so the raster thread drains the lifecycle ring,
+    // then run an owner turn at/after the deadline to sync the program.
+    held.release();
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    let started = std::time::Instant::now();
+    let mut probe_at = second_deadline;
+    while !shared.programs().is_synced() && started.elapsed() < THREAD_WAIT {
+        shared.flush_programs_on_owner_turn(probe_at);
+        if let Some(next) = shared.try_read(RasterHost::turn_deadline).flatten() {
+            probe_at = next;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(shared.programs().is_synced());
+    assert_eq!(
+        shared.try_read(RasterHost::turn_deadline).flatten(),
+        None,
+        "synced host clears program_retry_at"
+    );
+
+    scene.republish_child(AT, 3);
+    let (_second_epoch, second_verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(second_verdict, SubmitVerdict::Queued);
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    assert_eq!(
+        slots
+            .registered_programs()
+            .into_iter()
+            .map(|draws| draws.program().id())
+            .collect::<Vec<_>>(),
+        vec![prog.id()]
+    );
+}
+
+/// When the placed executor is stopped (`ExecutorHealth::ShutDown` /
+/// `RasterSendError::Gone`), fragment-program sync schedules zero owner-turn
+/// wakes, leaves `turn_deadline` as `None`, and latches `sender_closed` so
+/// subsequent turns neither retry nor repeat warnings.
+///
+/// Red-check: treat `Gone` like `Full` in `sync_programs_at` and
+/// `turn_deadline` becomes `Some(_)` with a non-zero wake count.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn stopped_threaded_executor_schedules_no_program_retry_or_owner_wake() {
+    use crate::app::runner::terminal::RunRaising as _;
+    use crate::{ProgramDraws, app::application_control::Ingress};
+
+    let wakes = OwnerTurnWakeGuard::install();
+    let (shared, _slots, _redraw_wakes) = threaded_host();
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let returned = std::rc::Rc::clone(&saved);
+    Box::new(flui_native::testing::HeadlessPlatform::new())
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            returned.replace(Some(owner));
+            Ok(())
+        }))
+        .expect("headless owner");
+    let owner = saved.take().expect("owner delivered");
+    let ingress = Ingress::new(
+        owner.proxy(),
+        false,
+        shared.device_reports(),
+        shared.programs(),
+    );
+    let handle = ingress.handle();
+
+    shared
+        .try_with(|host| {
+            host.link.borrow_mut().thread = None;
+            let placed = host.placed.as_mut().expect("placed");
+            if let super::Executor::Threaded(handle) = &mut placed.executor {
+                std::rc::Rc::get_mut(handle)
+                    .expect("unique handle")
+                    .shutdown(THREAD_WAIT)
+                    .expect("raster thread shut down");
+            }
+            assert_eq!(
+                placed.sender.health(),
+                flui_engine::executor::ExecutorHealth::ShutDown
+            );
+        })
+        .expect("host idle");
+
+    let prog = test_fragment_program("after_shutdown_program");
+    handle
+        .register_fragment_program(ProgramDraws::new(prog))
+        .expect("staged in HostPrograms");
+
+    let before_wakes = wakes.count();
+    let now = crate::app::runner::run_clock::now();
+    shared.flush_programs();
+    shared.flush_programs_on_owner_turn(now);
+    shared.flush_programs_on_owner_turn(now + std::time::Duration::from_secs(1));
+
+    assert_eq!(
+        wakes.count(),
+        before_wakes,
+        "stopped/gone sender must schedule zero owner-turn wakes"
+    );
+    assert_eq!(
+        shared.try_read(RasterHost::turn_deadline).flatten(),
+        None,
+        "stopped/gone sender must leave turn_deadline as None"
+    );
+    assert!(
+        shared
+            .try_read(|host| host
+                .placed
+                .as_ref()
+                .is_some_and(|placed| placed.sender_closed))
+            .unwrap_or(false),
+        "stopped/gone sender latches sender_closed"
+    );
+}
+
+/// Two open windows resizing concurrently across frames, a third hidden window,
+/// a delayed UI thread with queued frames in flight, and closing windows while
+/// another continues rendering: every detach completes inside `WEDGED_AFTER`
+/// with zero quarantine, zero hangs and zero panics (ADR-0305 §10).
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn two_resizing_windows_a_hidden_window_and_delayed_ui_detach_within_deadline() {
+    use flui_engine::executor::{SlotVisibility, WEDGED_AFTER};
+
+    let addr_a = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(10),
+        presentation_id: PresentationId::new(10),
+    };
+    let addr_b = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(11),
+        presentation_id: PresentationId::new(11),
+    };
+    let addr_c = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(12),
+        presentation_id: PresentationId::new(12),
+    };
+
+    let target_a = Arc::new(FakeWindow::new(101));
+    let target_b = Arc::new(FakeWindow::new(102));
+    let target_c = Arc::new(FakeWindow::new(103));
+
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Threaded,
+    );
+
+    let config = crate::app::AppConfig::default();
+    for (target, addr) in [
+        (
+            Arc::clone(&target_a) as Arc<dyn flui_platform::SurfaceTarget>,
+            addr_a,
+        ),
+        (
+            Arc::clone(&target_b) as Arc<dyn flui_platform::SurfaceTarget>,
+            addr_b,
+        ),
+        (
+            Arc::clone(&target_c) as Arc<dyn flui_platform::SurfaceTarget>,
+            addr_c,
+        ),
+    ] {
+        shared
+            .try_with(|host| host.attach_target(target, None, addr, &config, None, None))
+            .expect("host idle")
+            .expect("scripted backend attaches every window");
+    }
+
+    // Window C stays hidden for the run.
+    shared.set_visibility(addr_c, SlotVisibility::Hidden);
+
+    let mut scene_a = TestScene::new(AT);
+    let mut scene_b = TestScene::new(AT);
+    let mut scene_c = TestScene::new(AT);
+    let mut settled_a = 0usize;
+    let mut settled_b = 0usize;
+
+    let drain_all = |shared: &SharedRasterHost, addr: PresentationAddress| -> usize {
+        let mut out = Vec::new();
+        shared
+            .try_with(|host| host.drain_settled(addr, &mut out))
+            .expect("host idle");
+        out.len()
+    };
+
+    // Drive concurrent resizes on A and B while C is hidden, with periodic UI
+    // delays that let queued frames accumulate on the raster thread.
+    for round in 0u32..12 {
+        let size_a = (320 + round * 16, 240 + round * 12);
+        let size_b = (400 + round * 20, 300 + round * 10);
+
+        scene_a.republish_child(Offset::new(f64::from(round) * 4.0, 10.0), 2);
+        let epoch_a = scene_a.next_epoch();
+        let pub_a = scene_a.publication();
+        let verdict_a = shared
+            .try_with(|host| host.submit(addr_a, size_a, epoch_a, pub_a))
+            .expect("host idle");
+        assert!(
+            matches!(verdict_a, SubmitVerdict::Queued | SubmitVerdict::Presented),
+            "window A frame {round} accepted: {verdict_a:?}"
+        );
+
+        scene_b.republish_child(Offset::new(10.0, f64::from(round) * 4.0), 3);
+        let epoch_b = scene_b.next_epoch();
+        let pub_b = scene_b.publication();
+        let verdict_b = shared
+            .try_with(|host| host.submit(addr_b, size_b, epoch_b, pub_b))
+            .expect("host idle");
+        assert!(
+            matches!(verdict_b, SubmitVerdict::Queued | SubmitVerdict::Presented),
+            "window B frame {round} accepted: {verdict_b:?}"
+        );
+
+        // Hidden window C submits occasionally; it must not block A or B.
+        if round % 3 == 0 {
+            let epoch_c = scene_c.next_epoch();
+            let pub_c = scene_c.publication();
+            let _ = shared
+                .try_with(|host| host.submit(addr_c, SIZE, epoch_c, pub_c))
+                .expect("host idle");
+            let _ = drain_all(&shared, addr_c);
+        }
+
+        // Simulate a delayed UI thread every 4th round before draining.
+        if round % 4 == 3 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        // Wait until at least one settlement lands so neither window stalls at
+        // its in-flight limit.
+        let wait_start = std::time::Instant::now();
+        while wait_start.elapsed() < THREAD_WAIT {
+            settled_a += drain_all(&shared, addr_a);
+            settled_b += drain_all(&shared, addr_b);
+            let pending_a = shared
+                .try_read(|host| host.has_pending(addr_a))
+                .unwrap_or(false);
+            let pending_b = shared
+                .try_read(|host| host.has_pending(addr_b))
+                .unwrap_or(false);
+            if !pending_a && !pending_b {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    assert!(settled_a >= 12, "window A settled every submitted frame");
+    assert!(settled_b >= 12, "window B settled every submitted frame");
+
+    // Submit a frame on A and B, then close A immediately while B has work in
+    // flight: detach must finish well within WEDGED_AFTER.
+    scene_a.republish_child(Offset::new(99.0, 99.0), 2);
+    let epoch_a = scene_a.next_epoch();
+    let pub_a = scene_a.publication();
+    let _ = shared
+        .try_with(|host| host.submit(addr_a, (512, 384), epoch_a, pub_a))
+        .expect("host idle");
+    scene_b.republish_child(Offset::new(88.0, 88.0), 3);
+    let epoch_b = scene_b.next_epoch();
+    let pub_b = scene_b.publication();
+    let _ = shared
+        .try_with(|host| host.submit(addr_b, (640, 480), epoch_b, pub_b))
+        .expect("host idle");
+
+    let detach_a_start = std::time::Instant::now();
+    shared.detach(addr_a);
+    let detach_a_elapsed = detach_a_start.elapsed();
+    assert!(
+        detach_a_elapsed < WEDGED_AFTER,
+        "window A detach took {detach_a_elapsed:?}, past WEDGED_AFTER ({WEDGED_AFTER:?})"
+    );
+
+    // Window B continues resizing and rendering after A closed.
+    for round in 12u32..16 {
+        let size_b = (400 + round * 20, 300 + round * 10);
+        scene_b.republish_child(Offset::new(20.0, f64::from(round) * 4.0), 3);
+        let epoch_b = scene_b.next_epoch();
+        let pub_b = scene_b.publication();
+        let verdict_b = shared
+            .try_with(|host| host.submit(addr_b, size_b, epoch_b, pub_b))
+            .expect("host idle");
+        assert!(
+            matches!(verdict_b, SubmitVerdict::Queued | SubmitVerdict::Presented),
+            "window B kept rendering after A closed: {verdict_b:?}"
+        );
+        let wait_start = std::time::Instant::now();
+        while wait_start.elapsed() < THREAD_WAIT {
+            settled_b += drain_all(&shared, addr_b);
+            if !shared
+                .try_read(|host| host.has_pending(addr_b))
+                .unwrap_or(false)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    assert!(
+        settled_b >= 16,
+        "window B settled frames after A closed (settled_b={settled_b})"
+    );
+
+    // Close hidden window C and remaining window B inside WEDGED_AFTER.
+    let detach_c_start = std::time::Instant::now();
+    shared.detach(addr_c);
+    let detach_c_elapsed = detach_c_start.elapsed();
+    assert!(
+        detach_c_elapsed < WEDGED_AFTER,
+        "hidden window C detach took {detach_c_elapsed:?}, past WEDGED_AFTER ({WEDGED_AFTER:?})"
+    );
+
+    let detach_b_start = std::time::Instant::now();
+    shared.detach(addr_b);
+    let detach_b_elapsed = detach_b_start.elapsed();
+    assert!(
+        detach_b_elapsed < WEDGED_AFTER,
+        "window B detach took {detach_b_elapsed:?}, past WEDGED_AFTER ({WEDGED_AFTER:?})"
+    );
+
+    assert_eq!(
+        target_a.kept_past_close(),
+        0,
+        "window A was not quarantined"
+    );
+    assert_eq!(
+        target_b.kept_past_close(),
+        0,
+        "window B was not quarantined"
+    );
+    assert_eq!(
+        target_c.kept_past_close(),
+        0,
+        "window C was not quarantined"
+    );
+    assert!(
+        shared.take_deferred_panic().into_payload().is_none(),
+        "no deferred panic during threaded stress run"
+    );
+    assert!(
+        slots.renders().len() >= 28,
+        "both open windows rendered across the stress run"
+    );
+}
+
+/// Changing `DebugOverlays` on an idle window (both through `UiRuntime` and
+/// through the development agent's `overlay.set_debug_overlays` command)
+/// asks the host for a frame, republishes the held scene with
+/// `DamageRegion::Unchanged`, forwards `SlotChange::DebugOverlays` ahead of
+/// the frame, and returns the window to idle once shown (ADR-0459 §4).
+///
+/// Red-check: omit `owes_debug_overlays` from `PresentationState::owes_publication`
+/// or `FrameSink::set_debug_overlays` from `SlotFrame`, and an idle window
+/// either skips the frame or renders without updating the slot's overlays.
+#[test]
+fn setting_debug_overlays_on_an_idle_window_requests_a_frame() {
+    use flui_engine::DebugOverlays;
+    use flui_protocol::{method, overlay::DebugOverlaysParams, session::ClientRole};
+    use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
+    use flui_view::dev_agent::{AgentWindow, DevAgentHook};
+
+    struct ServingHook;
+    impl DevAgentHook for ServingHook {
+        fn attach(&mut self) -> bool {
+            true
+        }
+        fn window_opened(&mut self, _window: AgentWindow) {}
+    }
+
+    let (mut ui_runtime, mut slot, slots) = window_shown();
+    let presentation_id = ui_runtime.presentation_id();
+    let slot_id = slots.attach_configs().first().expect("window attached").0;
+
+    // Open an observer lease on the window's development agent handle and
+    // settle any lease-open work so the window starts completely idle.
+    let agent_host = DevAgentHost::attach(
+        AgentWindowSource::dev_agent(),
+        flui_foundation::trail::Trail::new(),
+        [Box::new(ServingHook) as Box<dyn DevAgentHook>],
+    );
+    let agent_window = agent_host
+        .vend(&ui_runtime, presentation_id)
+        .expect("primary presentation has an agent window");
+    let mut lease_ticket = agent_window
+        .lease(ClientRole::Observer)
+        .expect("inbox room");
+    let _ = ui_runtime.drain_owner_inbox();
+    let lease = lease_ticket
+        .try_take()
+        .expect("lease answered")
+        .expect("observer lease granted");
+    let _ = slot.pump(&mut ui_runtime, web_time::Instant::now(), None);
+    assert!(
+        !slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
+        "window is idle before debug overlays change"
+    );
+    assert!(!ui_runtime.needs_redraw());
+    assert!(!ui_runtime.has_pending_work());
+    let baseline_calls = slots.calls().len();
+
+    // 1. Turn overlays ON while idle: draining the agent command requests a
+    // redraw and marks pending publication debt without dirtying widget build/paint.
+    let wanted = DebugOverlays::DAMAGE | DebugOverlays::LAYER_BOUNDS;
+    let mut set_on = lease
+        .call::<method::OverlaySetDebugOverlays>(DebugOverlaysParams::new(
+            agent_window.id(),
+            true,
+            false,
+            true,
+        ))
+        .expect("inbox room");
+    let _ = ui_runtime.drain_owner_inbox();
+    set_on
+        .try_take()
+        .expect("call answered")
+        .expect("observer may set debug overlays");
+    assert!(
+        ui_runtime.needs_redraw(),
+        "setting debug overlays on an idle window requests a redraw"
+    );
+    assert!(
+        ui_runtime.has_pending_work(),
+        "the presentation owes a republication frame for the overlay change"
+    );
+
+    assert!(
+        slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
+        "pumping the idle window presents the overlay update"
+    );
+    let delta_on = &slots.calls()[baseline_calls..];
+    assert_eq!(
+        delta_on,
+        &[
+            SlotCall::DebugOverlays(slot_id, wanted),
+            SlotCall::Render(slot_id, DamageRegion::Unchanged),
+        ],
+        "slot receives DebugOverlays ahead of an Unchanged republication render"
+    );
+    assert!(!ui_runtime.needs_redraw());
+    assert!(!ui_runtime.has_pending_work());
+    assert!(
+        !slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
+        "window returns to idle once the overlay frame is shown"
+    );
+
+    // 2. Clear overlays via an undrained agent command right before `slot.pump`
+    // (exercising `drain_commands` inside `UiRuntime::pump` -> `FrameSink::set_debug_overlays`).
+    let before_off = slots.calls().len();
+    let mut set_off = lease
+        .call::<method::OverlaySetDebugOverlays>(DebugOverlaysParams::new(
+            agent_window.id(),
+            false,
+            false,
+            false,
+        ))
+        .expect("inbox room");
+    assert!(
+        slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
+        "clearing overlays inside pump presents the clearing frame"
+    );
+    set_off
+        .try_take()
+        .expect("call answered inside pump")
+        .expect("observer may clear debug overlays");
+    assert_eq!(
+        &slots.calls()[before_off..],
+        &[
+            SlotCall::DebugOverlays(slot_id, DebugOverlays::NONE),
+            SlotCall::Render(slot_id, DamageRegion::Unchanged),
+        ],
+        "clearing flags forwards DebugOverlays::NONE and presents the clearing frame"
+    );
+    assert!(
+        !slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
+        "window is idle again after clearing overlays"
+    );
+}
+
+/// `AppConfig::debug_overlays` reaches both the desktop slot's attach config
+/// and the `SurfaceRequest` the web runner keeps, while `StandInBackend`
+/// answers `Error::Unsupported` to `set_debug_overlays` without dropping the
+/// headless run's frames (ADR-0459 §4).
+#[test]
+fn app_debug_overlays_reach_the_slot_and_stand_in_refuses_without_dropping_the_frame() {
+    use flui_engine::DebugOverlays;
+    use flui_platform::{PlatformWindow, WindowOptions};
+
+    use super::slot_lifecycle::{SurfaceRequest, slot_config};
+    use crate::app::runner::window_routes::OpenRouted as _;
+
+    let wanted = DebugOverlays::DAMAGE | DebugOverlays::RECORDED;
+    let config = crate::app::AppConfig::default().debug_overlays(wanted);
+    let window: std::rc::Rc<dyn flui_native::HostWindow> =
+        flui_native::testing::HeadlessPlatform::new()
+            .open_routed(WindowOptions::default())
+            .expect("a headless window opens");
+    let window: std::rc::Rc<dyn PlatformWindow> = window;
+
+    let slots = ScriptedSlots::new();
+    let mut host = RasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Inline,
+    );
+    host.attach(window.as_ref(), address(), &config, None, None)
+        .expect("the scripted backend attaches any window");
+    assert_eq!(
+        slots
+            .attach_configs()
+            .iter()
+            .map(|(_, attached)| attached.debug_overlays)
+            .collect::<Vec<DebugOverlays>>(),
+        [wanted],
+        "the desktop attach carries AppConfig::debug_overlays"
+    );
+
+    // Clearing overlays to `NONE` before frame 1 forwards `SlotChange::DebugOverlays(NONE)`
+    // ahead of frame 1 because `HostSlot.debug_overlays` mirrors `slot_config.debug_overlays`
+    // from attach.
+    let attached_slot = slots.attach_configs()[0].0;
+    let before_frame1 = slots.calls().len();
+    host.follow_debug_overlays(address(), DebugOverlays::NONE);
+    let mut scene = TestScene::new(AT);
+    assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
+    assert!(
+        matches!(
+            &slots.calls()[before_frame1..],
+            [
+                SlotCall::DebugOverlays(slot, DebugOverlays::NONE),
+                SlotCall::Resize(..),
+                SlotCall::Render(..),
+            ] | [
+                SlotCall::DebugOverlays(slot, DebugOverlays::NONE),
+                SlotCall::Render(..),
+            ] if *slot == attached_slot
+        ),
+        "clearing initial AppConfig::debug_overlays before frame 1 updates the slot: {:?}",
+        &slots.calls()[before_frame1..]
+    );
+
+    let kept = SurfaceRequest::of(&config);
+    assert_eq!(
+        slot_config(window.as_ref(), kept, None).debug_overlays,
+        wanted,
+        "the web runner's SurfaceRequest carries AppConfig::debug_overlays"
+    );
+
+    // StandInBackend explicitly refuses `set_debug_overlays` with `Error::Unsupported`.
+    #[cfg(all(
+        feature = "testing",
+        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+    ))]
+    {
+        use flui_engine::executor::RasterBackend as _;
+
+        let stand_in = crate::app::runner::stand_in_renderer::StandInRenderers::default();
+        let mut backend = stand_in.backend();
+        let fake_slot = slots.attach_configs()[0].0;
+        assert!(matches!(
+            backend.set_debug_overlays(fake_slot, DebugOverlays::DAMAGE),
+            Err(EngineError::Unsupported { .. })
+        ));
+    }
+}
+
+/// `AppConfig::memory_budget` reaches the raster backend before the first
+/// window renders, across both inline and threaded placements, reaches the
+/// headless stand-in renderer, and stays in `SurfaceRequest` for the web
+/// runner's awaited GPU context (ADR-0461 §3).
+///
+/// Red-check: drop `RasterCommand::SetMemoryBudget` from `RasterHost::attach_on`
+/// or `memory_budget` from `SurfaceRequest::of`, and the backend keeps `None`.
+#[test]
+fn app_memory_budget_reaches_the_raster_backend_and_the_web_runners_request() {
+    use flui_platform::{PlatformWindow, WindowOptions};
+
+    use super::slot_lifecycle::SurfaceRequest;
+    use crate::app::runner::window_routes::OpenRouted as _;
+
+    const BUDGET: u64 = 96 * 1024 * 1024;
+    const SECOND_BUDGET: u64 = 128 * 1024 * 1024;
+
+    let config = crate::app::AppConfig::default().memory_budget(BUDGET);
+    let second_config = crate::app::AppConfig::default().memory_budget(SECOND_BUDGET);
+    let platform = flui_native::testing::HeadlessPlatform::new();
+    let window: std::rc::Rc<dyn flui_native::HostWindow> = platform
+        .open_routed(WindowOptions::default())
+        .expect("a headless window opens");
+    let window: std::rc::Rc<dyn PlatformWindow> = window;
+    let second_window: std::rc::Rc<dyn flui_native::HostWindow> = platform
+        .open_routed(WindowOptions::default())
+        .expect("a second headless window opens");
+    let second_window: std::rc::Rc<dyn PlatformWindow> = second_window;
+
+    let placements: &[RasterPlacement] = &[
+        RasterPlacement::Inline,
+        #[cfg(not(target_arch = "wasm32"))]
+        RasterPlacement::Threaded,
+    ];
+    for &placement in placements {
+        let slots = ScriptedSlots::new();
+        let mut host = RasterHost::new(RasterFactory::Scripted(slots.clone()), placement);
+        let first_address = address();
+        let second_address = PresentationAddress {
+            ui_runtime_id: UiRuntimeId::new(1),
+            presentation_id: PresentationId::new(2),
+        };
+        host.attach(window.as_ref(), first_address, &config, None, None)
+            .expect("the scripted backend attaches any window");
+        assert_eq!(
+            slots.memory_budgets(),
+            [Some(BUDGET)],
+            "{placement:?}: the configured budget reaches the backend on attach"
+        );
+        host.attach(
+            second_window.as_ref(),
+            second_address,
+            &second_config,
+            None,
+            None,
+        )
+        .expect("attaching a second window on an already-placed executor succeeds");
+        assert_eq!(
+            slots.memory_budgets(),
+            [Some(BUDGET), Some(SECOND_BUDGET)],
+            "{placement:?}: attaching a window with a new budget updates the already-placed executor"
+        );
+        host.set_memory_budget(None);
+        if matches!(placement, RasterPlacement::Threaded) {
+            // Wait for the raster thread to wake and drain the coalesced
+            // `SetMemoryBudget(None)` before detaching and retiring it.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while slots.memory_budgets().len() < 3 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            host.detach(second_address);
+            host.detach(first_address);
+        }
+        assert_eq!(
+            slots.memory_budgets(),
+            [Some(BUDGET), Some(SECOND_BUDGET), None],
+            "{placement:?}: clearing the budget forwards `None` to the backend"
+        );
+    }
+
+    #[cfg(all(
+        feature = "testing",
+        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+    ))]
+    {
+        let renderers = crate::app::runner::stand_in_renderer::StandInRenderers::default();
+        renderers.expect_window(window.id());
+        let mut host = RasterHost::new(
+            RasterFactory::StandIn(renderers.clone()),
+            RasterPlacement::Inline,
+        );
+        host.attach(window.as_ref(), address(), &config, None, None)
+            .expect("the stand-in backend attaches");
+        let stand_in = renderers
+            .of(window.id())
+            .expect("stand-in renderer is registered for the attached window");
+        assert_eq!(stand_in.memory_budget(), Some(BUDGET));
+    }
+
+    assert_eq!(SurfaceRequest::of(&config).memory_budget, Some(BUDGET));
 }

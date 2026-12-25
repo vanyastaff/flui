@@ -67,13 +67,13 @@ holds it for each crate as soon as that crate moves.
    waited on with a `CrossThreadCondvar`. Both are `#[repr(transparent)]` over
    `parking_lot::Mutex` and `parking_lot::Condvar`, with `#[inline]` methods: `new`, `lock`,
    `try_lock`, `get_mut` and `Default`; `CrossThreadMutexGuard::map` narrows a guard to a field
-   (`MappedCrossThreadMutexGuard`); `wait` takes the guard and blocks until notified; `wait_until` and `wait_while_until` take it and return
+   (`MappedCrossThreadMutexGuard`); `wait` takes the guard and blocks until notified; `wait_for`, `wait_until` and `wait_while_until` take it and return
    `WaitEnd::{Woken, TimedOut}`, and `notify_all` says how many it woke. A holder whose own
    thread may lock again (code it calls under the guard calls back in) uses
    `CrossThreadReentrantMutex`, over `parking_lot::ReentrantMutex`, whose guard gives `&T` only. `T: Send`
    is the least a crossing needs, so `CrossThreadMutex<Rc<_>>` does not compile. `const`
    assertions in `sync.rs` state the sizes equal to `parking_lot`'s. A method no site calls yet
-   (`into_inner`, `wait_for`, `notify_one`) comes with its first
+   (`into_inner`, `notify_one`) comes with its first
    caller.
 2. A site uses it only for one of ADR-0323 §2's crossings: the cross-thread half of a waker (a
    `RebuildHandle`'s inbox), a host pool's queue, a handle's shared state, a callback the

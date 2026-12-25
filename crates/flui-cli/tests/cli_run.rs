@@ -279,6 +279,12 @@ fn json_mode_streams_the_app_lifecycle_as_ndjson() {
     ] {
         assert!(names.contains(&expected), "missing {expected} in {names:?}");
     }
+    let last_log = names.iter().rposition(|name| *name == "run.app.log");
+    let exit_at = names.iter().position(|name| *name == "run.app.exit");
+    assert!(
+        last_log < exit_at,
+        "the app's last lines are forwarded before its exit: {names:?}"
+    );
     let logs: Vec<(&str, &str)> = events
         .iter()
         .filter(|e| e["event"] == "run.app.log")
@@ -307,6 +313,108 @@ fn json_mode_streams_the_app_lifecycle_as_ndjson() {
         .find(|e| e["event"] == "run.app.exit")
         .expect("exit event");
     assert_eq!(exit["code"], 0);
+
+    let human = run(&app).output().expect("CLI");
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let (printed, written) = (
+        String::from_utf8_lossy(&human.stdout),
+        String::from_utf8_lossy(&human.stderr),
+    );
+    assert!(
+        printed.contains("FLUI_ADMISSION_MARKER"),
+        "without `--json` the app's standard output is the run's: {printed}"
+    );
+    assert!(
+        written.contains("FLUI_STDERR_MARKER") && !written.contains("FLUI_ADMISSION_MARKER"),
+        "and its standard error the run's: {written}"
+    );
+}
+
+/// A supervisor ends the run with `SIGTERM`, which reaches the CLI alone: the app stops with it and
+/// the run reports that it was interrupted.
+#[cfg(unix)]
+#[test]
+fn a_terminated_run_stops_its_app() {
+    use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+    use std::io::BufRead as _;
+    use std::time::{Duration, Instant};
+
+    /// The run and its app, killed when the test ends on any path.
+    struct Session {
+        cli: std::process::Child,
+        app: Option<Pid>,
+    }
+    impl Drop for Session {
+        fn drop(&mut self) {
+            let _ = self.cli.kill();
+            let _ = self.cli.wait();
+            if let Some(app) = self.app {
+                let _ = kill_process(app, Signal::KILL);
+            }
+        }
+    }
+
+    let tmp = TempDir::new().expect("fixture");
+    let dependency = tmp.path().join("facade");
+    package(
+        &dependency,
+        "flui",
+        "[features]\nrelease-max-level-info = []\n",
+    );
+    std::fs::write(dependency.join("src/lib.rs"), "").expect("facade identity");
+    let app = tmp.path().join("app");
+    package(
+        &app,
+        "app",
+        "[workspace]\n[dependencies]\nflui = { path = \"../facade\" }\n",
+    );
+    std::fs::write(
+        app.join("src/main.rs"),
+        "use flui as _;\n\nfn main() {\n    println!(\"APP {}\", std::process::id());\n    std::thread::sleep(std::time::Duration::from_secs(600));\n}\n",
+    )
+    .expect("an app that stays up");
+
+    let cli = std::process::Command::new(assert_cmd::cargo::cargo_bin!("flui"))
+        .current_dir(&app)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_TARGET_DIR", app.join("target"))
+        .args(["--json", "run", "--release", "--device", "desktop"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("flui run");
+    let mut session = Session { cli, app: None };
+    let mut events = std::io::BufReader::new(session.cli.stdout.take().expect("piped"))
+        .lines()
+        .map(|line| {
+            let line = line.expect("a line of the run");
+            serde_json::from_str::<serde_json::Value>(&line).expect("an event")
+        });
+    let pid = events
+        .by_ref()
+        .find_map(|event| event["line"].as_str()?.strip_prefix("APP ")?.parse().ok())
+        .expect("the app says its process id");
+    let app = Pid::from_raw(pid).expect("a process id");
+    session.app = Some(app);
+
+    kill_process(Pid::from_child(&session.cli), Signal::TERM).expect("terminate the run");
+
+    let stop = events
+        .find(|event| event["event"] == "run.stop")
+        .expect("the run reports its end");
+    assert_eq!(stop["interrupted"], true);
+    assert_eq!(session.cli.wait().expect("flui run").code(), Some(130));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while test_kill_process(app).is_ok() {
+        assert!(Instant::now() < deadline, "the app outlived its run");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.app = None;
 }
 
 /// A restart rebuilds beside the running application and replaces it only
@@ -362,7 +470,7 @@ fn serve_agent() {
             if lines.next().is_none() {
                 continue;
             }
-            let _ = writeln!(out, "{{\"hello\":{{\"protocol\":\"PROTOCOL\"}}}}");
+            let _ = writeln!(out, "{{\"hello\":{{\"protocol\":\"PROTOCOL\",\"epoch\":\"0000001\",\"capabilities\":{{\"paths\":[],\"pointers\":[],\"captures\":[],\"methods\":[\"window.list\",\"overlay.show_build_status\"]}}}}}}");
             for line in lines {
                 let id = line
                     .split("\"id\":")
@@ -657,7 +765,7 @@ fn a_workspace_application_refuses_a_floor_flui_cannot_honour() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.success()
             || !stderr
-                .contains("[platforms.ios] min = \"12.0\" is below FLUI's floor for ios, 13.0")
+                .contains("[platforms.ios] min = \"12.0\" is below FLUI's floor for ios, 15.0")
         {
             failures.push(format!(
                 "{} {extra:?}: {:?}: {stderr}",

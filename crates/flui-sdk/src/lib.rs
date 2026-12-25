@@ -354,7 +354,9 @@ pub mod interaction {
 pub mod painting {
     pub use flui_painting::Alignment;
     pub use flui_painting::AlignmentDirectional;
+    pub use flui_painting::AlignmentGeometry;
     pub use flui_painting::BlurSigma;
+    pub use flui_painting::BoxShadowSide;
     pub use flui_painting::Canvas;
     pub use flui_painting::DrawOp;
     pub use flui_painting::LiveValue;
@@ -380,6 +382,7 @@ pub mod rendering {
     pub use flui_rendering::delegates::MultiChildLayoutContext;
     pub use flui_rendering::delegates::MultiChildLayoutDelegate;
     pub use flui_rendering::delegates::SingleChildLayoutDelegate;
+    pub use flui_rendering::layout;
     pub use flui_rendering::parent_data::TableCellVerticalAlignment;
     pub use flui_rendering::protocol::BoxProtocol;
     pub use flui_rendering::traits::{Motion, PaintTransform};
@@ -397,7 +400,7 @@ pub mod rendering {
         pub use flui_objects::MainAxisSize;
         pub use flui_objects::StackFit;
         pub use flui_objects::TrackSize;
-        pub use flui_objects::{PathClipConfiguration, RenderPhysicalShape, TranslationFraction};
+        pub use flui_objects::{RenderPhysicalModel, SurfaceOutline, TranslationFraction};
     }
 }
 
@@ -452,6 +455,10 @@ pub mod hooks {
     pub use flui_layer::LayerTree;
     pub use flui_layer::Scene;
     pub use flui_layer::SceneError;
+    pub use flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND;
+    pub use flui_rendering::pipeline::PaintPanic;
+    pub use flui_rendering::pipeline::PaintPanicSite;
+    pub use flui_rendering::pipeline::TakenPaintPanics;
     pub use flui_rendering::pipeline::TextContextHandle;
     pub use plugin_pipeline::PluginFrameError;
     pub use plugin_pipeline::PluginPipeline;

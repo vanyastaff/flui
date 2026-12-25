@@ -6,6 +6,8 @@
 //! - [`Controls`], the gallery: a button and its count, a switch, a text field and a pad that
 //!   takes any pointer;
 //! - [`Notes`]: a note field and its length, for keys, chords, text and composition;
+//! - [`Keys`]: a button, a list of rows and a button after it, for the tour made with the keys
+//!   alone;
 //! - [`Roles`]: one node of each role of the Windows lane's role table, for the projection;
 //! - [`Insets`]: a marker inside a `SafeArea` and one outside it, and the safe-area padding the
 //!   app reads, for the safe-area scenario.
@@ -14,76 +16,17 @@ use flui_foundation::geometry::EdgeInsets;
 use flui_view::environment::MediaQuery;
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
-use flui_widgets::prelude::HitTestBehavior;
 use flui_widgets::{
-    Column, Listener, RawButton, RawTextField, SafeArea, Semantics, SizedBox, Stack, Text,
+    Column, ListView, RawButton, RawTextField, SafeArea, Semantics, SizedBox, Stack, Text,
     TextEditingController,
 };
 
 use flui_driver::lane::windows::roles::ROLES;
 
-/// The gallery: see the [module docs](self).
-#[derive(Clone, StatefulView)]
-pub struct Controls;
+#[path = "apps/controls.rs"]
+mod controls;
 
-pub struct ControlsState {
-    likes: Signal<u32>,
-    subscribed: Signal<bool>,
-    presses: Signal<u32>,
-    comment: TextEditingController,
-}
-
-impl StatefulView for Controls {
-    type State = ControlsState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        ControlsState {
-            likes: ctx.signal(0),
-            subscribed: ctx.signal(false),
-            presses: ctx.signal(0),
-            comment: TextEditingController::new(),
-        }
-    }
-}
-
-impl ViewState<Controls> for ControlsState {
-    fn build(&self, _view: &Controls, ctx: &dyn BuildContext) -> impl IntoView {
-        let likes = self.likes;
-        let subscribed = self.subscribed;
-        let presses = self.presses;
-        let on = subscribed.get(ctx);
-        Column::new((
-            Text::new("Gallery"),
-            RawButton::new(Text::new("Like"))
-                .identifier("like")
-                .on_pressed(move |ctx| likes.update(ctx, |n| *n += 1)),
-            Semantics::new()
-                .identifier("likes")
-                .label(format!("Likes: {}", likes.get(ctx))),
-            Semantics::new()
-                .identifier("subscribe")
-                .label("Subscribe")
-                .switch(on)
-                .on_click(move |ctx| subscribed.update(ctx, |on| *on = !*on))
-                .child(
-                    Listener::new()
-                        .behavior(HitTestBehavior::Opaque)
-                        .on_pointer_up(move |ctx, _| subscribed.update(ctx, |on| *on = !*on))
-                        .child(SizedBox::new(160.0, 40.0)),
-                ),
-            RawTextField::new(self.comment.clone()).identifier("comment"),
-            Semantics::new()
-                .identifier("pad")
-                .label(format!("Pad: {}", presses.get(ctx)))
-                .child(
-                    Listener::new()
-                        .behavior(HitTestBehavior::Opaque)
-                        .on_pointer_down(move |ctx, _| presses.update(ctx, |n| *n += 1))
-                        .child(SizedBox::new(240.0, 120.0)),
-                ),
-        ))
-    }
-}
+pub use controls::Controls;
 
 /// The note field and its length: see the [module docs](self).
 #[derive(Clone, StatefulView)]
@@ -116,6 +59,64 @@ impl ViewState<Notes> for NotesState {
             Semantics::new()
                 .identifier("length")
                 .label(format!("Length: {}", length.get(ctx))),
+        ))
+    }
+}
+
+/// How many rows the list of [`Keys`] has: more than the window shows, so the last is built
+/// only once the keys reach it.
+pub const KEY_ROWS: usize = 40;
+
+/// A button, a list of rows that is one stop of the Tab order, and a button after it; `chosen`
+/// says how many times a row was activated, and which was last.
+#[derive(Clone, StatefulView)]
+pub struct Keys;
+
+pub struct KeysState {
+    chosen: Signal<(u32, usize)>,
+}
+
+impl StatefulView for Keys {
+    type State = KeysState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        KeysState {
+            chosen: ctx.signal((0, 0)),
+        }
+    }
+}
+
+impl ViewState<Keys> for KeysState {
+    fn build(&self, _view: &Keys, ctx: &dyn BuildContext) -> impl IntoView {
+        let chosen = self.chosen;
+        let (times, last) = chosen.get(ctx);
+        Column::new((
+            RawButton::new(Text::new("Before"))
+                .identifier("before")
+                .on_pressed(|_| {})
+                .boxed(),
+            Semantics::new()
+                .identifier("chosen")
+                .label(format!("Row {last} chosen, {times} in all"))
+                .boxed(),
+            SizedBox::height(320.0)
+                .child(
+                    ListView::builder(KEY_ROWS, 40.0, move |index| {
+                        let row = RawButton::new(Text::new(format!("Row {index}")))
+                            .identifier(format!("row-{index}"))
+                            .on_pressed(move |ctx| {
+                                chosen.update(ctx, |chosen| *chosen = (chosen.0 + 1, index))
+                            });
+                        (index < KEY_ROWS).then(|| row.boxed())
+                    })
+                    .focusable(true)
+                    .semantics_label("Rows"),
+                )
+                .boxed(),
+            RawButton::new(Text::new("After"))
+                .identifier("after")
+                .on_pressed(|_| {})
+                .boxed(),
         ))
     }
 }

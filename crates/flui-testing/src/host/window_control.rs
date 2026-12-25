@@ -50,31 +50,35 @@ impl flui_platform::WindowControl for HeadlessWindowControl {
     /// Counted as the window's observation, and queued for the host's next
     /// turn, which asks the window's guard and closes it (a window already
     /// gone has nothing left to close), as a runner's window queue does.
-    fn request_close(&self) {
+    fn request_close(&self, asker: flui_platform::CloseAsker) {
         self.window.chrome.borrow_mut().close_requests += 1;
         if !self.window.is_closed() {
-            self.close_asks.borrow_mut().push(self.presentation);
+            self.close_asks
+                .borrow_mut()
+                .push((self.presentation, asker));
         }
     }
 }
 
 /// Attach the host's control of `window` to `presentation`, before its root
-/// widget is attached.
+/// widget is attached, and return the handle its widgets reach.
 pub(super) fn install_window_control(
     ui_runtime: &UiRuntime,
     presentation: PresentationId,
     window: &Rc<HeadlessWindow>,
     close_asks: &CloseAsks,
-) {
+) -> flui_view::WindowHandle {
     let source = flui_view::__runtime::WindowSource::new(HeadlessWindowControl {
         window: Rc::clone(window),
         presentation,
         close_asks: Rc::clone(close_asks),
     });
+    let handle = source.handle();
     assert!(
         ui_runtime.install_window(presentation, source),
         "BUG: the window's presentation was just installed"
     );
+    handle
 }
 
 /// Register `presentation`, drawn in `window`, with `router`: its close guard

@@ -264,7 +264,7 @@ fn resolved_wasm_bindgen_version(root: &Path) -> BuildResult<Option<String>> {
             WASM_TARGET.to_string(),
         ])
         .exec()
-        .map_err(|error| BuildError::Other(format!("cargo metadata: {error}")))?;
+        .map_err(cargo::metadata_failed)?;
     Ok(metadata
         .packages
         .iter()

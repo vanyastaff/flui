@@ -75,7 +75,7 @@ impl Header {
 }
 
 /// The clipped sliver: a box [`CONTENT`] long labelled `Clipped`, filled, so that whatever part
-/// of it a clip shows is drawn: a paint leaves out a clip that shows nothing (ADR-0411).
+/// of it a clip shows is drawn: a paint leaves out a clip that shows nothing (ADR-0490).
 fn content() -> BoxedView {
     SliverToBoxAdapter::new()
         .child(

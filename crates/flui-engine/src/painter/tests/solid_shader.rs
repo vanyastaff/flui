@@ -104,7 +104,7 @@ fn render(draw: impl FnOnce(&mut FramePainter)) -> Vec<u8> {
         READBACK_FORMAT,
         (SIZE, SIZE),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,

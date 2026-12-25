@@ -10,7 +10,10 @@
 use std::num::NonZeroU64;
 use std::thread::ThreadId;
 
-use flui_sdk::foundation::{PresentationId, RasterCounters, UiRuntimeId};
+use flui_sdk::foundation::geometry::{Point, Rect};
+use flui_sdk::foundation::{
+    LayerFault, LeftOut, MemoryHolderKind, PhaseTime, PresentationId, RasterCounters, UiRuntimeId,
+};
 use tracing::field::{Field, Visit};
 use tracing::{Level, Metadata};
 use web_time::Duration;
@@ -242,6 +245,11 @@ pub(super) struct TelemetryFields {
     gpu_us: Option<u64>,
     has_raster: bool,
     raster: RasterCounters,
+    first_left_out_kind: Option<LayerFault>,
+    first_left_out_x: Option<i32>,
+    first_left_out_y: Option<i32>,
+    first_left_out_width: Option<i32>,
+    first_left_out_height: Option<i32>,
 }
 
 /// What a telemetry event says, once its ids are known to be valid.
@@ -269,6 +277,22 @@ impl TelemetryFields {
         let runtime = UiRuntimeId::from_u64(self.runtime?)?;
         let presentation = PresentationId::from_u64(self.presentation?)?;
         let number = NonZeroU64::new(self.frame_id?)?;
+        let mut raster = self.raster;
+        if let (Some(kind), Some(x), Some(y), Some(width), Some(height)) = (
+            self.first_left_out_kind,
+            self.first_left_out_x,
+            self.first_left_out_y,
+            self.first_left_out_width,
+            self.first_left_out_height,
+        ) {
+            raster.first_left_out = Some(LeftOut::new(
+                kind,
+                Rect::from_min_max(
+                    Point::new(x, y),
+                    Point::new(x.saturating_add(width), y.saturating_add(height)),
+                ),
+            ));
+        }
         match self.kind? {
             TelemetryKind::Frame => Some(Telemetry::Frame(ProducedFrame {
                 runtime,
@@ -287,7 +311,7 @@ impl TelemetryFields {
                 input_latency_max: Duration::from_micros(self.input_latency_max_us?),
                 inputs_overflowed: self.inputs_overflowed?,
                 gpu_time: None,
-                raster: self.has_raster.then_some(self.raster),
+                raster: self.has_raster.then_some(raster),
             })),
             TelemetryKind::GpuTime => Some(Telemetry::GpuTime {
                 runtime,
@@ -297,6 +321,14 @@ impl TelemetryFields {
             }),
         }
     }
+}
+
+/// The memory holder a `memory_<holder>_bytes` field names.
+fn memory_holder_of(field: &str) -> Option<MemoryHolderKind> {
+    let name = field.strip_prefix("memory_")?.strip_suffix("_bytes")?;
+    MemoryHolderKind::ALL
+        .into_iter()
+        .find(|kind| kind.name() == name)
 }
 
 impl Visit for TelemetryFields {
@@ -338,13 +370,65 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.recording_cache_evictions = value;
             }
-            "recording_cache_bytes" => {
+            "memory_pinned_bytes" => {
                 self.has_raster = true;
-                self.raster.recording_cache_bytes = value;
+                self.raster.memory.pinned = value;
+            }
+            "memory_cache_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.cache = value;
+            }
+            "memory_transient_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.transient = value;
+            }
+            "memory_retained_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.retained = value;
+            }
+            "memory_budget_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.budget = value;
+            }
+            "memory_overrun_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.overrun = value;
             }
             "pipeline_builds" => {
                 self.has_raster = true;
                 self.raster.pipeline_builds = u32::try_from(value).unwrap_or(u32::MAX);
+            }
+            "ktx2_levels_decoded" => {
+                self.has_raster = true;
+                self.raster.ktx2_levels_decoded = value;
+            }
+            "ktx2_images_refused" => {
+                self.has_raster = true;
+                self.raster.ktx2_images_refused = value;
+            }
+            "chunks_left_out" => {
+                self.has_raster = true;
+                self.raster.chunks_left_out = value;
+            }
+            "color_glyphs_unplaced" => {
+                self.has_raster = true;
+                self.raster.color_glyphs_unplaced = value;
+            }
+            "svg_glyphs_drawn_as_fallback" => {
+                self.has_raster = true;
+                self.raster.svg_glyphs_drawn_as_fallback = value;
+            }
+            "dashed_strokes_drawn_solid" => {
+                self.has_raster = true;
+                self.raster.dashed_strokes_drawn_solid = value;
+            }
+            "scene3d_viewports_clamped" => {
+                self.has_raster = true;
+                self.raster.scene3d_viewports_clamped = value;
+            }
+            "shader_images_missing" => {
+                self.has_raster = true;
+                self.raster.shader_images_missing = value;
             }
             "glyph_atlas_occupancy_permille" => {
                 self.has_raster = true;
@@ -363,6 +447,22 @@ impl Visit for TelemetryFields {
             "raster_cpu_us" => {
                 self.has_raster = true;
                 self.raster.raster_cpu_us = value;
+            }
+            "raster_plan_us" | "raster_record_us" | "raster_lower_us" | "raster_replay_us"
+            | "raster_blit_us" | "raster_overlay_us" | "raster_submit_us" | "raster_present_us" => {
+                self.has_raster = true;
+                let phases = &mut self.raster.phases;
+                let step = match field.name() {
+                    "raster_plan_us" => &mut phases.plan,
+                    "raster_record_us" => &mut phases.record,
+                    "raster_lower_us" => &mut phases.lower,
+                    "raster_replay_us" => &mut phases.replay,
+                    "raster_blit_us" => &mut phases.blit,
+                    "raster_overlay_us" => &mut phases.overlay,
+                    "raster_submit_us" => &mut phases.submit,
+                    _ => &mut phases.present,
+                };
+                *step = PhaseTime::Micros(value);
             }
             "render_passes" => {
                 self.has_raster = true;
@@ -388,6 +488,64 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.gpu.clip_masks = value;
             }
+            "multisample_passes" => {
+                self.has_raster = true;
+                self.raster.gpu.multisample_passes = value;
+            }
+            "sample_downgrades" => {
+                self.has_raster = true;
+                self.raster.gpu.sample_downgrades = value;
+            }
+            "texture_creations" => {
+                self.has_raster = true;
+                self.raster.gpu.texture_creations = value;
+            }
+            "bind_group_creations" => {
+                self.has_raster = true;
+                self.raster.gpu.bind_group_creations = value;
+            }
+            "uploaded_bytes" => {
+                self.has_raster = true;
+                self.raster.gpu.uploaded_bytes = value;
+            }
+            "copied_bytes" => {
+                self.has_raster = true;
+                self.raster.gpu.copied_bytes = value;
+            }
+            "resolved_bytes" => {
+                self.has_raster = true;
+                self.raster.gpu.resolved_bytes = value;
+            }
+            other => {
+                if let Some(kind) = memory_holder_of(other) {
+                    self.has_raster = true;
+                    self.raster.memory = self.raster.memory.with_holder(kind, value);
+                }
+            }
+        }
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        let Ok(coord) = i32::try_from(value) else {
+            return;
+        };
+        match field.name() {
+            "first_left_out_x" => {
+                self.has_raster = true;
+                self.first_left_out_x = Some(coord);
+            }
+            "first_left_out_y" => {
+                self.has_raster = true;
+                self.first_left_out_y = Some(coord);
+            }
+            "first_left_out_width" => {
+                self.has_raster = true;
+                self.first_left_out_width = Some(coord);
+            }
+            "first_left_out_height" => {
+                self.has_raster = true;
+                self.first_left_out_height = Some(coord);
+            }
             _ => {}
         }
     }
@@ -408,6 +566,12 @@ impl Visit for TelemetryFields {
                 };
             }
             "present_outcome" => self.outcome = Some(FrameOutcome::parse(value)),
+            "first_left_out_kind" => {
+                if let Some(kind) = LayerFault::from_name(value) {
+                    self.has_raster = true;
+                    self.first_left_out_kind = Some(kind);
+                }
+            }
             _ => {}
         }
     }

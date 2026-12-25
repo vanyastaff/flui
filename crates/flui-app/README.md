@@ -50,10 +50,10 @@ AppRuntime (loop-scoped composition root)
   bootstrap/shutdown (ADR-0035).
 - **Frame loop** — on-demand rendering: a frame runs only when the tree is
   dirty or the scheduler has pending work; physical pacing between frames
-  comes from the platform's pacing signal — the blocking Fifo present on
-  X11 and Win32, the compositor's frame callback on Wayland (ADR-0356), the
-  display-pass cadence on native AppKit (ADR-0353) — not
-  from the scheduler itself — `UpdateScheduler` makes no refresh-rate
+  comes from the platform's pacing signal: what the display took of the window's swap
+  chain on X11 and Win32 (ADR-0495, ADR-0514), the compositor's frame callback on Wayland (ADR-0356), the
+  display-pass cadence on native AppKit (ADR-0353), and not
+  from the scheduler itself: `UpdateScheduler` makes no refresh-rate
   assumption of its own.
 - **Platform hosts** (`app/runner/`) — the desktop (Win32, AppKit, X11 and Wayland
   through flui-native and wgpu), Android, iOS and web run loops, each handing
@@ -74,15 +74,13 @@ UI runtime-owned now — `AppBinding` is deleted, not slimmed, and no test needs
 serialization guard against shared binding state any more (each test
 constructs its own independent UI runtime). `AppRuntime` now hosts any number of
 `UiRuntimeId`-keyed UI runtimes, and each `UiRuntime` owns an insertion-ordered
-presentation forest. Under the unstable `unstable-windows` feature,
-`WindowPolicy::Isolated` installs a new UI runtime for a
-secondary window; `WindowPolicy::Shared` installs another presentation in
-the first hosted UI runtime. The remaining hosting gap is content and rendering:
-`open_secondary_window` mounts no root widget, constructs no GPU renderer, and
-registers no frame callback for the new window. Production multi-presentation
-rendering therefore still needs per-window frame pumps, constraints, sinks,
-and submit routing, plus root attachment to a non-primary presentation; that
-work remains open. Logical scheduling (`UpdateScheduler`), physical
+presentation forest. A window beyond the first is opened through
+`flui_view::Windows` (ADR-0446), which `LifecycleContext::windows`, `on_ready` and
+`on_open_files` hand out: it mounts its root in a UI runtime of its own with its
+own renderer slot, and the `OpenWindow` it returns owns the window. A UI runtime
+still draws one presentation: a runtime that draws several needs
+per-presentation frame pumps, constraints, sinks, and submit routing, which
+remain open. Logical scheduling (`UpdateScheduler`), physical
 pacing, and raster scheduling also remain split.
 Gesture state is UI runtime-owned but intentionally models one presentation
 per UI runtime until that second real presentation consumer exists.

@@ -2,12 +2,26 @@
 //! clock's arithmetic, the pointer packets copied into readings, and the
 //! mouse buttons' codes.
 
+/// A window's clock anchored at `uptime_ms` and `epoch_ns` instead of now.
+#[cfg(test)]
+fn message_clock(
+    uptime_ms: u64,
+    counter: Option<crate::input::assembly::CounterAnchor>,
+    epoch_ns: u64,
+) -> super::MessageClock {
+    super::MessageClock::over(crate::input::assembly::NativeClock::new(
+        flui_platform::EventTime::from_nanos(epoch_ns),
+        std::time::Duration::from_millis(uptime_ms),
+        counter,
+    ))
+}
+
 // Native queue clocks cannot be advanced through a consumer API. These rows
 // pin the wrapping/rebasing arithmetic used by the actual Win32 producer;
 // queued dispatch itself is covered through a live public window contract.
 #[cfg(test)]
 mod message_clock_contract {
-    use super::super::MessageClock;
+    use super::message_clock;
 
     #[test]
     fn message_clock_preserves_wrapping_samples_and_window_epochs() {
@@ -62,15 +76,15 @@ mod message_clock_contract {
                 [101_000_000, 102_000_000],
             ),
         ] {
-            let clock = MessageClock::anchored(anchor_tick, None, anchor_ns);
+            let clock = message_clock(anchor_tick, None, anchor_ns);
             assert_eq!(
                 samples.map(|tick| clock.stamp_at(tick, now)),
                 expected,
                 "{name}"
             );
         }
-        let first = MessageClock::anchored(100, None, 1_000_000);
-        let second = MessageClock::anchored(120, None, 21_000_000);
+        let first = message_clock(100, None, 1_000_000);
+        let second = message_clock(120, None, 21_000_000);
         assert_eq!(
             first.stamp_at(150, 200),
             second.stamp_at(150, 200),
@@ -87,7 +101,7 @@ mod message_clock_contract {
         use flui_platform::input::pointer::{
             CancelReason, PointerCancel, PointerEvent, PointerId, PointerKind, PointerSource,
         };
-        let clock = MessageClock::anchored(100, None, 1_000_000);
+        let clock = message_clock(100, None, 1_000_000);
         let precise = PointerEvent::Cancel(PointerCancel::new(
             PointerSource::new(
                 PointerId::new(std::num::NonZeroU64::MIN),
@@ -106,7 +120,12 @@ mod message_clock_contract {
 }
 #[cfg(test)]
 mod native_pointer_contracts {
+    use super::super::pointer::{
+        HimetricMap, Moment, PointerPacket, assemble_history, pointer_reading,
+    };
     use super::super::*;
+    use super::message_clock;
+    use crate::input::assembly::{MoveBatch, NativeContact};
     use flui_platform::input::pointer::{PointerEvent, PointerRole, PointerSample, Pressure};
 
     /// Two device pixels per logical pixel.
@@ -115,11 +134,12 @@ mod native_pointer_contracts {
         None => panic!("BUG: 2 is a ratio a screen can have"),
     };
     use windows::Win32::{
-        Foundation::HANDLE,
+        Foundation::{HANDLE, RECT},
         UI::{
             Input::Pointer::{
                 POINTER_CHANGE_FIRSTBUTTON_DOWN, POINTER_FLAG_DOWN, POINTER_FLAG_FIRSTBUTTON,
                 POINTER_FLAG_INCONTACT, POINTER_FLAG_PRIMARY, POINTER_FLAG_UP, POINTER_FLAGS,
+                POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
             },
             WindowsAndMessaging::{
                 PEN_FLAG_ERASER, PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PEN_MASK_TILT_X,
@@ -141,7 +161,7 @@ mod native_pointer_contracts {
     }
 
     fn registry() -> ContactRegistry {
-        ContactRegistry::new(MessageClock::anchored(0, None, 0).native())
+        ContactRegistry::new(message_clock(0, None, 0).native())
             .with_reserved_contact(MOUSE_CONTACT)
     }
 
@@ -154,12 +174,15 @@ mod native_pointer_contracts {
     ) -> Vec<PointerEvent> {
         assemble_history(
             registry,
-            packets,
+            &mut MoveBatch::new(),
+            packets.iter().copied(),
             message,
-            POINT { x: -100, y: -200 },
-            TWO,
-            0,
-            KeyboardModifiers::NONE,
+            Moment {
+                client_offset: POINT { x: -100, y: -200 },
+                scale: TWO,
+                now_ms: 0,
+                modifiers: KeyboardModifiers::NONE,
+            },
         )
         .into_iter()
         .filter_map(|input| input.as_pointer().cloned())
@@ -181,7 +204,7 @@ mod native_pointer_contracts {
     }
 
     fn native_raw_position_and_identity_survive() {
-        let (pointer, sample) = sampled(PointerPacket::Pointer(info()));
+        let (pointer, sample) = sampled(PointerPacket::Plain(info()));
         assert_eq!(
             sample.position.get(),
             flui_foundation::geometry::Point::new(10.0, 10.0)
@@ -192,7 +215,7 @@ mod native_pointer_contracts {
         let mut secondary = info();
         secondary.pointerFlags = POINTER_FLAGS::default();
         secondary.sourceDevice = HANDLE::default();
-        let (pointer, _) = sampled(PointerPacket::Pointer(secondary));
+        let (pointer, _) = sampled(PointerPacket::Plain(secondary));
         assert_eq!(pointer.role, PointerRole::Additional);
         assert_eq!(
             pointer.device, None,
@@ -388,10 +411,12 @@ mod native_pointer_contracts {
         let reading = pointer_reading(
             packet,
             WM_POINTERUPDATE,
-            POINT::default(),
-            DevicePixelRatio::ONE,
-            0,
-            KeyboardModifiers::NONE,
+            Moment {
+                client_offset: POINT::default(),
+                scale: DevicePixelRatio::ONE,
+                now_ms: 0,
+                modifiers: KeyboardModifiers::NONE,
+            },
         );
         assert!(decode(&mut registry(), &reading).is_err());
         let (_, sample) = sampled(pen(POINTER_PEN_INFO {
@@ -465,7 +490,7 @@ mod native_pointer_contracts {
 
     fn enter_after_native_down_is_not_another_button_press() {
         let mut registry = registry();
-        let native = PointerPacket::Pointer(POINTER_INFO {
+        let native = PointerPacket::Plain(POINTER_INFO {
             pointerFlags: POINTER_FLAG_DOWN | POINTER_FLAG_FIRSTBUTTON | POINTER_FLAG_INCONTACT,
             ButtonChangeType: POINTER_CHANGE_FIRSTBUTTON_DOWN,
             ..info()
@@ -485,7 +510,7 @@ mod native_pointer_contracts {
 
     fn native_enter_before_down_preserves_first_contact_admission() {
         let mut registry = registry();
-        let native = PointerPacket::Pointer(POINTER_INFO {
+        let native = PointerPacket::Plain(POINTER_INFO {
             pointerFlags: POINTER_FLAG_DOWN | POINTER_FLAG_FIRSTBUTTON | POINTER_FLAG_INCONTACT,
             ButtonChangeType: POINTER_CHANGE_FIRSTBUTTON_DOWN,
             ..info()
@@ -507,7 +532,7 @@ mod native_pointer_contracts {
 
     /// 100 ns counter ticks anchored at uptime 5000 ms and epoch 1 s.
     fn performance_clock() -> MessageClock {
-        MessageClock::anchored(
+        message_clock(
             5_000,
             Some(CounterAnchor {
                 count: QpcTicks(1_000_000),
@@ -541,12 +566,15 @@ mod native_pointer_contracts {
         let start = timed_touch(5_016, 1_160_000, 130);
         assemble_history(
             &mut registry,
-            &[start],
+            &mut MoveBatch::new(),
+            [start],
             WM_POINTERDOWN,
-            POINT { x: -100, y: -200 },
-            TWO,
-            5_020,
-            KeyboardModifiers::NONE,
+            Moment {
+                client_offset: POINT { x: -100, y: -200 },
+                scale: TWO,
+                now_ms: 5_020,
+                modifiers: KeyboardModifiers::NONE,
+            },
         );
         let burst = [
             timed_touch(5_016, 1_285_001, 160),
@@ -556,12 +584,15 @@ mod native_pointer_contracts {
         ];
         let events = assemble_history(
             &mut registry,
-            &burst,
+            &mut MoveBatch::new(),
+            burst,
             WM_POINTERUPDATE,
-            POINT { x: -100, y: -200 },
-            TWO,
-            5_020,
-            KeyboardModifiers::NONE,
+            Moment {
+                client_offset: POINT { x: -100, y: -200 },
+                scale: TWO,
+                now_ms: 5_020,
+                modifiers: KeyboardModifiers::NONE,
+            },
         );
         match events.as_slice() {
             [PlatformInput::Pointer(PointerEvent::Move(movement))] => movement.clone(),
@@ -605,12 +636,15 @@ mod native_pointer_contracts {
         let mut registry = ContactRegistry::new(clock.native());
         let events = assemble_history(
             &mut registry,
-            &[packet],
+            &mut MoveBatch::new(),
+            [packet],
             WM_POINTERDOWN,
-            POINT::default(),
-            DevicePixelRatio::ONE,
-            5_020,
-            KeyboardModifiers::NONE,
+            Moment {
+                client_offset: POINT::default(),
+                scale: DevicePixelRatio::ONE,
+                now_ms: 5_020,
+                modifiers: KeyboardModifiers::NONE,
+            },
         );
         events
             .iter()
@@ -626,7 +660,7 @@ mod native_pointer_contracts {
     }
 
     fn reading_without_counter_anchor_uses_system_tick() {
-        let clock = MessageClock::anchored(5_000, None, 1_000_000_000);
+        let clock = message_clock(5_000, None, 1_000_000_000);
         assert_eq!(reading_time(&clock, 1_160_000), 1_016_000_000);
     }
 
@@ -688,6 +722,33 @@ mod mouse_button_codes {
                 (vk.0, mk.0),
                 "{:?}",
                 codes.button
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod key_message {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+
+    use super::super::KeyMessage;
+
+    /// A key a program sends by its virtual key alone is the key the layout has it
+    /// on; one sent with a scancode is that key, whatever the virtual key says.
+    #[test]
+    fn a_key_sent_without_a_scancode_is_where_the_layout_has_it() {
+        const EXTENDED: isize = 1 << 24;
+        for (vk, lparam, scan_code, extended) in [
+            (0x0D, 0, 0x1C, false),
+            (0x1B, 0, 0x01, false),
+            (0x27, EXTENDED, 0x4D, true),
+            (0x41, 0x10 << 16, 0x10, false),
+        ] {
+            let key = KeyMessage::new(WPARAM(vk), LPARAM(lparam));
+            assert_eq!(
+                (key.scan_code, key.extended),
+                (scan_code, extended),
+                "virtual key {vk:#x}"
             );
         }
     }

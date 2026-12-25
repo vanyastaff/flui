@@ -287,42 +287,57 @@ impl FloatingHeaderState {
         }
     }
 
-    /// The effective scroll offset of a layout under `constraints` of a header that hides at
-    /// `hidden_at`: reads a snap's new value, then applies the scroll since the last layout.
-    pub(crate) fn advance(&mut self, constraints: &SliverConstraints, hidden_at: f64) -> f64 {
-        if let Some(animation) = self.animation.as_ref() {
-            let value = self.float_tween.transform(animation.value());
-            if self.last_synced_animation_value != Some(value) {
-                self.effective_scroll_offset = Some(value);
-                self.last_synced_animation_value = Some(value);
-            }
-        }
+    /// The step a layout under `constraints` of a header that hides at `hidden_at` takes: a snap's
+    /// new value, then the scroll since the last layout. It changes nothing: a layout refused
+    /// below, because its child's text is still being prepared, takes the same step again.
+    pub(crate) fn step(&self, constraints: &SliverConstraints, hidden_at: f64) -> FloatStep {
         let scroll_offset = constraints.scroll_offset;
+        let snapped = self
+            .animation
+            .as_ref()
+            .map(|animation| self.float_tween.transform(animation.value()));
+        let before = match snapped {
+            Some(value) if self.last_synced_animation_value != snapped => Some(value),
+            _ => self.effective_scroll_offset,
+        }
+        .unwrap_or(0.0);
         let effective = match self.last_actual_scroll_offset {
-            Some(last_actual)
-                if scroll_offset < last_actual
-                    || self.effective_scroll_offset.unwrap_or(0.0) < hidden_at =>
-            {
-                let mut delta = last_actual - scroll_offset;
-                let mut effective = self.effective_scroll_offset.unwrap_or(0.0);
+            Some(last_actual) if scroll_offset < last_actual || before < hidden_at => {
+                let delta = last_actual - scroll_offset;
                 let reveals = constraints.user_scroll_direction == ScrollDirection::Forward
                     || self.last_started_scroll_direction == Some(ScrollDirection::Forward);
-                if reveals {
-                    effective = effective.min(hidden_at);
+                let (from, back) = if reveals {
+                    (before.min(hidden_at), delta)
                 } else {
                     // A scroll toward the start that is not a reveal is noise: only hiding moves.
-                    delta = delta.min(0.0);
-                }
-                (effective - delta).clamp(0.0, scroll_offset)
+                    (before, delta.min(0.0))
+                };
+                (from - back).clamp(0.0, scroll_offset)
             }
             _ => scroll_offset,
         };
-        self.effective_scroll_offset = Some(effective);
-        effective
+        FloatStep {
+            effective,
+            scroll_offset,
+            snapped,
+        }
     }
 
-    /// Records the real scroll offset of a layout that completed.
-    pub(crate) fn finish_layout(&mut self, scroll_offset: f64) {
-        self.last_actual_scroll_offset = Some(scroll_offset);
+    /// Takes the step of a layout that completed.
+    pub(crate) fn commit(&mut self, step: FloatStep) {
+        self.effective_scroll_offset = Some(step.effective);
+        self.last_actual_scroll_offset = Some(step.scroll_offset);
+        self.last_synced_animation_value = step.snapped.or(self.last_synced_animation_value);
     }
+}
+
+/// Where one layout moves a floating header. Dropped uncommitted, the header has not moved.
+#[derive(Clone, Copy, Debug)]
+#[must_use = "a step moves the header only once it is committed"]
+pub(crate) struct FloatStep {
+    /// The effective scroll offset of the layout that computed it.
+    pub(crate) effective: f64,
+    scroll_offset: f64,
+    /// The snap's value the step read.
+    snapped: Option<f64>,
 }

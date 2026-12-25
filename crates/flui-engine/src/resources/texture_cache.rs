@@ -2,40 +2,110 @@
 //! the image's pixel allocation ([`TextureKey`]), so an image drawn again is
 //! not uploaded again.
 //!
-//! Small uncompressed non-mipmapped images (`<= 256x256`) pack into a
-//! multi-page dynamic `etagere::AtlasAllocator` (`atlas_pages`) with individual
-//! slot deallocation on eviction. Mipmapped images generate their mip pyramid
-//! on the GPU via [`GpuMipmapGenerator`], and `KTX 2.0` images upload native
-//! `BC1`/`BC3`/`BC5`/`BC7`/`ETC2`/`ASTC 4x4` blocks directly to VRAM when the
-//! device advertises the corresponding compression feature, falling back to
-//! decoded `RGBA8` mips otherwise.
+//! Small uncompressed RGBA8 images (`<= 256x256`) pack into pages of a dynamic
+//! `etagere::AtlasAllocator` (`atlas_pages`) with individual slot deallocation
+//! on eviction: the images drawn at `FilterQuality::None` and `Low` into pages of
+//! one level, those drawn at `Medium` and `High` into pages of five
+//! ([`PageLevels`], ADR-0501 §7). An `Rgba16Float` image never packs and gets a
+//! standalone texture of its format. Nor does an image with an `ImageRange` other
+//! than SDR: its entry also holds the range's parameters and, for a gain map, the
+//! map's texture ([`ImageRangeBinding`], ADR-0477 §2), charged to the entry's
+//! size. Nor does the image of an image shader, which the sampler tiles whole
+//! ([`TextureKey::standalone`]). A larger decoded image drawn at `Medium`
+//! or `High` gets a standalone texture whose mip chain [`GpuMipmapGenerator`]
+//! generates once, charged at four thirds of its level zero; a cache rebuilt
+//! for a new device generates it again on the next such draw. `KTX 2.0` images
+//! upload their own levels, native `BC1`/`BC3`/`BC5`/`BC7`/`ETC2`/`ASTC 4x4`
+//! blocks directly to VRAM when the device advertises the corresponding
+//! compression feature. Otherwise each level decodes to `RGBA8` for the upload
+//! and is dropped after it (ADR-0474); an image whose levels do not decode is
+//! refused once, and the refusal stays among the [`MAX_REFUSALS`] most recently
+//! drawn of them, whichever slot of the context draws (`TextureCache::refused`).
+//!
+//! An image wider or taller than the device's texture side is held as the levels of its
+//! chain that fit it (ADR-0457 §3): a decoded one is averaged down to the first of them, a
+//! `KTX2` one brings its own. Every reader draws from it as from the image; an image draw
+//! that shows more of a decoded one takes a grid of tiles with a [`TILE_APRON`] each, one
+//! entry whose bytes are every tile's.
+//!
+//! The cache is a cache-class holder of the memory ledger (ADR-0461): its
+//! standalone textures at their bytes (eight a pixel for `Rgba16Float`) and
+//! its atlas pages at theirs. The ledger's one order evicts the textures no
+//! draw used longest. Each entry and each atlas page carries the
+//! [`Generation`] of its placement (ADR-0461 §3): a recording that names an
+//! entry splices only while the entry holds the generation it drew
+//! ([`TextureCache::retain`]), a draw binds only that generation's texture
+//! ([`TextureCache::get_at`]), and the replay drops the bindings of what
+//! went ([`TextureCache::is_placed`]), so a bind group never keeps an
+//! evicted texture alive.
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
-use flui_foundation::memory::MemoryPressureLevel;
-use flui_painting::paint::{Image, Ktx2Format, Ktx2Image};
+use flui_foundation::MemoryHolderKind;
+use flui_painting::paint::{
+    Image, ImageContent, ImagePixels, ImageRange, Ktx2DecodeError, Ktx2Format, Ktx2Image,
+};
 use rustc_hash::FxHashMap;
 use wgpu::{
     Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo,
     TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
 };
 
-use super::mipmap::GpuMipmapGenerator;
+use super::atlas::{
+    ATLAS_DEFAULT_SIZE, ATLAS_FIRST_LEVELS_SIZE, PageLevels, TextureAtlas, fits_in_atlas,
+    whole_cells,
+};
+use super::generation::{Generation, GenerationMint, PageGeneration};
+use super::image_range::ImageRangeBinding;
+use super::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder};
+use super::mipmap::{GpuMipmapGenerator, PendingMipmaps};
+use super::small_lru::SmallLru;
+use flui_foundation::IdExhausted;
 
+mod reduced;
+mod rows;
+mod tiles;
+
+pub(crate) use reduced::{Mean, Reduction, Stored, first_level, level_sides};
+use rows::{alpha_uploaded, append_row, premultiply_rgba8, write_in_bands, write_with_repeats};
+pub(crate) use tiles::{TILE_APRON, TileGrid, TileLayout};
+
+/// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
 pub(crate) const IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+/// The texture format of an image wider than sRGB ([`ImagePixels::Rgba16Float`],
+/// ADR-0470 §3): filterable in core WebGPU, and never packed into the RGBA8 atlas.
+pub(crate) const WIDE_IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
-/// Maximum `2048x2048` dynamic atlas pages kept before falling back to standalone textures.
+/// Maximum dynamic atlas pages of each kind ([`PageLevels`]) kept before falling back to
+/// standalone textures.
 const MAX_ATLAS_PAGES: usize = 4;
 
+/// The texture of an image a draw reads: the image's identity, whether its mip chain
+/// is read, whether its texels are premultiplied, whether it holds no texel past the image's,
+/// and which tile of a tiled image ([`TileGrid`]), `None` for the image's one texture. The
+/// cache keeps one entry per image, chain, alpha and place, and one for all its tiles, under tile
+/// `0`, so the tiles of an image are charged and evicted together; a draw's key names its tile, so
+/// each tile binds and batches as a texture of its own.
 #[derive(Debug, Clone)]
 pub(crate) struct TextureKey {
     image: Image,
     mipmapped: bool,
+    /// Whether the reader takes the texels premultiplied ([`Self::drawn`]): the upload multiplies
+    /// them but in blocks the device samples ([`Self::entry`]).
+    premultiplied: bool,
+    /// Whether the texture holds the image's texels and nothing past them, where a draw's
+    /// ([`Self::drawn`]) lies in the atlas or in whole cells.
+    own: bool,
+    tile: Option<u32>,
 }
 
 impl PartialEq for TextureKey {
     fn eq(&self, other: &Self) -> bool {
-        self.image.data_ptr() == other.image.data_ptr() && self.mipmapped == other.mipmapped
+        self.image.data_ptr() == other.image.data_ptr()
+            && self.mipmapped == other.mipmapped
+            && self.premultiplied == other.premultiplied
+            && self.own == other.own
+            && self.tile == other.tile
     }
 }
 
@@ -45,42 +115,214 @@ impl std::hash::Hash for TextureKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.image.data_ptr().hash(state);
         self.mipmapped.hash(state);
+        self.premultiplied.hash(state);
+        self.own.hash(state);
+        self.tile.hash(state);
     }
 }
 
 impl TextureKey {
-    pub(crate) fn from_image(image: &Image) -> Self {
-        Self::with_options(image, false)
+    /// The key of tile `tile` of this key's image.
+    #[must_use]
+    pub(crate) fn with_tile(&self, tile: u32) -> Self {
+        Self {
+            image: self.image.clone_handle(),
+            mipmapped: self.mipmapped,
+            premultiplied: self.premultiplied,
+            own: self.own,
+            tile: Some(tile),
+        }
     }
 
-    pub(crate) fn with_options(image: &Image, force_mipmaps: bool) -> Self {
+    /// The tile this key names, or `0` for the one texture of an image.
+    #[must_use]
+    pub(crate) fn tile(&self) -> u32 {
+        self.tile.unwrap_or(0)
+    }
+
+    /// The key of the cache entry that holds this key's texture on a device with `features` and
+    /// textures of `max_side`: the first tile for any; for blocks the device samples, which no
+    /// upload multiplies, the texels as given; and for a decoded image past the side one entry
+    /// for its readers at any quality, whose levels are those of its chain that fit. A decoded
+    /// image of a byte a channel has another for the readers of texels as given (ADR-0501 §1).
+    fn entry(&self, features: wgpu::Features, max_side: u32) -> Cow<'_, Self> {
+        let keeps_blocks = self.premultiplied
+            && matches!(self.image.content(), ImageContent::Ktx2(ktx2)
+                if ktx2.format().block_dimensions() != (1, 1)
+                    && sampled_format(ktx2, features, max_side).is_some());
+        let is_reduced = self.tile.is_none()
+            && matches!(self.image.content(), ImageContent::Pixels { .. })
+            && first_level(self.image_size(), max_side) > 0;
+        let is_entry = matches!(self.tile, None | Some(0))
+            && !keeps_blocks
+            && (!is_reduced || (self.mipmapped && !self.own));
+        if is_entry {
+            return Cow::Borrowed(self);
+        }
+        Cow::Owned(Self {
+            image: self.image.clone_handle(),
+            mipmapped: self.mipmapped || is_reduced,
+            premultiplied: self.premultiplied && !keeps_blocks,
+            own: self.own && !is_reduced,
+            tile: self.tile.map(|_| 0),
+        })
+    }
+
+    fn image_size(&self) -> [u32; 2] {
+        [self.image.width(), self.image.height()]
+    }
+
+    /// The key a refusal of this key's image stands under: a level that does not decode does so
+    /// for none of its readers.
+    fn refusal(&self) -> Self {
+        Self {
+            image: self.image.clone_handle(),
+            premultiplied: false,
+            tile: None,
+            ..*self
+        }
+    }
+
+    /// The key a draw of `image` at level zero alone names.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn from_image(image: &Image) -> Self {
+        Self::drawn(image, false)
+    }
+
+    /// The key of the texture a draw of `image` reads: its `RGBA8` texels premultiplied, so that
+    /// the sampler interpolates them. A `KTX2` image has one texture, with the levels it carries,
+    /// and is premultiplied but where the device samples its blocks; a decoded image has a
+    /// one-level texture and, once `mip_chain` asks for it, a separate one with a chain, on an
+    /// atlas page of levels or of its own.
+    ///
+    /// A chained one lies in whole cells ([`whole_cells`]), as on a page of levels: each of its
+    /// first levels is then whole texels of level zero, and a crop has its own texels there.
+    pub(crate) fn drawn(image: &Image, mip_chain: bool) -> Self {
+        Self {
+            premultiplied: match image.content() {
+                ImageContent::Ktx2(ktx2) => !ktx2.is_opaque(),
+                _ => image.pixels() == ImagePixels::Rgba8,
+            },
+            own: false,
+            ..Self::as_given(image, mip_chain)
+        }
+    }
+
+    /// Whether a draw's texture with a chain has texels past `image`'s own. One texel has no
+    /// level after it.
+    fn is_padded(image: &Image) -> bool {
+        let sides = [image.width(), image.height()];
+        matches!(image.content(), ImageContent::Pixels { .. })
+            && matches!(image.range(), ImageRange::Sdr)
+            && sides != [1, 1]
+            && sides != sides.map(whole_cells)
+    }
+
+    /// The key of the texture a draw reads that lets the sampler tile `image`: the texels of
+    /// [`Self::drawn`] with none past the image's, which a wrapped read would take.
+    pub(crate) fn standalone(image: &Image, mip_chain: bool) -> Self {
+        let drawn = Self::drawn(image, mip_chain);
+        let is_packed = image.pixels() == ImagePixels::Rgba8
+            && matches!(image.content(), ImageContent::Pixels { .. })
+            && matches!(image.range(), ImageRange::Sdr)
+            && fits_in_atlas(image.width(), image.height());
+        Self {
+            own: is_packed || (mip_chain && Self::is_padded(image)),
+            ..drawn
+        }
+    }
+
+    /// The key of `image`'s texture with the texels as the image gives them, for a shader
+    /// that weighs their alpha itself or reads other data than a colour from them: a
+    /// fragment program and a 3D material.
+    ///
+    /// It is the key of [`Self::drawn`] too for an opaque `KTX2` image, which says so before its
+    /// texels are read, and for an image wider than sRGB whose chain needs no texel past its own.
+    pub(crate) fn as_given(image: &Image, mip_chain: bool) -> Self {
         Self {
             image: image.clone_handle(),
-            mipmapped: image.wants_mipmaps() || force_mipmaps,
+            mipmapped: match image.content() {
+                // `mip_chain` is not read: a `KTX2` image builds no chain, so a
+                // draw at any quality names this one key, and the refusal the
+                // cache stores under it (`TextureCache::refused`) answers them all.
+                ImageContent::Ktx2(ktx2) => ktx2.levels().len() > 1,
+                _ => mip_chain,
+            },
+            premultiplied: false,
+            own: mip_chain && Self::is_padded(image),
+            tile: None,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AtlasSlotRef {
-    pub page: usize,
+    /// The generation of the page's texture: identifies the page even after an
+    /// earlier emptied page is removed from `TextureCache::atlas_pages`.
+    pub page_generation: PageGeneration,
     pub image_id: crate::resources::atlas::AtlasImageId,
+}
+
+/// Which program reads a texture's texels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TexelRoute {
+    /// The sampler interpolates them (`texture_sampled.wgsl`): premultiplied or opaque
+    /// texels.
+    Sampled,
+    /// The shader weighs them one by one (`texture_walked.wgsl`): straight alpha.
+    Walked,
+}
+
+/// The alpha the texels of a cached texture carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TexelAlpha {
+    /// Every texel is opaque.
+    Opaque,
+    /// The colours are multiplied by their alpha.
+    Premultiplied,
+    /// The colours are not multiplied by their alpha.
+    Straight,
+}
+
+impl TexelAlpha {
+    /// The alpha of an image's texels once they are uploaded, which multiplies them where
+    /// `premultiplied`.
+    const fn uploaded(is_opaque: bool, premultiplied: bool) -> Self {
+        match (is_opaque, premultiplied) {
+            (true, _) => Self::Opaque,
+            (false, true) => Self::Premultiplied,
+            (false, false) => Self::Straight,
+        }
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct CachedTexture {
     pub view: TextureView,
-    pub use_count: usize,
-    pub drawn_last_frame: bool,
-    pub size_bytes: usize,
+    /// This placement of the image's texels (ADR-0461 §3): an image evicted
+    /// and uploaded again, or repacked into another atlas slot, answers a new
+    /// one, so a recording or a binding made against the old placement is
+    /// never taken for it.
+    pub generation: Generation,
+    /// The draw that last uploaded or drew it.
+    pub last_used: DrawTick,
+    pub size_bytes: u64,
+    /// Where the image lies in the texture, where that holds texels past it: an atlas page, or
+    /// the whole cells of an image with a chain.
     pub uv_rect: Option<[f32; 4]>,
     pub atlas_slot: Option<AtlasSlotRef>,
     pub mip_count: u32,
-    /// `true` when sampling uses hardware `textureSampleGrad` followed by post-fetch
-    /// straight-to-premultiplied conversion (`source_mode = 3`) rather than `textureLoad`
-    /// mip-0 software bilinear (`source_mode = 2`): true for multi-level mip pyramids
-    /// and hardware block-compressed `KTX2` textures.
-    pub hardware_sampled: bool,
+    /// Whether a draw at `FilterQuality::Medium` or `High` reads the texture's levels: a
+    /// generated mip chain, or a `KTX2` image's own. `Low` and `None` read level zero alone.
+    pub has_levels: bool,
+    /// The alpha every level's texels carry.
+    pub alpha: TexelAlpha,
+    /// The tiles of an image larger than the device's texture side; `view` is then the
+    /// first tile's.
+    pub tiles: Option<Box<TileGrid>>,
+    /// The range of an HDR or gain-mapped image, with its map (ADR-0477 §2);
+    /// `None` for an SDR image, which binds [`TextureCache::sdr_range`].
+    pub range: Option<ImageRangeBinding>,
 }
 
 impl CachedTexture {
@@ -88,37 +330,72 @@ impl CachedTexture {
         view: TextureView,
         size_bytes: usize,
         mip_count: u32,
-        hardware_sampled: bool,
+        has_levels: bool,
+        generation: Generation,
     ) -> Self {
         Self {
             view,
-            use_count: 1,
-            drawn_last_frame: false,
-            size_bytes,
+            generation,
+            last_used: DrawTick::default(),
+            size_bytes: size_bytes as u64,
             uv_rect: None,
             atlas_slot: None,
             mip_count,
-            hardware_sampled,
+            has_levels,
+            alpha: TexelAlpha::Straight,
+            tiles: None,
+            range: None,
+        }
+    }
+
+    /// This texture, whose texels carry `alpha`.
+    #[must_use]
+    const fn with_alpha(mut self, alpha: TexelAlpha) -> Self {
+        self.alpha = alpha;
+        self
+    }
+
+    /// How a draw reads this image: through the sampler where a weighted sum of the stored
+    /// texels is the sum the image means, and texel by texel where each is first multiplied
+    /// by its alpha.
+    #[must_use]
+    pub(crate) const fn route(&self) -> TexelRoute {
+        match self.alpha {
+            TexelAlpha::Opaque | TexelAlpha::Premultiplied => TexelRoute::Sampled,
+            TexelAlpha::Straight => TexelRoute::Walked,
+        }
+    }
+
+    /// The view of tile `tile`: the texture's own for an image of one texture.
+    #[must_use]
+    pub(crate) fn tile_view(&self, tile: u32) -> Option<&TextureView> {
+        match &self.tiles {
+            Some(grid) => grid.view(tile),
+            None => (tile == 0).then_some(&self.view),
         }
     }
 
     fn new_atlas(
         atlas_view: TextureView,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
         uv_rect: [f32; 4],
         slot: AtlasSlotRef,
+        generation: Generation,
     ) -> Self {
-        let size_bytes = width as usize * height as usize * 4;
+        let size_bytes = u64::from(width) * u64::from(height) * 4;
+        let mip_count = atlas_view.texture().mip_level_count();
         Self {
             view: atlas_view,
-            use_count: 1,
-            drawn_last_frame: false,
+            generation,
+            last_used: DrawTick::default(),
             size_bytes,
             uv_rect: Some(uv_rect),
             atlas_slot: Some(slot),
-            mip_count: 1,
-            hardware_sampled: false,
+            mip_count,
+            has_levels: mip_count > 1,
+            alpha: TexelAlpha::Straight,
+            tiles: None,
+            range: None,
         }
     }
 
@@ -127,34 +404,224 @@ impl CachedTexture {
         self.atlas_slot.is_some()
     }
 
+    /// The texels of level zero that hold an image of `size`, from its first one on: its own,
+    /// and where it lies in whole cells the rest of them, which repeat its edges.
     #[must_use]
-    pub(crate) fn atlas_page(&self) -> Option<usize> {
-        self.atlas_slot.map(|s| s.page)
+    pub(crate) fn texels_held(&self, size: [u32; 2]) -> [u32; 2] {
+        match (self.is_atlas_entry(), self.uv_rect) {
+            (true, _) if self.has_levels => size.map(whole_cells),
+            (false, Some(_)) => [self.view.texture().width(), self.view.texture().height()],
+            _ => size,
+        }
     }
 
-    fn record_use(&mut self) {
-        self.use_count += 1;
+    /// The sides, in texels of level zero, of an image of `size`: its own, or, held as the levels
+    /// of its chain that fit a texture, those of the first of them.
+    #[must_use]
+    pub(crate) fn image_sides(&self, size: [u32; 2]) -> [u32; 2] {
+        if self.uv_rect.is_none() && self.tiles.is_none() {
+            [self.view.texture().width(), self.view.texture().height()]
+        } else {
+            size
+        }
+    }
+
+    /// The generation of the atlas page that holds the texture; `None` for a
+    /// texture of its own.
+    #[must_use]
+    pub(crate) fn atlas_page_generation(&self) -> Option<PageGeneration> {
+        self.atlas_slot.map(|s| s.page_generation)
+    }
+
+    fn record_use(&mut self, now: DrawTick) {
+        self.last_used = now;
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct FrameMaintenance {
-    pub evicted: usize,
-    pub atlas_reset: bool,
+/// Why the cache gave no texture for an image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TextureLoadError {
+    /// The image cannot become a texture on this device: an empty or
+    /// oversized extent, or a buffer of the wrong length. Its caller reports it.
+    Invalid(String),
+    /// A `KTX2` image none of whose levels fits the device's texture side.
+    Oversized {
+        width: u32,
+        height: u32,
+        max_side: u32,
+    },
+    /// A `KTX2` image whose levels do not decode for this device, which has
+    /// not their format. The cache warned when it stored the refusal and
+    /// answers this, without decoding again, while frames draw the image.
+    Refused(Ktx2DecodeError),
+    /// The cache placed the last generation it can mint (ADR-0461 §3) and
+    /// places no texture more.
+    GenerationsSpent(IdExhausted),
+    /// The memory ledger refused the upload past its hard limit (ADR-0461 §3).
+    HardLimit {
+        resource: &'static str,
+        requested: usize,
+        limit: usize,
+    },
 }
+
+fn admit_ledger(
+    ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    resource: &'static str,
+    bytes: u64,
+) -> Result<(), TextureLoadError> {
+    let Some(ledger) = ledger else {
+        return Ok(());
+    };
+    ledger.admit(resource, bytes).map_err(|err| match err {
+        crate::error::Error::PreparedResourceLimit {
+            resource,
+            requested,
+            limit,
+        } => TextureLoadError::HardLimit {
+            resource,
+            requested,
+            limit,
+        },
+        other => TextureLoadError::Invalid(other.to_string()),
+    })
+}
+
+impl From<IdExhausted> for TextureLoadError {
+    fn from(spent: IdExhausted) -> Self {
+        Self::GenerationsSpent(spent)
+    }
+}
+
+impl std::fmt::Display for TextureLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(reason) => f.write_str(reason),
+            Self::Oversized {
+                width,
+                height,
+                max_side,
+            } => write!(
+                f,
+                "no level of a {width}x{height} KTX2 image fits the {max_side}-texel texture side"
+            ),
+            Self::Refused(error) => write!(f, "KTX2 image refused: {error}"),
+            Self::GenerationsSpent(spent) => {
+                write!(f, "the texture cache placed its last generation: {spent}")
+            }
+            Self::HardLimit {
+                resource,
+                requested,
+                limit,
+            } => write!(
+                f,
+                "{resource} allocation ({requested} bytes) exceeds engine memory hard limit ({limit} bytes)"
+            ),
+        }
+    }
+}
+
+/// The `KTX2` work the cache did since it was last asked: what a frame report
+/// counts as `RasterCounters::ktx2_levels_decoded` and `ktx2_images_refused`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Ktx2Work {
+    /// Levels decoded to `RGBA8` for an upload to a device without their format.
+    pub levels_decoded: u64,
+    /// Images refused because a level did not decode.
+    pub images_refused: u64,
+}
+
+/// The refusals a cache keeps: the `KTX2` images most recently drawn among
+/// those it refused.
+///
+/// A refusal's key holds a handle on its image, so the blocks of a refused
+/// image the application has dropped stay alive until a newer refusal evicts
+/// it or a `Critical` reclaim clears them all; the cap bounds what is kept
+/// so. A refused image is a broken or unsupported asset, and 32 is more of
+/// them than the frames of a context's slots name together in practice, so
+/// each is refused and warned about once. Past 32, the least recently drawn
+/// refusal goes, and that image is tried and warned about again when drawn.
+pub(crate) const MAX_REFUSALS: usize = 32;
+
+/// A draw that samples an image at points of its own rather than over a quad. It draws nothing
+/// where the cache holds no texels of the image, and its frame reports that at its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WholeImageReader {
+    /// An image shader, over a path, a rectangle or a textured mesh.
+    ImageShader,
+    /// A 3D material's colour or normal map.
+    Material,
+}
+
+/// An image a [`WholeImageReader`] did not draw, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnsampledImage {
+    pub reader: WholeImageReader,
+    pub error: TextureLoadError,
+}
+
+/// The most [`UnsampledImage`]s a frame keeps for its report: one per image and
+/// reader, the first eight. A frame that misses more reports the first eight.
+const MAX_UNSAMPLED: usize = 8;
 
 pub(crate) struct TextureCache {
     textures: FxHashMap<TextureKey, CachedTexture>,
+    /// The refusals of the `KTX2` images whose levels did not decode for this
+    /// device, the most recently drawn first. The cache serves every slot of
+    /// its context, so no slot's frame end drops one: a refusal goes only by
+    /// the cap or a `Critical` reclaim, and holds no device memory.
+    refused: SmallLru<TextureKey, Ktx2DecodeError, MAX_REFUSALS>,
+    ktx2_work: Ktx2Work,
+    /// The images this frame's whole-image readers did not draw, reported once
+    /// the frame is finished ([`Self::take_unsampled`]): a subscriber is user
+    /// code, and one that panics mid-recording would unwind a half-built pass.
+    unsampled: Vec<UnsampledImage>,
+    /// The draws that read an image's levels for want of memory for its tiles, over the cache's life
+    /// ([`Self::stand_ins`]).
+    stand_ins: u64,
     cache_hits: usize,
     cache_misses: usize,
     device: Arc<Device>,
     queue: Arc<Queue>,
-    max_memory_bytes: usize,
-    atlas_pages: Vec<crate::resources::atlas::TextureAtlas>,
-    atlas_full: bool,
-    bind_group_epoch: u64,
-    mip_generator: Option<GpuMipmapGenerator>,
-    pending_mipmaps: Vec<(wgpu::Texture, u32)>,
+    /// What `device` can do, which says whether it samples a `KTX2` image's blocks.
+    features: wgpu::Features,
+    /// The draw the cache serves.
+    now: DrawTick,
+    /// The textures and pages evicted since the last report, which work
+    /// already submitted may still sample.
+    dropped: DroppedBytes,
+    /// Running byte sum of standalone entries (`!is_atlas_entry()`).
+    standalone_bytes: u64,
+    /// Running byte sum of live `atlas_pages`.
+    atlas_bytes: u64,
+    /// GPU textures created by uploads and new atlas pages since the last read.
+    texture_creations: u64,
+    atlas_pages: Vec<TextureAtlas>,
+    /// Whether an image found every page of its kind full: of one level, and of five.
+    atlas_full: [bool; 2],
+    /// The generations of the entries and atlas pages the cache places.
+    generations: GenerationMint,
+    /// Whether an entry or an atlas page went since
+    /// [`Self::take_placements_gone`] last read it.
+    placements_gone: bool,
+    mip_generator: GpuMipmapGenerator,
+    pending_mipmaps: Vec<PendingMipmaps>,
+    /// Mip chains encoded since the cache was built: one per chained texture.
+    mip_chains_encoded: usize,
+    /// The largest texture side the cache uploads, `max_texture_dimension_2d`
+    /// unless a test lowers it to tile a small image.
+    max_side: u32,
+    /// What a texture with no range binds: an SDR image, an atlas page, a
+    /// layer, an external texture.
+    sdr_range: ImageRangeBinding,
+    /// A fault the next decoded `KTX2` upload raises on its thread as it
+    /// allocates, as wgpu raises a refusal of the allocation: only an error
+    /// window open on that thread keeps it.
+    #[cfg(test)]
+    fault_next_decoded_upload: Option<(
+        Arc<crate::device::frame_errors::FrameErrors>,
+        flui_foundation::GpuFault,
+    )>,
 }
 
 impl TextureCache {
@@ -163,43 +630,119 @@ impl TextureCache {
         queue: Arc<Queue>,
         mip_generator: GpuMipmapGenerator,
     ) -> Self {
-        let mip_generator = Some(mip_generator);
+        let max_side = device.limits().max_texture_dimension_2d;
+        let sdr_range = ImageRangeBinding::sdr(&device, &queue);
         Self {
+            max_side,
+            sdr_range,
             textures: FxHashMap::default(),
+            refused: SmallLru::new(),
+            ktx2_work: Ktx2Work::default(),
+            unsampled: Vec::new(),
+            stand_ins: 0,
             cache_hits: 0,
             cache_misses: 0,
+            features: device.features(),
             device,
             queue,
-            max_memory_bytes: 100 * 1024 * 1024,
+            now: DrawTick::default(),
+            dropped: DroppedBytes::default(),
+            standalone_bytes: 0,
+            atlas_bytes: 0,
+            texture_creations: 0,
             atlas_pages: Vec::new(),
-            atlas_full: false,
-            bind_group_epoch: 0,
+            atlas_full: [false; 2],
+            generations: GenerationMint::default(),
+            placements_gone: false,
             mip_generator,
             pending_mipmaps: Vec::new(),
+            mip_chains_encoded: 0,
+            #[cfg(test)]
+            fault_next_decoded_upload: None,
         }
+    }
+
+    /// Notes that a draw reads the levels of an image whose tiles it asked for.
+    pub(crate) fn note_stand_in(&mut self) {
+        self.stand_ins += 1;
+    }
+
+    /// How many draws read levels in place of tiles so far. A recording that made one is not kept:
+    /// the next one may find the memory.
+    pub(crate) const fn stand_ins(&self) -> u64 {
+        self.stand_ins
+    }
+
+    /// Notes that `reader` did not draw an image, refused with `error`, for the
+    /// report made once the frame is finished. The first [`MAX_UNSAMPLED`]
+    /// distinct notes of a frame are kept.
+    pub(crate) fn note_unsampled(&mut self, reader: WholeImageReader, error: TextureLoadError) {
+        let note = UnsampledImage { reader, error };
+        if self.unsampled.len() < MAX_UNSAMPLED && !self.unsampled.contains(&note) {
+            self.unsampled.push(note);
+        }
+    }
+
+    /// The images whose whole-image readers drew nothing since the last call.
+    pub(crate) fn take_unsampled(&mut self) -> Vec<UnsampledImage> {
+        std::mem::take(&mut self.unsampled)
     }
 
     /// Encodes any pending mipmap downsample blit passes onto the frame's active
     /// `FrameEncoder` before textures are sampled, preserving the single-submission contract.
     pub(crate) fn encode_pending_mipmaps(
         &mut self,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) {
         if self.pending_mipmaps.is_empty() {
             return;
         }
-        if let Some(generator) = &self.mip_generator {
-            for (texture, mip_count) in self.pending_mipmaps.drain(..) {
-                generator.encode(&self.device, encoder, &texture, mip_count);
+        encoder.with_debug_group("FLUI Mipmaps", |encoder| {
+            for pending in self.pending_mipmaps.drain(..) {
+                self.mip_generator.encode(&self.device, encoder, &pending);
+                self.mip_chains_encoded = self.mip_chains_encoded.saturating_add(1);
             }
-        } else {
-            self.pending_mipmaps.clear();
-        }
+        });
     }
 
-    #[inline]
-    pub(crate) fn bind_group_epoch(&self) -> u64 {
-        self.bind_group_epoch
+    /// GPU textures created by image uploads and new atlas pages since the last read.
+    pub(crate) fn take_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.texture_creations)
+    }
+
+    /// Pipelines of the mip chains that were not ready when a frame asked, since the
+    /// last take.
+    pub(crate) fn take_pipeline_builds(&self) -> u32 {
+        self.mip_generator.take_pipeline_builds()
+    }
+
+    /// Whether an entry or an atlas page went since the last call, which
+    /// clears it: the bindings over what went are then to be dropped.
+    pub(crate) fn take_placements_gone(&mut self) -> bool {
+        std::mem::take(&mut self.placements_gone)
+    }
+
+    /// Whether the entry that holds `key`'s texture is still the placement
+    /// `generation` names.
+    pub(crate) fn is_placed(&self, key: &TextureKey, generation: Generation) -> bool {
+        self.textures
+            .get(key.entry(self.features, self.max_side).as_ref())
+            .is_some_and(|cached| cached.generation == generation)
+    }
+
+    /// How many atlas pages of `levels` there are.
+    fn pages_of(&self, levels: PageLevels) -> usize {
+        self.atlas_pages
+            .iter()
+            .filter(|page| page.levels() == levels)
+            .count()
+    }
+
+    /// Whether an atlas page of generation `page` is still one of the cache's.
+    pub(crate) fn holds_page(&self, page: PageGeneration) -> bool {
+        self.atlas_pages
+            .iter()
+            .any(|atlas| atlas.generation() == page)
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -208,26 +751,163 @@ impl TextureCache {
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn set_max_memory_bytes(&mut self, max_bytes: usize) {
-        self.max_memory_bytes = max_bytes;
+    pub(crate) fn mip_chains_encoded(&self) -> usize {
+        self.mip_chains_encoded
     }
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn textures_contains_test(&self, id: &TextureKey) -> bool {
-        self.textures.contains_key(id)
+        self.textures
+            .contains_key(id.entry(self.features, self.max_side).as_ref())
     }
 
-    /// Loads `image` into the GPU texture cache, using its `KTX2` payload or
-    /// mipmap request when present (or when `force_mipmaps` asks for a standalone
-    /// texture / mip pyramid, keyed separately from any 2D atlas entry so both
-    /// representations can coexist within one frame and across `RecordingCache`).
+    /// Uploads no texture wider or taller than `side` from now on, below the
+    /// device's limit, so a small image is drawn in tiles.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn set_max_side(&mut self, side: u32) {
+        self.max_side = side.min(self.device.limits().max_texture_dimension_2d);
+    }
+
+    /// How many entries the cache holds, a tiled image's tiles counting once.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn entries(&self) -> usize {
+        self.textures.len()
+    }
+
+    /// Whether a draw of `image` whose pixels are `step` texels apart, in the direction they are
+    /// closest in, reads its tiles: decoded pixels past the texture side, shown finer than the first
+    /// level that fits it. A `KTX2` image is never tiled, and neither is one with a range: its map
+    /// is sampled at the whole image's coordinates, which a tile's do not give (ADR-0457 §3).
+    pub(crate) fn draws_tiles(&self, image: &Image, step: f64) -> bool {
+        let level = first_level([image.width(), image.height()], self.max_side);
+        level > 0
+            && matches!(image.content(), ImageContent::Pixels { .. })
+            && matches!(image.range(), ImageRange::Sdr)
+            // Nearer to the level before it than to it.
+            && step < f64::from(level).exp2() * std::f64::consts::FRAC_1_SQRT_2
+    }
+
+    /// Loads `image` as a grid of tiles with an apron each (ADR-0457 §3), one entry of the cache
+    /// under the key of tile `0`, admitted under `ledger`'s hard limit before creating any
+    /// tile texture. Tiles carry no mip chain.
+    pub(crate) fn load_tiled_image_admitted<'a>(
+        &'a mut self,
+        image: &Image,
+        ledger: &mut crate::resources::memory::MemoryLedger,
+    ) -> Result<&'a CachedTexture, TextureLoadError> {
+        self.load_tiled_image_inner(image, Some(ledger))
+    }
+
+    fn load_tiled_image_inner<'a>(
+        &'a mut self,
+        image: &Image,
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) -> Result<&'a CachedTexture, TextureLoadError> {
+        let key = TextureKey::drawn(image, false).with_tile(0);
+        if self.textures.contains_key(&key) {
+            self.cache_hits += 1;
+            let entry = self
+                .textures
+                .get_mut(&key)
+                .expect("BUG: TextureCache entry verified by contains_key must exist");
+            entry.record_use(self.now);
+            return Ok(entry);
+        }
+        let ImageContent::Pixels { bytes, .. } = image.content() else {
+            return Err(TextureLoadError::Invalid(
+                "only decoded pixels are drawn in tiles".to_string(),
+            ));
+        };
+        let (planned_bytes, tile_count) =
+            TileGrid::validate_and_measure(image, bytes, self.max_side)
+                .map_err(TextureLoadError::Invalid)?;
+        admit_ledger(ledger, "tiled image texture bytes", planned_bytes as u64)?;
+        self.cache_misses += 1;
+        let generation = self.generations.next()?;
+        let alpha = alpha_uploaded(image.pixels(), bytes, key.premultiplied);
+        let tiles::UploadedTiles { grid, size_bytes } = TileGrid::upload(
+            &self.device,
+            &self.queue,
+            image,
+            bytes,
+            alpha,
+            self.max_side,
+        )
+        .map_err(TextureLoadError::Invalid)?;
+        self.texture_creations = self.texture_creations.saturating_add(tile_count);
+        let first = grid
+            .view(0)
+            .cloned()
+            .expect("BUG: a non-empty image has at least one tile");
+        let mut cached = CachedTexture::new_standalone(first, size_bytes, 1, false, generation)
+            .with_alpha(alpha);
+        cached.tiles = Some(Box::new(grid));
+        cached.record_use(self.now);
+        self.standalone_bytes = self.standalone_bytes.saturating_add(cached.size_bytes);
+        Ok(self.textures.entry(key).or_insert(cached))
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn refusals_kept(&self) -> usize {
+        self.refused.len()
+    }
+
+    /// The next `KTX2` image decoded for its upload raises `fault` into
+    /// `errors` as its texture is allocated.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn fault_next_decoded_upload(
+        &mut self,
+        errors: Arc<crate::device::frame_errors::FrameErrors>,
+        fault: flui_foundation::GpuFault,
+    ) {
+        self.fault_next_decoded_upload = Some((errors, fault));
+    }
+
+    /// Loads `image` into the GPU texture cache: a `KTX2` image with its own
+    /// levels, a decoded one as one level or, when `mip_chain` asks for it, as
+    /// one with its chain: on an atlas page of levels, or, too large for a page, in a
+    /// standalone texture whose chain [`Self::encode_pending_mipmaps`]
+    /// generates once. The chained texture is keyed apart from the one-level
+    /// entry ([`TextureKey::drawn`]), so an image drawn only without the
+    /// chain never pays for it, and both can coexist within one frame and across
+    /// `RecordingCache`.
+    ///
+    /// A `KTX2` image whose levels do not decode for this device is refused
+    /// once: the refusal is stored under its key, warned and counted, and the
+    /// draws that name the image, from any slot, answer
+    /// [`TextureLoadError::Refused`] while it stays among the
+    /// [`MAX_REFUSALS`] most recently drawn refusals.
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn load_image_with_options(
         &mut self,
         image: &Image,
-        force_mipmaps: bool,
-    ) -> Result<&CachedTexture, String> {
-        let wants_mipmaps = image.wants_mipmaps() || force_mipmaps;
-        let key = TextureKey::with_options(image, force_mipmaps);
+        mip_chain: bool,
+    ) -> Result<&CachedTexture, TextureLoadError> {
+        self.load_inner(TextureKey::drawn(image, mip_chain), None)
+    }
+
+    /// Loads the texture `key` names, admitted under `ledger`'s hard limit before creating
+    /// any GPU texture.
+    pub(crate) fn load_admitted<'a>(
+        &'a mut self,
+        key: TextureKey,
+        ledger: &mut crate::resources::memory::MemoryLedger,
+    ) -> Result<&'a CachedTexture, TextureLoadError> {
+        self.load_inner(key, Some(ledger))
+    }
+
+    fn load_inner<'a>(
+        &'a mut self,
+        key: TextureKey,
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) -> Result<&'a CachedTexture, TextureLoadError> {
+        let image = &key.image.clone_handle();
+        let entry = match key.entry(self.features, self.max_side) {
+            Cow::Owned(entry) => Some(entry),
+            Cow::Borrowed(_) => None,
+        };
+        let key = entry.unwrap_or(key);
+        let wants_mipmaps = key.mipmapped;
 
         if self.textures.contains_key(&key) {
             self.cache_hits += 1;
@@ -235,58 +915,137 @@ impl TextureCache {
                 .textures
                 .get_mut(&key)
                 .expect("BUG: TextureCache entry verified by contains_key must exist");
-            entry.record_use();
+            entry.record_use(self.now);
             return Ok(entry);
         }
 
-        if let Some(ktx2) = image.ktx2() {
-            self.cache_misses += 1;
-            let cached = self.upload_ktx2_texture(ktx2)?;
-            return Ok(self.textures.entry(key).or_insert(cached));
+        match image.content() {
+            // A `KTX2` image carries no range (`Image::try_with_range` refuses
+            // one): its entry is charged its blocks alone.
+            ImageContent::Ktx2(ktx2) => {
+                if let Some(&mut error) = self.refused.get(&key.refusal()) {
+                    return Err(TextureLoadError::Refused(error));
+                }
+                self.cache_misses += 1;
+                match self.upload_ktx2_texture(ktx2, key.premultiplied, ledger) {
+                    Ok(mut cached) => {
+                        cached.record_use(self.now);
+                        self.standalone_bytes =
+                            self.standalone_bytes.saturating_add(cached.size_bytes);
+                        Ok(self.textures.entry(key).or_insert(cached))
+                    }
+                    Err(TextureLoadError::Refused(error)) => {
+                        self.ktx2_work.images_refused =
+                            self.ktx2_work.images_refused.saturating_add(1);
+                        self.refused.insert(key.refusal(), error);
+                        // Last: the refusal stands if a subscriber panics.
+                        tracing::warn!(
+                            event = "ktx2_image_refused",
+                            width = ktx2.width(),
+                            height = ktx2.height(),
+                            %error,
+                            "a KTX2 image draws nothing on this device"
+                        );
+                        Err(TextureLoadError::Refused(error))
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            // An image wider than sRGB or past the texture side is never packed into the RGBA8
+            // atlas, and neither is one with a range, whose map covers its own texture: its entry
+            // is charged its pixels, its map and its range's parameters.
+            ImageContent::Pixels { bytes, .. }
+                if (wants_mipmaps && !key.premultiplied)
+                    || key.own
+                    || first_level(key.image_size(), self.max_side) > 0
+                    || image.pixels() != ImagePixels::Rgba8
+                    || !matches!(image.range(), ImageRange::Sdr) =>
+            {
+                self.cache_misses += 1;
+                let mut cached = self.upload_standalone(&key, bytes, ledger)?;
+                cached.record_use(self.now);
+                let cached = self.with_range(cached, image, wants_mipmaps);
+                self.standalone_bytes = self.standalone_bytes.saturating_add(cached.size_bytes);
+                Ok(self.textures.entry(key).or_insert(cached))
+            }
+            ImageContent::Pixels { bytes, .. } => {
+                self.load_from_rgba_admitted(key, image.width(), image.height(), bytes, ledger)
+            }
+            _ => Err(TextureLoadError::Invalid(
+                "an image form this engine does not upload".to_string(),
+            )),
         }
-
-        if wants_mipmaps {
-            self.cache_misses += 1;
-            let cached = self.upload_mipmapped_rgba(image.width(), image.height(), image.data())?;
-            return Ok(self.textures.entry(key).or_insert(cached));
-        }
-
-        self.load_from_rgba(key, image.width(), image.height(), image.data())
     }
 
-    pub(crate) fn load_image(&mut self, image: &Image) -> Result<&CachedTexture, String> {
+    /// `cached` with the range of `image` uploaded beside it: the map is a
+    /// second plane of the entry, under its key and charged to its size.
+    fn with_range(
+        &mut self,
+        mut cached: CachedTexture,
+        image: &Image,
+        mip_chain: bool,
+    ) -> CachedTexture {
+        if let Some(uploaded) = ImageRangeBinding::upload(
+            &self.device,
+            &self.queue,
+            image.range(),
+            &self.sdr_range,
+            mip_chain,
+            self.max_side,
+        ) {
+            self.texture_creations = self
+                .texture_creations
+                .saturating_add(ImageRangeBinding::texture_count(image.range()));
+            let map_bytes = u64::try_from(uploaded.size_bytes).unwrap_or(u64::MAX);
+            cached.size_bytes = cached.size_bytes.saturating_add(map_bytes);
+            cached.range = Some(uploaded.binding);
+            if let Some(pending) = uploaded.pending_mipmap {
+                self.pending_mipmaps.push(pending);
+            }
+        }
+        cached
+    }
+
+    /// What a texture with no range binds at group 1, bindings 3 and 4.
+    pub(crate) fn sdr_range(&self) -> &ImageRangeBinding {
+        &self.sdr_range
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn load_image(&mut self, image: &Image) -> Result<&CachedTexture, TextureLoadError> {
         self.load_image_with_options(image, false)
     }
 
-    fn validate_rgba_extent(
+    /// The `KTX2` work done since the last call: levels decoded for an upload
+    /// and images refused.
+    pub(crate) fn take_ktx2_work(&mut self) -> Ktx2Work {
+        std::mem::take(&mut self.ktx2_work)
+    }
+
+    fn validate_rgba_extent(&self, width: u32, height: u32, data_len: usize) -> Result<(), String> {
+        self.validate_extent(width, height, data_len, ImagePixels::Rgba8)
+    }
+
+    /// Whether a `width` by `height` texture of `pixels` has an extent that
+    /// fits the device, and `data_len` holds exactly its pixels.
+    fn validate_extent(
         &self,
         width: u32,
         height: u32,
         data_len: usize,
-    ) -> Result<usize, String> {
-        if width == 0 || height == 0 {
-            return Err(format!(
-                "invalid zero RGBA texture dimensions {width}x{height}"
-            ));
-        }
-        let max_dim = self.device.limits().max_texture_dimension_2d;
+        pixels: ImagePixels,
+    ) -> Result<(), String> {
+        validate_texels([width, height], data_len, pixels)?;
+        let max_dim = self.max_side;
         if width > max_dim || height > max_dim {
             return Err(format!(
-                "RGBA texture dimensions {width}x{height} exceed max_texture_dimension_2d ({max_dim})"
+                "RGBA texture dimensions {width}x{height} exceed the texture side ({max_dim})"
             ));
         }
-        let expected_size = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|px| px.checked_mul(4))
-            .ok_or_else(|| format!("RGBA byte count overflow for {width}x{height}"))?;
-        if data_len != expected_size {
-            return Err(format!(
-                "Invalid RGBA data size: expected {expected_size}, got {data_len}"
-            ));
-        }
-        Ok(expected_size)
+        Ok(())
     }
 
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn load_from_rgba(
         &mut self,
         id: TextureKey,
@@ -294,207 +1053,321 @@ impl TextureCache {
         height: u32,
         data: &[u8],
     ) -> Result<&CachedTexture, String> {
-        use std::collections::hash_map::Entry;
-
-        let expected_size = self.validate_rgba_extent(width, height, data.len())?;
-
-        match self.textures.entry(id) {
-            Entry::Occupied(mut entry) => {
-                self.cache_hits += 1;
-                entry.get_mut().record_use();
-                Ok(entry.into_mut())
-            }
-            Entry::Vacant(entry) => {
-                self.cache_misses += 1;
-                let queue = &self.queue;
-
-                if crate::resources::atlas::fits_in_atlas(width, height) {
-                    let mut packed: Option<(
-                        usize,
-                        crate::resources::atlas::AtlasImageId,
-                        crate::resources::atlas::AtlasRect,
-                    )> = None;
-                    for (page_idx, page) in self.atlas_pages.iter_mut().enumerate() {
-                        if let Some((image_id, rect)) = page.allocate(width, height) {
-                            packed = Some((page_idx, image_id, rect));
-                            break;
-                        }
-                    }
-                    if packed.is_none() && self.atlas_pages.len() < MAX_ATLAS_PAGES {
-                        let page_idx = self.atlas_pages.len();
-                        let mut new_page = crate::resources::atlas::TextureAtlas::new(
-                            &self.device,
-                            crate::resources::atlas::ATLAS_DEFAULT_SIZE,
-                            crate::resources::atlas::ATLAS_DEFAULT_SIZE,
-                            IMAGE_TEXTURE_FORMAT,
-                        );
-                        if let Some((image_id, rect)) = new_page.allocate(width, height) {
-                            packed = Some((page_idx, image_id, rect));
-                        }
-                        self.atlas_pages.push(new_page);
-                    }
-
-                    if let Some((page_idx, image_id, rect)) = packed {
-                        let atlas = &self.atlas_pages[page_idx];
-                        atlas.upload_image(queue, image_id, data);
-                        let (atlas_w, atlas_h) = atlas.dimensions();
-                        let (min_uv, max_uv) = rect.uv_coords(atlas_w, atlas_h);
-                        let uv_rect = [min_uv[0], min_uv[1], max_uv[0], max_uv[1]];
-                        let atlas_view = atlas.shared_view();
-                        let cached_texture = CachedTexture::new_atlas(
-                            atlas_view,
-                            width,
-                            height,
-                            uv_rect,
-                            AtlasSlotRef {
-                                page: page_idx,
-                                image_id,
-                            },
-                        );
-                        return Ok(entry.insert(cached_texture));
-                    }
-
-                    self.atlas_full = true;
-                }
-
-                let texture = self.device.create_texture(&TextureDescriptor {
-                    label: Some("Cached Texture"),
-                    size: Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format: IMAGE_TEXTURE_FORMAT,
-                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                });
-
-                queue.write_texture(
-                    TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: 0,
-                        origin: Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    data,
-                    TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(4 * width),
-                        rows_per_image: Some(height),
-                    },
-                    Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                Ok(entry.insert(CachedTexture::new_standalone(view, expected_size, 1, false)))
-            }
-        }
+        self.load_from_rgba_admitted(id, width, height, data, None)
+            .map_err(|err| err.to_string())
     }
 
-    fn upload_mipmapped_rgba(
-        &mut self,
+    fn load_from_rgba_admitted<'a>(
+        &'a mut self,
+        id: TextureKey,
         width: u32,
         height: u32,
         data: &[u8],
-    ) -> Result<CachedTexture, String> {
-        let expected_size = self.validate_rgba_extent(width, height, data.len())?;
-        let mip_count = width.max(height).ilog2() + 1;
+        mut ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) -> Result<&'a CachedTexture, TextureLoadError> {
+        use std::collections::hash_map::Entry;
+
+        self.validate_rgba_extent(width, height, data.len())
+            .map_err(TextureLoadError::Invalid)?;
+
+        if self.textures.contains_key(&id) {
+            self.cache_hits += 1;
+            let entry = self
+                .textures
+                .get_mut(&id)
+                .expect("BUG: TextureCache entry verified by contains_key must exist");
+            entry.record_use(self.now);
+            return Ok(entry);
+        }
+
+        self.cache_misses += 1;
+
+        if fits_in_atlas(width, height) {
+            let mut packed: Option<(
+                usize,
+                crate::resources::atlas::AtlasImageId,
+                crate::resources::atlas::AtlasRect,
+            )> = None;
+            let levels = PageLevels::of(id.mipmapped);
+            for (page_idx, page) in self.atlas_pages.iter_mut().enumerate() {
+                if page.levels() == levels
+                    && let Some((image_id, rect)) = page.allocate(width, height)
+                {
+                    packed = Some((page_idx, image_id, rect));
+                    break;
+                }
+            }
+            let pages = self.pages_of(levels);
+            if packed.is_none() && pages < MAX_ATLAS_PAGES {
+                let side = match levels {
+                    PageLevels::Five if pages == 0 => ATLAS_FIRST_LEVELS_SIZE,
+                    _ => ATLAS_DEFAULT_SIZE,
+                };
+                if admit_ledger(
+                    ledger.as_deref_mut(),
+                    "image texture atlas page",
+                    levels.page_bytes(side, side),
+                )
+                .is_ok()
+                {
+                    let next_page = self.generations.next_page()?;
+                    let page_idx = self.atlas_pages.len();
+                    self.texture_creations = self.texture_creations.saturating_add(1);
+                    let mut new_page = TextureAtlas::new(
+                        &self.device,
+                        side,
+                        side,
+                        IMAGE_TEXTURE_FORMAT,
+                        levels,
+                        next_page,
+                    );
+                    self.atlas_bytes = self.atlas_bytes.saturating_add(new_page.bytes());
+                    if let Some((image_id, rect)) = new_page.allocate(width, height) {
+                        packed = Some((page_idx, image_id, rect));
+                    }
+                    self.atlas_pages.push(new_page);
+                }
+            }
+
+            if let Some((page_idx, image_id, rect)) = packed {
+                let generation = match self.generations.next() {
+                    Ok(generation) => generation,
+                    Err(spent) => {
+                        self.atlas_pages[page_idx].deallocate(image_id);
+                        if self.atlas_pages[page_idx].is_empty() {
+                            let removed_page = self.atlas_pages.remove(page_idx);
+                            let freed = removed_page.bytes();
+                            self.atlas_bytes = self.atlas_bytes.saturating_sub(freed);
+                            self.dropped.add(MemoryClass::Cache, freed);
+                        }
+                        return Err(spent.into());
+                    }
+                };
+                let atlas = &self.atlas_pages[page_idx];
+                let alpha = alpha_uploaded(ImagePixels::Rgba8, data, id.premultiplied);
+                let mut texels = Cow::Borrowed(data);
+                if alpha == TexelAlpha::Premultiplied {
+                    premultiply_rgba8(texels.to_mut());
+                }
+                atlas.upload_image(&self.queue, image_id, &texels);
+                let (atlas_w, atlas_h) = atlas.dimensions();
+                let (min_uv, max_uv) = rect.uv_coords(atlas_w, atlas_h);
+                let uv_rect = [min_uv[0], min_uv[1], max_uv[0], max_uv[1]];
+                let atlas_view = atlas.shared_view();
+                let page_generation = atlas.generation();
+                let mut cached_texture = CachedTexture::new_atlas(
+                    atlas_view,
+                    (width, height),
+                    uv_rect,
+                    AtlasSlotRef {
+                        page_generation,
+                        image_id,
+                    },
+                    generation,
+                )
+                .with_alpha(alpha);
+                cached_texture.record_use(self.now);
+                return match self.textures.entry(id) {
+                    Entry::Vacant(entry) => Ok(entry.insert(cached_texture)),
+                    Entry::Occupied(_) => {
+                        unreachable!("BUG: checked contains_key before atlas insertion")
+                    }
+                };
+            }
+
+            if self.pages_of(levels) >= MAX_ATLAS_PAGES {
+                self.atlas_full[levels as usize] = true;
+            }
+        }
+
+        let mut cached = self.upload_standalone(&id, data, ledger)?;
+        cached.record_use(self.now);
+        self.standalone_bytes = self.standalone_bytes.saturating_add(cached.size_bytes);
+        Ok(self.textures.entry(id).or_insert(cached))
+    }
+
+    /// Uploads `image`'s pixels `data` as a texture of its own, outside the atlas:
+    /// in the texture format of its pixels, premultiplied where `key` asks, reduced to the first
+    /// level of its chain that fits the texture side, with the
+    /// generated mip chain of a mipmapped `key`.
+    fn upload_standalone(
+        &mut self,
+        key: &TextureKey,
+        data: &[u8],
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) -> Result<CachedTexture, TextureLoadError> {
+        let TextureKey {
+            image,
+            mipmapped: mip_chain,
+            premultiplied,
+            own,
+            tile: _,
+        } = key;
+        let (mip_chain, premultiplied) = (*mip_chain, *premultiplied);
+        let size = key.image_size();
+        let level = first_level(size, self.max_side);
+        let [width, height] = level_sides(size, level);
+        let pixels = image.pixels();
+        let (format, stored) = match pixels {
+            ImagePixels::Rgba8 => (IMAGE_TEXTURE_FORMAT, Stored::Rgba8),
+            ImagePixels::Rgba16Float => (WIDE_IMAGE_TEXTURE_FORMAT, Stored::Rgba16Float),
+            other => {
+                return Err(TextureLoadError::Invalid(format!(
+                    "no texture format uploads {other:?} pixels"
+                )));
+            }
+        };
+        validate_texels(size, data.len(), pixels).map_err(TextureLoadError::Invalid)?;
+        // Whole cells, where the device's side has room for them. The first level of an image past
+        // the side is made of parts of texels where a side is odd, and no cell mends that.
+        let in_cells = mip_chain && !own && level == 0 && TextureKey::is_padded(image);
+        let [held_width, held_height] = if in_cells {
+            [width, height].map(|side| match whole_cells(side) {
+                cells if cells <= self.max_side => cells,
+                _ => side,
+            })
+        } else {
+            [width, height]
+        };
+        let is_padded = [held_width, held_height] != [width, height];
+        let level_zero = held_width as usize * held_height as usize * pixels.bytes_per_pixel();
+        let mip_count = if mip_chain {
+            // By the image's own sides: whole cells would add a level, and a pass, to 1023 texels.
+            width.max(height).ilog2() + 1
+        } else {
+            1
+        };
+        let size_bytes = if mip_count > 1 {
+            level_zero.saturating_add(level_zero / 3)
+        } else {
+            level_zero
+        };
+        let range_bytes = ImageRangeBinding::byte_size(image.range(), mip_chain, self.max_side);
+        let total_admit = size_bytes.saturating_add(range_bytes);
+        admit_ledger(ledger, "standalone image texture bytes", total_admit as u64)?;
+        let generation = self.generations.next()?;
         let mut usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
         if mip_count > 1 {
             usage |= TextureUsages::RENDER_ATTACHMENT;
         }
+        self.texture_creations = self.texture_creations.saturating_add(1);
         let texture = self.device.create_texture(&TextureDescriptor {
-            label: Some("Cached Mipmapped Texture"),
+            label: Some("Cached Standalone Texture"),
             size: Extent3d {
-                width,
-                height,
+                width: held_width,
+                height: held_height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: mip_count,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: IMAGE_TEXTURE_FORMAT,
+            format,
             usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
 
-        self.queue.write_texture(
-            TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * width),
-                rows_per_image: Some(height),
-            },
-            Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+        let alpha = alpha_uploaded(pixels, data, premultiplied);
+        let row_bytes = width as usize * pixels.bytes_per_pixel();
+        if level > 0 {
+            let mean = match alpha {
+                TexelAlpha::Opaque => Mean::Plain,
+                TexelAlpha::Premultiplied => Mean::Premultiplied,
+                TexelAlpha::Straight => Mean::Straight,
+            };
+            Reduction::new(data, (stored, mean), size, [width, height])
+                .write(&self.queue, &texture);
+        } else if alpha == TexelAlpha::Premultiplied {
+            let repeats = [0, (held_width - width) as usize];
+            write_in_bands(
+                &self.queue,
+                &texture,
+                pixels.bytes_per_pixel(),
+                |row, band| {
+                    let start = band.len();
+                    let at = row.min(height - 1) as usize * row_bytes;
+                    let own = &data[at..at + row_bytes];
+                    append_row(band, own, pixels.bytes_per_pixel(), repeats);
+                    premultiply_rgba8(&mut band[start..]);
+                },
+            );
+        } else {
+            write_with_repeats(
+                &self.queue,
+                &texture,
+                pixels.bytes_per_pixel(),
+                data,
+                [width, height],
+            );
+        }
 
-        if self.mip_generator.is_some() && mip_count > 1 {
-            self.pending_mipmaps.push((texture.clone(), mip_count));
+        if mip_count > 1 {
+            self.pending_mipmaps.push(PendingMipmaps {
+                texture: texture.clone(),
+                image: [width, height],
+                levels: mip_count,
+                straight: alpha == TexelAlpha::Straight,
+            });
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let size_bytes = if mip_count > 1 {
-            expected_size.saturating_add(expected_size / 3)
-        } else {
-            expected_size
-        };
-        Ok(CachedTexture::new_standalone(
-            view,
-            size_bytes,
-            mip_count,
-            mip_count > 1,
-        ))
+        let mut cached =
+            CachedTexture::new_standalone(view, size_bytes, mip_count, mip_count > 1, generation)
+                .with_alpha(alpha);
+        cached.uv_rect = is_padded.then(|| {
+            [
+                0.0,
+                0.0,
+                width as f32 / held_width as f32,
+                height as f32 / held_height as f32,
+            ]
+        });
+        Ok(cached)
     }
 
-    fn upload_ktx2_texture(&self, ktx2: &Ktx2Image) -> Result<CachedTexture, String> {
+    /// Uploads `ktx2`'s blocks where the device has their format, and
+    /// otherwise each level decoded to `RGBA8`, one at a time, each dropped
+    /// once it is written. Levels past the texture side are left out before
+    /// anything is decoded.
+    fn upload_ktx2_texture(
+        &mut self,
+        ktx2: &Ktx2Image,
+        premultiplied: bool,
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) -> Result<CachedTexture, TextureLoadError> {
         if ktx2.width() == 0 || ktx2.height() == 0 || ktx2.levels().is_empty() {
-            return Err("invalid empty KTX2 dimensions or mip chain".to_string());
+            return Err(TextureLoadError::Invalid(
+                "invalid empty KTX2 dimensions or mip chain".to_string(),
+            ));
         }
-        let max_dim = self.device.limits().max_texture_dimension_2d;
-        if ktx2.width() > max_dim || ktx2.height() > max_dim {
-            return Err("KTX2 dimensions exceed device max_texture_dimension_2d".to_string());
-        }
-
-        let native_format = ktx2_native_format(ktx2, self.device.features());
+        // A `KTX2` image past the texture side is held as the levels it brings that fit.
+        let Some(skipped) = first_ktx2_level(ktx2, self.max_side) else {
+            return Err(TextureLoadError::Oversized {
+                width: ktx2.width(),
+                height: ktx2.height(),
+                max_side: self.max_side,
+            });
+        };
+        let levels = &ktx2.levels()[skipped..];
+        let sides = Extent3d {
+            width: levels[0].width(),
+            height: levels[0].height(),
+            depth_or_array_layers: 1,
+        };
 
         let (bw, bh) = ktx2.format().block_dimensions();
-        // WebGPU requires compressed texture base dimensions to be multiples of block size.
-        let base_aligned = ktx2.width().is_multiple_of(bw) && ktx2.height().is_multiple_of(bh);
-
-        if let Some(gpu_format) = native_format
-            && base_aligned
-        {
-            let levels = ktx2.levels();
+        if let Some(gpu_format) = sampled_format(ktx2, self.features, self.max_side) {
+            let planned_bytes: usize = levels.iter().map(|level| level.bytes().len()).sum();
+            admit_ledger(ledger, "KTX2 image texture bytes", planned_bytes as u64)?;
+            let generation = self.generations.next()?;
             // Upload every mip level at its physical block-aligned extent:
             // WebGPU requires `write_texture` sizes on compressed textures to
             // be multiples of `(bw, bh)`.
             let mip_count = levels.len() as u32;
+            self.texture_creations = self.texture_creations.saturating_add(1);
             let texture = self.device.create_texture(&TextureDescriptor {
                 label: Some("Cached KTX2 Compressed Texture"),
-                size: Extent3d {
-                    width: ktx2.width(),
-                    height: ktx2.height(),
-                    depth_or_array_layers: 1,
-                },
+                size: sides,
                 mip_level_count: mip_count,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
@@ -505,12 +1378,17 @@ impl TextureCache {
             });
 
             let block_bytes = ktx2.format().block_bytes();
+            let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied && (bw, bh) == (1, 1));
             let mut total_bytes = 0usize;
             for (mip_idx, level) in levels.iter().enumerate() {
                 let phys_w = level.width().div_ceil(bw) * bw;
                 let phys_h = level.height().div_ceil(bh) * bh;
                 let blocks_x = phys_w / bw;
                 let blocks_y = phys_h / bh;
+                let mut texels = Cow::Borrowed(level.bytes());
+                if alpha == TexelAlpha::Premultiplied {
+                    premultiply_rgba8(texels.to_mut());
+                }
                 self.queue.write_texture(
                     TexelCopyTextureInfo {
                         texture: &texture,
@@ -518,7 +1396,7 @@ impl TextureCache {
                         origin: Origin3d::ZERO,
                         aspect: wgpu::TextureAspect::All,
                     },
-                    level.bytes(),
+                    &texels,
                     TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(blocks_x * block_bytes),
@@ -539,30 +1417,34 @@ impl TextureCache {
                 total_bytes,
                 mip_count,
                 true,
-            ));
+                generation,
+            )
+            .with_alpha(alpha));
         }
 
-        // Software fallback for adapters lacking hardware block compression:
-        // decode every mip level to RGBA8 before creating the GPU texture so an
-        // unsupported format fails cleanly without allocating a GPU object.
-        let levels = ktx2.levels();
-        let mut decoded_levels = Vec::with_capacity(levels.len());
-        let mut total_bytes = 0usize;
-        for mip_idx in 0..levels.len() {
-            let rgba = ktx2
-                .decode_level_rgba8(mip_idx)
-                .ok_or_else(|| format!("failed to decode KTX2 mip {mip_idx}"))?;
-            total_bytes = total_bytes.saturating_add(rgba.len());
-            decoded_levels.push(rgba);
-        }
+        // Software fallback for adapters lacking hardware block compression.
+        // Level zero decodes before the texture is created, so a format this
+        // build has no decoder for is refused without a GPU object; each
+        // level's pixels live only until `write_texture` has copied them.
+        let first = self.decode_ktx2_level(ktx2, skipped)?;
+        let planned_bytes: usize = levels.iter().fold(0usize, |acc, level| {
+            acc.saturating_add(
+                (level.width() as usize)
+                    .saturating_mul(level.height() as usize)
+                    .saturating_mul(4),
+            )
+        });
+        admit_ledger(
+            ledger,
+            "decoded KTX2 image texture bytes",
+            planned_bytes as u64,
+        )?;
+        let generation = self.generations.next()?;
         let mip_count = levels.len() as u32;
+        self.texture_creations = self.texture_creations.saturating_add(1);
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some("Cached KTX2 Decoded Fallback Texture"),
-            size: Extent3d {
-                width: ktx2.width(),
-                height: ktx2.height(),
-                depth_or_array_layers: 1,
-            },
+            size: sides,
             mip_level_count: mip_count,
             sample_count: 1,
             dimension: TextureDimension::D2,
@@ -571,8 +1453,22 @@ impl TextureCache {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
+        #[cfg(test)]
+        if let Some((errors, fault)) = self.fault_next_decoded_upload.take() {
+            let _kept = errors.inject(fault);
+        }
 
-        for ((mip_idx, level), rgba) in levels.iter().enumerate().zip(&decoded_levels) {
+        let mut first = Some(first);
+        let mut total_bytes = 0usize;
+        let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied);
+        for (mip_idx, level) in levels.iter().enumerate() {
+            let mut rgba = match first.take() {
+                Some(rgba) => rgba,
+                None => self.decode_ktx2_level(ktx2, skipped + mip_idx)?,
+            };
+            if alpha == TexelAlpha::Premultiplied {
+                premultiply_rgba8(&mut rgba);
+            }
             self.queue.write_texture(
                 TexelCopyTextureInfo {
                     texture: &texture,
@@ -580,7 +1476,7 @@ impl TextureCache {
                     origin: Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                rgba,
+                &rgba,
                 TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * level.width()),
@@ -592,169 +1488,322 @@ impl TextureCache {
                     depth_or_array_layers: 1,
                 },
             );
+            total_bytes = total_bytes.saturating_add(rgba.len());
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Ok(CachedTexture::new_standalone(
-            view,
-            total_bytes,
-            mip_count,
-            mip_count > 1,
-        ))
+        Ok(
+            CachedTexture::new_standalone(view, total_bytes, mip_count, mip_count > 1, generation)
+                .with_alpha(alpha),
+        )
     }
 
+    /// `ktx2`'s level `level` as `RGBA8`, counted in [`Ktx2Work::levels_decoded`].
+    fn decode_ktx2_level(
+        &mut self,
+        ktx2: &Ktx2Image,
+        level: usize,
+    ) -> Result<Vec<u8>, TextureLoadError> {
+        let rgba = ktx2
+            .decode_level_rgba8(level)
+            .map_err(TextureLoadError::Refused)?;
+        self.ktx2_work.levels_decoded = self.ktx2_work.levels_decoded.saturating_add(1);
+        Ok(rgba)
+    }
+
+    /// The entry that holds `id`'s texture at whatever placement, marked used
+    /// by the current draw, for a test that reads it.
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn get(&mut self, id: &TextureKey) -> Option<&CachedTexture> {
-        if let Some(cached) = self.textures.get_mut(id) {
-            cached.record_use();
-            self.cache_hits += 1;
-            Some(cached)
-        } else {
-            None
-        }
+        let cached = self
+            .textures
+            .get_mut(id.entry(self.features, self.max_side).as_ref())?;
+        cached.record_use(self.now);
+        Some(cached)
     }
 
-    pub(crate) fn memory_bytes(&self) -> usize {
-        self.textures.values().map(|t| t.size_bytes).sum()
+    /// The entry that holds `id`'s texture while it is still the placement
+    /// `generation` names, marked used by the current draw: for a tile, its
+    /// image's entry, whose [`CachedTexture::tile_view`] gives the tile. A
+    /// draw recorded against another placement gets nothing, so it never
+    /// samples texels its UV rectangle does not name.
+    pub(crate) fn get_at(
+        &mut self,
+        id: &TextureKey,
+        generation: Generation,
+    ) -> Option<&CachedTexture> {
+        let cached = self
+            .textures
+            .get_mut(id.entry(self.features, self.max_side).as_ref())
+            .filter(|cached| cached.generation == generation)?;
+        cached.record_use(self.now);
+        self.cache_hits += 1;
+        Some(cached)
     }
 
-    /// Evicts unused textures when total memory exceeds the budget, returning
-    /// freed atlas slots individually to `etagere::AtlasAllocator`.
-    pub(crate) fn evict_over_budget(&mut self) -> usize {
-        let current = self.memory_bytes();
-        if current <= self.max_memory_bytes {
+    /// Marks used by the current draw the entry of every image a kept
+    /// recording draws, as drawing them does, so no eviction before the
+    /// frame's replay takes one. `false` when one of them is gone or placed
+    /// again since: the recording names texels the entry no longer holds and
+    /// is recorded again (ADR-0461 §3).
+    pub(crate) fn retain<'a>(
+        &mut self,
+        placements: impl IntoIterator<Item = (&'a TextureKey, Generation)>,
+    ) -> bool {
+        let now = self.now;
+        placements.into_iter().all(|(key, generation)| {
+            let Some(cached) = self
+                .textures
+                .get_mut(key.entry(self.features, self.max_side).as_ref())
+                .filter(|cached| cached.generation == generation)
+            else {
+                return false;
+            };
+            cached.record_use(now);
+            true
+        })
+    }
+
+    /// The bytes the cache holds: its standalone textures and its atlas pages.
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        self.standalone_bytes.saturating_add(self.atlas_bytes)
+    }
+
+    fn deallocate_atlas_slot(&mut self, slot: AtlasSlotRef) -> u64 {
+        let Some(page_idx) = self
+            .atlas_pages
+            .iter()
+            .position(|page| page.generation() == slot.page_generation)
+        else {
             return 0;
+        };
+        self.atlas_pages[page_idx].deallocate(slot.image_id);
+        let levels = self.atlas_pages[page_idx].levels();
+        self.atlas_full[levels as usize] = false;
+        if self.atlas_pages[page_idx].is_empty() {
+            let removed_page = self.atlas_pages.remove(page_idx);
+            if self.atlas_pages.is_empty() {
+                self.atlas_pages.shrink_to_fit();
+            }
+            let freed = removed_page.bytes();
+            self.atlas_bytes = self.atlas_bytes.saturating_sub(freed);
+            return freed;
         }
+        0
+    }
 
-        let mut unused: Vec<(TextureKey, usize)> = self
+    /// Evicts the textures last used before `before`, oldest first, until
+    /// `need` bytes are gone, returning freed atlas slots individually to
+    /// `etagere::AtlasAllocator`; each atlas page goes as soon as its own last
+    /// entry is evicted.
+    fn evict(&mut self, before: DrawTick, need: u64) -> Evicted {
+        let mut stale: Vec<(DrawTick, TextureKey)> = self
             .textures
             .iter()
-            .filter(|(_, t)| t.use_count == 0)
-            .map(|(id, t)| (id.clone(), t.size_bytes))
+            .filter(|(_, t)| t.last_used < before)
+            .map(|(id, t)| (t.last_used, id.clone()))
             .collect();
-        unused.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+        stale.sort_unstable_by_key(|(tick, _)| *tick);
 
-        let mut freed = 0usize;
-        let mut evicted = 0usize;
-        let overshoot = current - self.max_memory_bytes;
-
-        for (id, size) in unused {
-            if let Some(removed) = self.textures.remove(&id)
-                && let Some(slot) = removed.atlas_slot
-                && let Some(page) = self.atlas_pages.get_mut(slot.page)
-            {
-                page.deallocate(slot.image_id);
-                self.atlas_full = false;
-            }
-            freed += size;
-            evicted += 1;
-            if freed >= overshoot {
+        let held = self.memory_bytes();
+        let mut removed_any = false;
+        for (_, id) in stale {
+            if held.saturating_sub(self.memory_bytes()) >= need {
                 break;
             }
+            let Some(removed) = self.textures.remove(&id) else {
+                continue;
+            };
+            removed_any = true;
+            if let Some(slot) = removed.atlas_slot {
+                let _ = self.deallocate_atlas_slot(slot);
+            } else {
+                self.standalone_bytes = self.standalone_bytes.saturating_sub(removed.size_bytes);
+            }
         }
-
-        if evicted > 0 {
-            self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
+        if self.textures.is_empty() {
+            self.textures.shrink_to_fit();
+            self.pending_mipmaps.clear();
+            self.pending_mipmaps.shrink_to_fit();
         }
-        evicted
+        self.placements_gone |= removed_any;
+        let bytes = held.saturating_sub(self.memory_bytes());
+        self.dropped.add(MemoryClass::Cache, bytes);
+        Evicted { bytes }
     }
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn evict_entry(&mut self, id: &TextureKey) -> bool {
-        let Some(removed) = self.textures.remove(id) else {
+        let Some(removed) = self
+            .textures
+            .remove(id.entry(self.features, self.max_side).as_ref())
+        else {
             return false;
         };
-        if let Some(slot) = removed.atlas_slot
-            && let Some(page) = self.atlas_pages.get_mut(slot.page)
-        {
-            page.deallocate(slot.image_id);
-            self.atlas_full = false;
-        }
-        self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
+        let freed = if let Some(slot) = removed.atlas_slot {
+            self.deallocate_atlas_slot(slot)
+        } else {
+            self.standalone_bytes = self.standalone_bytes.saturating_sub(removed.size_bytes);
+            removed.size_bytes
+        };
+        self.dropped.add(MemoryClass::Cache, freed);
+        self.placements_gone = true;
         true
     }
 
-    pub(crate) fn reset_use_counters(&mut self) {
-        for texture in self.textures.values_mut() {
-            texture.drawn_last_frame = texture.use_count > 0;
-            texture.use_count = 0;
-        }
-    }
-
-    pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
-        self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
-        if level == MemoryPressureLevel::Moderate {
-            self.textures.retain(|_, texture| {
-                texture.is_atlas_entry() || texture.drawn_last_frame || texture.use_count > 0
-            });
-        } else {
-            self.textures.clear();
-            self.textures.shrink_to_fit();
-            self.atlas_pages.clear();
-            self.atlas_pages.shrink_to_fit();
-            self.pending_mipmaps.clear();
-            self.pending_mipmaps.shrink_to_fit();
-            self.atlas_full = false;
-        }
+    /// Forgets the images refused so far, under `Critical` pressure: each
+    /// refusal's key holds its image's blocks. A refused image drawn again is
+    /// tried and refused once more.
+    pub(crate) fn release_refusals(&mut self) {
+        self.refused.clear();
     }
 
     #[cfg(test)]
     pub(crate) fn mark_atlas_full(&mut self) {
-        self.atlas_full = true;
+        self.atlas_full = [true; 2];
     }
 
-    fn maybe_reset_atlas(&mut self) -> bool {
-        if !self.atlas_full {
+    /// Frees the atlas slots of the entries the current draw did not use, on the
+    /// pages of the kind ([`PageLevels`]) an image found all full; answers whether
+    /// it freed any. An image it freed is placed again under a new generation when
+    /// it is next drawn, and any page left empty goes at once.
+    pub(crate) fn repack_atlas(&mut self) -> bool {
+        let full = self.atlas_full;
+        if full == [false; 2] {
             return false;
         }
-        let has_stale = self
-            .textures
-            .values()
-            .any(|t| t.is_atlas_entry() && t.use_count == 0);
-        if !has_stale {
+        let now = self.now;
+        let kind = |t: &CachedTexture| PageLevels::of(t.has_levels) as usize;
+        let is_stale = |t: &CachedTexture| t.is_atlas_entry() && full[kind(t)] && t.last_used < now;
+        // A kind whose images are all of this draw stays full.
+        let mut freed = [false; 2];
+        for stale in self.textures.values().filter(|t| is_stale(t)) {
+            freed[kind(stale)] = true;
+        }
+        if freed == [false; 2] {
             return false;
         }
-        // Individual deallocation of unused atlas slots first; if all pages had
-        // stale entries under `atlas_full`, drop stale entries and return their
-        // `etagere` rectangles without evicting active icons, or reset when empty!
         let pages = &mut self.atlas_pages;
         self.textures.retain(|_, t| {
             if let Some(slot) = t.atlas_slot
-                && t.use_count == 0
+                && is_stale(t)
             {
-                if let Some(page) = pages.get_mut(slot.page) {
+                if let Some(page) = pages
+                    .iter_mut()
+                    .find(|p| p.generation() == slot.page_generation)
+                {
                     page.deallocate(slot.image_id);
                 }
                 return false;
             }
             true
         });
-        for page in &mut self.atlas_pages {
+        let mut freed_pages = 0_u64;
+        self.atlas_pages.retain(|page| {
             if page.is_empty() {
-                page.reset();
+                freed_pages = freed_pages.saturating_add(page.bytes());
+                false
+            } else {
+                true
             }
+        });
+        if self.atlas_pages.is_empty() {
+            self.atlas_pages.shrink_to_fit();
         }
-        self.atlas_full = false;
-        self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
+        self.atlas_bytes = self.atlas_bytes.saturating_sub(freed_pages);
+        self.dropped.add(MemoryClass::Cache, freed_pages);
+        for (full, freed) in self.atlas_full.iter_mut().zip(freed) {
+            *full &= !freed;
+        }
+        self.placements_gone = true;
         true
-    }
-
-    pub(crate) fn end_frame_maintenance(&mut self) -> FrameMaintenance {
-        let atlas_reset = self.maybe_reset_atlas();
-        let evicted = self.evict_over_budget();
-        self.reset_use_counters();
-        FrameMaintenance {
-            evicted,
-            atlas_reset,
-        }
     }
 
     #[must_use]
     pub(crate) fn atlas_occupancy_permille(&self) -> u16 {
         self.atlas_pages
             .iter()
-            .map(super::atlas::TextureAtlas::occupancy_permille)
+            .map(TextureAtlas::occupancy_permille)
             .max()
             .unwrap_or(0)
+    }
+}
+
+impl MemoryHolder for TextureCache {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let bytes = self.memory_bytes();
+        report.held(MemoryHolderKind::Images, MemoryClass::Cache, bytes);
+        report.dropped(MemoryHolderKind::Images, &mut self.dropped);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.now = now;
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Cache {
+            return None;
+        }
+        self.textures
+            .values()
+            .map(|t| t.last_used)
+            .filter(|tick| *tick < now)
+            .min()
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+        if class != MemoryClass::Cache {
+            return Evicted::default();
+        }
+        self.evict(before, need)
+    }
+}
+
+/// Whether an image of these sides has texels, and `data_len` holds exactly them as `pixels`.
+fn validate_texels(
+    [width, height]: [u32; 2],
+    data_len: usize,
+    pixels: ImagePixels,
+) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err(format!(
+            "invalid zero RGBA texture dimensions {width}x{height}"
+        ));
+    }
+    let expected_size = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(pixels.bytes_per_pixel()))
+        .ok_or_else(|| format!("RGBA byte count overflow for {width}x{height}"))?;
+    if data_len != expected_size {
+        return Err(format!(
+            "Invalid RGBA data size: expected {expected_size}, got {data_len}"
+        ));
+    }
+    Ok(())
+}
+
+/// The first level `ktx2` brings that fits textures of `max_side`, or `None` where none does.
+fn first_ktx2_level(ktx2: &Ktx2Image, max_side: u32) -> Option<usize> {
+    ktx2.levels()
+        .iter()
+        .position(|level| level.width() <= max_side && level.height() <= max_side)
+}
+
+/// The texture format in which a device with `features` and textures of `max_side` samples
+/// `ktx2`'s levels as they are, or `None` where they decode to `RGBA8` on the CPU: by their format
+/// ([`ktx2_native_format`]) and by the extent of the first of them that fits, since WebGPU asks
+/// for whole blocks at level zero.
+fn sampled_format(
+    ktx2: &Ktx2Image,
+    features: wgpu::Features,
+    max_side: u32,
+) -> Option<TextureFormat> {
+    let (width, height) = ktx2.format().block_dimensions();
+    let first = &ktx2.levels()[first_ktx2_level(ktx2, max_side)?];
+    if first.width().is_multiple_of(width) && first.height().is_multiple_of(height) {
+        ktx2_native_format(ktx2, features)
+    } else {
+        None
     }
 }
 
@@ -818,4 +1867,33 @@ fn bc1_selects_transparent_black(ktx2: &Ktx2Image) -> bool {
             color0 <= color1 && (0..16).any(|texel| (indices >> (texel * 2)) & 0b11 == 0b11)
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A premultiplied channel is the nearest code to `channel * alpha / 255`, for every channel
+    /// under every alpha, and the alpha stays.
+    ///
+    /// Red-check: leave out the rounding constant, or let one channel's product carry into the
+    /// next, and a code differs.
+    #[test]
+    fn a_premultiplied_channel_is_the_nearest_code() {
+        for alpha in 0..=255_u8 {
+            let mut texels: Vec<u8> = (0..=255_u8)
+                .flat_map(|channel| [channel, 255 - channel, channel ^ 0x55, alpha])
+                .collect();
+            let straight = texels.clone();
+            premultiply_rgba8(&mut texels);
+            for (given, texel) in straight.as_chunks::<4>().0.iter().zip(texels.as_chunks().0) {
+                let expected = [0, 1, 2].map(|at| {
+                    let product = f64::from(given[at]) * f64::from(alpha);
+                    (product / 255.0).round() as u8
+                });
+                let [red, green, blue, kept] = *texel;
+                assert_eq!(([red, green, blue], kept), (expected, alpha), "{given:?}");
+            }
+        }
+    }
 }

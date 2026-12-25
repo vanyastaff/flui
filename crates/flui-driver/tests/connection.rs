@@ -4,6 +4,7 @@
 
 use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use flui_driver::protocol::act::{
@@ -17,6 +18,7 @@ use flui_driver::protocol::input::{
     PointerAction, PointerButton, PointerDevice, gestures,
 };
 use flui_driver::protocol::locator::{Locator, Target, TextMatch};
+use flui_driver::protocol::log::LogEntryKind;
 use flui_driver::protocol::method::{
     self, ElementActionability, ElementLocate, ElementTap, Method, WindowPlacement,
 };
@@ -27,6 +29,9 @@ use flui_driver::protocol::wait::{Condition, Expectation, SettleScope, WaitEnd};
 use flui_driver::protocol::{input::TapParams, locator::LocateParams};
 use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::{Driver, Error, InputPolicy, Isolation, Launch};
+use flui_view::prelude::*;
+use flui_view::{StatefulView, ViewState};
+use flui_widgets::{RawButton, Text};
 use serde_json::json;
 
 use crate::fixtures::{Counter, Probe};
@@ -198,6 +203,13 @@ fn a_served_gesture_that_outlives_its_reply_deadline_releases_what_it_pressed() 
         .frame_period(Duration::from_millis(33))
         .expect("a headless launch");
     let mut driver = Driver::launch(launch).expect("the headless app starts");
+    // The conversation's first call to a window opens its lease there, an owner turn before the
+    // call goes in (ADR-0421 §2): a read takes it, so the press is timed from its own turn.
+    let window = driver.windows().expect("the windows")[0];
+    driver
+        .window(window)
+        .journal()
+        .expect("a read opens the conversation's lease");
     let press: LongPressParams = serde_json::from_value(json!({
         "target": { "locator": { "identifier": "hold" } },
         "duration_ms": 800,
@@ -684,7 +696,7 @@ fn an_error_is_stated_on_the_wire_as_it_was_read() {
         );
         assert_eq!(wire.message, error.to_string());
         assert_eq!(
-            CallError::failed(wire).is_cannot_verify(),
+            CallError::Failed(wire).is_cannot_verify(),
             code == ErrorCode::NotSupported
         );
     }
@@ -764,4 +776,144 @@ fn a_call_the_agent_answers_past_the_connection_s_budget_is_unanswered() {
         "the connection's own deadline is the agent's silence, not a host tool's"
     );
     assert_eq!(asked_of(&asked, method::InputReleaseActions::NAME), ["w1"]);
+}
+
+/// The first look for the window of an app that may still be starting asks until it is there. After
+/// that an app with no window closed it, and a look says so at once.
+#[test]
+fn only_the_first_look_for_a_window_holds_out_for_it() {
+    let looks = Arc::new(AtomicU32::new(0));
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME],
+        Box::new({
+            let looks = Arc::clone(&looks);
+            move |_, _| {
+                Reply::Result(match looks.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => serde_json::json!({ "windows": [], "starting": true }),
+                    2 => serde_json::json!({ "windows": ["w1"] }),
+                    _ => serde_json::json!({ "windows": [] }),
+                })
+            }
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(20))
+        .expect("the driver attaches");
+    let opened = driver.main_window().map(|window| window.id());
+    assert_eq!(opened.expect("the third look finds it").to_string(), "w1");
+    let closed = driver.main_window().map(|window| window.id());
+    assert!(matches!(closed, Err(Error::NotFound { .. })), "{closed:?}");
+    assert_eq!(looks.load(Ordering::SeqCst), 4, "looks at the app");
+}
+
+/// An app that never gets to its first window costs a connection its wait once, not at every look.
+#[test]
+fn an_app_that_never_shows_a_window_is_waited_for_once() {
+    let looks = Arc::new(AtomicU32::new(0));
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME],
+        Box::new({
+            let looks = Arc::clone(&looks);
+            move |_, _| {
+                looks.fetch_add(1, Ordering::SeqCst);
+                Reply::Result(serde_json::json!({ "windows": [], "starting": true }))
+            }
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_millis(300))
+        .expect("the driver attaches");
+    let mut look = || {
+        let before = looks.load(Ordering::SeqCst);
+        let none = driver.main_window().map(|window| window.id());
+        assert!(matches!(none, Err(Error::NotFound { .. })), "{none:?}");
+        looks.load(Ordering::SeqCst) - before
+    };
+    assert!(look() > 1, "the first look asks until its time is up");
+    assert_eq!(look(), 1, "the second asks once");
+}
+
+/// A button whose handler panics.
+#[derive(Clone, StatelessView)]
+struct Breaks;
+
+impl StatelessView for Breaks {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        RawButton::new(Text::new("Break"))
+            .identifier("break")
+            .on_pressed(|_| -> () { panic!("the handler broke") })
+    }
+}
+
+/// A headless app answers for its handler's panic as a native one does: the window's log tells of
+/// it, and the app serves on.
+#[test]
+fn a_handler_s_panic_is_in_the_log_of_a_headless_window() {
+    let mut driver = Driver::launch(Launch::headless(|| Breaks)).expect("the headless app starts");
+    for times in 1..=2 {
+        let tapped = Connection::call::<ElementTap>(
+            &mut driver,
+            TapParams::new(Target::Locator(Locator::identifier("break"))),
+        );
+        let mut window = driver.main_window().expect("the app serves on");
+        let log = window.log(None).expect("its log").entries;
+        assert_eq!(log.len(), times, "{tapped:?}: {log:?}");
+        let last = log.last().expect("the failure of this press");
+        assert_eq!(last.kind, LogEntryKind::CallbackPanic, "{last:?}");
+        assert_eq!(last.message.as_deref(), Some("the handler broke"));
+        assert!(!last.frame_dropped, "{last:?}");
+    }
+}
+
+/// A window whose content panics as it goes.
+#[derive(Clone, StatefulView)]
+struct BreaksAsItGoes;
+
+struct GoingState(Option<flui_view::WindowHandle>);
+
+impl StatefulView for BreaksAsItGoes {
+    type State = GoingState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        GoingState(ctx.window())
+    }
+}
+
+impl ViewState<BreaksAsItGoes> for GoingState {
+    fn build(&self, _view: &BreaksAsItGoes, _ctx: &dyn BuildContext) -> impl IntoView {
+        let window = self.0.clone();
+        RawButton::new(Text::new("Quit"))
+            .identifier("quit")
+            .on_pressed(move |_| {
+                if let Some(window) = &window {
+                    let _ = window.request_close();
+                }
+            })
+    }
+
+    fn dispose(&mut self) {
+        panic!("it would not go");
+    }
+}
+
+/// An app that panics as its last window closes ended by that panic, with the exit code of one: no
+/// window is left to log it.
+#[test]
+fn a_panic_of_the_last_window_s_end_ends_a_headless_app() {
+    let launch = Launch::headless(|| BreaksAsItGoes);
+    let mut driver = Driver::launch(launch).expect("the headless app starts");
+    let _ = driver
+        .main_window()
+        .expect("its window")
+        .locate(Locator::identifier("quit"))
+        .tap();
+    let ended = driver
+        .main_window()
+        .map(|window| window.id())
+        .expect_err("the app is gone");
+    let Error::Gone { exit, message, .. } = &ended else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(*exit, Some(101), "{ended:?}");
+    assert!(message.contains("it would not go"), "{message}");
 }

@@ -3,8 +3,8 @@
 
 use std::fmt;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{RenderShrinkWrappingViewport, RenderViewport};
 use flui_painting::paint::Clip;
 use flui_rendering::constraints::AxisDirection;
@@ -66,6 +66,7 @@ pub struct Viewport<C = Vec<BoxedView>> {
     center: Option<usize>,
     clip_behavior: Clip,
     children: C,
+    site: CreationSite,
 }
 
 impl<C> Viewport<C> {
@@ -79,6 +80,7 @@ impl<C> Viewport<C> {
     /// committed content extents flush back into it. A rebuild with another
     /// position (by identity) installs it; one that never moves is
     /// [`ScrollPosition::fixed`], kept across builds by whoever holds it.
+    #[track_caller]
     pub fn new(position: ScrollPosition, children: C) -> Self {
         Self {
             axis_direction: AxisDirection::TopToBottom,
@@ -89,6 +91,7 @@ impl<C> Viewport<C> {
             center: None,
             clip_behavior: Clip::HardEdge,
             children,
+            site: CreationSite::here(),
         }
     }
 
@@ -190,7 +193,7 @@ impl<C: ViewSeq> fmt::Debug for Viewport<C> {
             .field("center", &self.center)
             .field("clip_behavior", &self.clip_behavior)
             .field("children", &self.children.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -246,7 +249,7 @@ where
     }
 }
 
-generic_render_view_element!(Viewport);
+generic_render_view_element!(Viewport, site = site);
 
 /// A box render-object widget that shrink-wraps a sequence of **sliver**
 /// children in the scroll axis.
@@ -264,11 +267,13 @@ pub struct ShrinkWrappingViewport<C = Vec<BoxedView>> {
     paint_order: SliverPaintOrder,
     clip_behavior: Clip,
     children: C,
+    site: CreationSite,
 }
 
 impl<C> ShrinkWrappingViewport<C> {
     /// A vertical shrink-wrapping viewport over `children`, at the offset of
     /// `position` — the contract of [`Viewport::new`].
+    #[track_caller]
     pub fn new(position: ScrollPosition, children: C) -> Self {
         Self {
             axis_direction: AxisDirection::TopToBottom,
@@ -276,6 +281,7 @@ impl<C> ShrinkWrappingViewport<C> {
             paint_order: SliverPaintOrder::FirstIsTop,
             clip_behavior: Clip::HardEdge,
             children,
+            site: CreationSite::here(),
         }
     }
 
@@ -331,7 +337,7 @@ impl<C: ViewSeq> fmt::Debug for ShrinkWrappingViewport<C> {
             .field("paint_order", &self.paint_order)
             .field("clip_behavior", &self.clip_behavior)
             .field("children", &self.children.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -379,7 +385,7 @@ where
     }
 }
 
-generic_render_view_element!(ShrinkWrappingViewport);
+generic_render_view_element!(ShrinkWrappingViewport, site = site);
 
 #[cfg(test)]
 mod tests {

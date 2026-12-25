@@ -16,7 +16,7 @@ use crate::owner::signal::OwnerSignal;
 use crate::owner::sources::SystemPreferenceSource;
 use crate::owner::web::{HostDisplays, HostDrag, HostInput, PageLifecycle, WebHost, WebLoop};
 use crate::platform::HostPlatform;
-use crate::preferences::web::WebPreferences;
+use crate::preferences::web::browser_preferences;
 use crate::storage::UserDataDirs;
 use crate::text::web::WebTextInput;
 use crate::window::web::WebWindow;
@@ -31,7 +31,7 @@ impl Host for Web {
     type Loop = WebLoop;
     type Window = WebWindow;
     type Displays = WebLoop;
-    type Input = WebLoop;
+    type Input = Absent<position::Input>;
     type Text = WebTextInput;
     type Accessibility = WebAccessibility;
     type Clipboard = WebLoop;
@@ -52,7 +52,7 @@ impl WebHost for Web {
     fn preferences(
         signal: &Arc<OwnerSignal>,
     ) -> Result<Rc<dyn SystemPreferenceSource>, PlatformError> {
-        Ok(Rc::new(WebPreferences::try_new(signal)?))
+        Ok(Rc::new(browser_preferences(signal)?))
     }
 
     fn page() -> Box<dyn PageLifecycle> {

@@ -35,8 +35,8 @@ use flui_platform::{
     InsetMotion, KeyboardPlacement, Locale, MeasurementSystem, MotionPreference,
     NativeMouseGeometry, NativeTouchGeometry, NumberingSystem, PlatformInput, RegionOverride,
     RegionalFormats, ScrollBarPreferences, ScrollBarVisibility, ScrollTrackClick, SoftKeyboard,
-    SrgbColor, SystemPreferences, TextWeightPreference, Weekday, WheelPreferences, WheelStep,
-    WindowExecutionState, WindowId, WindowInsets,
+    SrgbColor, SubpixelOrder, SystemPreferences, TextSmoothing, TextWeightPreference, Weekday,
+    WheelPreferences, WheelStep, WindowExecutionState, WindowId, WindowInsets,
 };
 use flui_runtime::owner::{InputOutcome, WindowObservation};
 use flui_runtime::{
@@ -276,7 +276,11 @@ fn full_preferences() -> SystemPreferences {
         .with_motion(MotionPreference::Reduce)
         .with_high_contrast(true)
         .with_haptics(false)
+        .with_energy_saver(Some(true))
         .with_text_weight(TextWeightPreference::Bold)
+        .with_text_smoothing(TextSmoothing::Subpixel {
+            order: Some(SubpixelOrder::Bgr),
+        })
         .with_locales(vec![
             Locale::en_us(),
             Locale::from_language_tag("ar-EG").expect("tag"),
@@ -383,6 +387,10 @@ fn sample(enumeration: &str, variant: &str) -> Option<Vec<InputRecord>> {
         ("HostInput", "Frame") => one(host(HostInput::Frame {
             vsync: at(16_666_667),
             target_present: Some(at(33_333_334)),
+            interval: Some(
+                flui_platform::RefreshPeriod::try_from(Duration::from_nanos(16_666_667))
+                    .expect("a refresh period"),
+            ),
             presented: Some(
                 flui_runtime::ShownFrame::new(
                     flui_foundation::FrameEpoch::from_raw(7),
@@ -422,6 +430,7 @@ fn sample(enumeration: &str, variant: &str) -> Option<Vec<InputRecord>> {
         ("InputOutcome", "Handled") => one(host(HostInput::Frame {
             vsync: at(1),
             target_present: None,
+            interval: None,
             presented: None,
         })),
         ("InputOutcome", "Unhandled") => one(row(
@@ -1053,7 +1062,8 @@ fn preference_rows_keep_their_json_spelling() {
         [
             concat!(
                 r#"{"preferences":{"revision":7,"text_scale":1.25,"motion":"reduce","#,
-                r#""high_contrast":true,"haptics":false,"text_weight":"bold","#,
+                r#""high_contrast":true,"haptics":false,"energy_saver":true,"text_weight":"bold","#,
+                r#""text_smoothing":{"subpixel":{"order":"bgr"}},"#,
                 r#""locales":["en-US","ar-EG"],"#,
                 r#""regional":{"first_weekday":"mon","hour_cycle":"h23","measurement":"metric","#,
                 r#""numbering":"arab","region":"GB"},"#,

@@ -4,7 +4,7 @@
 - **Date:** 2026-12-10
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (instanced batches and the scene's region of the frame buffer, which these uniforms open),
-  [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+  [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (no pipeline built on a frame), [ADR-0404](ADR-0404-the-webs-webgl2-fallback-is-a-feature-an-application-names.md)
   (WebGL2 behind `webgl2`)
 - **Sources:** Khronos `KHR_lights_punctual` (range window, cone ramp),
@@ -34,7 +34,7 @@ environment's specular come from, on every backend FLUI draws with, WebGL2 inclu
 
 - Instancing stays: one draw per batch per pass, and a warm frame creates no bind group and
   allocates nothing per instance or per light (ADR-0434).
-- No pipeline and no integration on a frame (ADR-0420): what is precomputed is computed before the
+- No pipeline and no integration on a frame (ADR-0456): what is precomputed is computed before the
   first frame.
 - WebGL2 has no storage buffers and no compute; its uniform block guarantees 16 KiB. The layout is
   the same under WGSL's uniform rules and std140.

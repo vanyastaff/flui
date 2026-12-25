@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-09-28
+- **Revised:** 2026-12-24: §7 states the type a gradient carries its colours, space and alpha in (`ColorRamp`).
 - **Revised:** 2026-11-03 — what is not built moves from the Status line and the "Implementation status" section to [Accepted ADR sections not built yet](../gaps.md#accepted-adr-sections-not-built-yet).
 - **Revised:** 2026-12-06: §5 names the sealed scalar trait `CoordinateSpace` (avoiding collision with `inspect::Unit`) and continuous device coordinates `DeviceCoord`, with `snap_device_edges` and `cover_device` alongside logical `snap_edges` and `cover`.
 - **Revised:** 2026-11-03 — containment is half-open for every axis-aligned box (§3, "Containment"),
@@ -132,8 +133,8 @@ Rules:
     `Rect::contains` (`rrect.rs:499-501`, `rsuperellipse.rs:400-402`), and which the clip render
     objects (`crates/flui-objects/src/proxy/clip.rs:316`, `:345`, `:385`, called from their
     hit test at `:923`), `HitShape::contains`
-    (`crates/flui-objects/src/interaction/content_shape.rs:45`), `RawBoxHitTestContext::is_hit`
-    (`crates/flui-rendering/src/protocol/box_protocol.rs:1737-1739`) and the layer annotation
+    (`crates/flui-objects/src/interaction/content_shape.rs:45`), `BoxHitTestContext::is_within_bounds`
+    (`crates/flui-rendering/src/context/hit_test.rs`) and the layer annotation
     search (`crates/flui-layer/src/tree/annotations.rs:81-85`) call. The half-open rule wins, so every
     box shape (`Rect`, `Size`, `Bounds`, the rounded shapes' straight edges) takes it. For the
     integer device grid it is the pixel convention: `DeviceRect` contains the pixels
@@ -287,11 +288,27 @@ fractional ratios ([flutter#151065](https://github.com/flutter/flutter/issues/15
     to transparent therefore keeps its hue instead of passing through dark grey, which Flutter's
     straight interpolation does ([flutter#48674](https://github.com/flutter/flutter/issues/48674)).
     CSS Color 4 interpolates premultiplied as well.
-- **Gradients** carry an explicit interpolation colour space and alpha space.
-  - The defaults are Oklab and premultiplied, as CSS Color 4 chose for modern colour syntax.
-    Two-stop gradients then keep a perceptually even midpoint and no dark band.
-  - sRGB and linear sRGB stay selectable, for matching designs made in tools that use them.
-  - Both defaults differ from Flutter, and each is pinned by a test.
+- **Gradients** hold a `ColorRamp`: their colours, each at a place from 0 to 1, with the space and the
+  alpha they blend in. The gradient of a box or a text style, the shader of a paint and the engine
+  read the one ramp.
+  - `GradientColorSpace` is Oklab by default and `GradientAlpha` premultiplied, as CSS Color 4 chose
+    for modern colour syntax. A ramp of two colours then keeps a perceptually even middle with no dark
+    band, and one that fades to a transparent colour keeps its own colour on the way.
+  - sRGB and linear sRGB stay selectable, for matching designs made in tools that use them, and
+    straight alpha for one that means the colour of its transparent stop to show.
+  - A ramp has one colour or more and no place a draw refuses. An array is one, with a compile error
+    where it is empty; colours counted at run time go through `try_new` or `try_even`, whose one error
+    is that there are none. Places are put in order as CSS Images 4 §3.5.3 puts them, and one outside
+    `0.0..=1.0`, where CSS lets a stop stand, moves to the nearer end. So there is no list of stops
+    whose length differs from the colours', and what is left to refuse is a count: a draw takes up to
+    4096 stops.
+  - A blend is clipped as `Color::lerp` clips one, in every space and on the GPU as in
+    `ColorRamp::color_at`: no further outside sRGB than the two stops it lies between (ADR-0470 §1). A
+    gradient of two sRGB colours is then the same on a wide-gamut window as on another
+    (`a_blend_leaves_srgb_no_further_than_its_ends` on the CPU,
+    `a_gradient_leaves_srgb_no_further_than_its_colors` on the GPU).
+  - Both defaults differ from Flutter, and each is pinned by a test
+    (`a_ramp_blends_in_its_space`, `a_transparent_stop_shows_its_color_only_in_straight_alpha`).
 - **Upstream crates stay inside.**
   - `color` may back `Color`'s conversions internally.
   - peniko is added only where the display list stores its type as-is.
@@ -384,8 +401,8 @@ Each step is one PR that builds and passes the pre-PR checks (AGENTS.md, "Checki
   - completed animation runs end exactly on their last frame (elapsed time is taken on the
     clock's integer grid).
 
-  §3's rectangle semantics, content snapping, layout-time stroke widths and Oklab gradients
-  follow ([Accepted ADR sections not built yet](../gaps.md#accepted-adr-sections-not-built-yet)).
+  §3's rectangle semantics, content snapping and layout-time stroke widths follow
+  ([Accepted ADR sections not built yet](../gaps.md#accepted-adr-sections-not-built-yet)).
 - **Memory.** Layout values double in size. Paths in `f64` are about twice their current
   memory, and so is the display list until narrowing moves to record time (§2).
 - **Code size.** The target is about 5–6k lines of value code across foundation and painting,
@@ -422,7 +439,7 @@ Lands with the steps of §9:
   `Bounds::is_contained_within` accepts a coincident box. A `render_object_harness` row
   `harness_clip_rect_far_edge_is_outside` (to be added, in
   `crates/flui-objects/tests/render_object_harness.rs`) gives a 100 × 100 `RenderClipRect` the
-  clip shape of its left half (`with_clip_shape`) and asserts that a pointer at x = 50 does not
+  clip shape of its left half (`RectClip`) and asserts that a pointer at x = 50 does not
   reach the child. Both fail on `main`, where `max` is inside; a box's own-size test is already
   half-open, so the hit-test row goes through a clip, not two abutting plain boxes.
 - **Scroll precision.** A sliver list scrolled to 5e7 px places children at their exact offsets

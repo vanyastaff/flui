@@ -2,7 +2,7 @@
 //! around a single child.
 
 use flui_foundation::CreationSite;
-use flui_objects::RenderPhysicalModel;
+use flui_objects::{RenderPhysicalModel, SurfaceOutline};
 use flui_painting::BoxShape;
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
@@ -108,6 +108,17 @@ impl PhysicalModel {
     }
 }
 
+impl PhysicalModel {
+    fn outline(&self) -> SurfaceOutline {
+        match self.shape {
+            BoxShape::Rectangle => self
+                .border_radius
+                .map_or(SurfaceOutline::RECTANGLE, SurfaceOutline::Rounded),
+            BoxShape::Circle => SurfaceOutline::Oval,
+        }
+    }
+}
+
 impl RenderView for PhysicalModel {
     type Protocol = BoxProtocol;
     type RenderObject = RenderPhysicalModel;
@@ -116,16 +127,11 @@ impl RenderView for PhysicalModel {
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
     ) -> Self::RenderObject {
-        let render_object = RenderPhysicalModel::new(self.color)
-            .with_shape(self.shape)
+        RenderPhysicalModel::new(self.color)
+            .with_outline(self.outline())
             .with_clip_behavior(self.clip_behavior)
             .with_elevation(self.elevation)
-            .with_shadow_color(self.shadow_color);
-        if let Some(border_radius) = self.border_radius {
-            render_object.with_border_radius(border_radius)
-        } else {
-            render_object
-        }
+            .with_shadow_color(self.shadow_color)
     }
 
     fn update_render_object(
@@ -134,9 +140,8 @@ impl RenderView for PhysicalModel {
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
         let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_shape(self.shape);
+        impact |= render_object.set_outline(self.outline());
         impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_border_radius(self.border_radius);
         impact |= render_object.set_elevation(self.elevation);
         impact |= render_object.set_color(self.color);
         impact |= render_object.set_shadow_color(self.shadow_color);

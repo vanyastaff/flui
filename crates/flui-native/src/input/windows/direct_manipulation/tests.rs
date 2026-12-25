@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::Size;
-use flui_platform::input::capabilities::InputCapabilities;
+use flui_platform::input::capabilities::{InputCapabilities, PointerKindSet};
 use flui_platform::input::pointer::PointerEvent;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect};
@@ -405,8 +405,13 @@ fn destroying_the_window_cancels_what_is_open_before_it_closes() {
     assert_eq!(f.lines(), ["Began 8", "Cancelled 0", "close"]);
 }
 
+/// What the window's input can deliver, apart from the devices this machine
+/// has.
 fn capabilities(hwnd: HWND) -> InputCapabilities {
-    input(hwnd).delivery.input_capabilities()
+    input(hwnd)
+        .delivery
+        .input_capabilities()
+        .with_present(PointerKindSet::empty())
 }
 
 /// A viewport whose `Update` fails is released, what it had open is

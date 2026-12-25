@@ -26,8 +26,12 @@ mod dialogs;
 mod grants;
 mod launcher;
 mod launcher_entry;
+mod notifications;
+mod os;
 mod request;
+mod secrets;
 mod shortcuts;
+mod status_item;
 mod user_dirs;
 
 /// A D-Bus `a{sv}` dictionary as zbus reads and writes it. Its keys are option
@@ -39,9 +43,11 @@ mod user_dirs;
 )]
 type Vardict<K, V> = std::collections::HashMap<K, V>;
 
+use flui_foundation::IdMint;
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::future::Future;
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -53,9 +59,15 @@ use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 use crate::autostart::Autostart;
 use crate::dialog::FileDialogs;
 use crate::grant::Grants;
+use crate::notifications::Notifications;
+use crate::notifications::lane::LaneNotifications;
 use crate::off_owner::{OffOwner, Place};
-use crate::providers::{Providers, Provision};
+use crate::os::Os;
+use crate::providers::{NO_APP_ID, Providers, Provision};
+use crate::secrets::Secrets;
+use crate::secrets::lane::LaneSecrets;
 use crate::shortcuts::GlobalShortcuts;
+use crate::status_icon::StatusIcons;
 use crate::taskbar::TaskbarEntry;
 use crate::user_dirs::UserDirs;
 
@@ -204,9 +216,19 @@ pub(crate) struct Desktop {
     pub(crate) retired: Dismissal,
     /// The versions the bus has read of this portal instance.
     versions: Arc<CrossThreadMutex<Versions>>,
+    /// How long one call to the portal may take.
+    call_timeout: std::time::Duration,
+    /// The portal's executor, whose clock an answer is awaited on.
+    timer: zruntime::SharedRuntime,
 }
 
 impl Desktop {
+    /// Completes once a portal that was asked now and asks nobody itself
+    /// should have answered.
+    pub(crate) async fn silent(&self) {
+        self.timer.sleep(self.call_timeout).await;
+    }
+
     /// Check that the portal has `interface` at its version at least, before
     /// a request depends on it: an absent interface or an older version is
     /// [`UnsupportedReason::NotOnThisDevice`], never a call that hangs or
@@ -306,13 +328,36 @@ struct Versions {
     reported: rustc_hash::FxHashMap<&'static str, u32>,
 }
 
-/// The bus connection the requests of one portal share, made by the first
-/// request that needs it: the session bus, or the bus at `address`.
-pub(crate) struct Bus {
-    address: Option<Arc<str>>,
+/// How the providers reach the portal.
+#[derive(Clone, Debug)]
+pub(crate) struct Reach {
+    /// The bus the portal is on; the session bus when `None`.
+    pub(crate) address: Option<Arc<str>>,
     /// The application's id, which an unsandboxed application names itself
     /// to the portal by.
-    app_id: Option<AppName>,
+    pub(crate) app_id: Option<AppName>,
+    /// How long one call to the bus may take before it fails, which bounds
+    /// every call a request makes, the `Close` sent as the UI runtime retires
+    /// included, and every answer that waits for no user.
+    pub(crate) call_timeout: std::time::Duration,
+}
+
+/// The session bus, by the id the composition root names the application by,
+/// with the reference D-Bus implementation's default time for a call.
+impl Default for Reach {
+    fn default() -> Self {
+        Self {
+            address: None,
+            app_id: None,
+            call_timeout: std::time::Duration::from_secs(25),
+        }
+    }
+}
+
+/// The bus connection the requests of one portal share, made by the first
+/// request that needs it.
+pub(crate) struct Bus {
+    reach: Reach,
     connection: CrossThreadMutex<Option<zbus::Connection>>,
     registration: CrossThreadMutex<Registration>,
     /// What each portal instance reported of its interfaces.
@@ -325,21 +370,10 @@ pub(crate) struct Bus {
     timer: zruntime::SharedRuntime,
 }
 
-/// How long one call to the bus may take before it fails: the reference
-/// D-Bus implementation's default, which bounds every call a request makes,
-/// the `Close` sent as the UI runtime retires included.
-const METHOD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
-
 impl Bus {
-    fn new(
-        address: Option<Arc<str>>,
-        app_id: Option<AppName>,
-        timer: zruntime::SharedRuntime,
-        retired: Dismissal,
-    ) -> Self {
+    fn new(reach: Reach, timer: zruntime::SharedRuntime, retired: Dismissal) -> Self {
         Self {
-            address,
-            app_id,
+            reach,
             connection: CrossThreadMutex::new(None),
             registration: CrossThreadMutex::new(Registration::default()),
             versions: Arc::default(),
@@ -366,11 +400,12 @@ impl Bus {
         if let Some(connection) = existing.filter(|connection| !connection.is_closed()) {
             return Ok(connection);
         }
-        let builder = match &self.address {
+        let builder = match &self.reach.address {
             Some(address) => zbus::connection::Builder::address(&**address),
             None => zbus::connection::Builder::session(),
         };
-        let connection = builder.method_timeout(METHOD_TIMEOUT).build().await?;
+        let builder = builder.method_timeout(self.reach.call_timeout);
+        let connection = builder.build().await?;
         // Two requests may both connect; the open one stored first wins and
         // the other connection closes with its last clone.
         let mut stored = lock(&self.connection);
@@ -389,6 +424,17 @@ impl Bus {
         Ok(connection)
     }
 
+    /// A connection of the caller's own, for what the desktop drops as a
+    /// connection ends.
+    pub(crate) async fn connect_alone(&self) -> zbus::Result<zbus::Connection> {
+        let builder = match &self.reach.address {
+            Some(address) => zbus::connection::Builder::address(&**address),
+            None => zbus::connection::Builder::session(),
+        };
+        let builder = builder.method_timeout(self.reach.call_timeout);
+        builder.build().await
+    }
+
     /// The portal as a request reaches it: connected, its current owner
     /// found (an installed portal that is not running is started first), and
     /// the application named to that owner when it runs unsandboxed with an
@@ -397,13 +443,15 @@ impl Bus {
     pub(crate) async fn desktop(&self) -> Result<Desktop, PortalError> {
         let connection = self.connection().await?;
         let bus = zbus::fdo::DBusProxy::new(&connection).await?;
-        let owner = request::owner(&bus).await?;
+        let owner = request::owner(&bus, request::DESTINATION).await?;
         self.register(&connection, &owner).await;
         Ok(Desktop {
             connection,
             owner,
             retired: self.retired.clone(),
             versions: Arc::clone(&self.versions),
+            call_timeout: self.reach.call_timeout,
+            timer: self.timer.clone(),
         })
     }
 
@@ -413,7 +461,7 @@ impl Bus {
     /// the application itself, leaves the requests attributed as the portal
     /// sees fit: no request fails for it.
     async fn register(&self, connection: &zbus::Connection, owner: &zbus::names::OwnedUniqueName) {
-        let Some(app_id) = &self.app_id else {
+        let Some(app_id) = &self.reach.app_id else {
             return;
         };
         if *self.sandboxed.get_or_init(is_sandboxed) {
@@ -464,7 +512,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(address: Option<Arc<str>>, app_id: Option<AppName>) -> std::io::Result<Self> {
+    fn start(reach: Reach) -> std::io::Result<Self> {
         let runtime = zruntime::SharedRuntime::new()?;
         let stop = Arc::new(zruntime::Event::new());
         let stopped = stop.listen();
@@ -473,7 +521,7 @@ impl Worker {
             .name("flui-portal".to_owned())
             .spawn(move || driven.block_on(stopped))?;
         let (retire, retired) = Dismissal::pair();
-        let bus = Arc::new(Bus::new(address, app_id, runtime.clone(), retired));
+        let bus = Arc::new(Bus::new(reach, runtime.clone(), retired));
         Ok(Self {
             runtime,
             stop,
@@ -519,9 +567,8 @@ impl Drop for Worker {
 #[derive(Default)]
 pub(crate) struct Portal {
     worker: RefCell<Option<Worker>>,
-    next_token: Cell<u64>,
-    address: RefCell<Option<Arc<str>>>,
-    app_id: RefCell<Option<AppName>>,
+    tokens: IdMint<NonZeroU64>,
+    reach: RefCell<Reach>,
     /// The runtime's off-owner places, on Linux the portal's.
     off_owner: OffOwner,
 }
@@ -532,11 +579,9 @@ pub(crate) struct Portal {
 pub(crate) struct Reservation(#[expect(dead_code, reason = "held for its drop")] Place);
 
 impl Portal {
-    /// Talk to the portal on the bus at `address` instead of the session
-    /// bus, naming the application `app_id`, from the next start on.
-    pub(crate) fn configure(&self, address: Option<Arc<str>>, app_id: Option<AppName>) {
-        *self.address.borrow_mut() = address;
-        *self.app_id.borrow_mut() = app_id;
+    /// Reach the portal as `reach` says, from the next start on.
+    pub(crate) fn configure(&self, reach: Reach) {
+        self.reach.replace(reach);
     }
 
     /// Start the portal's thread unless it runs; a request asks this first,
@@ -548,8 +593,7 @@ impl Portal {
     pub(crate) fn start(&self) -> Result<(), PortalError> {
         let mut worker = self.worker.borrow_mut();
         if worker.is_none() {
-            let started =
-                Worker::start(self.address.borrow().clone(), self.app_id.borrow().clone());
+            let started = Worker::start(self.reach.borrow().clone());
             *worker = Some(started.map_err(|_| {
                 PortalError::Unsupported(Unsupported::new(UnsupportedReason::Unavailable))
             })?);
@@ -624,11 +668,16 @@ impl Portal {
     /// A handle token no other request of this portal used: the last part of
     /// the `Request` object's path, which the response is matched to.
     pub(crate) fn token(&self) -> String {
-        let token = self.next_token.get();
-        // A u64 counted up once per request does not wrap.
-        self.next_token.set(token + 1);
-        format!("flui{token}")
+        named("flui", &self.tokens)
     }
+}
+
+/// The next handle token of `mint`, in the names `prefix` begins.
+fn named(prefix: &str, mint: &IdMint<NonZeroU64>) -> String {
+    let token = mint
+        .next()
+        .expect("BUG: portal handle token space exhausted");
+    format!("{prefix}{token}")
 }
 
 /// Hand `then` the parent a portal request names, on the owner thread: no
@@ -655,13 +704,14 @@ pub(crate) fn with_parent(
     });
 }
 
-/// The Linux providers, the portal's: on the session bus, or on the bus at
-/// `address`, naming the application by `app_id` when given, else by the id
-/// the composition root names it by.
-pub(crate) fn providers(address: Option<Arc<str>>, app_id: Option<AppName>) -> Providers {
+/// The Linux providers, the portal's, reached as `reach` says; one that names
+/// no application id takes the one the composition root names it by.
+pub(crate) fn providers(reach: Reach) -> Providers {
     let configure = move |ctx: &ProviderContext<'_>| {
         let portal = ctx.runtime_local::<Portal>();
-        portal.configure(address.clone(), app_id.clone().or_else(|| AppName::of(ctx)));
+        let mut reach = reach.clone();
+        reach.app_id = reach.app_id.or_else(|| AppName::of(ctx));
+        portal.configure(reach);
         portal
     };
     let launcher = configure.clone();
@@ -670,6 +720,9 @@ pub(crate) fn providers(address: Option<Arc<str>>, app_id: Option<AppName>) -> P
     let shortcuts = configure.clone();
     let entry = configure.clone();
     let dirs = configure.clone();
+    let secrets = configure.clone();
+    let notifications = configure.clone();
+    let status_icons = configure.clone();
     let grants = configure;
     Providers {
         launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
@@ -698,7 +751,7 @@ pub(crate) fn providers(address: Option<Arc<str>>, app_id: Option<AppName>) -> P
         }),
         taskbar: Provision::provided(move |ctx: &ProviderContext<'_>| {
             let portal = entry(ctx);
-            let app_id = portal.app_id.borrow().clone();
+            let app_id = portal.reach.borrow().app_id.clone();
             let feed = std::sync::Arc::clone(&ctx.runtime_local::<EntryFeedSlot>().0);
             LauncherEntry::try_new(portal, app_id, feed).map(|entry| TaskbarEntry::new(entry, ctx))
         }),
@@ -708,12 +761,60 @@ pub(crate) fn providers(address: Option<Arc<str>>, app_id: Option<AppName>) -> P
         grants: Provision::provided(move |ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Grants::new(grants::PortalGrants::new(grants(ctx)), ctx))
         }),
+        status_icons: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            let portal = status_icons(ctx);
+            let app = portal.reach.borrow().app_id.clone();
+            Ok::<_, Unsupported>(StatusIcons::new(
+                status_item::StatusNotifier::new(portal, app),
+                ctx,
+            ))
+        }),
+        secrets: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            let portal = secrets(ctx);
+            let app = portal.reach.borrow().app_id.clone();
+            let app = app.ok_or(Unsupported::new(NO_APP_ID))?;
+            Ok::<_, Unsupported>(Secrets::new(
+                LaneSecrets::new(ctx, move |service| {
+                    // No place is free: the service drops unserved, which
+                    // refuses what waits.
+                    if let Ok(place) = portal.reserve() {
+                        let app = app.clone();
+                        portal.spawn_reserved(place, move |bus| {
+                            crate::secrets::lane::serve(
+                                service,
+                                secrets::SecretService::new(bus, app),
+                            )
+                        });
+                    }
+                }),
+                ctx,
+            ))
+        }),
+        notifications: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            let portal = notifications(ctx);
+            if portal.reach.borrow().app_id.is_none() {
+                return Err(Unsupported::new(NO_APP_ID));
+            }
+            let backend = LaneNotifications::new(ctx, move |service| {
+                // As above: with no place free, what waits is refused.
+                if let Ok(place) = portal.reserve() {
+                    portal.spawn_reserved(place, move |bus| {
+                        crate::notifications::lane::serve(
+                            service,
+                            notifications::PortalNotifications::new(bus),
+                        )
+                    });
+                }
+            });
+            Notifications::try_new(backend, ctx)
+        }),
         // No portal shows a message box or a share sheet, and the jump list
         // is Windows': refused for good, never faked.
         message_boxes: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         share: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         jump_list: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-        // The system information has no Linux provider yet.
-        os: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
+        os: Provision::provided(|ctx: &ProviderContext<'_>| {
+            Ok::<_, Unsupported>(Os::new(os::LinuxOs::read(), ctx))
+        }),
     }
 }

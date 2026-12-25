@@ -122,10 +122,13 @@ impl Application {
     /// Without it, opened files are logged and dropped. A panic in it ends
     /// the run, as one in the
     /// platform handler's other methods does (ADR-0258 §4), once the URLs
-    /// that came with the files are opened.
+    /// that came with the files are opened. The callback also gets the
+    /// loop's [`Windows`](flui_view::Windows), which opens a window for a
+    /// document (ADR-0446): `None` on Android, iOS and the Web, which have
+    /// one window.
     pub fn on_open_files(
         mut self,
-        callback: impl Fn(&[flui_platform::OpenedFile]) + 'static,
+        callback: impl Fn(&[flui_platform::OpenedFile], Option<flui_view::Windows>) + 'static,
     ) -> Self {
         self.opening.on_open_files = Some(std::rc::Rc::new(callback));
         self
@@ -343,7 +346,7 @@ pub enum UnsupportedSystem {
     /// No GPU backend gave a device: neither the one the target prefers nor
     /// its fallback (GLES 3.0, or WebGL2 on the web where the application
     /// names `webgl2`, ADR-0404). Each backend tried is
-    /// named with why it failed.
+    /// named with the step that refused it and wgpu's words for it.
     #[error(
         "no supported GPU: {}",
         tried.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")

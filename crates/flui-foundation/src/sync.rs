@@ -16,7 +16,7 @@
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A value two threads share, behind a lock that does not poison.
 ///
@@ -263,6 +263,18 @@ impl CrossThreadCondvar {
     #[inline]
     pub fn wait<T: ?Sized>(&self, guard: &mut CrossThreadMutexGuard<'_, T>) {
         self.0.wait(&mut guard.0);
+    }
+
+    /// Releases `guard`'s lock and blocks until notified or for `timeout`,
+    /// whichever comes first, then holds the lock again. A timeout past what
+    /// the clock can name waits for the notification alone.
+    #[inline]
+    pub fn wait_for<T: ?Sized>(
+        &self,
+        guard: &mut CrossThreadMutexGuard<'_, T>,
+        timeout: Duration,
+    ) -> WaitEnd {
+        WaitEnd::of(self.0.wait_for(&mut guard.0, timeout))
     }
 
     /// Releases `guard`'s lock and blocks until notified or until

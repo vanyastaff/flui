@@ -31,11 +31,16 @@ use std::path::Path;
 /// A declared `cdylib` would be linked on every desktop build too, a second
 /// link of the whole framework per edit that nothing runs.
 ///
+/// A release for Windows is linked as a windowed program: a console one opens
+/// a console beside its window when the desktop starts it. A debug build keeps
+/// the console, and other systems ignore the attribute.
+///
 /// A debug build also serves the app to an AI agent (`flui mcp`) when
 /// `flui run --agent` launched it; that takes no code here (ADR-0239).
 pub(super) fn main_rs(lib_name: &str) -> String {
     format!(
-        "fn main() -> Result<(), flui::LaunchError> {{\n\
+        "#![cfg_attr(not(debug_assertions), windows_subsystem = \"windows\")]\n\n\
+         fn main() -> Result<(), flui::LaunchError> {{\n\
          \x20   {lib_name}::run()\n\
          }}\n"
     )
@@ -289,7 +294,7 @@ impl TemplateBuilder {
         // Every cargo invocation in the project, an editor's included, builds
         // the application with its identifier; `flui build` and `flui run`
         // keep the key in line with `flui.toml`.
-        let cargo_config = crate::config::cargo_config_with_app_id(None, id_str)
+        let cargo_config = crate::config::cargo_config_with_app(None, &self.app_id, None)
             .expect("BUG: a new cargo configuration is valid TOML")
             .expect("BUG: a new cargo configuration has no identifier yet");
         let plan = plan.file(crate::config::CARGO_CONFIG, cargo_config);

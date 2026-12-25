@@ -48,6 +48,8 @@ flui-objects = { workspace = true }
 # `GestureOptions`, the tree outline), which `flui_testing::scenario` takes
 # without re-exporting.
 flui-protocol = { workspace = true }
+# A controller stays on its thread (`assert_not_impl_any!`).
+static_assertions = { workspace = true }
 # Committed scene inspection includes ancestor transform and opacity layers.
 flui-layer = { workspace = true }
 # `RenderBox::paint_effects`, through which a test reads the motion a transform states

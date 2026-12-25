@@ -18,6 +18,7 @@
 //!   parameters and output;
 //! - [`session`]: the [`Hello`](session::Hello) that opens a connection, launching and attaching, the
 //!   target's [`Capabilities`](session::Capabilities) and its windows;
+//! - [`app`]: what an application was configured with, [`AppConfigReading`](app::AppConfigReading);
 //! - [`tree`]: handles ([`ElementId`](tree::ElementId) `e12`, [`WindowId`](tree::WindowId) `w3`, [`ElementRef`](tree::ElementRef) `w3/e12`), a
 //!   [`Node`](tree::Node), the [`Tree`](tree::Tree) a read returns at a [`TreeRevision`](tree::TreeRevision), the [`ReadQuery`](tree::ReadQuery) that
 //!   scopes it and the one-line [`outline`](tree::outline);
@@ -25,27 +26,35 @@
 //!   [`Target`](locator::Target) an action takes;
 //! - [`act`]: semantics actions, the [`Effect`](act::Effect) an action had and the [`Actionability`](act::Actionability)
 //!   facts checked before pointer input;
+//! - [`arguments`]: what an operation lets its caller set, [`ActionForm`](arguments::ActionForm), the
+//!   [`ArgumentValues`](arguments::ArgumentValues) a call gives and what is [wrong](arguments::WrongArguments) with them;
 //! - [`input`]: the [`InputPath`](input::InputPath), the per-device [`ActionSequence`](input::ActionSequence), the gestures and the
 //!   input [`Journal`](input::Journal);
 //! - [`snapshot`]: what an action reads back, down to a [`SnapshotDelta`](snapshot::SnapshotDelta);
 //! - [`wait`]: the [`Condition`](wait::Condition)s a wait holds out for and its [`WaitOutcome`](wait::WaitOutcome);
 //! - [`events`]: the [`Event`](events::Event)s a subscriber streams;
-//! - [`clock`] and [`overlay`]: `clock.set`'s animation clock and the build status `overlay.show_build_status` draws over a window;
+//! - [`clock`] and [`overlay`]: `clock.set`'s animation clock and the build status `overlay.show_build_status` and the frame overlays `overlay.set_debug_overlays` draw over a window;
 //! - [`log`]: the [`LogEntry`](log::LogEntry)s for the failures a window contained, in its bounded
 //!   journal (`window.log`) and as `window.log_entry_added` events;
+//! - [`trail`]: the application's code that ran, [`TrailEntry`](trail::TrailEntry) by entry (`app.trail`, and the
+//!   `trail` of an act's answer);
 //! - [`inspect`]: the owned snapshot of an inspected tree, [`InspectNode`](inspect::InspectNode), with typed
 //!   [`InspectValue`](inspect::InspectValue) fields (ADR-0242);
-//! - [`window`], [`perf`] and [`audit`]: a window's pixels and list, frame performance and audits, each with
+//! - [`window`], [`perf`] and [`audit`]: a window's pixels, list and
+//!   [`Environment`](window::Environment), frame performance and audits, each with
 //!   its [`Verdict`](verdict::Verdict) where it judges;
 //! - [`launch`]: the environment variables and intent extras that tell an app where its agent
 //!   listens, and the exit code of an app whose driver went;
 //! - [`envelope`]: the lines of a conversation, a client's [`Greeting`](envelope::Greeting) and [`Request`](envelope::Request)s and every
 //!   [`ServerLine`](envelope::ServerLine) an app answers with;
-//! - [`framing`]: how a byte transport frames lines ([`LineReader`](framing::LineReader)) and binary payloads;
+//! - [`framing`]: how a transport frames lines and binary payloads ([`Frame`](framing::Frame));
 //! - [`endpoint`]: how a local endpoint's pipe or socket is polled ([`PolledStream`](endpoint::PolledStream)),
 //!   alike on every host, and, behind the `testing` feature, `testing::ScriptedPipe`, a stream
 //!   that answers from a script for tests of it (ADR-0243);
 //! - [`error`]: the fixed [`ErrorCode`](error::ErrorCode)s, [`Retry`](error::Retry) and the [`ErrorObject`](error::ErrorObject) that carries them;
+//! - [`explore`]: `app.explore`, which the tool that started the app serves at its own endpoint: the
+//!   application is built, started afresh and used as somebody would who tries everything, and an
+//!   [`ExploreReport`](explore::ExploreReport) says what went wrong;
 //! - [`input_recording`]: the schema of an input recording, the `HostInput` stream
 //!   a UI runtime applied with its gesture decisions and preferences (ADR-0215 §2), which
 //!   `flui-runtime` converts to and from the event vocabulary and a reader such as the driver
@@ -53,6 +62,9 @@
 //! - [`native_recording`]: the schema of a native recording, the journal of a
 //!   backend's pointer registry before translation (ADR-0215 §4), which the core writes and
 //!   a reader such as the driver reads without it;
+//! - [`process`]: `app.process`, which the tool that started the app serves at its own
+//!   endpoint: whether the app's process runs, how it ended and the tail of its standard
+//!   error, which outlive the process and its own endpoint;
 //! - [`record`]: `recording.start` and `recording.stop`, a driver's recording of a window's UI runtime
 //!   in the input recording's format, sent to it row by row as `recording.row` events;
 //! - [`reload`]: `app.reload`, which the tool that started the app serves at its own endpoint:
@@ -82,6 +94,8 @@ mod bounded;
 mod skip;
 
 pub mod act;
+pub mod app;
+pub mod arguments;
 pub mod audit;
 pub mod client;
 pub mod clock;
@@ -89,6 +103,7 @@ pub mod endpoint;
 pub mod envelope;
 pub mod error;
 pub mod events;
+pub mod explore;
 pub mod framing;
 pub mod geometry;
 pub mod input;
@@ -101,6 +116,7 @@ pub mod method;
 pub mod native_recording;
 pub mod overlay;
 pub mod perf;
+pub mod process;
 pub mod record;
 pub mod reload;
 pub mod report;
@@ -109,12 +125,14 @@ pub mod session;
 pub mod snapshot;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod trail;
 pub mod tree;
 pub mod verdict;
 pub mod version;
 pub mod wait;
 pub mod window;
 pub mod wire;
+mod words;
 
 /// The FLUI framework release-train version (`[workspace.package].version`).
 ///

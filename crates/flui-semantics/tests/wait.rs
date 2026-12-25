@@ -1,12 +1,14 @@
 //! Wait conditions over the published tree (ADR-0238 §7, R18), through the public API: what
 //! holds, what does not, and what the evaluation saw while deciding.
 
-use flui_protocol::{events::EventFilter, events::EventName};
+use flui_protocol::{events::EventFilter, events::EventName, tree::WindowId};
 use flui_protocol::{
-    locator::Locator, locator::StateFilter, locator::TextMatch, wait::Condition, wait::Expectation,
-    wire::Role,
+    input::InputCount, input::InputKind, locator::Locator, locator::StateFilter,
+    locator::TextMatch, wait::Condition, wait::Expectation, wire::Role,
 };
-use flui_semantics::{EventSet, SemanticsRole, Toggled, WaitFacts, counts_frames};
+use flui_semantics::{
+    EventSet, InputCounts, SemanticsRole, Toggled, WaitFacts, Watch, awaits_input, counts_frames,
+};
 
 use crate::fixture::{Fixture, placement};
 
@@ -14,6 +16,7 @@ const IDLE: WaitFacts = WaitFacts {
     frames: 0,
     settled: false,
     events: EventSet::EMPTY,
+    input: InputCounts::NONE,
 };
 
 /// `IDLE` after the window emitted an event of each of `kinds`.
@@ -23,6 +26,16 @@ fn emitted(kinds: &[EventName]) -> WaitFacts {
         events.insert(*kind);
     }
     WaitFacts { events, ..IDLE }
+}
+
+/// The input of `kinds`, each key pressed typing a character.
+fn delivered(kinds: &[InputKind]) -> WaitFacts {
+    let mut input = InputCounts::NONE;
+    for kind in kinds {
+        input.count(*kind);
+        input.count_text(u64::from(*kind == InputKind::KeyDown));
+    }
+    WaitFacts { input, ..IDLE }
 }
 
 /// A window with a "Save" button that says what it does, a "Notify" check box that is on, a
@@ -282,6 +295,36 @@ fn a_condition_holds_or_not_against_the_published_tree() {
             true,
         ),
         (
+            "as many inputs as asked",
+            Condition::Input(InputCount::new(InputKind::KeyDown, 2)),
+            delivered(&[InputKind::KeyDown, InputKind::KeyUp, InputKind::KeyDown]),
+            true,
+        ),
+        (
+            "fewer inputs than asked",
+            Condition::Input(InputCount::new(InputKind::KeyDown, 2)),
+            delivered(&[InputKind::KeyDown, InputKind::KeyUp, InputKind::KeyUp]),
+            false,
+        ),
+        (
+            "as many characters as asked",
+            Condition::Typed(2),
+            delivered(&[InputKind::KeyDown, InputKind::KeyUp, InputKind::KeyDown]),
+            true,
+        ),
+        (
+            "fewer characters than asked",
+            Condition::Typed(2),
+            delivered(&[InputKind::KeyDown, InputKind::KeyUp, InputKind::KeyUp]),
+            false,
+        ),
+        (
+            "no input asked for",
+            Condition::Input(InputCount::new(InputKind::KeyDown, 0)),
+            IDLE,
+            true,
+        ),
+        (
             "an event that was emitted",
             Condition::Event(EventFilter::new(EventName::WindowFrame)),
             emitted(&[EventName::InputEntryAdded, EventName::WindowFrame]),
@@ -305,13 +348,13 @@ fn a_condition_holds_or_not_against_the_published_tree() {
         ),
         (
             "an event of another window",
-            Condition::Event(on_window(placement().window.get() + 1)),
+            Condition::Event(on_window(WindowId::nth(2).expect("another window"))),
             emitted(&[EventName::WindowFrame]),
             false,
         ),
         (
             "an event of this window",
-            Condition::Event(on_window(placement().window.get())),
+            Condition::Event(on_window(placement().window)),
             emitted(&[EventName::WindowFrame]),
             true,
         ),
@@ -326,11 +369,9 @@ fn a_condition_holds_or_not_against_the_published_tree() {
         ),
     ];
     for (row, condition, facts, expected) in table {
-        let evaluation = f
-            .owner
-            .evaluate_wait(&condition, facts, placement())
-            .unwrap_or_else(|error| panic!("{row}: {error}"));
-        assert_eq!(evaluation.holds, expected, "{row}");
+        let mut watch = Watch::new(condition);
+        let holds = watch.holds(Some(&f.owner), facts, placement());
+        assert_eq!(holds, expected, "{row}");
     }
 }
 
@@ -350,34 +391,26 @@ fn a_window_that_has_drawn_nothing_makes_nothing_disappear() {
         ),
         ("frames", Condition::Frames(0), true),
     ] {
-        let evaluation = f
-            .owner
-            .evaluate_wait(&condition, IDLE, placement())
-            .unwrap_or_else(|error| panic!("{row}: {error}"));
-        assert_eq!(evaluation.holds, expected, "{row}");
-        assert_eq!(evaluation.observation.count, 0, "{row}");
+        let mut watch = Watch::new(condition);
+        let holds = watch.holds(Some(&f.owner), IDLE, placement());
+        assert_eq!(holds, expected, "{row}");
+        assert_eq!(watch.observed().count, 0, "{row}");
     }
 }
 
 #[test]
 fn the_observation_names_the_revision_and_the_elements_matched() {
     let f = shown();
-    let evaluation = f
-        .owner
-        .evaluate_wait(
-            &Condition::All(vec![
-                Condition::Appears(Locator::role(Role::Button)),
-                Condition::Appears(Locator::role(Role::CheckBox)),
-            ]),
-            IDLE,
-            placement(),
-        )
-        .expect("a flushed tree evaluates");
-    assert!(evaluation.holds);
-    assert_eq!(evaluation.observation.revision, f.owner.revision());
-    assert_eq!(evaluation.observation.count, 3);
-    let names: Vec<_> = evaluation
-        .observation
+    let mut watch = Watch::new(Condition::All(vec![
+        Condition::Appears(Locator::role(Role::Button)),
+        Condition::Appears(Locator::role(Role::CheckBox)),
+    ]));
+    let holds = watch.holds(Some(&f.owner), IDLE, placement());
+    assert!(holds, "a flushed tree is read");
+    let observation = watch.observed();
+    assert_eq!(observation.revision, f.owner.revision());
+    assert_eq!(observation.count, 3);
+    let names: Vec<_> = observation
         .matched
         .iter()
         .filter_map(|node| node.name.as_deref())
@@ -394,12 +427,20 @@ fn a_composite_reports_what_it_needs_from_the_runtime() {
     ]);
     assert!(counts_frames(&frames) && counts_frames(&nested));
     assert!(!counts_frames(&Condition::Settled));
+    let input = Condition::Input(InputCount::new(InputKind::PointerUp, 1));
+    let nested = Condition::All(vec![
+        Condition::Settled,
+        Condition::Any(vec![input.clone()]),
+    ]);
+    assert!(awaits_input(&input) && awaits_input(&nested));
+    assert!(awaits_input(&Condition::Typed(1)));
+    assert!(!awaits_input(&frames) && !counts_frames(&input));
 }
 
-/// A filter for frames of window `window`.
-fn on_window(window: u64) -> EventFilter {
+/// A filter for frames of `window`.
+fn on_window(window: WindowId) -> EventFilter {
     let mut filter = EventFilter::new(EventName::WindowFrame);
-    filter.window = Some(flui_protocol::tree::WindowId::from_u64(window).expect("a window number"));
+    filter.window = Some(window);
     filter
 }
 

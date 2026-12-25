@@ -122,7 +122,8 @@ impl UiRuntime {
         device_pixel_ratio: Option<flui_foundation::geometry::DevicePixelRatio>,
         services: RuntimeServices,
     ) -> Result<Self, UiRuntimeError> {
-        let (tx, rx) = bounded(capacity);
+        // The commands' places and the leases' end places bound what it holds (ADR-0421 §2).
+        let (tx, rx) = bounded(capacity + super::agent_lease::MAX_RUNTIME_LEASES);
         let redraw_pending = Arc::new(AtomicBool::new(false));
         let command_wake_debt = Arc::new(WakeDebt::default());
         let RuntimeServices {
@@ -130,6 +131,7 @@ impl UiRuntime {
             owner_frame,
             scheduler,
             wake,
+            owner_turn,
             needs_redraw,
             capabilities,
             clock,
@@ -139,6 +141,8 @@ impl UiRuntime {
             close,
             composes_host_half,
             floor_owed,
+            window_snapshot,
+            track_ticks,
         } = services;
 
         // The ui_runtime's scheduler fires the SAME platform wake its presentation
@@ -147,7 +151,7 @@ impl UiRuntime {
         // `FrameWaker`, which sets the scheduler's frame latch, whose
         // `frame_scheduled` false->true transition fires this hook. Without it
         // that demand is a bare atomic store only an already-running pump can
-        // observe, so an idle `ControlFlow::Wait` loop sleeps through it and
+        // observe, so a loop blocked with nothing due sleeps through it and
         // the future silently stops advancing until unrelated input arrives.
         //
         // Installed here rather than at each constructor because `construct`
@@ -158,6 +162,8 @@ impl UiRuntime {
         let sender_prototype = UiCommandSender {
             tx,
             capacity,
+            places: Arc::new(std::sync::atomic::AtomicUsize::new(capacity)),
+            end_places: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             redraw_pending: Arc::clone(&redraw_pending),
             wake_debt: command_wake_debt,
             presentation_id,
@@ -222,6 +228,7 @@ impl UiRuntime {
             id: ui_runtime_id,
             preferences: RefCell::new(preferences),
             motion_override: Cell::new(flui_animation::MotionOverride::FollowSystem),
+            application_locales: RefCell::new(None),
             error_view_builder: Cell::new(None),
             open_declarations: Cell::new(flui_view::navigation::OpenDeclarations::new()),
             page_origin: RefCell::new(None),
@@ -244,12 +251,15 @@ impl UiRuntime {
             needs_redraw,
             input_taps: crate::InputTaps::new(Arc::clone(&wake)),
             decision_recorder: super::recording::DecisionRecorder::default(),
-            agent_recordings: super::agent_record::AgentRecordings::default(),
             agent_side: Cell::new(None),
             composes_host_half,
             floor_owed,
+            window_snapshot,
+            track_ticks,
             native_lines: RefCell::new(None),
             wake,
+            owner_turn,
+            frame_wait: super::frame_wait::FrameWait::default(),
             capabilities,
             owner_jobs,
             close,
@@ -270,6 +280,7 @@ impl UiRuntime {
             _owner_affine: PhantomData,
         };
         ui_runtime.seed_runtime_lifecycle();
+        ui_runtime.set_application_locales(super::application_locales::declared());
         Ok(ui_runtime)
     }
 
@@ -381,6 +392,32 @@ impl UiRuntime {
         self.frame_failure_detail.set(detail);
     }
 
+    /// Fails every frame of `presentation` in its Scene segment while `fails`
+    /// is set, as a panic there does: the frame is dropped, the runtime marks
+    /// the presentation for a full repaint and arms its retry, so each attempt
+    /// drops again without a new mark until `fails` clears. The driver of a
+    /// test of the dropped frame's retry and backoff (ADR-0258 §6), since a
+    /// render object's paint panic drops no frame (ADR-0478). An unknown
+    /// presentation is left alone.
+    #[cfg(feature = "testing")]
+    pub fn fail_scene_for_test(
+        &self,
+        presentation: flui_foundation::PresentationId,
+        fails: std::rc::Rc<std::cell::Cell<bool>>,
+    ) {
+        if let Some(state) = self.presentations.get(presentation) {
+            state.set_segment_probe(
+                crate::frame_failure::SegmentPhase::Scene,
+                Some(Box::new(move |_| {
+                    assert!(
+                        !fails.get(),
+                        "the test fails this frame in its Scene segment"
+                    );
+                })),
+            );
+        }
+    }
+
     /// The UI runtime's frame-failure text-retention policy.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
@@ -447,11 +484,11 @@ impl UiRuntime {
     }
 
     /// Make `presentation`, whose frame was just dropped and reported, wait
-    /// before its next attempt: its display's refresh period doubled once per
+    /// before its next attempt: the interval of its frames doubled once per
     /// earlier failure in the streak, up to
     /// [`FAILURE_RETRY_CAP`](crate::frame_failure::FAILURE_RETRY_CAP).
     pub(super) fn arm_failure_retry(presentation: &PresentationState) {
-        let period = super::display::interval_of(presentation.window_display.get());
+        let period = super::display::interval_of(presentation);
         let delay =
             crate::frame_failure::failure_retry_delay(period, presentation.frame_failure_streak());
         let now = presentation.clock().now();
@@ -477,6 +514,34 @@ impl UiRuntime {
             },
             kind,
             disposition,
+            consecutive_failures,
+        }
+    }
+
+    /// The report of a frame whose work the GPU refused. A frame its verdict
+    /// already counted into the streak (a failed frame, a lost device) is
+    /// reported with the streak as it stands; an `uncounted` one, a dropped
+    /// frame its verdict retries at once, is counted here, so the report
+    /// carries every frame of the run.
+    pub(super) fn gpu_fault_report(
+        &self,
+        presentation: &PresentationState,
+        fault: flui_foundation::GpuFault,
+        uncounted: bool,
+    ) -> FrameFailureReport {
+        let kind = FrameFailureKind::GpuFault { fault };
+        let consecutive_failures = if uncounted {
+            presentation.note_frame_failure()
+        } else {
+            presentation.frame_failure_streak()
+        };
+        FrameFailureReport {
+            address: flui_foundation::PresentationAddress {
+                ui_runtime_id: self.id,
+                presentation_id: presentation.id(),
+            },
+            disposition: kind.disposition(),
+            kind,
             consecutive_failures,
         }
     }
@@ -627,6 +692,17 @@ impl UiRuntime {
                      renderer's owner rebuilds the device"
                 );
             }
+            FrameFailureKind::GpuFault { fault } => {
+                tracing::warn!(
+                    { flui_foundation::diagnostics::PRESENTATION_ID } =
+                        report.address.presentation_id.as_u64(),
+                    ui_runtime_id = report.address.ui_runtime_id.as_u64(),
+                    consecutive_failures,
+                    %fault,
+                    "the GPU refused the frame's work; frame dropped and retried, the device \
+                     rebuilt after a run of refused frames"
+                );
+            }
             FrameFailureKind::RecoveredPanic {
                 at,
                 view_type_id,
@@ -648,6 +724,31 @@ impl UiRuntime {
                     panic_message = %message,
                     context = %context_text,
                     "lifecycle panic contained; frame continued for this presentation"
+                );
+            }
+            FrameFailureKind::PaintPanic {
+                render_object,
+                render_id,
+                site,
+                message,
+                internal_invariant,
+                context,
+                unreported,
+            } => {
+                let context_text = detail.context_text(context);
+                tracing::error!(
+                    { flui_foundation::diagnostics::PRESENTATION_ID } =
+                        report.address.presentation_id.as_u64(),
+                    ui_runtime_id = report.address.ui_runtime_id.as_u64(),
+                    internal_invariant,
+                    render_object,
+                    render_id = render_id.as_u64(),
+                    %site,
+                    panic_message = %message,
+                    context = %context_text,
+                    unreported,
+                    "render object paint panic contained; its box is filled and its subtree \
+                     left out until it is marked again"
                 );
             }
             FrameFailureKind::CallbackPanic {

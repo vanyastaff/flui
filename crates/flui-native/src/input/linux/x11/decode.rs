@@ -438,6 +438,8 @@ fn first_valuators<T: Clone>(listed: &[T]) -> Vec<T> {
 #[derive(Debug)]
 pub struct X11Pointers {
     contacts: ContactRegistry,
+    /// The earlier motions of a move, in buffers kept from one to the next.
+    batch: MoveBatch,
     devices: FxHashMap<XiSlave, Known>,
     masters: FxHashMap<XiMaster, Master>,
     /// The last value of each scroll valuator, by device and number.
@@ -454,6 +456,7 @@ impl X11Pointers {
     pub fn new(clock: NativeClock) -> Self {
         Self {
             contacts: ContactRegistry::new(clock),
+            batch: MoveBatch::new(),
             devices: FxHashMap::default(),
             masters: FxHashMap::default(),
             scrolled: FxHashMap::default(),
@@ -965,7 +968,7 @@ impl X11Pointers {
     }
 
     /// What `motions`, one pointer's run over the window `surface`
-    /// (the loop's `PointerRun`: one device and source, nothing between
+    /// (the loop's `Heard`: one device and source, nothing between
     /// them, oldest first), deliver there: one move at the last position,
     /// which carries the earlier ones as the positions it passed through,
     /// so a burst costs its window one move. A motion that carries
@@ -1022,19 +1025,15 @@ impl X11Pointers {
                 .with_sensors(pointers.sensors(motion))
         };
         let current = reading(self, last);
-        if passed.is_empty() {
-            self.assemble(&current, out);
-            return;
-        }
         let kept = passed
             .len()
             .saturating_sub(PointerMove::COALESCED_HISTORY_LIMIT);
-        let mut batch = MoveBatch::new();
         for motion in &passed[kept..] {
-            batch.push_coalesced(reading(self, motion));
+            let reading = reading(self, motion);
+            self.batch.push_coalesced(reading);
         }
         out.extend(
-            batch
+            self.batch
                 .decode(&mut self.contacts, &current)
                 .unwrap_or_else(DecodeError::into_inputs),
         );
@@ -1366,6 +1365,7 @@ impl X11Pointers {
             surface,
             device: Some(target.device),
             contact: target.contact,
+            position: None,
             phase: None,
             delta,
             precision,
@@ -1396,11 +1396,11 @@ fn tilt_degrees(axis: Axis, value: f64) -> Option<f64> {
 /// offset as FLUI's delta does. `None` for an amount that is not finite.
 pub(crate) fn detent_step((x, y): (f64, f64)) -> Option<ScrollDelta> {
     wheel_step(
+        None,
         ScrollUnit::Detents,
         WheelAmount::offset(x),
         WheelAmount::offset(y),
     )
-    .ok()
 }
 
 /// How far one scroll valuator moved since its last value, and how much

@@ -125,6 +125,8 @@ mod open_container;
 #[path = "page_transitions.rs"]
 mod page_transitions;
 
+mod performs;
+
 #[path = "progress_indicator.rs"]
 mod progress_indicator;
 
@@ -206,6 +208,10 @@ fn action_component_contracts() {
         (
             "elevated_button::a filled button turned tonal under one theme takes the tonal defaults",
             elevated_button::a_filled_button_turned_tonal_under_one_theme_takes_the_tonal_defaults,
+        ),
+        (
+            "elevated_button::a label sits at the centre of a larger button or where the style says",
+            elevated_button::a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says,
         ),
         (
             "elevated_button::elevated button with text child announces one labelled button node",
@@ -627,6 +633,10 @@ fn text_input_contracts() {
             text_field::an_autofocus_field_takes_the_focus_on_mount,
         ),
         (
+            "text_field::a field of many lines stands tall and takes breaks",
+            text_field::a_field_of_many_lines_stands_tall_and_takes_breaks,
+        ),
+        (
             "text_form_field::validator error reaches the input decorator error line",
             text_form_field::validator_error_reaches_the_input_decorator_error_line,
         ),
@@ -1045,6 +1055,10 @@ fn theme_and_app_contracts() {
             material_app::a_material_app_holds_its_themes_by_reference,
         ),
         (
+            "material_app::the window clears to the theme surface",
+            material_app::the_window_clears_to_the_theme_surface,
+        ),
+        (
             "material_app::two presentations resolve different themes simultaneously",
             material_app::two_presentations_resolve_different_themes_simultaneously,
         ),
@@ -1091,6 +1105,10 @@ fn progress_indicator_variants() {
         (
             "linear gap and stop",
             progress_variants::linear_gap_and_stop,
+        ),
+        (
+            "linear states its bound",
+            progress_variants::linear_states_its_bound,
         ),
         (
             "circular determinate arcs",

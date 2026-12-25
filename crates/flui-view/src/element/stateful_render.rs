@@ -9,14 +9,15 @@ use super::{
         ElementBehavior, armed_state_hook, contained_state_hook, first_state, make_build_ctx,
         publish_provided,
     },
-    behavior_commons::{build_or_recover_begun, should_build_with_trace, single_child_views},
+    behavior_commons::{build_or_recover_begun, optional_child_views, should_build_with_trace},
     generic::ElementCore,
     provided::Publication,
     render_custody,
 };
 use crate::{
+    Child,
     owner::LifecycleHook,
-    view::{BoxedView, IntoView, RenderViewState, StatefulRenderView},
+    view::{RenderViewState, StatefulRenderView},
 };
 
 /// Behavior of a [`StatefulRenderView`] element.
@@ -24,8 +25,8 @@ use crate::{
 /// The state follows the rules of `StatefulBehavior`: `create_state` and
 /// `init_state` run at the first build, from the view the element holds
 /// then, and `dispose` runs only for a state whose `init_state` returned.
-/// The render object follows the rules of `RenderBehavior`: it is created
-/// and adopted at mount and removed at unmount.
+/// The render object follows the rules of `RenderBehavior`: the first build
+/// creates it, once the state is initialized, and the unmount removes it.
 pub struct StatefulRenderBehavior<V: StatefulRenderView> {
     /// `None` until `create_state` and `init_state` have both returned.
     state: Option<V::State>,
@@ -52,6 +53,27 @@ impl<V: StatefulRenderView> StatefulRenderBehavior<V> {
             publication: Publication::default(),
         }
     }
+}
+
+/// Runs `StatefulRenderView::did_unmount_render_object` contained, then removes
+/// the render object `slot` names, if any (`render_custody::unmount`).
+fn unmount_render_object<V, A>(
+    slot: &mut Option<RenderId>,
+    core: &ElementCore<V, A>,
+    owner: &mut crate::ElementOwner<'_>,
+) where
+    V: StatefulRenderView,
+    A: ElementArity,
+{
+    render_custody::unmount(
+        slot,
+        core,
+        owner,
+        "StatefulRenderBehavior",
+        |ctx, render_object: &mut V::RenderObject| {
+            core.view().did_unmount_render_object(ctx, render_object);
+        },
+    );
 }
 
 impl<V: StatefulRenderView> Default for StatefulRenderBehavior<V> {
@@ -83,20 +105,8 @@ where
         self.publication.access()
     }
 
-    fn as_inherited_access_mut(
-        &mut self,
-    ) -> Option<&mut dyn crate::element::InheritedElementAccess> {
-        self.publication.access_mut()
-    }
-
     fn take_provided_scope_stale(&mut self) -> bool {
         self.publication.take_scope_stale()
-    }
-
-    fn on_mount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        render_custody::mount(&mut self.render_id, core, owner, |ctx| {
-            core.view().create_render_object(ctx)
-        });
     }
 
     fn build_into_views(
@@ -128,14 +138,27 @@ where
         let state = self.state.as_ref().expect(
             "BUG: an initialized StatefulRenderElement holds the state its first build created",
         );
-        render_custody::push(
-            self.render_id,
-            core,
-            owner,
-            |ctx, render_object: &mut V::RenderObject| {
-                state.update_render_object(core.view(), ctx, render_object)
-            },
-        );
+        // Created with the state's part of the configuration, the object owes no push
+        // in this build (ADR-0494).
+        match self.render_id {
+            None => {
+                let created = render_custody::create(&mut self.render_id, core, owner, |ctx| {
+                    core.view().create_render_object(state, ctx)
+                });
+                if let Err(failure) = created {
+                    unmount_render_object(&mut self.render_id, core, owner);
+                    failure.resume();
+                }
+            }
+            Some(render_id) => render_custody::push(
+                render_id,
+                core,
+                owner,
+                |ctx, render_object: &mut V::RenderObject| {
+                    state.update_render_object(core.view(), ctx, render_object)
+                },
+            ),
+        }
 
         // One handle on the shared view serves `provide` and `child`, taken before
         // the reactive phase is armed: between the two hooks nothing the
@@ -146,11 +169,11 @@ where
         publish_provided(&mut self.publication, core, owner, |values| {
             state.provide(&view, ctx, values);
         });
-        let child_view = build_or_recover_begun(core, owner, "StatefulRenderElement", move || {
-            let opaque = state.child(&view, ctx);
-            BoxedView::new(IntoView::into_view(opaque))
+        let child = build_or_recover_begun(core, owner, "StatefulRenderElement", move || {
+            let child: Child = state.child(&view, ctx).into();
+            child
         });
-        single_child_views(core, child_view, "StatefulRenderBehavior")
+        optional_child_views(core.state(), child, "StatefulRenderBehavior")
     }
 
     /// Releases the published values, disposes an initialized state, then
@@ -167,15 +190,7 @@ where
                 || state.dispose(),
             );
         }
-        render_custody::unmount(
-            &mut self.render_id,
-            core,
-            owner,
-            "StatefulRenderBehavior",
-            |ctx, render_object: &mut V::RenderObject| {
-                core.view().did_unmount_render_object(ctx, render_object);
-            },
-        );
+        unmount_render_object(&mut self.render_id, core, owner);
     }
 
     fn on_activate(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
@@ -225,8 +240,8 @@ where
         owner: &mut crate::ElementOwner<'_>,
     ) {
         let ctx_choice = make_build_ctx(core, owner);
-        // A dependency registers during a build, which created the state
-        // first; an element with no state has nothing to notify.
+        // A build whose state did not start may have read what changed; there
+        // is no state to tell.
         let Some(state) = self.state.as_mut() else {
             return;
         };

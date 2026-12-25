@@ -269,13 +269,6 @@ pub(crate) mod ime {
         Utf16Offset::new(usize::try_from(value).unwrap_or(usize::MAX))
     }
 
-    /// `range` clamped into a document of `len` code units.
-    pub(crate) fn clamped(range: Utf16Range, len: Utf16Offset) -> Utf16Range {
-        let start = range.start().min(len);
-        let end = range.end().min(len);
-        Utf16Range::try_new(start, end).expect("BUG: clamping keeps the order")
-    }
-
     pub(crate) fn len16(text: &str) -> usize {
         text.encode_utf16().count()
     }
@@ -329,14 +322,14 @@ pub(crate) mod ime {
         selection: Utf16Range,
         composing: bool,
     ) -> bool {
-        let replaced = clamped(replaced, session.document_len());
+        let replaced = replaced.clamped_to(session.document_len());
         let old = session.composition();
         if session.replace(replaced, text).is_err() {
             return false;
         }
         let composition = composing_after(old, replaced, len16(text), composing);
         let _ = session.set_composition(composition);
-        let selected = clamped(selection, session.document_len());
+        let selected = selection.clamped_to(session.document_len());
         let _ = session.set_selection(Selection {
             anchor: selected.start(),
             active: selected.end(),
@@ -399,7 +392,7 @@ pub(crate) mod ime {
             units,
         }) = change
         {
-            let replaced = clamped(*replaced, session.document_len());
+            let replaced = replaced.clamped_to(session.document_len());
             let old = session.composition();
             if session.replace(replaced, inserted).is_err() {
                 return false;
@@ -533,8 +526,9 @@ mod input {
     use crate::owner::web::{
         Accepting, CanvasEditor, CanvasKeys, CanvasRef, EDITOR_FONT_SIZE, FocusedField,
     };
-    use crate::text::host_queue::{HostQueue, MirrorHostOp};
+    use crate::text::host_queue::HostQueue;
     use crate::text::ime::{document_text, scalar_spans};
+    use crate::text::mirror_host::{self, MirrorHost, MirrorHostOp};
     use crate::window::keyboard::page::{KeyboardState, keyboard_state};
 
     #[wasm_bindgen(inline_js = "
@@ -850,14 +844,9 @@ mod input {
     /// when the store cannot grant one now. A protected store reads as one
     /// bullet per code unit, so the surface's offsets stay the field's.
     fn snapshot(store: &dyn TextStore) -> Option<(String, Selection)> {
-        let read: Rc<RefCell<Option<(String, Selection)>>> = Rc::default();
-        let out = Rc::clone(&read);
-        let grant = LockGrant::read(move |session| {
-            *out.borrow_mut() = Some((document_text(session), session.selection()));
-        });
-        // A read under a synchronous lock runs at once or is refused.
-        let _ran = store.request_lock(grant, LockTiming::Sync).ok()?;
-        read.take()
+        store
+            .read_now(|session| (document_text(session), session.selection()))
+            .ok()
     }
 
     impl WebTextInput {
@@ -902,10 +891,9 @@ mod input {
         fn retire(&self) {
             self.retired.set(true);
             self.field.on_change(None);
-            self.queue.clear();
             drop(std::mem::take(&mut *self.gesture.borrow_mut()));
             self.provisional.set(None);
-            self.detach();
+            mirror_host::retire(self);
             let hidden = self.hidden.borrow_mut().take();
             if let Some(hidden) = hidden {
                 if self.page_focus_is(hidden.as_ref()) {
@@ -1096,16 +1084,8 @@ mod input {
             let Some(store) = self.focused() else {
                 return false;
             };
-            let found: Rc<RefCell<Option<flui_foundation::geometry::Bounds<f64>>>> = Rc::default();
-            let out = Rc::clone(&found);
-            let grant = LockGrant::read(move |session| {
-                *out.borrow_mut() = session.document_bounds().ok();
-            });
-            if store.request_lock(grant, LockTiming::Sync).is_err() {
-                return false;
-            }
-            let field = found.borrow_mut().take();
-            field.is_some_and(|field| {
+            let field = store.read_now(|session| session.document_bounds());
+            field.flatten().is_ok_and(|field| {
                 (field.origin.x..=field.origin.x + field.size.width).contains(&at.x)
                     && (field.origin.y..=field.origin.y + field.size.height).contains(&at.y)
             })
@@ -1177,14 +1157,6 @@ mod input {
             }
         }
 
-        /// The store the host serves now.
-        fn focused(&self) -> Option<Rc<dyn TextStore>> {
-            self.attached
-                .borrow()
-                .as_ref()
-                .map(|attached| Rc::clone(&attached.store))
-        }
-
         /// The semantics host named another field, or none: the focused store
         /// moves to the field it names, or back to the canvas, once the
         /// current task ends, as the host may be changing its elements now.
@@ -1218,30 +1190,7 @@ mod input {
 
         /// Apply the requests queued while the host was inside a store call.
         fn drain(&self) {
-            while let Some(op) = self.queue.next() {
-                self.run(op);
-            }
-        }
-
-        fn run(&self, op: MirrorHostOp) {
-            match op {
-                MirrorHostOp::Focus(store) => self.refocus(store),
-                MirrorHostOp::Complete(store) => {
-                    // Whoever was told `Deferred` owes nothing more: what the
-                    // browser does not commit is committed in place here.
-                    let focused = self
-                        .focused()
-                        .is_some_and(|focused| Rc::ptr_eq(&focused, &store));
-                    let end = if focused {
-                        self.end_composition()
-                    } else {
-                        CompositionEnd::Abandoned
-                    };
-                    if end != CompositionEnd::Committed {
-                        crate::text::refusal::commit_in_place(&*store);
-                    }
-                }
-            }
+            mirror_host::drain_now(self);
         }
 
         /// Edit the focused store as the browser reported, under an asynchronous
@@ -1303,12 +1252,12 @@ mod input {
                 }
                 // The browser has no call that replaces a surface's whole text
                 // and selection with exact offsets, so the surface is made
-                // anew; detaching commits a live composition in place, once.
-                this.detach();
-                this.attach(store);
+                // anew.
+                mirror_host::serve_anew(&*this);
             });
         }
 
+        /// Take the served field's surface down.
         fn detach(&self) {
             let attached = self.attached.borrow_mut().take();
             let Some(Attached {
@@ -1319,7 +1268,6 @@ mod input {
             else {
                 return;
             };
-            let composing = self.keys.composing();
             self.keys.set_composing(false);
             // Listeners go first, so nothing the surface does while it is torn
             // down reaches the store.
@@ -1338,8 +1286,8 @@ mod input {
                     }
                 }
                 // The window's hidden editor stays, with its focus: the next
-                // field takes it over, keyboard and all (`refocus` gives the
-                // focus to the canvas when no field follows). Its idle state
+                // field takes it over, keyboard and all (`focus_moved` gives
+                // the focus to the canvas when no field follows). Its idle state
                 // replaces the value from script, which ends a composition the
                 // browser still holds, with no focus move that would close a
                 // phone's keyboard outside a tap: none of it lands in the
@@ -1358,31 +1306,7 @@ mod input {
                     }
                 }
             }
-            contain_owner_callback(|| store.set_observer(None));
-            // The browser forgot its composition with the surface: the store's
-            // is committed in place, once, as every host does when its surface
-            // goes, with no observer left to write it back to the surface.
-            if composing {
-                crate::text::refusal::commit_in_place(&*store);
-            }
-        }
-
-        fn refocus(&self, store: Option<Rc<dyn TextStore>>) {
-            let same = match (&store, &self.focused()) {
-                (Some(next), Some(current)) => Rc::ptr_eq(next, current),
-                (None, None) => true,
-                _ => false,
-            };
-            if same || self.retired.get() {
-                return;
-            }
-            self.detach();
-            match store {
-                Some(store) => self.attach(store),
-                // No field holds the store: the hidden editor gives its focus
-                // to the canvas, which closes the keyboard.
-                None => self.unfocus_hidden(),
-            }
+            drop(store);
         }
 
         /// Move the page's focus off the window's hidden editor onto the
@@ -1802,26 +1726,20 @@ mod input {
                 let Some(store) = self.focused() else {
                     return;
                 };
-                let composing: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
-                let out = Rc::clone(&composing);
-                let grant = LockGrant::read(move |session| {
-                    out.set(Some(session.composition().is_some()));
-                });
-                if store.request_lock(grant, LockTiming::Sync).is_err() {
+                let Ok(composing) = store.read_now(|session| session.composition().is_some())
+                else {
                     return;
-                }
+                };
                 let current = !self.retired.get()
                     && self.attached.borrow().as_ref().is_some_and(|attached| {
                         Rc::ptr_eq(&attached.store, &store)
                             && std::ptr::eq::<Surface>(Rc::as_ref(&attached.surface), surface)
                     });
-                if current && composing.get() == Some(false) {
-                    let _ = self.end_composition();
+                if current && !composing {
+                    self.end_browser_composition();
                 }
             });
-            while let Some(op) = self.queue.next() {
-                failure.contain(|| self.run(op));
-            }
+            mirror_host::drain(self, &mut failure);
             failure.resume();
         }
 
@@ -1829,7 +1747,7 @@ mod input {
             let Some(store) = self.focused() else {
                 return;
             };
-            let Some((_, selection)) = snapshot(&*store) else {
+            let Ok(selection) = store.read_now(|session| session.selection()) else {
                 return;
             };
             let selected = selection.range();
@@ -1875,22 +1793,14 @@ mod input {
             let Some((store, surface)) = found else {
                 return;
             };
-            let bounds: Rc<RefCell<Option<_>>> = Rc::default();
-            let out = Rc::clone(&bounds);
-            let grant = LockGrant::read(move |session| {
-                let selection = session.selection().range();
-                *out.borrow_mut() = Some((
+            let bounds = store.read_now(|session| {
+                let caret = session.rect_for_range(session.selection().range());
+                (
                     session.document_bounds().ok(),
-                    session
-                        .rect_for_range(selection)
-                        .ok()
-                        .map(|rect| rect.bounds),
-                ));
+                    caret.ok().map(|caret| caret.bounds),
+                )
             });
-            if store.request_lock(grant, LockTiming::Sync).is_err() {
-                return;
-            }
-            let Some((document, caret)) = bounds.take() else {
+            let Ok((document, caret)) = bounds else {
                 return;
             };
             let (left, top) = self.origin();
@@ -1944,9 +1854,7 @@ mod input {
             let Surface::Context(context) = &*surface else {
                 return;
             };
-            let rects: Rc<RefCell<Vec<flui_foundation::geometry::Bounds<f64>>>> = Rc::default();
-            let out = Rc::clone(&rects);
-            let grant = LockGrant::read(move |session| {
+            let rects = store.read_now(move |session| {
                 // One rect per code unit: both halves of a surrogate pair get the
                 // rect of the scalar they make. A protected document reads as one
                 // bullet per unit, which splits a real pair, so a unit the store
@@ -1956,6 +1864,7 @@ mod input {
                 let (start, end) = (start as usize, end as usize);
                 let spans = scalar_spans(&text, start, end);
                 let mut spans = spans.into_iter().peekable();
+                let mut rects = Vec::new();
                 while let Some(span) = spans.next() {
                     let found = if let Ok(rect) = session.rect_for_range(span) {
                         Some((span, rect))
@@ -1979,16 +1888,15 @@ mod input {
                     };
                     let from = span.start().get().max(start);
                     let to = span.end().get().min(end);
-                    out.borrow_mut()
-                        .extend(std::iter::repeat_n(rect.bounds, to - from));
+                    rects.extend(std::iter::repeat_n(rect.bounds, to - from));
                 }
+                rects
             });
-            if store.request_lock(grant, LockTiming::Sync).is_err() {
+            let Ok(rects) = rects else {
                 return;
-            }
+            };
             let (left, top) = self.origin();
             let bounds: js_sys::Array = rects
-                .take()
                 .into_iter()
                 .filter_map(|bounds| {
                     web_sys::DomRect::new_with_x_and_y_and_width_and_height(
@@ -2003,13 +1911,13 @@ mod input {
             let _ = context.update_character_bounds(start, &bounds);
         }
 
-        /// End the browser's composition in the focused store: the browser has
-        /// no call that commits it, so its own is discarded (an `EditContext`
-        /// re-attached, an editor's value rewritten from script, neither
-        /// moving the focus) and the caller commits the store's in place.
-        fn end_composition(&self) -> CompositionEnd {
+        /// Discard the browser's composition, which it has no call to commit:
+        /// an `EditContext` is re-attached, an editor's value rewritten from
+        /// script, neither moving the focus. Whether there was one, which the
+        /// store then commits in place.
+        fn end_browser_composition(&self) -> bool {
             if !self.keys.composing() {
-                return CompositionEnd::Committed;
+                return false;
             }
             self.keys.set_composing(false);
             let surface = self
@@ -2040,7 +1948,7 @@ mod input {
                 }
                 None => {}
             }
-            CompositionEnd::Abandoned
+            true
         }
     }
 
@@ -2090,45 +1998,66 @@ mod input {
 
         /// The window closed: the focused field, if any, is detached for good.
         fn detach(&self) {
-            if let Some(input) = self.0.borrow_mut().take() {
+            // The field commits what it composes, and its listeners may ask for
+            // the window's text input: no borrow is held over them.
+            let input = self.0.borrow_mut().take();
+            if let Some(input) = input {
                 input.retire();
+            }
+        }
+    }
+
+    impl MirrorHost for WebTextInput {
+        fn queue(&self) -> &HostQueue<MirrorHostOp> {
+            &self.queue
+        }
+
+        fn is_retired(&self) -> bool {
+            self.retired.get()
+        }
+
+        fn focused(&self) -> Option<Rc<dyn TextStore>> {
+            self.attached
+                .borrow()
+                .as_ref()
+                .map(|attached| Rc::clone(&attached.store))
+        }
+
+        fn leave(&self) {
+            self.detach();
+        }
+
+        fn serve(&self, store: Rc<dyn TextStore>) {
+            self.attach(store);
+        }
+
+        fn focus_moved(&self, _: bool) {
+            // No field holds the store: the hidden editor gives its focus to
+            // the canvas, which closes the keyboard.
+            if self.focused().is_none() {
+                self.unfocus_hidden();
+            }
+        }
+
+        fn end_composition(&self, _: &Rc<dyn TextStore>) -> CompositionEnd {
+            if self.end_browser_composition() {
+                CompositionEnd::Abandoned
+            } else {
+                CompositionEnd::Committed
             }
         }
     }
 
     impl TextStoreHost for WebTextInput {
         fn focus_store(&self, store: Option<Rc<dyn TextStore>>) {
-            if let Some(op) = self.queue.defer(MirrorHostOp::Focus(store)) {
-                self.run(op);
-                self.drain();
-            }
+            mirror_host::focus(self, store);
         }
 
         fn complete_composition(
             &self,
             store: &Rc<dyn TextStore>,
         ) -> Result<CompositionEnd, TextStoreHostError> {
-            if self.retired.get() {
-                return Err(flui_platform::Unsupported::new(
-                    flui_platform::UnsupportedReason::NoWindow,
-                )
-                .into());
-            }
-            // The focus a queued request will give is the one asked about.
-            let focused = self.queue.focus_after_queue(|| self.focused());
-            if !focused.is_some_and(|focused| Rc::ptr_eq(&focused, store)) {
-                return Err(TextStoreHostError::NotFocused);
-            }
-            if self
-                .queue
-                .defer(MirrorHostOp::Complete(Rc::clone(store)))
-                .is_none()
-            {
-                return Ok(CompositionEnd::Deferred);
-            }
-            let end = self.end_composition();
-            self.drain();
-            Ok(end)
+            mirror_host::complete(self, store)
         }
 
         /// The browser shows its keyboard for the editor that has the

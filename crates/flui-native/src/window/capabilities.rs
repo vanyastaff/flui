@@ -30,16 +30,14 @@ pub(crate) const PRESENTATION: CapabilityAbsence = CapabilityAbsence::NOT_YET_ON
 use flui_platform::Availability;
 use flui_platform::{CapabilityAbsence, WindowCapabilities, WindowCapability};
 
-#[cfg(any(target_os = "ios", target_os = "macos", test))]
-use crate::version::gate::Gate;
 #[cfg(any(target_os = "android", test))]
 use crate::version::gate::android::{
     AndroidApi, BackgroundBlur, PointerCapture, PointerIcons, SystemGestureInsets,
 };
-#[cfg(any(target_os = "ios", test))]
-use crate::version::gate::apple::AppleVersion;
 #[cfg(any(target_os = "macos", test))]
 use crate::version::gate::apple::MacOSVersion;
+#[cfg(any(target_os = "macos", test))]
+use crate::version::gate::{Gate, OsVersion};
 
 // ---- UIKit -------------------------------------------------------------------
 
@@ -60,6 +58,8 @@ pub(crate) const fn scene_capabilities(
     capabilities.reports_presentation = WindowCapability::Absent(PRESENTATION);
     capabilities.reports_keyboard_inset = WindowCapability::Native;
     capabilities.closes = WindowCapability::Native;
+    // The application's idle timer, which its windows share.
+    capabilities.keeps_screen_on = WindowCapability::Native;
     capabilities.frame_rate_hint = Availability::Native;
     // The root view controller prefers the pointer locked
     // (`prefersPointerLocked`); UIKit keeps no pointer inside a window short
@@ -83,68 +83,56 @@ pub(crate) const fn scene_capabilities(
     capabilities.into_capabilities()
 }
 
-/// `UIPointerInteraction` and `UIPointerStyle` (iOS 13.4): the pointer of a
-/// trackpad or mouse on an iPad, whose shape a view chooses. Without them no
-/// pointer is shown.
-#[cfg(any(target_os = "ios", test))]
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PointerInteraction;
-
-#[cfg(any(target_os = "ios", test))]
-impl Gate for PointerInteraction {
-    type Version = AppleVersion;
-    const SINCE: u64 = AppleVersion::new(13, 4, 0).rank();
-}
-
 /// Why a UIKit window does not set the pointer's shape; `None` when it does.
-/// An iPad from iOS 13.4 shows a pointer whose style a view chooses
-/// (`UIPointerInteraction` / `UIPointerStyle`); an iPhone shows none, nor does
-/// an iPad below 13.4.
+/// An iPad shows the pointer of a trackpad or mouse, whose style a view
+/// chooses (`UIPointerInteraction` / `UIPointerStyle`, iOS 13.4, below the
+/// floor); an iPhone shows none.
 #[cfg(any(target_os = "ios", test))]
-pub(crate) fn pointer_absence(
-    version: AppleVersion,
-    shows_a_pointer: bool,
-) -> Option<CapabilityAbsence> {
-    match version.since::<PointerInteraction>() {
-        Some(_) if shows_a_pointer => None,
-        Some(_) | None => Some(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+pub(crate) fn pointer_absence(shows_a_pointer: bool) -> Option<CapabilityAbsence> {
+    if shows_a_pointer {
+        None
+    } else {
+        Some(CapabilityAbsence::NOT_ON_THIS_DEVICE)
     }
 }
 
-/// `UIViewController.prefersPointerLocked`, `setNeedsUpdateOfPrefersPointerLocked`
-/// and `UIWindowScene.pointerLockState` (iPadOS 14): a full-screen scene's
-/// controller holds the pointer of a trackpad or mouse in place, and
-/// `GCMouse` reports its motion.
-#[cfg(any(target_os = "ios", test))]
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PointerLock;
-
-#[cfg(any(target_os = "ios", test))]
-impl Gate for PointerLock {
-    type Version = AppleVersion;
-    const SINCE: u64 = AppleVersion::new(14, 0, 0).rank();
-}
-
 /// Why a UIKit window does not lock the pointer, `None` where it does: an iPad
-/// from iPadOS 14 whose UIKit tells when it locks (`tells_locks`, its lock
-/// notification read at run time). An iPhone shows no pointer to lock, an
-/// iPad below 14 has no call, and a UIKit that tells nothing would leave the
+/// whose UIKit tells when it locks (`tells_locks`, its lock notification read
+/// at run time). A full-screen scene's controller holds the pointer of a
+/// trackpad or mouse in place and `GCMouse` reports its motion
+/// (`UIViewController.prefersPointerLocked`,
+/// `setNeedsUpdateOfPrefersPointerLocked` and
+/// `UIWindowScene.pointerLockState`, iPadOS 14, below the floor). An iPhone
+/// shows no pointer to lock, and a UIKit that tells nothing would leave the
 /// snapshot guessing. A scene that does not fill its screen is refused at the
 /// command (UIKit locks only a full-screen scene's pointer), as that changes
 /// while the window lives.
 #[cfg(any(target_os = "ios", test))]
 pub(crate) fn pointer_lock_absence(
-    version: AppleVersion,
     shows_a_pointer: bool,
     tells_locks: bool,
 ) -> Option<CapabilityAbsence> {
-    match version.since::<PointerLock>() {
-        Some(_) if shows_a_pointer && tells_locks => None,
-        Some(_) | None => Some(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+    if shows_a_pointer && tells_locks {
+        None
+    } else {
+        Some(CapabilityAbsence::NOT_ON_THIS_DEVICE)
     }
 }
 
 // ---- AppKit ------------------------------------------------------------------
+
+/// What the system said that an AppKit window's capabilities rest on, read
+/// once with the platform.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AppKitFacts {
+    /// Why the machine's display tells no window when its frames reached the
+    /// screen; `None` where it tells.
+    pub(crate) presentation: Option<CapabilityAbsence>,
+    /// Why captures see a window that asks to be kept out of them; `None`
+    /// where they do not.
+    pub(crate) capture: Option<CapabilityAbsence>,
+}
 
 /// What every AppKit window honours and observes, known before one exists
 /// (`Platform::window_capabilities`). Each field is named, so a command added
@@ -153,10 +141,15 @@ pub(crate) fn pointer_lock_absence(
 /// every AppKit window is made on (`MacOSWindow::new_inner` takes its
 /// `MainThreadMarker`). The
 /// window reports when its frames reached the screen unless `presentation`
-/// names why the machine's display cannot tell ([`appkit_presentation`]).
+/// names why the machine's display cannot tell ([`appkit_presentation`]), and
+/// is kept out of captures unless `capture` names why they see it all the same
+/// ([`capture_absence`]).
 #[cfg(any(target_os = "macos", test))]
 pub(crate) const fn appkit_window_capabilities(
-    presentation: Option<CapabilityAbsence>,
+    AppKitFacts {
+        presentation,
+        capture,
+    }: AppKitFacts,
 ) -> WindowCapabilities {
     use WindowCapability::{Absent, Native};
     use flui_platform::Availability;
@@ -178,6 +171,7 @@ pub(crate) const fn appkit_window_capabilities(
     capabilities.shows = Native;
     capabilities.activates = Native;
     capabilities.closes = Native;
+    capabilities.keeps_screen_on = Native;
     capabilities.observes_position = Availability::Native;
     capabilities.observes_minimized = Availability::Native;
     capabilities.places_at_open = Availability::Native;
@@ -203,7 +197,40 @@ pub(crate) const fn appkit_window_capabilities(
     // the user's resize to.
     capabilities.sets_resize_increments = Native;
     capabilities.sets_aspect_ratio = Native;
+    // The application's icon bounces in the Dock.
+    capabilities.requests_attention = Native;
+    capabilities.excludes_from_capture = match capture {
+        Some(absence) => Absent(absence),
+        None => Native,
+    };
     capabilities.into_capabilities()
+}
+
+/// `ScreenCaptureKit` streams that read a window of `NSWindowSharingNone` all
+/// the same, as developers report from macOS 15 on
+/// (<https://developer.apple.com/forums/thread/859592>; one report names 15.4,
+/// <https://developer.apple.com/forums/thread/792152>, where Apple answers that
+/// no public call prevents a capture). The gate is the earlier version, since a
+/// window that says it is kept out has to be. The captures of `CGWindowList`
+/// leave such a window out on every version.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StreamsReadEveryWindow;
+
+#[cfg(any(target_os = "macos", test))]
+impl Gate for StreamsReadEveryWindow {
+    type Version = MacOSVersion;
+    const SINCE: u64 = MacOSVersion::new(15, 0, 0).rank();
+}
+
+/// Why captures see an AppKit window that asks to be kept out of them
+/// ([`StreamsReadEveryWindow`]); `None` where they do not. A version that
+/// could not be read promises nothing.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn capture_absence(version: MacOSVersion) -> Option<CapabilityAbsence> {
+    let kept_out =
+        version.ordinal().is_some() && version.since::<StreamsReadEveryWindow>().is_none();
+    (!kept_out).then_some(CapabilityAbsence::NOT_ON_THIS_DEVICE)
 }
 
 /// Why an AppKit window reports no presentation on this machine; `None` where
@@ -275,11 +302,15 @@ pub(crate) struct ActivityFacts {
     /// windows now (off on hardware without it, in battery saver, with the
     /// developer setting off). Read only from API 31.
     pub(crate) cross_window_blur: bool,
+    /// Why captures see a window that asks to be kept out of them; `None`
+    /// where the system took every request so far.
+    pub(crate) captures: Option<CapabilityAbsence>,
 }
 
-/// What an Activity's window honours: no command, as the system owns the
-/// surface and the Activity's lifetime, and a refresh-rate request where the
-/// system takes one. The material is missing for the reason
+/// What an Activity's window honours: no command but to keep its content out
+/// of captures (`FLAG_SECURE`), as the system owns the surface and the
+/// Activity's lifetime, and a refresh-rate request where the system takes one.
+/// The material is missing for the reason
 /// [`material_absence`] gives. The window reports the keyboard's occlusion,
 /// and the system gesture regions from API 29.
 #[cfg(any(target_os = "android", test))]
@@ -312,6 +343,11 @@ pub(crate) fn activity_capabilities(facts: ActivityFacts) -> WindowCapabilities 
         WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_PLATFORM);
     capabilities.sets_aspect_ratio =
         WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_PLATFORM);
+    capabilities.excludes_from_capture = match facts.captures {
+        Some(absence) => WindowCapability::Absent(absence),
+        None => WindowCapability::Native,
+    };
+    capabilities.keeps_screen_on = WindowCapability::Native;
     // The window sets no pointer icon at all (`pointer_icon_absence`).
     capabilities.cursor_image = Availability::Unavailable;
     capabilities.into_capabilities()
@@ -376,19 +412,64 @@ mod tests {
     use super::CapabilityReading as _;
 
     use super::{
-        ActivityFacts, AppleVersion, MacOSVersion, PointerInteraction, PointerLock,
-        ViewDisplayLink, activity_capabilities, appkit_presentation, appkit_window_capabilities,
-        frame_rate_absence, pointer_absence, pointer_icon_absence, pointer_lock_absence,
-        scene_capabilities,
+        ActivityFacts, AppKitFacts, MacOSVersion, ViewDisplayLink, activity_capabilities,
+        appkit_presentation, appkit_window_capabilities, capture_absence, frame_rate_absence,
+        pointer_absence, pointer_icon_absence, pointer_lock_absence, scene_capabilities,
     };
     use crate::version::gate::android::AndroidApi;
+    use crate::version::gate::apple::AppleVersion;
     use crate::version::gate::testing::row;
+
+    fn on_display(hypervisor_guest: bool) -> AppKitFacts {
+        AppKitFacts {
+            presentation: appkit_presentation(hypervisor_guest),
+            ..AppKitFacts::default()
+        }
+    }
+
+    /// A window is kept out of captures up to the macOS whose captures read
+    /// every one, and nothing is promised for a version nobody could read.
+    ///
+    /// Red-check: move the gate, or take an unread version for an old one.
+    #[test]
+    fn captures_leave_a_window_out_until_macos_15() {
+        let cases = [
+            (MacOSVersion::new(13, 6, 0), None),
+            (MacOSVersion::new(14, 99, 99), None),
+            (
+                MacOSVersion::new(15, 0, 0),
+                Some(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+            ),
+            (
+                MacOSVersion::new(27, 3, 1),
+                Some(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+            ),
+            (
+                MacOSVersion::from_reported(AppleVersion::UNKNOWN),
+                Some(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+            ),
+        ];
+        for (version, absence) in cases {
+            assert_eq!(capture_absence(version), absence, "{version:?}");
+            let facts = AppKitFacts {
+                capture: capture_absence(version),
+                ..AppKitFacts::default()
+            };
+            assert_eq!(
+                appkit_window_capabilities(facts)
+                    .excludes_from_capture()
+                    .absence(),
+                absence
+            );
+        }
+    }
 
     fn activity(level: u32, cross_window_blur: bool) -> ActivityFacts {
         ActivityFacts {
             api: AndroidApi::from_level(level),
             frame_rate_hint: Availability::Unavailable,
             cross_window_blur,
+            captures: None,
         }
     }
 
@@ -398,35 +479,27 @@ mod tests {
     fn native_capability_absences() {
         const DEVICE: CapabilityAbsence = CapabilityAbsence::NOT_ON_THIS_DEVICE;
         const HOST: CapabilityAbsence = CapabilityAbsence::NOT_YET_ON_THIS_HOST;
-        let ios = AppleVersion::new;
         let macos = MacOSVersion::new;
         let api = AndroidApi::from_level;
         const PLATFORM: CapabilityAbsence = CapabilityAbsence::NOT_ON_THIS_PLATFORM;
-        let rows: [(&str, Option<CapabilityAbsence>, Option<CapabilityAbsence>); 33] = [
+        let rows: [(&str, Option<CapabilityAbsence>, Option<CapabilityAbsence>); 31] = [
             (
-                "UIKit pointer lock on an iPad, iPadOS 14",
-                scene_capabilities(pointer_lock_absence(ios(14, 0, 0), true, true))
+                "UIKit pointer lock on an iPad",
+                scene_capabilities(pointer_lock_absence(true, true))
                     .locks_cursor()
                     .absence(),
                 None,
             ),
             (
-                "UIKit pointer lock on an iPad, iOS 13.7",
-                scene_capabilities(pointer_lock_absence(ios(13, 7, 0), true, true))
-                    .locks_cursor()
-                    .absence(),
-                Some(DEVICE),
-            ),
-            (
-                "UIKit pointer lock on an iPhone, iOS 17",
-                scene_capabilities(pointer_lock_absence(ios(17, 0, 0), false, true))
+                "UIKit pointer lock on an iPhone",
+                scene_capabilities(pointer_lock_absence(false, true))
                     .locks_cursor()
                     .absence(),
                 Some(DEVICE),
             ),
             (
                 "UIKit pointer lock where UIKit tells no lock",
-                scene_capabilities(pointer_lock_absence(ios(17, 0, 0), true, false))
+                scene_capabilities(pointer_lock_absence(true, false))
                     .locks_cursor()
                     .absence(),
                 Some(DEVICE),
@@ -438,12 +511,16 @@ mod tests {
             ),
             (
                 "AppKit pointer lock",
-                appkit_window_capabilities(None).locks_cursor().absence(),
+                appkit_window_capabilities(AppKitFacts::default())
+                    .locks_cursor()
+                    .absence(),
                 None,
             ),
             (
                 "AppKit pointer confinement",
-                appkit_window_capabilities(None).confines_cursor().absence(),
+                appkit_window_capabilities(AppKitFacts::default())
+                    .confines_cursor()
+                    .absence(),
                 Some(PLATFORM),
             ),
             (
@@ -465,29 +542,24 @@ mod tests {
                 scene_capabilities(None).material().absence(),
                 Some(HOST),
             ),
+            ("UIKit pointer on an iPad", pointer_absence(true), None),
             (
-                "UIKit pointer on an iPad, iOS 13.4",
-                pointer_absence(ios(13, 4, 0), true),
-                None,
-            ),
-            (
-                "UIKit pointer on an iPad, iOS 13.3",
-                pointer_absence(ios(13, 3, 0), true),
-                Some(DEVICE),
-            ),
-            (
-                "UIKit pointer on an iPhone, iOS 17",
-                pointer_absence(ios(17, 0, 0), false),
+                "UIKit pointer on an iPhone",
+                pointer_absence(false),
                 Some(DEVICE),
             ),
             (
                 "AppKit material",
-                appkit_window_capabilities(None).material().absence(),
+                appkit_window_capabilities(AppKitFacts::default())
+                    .material()
+                    .absence(),
                 None,
             ),
             (
                 "AppKit title bar of the application's",
-                appkit_window_capabilities(None).app_title_bar().absence(),
+                appkit_window_capabilities(AppKitFacts::default())
+                    .app_title_bar()
+                    .absence(),
                 None,
             ),
             (
@@ -531,14 +603,14 @@ mod tests {
             ),
             (
                 "AppKit presentation report on a Mac",
-                appkit_window_capabilities(appkit_presentation(false))
+                appkit_window_capabilities(on_display(false))
                     .reports_presentation()
                     .absence(),
                 None,
             ),
             (
                 "AppKit presentation report on a hypervisor's guest",
-                appkit_window_capabilities(appkit_presentation(true))
+                appkit_window_capabilities(on_display(true))
                     .reports_presentation()
                     .absence(),
                 Some(DEVICE),
@@ -612,6 +684,18 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
+    /// An Activity's window is kept out of captures until the system refuses it.
+    #[test]
+    fn a_refused_activity_is_in_captures() {
+        for captures in [None, Some(CapabilityAbsence::NOT_ON_THIS_DEVICE)] {
+            let capabilities = activity_capabilities(ActivityFacts {
+                captures,
+                ..activity(31, true)
+            });
+            assert_eq!(capabilities.excludes_from_capture().absence(), captures);
+        }
+    }
+
     /// The Activity's refresh-rate capability is the system's, as read.
     #[test]
     fn the_activity_frame_rate_capability_is_the_systems() {
@@ -624,29 +708,16 @@ mod tests {
         }
     }
 
-    /// The gates declared here, beside the table of the other markers
+    /// The gate declared here, beside the table of the other markers
     /// (`version::gate`).
     #[test]
     fn native_window_gate_table() {
-        let mut failures = Vec::new();
-        failures.extend(row::<PointerInteraction>(
-            "PointerInteraction",
-            AppleVersion::new(13, 3, 9),
-            AppleVersion::new(13, 4, 0),
-            AppleVersion::UNKNOWN,
-        ));
-        failures.extend(row::<PointerLock>(
-            "PointerLock",
-            AppleVersion::new(13, 7, 9),
-            AppleVersion::new(14, 0, 0),
-            AppleVersion::UNKNOWN,
-        ));
-        failures.extend(row::<ViewDisplayLink>(
+        let failures = row::<ViewDisplayLink>(
             "ViewDisplayLink",
             MacOSVersion::new(13, 99, 99),
             MacOSVersion::new(14, 0, 0),
             MacOSVersion::UNKNOWN,
-        ));
+        );
         assert!(failures.is_empty(), "{failures:#?}");
     }
 }

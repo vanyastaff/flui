@@ -2,6 +2,7 @@
 //! actions composition built on top of it; [`show_dialog`] — pushes either
 //! one as a modal popup route.
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::Radius;
 use flui_sdk::painting::paint::Clip;
 use flui_sdk::painting::styling::BorderRadius;
@@ -89,6 +90,8 @@ pub struct Dialog {
     /// The title naming the dialog, when [`AlertDialog`] has one.
     labelled_by: Option<SemanticsAnchor>,
     child: Option<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Dialog {
@@ -105,6 +108,7 @@ impl std::fmt::Debug for Dialog {
 }
 
 impl Default for Dialog {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -115,6 +119,7 @@ impl Dialog {
     /// through to `_DialogDefaultsM3` (see [`Dialog`]'s token table).
     /// Flutter's `Dialog.child` is nullable: an empty dialog is its
     /// surface at the minimum width.
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             color: None,
@@ -127,6 +132,7 @@ impl Dialog {
             role: SemanticsRole::Dialog,
             labelled_by: None,
             child: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -347,11 +353,13 @@ const ACTION_SPACING: f64 = 8.0;
 ///   announced by role (`Dialog`, `AlertDialog`); an `AlertDialog` is named by
 ///   its title (ADR-0205), a bare `Dialog` by nothing.
 /// - **`AlertDialog.adaptive`** — the Cupertino/Material platform switch.
-#[derive(Clone, Default, StatelessView)]
+#[derive(Clone, StatelessView)]
 pub struct AlertDialog {
     title: Option<BoxedView>,
     content: Option<BoxedView>,
     actions: Vec<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for AlertDialog {
@@ -360,15 +368,28 @@ impl std::fmt::Debug for AlertDialog {
             .field("has_title", &self.title.is_some())
             .field("has_content", &self.content.is_some())
             .field("action_count", &self.actions.len())
-            .finish()
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for AlertDialog {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl AlertDialog {
     /// An `AlertDialog` with no title, content, or actions.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            title: None,
+            content: None,
+            actions: Vec::new(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Sets the title, shown above the content in `TextTheme.headlineSmall`.

@@ -1,7 +1,8 @@
 //! The Win32 input: the input messages of FLUI's window class (the mouse and
 //! its buttons and wheel, the pointer messages, the keyboard and its
-//! characters, the keyboard layout), their decoding (`raw`) and the precision
-//! touchpad (`direct_manipulation`).
+//! characters, the keyboard layout), their decoding (`raw`), what a key
+//! message means ([`keys`]) and the precision touchpad
+//! (`direct_manipulation`).
 //!
 //! `InputWindows` is the input's hook on the class, which the Windows host
 //! registers beside the window's own: it answers the input messages and the
@@ -24,6 +25,11 @@
 
 mod caption;
 pub mod direct_manipulation;
+#[cfg(any(windows, test))]
+mod history;
+pub mod keys;
+#[cfg(windows)]
+mod raw;
 
 #[cfg(windows)]
 use std::{
@@ -51,8 +57,9 @@ use windows::Win32::{
     },
 };
 
+use crate::input::assembly::NativeContact;
 #[cfg(windows)]
-use crate::input::assembly::ContactRegistry;
+use crate::input::assembly::{Assembled, ContactRegistry};
 #[cfg(windows)]
 use crate::owner::windows::control::OwnerPreferences;
 #[cfg(windows)]
@@ -72,6 +79,14 @@ use keystroke_queue::{
     drain_dead_char, drain_translated_chars, restore_translated_sys_chars,
     take_translated_sys_chars,
 };
+
+/// The mouse's contact, given the primary mouse identity: outside the 32-bit
+/// range of `WM_POINTER` ids. A mouse reaches the window by `WM_POINTER` under
+/// `EnableMouseInPointer` and by the legacy `WM_MOUSE*` messages (a host that
+/// keeps them, or a cursor moved by `SetCursorPos`), and a touchpad pans under
+/// the same cursor: all of it reads as this one contact, so its hover, presses
+/// and pans share one pointer.
+pub(crate) const MOUSE_CONTACT: NativeContact = NativeContact(1 << 32);
 
 /// The input position of the Windows host's table: the loop answers it, with
 /// the active keyboard layout and the platform handler its change reaches.
@@ -171,9 +186,9 @@ struct InputWindow {
     /// out of the window: the hover the buttons saw, which a move over the bar
     /// or a border must end, since the application hears no message there.
     caption_hover: Cell<Option<caption::CaptionPointer>>,
-    /// The system id of the pointer frame last delivered whole: each other
-    /// pointer's message of that frame delivers nothing.
-    delivered_frame: Cell<Option<u32>>,
+    /// What its pointer messages are read into. Taken out while one is read:
+    /// a message that arrives meanwhile reads into buffers of its own.
+    pointer_reads: Cell<raw::pointer::PointerReads>,
     /// The keyboard modifiers its last key message carried.
     modifiers: Cell<Modifiers>,
     /// Its pointer contacts and devices.
@@ -182,11 +197,9 @@ struct InputWindow {
     /// did not initialise (the window then has no precise scrolling or
     /// trackpad gestures), after it failed, or once the window is destroyed.
     touchpad: direct_manipulation::TouchpadSlot,
-    /// High half of a UTF-16 surrogate pair from an out-of-band `WM_CHAR`,
-    /// held until its low half arrives in the next message (Windows splits
-    /// astral-plane characters across two `WM_CHAR`s). Only the stray-char
-    /// path uses this; the `WM_KEYDOWN` drain sees a whole burst at once and
-    /// never needs cross-message state.
+    /// The high half of a character outside the BMP whose low half comes with
+    /// the next message: a `WM_CHAR` with no keydown of its own, or a packet of
+    /// a program that types (`keys::join_wm_chars`).
     pending_high_surrogate: Cell<Option<u16>>,
     /// Keys held down that were pressed as a dead key or whose scancode names
     /// no code, with the key each was pressed as, so its repeats and release
@@ -214,20 +227,24 @@ impl InputWindow {
     fn new(window: &CreatedWindow) -> Self {
         let message_clock = raw::MessageClock::new();
         let click_settings = raw::click_settings(&*window.preferences, window.scale.dpi());
+        let mut registry = raw::pointer_registry(message_clock.native(), click_settings);
+        // What is attached as the window opens is in its first capabilities,
+        // so no input announces it.
+        let time = flui_platform::EventTime::from_nanos(message_clock.message_time());
+        for (device, kind) in raw::attached_devices() {
+            let _ = registry.add_device(device, kind, time);
+        }
         Self {
             window: window.window(),
             delivery: Rc::clone(&window.delivery),
             app_hooks: Rc::clone(&window.app_hooks),
             preferences: Rc::clone(&window.preferences),
             scale: window.scale.clone(),
-            registry: RefCell::new(raw::pointer_registry(
-                message_clock.native(),
-                click_settings,
-            )),
+            registry: RefCell::new(registry),
             message_clock,
             hovered: Cell::new(false),
             caption_hover: Cell::new(None),
-            delivered_frame: Cell::new(None),
+            pointer_reads: Cell::default(),
             modifiers: Cell::new(Modifiers::NONE),
             touchpad: direct_manipulation::TouchpadSlot::default(),
             pending_high_surrogate: Cell::new(None),
@@ -274,6 +291,11 @@ impl WindowMessages for InputWindows {
     /// (`input::availability::windows`).
     fn created(&self, window: &CreatedWindow) {
         let input = Rc::new(InputWindow::new(window));
+        input
+            .delivery
+            .read_devices_through(Rc::downgrade(&input), |input| {
+                input.registry.borrow().devices().present()
+            });
         let replaced = self.windows.put(window.window(), Rc::clone(&input));
         if let Some(replaced) = replaced {
             debug_assert!(false, "BUG: a window identity is announced once");
@@ -314,7 +336,8 @@ impl WindowMessages for InputWindows {
                 input.locked.set(locked);
                 input.raw_absolute.set(None);
             }
-            WindowStep::ScaleApplied
+            WindowStep::FocusGained
+            | WindowStep::ScaleApplied
             | WindowStep::Session(_)
             | WindowStep::PlacementChanged
             | WindowStep::Closed => {}
@@ -732,7 +755,7 @@ impl InputWindows {
                         // method posts for its result arrives as text of
                         // its own (the stray `WM_CHAR` arm).
                         let mut taken = ctx.keys_taken_by_input_method.borrow_mut();
-                        if crate::input::keys::taken_by_input_method(key.vk) {
+                        if self::keys::taken_by_input_method(key.vk) {
                             taken.press(key.scan_code, key.extended);
                             drop(taken);
                             return Some(DefWindowProcW(hwnd, msg, wparam, lparam));
@@ -760,7 +783,16 @@ impl InputWindows {
                         // characters.
                         let owns_burst = InSendMessageEx(None) == ISMEX_NOSEND;
                         let translated = if owns_burst {
-                            drain_translated_chars(hwnd)
+                            let units = drain_translated_chars(hwnd);
+                            // Half a character waits for the other half, which
+                            // the program that types it sends next.
+                            let held = ctx
+                                .pending_high_surrogate
+                                .take()
+                                .filter(|_| self::keys::is_typed_unit(key.vk));
+                            let (held, text) = self::keys::join_wm_chars(held, &units);
+                            ctx.pending_high_surrogate.set(held);
+                            text
                         } else {
                             None
                         };
@@ -851,15 +883,13 @@ impl InputWindows {
                     // TranslateMessage of the Alt KEYUP) or a directly-sent
                     // message — dispatched as its own key-down instead of
                     // being discarded, so the text lane still receives it.
-                    // Astral-plane characters arrive as two WM_CHARs; the
-                    // high surrogate is parked in the window's input until
-                    // its low half arrives.
+                    // A character outside the BMP arrives as two WM_CHARs.
                     if let Some(ctx) = ctx {
-                        let (pending, text) = crate::input::keys::assemble_stray_wm_char(
-                            ctx.pending_high_surrogate.get(),
-                            wparam.0 as u16,
+                        let (held, text) = self::keys::join_wm_chars(
+                            ctx.pending_high_surrogate.take(),
+                            &[wparam.0 as u16],
                         );
-                        ctx.pending_high_surrogate.set(pending);
+                        ctx.pending_high_surrogate.set(held);
                         if let Some(text) = text {
                             use raw::stray_char_event;
                             let time = ctx.message_clock.message_time();
@@ -922,7 +952,7 @@ mod keystroke_queue {
     };
 
     /// Drain the `WM_CHAR` burst `TranslateMessage` queued for the keydown
-    /// currently being handled, and decode it into typeable text.
+    /// currently being handled: its UTF-16 units, in order.
     ///
     /// Called from `window_proc`'s `WM_KEYDOWN`/`WM_SYSKEYDOWN` arm. The burst
     /// is complete at that point — the message loop runs `TranslateMessage`
@@ -932,9 +962,9 @@ mod keystroke_queue {
     /// left queued so Alt+mnemonic accelerators still flow to `DefWindowProcW`
     /// (held across the keydown's dispatch: [`take_translated_sys_chars`]),
     /// and `WM_DEADCHAR` is taken separately by [`drain_dead_char`] (the dead-key state
-    /// itself stays Windows' business). Returns `None` for keystrokes with no typeable translation
-    /// (navigation keys, Ctrl chords — see `input::keys::wm_char_text`).
-    pub(super) fn drain_translated_chars(hwnd: HWND) -> Option<String> {
+    /// itself stays Windows' business). Empty for a keystroke Windows translates to nothing (a
+    /// navigation key).
+    pub(super) fn drain_translated_chars(hwnd: HWND) -> Vec<u16> {
         let mut units: Vec<u16> = Vec::new();
         let mut msg = MSG::default();
 
@@ -960,7 +990,7 @@ mod keystroke_queue {
             }
         }
 
-        crate::input::keys::wm_char_text(&units)
+        units
     }
 
     /// Remove the dead-character message `TranslateMessage` queued for the keydown
@@ -1047,7 +1077,8 @@ impl InputWindow {
         input: flui_platform::PlatformInput,
     ) -> flui_platform::PlatformInput {
         match input {
-            // Scan code 0 (input injected by virtual key alone) names no key.
+            // Scan code 0 names no key: the layout has the virtual key a
+            // program sent on none (`VK_PACKET`).
             flui_platform::PlatformInput::Keyboard(event) => {
                 flui_platform::PlatformInput::Keyboard(
                     self.pressed_as
@@ -1162,14 +1193,9 @@ impl InputWindow {
             caption::CaptionPointer::Mouse => {
                 raw::mouse_leave_input(&self.registry, self.message_clock.message_time())
             }
-            caption::CaptionPointer::Pointer(raw) => raw::native_pointer_input(
-                hwnd,
-                WM_POINTERLEAVE,
-                (raw, raw::is_mouse_pointer(raw)),
-                self.scale_factor(),
-                &self.message_clock,
-                &self.registry,
-            ),
+            caption::CaptionPointer::Pointer(raw) => {
+                self.pointer_input(hwnd, WM_POINTERLEAVE, raw, raw::is_mouse_pointer(raw))
+            }
         };
         for input in inputs {
             if self.registry.borrow().delivers(&input) {
@@ -1178,12 +1204,24 @@ impl InputWindow {
         }
     }
 
+    /// The input `message` of pointer `raw` makes, read before any callback
+    /// runs; `mouse` when it is the mouse's.
+    fn pointer_input(&self, hwnd: HWND, message: u32, raw: u32, mouse: bool) -> Assembled {
+        let window = raw::pointer::PointerWindow {
+            hwnd,
+            scale: self.scale_factor(),
+            clock: &self.message_clock,
+            registry: &self.registry,
+        };
+        let mut reads = self.pointer_reads.take();
+        let inputs = reads.input(window, message, (raw, mouse));
+        self.pointer_reads.set(reads);
+        inputs
+    }
+
     /// A `WM_POINTER*` `message` for the pointer `wparam` names.
     fn pointer_message(&self, hwnd: HWND, message: u32, wparam: WPARAM) {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP,
-            WM_POINTERUPDATE,
-        };
+        use windows::Win32::UI::WindowsAndMessaging::{WM_POINTERCAPTURECHANGED, WM_POINTERLEAVE};
 
         let raw = (wparam.0 & 0xffff) as u32;
         let mouse = raw::is_mouse_pointer(raw);
@@ -1193,36 +1231,7 @@ impl InputWindow {
         // hover is read from the cursor once its input is delivered.
         let hover =
             (mouse && message != WM_POINTERCAPTURECHANGED).then_some(message != WM_POINTERLEAVE);
-        let frame = (!mouse && matches!(message, WM_POINTERDOWN | WM_POINTERUP | WM_POINTERUPDATE))
-            .then(|| raw::pointer_frame(raw))
-            .flatten();
-        if let Some(frame) = &frame
-            && self.delivered_frame.replace(Some(frame.id)) == Some(frame.id)
-        {
-            // Another pointer's message of a frame delivered whole already.
-            return;
-        }
-        let inputs = if let Some(frame) = frame {
-            let contacts = frame.members.iter().map(|member| {
-                raw::frame_member_input(
-                    hwnd,
-                    member,
-                    self.scale_factor(),
-                    &self.message_clock,
-                    &self.registry,
-                )
-            });
-            crate::input::assembly::framed(contacts.collect::<Vec<_>>())
-        } else {
-            raw::native_pointer_input(
-                hwnd,
-                message,
-                (raw, mouse),
-                self.scale_factor(),
-                &self.message_clock,
-                &self.registry,
-            )
-        };
+        let inputs = self.pointer_input(hwnd, message, raw, mouse);
         // The hover is settled before any of the message's input reaches user
         // code: a callback that pumps messages may see the cursor come back,
         // and nothing written after it may undo that.
@@ -1330,7 +1339,7 @@ impl InputWindow {
         let motion = self.registry.borrow().raw_motion(
             raw::SURFACE,
             None,
-            raw::MOUSE_CONTACT,
+            MOUSE_CONTACT,
             crate::input::assembly::ReadingTime::epoch(flui_platform::EventTime::from_nanos(time)),
             delta,
             acceleration,
@@ -1422,1383 +1431,6 @@ fn cursor_over_client(hwnd: HWND) -> bool {
             && cursor.y >= client.top
             && cursor.y < client.bottom
     }
-}
-
-#[cfg(windows)]
-mod raw {
-    //! Win32 message conversion to owned platform input.
-    //!
-    //! `window_proc` unpacks every mouse and keyboard message through these
-    //! functions:
-    //!
-    //! - **Pointers** are copied out of each message into plain
-    //!   [`NativeReading`]s and assembled by the shared
-    //!   [`pointer_assembly`](crate::input::assembly), which owns contact
-    //!   and device identity, held buttons, click counting and the clock choice.
-    //!   This file only reads the OS.
-    //! - **Modifiers** are the queue-synchronized key state (`GetKeyState`), which
-    //!   Win32 advances as each input message is retrieved — the state that held
-    //!   when this message was generated. `GetAsyncKeyState` would report the
-    //!   keyboard at processing time instead, so a queued Shift+click whose Shift
-    //!   was released before the click was processed would lose its Shift.
-    //! - **Capture** belongs to a press sequence: [`capture_on_press`] captures
-    //!   the mouse on a button press and [`release_capture_after`] releases it
-    //!   once no button stays held, so a drag released outside the client area
-    //!   still delivers its release (at client coordinates outside the client
-    //!   rectangle, sign-extended by `get_x_lparam`). A capture taken away while
-    //!   a button is held ends the sequence with a cancel
-    //!   ([`capture_changed_input`]). That is the legacy `WM_*BUTTON*` route; on
-    //!   the `WM_POINTER` route the system captures the pointer for its press.
-    //! - Mouse samples retain the retrieved message's generation time, rebased
-    //!   onto the shared monotonic epoch before any reentrant callbacks run.
-    //!   `WM_POINTER*` readings are stamped from their performance count when
-    //!   the source reports one, so a coalesced burst keeps its own spacing.
-
-    use std::cell::RefCell;
-
-    use flui_platform::{
-        EventTime,
-        input::keyboard::Modifiers as KeyboardModifiers,
-        input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState},
-        input::pointer::{PenTool, PointerButton, PointerButtons, PointerKind},
-    };
-    use windows::Win32::{
-        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
-        Graphics::Gdi::ScreenToClient,
-        System::SystemInformation::GetTickCount64,
-        UI::{
-            Input::{
-                KeyboardAndMouse::{
-                    GetCapture, GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL,
-                    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
-                },
-                Pointer::{
-                    POINTER_BUTTON_CHANGE_TYPE, POINTER_CHANGE_FIFTHBUTTON_DOWN,
-                    POINTER_CHANGE_FIFTHBUTTON_UP, POINTER_CHANGE_FIRSTBUTTON_DOWN,
-                    POINTER_CHANGE_FIRSTBUTTON_UP, POINTER_CHANGE_FOURTHBUTTON_DOWN,
-                    POINTER_CHANGE_FOURTHBUTTON_UP, POINTER_CHANGE_SECONDBUTTON_DOWN,
-                    POINTER_CHANGE_SECONDBUTTON_UP, POINTER_CHANGE_THIRDBUTTON_DOWN,
-                    POINTER_CHANGE_THIRDBUTTON_UP, POINTER_INFO, POINTER_PEN_INFO,
-                    POINTER_TOUCH_INFO,
-                },
-            },
-            WindowsAndMessaging::{
-                GetMessageTime, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-                WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
-            },
-        },
-    };
-
-    use crate::input::assembly::{
-        Assembled, ClickSettings, ClockChoice, ContactRegistry, CounterAnchor, DecodeError,
-        MoveBatch, NativeCancel, NativeClock, NativeContact, NativeDevice, NativeReading,
-        NativeSurface, NativeTime, PenAngles, QpcTicks, RawSensors, ReadingAction, ReadingTime,
-        WheelAxis, WheelReading, decode,
-    };
-
-    /// Rebases the queue's wrapping millisecond timestamp, and pointer readings'
-    /// performance-counter timestamps, onto the shared epoch.
-    /// The owner snapshots a sample before callback-capable native or user calls.
-    pub(crate) struct MessageClock {
-        native: NativeClock,
-        /// The latest stamp the window delivered, coarse or precise: a message
-        /// stamp never precedes it. A key in the same system tick as a
-        /// `WM_POINTER` sample before it reads an earlier millisecond tick than
-        /// that sample's performance count.
-        last_ns: std::cell::Cell<u64>,
-    }
-
-    /// The performance counter read now, with its frequency.
-    fn performance_anchor() -> Option<CounterAnchor> {
-        use windows::Win32::System::Performance::{
-            QueryPerformanceCounter, QueryPerformanceFrequency,
-        };
-        let (mut count, mut frequency) = (0_i64, 0_i64);
-        // SAFETY: both out pointers address initialized locals that outlive
-        // the calls, which only write one `i64` each.
-        unsafe {
-            QueryPerformanceFrequency(&raw mut frequency).ok()?;
-            QueryPerformanceCounter(&raw mut count).ok()?;
-        }
-        Some(CounterAnchor {
-            count: QpcTicks(u64::try_from(count).ok()?),
-            frequency: u64::try_from(frequency).ok()?.try_into().ok()?,
-        })
-    }
-
-    impl MessageClock {
-        pub(crate) fn new() -> Self {
-            // SAFETY: argument-free monotonic system uptime query.
-            let uptime_ms = unsafe { GetTickCount64() };
-            // The counter and the epoch are read back to back: `Instant` is the
-            // same counter on Windows, so their offset stays sub-microsecond.
-            let counter = performance_anchor();
-            Self::anchored(uptime_ms, counter, event_timestamp_ns())
-        }
-
-        fn anchored(uptime_ms: u64, counter: Option<CounterAnchor>, epoch_ns: u64) -> Self {
-            Self {
-                native: NativeClock::new(
-                    EventTime::from_nanos(epoch_ns),
-                    std::time::Duration::from_millis(uptime_ms),
-                    counter,
-                ),
-                last_ns: std::cell::Cell::new(0),
-            }
-        }
-
-        /// The anchors pointer readings are stamped against.
-        pub(crate) const fn native(&self) -> NativeClock {
-            self.native
-        }
-
-        pub(super) fn message_time(&self) -> u64 {
-            // SAFETY: argument-free queries of the owner thread's retrieved
-            // message and system uptime. No callback can run between them.
-            let (tick, now) = unsafe { (GetMessageTime() as u32, GetTickCount64()) };
-            self.stamp_at(tick, now)
-        }
-
-        fn stamp_at(&self, tick: u32, now_ms: u64) -> u64 {
-            let time = ReadingTime::coarse(NativeTime::TickMillis {
-                tick,
-                observed_ms: now_ms,
-            });
-            let stamp = self
-                .native
-                .stamp(time, ClockChoice::Coarse)
-                .expect("BUG: a millisecond tick is always a finite time")
-                .as_nanos()
-                .max(self.last_ns.get());
-            self.last_ns.set(stamp);
-            stamp
-        }
-
-        /// Raise the floor to the latest stamp `inputs` carry: pointer readings
-        /// stamped from their performance count, which a later message's coarse
-        /// stamp must not precede.
-        pub(super) fn observe(&self, inputs: &[PlatformInput]) {
-            let latest = inputs
-                .iter()
-                .filter_map(PlatformInput::as_pointer)
-                .filter_map(pointer_time)
-                .map(EventTime::as_nanos)
-                .max();
-            if let Some(latest) = latest {
-                self.last_ns.set(self.last_ns.get().max(latest));
-            }
-        }
-    }
-
-    /// When `event` happened; `None` for a variant not named here.
-    fn pointer_time(event: &flui_platform::input::pointer::PointerEvent) -> Option<EventTime> {
-        use flui_platform::input::pointer::{ButtonChange, PointerEvent};
-        Some(match event {
-            PointerEvent::Down(press)
-            | PointerEvent::ButtonChange(ButtonChange::Pressed(press)) => press.sample.time,
-            PointerEvent::Up(release)
-            | PointerEvent::ButtonChange(ButtonChange::Released(release)) => release.sample.time,
-            PointerEvent::Move(movement) => movement.current().time,
-            PointerEvent::Cancel(cancel) => cancel.time,
-            PointerEvent::Enter(signal) | PointerEvent::Leave(signal) => signal.time,
-            PointerEvent::Scroll(scroll) => scroll.time,
-            PointerEvent::TouchpadHold(hold) => hold.time,
-            PointerEvent::PanZoom(pan_zoom) => pan_zoom.time,
-            PointerEvent::TouchpadSwipe(swipe) => swipe.time,
-            PointerEvent::SmartZoom(zoom) => zoom.time,
-            PointerEvent::RawMotion(motion) => motion.time,
-            PointerEvent::DeviceAdded(change) | PointerEvent::DeviceRemoved(change) => change.time,
-            // A variant the vocabulary adds has no known time until it is named here.
-            _ => return None,
-        })
-    }
-
-    use crate::input::event_timestamp_ns;
-    use crate::input::keys::{self, MOUSE_BUTTONS};
-    use crate::owner::windows::control::OwnerPreferences;
-    use crate::owner::windows::{get_x_lparam, get_y_lparam};
-    use flui_foundation::geometry::DevicePixelRatio;
-    use flui_platform::PlatformInput;
-
-    /// Every Win32 registry serves one window.
-    pub(crate) const SURFACE: NativeSurface = NativeSurface(0);
-
-    /// The button a pointer packet's `ButtonChangeType` names and whether it
-    /// went down; `None` when no button changed.
-    fn button_change(change: POINTER_BUTTON_CHANGE_TYPE) -> Option<(PointerButton, bool)> {
-        Some(match change {
-            POINTER_CHANGE_FIRSTBUTTON_DOWN => (PointerButton::PRIMARY, true),
-            POINTER_CHANGE_FIRSTBUTTON_UP => (PointerButton::PRIMARY, false),
-            POINTER_CHANGE_SECONDBUTTON_DOWN => (PointerButton::SECONDARY, true),
-            POINTER_CHANGE_SECONDBUTTON_UP => (PointerButton::SECONDARY, false),
-            POINTER_CHANGE_THIRDBUTTON_DOWN => (PointerButton::AUXILIARY, true),
-            POINTER_CHANGE_THIRDBUTTON_UP => (PointerButton::AUXILIARY, false),
-            POINTER_CHANGE_FOURTHBUTTON_DOWN => (PointerButton::BACK, true),
-            POINTER_CHANGE_FOURTHBUTTON_UP => (PointerButton::BACK, false),
-            POINTER_CHANGE_FIFTHBUTTON_DOWN => (PointerButton::FORWARD, true),
-            POINTER_CHANGE_FIFTHBUTTON_UP => (PointerButton::FORWARD, false),
-            _ => return None,
-        })
-    }
-
-    /// The mouse's contact, given the primary mouse identity: outside the 32-bit
-    /// range of `WM_POINTER` ids. Every route a mouse reaches the window by —
-    /// `WM_POINTER` under `EnableMouseInPointer`, the legacy `WM_MOUSE*`
-    /// messages (a host that keeps them, or a cursor moved by `SetCursorPos`)
-    /// and the wheel, which always comes as `WM_MOUSEWHEEL` — reads as this one
-    /// contact, so its hover, presses and scrolls share one pointer.
-    pub(super) const MOUSE_CONTACT: NativeContact = NativeContact(1 << 32);
-
-    /// The contact a `WM_POINTER` id reads as, `mouse` when it is the mouse's.
-    fn pointer_contact(mouse: bool, raw: u32) -> NativeContact {
-        if mouse {
-            MOUSE_CONTACT
-        } else {
-            NativeContact(u64::from(raw))
-        }
-    }
-
-    /// A window's pointer registry on `clock`, with the OS double-click
-    /// thresholds `clicks`.
-    pub(crate) fn pointer_registry(
-        clock: NativeClock,
-        clicks: Option<ClickSettings>,
-    ) -> ContactRegistry {
-        let mut registry = ContactRegistry::new(clock).with_reserved_contact(MOUSE_CONTACT);
-        registry.set_click_settings(clicks);
-        registry
-    }
-
-    /// The OS double-click interval and rectangle at `dpi`, the rectangle in
-    /// device pixels, both as `preferences` read them together; `None` when the
-    /// system's settings cannot be read.
-    pub(crate) fn click_settings(
-        preferences: &dyn OwnerPreferences,
-        dpi: u32,
-    ) -> Option<ClickSettings> {
-        let gestures = preferences
-            .mouse_gestures(dpi)
-            .inspect_err(|error| tracing::debug!(%error, "double-click settings unavailable"))
-            .ok()?;
-        let area = gestures.native_mouse_geometry()?.double_click_area();
-        Some(ClickSettings {
-            interval: gestures.double_click_interval()?,
-            area: (f64::from(area.width), f64::from(area.height)),
-        })
-    }
-
-    /// One native pointer packet, copied out of the OS before any callback runs.
-    /// A pen's carries its device's himetric mapping, when it could be read.
-    #[derive(Clone, Copy)]
-    enum PointerPacket {
-        Pointer(POINTER_INFO),
-        Pen(POINTER_PEN_INFO, Option<HimetricMap>),
-        Touch(POINTER_TOUCH_INFO),
-    }
-
-    impl PointerPacket {
-        fn info(self) -> POINTER_INFO {
-            match self {
-                Self::Pointer(info) => info,
-                Self::Pen(info, _) => info.pointerInfo,
-                Self::Touch(info) => info.pointerInfo,
-            }
-        }
-
-        /// The packet's raw screen position in device pixels. A pen reports its
-        /// position in himetric units, finer than a pixel at its 120–240 Hz, and
-        /// it is mapped through its device's rectangles; every other packet, or
-        /// a pen whose mapping is missing or disagrees with the pixel the system
-        /// reported, has the integer pixel.
-        fn screen_position(self) -> (f64, f64) {
-            let pixel = self.info().ptPixelLocationRaw;
-            let whole = (f64::from(pixel.x), f64::from(pixel.y));
-            match self {
-                Self::Pen(pen, Some(map)) => map
-                    .to_screen(pen.pointerInfo.ptHimetricLocationRaw)
-                    .filter(|(x, y)| (x - whole.0).abs() <= 1.0 && (y - whole.1).abs() <= 1.0)
-                    .unwrap_or(whole),
-                Self::Pointer(_) | Self::Pen(_, None) | Self::Touch(_) => whole,
-            }
-        }
-    }
-
-    /// How a pointer device's himetric coordinates map onto the screen
-    /// (`GetPointerDeviceRects`): its own rectangle and the display rectangle it
-    /// covers, in screen pixels.
-    #[derive(Clone, Copy)]
-    struct HimetricMap {
-        device: RECT,
-        display: RECT,
-    }
-
-    impl HimetricMap {
-        /// `device`'s mapping now; `None` when the system cannot report it.
-        fn of(device: windows::Win32::Foundation::HANDLE) -> Option<Self> {
-            use windows::Win32::UI::Input::Pointer::GetPointerDeviceRects;
-            let mut map = Self {
-                device: RECT::default(),
-                display: RECT::default(),
-            };
-            // SAFETY: both out pointers address fields of a live local; the
-            // system refuses a stale or invented device handle.
-            unsafe { GetPointerDeviceRects(device, &raw mut map.device, &raw mut map.display) }
-                .ok()?;
-            Some(map)
-        }
-
-        /// The screen pixel position of `himetric`, linearly between the two
-        /// rectangles; `None` for an empty rectangle.
-        fn to_screen(self, himetric: POINT) -> Option<(f64, f64)> {
-            let axis =
-                |value: i32, (from_start, from_end): (i32, i32), (to_start, to_end): (i32, i32)| {
-                    let from = f64::from(from_end) - f64::from(from_start);
-                    let to = f64::from(to_end) - f64::from(to_start);
-                    (from > 0.0 && to > 0.0).then(|| {
-                        f64::from(to_start) + (f64::from(value) - f64::from(from_start)) * to / from
-                    })
-                };
-            let (device, display) = (self.device, self.display);
-            Some((
-                axis(
-                    himetric.x,
-                    (device.left, device.right),
-                    (display.left, display.right),
-                )?,
-                axis(
-                    himetric.y,
-                    (device.top, device.bottom),
-                    (display.top, display.bottom),
-                )?,
-            ))
-        }
-    }
-
-    /// The plain reading a `message` packet makes. `client_offset` moves raw
-    /// screen pixels into the client area; `now_ms` is the uptime its tick is
-    /// placed against.
-    fn pointer_reading(
-        packet: PointerPacket,
-        message: u32,
-        client_offset: POINT,
-        scale: DevicePixelRatio,
-        now_ms: u64,
-        modifiers: KeyboardModifiers,
-    ) -> NativeReading {
-        use windows::Win32::UI::{
-            Input::Pointer::{
-                POINTER_FLAG_CANCELED, POINTER_FLAG_FIFTHBUTTON, POINTER_FLAG_FIRSTBUTTON,
-                POINTER_FLAG_FOURTHBUTTON, POINTER_FLAG_PRIMARY, POINTER_FLAG_SECONDBUTTON,
-                POINTER_FLAG_THIRDBUTTON,
-            },
-            WindowsAndMessaging::{
-                PEN_FLAG_ERASER, PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PEN_MASK_TILT_X,
-                PEN_MASK_TILT_Y, PT_MOUSE, PT_TOUCHPAD, TOUCH_MASK_CONTACTAREA,
-                TOUCH_MASK_PRESSURE, WM_POINTERDOWN, WM_POINTERENTER, WM_POINTERLEAVE,
-                WM_POINTERUP,
-            },
-        };
-        let native = packet.info();
-        let screen = packet.screen_position();
-        let flags = native.pointerFlags.0;
-        let mut sensors = RawSensors::default();
-        let kind = match packet {
-            PointerPacket::Pen(pen, _) => {
-                if pen.penMask & PEN_MASK_PRESSURE != 0 {
-                    sensors.pressure = Some(f64::from(pen.pressure) / 1024.0);
-                }
-                if pen.penMask & PEN_MASK_ROTATION != 0 {
-                    sensors.twist_degrees = Some(f64::from(pen.rotation));
-                }
-                if pen.penMask & (PEN_MASK_TILT_X | PEN_MASK_TILT_Y)
-                    == (PEN_MASK_TILT_X | PEN_MASK_TILT_Y)
-                {
-                    sensors.angles = Some(PenAngles::TiltDegrees {
-                        x: f64::from(pen.tiltX),
-                        y: f64::from(pen.tiltY),
-                    });
-                }
-                PointerKind::Pen {
-                    tool: if pen.penFlags & PEN_FLAG_ERASER != 0 {
-                        PenTool::Eraser
-                    } else {
-                        PenTool::Tip
-                    },
-                }
-            }
-            PointerPacket::Touch(touch) => {
-                if touch.touchMask & TOUCH_MASK_PRESSURE != 0 {
-                    sensors.pressure = Some(f64::from(touch.pressure) / 1024.0);
-                }
-                if touch.touchMask & TOUCH_MASK_CONTACTAREA != 0 {
-                    let contact = touch.rcContactRaw;
-                    sensors.contact_size = Some((
-                        f64::from(contact.right) - f64::from(contact.left),
-                        f64::from(contact.bottom) - f64::from(contact.top),
-                    ));
-                }
-                PointerKind::Touch
-            }
-            PointerPacket::Pointer(info) => match info.pointerType {
-                PT_MOUSE => PointerKind::Mouse,
-                PT_TOUCHPAD => PointerKind::Trackpad,
-                _ => PointerKind::Unknown,
-            },
-        };
-        let mut buttons = PointerButtons::NONE;
-        for (flag, button) in [
-            (POINTER_FLAG_FIRSTBUTTON, PointerButton::PRIMARY),
-            (POINTER_FLAG_SECONDBUTTON, PointerButton::SECONDARY),
-            (POINTER_FLAG_THIRDBUTTON, PointerButton::AUXILIARY),
-            (POINTER_FLAG_FOURTHBUTTON, PointerButton::BACK),
-            (POINTER_FLAG_FIFTHBUTTON, PointerButton::FORWARD),
-        ] {
-            if flags & flag.0 != 0 {
-                buttons = buttons.with(button);
-            }
-        }
-        let change = button_change(native.ButtonChangeType);
-        // A DOWN or UP that names no button is the primary's.
-        let changed = change.map_or(PointerButton::PRIMARY, |(button, _)| button);
-        // ENTER can follow DOWN while both notifications refer to the same native
-        // packet: its cached ButtonChangeType is not a second press.
-        let action = if message == WM_POINTERENTER {
-            ReadingAction::Enter
-        } else if message == WM_POINTERLEAVE {
-            ReadingAction::Leave
-        } else if flags & POINTER_FLAG_CANCELED.0 != 0 {
-            ReadingAction::Cancel(NativeCancel::Platform)
-        } else if change.is_some_and(|(_, down)| down) || message == WM_POINTERDOWN {
-            ReadingAction::Press(changed)
-        } else if change.is_some_and(|(_, down)| !down) || message == WM_POINTERUP {
-            ReadingAction::Release(changed)
-        } else {
-            ReadingAction::Move
-        };
-        let time = ReadingTime {
-            coarse: NativeTime::TickMillis {
-                tick: native.dwTime,
-                observed_ms: now_ms,
-            },
-            counter: (native.PerformanceCount != 0).then_some(QpcTicks(native.PerformanceCount)),
-        };
-        let mut reading = NativeReading::new(
-            pointer_contact(kind == PointerKind::Mouse, native.pointerId),
-            kind,
-            action,
-            time,
-        )
-        .on(SURFACE)
-        .at_device(
-            screen.0 + f64::from(client_offset.x),
-            screen.1 + f64::from(client_offset.y),
-            scale,
-        )
-        .with_primary(flags & POINTER_FLAG_PRIMARY.0 != 0)
-        .with_buttons(buttons)
-        .with_modifiers(modifiers)
-        .with_sensors(sensors);
-        if !native.sourceDevice.is_invalid() {
-            reading = reading.from_device(NativeDevice(native.sourceDevice.0 as usize as u64));
-        }
-        reading
-    }
-
-    /// Native history is newest first and includes current. Read it before any
-    /// callback, then decode every measured sample against one uptime snapshot.
-    fn native_history(raw: u32) -> Option<Vec<PointerPacket>> {
-        use windows::Win32::UI::{
-            Input::Pointer::{
-                GetPointerInfo, GetPointerInfoHistory, GetPointerPenInfoHistory,
-                GetPointerTouchInfoHistory,
-            },
-            WindowsAndMessaging::{PT_PEN, PT_TOUCH},
-        };
-        let mut info = POINTER_INFO::default();
-        // SAFETY: `info` is a live, writable local. The native ID is obtained
-        // from the message; Windows rejects stale or invented IDs.
-        unsafe { GetPointerInfo(raw, &raw mut info) }.ok()?;
-        let count = info.historyCount.max(1);
-        match info.pointerType {
-            PT_PEN => read_history(count, |count, buffer: &mut [POINTER_PEN_INFO]| {
-                // SAFETY: `*count` is `buffer.len()` (`read_history`), so the
-                // call writes at most the entries `buffer` holds.
-                unsafe { GetPointerPenInfoHistory(raw, count, Some(buffer.as_mut_ptr())) }
-            })
-            .map(|readings| {
-                // One mapping for the message: its device is the same throughout.
-                let map = HimetricMap::of(info.sourceDevice);
-                readings
-                    .into_iter()
-                    .map(|pen| PointerPacket::Pen(pen, map))
-                    .collect()
-            }),
-            PT_TOUCH => read_history(count, |count, buffer: &mut [POINTER_TOUCH_INFO]| {
-                // SAFETY: as for the pen history.
-                unsafe { GetPointerTouchInfoHistory(raw, count, Some(buffer.as_mut_ptr())) }
-            })
-            .map(|readings| readings.into_iter().map(PointerPacket::Touch).collect()),
-            _ => read_history(count, |count, buffer: &mut [POINTER_INFO]| {
-                // SAFETY: as for the pen history.
-                unsafe { GetPointerInfoHistory(raw, count, Some(buffer.as_mut_ptr())) }
-            })
-            .map(|readings| readings.into_iter().map(PointerPacket::Pointer).collect()),
-        }
-    }
-
-    /// Read up to `count` history entries: `query` is handed a buffer of
-    /// `count` entries and that same count, which it rewrites to the number it
-    /// filled. A count larger than the buffer is refused.
-    fn read_history<T: Default + Clone>(
-        count: u32,
-        query: impl FnOnce(&mut u32, &mut [T]) -> windows::core::Result<()>,
-    ) -> Option<Vec<T>> {
-        let len = usize::try_from(count).ok()?;
-        let mut values = Vec::new();
-        values.try_reserve_exact(len).ok()?;
-        values.resize(len, T::default());
-        let mut filled = count;
-        query(&mut filled, &mut values).ok()?;
-        let filled = usize::try_from(filled)
-            .ok()
-            .filter(|filled| *filled <= len)?;
-        values.truncate(filled);
-        Some(values)
-    }
-
-    /// Assemble a newest-first native history: an update carries the older
-    /// readings as its coalesced batch.
-    fn assemble_history(
-        registry: &mut ContactRegistry,
-        packets: &[PointerPacket],
-        message: u32,
-        client_offset: POINT,
-        scale: DevicePixelRatio,
-        now_ms: u64,
-        modifiers: KeyboardModifiers,
-    ) -> Assembled {
-        use windows::Win32::UI::WindowsAndMessaging::WM_POINTERUPDATE;
-        let reading =
-            |packet| pointer_reading(packet, message, client_offset, scale, now_ms, modifiers);
-        let Some((&current, older)) = packets.split_first() else {
-            return Assembled::new();
-        };
-        let assembled = if message == WM_POINTERUPDATE && !older.is_empty() {
-            let mut batch = MoveBatch::new();
-            for &packet in older.iter().rev() {
-                batch.push_coalesced(reading(packet));
-            }
-            batch.decode(registry, &reading(current))
-        } else {
-            decode(registry, &reading(current))
-        };
-        assembled.unwrap_or_else(DecodeError::into_inputs)
-    }
-
-    /// One pointer of a frame: its id, the message its own state change reads
-    /// as, and its readings, newest first, copied out of the frame.
-    pub(super) struct FrameMember {
-        pub(super) id: u32,
-        pub(super) message: u32,
-        packets: Vec<PointerPacket>,
-    }
-
-    /// A frame of several pointers, read whole: the system's id for it and
-    /// its pointers.
-    pub(super) struct NativeFrame {
-        pub(super) id: u32,
-        pub(super) members: Vec<FrameMember>,
-    }
-
-    /// The frame `raw`'s message belongs to, when the frame holds more than
-    /// one pointer, its pointers in the frame's order. The system sends one
-    /// message per pointer of a frame, and the window delivers the frame on the
-    /// first and nothing on the others, by its id. The others are retrieved,
-    /// not skipped: `SkipPointerFrameMessages` left the system holding back the
-    /// next frame of the pointers whose messages it discarded, so a lift of
-    /// two touches never arrived (the first nightly run on windows-latest).
-    ///
-    /// Every reading comes from the frame's own history
-    /// (`GetPointerFrame*InfoHistory`, one row per entry and one column per
-    /// pointer). The per-pointer queries (`GetPointerInfo` and its histories)
-    /// answer for the message last retrieved for that pointer, which for a
-    /// pointer other than `raw` is its previous frame: its press read again
-    /// in place of its move.
-    pub(super) fn pointer_frame(raw: u32) -> Option<NativeFrame> {
-        use windows::Win32::UI::{
-            Input::Pointer::{
-                GetPointerFrameInfoHistory, GetPointerFramePenInfoHistory,
-                GetPointerFrameTouchInfoHistory, GetPointerInfo, POINTER_FLAG_DOWN,
-                POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
-            },
-            WindowsAndMessaging::{
-                PT_PEN, PT_TOUCH, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE,
-            },
-        };
-        let mut info = POINTER_INFO::default();
-        // SAFETY: `info` is a live, writable local; Windows refuses a stale or
-        // invented id.
-        unsafe { GetPointerInfo(raw, &raw mut info) }.ok()?;
-        let (mut entries, mut pointers) = (0u32, 0u32);
-        // SAFETY: a null buffer asks only for the counts, into live locals.
-        unsafe { GetPointerFrameInfoHistory(raw, &raw mut entries, &raw mut pointers, None) }
-            .ok()?;
-        if pointers < 2 {
-            return None;
-        }
-        let entries = entries.max(1);
-        let rows: Vec<Vec<PointerPacket>> = match info.pointerType {
-            PT_TOUCH => read_frame_history(
-                entries,
-                pointers,
-                |entries, pointers, buffer: &mut [POINTER_TOUCH_INFO]| {
-                    // SAFETY: `*entries * *pointers` is `buffer.len()`
-                    // (`read_frame_history`).
-                    unsafe {
-                        GetPointerFrameTouchInfoHistory(
-                            raw,
-                            entries,
-                            pointers,
-                            Some(buffer.as_mut_ptr()),
-                        )
-                    }
-                },
-            )?
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .map(PointerPacket::Touch)
-                    .collect::<Vec<PointerPacket>>()
-            })
-            .collect(),
-            PT_PEN => read_frame_history(
-                entries,
-                pointers,
-                |entries, pointers, buffer: &mut [POINTER_PEN_INFO]| {
-                    // SAFETY: as for the touch history.
-                    unsafe {
-                        GetPointerFramePenInfoHistory(
-                            raw,
-                            entries,
-                            pointers,
-                            Some(buffer.as_mut_ptr()),
-                        )
-                    }
-                },
-            )?
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .map(|pen| {
-                        PointerPacket::Pen(pen, HimetricMap::of(pen.pointerInfo.sourceDevice))
-                    })
-                    .collect::<Vec<PointerPacket>>()
-            })
-            .collect(),
-            _ => read_frame_history(
-                entries,
-                pointers,
-                |entries, pointers, buffer: &mut [POINTER_INFO]| {
-                    // SAFETY: as for the touch history.
-                    unsafe {
-                        GetPointerFrameInfoHistory(
-                            raw,
-                            entries,
-                            pointers,
-                            Some(buffer.as_mut_ptr()),
-                        )
-                    }
-                },
-            )?
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .map(PointerPacket::Pointer)
-                    .collect::<Vec<PointerPacket>>()
-            })
-            .collect(),
-        };
-        let newest = rows.first()?;
-        (0..newest.len())
-            .map(|column| {
-                let current = newest[column].info();
-                let flags = current.pointerFlags;
-                let message = if flags.contains(POINTER_FLAG_DOWN) {
-                    WM_POINTERDOWN
-                } else if flags.contains(POINTER_FLAG_UP) {
-                    WM_POINTERUP
-                } else if flags.contains(POINTER_FLAG_UPDATE) {
-                    WM_POINTERUPDATE
-                } else {
-                    return None;
-                };
-                // The same pointer down every row of its column.
-                let packets: Vec<PointerPacket> = rows
-                    .iter()
-                    .filter_map(|row| row.get(column).copied())
-                    .filter(|packet| packet.info().pointerId == current.pointerId)
-                    .collect();
-                Some(FrameMember {
-                    id: current.pointerId,
-                    message,
-                    packets,
-                })
-            })
-            .collect::<Option<Vec<FrameMember>>>()
-            .map(|members| NativeFrame {
-                id: info.frameId,
-                members,
-            })
-    }
-
-    /// Read a frame's history of up to `entries` rows of `pointers` columns:
-    /// `query` is handed a buffer of `entries * pointers` readings and both
-    /// counts, which it rewrites to what it filled. Rows come back newest
-    /// first; a count larger than the buffer is refused.
-    fn read_frame_history<T: Default + Clone>(
-        entries: u32,
-        pointers: u32,
-        query: impl FnOnce(&mut u32, &mut u32, &mut [T]) -> windows::core::Result<()>,
-    ) -> Option<Vec<Vec<T>>> {
-        let len = usize::try_from(entries.checked_mul(pointers)?).ok()?;
-        let mut values = Vec::new();
-        values.try_reserve_exact(len).ok()?;
-        values.resize(len, T::default());
-        let (mut filled_entries, mut filled_pointers) = (entries, pointers);
-        query(&mut filled_entries, &mut filled_pointers, &mut values).ok()?;
-        if filled_entries > entries || filled_pointers != pointers {
-            return None;
-        }
-        let width = usize::try_from(pointers).ok()?;
-        let rows = usize::try_from(filled_entries).ok()?;
-        values.truncate(rows.checked_mul(width)?);
-        Some(
-            values
-                .chunks(width)
-                .map(<[T]>::to_vec)
-                .collect::<Vec<Vec<T>>>(),
-        )
-    }
-
-    /// Whether the `WM_POINTER` id `raw` is the mouse's. A stale or invented id
-    /// is not.
-    pub(super) fn is_mouse_pointer(raw: u32) -> bool {
-        use windows::Win32::UI::{
-            Input::Pointer::GetPointerType,
-            WindowsAndMessaging::{POINTER_INPUT_TYPE, PT_MOUSE},
-        };
-        let mut native_kind = POINTER_INPUT_TYPE::default();
-        // SAFETY: an initialized out value owned by this call; Windows refuses a
-        // stale or invented id.
-        unsafe { GetPointerType(raw, &raw mut native_kind) }.is_ok() && native_kind == PT_MOUSE
-    }
-
-    /// The input a `WM_POINTER*` `message` for pointer `raw` makes; `mouse` is
-    /// [`is_mouse_pointer`]`(raw)`.
-    pub(super) fn native_pointer_input(
-        hwnd: HWND,
-        message: u32,
-        (raw, mouse): (u32, bool),
-        scale: DevicePixelRatio,
-        clock: &MessageClock,
-        registry: &RefCell<ContactRegistry>,
-    ) -> Assembled {
-        use windows::Win32::UI::WindowsAndMessaging::WM_POINTERCAPTURECHANGED;
-        let contact = pointer_contact(mouse, raw);
-        if message == WM_POINTERCAPTURECHANGED {
-            return cancel_contact(contact, NativeCancel::CaptureLost, clock, registry);
-        }
-        let Some(packets) = native_history(raw) else {
-            tracing::warn!(raw, "pointer history unavailable; its contact is cancelled");
-            return cancel_contact(contact, NativeCancel::InvalidInput, clock, registry);
-        };
-        assemble_packets(
-            hwnd,
-            message,
-            (raw, contact),
-            &packets,
-            scale,
-            clock,
-            registry,
-        )
-    }
-
-    /// The input of one pointer of a frame read whole
-    /// ([`pointer_frame`]).
-    pub(super) fn frame_member_input(
-        hwnd: HWND,
-        member: &FrameMember,
-        scale: DevicePixelRatio,
-        clock: &MessageClock,
-        registry: &RefCell<ContactRegistry>,
-    ) -> Assembled {
-        let contact = pointer_contact(false, member.id);
-        assemble_packets(
-            hwnd,
-            member.message,
-            (member.id, contact),
-            &member.packets,
-            scale,
-            clock,
-            registry,
-        )
-    }
-
-    /// End `contact` for `reason`.
-    fn cancel_contact(
-        contact: NativeContact,
-        reason: NativeCancel,
-        clock: &MessageClock,
-        registry: &RefCell<ContactRegistry>,
-    ) -> Assembled {
-        let time = EventTime::from_nanos(clock.message_time());
-        registry
-            .borrow_mut()
-            .cancel_contact(SURFACE, contact, time, reason)
-            .into_iter()
-            .collect::<Assembled>()
-    }
-
-    /// The input `message`'s newest-first `packets` of pointer `raw` make.
-    fn assemble_packets(
-        hwnd: HWND,
-        message: u32,
-        (raw, contact): (u32, NativeContact),
-        packets: &[PointerPacket],
-        scale: DevicePixelRatio,
-        clock: &MessageClock,
-        registry: &RefCell<ContactRegistry>,
-    ) -> Assembled {
-        let mut offset = POINT::default();
-        // SAFETY: the live owner HWND and initialized client translation buffer
-        // remain valid under the window procedure's ContextGuard.
-        let now = unsafe {
-            if !ScreenToClient(hwnd, &raw mut offset).as_bool() {
-                tracing::warn!(raw, "client origin unavailable; the pointer is cancelled");
-                return cancel_contact(contact, NativeCancel::InvalidInput, clock, registry);
-            }
-            GetTickCount64()
-        };
-        let modifiers = message_modifiers();
-        let assembled = assemble_history(
-            &mut registry.borrow_mut(),
-            packets,
-            message,
-            offset,
-            scale,
-            now,
-            modifiers,
-        );
-        clock.observe(&assembled);
-        assembled
-    }
-
-    pub(super) fn native_device_kind(
-        handle: windows::Win32::Foundation::HANDLE,
-    ) -> Option<PointerKind> {
-        use windows::Win32::UI::{
-            Controls::{
-                POINTER_DEVICE_INFO, POINTER_DEVICE_TYPE_EXTERNAL_PEN,
-                POINTER_DEVICE_TYPE_INTEGRATED_PEN, POINTER_DEVICE_TYPE_TOUCH,
-                POINTER_DEVICE_TYPE_TOUCH_PAD,
-            },
-            Input::Pointer::GetPointerDevice,
-        };
-        let mut info = POINTER_DEVICE_INFO::default();
-        // SAFETY: the notification carries the device handle and the initialized
-        // output lives through the query. Stale/removed handles are refused by Windows.
-        unsafe {
-            GetPointerDevice(handle, &raw mut info).ok()?;
-        }
-        Some(match info.pointerDeviceType {
-            POINTER_DEVICE_TYPE_INTEGRATED_PEN | POINTER_DEVICE_TYPE_EXTERNAL_PEN => {
-                PointerKind::Pen { tool: PenTool::Tip }
-            }
-            POINTER_DEVICE_TYPE_TOUCH => PointerKind::Touch,
-            POINTER_DEVICE_TYPE_TOUCH_PAD => PointerKind::Trackpad,
-            _ => PointerKind::Unknown,
-        })
-    }
-
-    /// The device a `WM_POINTERDEVICECHANGE` names.
-    pub(super) fn native_device(lparam: LPARAM) -> NativeDevice {
-        NativeDevice(lparam.0 as usize as u64)
-    }
-
-    // ============================================================================
-    // Message-time modifiers
-    // ============================================================================
-    //
-    // The translation decisions for keys (vk -> Key fallback, scancode -> Code,
-    // the WM_CHAR merge) are pure functions in `crate::input::keys`, where their
-    // tests execute on every host; this file only unpacks the Win32 message
-    // parameters and feeds them through. The WM_CHAR pairing model is documented
-    // on that module.
-
-    /// Whether `key` was down when the message being processed was generated.
-    fn key_down_in_queue(key: VIRTUAL_KEY) -> bool {
-        // SAFETY: `GetKeyState` takes a plain virtual-key code and reads only the
-        // calling thread's queue-synchronized key state; no pointers are involved.
-        unsafe { GetKeyState(i32::from(key.0)) < 0 }
-    }
-
-    /// The keyboard modifiers held when the message being processed was
-    /// generated (see the module doc for why this is not `GetAsyncKeyState`).
-    pub(super) fn message_modifiers() -> KeyboardModifiers {
-        let mut mods = KeyboardModifiers::NONE;
-        for (key, modifier) in [
-            (VK_SHIFT, KeyboardModifiers::SHIFT),
-            (VK_CONTROL, KeyboardModifiers::CONTROL),
-            (VK_MENU, KeyboardModifiers::ALT),
-            (VK_LWIN, KeyboardModifiers::META),
-            (VK_RWIN, KeyboardModifiers::META),
-        ] {
-            if key_down_in_queue(key) {
-                mods |= modifier;
-            }
-        }
-        mods
-    }
-
-    // ============================================================================
-    // Pointer Event Conversion (W3C ui-events 0.3 API)
-    // ============================================================================
-
-    /// The set of mouse buttons Win32 reports as held in a message's `WPARAM`.
-    ///
-    /// Every mouse message (`WM_MOUSEMOVE`, `WM_*BUTTONDOWN`, `WM_*BUTTONUP`,
-    /// `WM_MOUSEWHEEL`) carries the `MK_*` mask in the low word of `WPARAM`, and
-    /// Win32 already applies the W3C rule for us: the bit for a button is set on
-    /// its DOWN message and clear on its UP message, i.e. the set held *after*
-    /// the event. That makes this stateless — unlike winit's Windows backend, which has
-    /// to track the transition itself because winit does not surface a mask.
-    ///
-    /// This matters beyond fidelity: the framework tells a drag-move from a hover
-    /// by asking whether any button is held. A move that always reports an empty
-    /// set is delivered as a hover, so no gesture recognizer ever sees it and the
-    /// drag is silently re-interpreted as a tap on release.
-    ///
-    /// The bits are [`MOUSE_BUTTONS`]'.
-    #[inline]
-    fn held_buttons(wparam: WPARAM) -> PointerButtons {
-        let mask = wparam.0 & 0xffff;
-        MOUSE_BUTTONS
-            .iter()
-            .filter(|codes| mask & codes.key_state_bit as usize != 0)
-            .fold(PointerButtons::NONE, |held, codes| held.with(codes.button))
-    }
-
-    /// The button a button message reports and whether it is a press, or `None`
-    /// for any other message.
-    pub(super) fn button_message(msg: u32, wparam: WPARAM) -> Option<(PointerButton, bool)> {
-        match msg {
-            WM_LBUTTONDOWN => Some((PointerButton::PRIMARY, true)),
-            WM_LBUTTONUP => Some((PointerButton::PRIMARY, false)),
-            WM_RBUTTONDOWN => Some((PointerButton::SECONDARY, true)),
-            WM_RBUTTONUP => Some((PointerButton::SECONDARY, false)),
-            WM_MBUTTONDOWN => Some((PointerButton::AUXILIARY, true)),
-            WM_MBUTTONUP => Some((PointerButton::AUXILIARY, false)),
-            WM_XBUTTONDOWN | WM_XBUTTONUP => {
-                let button = match (wparam.0 >> 16) & 0xffff {
-                    1 => PointerButton::BACK,
-                    2 => PointerButton::FORWARD,
-                    _ => return None,
-                };
-                Some((button, msg == WM_XBUTTONDOWN))
-            }
-            _ => None,
-        }
-    }
-
-    /// Captures the mouse for `hwnd` on a button press, so the rest of the press
-    /// sequence — its moves and its release — reaches this window even when the
-    /// cursor leaves the client area. A press while the window already holds the
-    /// capture (a second button) keeps it.
-    pub(super) fn capture_on_press(hwnd: HWND) {
-        // SAFETY: plain handle calls on the window's owner thread, where
-        // `window_proc` runs; `SetCapture` captures for this thread's own window.
-        unsafe {
-            if GetCapture() != hwnd {
-                SetCapture(hwnd);
-            }
-        }
-    }
-
-    /// Releases `hwnd`'s mouse capture after a button release that leaves no
-    /// button held (`wparam` is the release's `MK_*` mask, which no longer has
-    /// the released button). The release itself sends `WM_CAPTURECHANGED`, which
-    /// the `WM_CAPTURECHANGED` handler recognizes as the sequence's own end.
-    pub(super) fn release_capture_after(hwnd: HWND, wparam: WPARAM) {
-        if !held_buttons(wparam).is_empty() {
-            return;
-        }
-        // SAFETY: plain calls on the window's owner thread; the capture is only
-        // released while this window holds it, never another window's.
-        unsafe {
-            if GetCapture() == hwnd
-                && let Err(error) = ReleaseCapture()
-            {
-                tracing::warn!(%error, "ReleaseCapture failed after the last button release");
-            }
-        }
-    }
-
-    /// The pointer cancel for a `WM_CAPTURECHANGED` that took the capture from a
-    /// press sequence still in progress; nothing when the sequence ended on its
-    /// own.
-    ///
-    /// `lparam` is the window gaining the capture. The sequence is in progress
-    /// while a button is still down in the queue-synchronized key state. After
-    /// the last release — the one that makes [`release_capture_after`] let go —
-    /// every button there is up. Another window, a modal loop or `WM_CANCELMODE`
-    /// taking the capture mid-drag leaves a button down, and without the cancel
-    /// this window would never see that sequence's release.
-    pub(super) fn capture_changed_input(
-        hwnd: HWND,
-        lparam: LPARAM,
-        time: u64,
-        registry: &RefCell<ContactRegistry>,
-    ) -> Vec<PlatformInput> {
-        let gaining = HWND(lparam.0 as *mut core::ffi::c_void);
-        let held = MOUSE_BUTTONS
-            .iter()
-            .any(|codes| key_down_in_queue(VIRTUAL_KEY(codes.virtual_key)));
-        if gaining == hwnd || !held {
-            return Vec::new();
-        }
-        registry.borrow_mut().cancel_contact(
-            SURFACE,
-            MOUSE_CONTACT,
-            EventTime::from_nanos(time),
-            NativeCancel::CaptureLost,
-        )
-    }
-
-    /// A legacy `WM_MOUSE*` message as a reading of the primary mouse.
-    fn legacy_mouse_reading(
-        action: ReadingAction,
-        wparam: WPARAM,
-        lparam: LPARAM,
-        scale_factor: DevicePixelRatio,
-        time: u64,
-    ) -> NativeReading {
-        NativeReading::new(
-            MOUSE_CONTACT,
-            PointerKind::Mouse,
-            action,
-            ReadingTime::epoch(EventTime::from_nanos(time)),
-        )
-        .on(SURFACE)
-        .at_device(
-            f64::from(get_x_lparam(lparam)),
-            f64::from(get_y_lparam(lparam)),
-            scale_factor,
-        )
-        .with_primary(true)
-        .with_buttons(held_buttons(wparam))
-        .with_modifiers(message_modifiers())
-    }
-
-    /// Assemble a `WM_[LRMX]BUTTON*` (see [`button_message`]).
-    pub(super) fn mouse_button_input(
-        registry: &RefCell<ContactRegistry>,
-        button: PointerButton,
-        is_down: bool,
-        wparam: WPARAM,
-        lparam: LPARAM,
-        scale_factor: DevicePixelRatio,
-        time: u64,
-    ) -> Assembled {
-        let action = if is_down {
-            ReadingAction::Press(button)
-        } else {
-            ReadingAction::Release(button)
-        };
-        let reading = legacy_mouse_reading(action, wparam, lparam, scale_factor, time);
-        decode(&mut registry.borrow_mut(), &reading).unwrap_or_else(DecodeError::into_inputs)
-    }
-
-    /// Assemble a `WM_MOUSEMOVE`.
-    pub(super) fn mouse_move_input(
-        registry: &RefCell<ContactRegistry>,
-        wparam: WPARAM,
-        lparam: LPARAM,
-        scale_factor: DevicePixelRatio,
-        time: u64,
-    ) -> Assembled {
-        let reading = legacy_mouse_reading(ReadingAction::Move, wparam, lparam, scale_factor, time);
-        decode(&mut registry.borrow_mut(), &reading).unwrap_or_else(DecodeError::into_inputs)
-    }
-
-    /// The primary mouse leaving at the point last delivered: the hover a
-    /// caption button saw of it ends where the application hears no message.
-    pub(super) fn mouse_leave_input(registry: &RefCell<ContactRegistry>, time: u64) -> Assembled {
-        let reading = NativeReading::new(
-            MOUSE_CONTACT,
-            PointerKind::Mouse,
-            ReadingAction::Leave,
-            ReadingTime::epoch(EventTime::from_nanos(time)),
-        )
-        .on(SURFACE)
-        .with_primary(true)
-        .with_modifiers(message_modifiers());
-        decode(&mut registry.borrow_mut(), &reading).unwrap_or_else(DecodeError::into_inputs)
-    }
-
-    /// The `MK_*` bits of the mouse buttons down in the thread's
-    /// queue-synchronized key state: what a client mouse message's `WPARAM`
-    /// carries, for a non-client one that carries none.
-    pub(super) fn held_mouse_buttons() -> usize {
-        MOUSE_BUTTONS
-            .iter()
-            .filter(|codes| key_down_in_queue(VIRTUAL_KEY(codes.virtual_key)))
-            .fold(0, |held, codes| held | codes.key_state_bit as usize)
-    }
-
-    /// A non-client mouse message's point, which it carries in screen
-    /// coordinates, as the client mouse message it stands for carries it: in
-    /// `hwnd`'s client coordinates, packed as `MAKELPARAM` packs them (a point
-    /// above or left of the client is negative, and `get_x_lparam` reads it
-    /// back so). `None` when the point cannot be converted.
-    pub(super) fn client_point_lparam(hwnd: HWND, lparam: LPARAM) -> Option<LPARAM> {
-        let mut point = POINT {
-            x: get_x_lparam(lparam),
-            y: get_y_lparam(lparam),
-        };
-        // SAFETY: `point` is a live, writable local; `ScreenToClient` writes
-        // nothing else. On failure (invalid `hwnd`) it returns FALSE.
-        if !unsafe { ScreenToClient(hwnd, &raw mut point) }.as_bool() {
-            return None;
-        }
-        // Each coordinate's low 16 bits, as the message packs a signed word.
-        let word = |value: i32| (value as u32 & 0xffff) as isize;
-        Some(LPARAM((word(point.y) << 16) | word(point.x)))
-    }
-
-    /// The signed scroll distance both wheel messages carry in the high word of
-    /// `wParam` (`GET_WHEEL_DELTA_WPARAM`), in multiples of `WHEEL_DELTA` (120).
-    fn wheel_distance(wparam: WPARAM) -> i16 {
-        ((wparam.0 as i32) >> 16) as i16
-    }
-
-    /// A wheel message as a [`WheelReading`], assembled through `registry`.
-    ///
-    /// Unlike every other client-area mouse message, `WM_MOUSEWHEEL` and
-    /// `WM_MOUSEHWHEEL` deliver the cursor position in SCREEN coordinates
-    /// (both messages' `lParam` docs:
-    /// <https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-mousewheel>),
-    /// so the point is converted to client space here before the registry
-    /// DPI-scales it — otherwise scroll hit-testing targets the wrong child
-    /// whenever the window's client origin is not the desktop origin.
-    ///
-    /// Win32's vertical sign (positive = wheel rotated away from the user) is the
-    /// inverse of the cross-backend convention — positive = content scrolls down
-    /// — and its horizontal sign (positive = tilted right) already matches it;
-    /// `crate::input::scroll` holds the sign and unit table with citations.
-    pub(super) fn mouse_wheel_input(
-        registry: &RefCell<ContactRegistry>,
-        hwnd: HWND,
-        axis: WheelAxis,
-        wparam: WPARAM,
-        lparam: LPARAM,
-        scale_factor: DevicePixelRatio,
-        time: u64,
-    ) -> Option<PlatformInput> {
-        let mut point = POINT {
-            x: get_x_lparam(lparam),
-            y: get_y_lparam(lparam),
-        };
-        // SAFETY: `point` is a live, writable local; `ScreenToClient` writes
-        // nothing else. On failure (invalid `hwnd`) it returns FALSE and leaves
-        // `point` unchanged.
-        let converted = unsafe { ScreenToClient(hwnd, &raw mut point) };
-        if !converted.as_bool() {
-            return None;
-        }
-        let reading = WheelReading {
-            axis,
-            distance: wheel_distance(wparam),
-            position: (f64::from(point.x), f64::from(point.y)),
-            scale: scale_factor,
-            time: EventTime::from_nanos(time),
-            modifiers: message_modifiers(),
-        };
-        registry.borrow().wheel(&reading)
-    }
-
-    // ============================================================================
-    // Keyboard events (simple wrappers)
-    // ============================================================================
-
-    /// A key message's `WPARAM` and `LPARAM`, decoded once.
-    #[derive(Clone, Copy, Debug)]
-    pub struct KeyMessage {
-        /// The virtual key.
-        pub vk: u16,
-        /// The scancode, without its extended prefix.
-        pub scan_code: u16,
-        /// Whether the scancode has the `E0` prefix.
-        pub extended: bool,
-        /// Whether the key was already down (a keydown's auto-repeat).
-        pub repeat: bool,
-    }
-
-    impl KeyMessage {
-        /// The key message whose parameters are `wparam` and `lparam`; a key
-        /// message's `WPARAM` is a 16-bit virtual key.
-        pub fn new(wparam: WPARAM, lparam: LPARAM) -> Self {
-            let (scan_code, extended, repeat) = keys::parse_key_lparam(lparam.0);
-            Self {
-                vk: wparam.0 as u16,
-                scan_code,
-                extended,
-                repeat,
-            }
-        }
-    }
-
-    /// Convert WM_KEYDOWN to W3C KeyboardEvent.
-    ///
-    /// `translated_text` is the drained `WM_CHAR` burst for this keydown (see
-    /// `window_proc`'s `WM_KEYDOWN` arm and `crate::input::keys`'s module doc
-    /// for the pairing model); when present and typeable it becomes the event's
-    /// `Key::Character`, otherwise the layout-independent virtual-key fallback
-    /// applies. `time` is the message's generation time on the shared epoch
-    /// ([`MessageClock::message_time`]), so a key and a click queued around it
-    /// keep their order.
-    pub fn key_down_event(message: KeyMessage, stroke: Keystroke, time: u64) -> PlatformInput {
-        let KeyMessage {
-            vk,
-            scan_code,
-            extended,
-            repeat: is_repeat,
-        } = message;
-        let (dead, translated_text) = match stroke {
-            Keystroke::Dead(accent) => (Some(accent), None),
-            Keystroke::Text(text) => (None, text),
-        };
-
-        let modifiers = message_modifiers();
-        let fallback = keys::vk_to_key(vk, modifiers.contains(KeyboardModifiers::SHIFT));
-        let code = keys::scancode_to_code(scan_code, extended);
-        // A dead key with nothing typed yet is reported as one, not as its
-        // unshifted fallback character: otherwise a shortcut bound to that
-        // character fires while the user composes an accented letter. Its second
-        // press (or a space after it) types the accent itself and arrives as text.
-        let key = if let Some(accent) = dead {
-            Key::Dead(accent)
-        } else {
-            keys::key_for_keydown(
-                fallback,
-                translated_text,
-                modifiers.contains(KeyboardModifiers::ALT),
-                modifiers.contains(KeyboardModifiers::CONTROL),
-                code,
-            )
-        };
-
-        let press = if is_repeat {
-            KeyPress::AutoRepeat
-        } else {
-            KeyPress::First
-        };
-        PlatformInput::Keyboard(
-            KeyEvent::new(
-                KeyState::Down(press),
-                key,
-                code,
-                EventTime::from_nanos(time),
-            )
-            .with_location(keys::location_for_code(code))
-            .with_modifiers(modifiers),
-        )
-    }
-
-    /// Convert WM_KEYUP to W3C KeyboardEvent.
-    ///
-    /// No `WM_CHAR` pairs with a keyup, so the key is always the virtual-key
-    /// fallback — for a letter that is its shift-respecting character, for OEM
-    /// punctuation the US-layout position. Consumers that type text act on
-    /// `KeyState::Down` only, so this asymmetry never reaches a text field.
-    /// The release of a dead key reports its press's `Key::Dead`: the window's
-    /// `PressedAs` ledger gives it the key its press named. `time` is the
-    /// message's, as for [`key_down_event`].
-    pub fn key_up_event(message: KeyMessage, time: u64) -> PlatformInput {
-        let KeyMessage {
-            vk,
-            scan_code,
-            extended,
-            ..
-        } = message;
-
-        let modifiers = message_modifiers();
-        let key = keys::vk_to_key(vk, modifiers.contains(KeyboardModifiers::SHIFT));
-        let code = keys::scancode_to_code(scan_code, extended);
-
-        PlatformInput::Keyboard(
-            KeyEvent::new(KeyState::Up, key, code, EventTime::from_nanos(time))
-                .with_location(keys::location_for_code(code))
-                .with_modifiers(modifiers),
-        )
-    }
-
-    /// Build the KeyboardEvent for an out-of-band `WM_CHAR` — one that reached
-    /// `window_proc` instead of being drained by a `WM_KEYDOWN` (Alt+numpad
-    /// composition, or a directly-sent message). There is no owning physical
-    /// key, so it is dispatched as a key-down with `Code::Unidentified` and no
-    /// paired key-up; the text lane consumes `Key::Character` on key-down only.
-    /// `time` is the message's, as for [`key_down_event`].
-    pub fn stray_char_event(text: String, time: u64) -> PlatformInput {
-        let modifiers = message_modifiers();
-
-        PlatformInput::Keyboard(
-            KeyEvent::new(
-                KeyState::Down(KeyPress::Unpaired),
-                Key::character(text),
-                Code::Unidentified,
-                EventTime::from_nanos(time),
-            )
-            .with_location(keys::CHARACTER_WITHOUT_A_KEY)
-            .with_modifiers(modifiers),
-        )
-    }
-
-    /// What `TranslateMessage` produced for one keydown.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum Keystroke {
-        /// The drained `WM_CHAR` burst, or `None` for a key with no typeable
-        /// translation (navigation keys, Ctrl chords).
-        Text(Option<String>),
-        /// A dead key: `TranslateMessage` queued `WM_DEADCHAR` (or
-        /// `WM_SYSDEADCHAR`) for it on the layer the held modifiers select,
-        /// carrying the accent it leaves pending (`None` for a unit that is
-        /// no character on its own).
-        Dead(Option<char>),
-    }
-
-    /// Physical keys currently held down whose press an input method took, by
-    /// scancode and extended flag, so each one's release is not delivered
-    /// either. Owned per window.
-    #[derive(Debug, Default)]
-    pub struct HeldKeys(Vec<(u16, bool)>);
-
-    impl HeldKeys {
-        pub(super) fn press(&mut self, scan_code: u16, extended: bool) {
-            if !self.0.contains(&(scan_code, extended)) {
-                self.0.push((scan_code, extended));
-            }
-        }
-
-        /// Whether the released key was pressed as one of these; forgets it.
-        pub(super) fn release(&mut self, scan_code: u16, extended: bool) -> bool {
-            let before = self.0.len();
-            self.0.retain(|held| *held != (scan_code, extended));
-            self.0.len() != before
-        }
-    }
-
-    #[cfg(test)]
-    mod tests;
 }
 
 /// The input's reach into a window's input for the tests of this crate's

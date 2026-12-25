@@ -4,6 +4,7 @@
 //! The journal's numbering, bound and paging, and the reports a host makes of the panics it
 //! contains, are pinned beside the journal (`ui_runtime::agent_log`'s tests).
 
+use flui_protocol::session::ClientRole;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -81,10 +82,6 @@ impl DevAgentHook for Windows {
 }
 
 /// The answer the next frame's drain gives.
-#[allow(
-    clippy::result_large_err,
-    reason = "the error object is the answer under test; the lint fires only where pointers are 64 bits wide"
-)]
 fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, ErrorObject> {
     for _ in 0..10 {
         let _ = host.pump(Duration::from_millis(16));
@@ -97,7 +94,9 @@ fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, E
 
 /// Presses the button named `name`.
 fn press(host: &mut HeadlessHost, window: &AgentWindow, name: &str) {
-    let call = window
+    let call = host
+        .lease(window, ClientRole::Driver)
+        .expect("the driver's lease")
         .call::<ElementPerformAction>(ActParams::new(
             Target::Locator(Locator::named(name)),
             ActionName::Invoke,
@@ -117,7 +116,9 @@ fn log(
     let mut params = LogParams::new(window.id());
     params.since = since;
     params.max_entries = max_entries;
-    let call = window
+    let call = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<method::WindowLog>(params)
         .expect("the inbox has room");
     answer(host, call).expect("the journal is read")
@@ -143,10 +144,16 @@ fn shown() -> (HeadlessHost, HeadlessDevAgent, AgentWindow) {
 #[test]
 fn a_view_whose_build_panics_reaches_the_log_and_the_stream() {
     let (mut host, _agent, window) = shown();
-    let subscribed = window
-        .subscribe(vec![EventFilter::new(EventName::WindowLogEntryAdded)])
+    let subscriber = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease");
+    let subscribed = subscriber
+        .call::<method::EventsSubscribe>(flui_protocol::events::SubscribeParams::new(vec![
+            EventFilter::new(EventName::WindowLogEntryAdded),
+        ]))
         .expect("the inbox has room");
-    let mut events = answer(&mut host, subscribed).expect("subscribed");
+    answer(&mut host, subscribed).expect("subscribed");
+    let events = subscriber.stream();
     assert_eq!(log(&mut host, &window, None, None), LogJournal::default());
 
     press(&mut host, &window, "Break");

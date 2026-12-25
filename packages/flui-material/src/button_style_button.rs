@@ -38,17 +38,17 @@
 //! The widget tree is trimmed to the properties [`crate::ButtonStyle`]
 //! actually carries (see that module's docs for the omitted slots this
 //! composition therefore also skips — `visual_density`/`tap_target_size` drop
-//! the tap-target padding wrapper, `alignment` drops the `Align` wrapper, and
-//! there is no tooltip layer). What ships, outermost to innermost:
+//! the tap-target padding wrapper, and there is no tooltip layer). What ships, outermost to innermost:
 //!
 //! ```text
 //! ConstrainedBox(min/fixed/max size)
 //!   Material(color and elevation read from the state's source at paint, shape)
-//!     InkWell(overlay_color, shared states controller, enabled = on_pressed.is_some(),
+//!     InkWell(overlay_color, shared states controller, enabled = press.is_some(),
 //!             description: button, identifier, toggled: selected when a toggle)
 //!       Padding(padding)
-//!         DefaultTextStyle(text_style with foreground_color folded into its `color`)
-//!           child
+//!         Align(alignment, as large as the label)
+//!           DefaultTextStyle(text_style with foreground_color folded into its `color`)
+//!             child
 //! ```
 //!
 //! Flutter wraps all of this in `Semantics(container: true, button: true,
@@ -64,7 +64,7 @@
 //! the *current* interactive state, which only changes through
 //! hover/press/focus events the inner `InkWell` observes. So this type owns
 //! its own [`WidgetStatesController`] — created once in `create_state`,
-//! seeded with `Disabled` from `on_pressed.is_some()` before its listener
+//! seeded with `Disabled` from `press.is_some()` before its listener
 //! attaches, and handed to the inner `InkWell` via
 //! [`InkWell::states_controller`] — mirroring
 //! `crate::ink_well::InkWellState`'s own `create_state`/`did_update_view`
@@ -123,14 +123,14 @@ use flui_sdk::foundation::{Listenable, ListenerCallback, Subscription};
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
-use flui_sdk::painting::{PaintRecord, PaintSource, PaintValue, RecordField};
+use flui_sdk::painting::{Alignment, PaintRecord, PaintSource, PaintValue, RecordField};
 use flui_sdk::rendering::BoxConstraints;
-use flui_sdk::rendering::objects::RenderPhysicalShape;
+use flui_sdk::rendering::objects::RenderPhysicalModel;
 use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    ConstrainedBox, DefaultTextStyle, Padding, WidgetState, WidgetStateProperty, WidgetStates,
-    WidgetStatesController,
+    Align, BoundPress, ConstrainedBox, DefaultTextStyle, Padding, WidgetState, WidgetStateProperty,
+    WidgetStates, WidgetStatesController,
 };
 
 use crate::button_style::ButtonStyle;
@@ -139,8 +139,6 @@ use crate::material::Material;
 use crate::shape::MaterialShape;
 use crate::theme_data::ThemeData;
 use flui_sdk::widgets::__private::node::Description;
-
-pub(crate) use crate::event_callback::PressCallback;
 
 /// Resolves one [`ButtonStyle`] property through the widget → theme →
 /// default cascade — see the module docs.
@@ -209,7 +207,7 @@ impl DefaultStyle {
 /// text style around `child` — see the module docs.
 #[derive(Clone, StatefulView)]
 pub(crate) struct ButtonStyleButtonCore {
-    on_pressed: Option<PressCallback>,
+    press: Option<BoundPress>,
     style: Option<Rc<ButtonStyle>>,
     theme_style: Option<Rc<ButtonStyle>>,
     default_style: DefaultStyle,
@@ -225,7 +223,7 @@ impl ButtonStyleButtonCore {
     /// core's state.
     pub(crate) fn new(default_style: DefaultStyle, child: BoxedView) -> Self {
         Self {
-            on_pressed: None,
+            press: None,
             style: None,
             theme_style: None,
             default_style,
@@ -235,12 +233,12 @@ impl ButtonStyleButtonCore {
         }
     }
 
-    /// Sets the press handler. Its presence is what makes this button
+    /// Sets what the button does when it is pressed. Its presence is what makes this button
     /// [`enabled`](Self::is_interactive) (a long-press handler is not part of
     /// this crate).
     #[must_use]
-    pub(crate) fn on_pressed(mut self, callback: PressCallback) -> Self {
-        self.on_pressed = Some(callback);
+    pub(crate) fn press(mut self, press: Option<BoundPress>) -> Self {
+        self.press = press;
         self
     }
 
@@ -282,7 +280,7 @@ impl ButtonStyleButtonCore {
     }
 
     fn is_interactive(&self) -> bool {
-        self.on_pressed.is_some()
+        self.press.is_some()
     }
 
     fn is_selected(&self) -> bool {
@@ -418,7 +416,7 @@ struct PaintedFields {
     /// The surface's fill.
     background: Color,
     /// The surface's elevation, as
-    /// [`RenderPhysicalShape::shadow_elevation`] paints it, so the record
+    /// [`RenderPhysicalModel::shadow_elevation`] paints it, so the record
     /// notifies only for a change the surface paints.
     elevation: f64,
 }
@@ -435,7 +433,7 @@ impl PaintedFields {
     fn new(background: Color, elevation: f64) -> Self {
         Self {
             background,
-            elevation: RenderPhysicalShape::shadow_elevation(elevation),
+            elevation: RenderPhysicalModel::shadow_elevation(elevation),
         }
     }
 
@@ -892,13 +890,22 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             disabled: _,
         } = self.source.compose(&self.states);
 
-        let overlay_color = {
+        let (overlay_color, alignment) = {
             let tiers = self.source.tiers.borrow();
-            overlay_color_property(
+            let overlay_color = overlay_color_property(
                 tiers.widget.as_deref(),
                 tiers.theme.as_deref(),
                 &tiers.default,
-            )
+            );
+            // The first tier that sets one, as for a state property.
+            let alignment = tiers
+                .widget
+                .as_deref()
+                .and_then(|style| style.alignment)
+                .or_else(|| tiers.theme.as_deref().and_then(|style| style.alignment))
+                .or(tiers.default.alignment)
+                .unwrap_or_else(|| Alignment::CENTER.into());
+            (overlay_color, alignment)
         };
 
         // Flutter's `Semantics(container: true, button: true, enabled: …)`
@@ -911,9 +918,16 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
         if let Some(selected) = view.selected {
             description = description.toggled(Toggled::from_bool(selected));
         }
-        let mut ink_well = InkWell::new()
+        let ink_well = InkWell::new()
             .child(
-                Padding::new(padding).child(DefaultTextStyle::new(text_style, view.child.clone())),
+                Padding::new(padding).child(
+                    // A button larger than its label is not stretched by the `Align`: its factors keep
+                    // it at the label's size wherever the constraints leave a choice.
+                    Align::new(alignment)
+                        .width_factor(1.0)
+                        .height_factor(1.0)
+                        .child(DefaultTextStyle::new(text_style, view.child.clone())),
+                ),
             )
             .shape(shape)
             .overlay_color(overlay_color)
@@ -921,10 +935,8 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             // The switch this button seeds `Disabled` from, given to the
             // well whose node writes it.
             .enabled(view.is_interactive())
-            .description(description);
-        if let Some(on_pressed) = view.on_pressed.clone() {
-            ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
-        }
+            .description(description)
+            .press(view.press.clone());
 
         // The surface reads its fill and elevation from the source at paint,
         // through one subscription, so a state change that moves only them
@@ -1628,7 +1640,7 @@ mod tests {
     /// surface's relay: the listener `create_state` subscribes resolves the
     /// whole style, commits the painted record in the source's own
     /// allocation and notifies the relay of a mounted
-    /// `RenderPhysicalShape`, which marks the shape for paint; no rebuild is
+    /// `RenderPhysicalModel`, which marks the shape for paint; no rebuild is
     /// asked.
     ///
     /// The count covers the four state changes of a cycle and the marks
@@ -1657,7 +1669,7 @@ mod tests {
         let controller = WidgetStatesController::new(WidgetStates::NONE);
         build_now(&source, &controller);
         let mut surface = RenderTester::mount(box_node(
-            RenderPhysicalShape::new(PaintValue::live(Rc::clone(&source), SURFACE_FILL))
+            RenderPhysicalModel::new(PaintValue::live(Rc::clone(&source), SURFACE_FILL))
                 .with_elevation(PaintValue::live(Rc::clone(&source), SURFACE_ELEVATION)),
         ))
         .run_frame();

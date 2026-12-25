@@ -2,6 +2,7 @@
 //! `element.perform_action` whose target is a locator is resolved in the owner turn that runs the
 //! action, on the tree the action starts on.
 
+use flui_protocol::session::ClientRole;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -77,13 +78,6 @@ impl DevAgentHook for Windows {
 }
 
 /// The answer the next frame's drain gives.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer under test"
-    )
-)]
 fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, ErrorObject> {
     let _ = host.pump(Duration::ZERO);
     answer
@@ -91,26 +85,23 @@ fn answer<T>(host: &mut HeadlessHost, mut answer: AgentAnswer<T>) -> Result<T, E
         .expect("the drain answers every call it serves")
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer under test"
-    )
-)]
 fn act(
     host: &mut HeadlessHost,
     window: &AgentWindow,
     target: Target,
 ) -> Result<ActOutcome, ErrorObject> {
-    let call = window
+    let call = host
+        .lease(window, ClientRole::Driver)
+        .expect("the driver's lease")
         .call::<ElementPerformAction>(ActParams::new(target, ActionName::Invoke))
         .expect("the inbox has room");
     answer(host, call)
 }
 
 fn locate(host: &mut HeadlessHost, window: &AgentWindow, locator: Locator) -> Matches {
-    let call = window
+    let call = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<ElementLocate>(LocateParams::new(locator))
         .expect("the inbox has room");
     answer(host, call).expect("the committed tree resolves the locator")
@@ -224,16 +215,20 @@ fn an_act_through_a_locator_that_matches_no_single_element_runs_nothing() {
 fn a_call_that_addresses_another_window_is_refused_where_it_is_made() {
     let (mut host, _agent, window, presses) = shown();
     let element = locate(&mut host, &window, Locator::named("Go")).matches[0].element;
-    let other = WindowId::from_u64(window.id().get() + 1).expect("non-zero");
+    let other = WindowId::from_u64(window.id().as_u64() + 1).expect("non-zero");
 
-    let refused = window
+    let refused = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<ElementPerformAction>(ActParams::new(
             ElementRef::new(other, element.element),
             ActionName::Invoke,
         ))
         .expect_err("another window's element");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
-    let refused = window
+    let refused = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<ElementLocate>(LocateParams::new(Locator::named("Go").in_window(other)))
         .expect_err("another window's locator");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");

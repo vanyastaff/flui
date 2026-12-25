@@ -2,7 +2,12 @@
 
 - **Status:** Accepted (2026-08-10)
 - **Date:** 2026-08-10
-- **Amended:** 2026-11-03 — the value carries a fifth effect, `COMPOSITED_LAYER_UPDATE` (bit `1 << 4`, no paint bit), applied after paint and refused when paint is requested; the application order has five steps; the non-Active cases of `RenderBehavior::on_update` are stated exactly; and the same value travels through `LocalRenderInvalidationHandle::request_update` ([ADR-0190](ADR-0190-owner-local-render-invalidation.md)). The decision is unchanged: setters return the impact and the owner applies it once.
+- **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
+  for §2 only, what computes the impact: the comparison a derive writes, in place of setters
+- **Superseded-by:** [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md) for §1 and §3 only, the
+  compositing-bits impact and the mark that applies it: a change of layers is `PAINT`
+- **Amended:** 2026-11-03 (the value carries a fifth effect, `COMPOSITED_LAYER_UPDATE` (bit `1 << 4`, no paint bit), applied after paint and refused when paint is requested; the application order has five steps; and the same value travels through `LocalRenderInvalidationHandle::request_update` ([ADR-0190](ADR-0190-owner-local-render-invalidation.md)). The decision is unchanged: setters return the impact and the owner applies it once)
+- **Revised:** 2026-12-23 (§4: the first build creates the render object and runs no update, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md); an update of an element that owns none is a no-op)
 - **Issue:** [#534 — Make render-view updates return explicit invalidation impact](https://github.com/vanyastaff/flui/issues/534)
 
 *Render-view updates report the exact rendering phases invalidated by changed
@@ -142,13 +147,12 @@ Gating the install on the impact would leave the render object calling the
 previous widget's closure. Equality is implemented only
 through private `Arc::ptr_eq`; there is no raw constructor, pointer/integer
 accessor, `Copy`, `Hash`, `Default`, process-global counter, or exhaustion
-path. `RenderClipPath` and `RenderPhysicalShape` borrow the token in their
-setters and clone it only on replacement. This makes callback identity explicit
+path. `RenderClipPath` and `RenderPhysicalShape` hold the token in their
+`PathClip`, which an update compares. This makes callback identity explicit
 without publishing an address protocol or adding ambient runtime state.
-For value-configured material shapes, `PathClipConfiguration` persists the
-effective rounded-rectangle or stadium configuration on
-`RenderPhysicalShape`; mounted updates replace the owner-lane clipper only
-when that value changes, matching `ShapeBorderClipper::shouldReclip` rather
+A shape that is a value needs no function and no token: `RenderPhysicalModel`
+holds its `SurfaceOutline` (a rectangle with corner radii, a stadium or an oval)
+and a setter compares it, matching `ShapeBorderClipper::shouldReclip` rather
 than treating each rebuilt callback as a new source.
 
 The same audit applies to all other in-workspace implementations. A layout,
@@ -234,12 +238,9 @@ the parent). All owner-side compositing requests, including
 `mark_needs_semantics` is the canonical semantics entry point. It owns the
 semantics-enabled check, live depth lookup, and queue insertion. Raw semantics
 queue insertion remains an owner-private implementation detail and does not
-own those policies. The existing
-`NEEDS_SEMANTICS` storage flag is not the current dirty truth: the semantics
-pass consumes the queue and does not clear that flag. The migration must not
-set it. Remove the legacy/future flag and its accessors in this migration if a
-mechanical call-site audit proves that safe; otherwise leave them explicitly
-unused by the canonical path.
+own those policies. The queue is the only record of owed semantics: a node carries
+no `NEEDS_SEMANTICS` storage flag, since the semantics pass consumes the queue and
+nothing would clear one.
 
 Direct mark/apply calls with an absent/stale ID schedule no work, matching the
 existing public dirty-mark APIs. The framework update path does not rely on
@@ -282,29 +283,21 @@ not manufactured invalidation.
 
 ### 4. `RenderBehavior` validates, mutates, releases the borrow, then applies
 
-`RenderBehavior::on_update` is an Active-element operation. Inspection of the
-current lifecycle paths found no legitimate non-Active invocation: ordinary
-reconciliation updates Active elements, and GlobalKey retake paths activate a
-candidate before calling `update`. Therefore a `RenderId` without a
-`PipelineOwner` is a broken invariant, not evidence of detachment, and panics
-with `BUG: active RenderBehavior must have a PipelineOwner during update`; a
-`PipelineOwner` without a `RenderId` panics with `BUG: RenderBehavior with a
-PipelineOwner must own a RenderId during update`. The one tolerated state is an
-element mounted with neither, a render-less test tree, which minted no render
-object in `on_mount`: the update logs at trace level and does nothing
-(`crates/flui-view/src/element/behavior.rs:1243`). Absence of the corresponding
-node or a concrete render-object type mismatch panics with an `expect("BUG: …")`
-message naming that invariant.
+An element's first build creates its render object from the view it holds then
+(ADR-0494), and every later build pushes the view through `render_custody::push`,
+which only an element that owns a render object reaches. The two layout builders
+and the persistent headers, which build their child themselves, push from their
+update instead. A `RenderId` without a
+`PipelineOwner` is therefore a broken invariant, not evidence of detachment, and
+so is an id that no longer names a live node of the view's render object type:
+both panic with a `BUG: ` message naming the invariant.
 
-Across two non-overlapping `PipelineCell::with_mut` transactions,
-`RenderBehavior`:
+`PipelineCell::update_render_object`:
 
-1. requires its `PipelineOwner`;
-2. requires its owned `RenderId`;
-3. requires the live node and the expected `V::RenderObject` type;
-4. calls `V::update_render_object` and captures the impact;
-5. ends the first transaction and its mutable node/render-object borrow;
-6. opens a second transaction and calls
+1. checks the render object out of its slot, so no borrow of the pipeline is
+   held;
+2. calls `V::update_render_object` and captures the impact;
+3. puts the object back and applies the impact through
    `PipelineOwner::apply_render_update_impact`.
 
 This ordering prevents an aliasing workaround and makes application impossible
@@ -317,8 +310,8 @@ prelude. `flui-view` re-exports the same canonical type from its root and
 prelude for implementor ergonomics; it does not define a wrapper or alias with
 different semantics.
 
-`ClipSourceToken` and `PathClipConfiguration` are intentionally exported
-from `flui-objects`, the crate that owns both render objects storing them.
+`ClipSourceToken` is intentionally exported from `flui-objects`, the crate that
+owns both render objects storing it.
 `flui-widgets::ClipPath` and
 `PhysicalShape` allocate it during construction; clones share the token and
 new configurations do not. The typed builder/setter replaces the temporary raw
@@ -372,8 +365,8 @@ does not change the public runtime contract or any crate layer.
 - The public owner method accepts a `RenderId`, so direct callers can target a
   stale ID. It intentionally schedules no work in that case; the stricter
   framework path separately panics on its impossible mounted-state failures.
-- Creating a callback-backed path widget performs one `Arc` allocation. Updates
-  borrow the token and clone its `Arc` only when the source really changes.
+- Creating a callback-backed path widget performs one `Arc` allocation. An update
+  clones the `Arc` and allocates nothing.
 
 ## Alternatives considered
 
@@ -384,7 +377,7 @@ does not change the public runtime contract or any crate layer.
 | Put `RenderUpdateImpact` in `flui-view` | Rendering phases and implication rules are owned by `flui-rendering`. Placing the type above that owner would invert responsibility and prevent lower-layer setters from returning the canonical value without an upward dependency. |
 | Keep a private `flui-view` applicator | It would duplicate `PipelineOwner`'s compositing ancestor walk, semantics-enabled/depth policy, and dirty-queue sequencing in a higher crate. The public owner methods are the necessary cross-crate seam and keep dirty application cohesive. |
 | Apply compositing with `add_node_needing_compositing_bits_update(id, depth)` | This is a raw queue primitive, not Flutter's `markNeedsCompositingBitsUpdate`: targeting only the changed node skips the necessary ancestor propagation and can queue the wrong responsible root. |
-| Set `NEEDS_SEMANTICS` before queueing semantics | The current semantics pass consumes queue entries and does not clear that flag, so setting it would create a second, permanently-stale source of dirty truth. The canonical method is queue-only until the flag participates in a complete set/consume/clear protocol. |
+| Set a `NEEDS_SEMANTICS` storage flag before queueing semantics | The semantics pass consumes queue entries and clears no flag, so setting one would create a second, permanently stale source of dirty truth. A node has no such flag; the queue is the record. |
 | Expose raw bits or a raw constructor | Callers could create reserved or nonsensical combinations and couple themselves to the byte layout. Named constants plus union cover every supported state. |
 | Return `Result<RenderUpdateImpact, _>` | The value reports scheduling effects, not a recoverable operation. Missing owner/ID/node/type states in Active `RenderBehavior` updates are framework bugs, while stale direct-owner IDs already have defined no-op behavior. A result would make every implementor handle an error that cannot originate from its configuration mutation. |
 | Give `RenderView::update_render_object` a default returning `NONE` | Existing implementors would compile while silently losing required invalidation. The flag-day trait break is valuable because it forces every implementation to classify its effects. |

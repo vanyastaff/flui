@@ -2,6 +2,9 @@
 
 - **Status:** Implemented (2026-11-10)
 - **Date:** 2026-11-10
+- **Revised:** 2026-12-25: §1, the sample names the time it reads motion tracks at.
+- **Superseded-by:** [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §3 for the
+  factors §1's `opacity` is the product of only
 - **Related:** [ADR-0243](ADR-0243-one-testing-kit-per-layer.md) (the gate is part of the
   widget-level kit, time and frames come from it); [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md)
   (a recorded frame is `UiRuntime::pump`); [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
@@ -47,8 +50,8 @@ call smooth?
 Chosen option: 1, because it is the only source that has both an identity that lasts across
 frames and every property paint applies.
 
-§1. **The sample.** `flui-rendering` (feature `testing`) gives
-`PipelineOwner::presented_nodes(&self) -> Vec<PresentedNode>`:
+§1. **The sample.** `flui-rendering` gives
+`PipelineOwner::presented_nodes(&self, at: TrackTime) -> Vec<PresentedNode>`:
 
 ```rust
 #[non_exhaustive]
@@ -67,7 +70,8 @@ pub struct PresentedNode {
 }
 ```
 
-The walk keeps the paint walk's gates (a hidden follower, `skip_paint`, a node that needs layout,
+A motion track of a node (ADR-0439 §2), of its transform or its alpha, is read at `at`; the gate names
+the tick the window shows. The walk keeps the paint walk's gates (a hidden follower, `skip_paint`, a node that needs layout,
 an invisible sliver, a child its parent left out of the last paint: the children each parent
 painted are what it visits, not the semantics predicate, which drops a page a popup covers but
 still shows), maps a node's own box through `RenderObject::drawn_transform` (the transform its
@@ -77,11 +81,13 @@ still shows), maps a node's own box through `RenderObject::drawn_transform` (the
 intersects each parent's `describe_approximate_paint_clip`, and multiplies
 `PaintEffects::opacity` with the group opacity of the scopes the last paint drew each child in (a
 flow delegate's per-child opacity). Paint stores that list per parent as `PaintedChild { slot,
-opacity }` only when it differs from every child in order at opacity 1. Each hook is pure in
-`(self, size)` and runs no user code, so the walk cannot re-enter or panic part-way through a
-tree. A node whose transform is not finite, or
-whose corners reach the perspective horizon, is left out with its subtree, so no non-finite
-geometry is published.
+opacity }` only when it differs from every child in order at opacity 1. Each hook is the render
+object's own, pure in `(self, size)`; one that panics unwinds out of the walk, and a caller that
+reads a running application contains it. A node whose paint panicked is reported as the filled box
+the frame shows, without its effects and its children, and is asked for no effect, transform or clip
+([ADR-0478](ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md)).
+A node whose transform is not finite, or whose corners reach the perspective horizon, is left out
+with its subtree, so no non-finite geometry is published.
 Geometry stays window-logical (ADR-0098); a caller that needs device pixels multiplies by the
 window's scale factor.
 

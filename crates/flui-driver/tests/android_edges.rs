@@ -616,7 +616,7 @@ fn a_plan_keeps_each_pointer_and_its_contact_apart() {
     let mut events = tap(PointerDevice::Touch, AT);
     events.truncate(2);
     run(&mut held, &events, &abilities).expect("a contact");
-    // Another pointer's move while the contact is down only places that pointer.
+    // Another pointer's move while the contact is down sends nothing: `input` has no hover.
     let other = OsEvent::PointerMove {
         pointer: "other".to_owned(),
         device: PointerDevice::Mouse,
@@ -648,12 +648,14 @@ fn a_plan_keeps_each_pointer_and_its_contact_apart() {
         pointer: "other".to_owned(),
         device: PointerDevice::Mouse,
         button: PointerButton::Primary,
+        at: AT,
     };
     assert_eq!(held.plan(&other_up, &abilities), Ok(Vec::new()));
     let up = OsEvent::PointerUp {
         pointer: "scenario.touch".to_owned(),
         device: PointerDevice::Touch,
         button: PointerButton::Primary,
+        at: AT,
     };
     assert_eq!(
         held.plan(&up, &abilities),
@@ -671,6 +673,7 @@ fn a_plan_keeps_each_pointer_and_its_contact_apart() {
         pointer: "scenario.pen".to_owned(),
         device: PointerDevice::Pen,
         button: PointerButton::Primary,
+        at: AT,
     };
     assert_eq!(pen.plan(&lift, &abilities), Ok(Vec::new()));
     // A mouse press goes through the mouse.
@@ -693,35 +696,20 @@ fn a_plan_refuses_what_input_cannot_carry_whatever_the_order() {
     let refused = |events: &[OsEvent], abilities: &Abilities| {
         run(&mut HeldInput::new(), events, abilities).expect_err("refused")
     };
-    // A pen pressed under an id a touch placed, on a device without `uinput`.
+    // A pen pressed on a device without `uinput`.
     let mut without = abilities;
     without.uinput = false;
-    let same_id = [
-        OsEvent::PointerMove {
-            pointer: "p".to_owned(),
-            device: PointerDevice::Touch,
-            to: AT,
-        },
-        OsEvent::PointerDown {
-            pointer: "p".to_owned(),
-            device: PointerDevice::Pen,
-            button: PointerButton::Primary,
-        },
-    ];
-    assert!(matches!(
-        refused(&same_id, &without),
-        Refusal::NeedsUinput { .. }
-    ));
-    // A press before its pointer went anywhere, or before the window was located.
-    let press = OsEvent::PointerDown {
-        pointer: "q".to_owned(),
-        device: PointerDevice::Touch,
+    let pen = OsEvent::PointerDown {
+        pointer: "p".to_owned(),
+        device: PointerDevice::Pen,
         button: PointerButton::Primary,
+        at: AT,
     };
     assert!(matches!(
-        refused(&[press], &abilities),
-        Refusal::UnsentInput { .. }
+        refused(&[pen], &without),
+        Refusal::NeedsUinput { .. }
     ));
+    // A press before the window was located.
     let mut unlocated = abilities;
     unlocated.display = None;
     assert!(matches!(
@@ -758,60 +746,22 @@ fn a_plan_refuses_what_input_cannot_carry_whatever_the_order() {
             horizontal: 2.0,
         }])
     );
-    // A key pressed twice before its release is one key.
-    assert_eq!(
-        run(
-            &mut HeldInput::new(),
+    // `input` repeats no key, so a second press of one that is held is refused.
+    assert!(matches!(
+        refused(
             &[
                 OsEvent::KeyDown("a".to_owned()),
                 OsEvent::KeyDown("a".to_owned()),
-                OsEvent::KeyUp("a".to_owned()),
             ],
             &abilities
-        )
-        .map(|commands| commands.len()),
-        Ok(1)
-    );
+        ),
+        Refusal::UnsentInput { .. }
+    ));
     // A key a name has no code for, on its release too.
     assert!(matches!(
         refused(&[OsEvent::KeyUp("Hyper".to_owned())], &abilities),
         Refusal::UnknownKey { .. }
     ));
-    // More pointers than a sequence may name.
-    let many: Vec<OsEvent> = (0..=flui_driver::lane::android::held::MAX_POINTERS)
-        .map(|index| OsEvent::PointerMove {
-            pointer: format!("p{index}"),
-            device: PointerDevice::Touch,
-            to: AT,
-        })
-        .collect();
-    assert!(matches!(
-        refused(&many, &abilities),
-        Refusal::UnsentInput { .. }
-    ));
-    let enough = &many[..flui_driver::lane::android::held::MAX_POINTERS];
-    assert!(run(&mut HeldInput::new(), enough, &abilities).is_ok());
-    // A pointer moved twice is one pointer, at where it went last.
-    let mut held = HeldInput::new();
-    let twice = [
-        OsEvent::PointerMove {
-            pointer: "t".to_owned(),
-            device: PointerDevice::Touch,
-            to: DevicePoint::new(1, 1),
-        },
-        OsEvent::PointerMove {
-            pointer: "t".to_owned(),
-            device: PointerDevice::Touch,
-            to: AT,
-        },
-        OsEvent::PointerDown {
-            pointer: "t".to_owned(),
-            device: PointerDevice::Touch,
-            button: PointerButton::Primary,
-        },
-    ];
-    let commands = run(&mut held, &twice, &abilities).expect("a press");
-    assert!(matches!(commands.last(), Some(Command::Motion { at, .. }) if *at == AT));
 }
 
 #[test]
@@ -883,20 +833,7 @@ fn what_each_part_holds_is_named_and_released_on_its_own() {
     assert_eq!(held.held_by(Part::Pen), vec!["the pen, in range"]);
     held.pen_device_gone();
     assert_eq!(held.held_by(Part::Pen), Vec::<String>::new());
-    // The end of a sequence forgets where each pointer is.
-    let mut placed = HeldInput::new();
-    run(&mut placed, &tap(PointerDevice::Touch, AT)[..1], &abilities).expect("placed");
-    placed.forget_plans();
-    assert!(
-        run(
-            &mut placed,
-            &tap(PointerDevice::Touch, AT)[1..2],
-            &abilities
-        )
-        .is_err(),
-        "the pointer is forgotten"
-    );
-    // It forgets a modifier held, so a press is no longer refused for it.
+    // The end of a sequence forgets a modifier held, so a press is no longer refused for it.
     let mut keys_held = HeldInput::new();
     run(
         &mut keys_held,
@@ -950,7 +887,16 @@ fn what_each_part_holds_is_named_and_released_on_its_own() {
         ),
         Ok(vec![Command::Key(keys::SHIFT)])
     );
-    // A modifier pressed twice is held once.
+    // A second press of a modifier is refused, and what was held stays.
+    let mut twice = HeldInput::new();
+    let control = OsEvent::KeyDown("Control".to_owned());
+    run(&mut twice, std::slice::from_ref(&control), &abilities).expect("held here");
+    assert!(matches!(
+        run(&mut twice, &[control], &abilities),
+        Err(Refusal::UnsentInput { .. })
+    ));
+
+    // Pressed once, it makes the chord of the key after it.
     let a = match keys::resolve("a") {
         keys::KeyName::Key(code) => code,
         other => panic!("{other:?}"),
@@ -959,7 +905,6 @@ fn what_each_part_holds_is_named_and_released_on_its_own() {
         run(
             &mut HeldInput::new(),
             &[
-                OsEvent::KeyDown("Control".to_owned()),
                 OsEvent::KeyDown("Control".to_owned()),
                 OsEvent::KeyDown("a".to_owned()),
                 OsEvent::KeyUp("a".to_owned()),
@@ -1032,6 +977,7 @@ fn the_rules_name_what_takes_each_refusal() {
     );
     assert_eq!(edge(0, 1200), Some("the back gesture"));
     assert_eq!(edge(1079, 1200), Some("the back gesture"));
+    // Pressed once, it makes the chord of the key after it.
     let a = match keys::resolve("a") {
         keys::KeyName::Key(code) => code,
         other => panic!("{other:?}"),
@@ -1119,29 +1065,31 @@ fn a_sequence_refused_late_sends_nothing_at_all() {
 }
 
 #[test]
-fn a_pause_is_waited_out_and_cut_short_by_the_persons_input() {
-    let adb = scripted(true, true);
-    let mut lane = connected(&adb);
-    let started = Instant::now();
-    lane.send(&OsEvent::Pause(Duration::from_millis(120)))
-        .expect("a pause");
-    assert!(started.elapsed() >= Duration::from_millis(120));
+fn a_pause_is_cut_short_by_a_touch_of_the_persons() {
     let device = scripted(false, true);
     let mut lane = connected(&device);
-    lane.guard().expect("guarded").arm().expect("armed");
-    device.push(
-        "shell -tt getevent",
-        "/dev/input/event5: EV_ABS       ABS_MT_TRACKING_ID   00000045",
-    );
     let started = Instant::now();
-    let interrupted = lane
-        .send(&OsEvent::Pause(Duration::from_secs(5)))
-        .expect_err("someone touched it");
+    let mut events = tap(PointerDevice::Touch, AT);
+    events.push(OsEvent::Pause(Duration::from_mins(1)));
+    let interrupted = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            // The guard forgets what came before the run. The tap is out: the pause is left.
+            while inputs(&device).len() < 2 && started.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            device.push(
+                "shell -tt getevent",
+                "/dev/input/event5: EV_ABS       ABS_MT_TRACKING_ID   00000045",
+            );
+        });
+        lane::send_guarded(&mut lane, &events).expect_err("someone touched it")
+    });
     assert!(
-        matches!(interrupted, Error::InterruptedByUser { .. }),
+        matches!(&interrupted, Error::PartlySent { first, .. }
+            if matches!(**first, Error::InterruptedByUser { .. })),
         "{interrupted}"
     );
-    assert!(started.elapsed() < Duration::from_secs(4), "cut short");
+    assert!(started.elapsed() < Duration::from_secs(50), "cut short");
 }
 
 #[test]
@@ -1255,7 +1203,8 @@ fn a_panic_at_one_step_of_the_lanes_end_leaves_the_others_to_run() {
     lane.locate_window(&placement())
         .expect("the window is found");
     assert!(lane.start(&app).is_err(), "the forward's answer was lost");
-    let empty = flui_driver::protocol::tree::Tree::new(Vec::new(), false);
+    let empty =
+        flui_driver::protocol::tree::Tree::new(flui_driver::protocol::tree::Preorder::new(), false);
     let _ = lane.read_tree(&placement(), &empty);
     // The pen comes into range, so its device's stream is open.
     let pen = tap(PointerDevice::Pen, AT);

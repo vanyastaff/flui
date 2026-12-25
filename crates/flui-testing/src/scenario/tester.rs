@@ -4,7 +4,10 @@ use std::collections::VecDeque;
 use std::panic::Location;
 use std::time::Duration;
 
-use flui_protocol::act::{ActParams, ActionabilityCheck, ActionabilityParams};
+use flui_protocol::act::{
+    ActOutcome, ActParams, ActionabilityCheck, ActionabilityParams, EffectKind,
+};
+use flui_protocol::arguments::{ArgumentValues, CommandCall};
 use flui_protocol::audit::{AuditParams, AuditReport, AuditRule};
 use flui_protocol::client::{CallError, Connection, EndChecks};
 use flui_protocol::error::ErrorCode;
@@ -12,34 +15,32 @@ use flui_protocol::geometry::LogicalRect;
 use flui_protocol::input::{
     ActionSequence, Direction, DragParams, GestureOptions, ImeAction, InputParams, InputSource,
     LongPressParams, PointerButton, PressKeysParams, ScrollIntoViewParams,
-    ScrollUntilVisibleParams, SwipeParams, TapParams, TypeTextParams,
+    ScrollUntilVisibleParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
+use flui_protocol::inspect::{InspectLevel, InspectParams, InspectReading};
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
-    AuditAccessibility, ElementActionability, ElementDragTo, ElementFling, ElementLocate,
-    ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
-    ElementScrollUntilVisible, ElementTap, ElementTypeText, InputInject, WindowMethod,
-    WindowSnapshot,
+    AuditAccessibility, ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling,
+    ElementLocate, ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
+    ElementScrollUntilVisible, ElementSwipe, ElementTap, ElementTypeText, InputInject,
+    InspectRenderTree, InspectWidgetTree, Method, WindowMethod, WindowSnapshot,
 };
-use flui_protocol::tree::{Node, ReadParams, Tree, WindowId, outline};
+use flui_protocol::tree::{Node, ReadParams, TextLimit, Tree, WindowId, element_line, outline};
 use flui_protocol::verdict::Verdict;
 use flui_protocol::wait::{SettleScope, UnsettledCause, UnsettledReason, WaitEnd};
 use flui_protocol::wire::ActionName;
 use flui_view::IntoView;
 
 use super::capture::{CaptureSite, OpenWindow, StepCapture};
-use super::clock::VirtualClock;
 use super::error::{Diagnosis, TestError};
 use super::find::{Find, Many, One, Quantity};
-use super::headless::{FRAME, Headless, Observed, SETTLE_LIMIT};
+use super::headless::{Headless, Observed};
 use super::matcher::Matcher;
 use super::report::{Exit, Report, Running, TestReport, write_report};
 use super::target::Target;
 use super::window::TestWindow;
 use crate::drop_ledger::DropLedger;
-
-/// How long an expectation holds out by default, on the connection's clock.
-pub const EXPECT_LIMIT: Duration = Duration::from_secs(5);
+use flui_protocol::client::{FRAME, SETTLE_LIMIT, VirtualClock};
 
 /// Outline lines a failure lists.
 const SHOWN_LINES: usize = 15;
@@ -79,7 +80,7 @@ const JOURNAL_KEPT: usize = 32;
 /// unanswered) and the thread is not unwinding, and `Drop` only when no returned error is alive
 /// (it may be on its way to the caller through `?`; a test that calls `finish` says it is
 /// done, an error it kept included): the application is
-/// settled, its frame audited, its root unmounted, its input lease released (on an unobserved
+/// settled, its frame audited, its root unmounted, its driver lease released (on an unobserved
 /// target, which has no agent, the end runs neither the audit nor a release), the tester's
 /// [`ledger`](Tester::ledger) read, and what keeps the application busy after that (a timer, a
 /// ticker or background work left behind) or a node the unmount left in the window's element,
@@ -213,6 +214,21 @@ where
     pub fn ledger(&self) -> &DropLedger {
         self.connection.ledger()
     }
+
+    /// The render objects whose paint panicked in the test's frames since the last take, oldest
+    /// first, each reported once per streak (ADR-0478 §5). A paint panic presents its frame, so
+    /// the next verb, or the end of the test, raises one the test did not take: a test that
+    /// expects it takes it here. Empty once the test has ended.
+    pub fn take_paint_panics(&mut self) -> Vec<crate::host::PaintPanicSeen> {
+        self.connection
+            .host_mut()
+            .map_or_else(|_| Vec::new(), crate::host::HeadlessHost::take_paint_panics)
+    }
+}
+
+/// The chords as the protocol takes them.
+fn owned(chords: &[&str]) -> Vec<String> {
+    chords.iter().map(|chord| (*chord).to_owned()).collect()
 }
 
 impl<C: Target> Tester<C> {
@@ -364,30 +380,11 @@ impl<C: Target> Tester<C> {
     /// The step's error for a call of the target that failed and names no find: an unanswered
     /// call poisons the tester.
     pub(super) fn failed(&mut self, step: &Step, error: CallError) -> TestError {
-        match error {
-            CallError::Unanswered {
-                may_have_run,
-                released,
-            } => {
-                self.report.unanswered(step.verb, may_have_run);
-                TestError::Unanswered {
-                    may_have_run,
-                    released,
-                    diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
-                }
-            }
-            CallError::Failed(object) => TestError::Agent {
-                diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
-                error: object,
-            },
-            other => TestError::Agent {
-                error: Box::new(flui_protocol::error::ErrorObject::new(
-                    ErrorCode::Platform,
-                    other.to_string(),
-                )),
-                diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
-            },
+        if let CallError::Unanswered { may_have_run, .. } = error {
+            self.report.unanswered(step.verb, may_have_run);
         }
+        let diagnosis = self.diagnosis(step, Vec::new(), Vec::new());
+        TestError::of_call(error, diagnosis)
     }
 }
 
@@ -522,6 +519,77 @@ impl<C: Connection> Tester<C> {
             .map(|tree| self.returned(&step, tree))
     }
 
+    /// The window's widget tree, as an agent inspects it: each element with the view it was built
+    /// from, its fields up to `level`, and the render object it owns.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_inspect_widget_tree`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn inspect_widget_tree(&mut self, level: InspectLevel) -> InspectReading {
+        let result = self.try_inspect_widget_tree(level);
+        self.raised(result)
+    }
+
+    /// The window's widget tree.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] when the window cannot answer.
+    #[track_caller]
+    pub fn try_inspect_widget_tree(
+        &mut self,
+        level: InspectLevel,
+    ) -> Result<InspectReading, TestError> {
+        self.inspect::<InspectWidgetTree>("inspect_widget_tree", level, Location::caller())
+    }
+
+    /// The window's render tree, as an agent inspects it: each render object with its layout, its
+    /// fields up to `level`, and where the window shows it.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_inspect_render_tree`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn inspect_render_tree(&mut self, level: InspectLevel) -> InspectReading {
+        let result = self.try_inspect_render_tree(level);
+        self.raised(result)
+    }
+
+    /// The window's render tree.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] when the window cannot answer.
+    #[track_caller]
+    pub fn try_inspect_render_tree(
+        &mut self,
+        level: InspectLevel,
+    ) -> Result<InspectReading, TestError> {
+        self.inspect::<InspectRenderTree>("inspect_render_tree", level, Location::caller())
+    }
+
+    fn inspect<M>(
+        &mut self,
+        verb: &'static str,
+        level: InspectLevel,
+        caller: &'static Location<'static>,
+    ) -> Result<InspectReading, TestError>
+    where
+        M: WindowMethod<Params = InspectParams, Output = InspectReading>,
+    {
+        let step = self.step(verb, caller);
+        let _running = self.report.guard(step.verb, step.caller);
+        let mut params = InspectParams::new(self.window);
+        params.level = level;
+        self.connection
+            .call::<M>(params)
+            .map_err(|error| self.call_error(&step, None, error))
+            .map(|reading| self.returned(&step, reading))
+    }
+
     // --- Acting -----------------------------------------------------------
 
     /// Tap the one element `find` names, once the agent finds it actionable: attached, visible,
@@ -552,6 +620,32 @@ impl<C: Connection> Tester<C> {
             .map(|()| self.returned(&step, ()))
     }
 
+    /// Tap the one element `find` names twice, within the platform's double-tap time.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_double_tap`] fails.
+    #[track_caller]
+    pub fn double_tap(&mut self, find: &Find<One>) {
+        if let Err(error) = self.try_double_tap(find) {
+            self.raise(error);
+        }
+    }
+
+    /// Tap the one element `find` names twice, within the platform's double-tap time.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_tap`].
+    #[track_caller]
+    pub fn try_double_tap(&mut self, find: &Find<One>) -> Result<(), TestError> {
+        let step = self.step("double_tap", Location::caller());
+        let mut params = TapParams::new(find.locator().clone());
+        params.options = self.take_options();
+        self.act::<ElementDoubleTap>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
+    }
+
     /// Tap the one element `find` names with the secondary button, a right click, once the agent
     /// finds it actionable as [`Self::tap`] does. The click reaches the element's secondary-tap
     /// recognizers as pointer input. It has no semantic form: assistive technology's request for
@@ -576,8 +670,8 @@ impl<C: Connection> Tester<C> {
     ///
     /// # Errors
     ///
-    /// As [`Self::try_tap`], and [`TestError::Agent`] with `not_supported` when the policy
-    /// requires the semantic path.
+    /// As [`Self::try_tap`], and [`TestError::NotSupported`] when the policy requires the
+    /// semantic path.
     #[track_caller]
     pub fn try_secondary_tap(&mut self, find: &Find<One>) -> Result<(), TestError> {
         let step = self.step("secondary_tap", Location::caller());
@@ -637,6 +731,33 @@ impl<C: Connection> Tester<C> {
         let mut params = DragParams::new(find.locator().clone(), to.locator().clone());
         params.options = self.take_options();
         self.act::<ElementDragTo>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
+    }
+
+    /// Swipe over the one element `find` names towards `direction`: a stroke that ends below the
+    /// platform's fling velocity, so what it scrolls stops with it.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_swipe`] fails.
+    #[track_caller]
+    pub fn swipe(&mut self, find: &Find<One>, direction: Direction) {
+        if let Err(error) = self.try_swipe(find, direction) {
+            self.raise(error);
+        }
+    }
+
+    /// Swipe over the one element `find` names towards `direction`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_tap`].
+    #[track_caller]
+    pub fn try_swipe(&mut self, find: &Find<One>, direction: Direction) -> Result<(), TestError> {
+        let step = self.step("swipe", Location::caller());
+        let mut params = SwipeParams::new(find.locator().clone(), direction);
+        params.options = self.take_options();
+        self.act::<ElementSwipe>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }
 
@@ -748,15 +869,80 @@ impl<C: Connection> Tester<C> {
     ///
     /// [`TestError::NotFound`] or [`TestError::Ambiguous`] unless exactly one element matches,
     /// and nothing was asked; [`TestError::Agent`] when the element does not offer the action
-    /// or the window refuses it.
+    /// or the window refuses it; [`TestError::Declined`] when the element was asked and did not do it.
     #[track_caller]
     pub fn try_semantics_action(
         &mut self,
         find: &Find<One>,
         action: ActionName,
     ) -> Result<(), TestError> {
+        self.try_semantics_action_with(find, action, ArgumentValues::new())
+    }
+
+    /// Ask the one element `find` names for `action` with `arguments`, as an agent presses a button that takes
+    /// some: the fields of its operation they name are set, and the others stay as the application filled them.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_semantics_action_with`] fails.
+    #[track_caller]
+    pub fn semantics_action_with(
+        &mut self,
+        find: &Find<One>,
+        action: ActionName,
+        arguments: ArgumentValues,
+    ) {
+        if let Err(error) = self.try_semantics_action_with(find, action, arguments) {
+            self.raise(error);
+        }
+    }
+
+    /// Ask the one element `find` names for `action` with `arguments`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_semantics_action`]; [`TestError::Agent`] also where the action does not take the
+    /// arguments.
+    #[track_caller]
+    pub fn try_semantics_action_with(
+        &mut self,
+        find: &Find<One>,
+        action: ActionName,
+        arguments: ArgumentValues,
+    ) -> Result<(), TestError> {
         let step = self.step("semantics_action", Location::caller());
-        let params = ActParams::new(find.locator().clone(), action);
+        let params = ActParams::new(find.locator().clone(), action).arguments(arguments);
+        self.act::<ElementPerformAction>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
+    }
+
+    /// Ask the one element `find` names to do a command it offers, by its label, as assistive technology
+    /// does: the row that a swipe archives offers `Archive Alice`. A [`CommandCall`] gives it arguments.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_command`] fails.
+    #[track_caller]
+    pub fn command(&mut self, find: &Find<One>, call: impl Into<CommandCall>) {
+        if let Err(error) = self.try_command(find, call) {
+            self.raise(error);
+        }
+    }
+
+    /// Ask the one element `find` names to do a command it offers, by its label.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_semantics_action`]; [`TestError::Agent`] also where no command of the element has that
+    /// label, and where the command does not take the arguments.
+    #[track_caller]
+    pub fn try_command(
+        &mut self,
+        find: &Find<One>,
+        call: impl Into<CommandCall>,
+    ) -> Result<(), TestError> {
+        let step = self.step("command", Location::caller());
+        let params = ActParams::command(find.locator().clone(), call);
         self.act::<ElementPerformAction>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }
@@ -850,27 +1036,55 @@ impl<C: Connection> Tester<C> {
         })
     }
 
-    /// Focus the one field `find` names, then commit `text` into it as an input method does.
+    /// Focus the one field `find` names, then put `text` in place of all it holds; an empty `text`
+    /// clears it.
     ///
     /// # Panics
     ///
     /// As [`Self::try_type_text`] fails.
     #[track_caller]
     pub fn type_text(&mut self, find: &Find<One>, text: &str) {
-        if let Err(error) = self.try_type_text(find, text) {
+        self.type_text_with(find, text, TypeMode::Replace);
+    }
+
+    /// Focus the one field `find` names, then commit `text` into it as `mode` says: at the caret,
+    /// as an input method does, for [`TypeMode::Insert`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_type_text_with`] fails.
+    #[track_caller]
+    pub fn type_text_with(&mut self, find: &Find<One>, text: &str, mode: TypeMode) {
+        if let Err(error) = self.try_type_text_with(find, text, mode) {
             self.raise(error);
         }
     }
 
-    /// Focus the one field `find` names, then commit `text` into it.
+    /// Focus the one field `find` names, then put `text` in place of all it holds.
     ///
     /// # Errors
     ///
-    /// As [`Self::try_tap`].
+    /// As [`Self::try_tap`], and [`TestError::NotActionable`] naming `focused` or
+    /// `editable` when the focus never reached the field or it takes no text.
     #[track_caller]
     pub fn try_type_text(&mut self, find: &Find<One>, text: &str) -> Result<(), TestError> {
+        self.try_type_text_with(find, text, TypeMode::Replace)
+    }
+
+    /// Focus the one field `find` names, then commit `text` into it as `mode` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_type_text`].
+    #[track_caller]
+    pub fn try_type_text_with(
+        &mut self,
+        find: &Find<One>,
+        text: &str,
+        mode: TypeMode,
+    ) -> Result<(), TestError> {
         let step = self.step("type_text", Location::caller());
-        let mut params = TypeTextParams::new(find.locator().clone(), text);
+        let mut params = TypeTextParams::new(find.locator().clone(), text).mode(mode);
         params.options = self.take_options();
         self.act::<ElementTypeText>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
@@ -879,7 +1093,7 @@ impl<C: Connection> Tester<C> {
     /// Press `chords` in turn to the window's focused element: `"Enter"`, `"Control+a"`,
     /// `"Shift+Tab"`. A chord is read as the protocol reads it
     /// ([`chord_keys`](flui_protocol::input::gestures::chord_keys)), presses its keys left to
-    /// right and releases them right to left. A key the window's input lease already holds, as an
+    /// right and releases them right to left. A key the window's driver lease already holds, as an
     /// earlier step left it down, is neither pressed again nor released: the lease is the one
     /// owner of held input.
     ///
@@ -902,17 +1116,46 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn try_press_keys(&mut self, chords: &[&str]) -> Result<(), TestError> {
         let step = self.step("press_keys", Location::caller());
-        let keys = chords
-            .iter()
-            .map(|chord| (*chord).to_owned())
-            .collect::<Vec<String>>();
-        let mut params = PressKeysParams::new(self.window, keys);
+        let mut params = PressKeysParams::new(self.window, owned(chords));
         params.options = self.take_options();
         let _running = self.report.guard(step.verb, step.caller);
         self.connection
             .call::<ElementPressKeys>(params)
             .map_err(|error| self.call_error(&step, None, error))
             .map(|_outcome| self.returned(&step, ()))
+    }
+
+    /// Focus the one element `find` names, then press `chords` in turn, as
+    /// [`press_keys`](Self::press_keys) reads them.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_press_keys_on`] fails.
+    #[track_caller]
+    pub fn press_keys_on(&mut self, find: &Find<One>, chords: &[&str]) {
+        if let Err(error) = self.try_press_keys_on(find, chords) {
+            self.raise(error);
+        }
+    }
+
+    /// Focus the one element `find` names, then press `chords` in turn.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_tap`] for the element, and [`Self::try_press_keys`] for the chords.
+    #[track_caller]
+    pub fn try_press_keys_on(
+        &mut self,
+        find: &Find<One>,
+        chords: &[&str],
+    ) -> Result<(), TestError> {
+        let step = self.step("press_keys_on", Location::caller());
+        let mut params = PressKeysParams::new(self.window, owned(chords));
+        params.target = Some(find.locator().clone().into());
+        params.window = None;
+        params.options = self.take_options();
+        self.act::<ElementPressKeys>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Show `text` as the focused field's input-method composition, with the
@@ -1018,7 +1261,8 @@ impl<C: Connection> Tester<C> {
 
     // --- Expecting --------------------------------------------------------
 
-    /// Hold out until `matcher` holds of what `find` names, at most [`EXPECT_LIMIT`] of the
+    /// Hold out until `matcher` holds of what `find` names, at most the connection's own
+    /// [limit](Connection::expect_limit) of the
     /// connection's clock. The condition is evaluated by the application, at frame boundaries
     /// and after input; it holds once it is first true.
     ///
@@ -1047,9 +1291,10 @@ impl<C: Connection> Tester<C> {
         let step = self.step("expect", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
         let condition = matcher.condition(find);
+        let limit = self.connection.expect_limit();
         let outcome = self
             .connection
-            .wait(&condition, EXPECT_LIMIT)
+            .wait(&condition, limit)
             .map_err(|error| self.call_error(&step, Some(find.locator()), error))?;
         if outcome.end == WaitEnd::Satisfied {
             self.returned(&step, ());
@@ -1070,7 +1315,8 @@ impl<C: Connection> Tester<C> {
         })
     }
 
-    /// Hold out until the application settles, at most [`EXPECT_LIMIT`]: on any connection, the
+    /// Hold out until the application settles, at most the connection's own
+    /// [limit](Connection::expect_limit): on any connection, the
     /// frame it was answered on and which halves of the causes the answer counted.
     ///
     /// # Panics
@@ -1091,7 +1337,7 @@ impl<C: Connection> Tester<C> {
     pub fn try_wait_settled(&mut self) -> Result<SettledAt, TestError> {
         let step = self.step("wait_settled", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
-        self.settled(&step, EXPECT_LIMIT)
+        self.settled(&step, self.connection.expect_limit())
             .map(|at| self.returned(&step, at))
     }
 
@@ -1186,7 +1432,8 @@ impl<C: Target> Tester<C> {
                 skipped: Some(skipped),
             };
         }
-        let unpassed = self.connection.end(&EndChecks::default());
+        let checks = self.connection.checks();
+        let unpassed = self.connection.end(&checks);
         TestReport {
             unpassed,
             soft,
@@ -1198,18 +1445,24 @@ impl<C: Target> Tester<C> {
 impl<C: Connection> Tester<C> {
     // --- Internals --------------------------------------------------------
 
-    /// Send one gesture: what the agent refused is the step's error.
-    fn act<M: WindowMethod>(
+    /// Send one act: what the agent refused is the step's error, and so is an act that the app was asked for and
+    /// did not do.
+    fn act<M: WindowMethod + Method<Output = ActOutcome>>(
         &mut self,
         step: &Step,
         find: &Locator,
         params: M::Params,
     ) -> Result<(), TestError> {
         let _running = self.report.guard(step.verb, step.caller);
-        self.connection
-            .call::<M>(params)
-            .map(|_outcome| ())
-            .map_err(|error| self.call_error(step, Some(find), error))
+        let answered = self.connection.call::<M>(params);
+        let outcome = answered.map_err(|error| self.call_error(step, Some(find), error))?;
+        if outcome.effect.kind == EffectKind::Declined {
+            return Err(TestError::Declined {
+                find: Box::new(find.clone()),
+                diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
+            });
+        }
+        Ok(())
     }
 
     /// The matches of `locator`, at most `max_matches` of them reported and the rest counted.
@@ -1573,16 +1826,14 @@ impl<C: Connection> Settled<'_, C> {
 
 /// `node` as one outline line.
 fn line_of(node: &Node) -> String {
-    outline(std::slice::from_ref(node))
-        .lines()
-        .next()
-        .unwrap_or_default()
+    element_line(node, None, TextLimit::WHOLE)
+        .trim_end()
         .to_owned()
 }
 
 /// The window's outline, cut to its first lines.
 pub(super) fn excerpt(tree: &Tree) -> String {
-    let full = outline(&tree.roots);
+    let full = outline(&tree.nodes);
     let mut lines: Vec<&str> = full.lines().take(SHOWN_LINES).collect();
     if full.lines().count() > SHOWN_LINES {
         lines.push("…");
@@ -1612,9 +1863,7 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
         .map(|name| name.needle().to_lowercase())
         .filter(|needle| !needle.is_empty());
     let mut found = Vec::new();
-    let mut pending: Vec<&Node> = tree.roots.iter().collect();
-    while let Some(node) = pending.pop() {
-        pending.extend(node.children.iter().rev());
+    for node in &tree.nodes {
         let by_identifier = find
             .identifier
             .as_ref()
@@ -1628,7 +1877,7 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
         });
         let by_role = find.role.is_some_and(|role| role == node.role);
         if by_identifier || by_name || by_role {
-            found.push(line_of(node));
+            found.push(line_of(&node));
             if found.len() == NEAREST {
                 break;
             }
@@ -1639,13 +1888,18 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+
+    use flui_protocol::client::CallError;
     use flui_protocol::locator::STRICT_CANDIDATES;
+    use flui_protocol::tree::WindowId;
     use flui_view::{BoxedView, IntoView as _, ViewExt as _};
     use flui_widgets::{Column, Text};
 
     use super::super::find;
     use super::super::headless::Headless;
-    use super::super::testing::{FramelessConnection, PanickingCapture, RecordingConnection};
+    use super::super::testing::{
+        FramelessConnection, PanickingCapture, RecordingConnection, WindowlessConnection,
+    };
     use super::super::window::TestWindow;
     use super::{CaptureSite, StepCapture, TestError, Tester};
 
@@ -1672,6 +1926,39 @@ mod tests {
             "the strict read is bounded, the read of all is not"
         );
         t.finish();
+    }
+
+    /// A call without an answer leaves nobody knowing what the application did: the end of the
+    /// test checks nothing, and says which call it was and that it may have run.
+    #[test]
+    fn an_unanswered_call_ends_the_test_unchecked() {
+        let silent = CallError::Unanswered {
+            may_have_run: true,
+            released: false,
+        };
+        let window = WindowId::nth(1).expect("one is a handle");
+        let mut t = Tester::over(WindowlessConnection::new(silent), window);
+        let unanswered = t.try_read(&find::text("Hello"));
+        assert!(
+            matches!(
+                unanswered,
+                Err(TestError::Unanswered {
+                    may_have_run: true,
+                    released: false,
+                    ..
+                })
+            ),
+            "{unanswered:?}"
+        );
+        drop(unanswered);
+        let report = t.try_finish().expect_err("nothing was checked");
+        assert_eq!(
+            report.skipped.as_deref(),
+            Some(
+                "the tester is poisoned: read had no answer; a call that had no answer may have \
+                 run in the application"
+            )
+        );
     }
 
     /// A connection that reads no frame in process, as a device's does, writes no capture of a

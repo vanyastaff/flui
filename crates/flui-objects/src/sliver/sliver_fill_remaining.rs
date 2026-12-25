@@ -24,11 +24,7 @@ use flui_rendering::{
 /// the remaining viewport space, but expands to the child's intrinsic extent
 /// when the child is larger.
 ///
-/// 2B field dedup: `constraints` and `geometry` live solely on
-/// `RenderState<SliverProtocol>` for every fill-remaining variant in this
-/// module. `perform_layout` returns its geometry directly; the
-/// `child_main_axis_position` hook receives the incoming `SliverConstraints`
-/// as an argument; the paint/hit gates are owned by the pipeline driver.
+/// The paint and hit gates are owned by the pipeline driver.
 #[derive(Debug, Clone)]
 pub struct RenderSliverFillRemaining;
 
@@ -78,6 +74,7 @@ impl RenderSliver for RenderSliverFillRemaining {
         let painted_child_size = self.calculate_paint_offset(&constraints, 0.0, extent);
         let cache_extent = self.calculate_cache_offset(&constraints, 0.0, extent);
         let geometry = SliverGeometry::new(extent, painted_child_size, 0.0)
+            .with_max_paint_extent(extent)
             .with_cache_extent(cache_extent)
             .with_visual_overflow(
                 extent > constraints.remaining_paint_extent || constraints.scroll_offset > 0.0,
@@ -86,14 +83,6 @@ impl RenderSliver for RenderSliverFillRemaining {
             ctx.position_child(0, child_paint_offset(&constraints, &geometry));
         }
         Ok(geometry)
-    }
-
-    fn child_main_axis_position(
-        &self,
-        constraints: &SliverConstraints,
-        _child: &dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::SliverProtocol>,
-    ) -> f64 {
-        -constraints.scroll_offset
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
@@ -175,14 +164,6 @@ impl RenderSliver for RenderSliverFillRemainingAndOverscroll {
         Ok(geometry)
     }
 
-    fn child_main_axis_position(
-        &self,
-        constraints: &SliverConstraints,
-        _child: &dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::SliverProtocol>,
-    ) -> f64 {
-        -constraints.scroll_offset
-    }
-
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         ctx.paint_child();
     }
@@ -256,6 +237,7 @@ impl RenderSliver for RenderSliverFillRemainingWithScrollable {
             painted_child_size,
             0.0,
         )
+        .with_max_paint_extent(extent)
         .with_cache_extent(cache_extent)
         .with_visual_overflow(
             extent > constraints.remaining_paint_extent || constraints.scroll_offset > 0.0,
@@ -272,14 +254,6 @@ impl RenderSliver for RenderSliverFillRemainingWithScrollable {
             );
         }
         Ok(geometry)
-    }
-
-    fn child_main_axis_position(
-        &self,
-        constraints: &SliverConstraints,
-        _child: &dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::SliverProtocol>,
-    ) -> f64 {
-        -constraints.scroll_offset
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {

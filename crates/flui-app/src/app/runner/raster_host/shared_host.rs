@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::thread_link::ThreadLink;
-use super::{RasterFactory, RasterHost};
+use super::thread_link::{Leaving, ThreadLink};
+use super::{DeviceReports, HostPrograms, RasterFactory, RasterHost};
 
 use flui_engine::RasterPlacement;
 use flui_foundation::PresentationAddress;
@@ -46,6 +46,11 @@ pub(crate) struct SharedRasterHost {
     /// the window goes.
     #[cfg(not(target_arch = "wasm32"))]
     link: Rc<RefCell<ThreadLink>>,
+    /// The report of the device the host's executor draws on, shared with
+    /// the host, which places and retires the executor.
+    device_reports: DeviceReports,
+    /// Fragment programs registered for the host's executor.
+    programs: HostPrograms,
 }
 
 impl Default for SharedRasterHost {
@@ -119,11 +124,38 @@ impl SharedRasterHost {
         Self::placed_on(factory, placement)
     }
 
+    /// Where the application's handle reads the device this host's executor
+    /// draws on, for as long as the host serves the loop.
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        expect(
+            dead_code,
+            reason = "only the desktop loop has an application handle to ask"
+        )
+    )]
+    pub(crate) fn device_reports(&self) -> DeviceReports {
+        self.device_reports.clone()
+    }
+
+    /// Fragment-program registrations shared with this host.
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios"),
+        expect(
+            dead_code,
+            reason = "Android and iOS seed programs through `RasterHost::attach`; desktop and web also reach them through `SharedRasterHost`"
+        )
+    )]
+    pub(crate) fn programs(&self) -> HostPrograms {
+        self.programs.clone()
+    }
+
     fn placed_on(factory: RasterFactory, placement: RasterPlacement) -> Self {
         let host = RasterHost::new(factory, placement);
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             link: Rc::clone(&host.link),
+            device_reports: host.device_reports.clone(),
+            programs: host.programs.clone(),
             host: Rc::new(RefCell::new(host)),
             deferred: Rc::default(),
             placement,
@@ -138,17 +170,20 @@ impl SharedRasterHost {
         let answer = with(&mut host);
         self.run_deferred(&mut host);
         let owner_turn_owed = host.take_owner_turn_owed();
+        let host_panic = std::mem::take(&mut host.deferred_panic);
+        let snapshot_deliveries = std::mem::take(&mut host.snapshot_deliveries);
+        let snapshot_redraws = std::mem::take(&mut host.snapshot_redraws);
         // A raster thread's detaches are waited for with the host released,
         // and so is the wake a death asks of every window; a panic either
         // meets is held as the deferred work's is.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let detaching = std::mem::take(&mut host.detaching);
+            let leaving = std::mem::take(&mut host.leaving);
             let death_wake = host.death_wake.take();
             drop(host);
-            let mut caught = FirstPanic::new();
+            let mut caught = host_panic;
             let mut wedged = death_wake.is_some();
-            for wait in detaching {
+            for wait in leaving {
                 wedged |= !wait.wait(&mut caught);
             }
             if wedged {
@@ -157,10 +192,26 @@ impl SharedRasterHost {
             if let Some(redraws) = death_wake {
                 let _woken = caught.contain(|| redraws.wake());
             }
+            for (callback, answer) in snapshot_deliveries {
+                let _delivered = caught.contain(move || callback(answer));
+            }
+            for redraw in snapshot_redraws {
+                let _asked = caught.contain(|| redraw.request_redraw());
+            }
             self.hold_deferred(caught);
         }
         #[cfg(target_arch = "wasm32")]
-        drop(host);
+        {
+            drop(host);
+            let mut caught = host_panic;
+            for (callback, answer) in snapshot_deliveries {
+                let _delivered = caught.contain(move || callback(answer));
+            }
+            for redraw in snapshot_redraws {
+                let _asked = caught.contain(|| redraw.request_redraw());
+            }
+            self.hold_deferred(caught);
+        }
         if owner_turn_owed {
             // With the host released: the wake is the platform's code.
             let mut caught = FirstPanic::new();
@@ -184,6 +235,55 @@ impl SharedRasterHost {
             let _asked = caught.contain(super::super::host::ask_owner_turn);
         }
         self.hold_deferred(caught);
+    }
+
+    /// Sync desired fragment-program registrations and unregistrations onto the
+    /// placed executor at the current run clock instant.
+    #[cfg(all(
+        test,
+        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+    ))]
+    pub(crate) fn flush_programs(&self) {
+        self.flush_programs_at(super::super::run_clock::now(), false);
+    }
+
+    /// Sync desired fragment-program registrations and unregistrations onto the
+    /// placed executor during an owner wake (`now`), even when no window draws
+    /// a frame. When the host is currently turning, schedules an owner turn so
+    /// the pending sync runs once the host finishes.
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios"),
+        expect(
+            dead_code,
+            reason = "mobile platforms have no cross-thread `AppHandle` program registration"
+        )
+    )]
+    pub(crate) fn flush_programs_on_owner_turn(&self, now: web_time::Instant) {
+        self.flush_programs_at(now, true);
+    }
+
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios"),
+        expect(
+            dead_code,
+            reason = "mobile platforms have no cross-thread `AppHandle` program registration"
+        )
+    )]
+    fn flush_programs_at(&self, now: web_time::Instant, from_owner_turn: bool) {
+        if self.programs.is_synced() {
+            return;
+        }
+        let mut caught = FirstPanic::new();
+        let flushed = self.try_with(|host| {
+            host.flush_programs_at_held(now, from_owner_turn, &mut caught);
+        });
+        if flushed.is_none() {
+            let _asked = caught.contain(super::super::host::ask_owner_turn);
+        }
+        self.hold_deferred(caught);
+        if flushed.is_some() {
+            resume_unless_unwinding(self.take_deferred_panic());
+        }
     }
 
     /// Ask every attached window's host to keep its native window past its
@@ -227,6 +327,73 @@ impl SharedRasterHost {
             .unwrap_or(true)
     }
 
+    /// The ticks `address`'s motion tracks were drawn at so far, for a performance span
+    /// (`RuntimeHostServices::with_track_ticks`); `None` while the host is turning, and for a
+    /// window with no slot.
+    pub(crate) fn track_ticks(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<flui_layer::TrackTicks> {
+        self.try_read(|host| host.track_ticks(address)).flatten()
+    }
+
+    /// What `address`'s last presented frame was presented with (ADR-0462
+    /// §3); `None` while the host is turning, which a platform's frame
+    /// request does not reach.
+    pub(crate) fn present_grant(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<flui_engine::PresentGrant> {
+        self.try_read(|host| host.present_grant(address)).flatten()
+    }
+
+    /// Whether a snapshot of `address` waits for a frame that leaves an image
+    /// of its window ([`RasterHost::owes_kept_image`]); `false` while the host
+    /// is turning, which a platform's frame request does not reach.
+    pub(crate) fn owes_kept_image(&self, address: PresentationAddress) -> bool {
+        self.try_read(|host| host.owes_kept_image(address))
+            .unwrap_or(false)
+    }
+
+    /// Whether the host paces `address`'s frames by the refresh period
+    /// ([`RasterHost::paces_by_refresh`]); `false` while the host is turning.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn paces_by_refresh(&self, address: PresentationAddress) -> bool {
+        self.try_read(|host| host.paces_by_refresh(address))
+            .unwrap_or(false)
+    }
+
+    /// Request a live window snapshot for `address` (ADR-0472 §1, §4),
+    /// invoking `on_answer` once on the owner's thread after the host borrow
+    /// is released.
+    pub(crate) fn request_window_snapshot(
+        &self,
+        address: PresentationAddress,
+        region: Option<flui_foundation::geometry::DeviceRect>,
+        on_answer: flui_runtime::snapshot::WindowSnapshotCallback,
+    ) {
+        let mut boxed_cb = Some(on_answer);
+        let ran = self.try_with(|host| {
+            let cb = boxed_cb.take().expect("BUG: callback taken once");
+            host.request_snapshot(
+                address,
+                region,
+                Box::new(move |answer| cb(super::snapshot::into_runtime_answer(answer))),
+            );
+        });
+        if ran.is_none()
+            && let Some(cb) = boxed_cb
+        {
+            cb(flui_runtime::snapshot::WindowSnapshotAnswer::Refused(
+                flui_runtime::snapshot::WindowSnapshotRefusal::Busy,
+            ));
+        }
+    }
+
     /// Release `address`'s slot now, or when the turn that holds the host
     /// ends.
     pub(crate) fn detach(&self, address: PresentationAddress) {
@@ -236,28 +403,13 @@ impl SharedRasterHost {
             // this returns: its slot comes down first, and the host forgets it
             // when the turn that holds it ends.
             #[cfg(not(target_arch = "wasm32"))]
+            if self.wait_while_busy(address, Leaving::Slot)
+                && let Ok(mut link) = self.link.try_borrow_mut()
             {
-                // Read, then let go of the link before the wait, which removes
-                // the slot from it.
-                let wait = self
-                    .link
-                    .try_borrow()
-                    .ok()
-                    .and_then(|link| link.detach_wait(address));
-                if let Some(wait) = wait {
-                    // The slot it took down is not the link's any more: the
-                    // host's deferred detach then expects the thread to answer
-                    // it stale, and still says so of any other slot.
-                    let mut caught = FirstPanic::new();
-                    if wait.wait(&mut caught) {
-                        if let Ok(mut link) = self.link.try_borrow_mut() {
-                            let _forgotten = link.slots.remove(&address);
-                        }
-                    } else {
-                        self.keep_every_window(&mut caught);
-                    }
-                    self.hold_deferred(caught);
-                }
+                // The slot it took down is not the link's any more: the
+                // host's deferred detach then expects the thread to answer
+                // it stale, and still says so of any other slot.
+                let _forgotten = link.slots.remove(&address);
             }
             return;
         }
@@ -266,19 +418,63 @@ impl SharedRasterHost {
         resume_unless_unwinding(self.take_deferred_panic());
     }
 
+    /// Have the raster thread let go of `leaving` of `address`'s window while
+    /// another call holds the host, and answer whether it did: `false` too where no
+    /// thread holds it. A panic met is held for a window's wake to resume.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_while_busy(&self, address: PresentationAddress, leaving: Leaving) -> bool {
+        // Read, then let go of the link before the wait, which runs a host's code.
+        let wait = self
+            .link
+            .try_borrow()
+            .ok()
+            .and_then(|link| link.wait_for(address, leaving));
+        let Some(wait) = wait else {
+            return false;
+        };
+        let mut caught = FirstPanic::new();
+        let let_go = wait.wait(&mut caught);
+        if !let_go {
+            self.keep_every_window(&mut caught);
+        }
+        self.hold_deferred(caught);
+        let_go
+    }
+
+    /// Wait until every frame `address`'s window sent is settled, at most
+    /// `bound`, and answer whether they are: at once where the owner draws them
+    /// itself. No borrow of the host is held, since the platform's wait may call
+    /// the application meanwhile ([`flui_platform::OwnerWait`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn await_frames(
+        &self,
+        address: PresentationAddress,
+        bound: std::time::Duration,
+    ) -> bool {
+        let drawing = self
+            .link
+            .try_borrow()
+            .ok()
+            .and_then(|link| link.drawing(address));
+        let settled =
+            drawing.is_none_or(|(thread, sender, slot)| thread.await_frames(&sender, slot, bound));
+        if !settled {
+            tracing::debug!(?address, ?bound, "a resized window's frame is late");
+        }
+        settled
+    }
+
     /// The platform gave `address`'s window a surface (`available`) or is
     /// taking it away ([`RasterHost::set_surface`]), now, or when the turn
-    /// that holds the host ends; a release then lands after the platform's
-    /// callback returned, which only a platform callback re-entering the GPU
-    /// work can cause. Answers whether the window's next frame repaints in
+    /// that holds the host ends. A raster thread lets go of the surface before
+    /// this returns either way; an inline executor's release that met the host
+    /// turning lands after the platform's callback returned, which only a
+    /// platform callback re-entering the GPU work can cause. Answers whether the window's next frame repaints in
     /// full: a surface given back while the host is busy is taken as on its
     /// way.
     #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios")),
-        expect(
-            dead_code,
-            reason = "only Android and iOS take a window's surface away; no desktop platform does"
-        )
+        target_arch = "wasm32",
+        expect(dead_code, reason = "no page takes a canvas's surface away")
     )]
     pub(crate) fn set_surface(&self, address: PresentationAddress, available: bool) -> bool {
         if let Some(restoring) = self.try_with(|host| host.set_surface(address, available)) {
@@ -292,6 +488,11 @@ impl SharedRasterHost {
             .surfaces
             .borrow_mut()
             .push((address, available));
+        // The surface goes when this returns, whatever the host is busy with.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !available {
+            let _let_go = self.wait_while_busy(address, Leaving::Surface);
+        }
         available
     }
 
@@ -318,7 +519,11 @@ impl SharedRasterHost {
     /// Trim the GPU memory behind every slot now, or when the turn that
     /// holds the host ends; the strongest of the trims asked meanwhile.
     pub(crate) fn reclaim(&self, level: flui_foundation::memory::MemoryPressureLevel) {
-        if self.try_with(|host| host.reclaim(level)).is_none() {
+        let mut caught = FirstPanic::new();
+        if self
+            .try_with(|host| host.reclaim_held(level, &mut caught))
+            .is_none()
+        {
             let strongest = self
                 .deferred
                 .trim
@@ -327,6 +532,7 @@ impl SharedRasterHost {
             self.deferred.trim.set(Some(strongest));
             return;
         }
+        self.hold_deferred(caught);
         // A trim answers nothing, as a detach does.
         resume_unless_unwinding(self.take_deferred_panic());
     }
@@ -362,11 +568,25 @@ impl SharedRasterHost {
                 host.set_visibility_held(address, visibility, &mut caught);
             }
             for address in detach {
-                host.detach_held(address, &mut caught);
+                host.detach_closed(address, &mut caught);
             }
             if let Some(level) = trim {
                 host.reclaim_held(level, &mut caught);
             }
+        }
+        let skip_programs = host.placed.as_mut().is_some_and(|placed| {
+            let attempted = std::mem::take(&mut placed.programs_attempted_in_turn);
+            attempted
+                || placed.sender_closed
+                || placed
+                    .program_retry_at
+                    .is_some_and(|at| super::super::run_clock::now() < at)
+        });
+        if !skip_programs && host.placed.is_some() && !host.programs.is_synced() {
+            host.flush_programs_held(&mut caught);
+        }
+        if let Some(placed) = host.placed.as_mut() {
+            placed.programs_attempted_in_turn = false;
         }
         self.hold_deferred(caught);
     }

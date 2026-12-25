@@ -15,32 +15,40 @@ use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 use flui_platform::http::{
-    HeaderName, HeaderValue, Headers, HttpAuthority, HttpClient, HttpError, HttpFuture,
-    HttpRequest, HttpResponse, StatusCode,
+    Headers, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse,
+    StatusCode,
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_foundation::{
     NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSObject, NSObjectProtocol, NSString,
-    NSURL, NSURLResponse, NSURLSession, NSURLSessionConfiguration, NSURLSessionDataDelegate,
-    NSURLSessionDataTask, NSURLSessionDelegate, NSURLSessionResponseDisposition, NSURLSessionTask,
-    NSURLSessionTaskDelegate,
+    NSURL, NSURLRequest, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
+    NSURLSessionDataDelegate, NSURLSessionDataTask, NSURLSessionDelegate,
+    NSURLSessionResponseDisposition, NSURLSessionTask, NSURLSessionTaskDelegate,
+    NSURLSessionTaskMetrics,
 };
 
-use super::transfer::{Disposition, Transfer};
-use crate::http::blocking::{Abort, BlockingClient, Connection, Head, Stack};
+use super::transfer::{Disposition, Measured, Reached, Transfer};
+use crate::http::blocking::coding::Decodes;
+use crate::http::blocking::{Abort, BlockingClient, Connection, Head, Stack, Upload};
+use crate::http::header_text;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 
-/// How long a request may wait for its next bytes, in seconds.
-const IDLE_TIMEOUT_SECS: f64 = 30.0;
+/// The most seconds a request may wait for its next bytes by the session's own
+/// clock, a week: the client counts the server's silence, and it is
+/// `NSURLSession`'s own bound on a whole transfer.
+const SYSTEM_TIMEOUT_SECS: f64 = 604_800.0;
+
+/// The connections one HTTP/1.1 server is opened, as a browser opens them.
+const CONNECTIONS: isize = 6;
 
 /// The most response headers a head may carry.
 const MAX_HEADERS: usize = 1024;
 
 /// An HTTP client over Apple's `NSURLSession` (ADR-0280).
 ///
-/// Each request runs on a thread of its own and answers through a channel,
+/// Each request runs on one of the client's threads and answers through shared state,
 /// so the future [`send`](HttpClient::send) returns, and the response's body,
 /// are polled on any thread with no runtime of the caller's. The body is read
 /// only as fast as it is read: the task is suspended while the reader holds
@@ -88,7 +96,12 @@ struct Session {
 impl Session {
     fn new() -> Self {
         let configuration = NSURLSessionConfiguration::ephemeralSessionConfiguration();
-        configuration.setTimeoutIntervalForRequest(IDLE_TIMEOUT_SECS);
+        configuration.setTimeoutIntervalForRequest(SYSTEM_TIMEOUT_SECS);
+        configuration.setHTTPMaximumConnectionsPerHost(CONNECTIONS);
+        // The client keeps no cookie and no copy of an answer, on any host.
+        configuration.setHTTPCookieStorage(None);
+        configuration.setHTTPShouldSetCookies(false);
+        configuration.setURLCache(None);
         let delegate = SessionDelegate::new();
         // SAFETY: the delegate's class implements the protocol's methods with
         // their declared signatures; a `None` queue makes the session a
@@ -113,34 +126,29 @@ impl Drop for Session {
 }
 
 impl Stack for Session {
+    const DECODES: Decodes = Decodes::System;
+
     fn open(&self, request: &HttpRequest) -> Result<Box<dyn Connection>, HttpError> {
-        let invalid = || HttpError::InvalidUrl {
-            url: request.url.clone(),
-        };
-        let scheme = request.url.split_once("://").map(|(scheme, _)| scheme);
-        if !scheme.is_some_and(|scheme| {
-            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-        }) {
-            return Err(invalid());
-        }
         let url =
-            NSURL::URLWithString(&NSString::from_str(request.url.as_str())).ok_or_else(invalid)?;
+            NSURL::URLWithString(&NSString::from_str(request.url.as_str())).ok_or_else(|| {
+                HttpError::Host {
+                    detail: format!("NSURL reads no address in {:?}", request.url),
+                }
+            })?;
         let native = NSMutableURLRequest::requestWithURL(&url);
         native.setHTTPMethod(&NSString::from_str(request.method.as_str()));
-        native.setTimeoutInterval(IDLE_TIMEOUT_SECS);
+        native.setTimeoutInterval(SYSTEM_TIMEOUT_SECS);
         for (name, value) in request.headers.iter() {
-            // A header value is a byte string: one character per byte.
-            let value: String = value.as_bytes().iter().copied().map(char::from).collect();
             native.addValue_forHTTPHeaderField(
-                &NSString::from_str(&value),
+                &NSString::from_str(&header_text::of_value(value)),
                 &NSString::from_str(name.as_str()),
             );
         }
         if !request.body.is_empty() {
-            native.setHTTPBody(Some(&NSData::with_bytes(&request.body)));
+            native.setHTTPBody(Some(&NSData::with_bytes(request.body.as_bytes())));
         }
         let task = self.session.dataTaskWithRequest(&native);
-        let transfer = Arc::new(Transfer::new(request.url.clone()));
+        let transfer = Arc::new(Transfer::default());
         let id = task.taskIdentifier();
         self.delegate
             .ivars()
@@ -171,13 +179,17 @@ impl Connection for SessionConnection {
         })
     }
 
-    fn send(&mut self) -> Result<Head, HttpError> {
+    fn send(&mut self, upload: &dyn Fn(Upload)) -> Result<Head, HttpError> {
         self.task.resume();
-        self.transfer.await_head()
+        self.transfer.await_head(upload)
     }
 
     fn read(&mut self) -> Result<Option<Vec<u8>>, HttpError> {
         self.transfer.await_chunk(|| self.task.resume())
+    }
+
+    fn multiplexes(&self) -> bool {
+        self.transfer.is_multiplexed()
     }
 }
 
@@ -233,8 +245,70 @@ define_class!(
     // SAFETY: no method of the protocol is implemented.
     unsafe impl NSURLSessionDelegate for SessionDelegate {}
 
-    // SAFETY: the method matches the protocol's declaration.
+    // SAFETY: the methods match the protocol's declarations.
     unsafe impl NSURLSessionTaskDelegate for SessionDelegate {
+        /// A redirect is answered as it came, not followed:
+        /// [`HttpRequest::follow`] decides, alike on every host.
+        #[unsafe(method(URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:))]
+        fn will_redirect(
+            &self,
+            _session: &NSURLSession,
+            _task: &NSURLSessionTask,
+            _response: &NSHTTPURLResponse,
+            _request: &NSURLRequest,
+            completion_handler: &block2::DynBlock<dyn Fn(*mut NSURLRequest)>,
+        ) {
+            os_entry(
+                "URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:",
+                (),
+                AfterPanic::Answer(|()| ()),
+                || completion_handler.call((std::ptr::null_mut(),)),
+            );
+        }
+
+        #[unsafe(method(URLSession:task:didSendBodyData:totalBytesSent:totalBytesExpectedToSend:))]
+        fn did_send_body(
+            &self,
+            _session: &NSURLSession,
+            task: &NSURLSessionTask,
+            _sent: i64,
+            total_sent: i64,
+            expected: i64,
+        ) {
+            os_entry(
+                "URLSession:task:didSendBodyData:totalBytesSent:totalBytesExpectedToSend:",
+                (),
+                AfterPanic::Answer(|()| ()),
+                || {
+                    if let Some(transfer) = self.ivars().get(task) {
+                        transfer.uploaded(total_sent, expected);
+                    }
+                },
+            );
+        }
+
+        /// Came before the task's end in every run seen (macOS 27); Apple
+        /// documents no order, and what it tells after the end is too late
+        /// for how the end is read ([`Reached`]).
+        #[unsafe(method(URLSession:task:didFinishCollectingMetrics:))]
+        fn did_collect_metrics(
+            &self,
+            _session: &NSURLSession,
+            task: &NSURLSessionTask,
+            metrics: &NSURLSessionTaskMetrics,
+        ) {
+            os_entry(
+                "URLSession:task:didFinishCollectingMetrics:",
+                (),
+                AfterPanic::Answer(|()| ()),
+                || {
+                    if let Some(transfer) = self.ivars().get(task) {
+                        transfer.measured(|| measured(metrics));
+                    }
+                },
+            );
+        }
+
         #[unsafe(method(URLSession:task:didCompleteWithError:))]
         fn did_complete(
             &self,
@@ -250,9 +324,7 @@ define_class!(
                     let Some(transfer) = self.ivars().get(task) else {
                         return;
                     };
-                    transfer.completed(|headed| {
-                        error.map(|error| failure(error, headed, transfer.url()))
-                    });
+                    transfer.completed(|reached| error.map(|error| failure(error, reached)));
                 },
             );
         }
@@ -346,37 +418,65 @@ fn head(response: &NSURLResponse) -> Result<Head, HttpError> {
         ) else {
             return Err(protocol("a header is not a string"));
         };
-        let name = HeaderName::try_new(&name.to_string()).map_err(protocol)?;
-        let value = HeaderValue::try_new(value.to_string()).map_err(protocol)?;
-        headers.append(name, value);
+        header_text::append(&mut headers, &name.to_string(), &value.to_string())?;
     }
     Ok(Head { status, headers })
 }
 
-/// The [`HttpError`] an `NSError` stands for: by its code in
-/// `NSURLErrorDomain`, else by whether the head had arrived.
-fn failure(error: &NSError, headed: bool, url: &str) -> HttpError {
+/// What the last exchange `metrics` tell of says: whether it ran over HTTP/2
+/// or HTTP/3, whose connections carry many, and whether any byte of its
+/// response arrived.
+fn measured(metrics: &NSURLSessionTaskMetrics) -> Measured {
+    let Some(last) = metrics.transactionMetrics().lastObject() else {
+        return Measured::default();
+    };
+    let multiplexed = last.networkProtocolName().is_some_and(|name| {
+        let name = name.to_string();
+        name.starts_with("h2") || name.starts_with("h3")
+    });
+    // `responseStartDate` is when the response's first byte arrived, and
+    // comes with the metrics themselves (macOS 10.12, iOS 10).
+    // `countOfResponseHeaderBytesReceived` would tell the same only from
+    // macOS 10.15, and FLUI runs on x86_64 macOS from 10.13
+    // (`version::floor`), where reading it raises an exception no Rust code
+    // catches.
+    let reached = if last.responseStartDate().is_some() {
+        Reached::Response
+    } else {
+        Reached::Nothing
+    };
+    Measured {
+        multiplexed,
+        reached,
+    }
+}
+
+/// The [`HttpError`] an `NSError` stands for, for a task that got as far as
+/// `reached`: by its code in `NSURLErrorDomain`, else a failed connection.
+fn failure(error: &NSError, reached: Reached) -> HttpError {
     let detail = error.localizedDescription().to_string();
-    let url_error = error.domain().to_string() == "NSURLErrorDomain";
+    if error.domain().to_string() != "NSURLErrorDomain" {
+        return HttpError::Connect { detail };
+    }
     match error.code() {
         // NSURLErrorTimedOut
-        -1001 if url_error => HttpError::Timeout,
+        -1001 => HttpError::Timeout,
         // NSURLErrorCancelled: only this client cancels its tasks.
-        -999 if url_error => HttpError::Cancelled,
-        // NSURLErrorBadURL, NSURLErrorUnsupportedURL
-        -1000 | -1002 if url_error => HttpError::InvalidUrl {
-            url: url.to_owned(),
-        },
-        // Cannot find or connect to the host, the connection was lost, no
-        // network, DNS, roaming or data not allowed.
-        -1003 | -1004 | -1005 | -1006 | -1009 | -1018 | -1019 | -1020 if url_error => {
-            HttpError::Connect { detail }
-        }
+        -999 => HttpError::Cancelled,
+        // The server's response is bad, its body does not decode, or it does
+        // not parse.
+        -1011 | -1017..=-1015 => HttpError::Protocol { detail },
+        // NSURLErrorNetworkConnectionLost once a byte of the response
+        // arrived: the connection ended inside the response, which the
+        // contract calls a broken response.
+        -1005 if reached == Reached::Response => HttpError::Protocol { detail },
         // The secure connection failed, a server certificate is bad,
         // untrusted, expired or not yet valid, or a client certificate was
         // refused or required.
-        -1206..=-1200 if url_error => HttpError::Tls { detail },
-        _ if headed => HttpError::Protocol { detail },
+        -1206..=-1200 => HttpError::Tls { detail },
+        // Cannot find or connect to the host, the connection was lost before
+        // an answer, no network, DNS, roaming or data not allowed, and what
+        // names nothing more.
         _ => HttpError::Connect { detail },
     }
 }
@@ -384,5 +484,39 @@ fn failure(error: &NSError, headed: bool, url: &str) -> HttpError {
 fn protocol(error: impl std::fmt::Display) -> HttpError {
     HttpError::Protocol {
         detail: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_platform::http::HttpError;
+    use objc2_foundation::{NSError, NSString};
+
+    use super::{Reached, failure};
+
+    fn url_error(code: isize) -> objc2::rc::Retained<NSError> {
+        NSError::new(code, &NSString::from_str("NSURLErrorDomain"))
+    }
+
+    /// `NSURLErrorNetworkConnectionLost` is a broken response once a byte of
+    /// the response arrived, and a failed connection before it.
+    #[test]
+    fn a_connection_lost_inside_the_response_breaks_it() {
+        let lost = url_error(-1005);
+        assert!(matches!(
+            failure(&lost, Reached::Response),
+            HttpError::Protocol { .. }
+        ));
+        assert!(matches!(
+            failure(&lost, Reached::Nothing),
+            HttpError::Connect { .. }
+        ));
+        // The network going away mid-response (NSURLErrorNotConnectedToInternet)
+        // stays a failed connection: only a connection that ended is read by
+        // how far the response got.
+        assert!(matches!(
+            failure(&url_error(-1009), Reached::Response),
+            HttpError::Connect { .. }
+        ));
     }
 }

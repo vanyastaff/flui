@@ -1,0 +1,40 @@
+# The render pipeline
+
+For `flui-rendering`, `flui-objects`, `flui-layer`, `flui-painting`, `flui-engine` and the shaders.
+[rust](rust.md) applies too; [`AGENTS.md`](../../AGENTS.md) says what "Rules a reader holds" are.
+
+## Before the change
+
+A pull request here says in its body which it is: it closes an item of
+[gaps](../gaps.md#accepted-adr-sections-not-built-yet), fixes a defect, restructures inside the
+accepted decisions and names the targets it holds, or makes a decision and carries its ADR. A change
+that needs a decision no accepted ADR makes does not land ahead of that ADR.
+
+## Current forms
+
+| Need | Use | Not |
+|------|-----|-----|
+| A render object that lays its one child out in its own constraints, at its origin, and its view | a `#[derive(RenderConfig)]` struct whose `Render::Children` is `Through`, and a `ConfiguredView` (ADR-0521; `RenderOpacity` and `Opacity`) | a `RenderBox` or a `RenderSliver` with setters that answer an impact, or a twin for the other protocol; [the wrappers left](../gaps.md#accepted-adr-sections-not-built-yet) move by ADR-0521 §8 |
+
+## Rules a reader holds
+
+- **Bounds agree with what is drawn.** Damage, cull and ink bounds are checked against the drawing
+  under a rotation and a non-uniform scale, with a stroke's joins and a filter's spread, not only
+  axis-aligned.
+- **A fast route gives the general route's answer:** the same pixels, geometry and events for every
+  input it accepts, and a test compares the two.
+- **A resource is charged once and released once,** and a cache does not evict an entry the current
+  frame still uses. What a device rebuild invalidates is cleared with it.
+- **Shapes and filters are tested off the easy case:** four different elliptical corner radii, zero
+  and negative ones included; a filter with an asymmetric 2D four-channel input, its output alpha
+  clamped to `0.0..=1.0`. A changed `#[repr(C)]` GPU struct has a `const` assertion on its
+  `size_of`.
+- **A WGSL derivative** (`dpdx`, `dpdy`, `fwidth`, an implicit-LOD `textureSample`) is taken in uniform
+  control flow, before the first branch on a per-fragment value. A branch on a uniform value above one
+  carries `// wgsl-uniformity: uniform` and why. Native naga accepts a shader that breaks this; Tint,
+  in every browser, refuses it.
+- **Layout answers from the real value:** no geometry from a stand-in (ADR-0054), and intrinsics,
+  baselines and hit-testing are implemented, not left at their defaults. `SliverGeometry` comes from
+  `new` or `with_extents` and the `with_*` builders; a field assigned afterwards leaves the derived
+  ones stale.
+- **One `wgpu::Instance`** creates both the adapter and its surface.

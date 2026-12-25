@@ -7,22 +7,19 @@
 //! order costs one Rust stack frame per level, and a stack overflow in Rust is
 //! a process abort rather than a recoverable panic: a deep composited chain,
 //! which `flui-layer`'s own diagnostic walkers already treat as ordinary
-//! (`testing/inspect.rs` walks 10 000 levels on a 64 KiB stack), would take
+//! (`a_deep_layer_chain_snapshots_without_recursion` walks 30 000 levels), would take
 //! the render path down with it.
 //!
 //! A version is walked as the tree `SceneVersion::flatten` would build from
 //! it: each node an offset at its placement, each effect entry its layer over
 //! the entries under it, each chunk its recording, each slot the child node
-//! where it stands. A partial frame passes its damage, and a slot whose
-//! subtree or a chunk whose bounds cannot reach it is skipped
-//! ([`SceneVersion::subtree_cull`]). A run of chunks under one parent, the
-//! boundary itself or one effect, is skipped a block of them at a time
-//! ([`SubtreeCull::chunks_missed`]), so the walk tests on the order of the
-//! logarithm of such a run per chunk it enters rather than every chunk of
-//! it; chunks that each sit under an effect of their own share no block and
-//! are still tested one by one.
+//! where it stands. A partial frame passes its damage, and an entry nothing of
+//! which can reach it is stepped over: a chunk, a slot with its child's
+//! subtree, and an effect with everything under it. Many siblings are stepped
+//! over a block at a time, so the walk tests on the order of the logarithm of
+//! their number per one it enters ([`SubtreeCull::missed`]).
 //!
-//! [`SubtreeCull::chunks_missed`]: flui_layer::SubtreeCull::chunks_missed
+//! [`SubtreeCull::missed`]: flui_layer::SubtreeCull::missed
 //!
 //! The explicit stack owns traversal order; `record_scene` is the shared
 //! window/capture recorder. Shader masks and backdrops lower into ordered IR;
@@ -30,9 +27,12 @@
 //! until exit. GPU replay chooses each effect's active attachment after
 //! recording.
 
+use std::ops::ControlFlow;
+
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::{
-    Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion, TransformLayer,
+    Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion, SubtreeCull,
+    TransformLayer,
 };
 use smallvec::SmallVec;
 
@@ -98,36 +98,18 @@ pub(crate) trait SceneVisitor {
     fn exit(&mut self, site: Site<'_>, item: &Item<'_>);
 }
 
-/// An effect entry a node's walk has opened: whether its `enter` descended,
-/// so its exit runs and the entries under it are visited.
-#[derive(Clone, Copy)]
-struct Open {
-    entry: EntryIndex,
-    entered: bool,
-}
+pub(crate) use crate::painter::walk_scratch::WalkScratch;
+use crate::painter::walk_scratch::WalkVisit as Visit;
 
-/// One frame of the explicit version walk stack.
-enum Visit {
-    /// A node, entered at its placement.
-    Node(SceneNodeId),
-    /// The rest of a node's entries from `next`, under the effects `open`.
-    Entries {
-        node: SceneNodeId,
-        next: usize,
-        open: SmallVec<[Open; 8]>,
-    },
-    /// A node's exit, after its entries.
-    Leave(SceneNodeId),
-}
-
-/// Walk only the chunks of `version` reachable within `bounds`, sharing a
-/// single [`flui_layer::SubtreeCull`] between traversal and `on_chunk`.
-pub(crate) fn walk_chunks_in_bounds(
-    version: &SceneVersion,
-    bounds: Rect<f64>,
-    mut on_chunk: impl FnMut(EntryAddress, &flui_layer::Chunk, &mut flui_layer::SubtreeCull<'_>),
-) {
-    let mut cull = version.subtree_cull(bounds);
+/// Walk only the chunks of `version` that `cull`, a cull of it, does not skip, in
+/// paint order, until `on_chunk` breaks.
+pub(crate) fn walk_culled_chunks<'v, F>(
+    version: &'v SceneVersion,
+    mut cull: SubtreeCull<'v>,
+    mut on_chunk: F,
+) where
+    F: FnMut(EntryAddress, &flui_layer::Chunk, &mut SubtreeCull<'v>) -> ControlFlow<()>,
+{
     let mut stack: SmallVec<[(SceneNodeId, usize); 16]> = SmallVec::new();
     stack.push((version.root(), 0));
     while let Some((id, mut position)) = stack.pop() {
@@ -136,27 +118,21 @@ pub(crate) fn walk_chunks_in_bounds(
         };
         let entries = node.content().entries();
         while let Some(entry) = entries.get(position) {
-            let index = EntryIndex::try_from(position)
-                .expect("BUG: a boundary's entries are indexed by u32");
-            let at = EntryAddress {
-                node: id,
-                entry: index,
-            };
+            let at = address(id, position);
+            let missed = cull.missed(at);
+            if missed > 0 {
+                position += missed;
+                continue;
+            }
             position += 1;
             match entry {
                 Entry::Effect { .. } => {}
                 Entry::Chunk { chunk, .. } => {
-                    let missed = cull.chunks_missed(at);
-                    if missed > 0 {
-                        position = index.get() + missed;
-                        continue;
+                    if on_chunk(at, chunk, &mut cull).is_break() {
+                        return;
                     }
-                    on_chunk(at, chunk, &mut cull);
                 }
                 Entry::Slot { node: child, .. } => {
-                    if !cull.meets(*child) {
-                        continue;
-                    }
                     stack.push((id, position));
                     stack.push((*child, 0));
                     break;
@@ -166,20 +142,44 @@ pub(crate) fn walk_chunks_in_bounds(
     }
 }
 
+/// Where the entry at `position` of `node` stands.
+fn address(node: SceneNodeId, position: usize) -> EntryAddress {
+    EntryAddress {
+        node,
+        entry: EntryIndex::try_from(position)
+            .expect("BUG: a boundary's entries are indexed by u32"),
+    }
+}
+
 /// Walk `version` from its root, visiting what `flatten` would build in the
-/// same order, without building it. A slot's subtree or a chunk that cannot
-/// reach `cull` is skipped, a run of chunks that cannot a block at a time.
+/// same order, without building it. What cannot reach `cull` is stepped over,
+/// an effect with its scope and many siblings a block at a time.
 /// Answers how many reaches it tested against the cull.
 ///
 /// Termination: a version's slots form a tree (`SceneOwner::apply` refuses a
 /// cycle and a second parent), so every node is entered at most once.
+#[cfg(test)]
 pub(crate) fn walk_scene<V: SceneVisitor>(
     version: &SceneVersion,
     cull: Option<Rect<f64>>,
     visitor: &mut V,
 ) -> u64 {
-    let mut cull = cull.map(|rect| version.subtree_cull(rect));
-    let mut stack: SmallVec<[Visit; 16]> = SmallVec::new();
+    let mut scratch = WalkScratch::default();
+    walk_scene_with_scratch(version, cull, &mut scratch, visitor)
+}
+
+/// As `walk_scene`, reusing `scratch`'s cull path and traversal stack across
+/// frames so a warm walk of any depth allocates nothing (ADR-0463 §6).
+pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
+    version: &SceneVersion,
+    cull: Option<Rect<f64>>,
+    scratch: &mut WalkScratch,
+    visitor: &mut V,
+) -> u64 {
+    let mut cull =
+        cull.map(|rect| version.subtree_cull_with(rect, std::mem::take(&mut scratch.cull)));
+    let stack = &mut scratch.stack;
+    stack.clear();
     stack.push(Visit::Node(version.root()));
     while let Some(visit) = stack.pop() {
         match visit {
@@ -217,63 +217,45 @@ pub(crate) fn walk_scene<V: SceneVisitor>(
                 let mut position = next;
                 let mut descended = false;
                 while let Some(entry) = entries.get(position) {
-                    let index = EntryIndex::try_from(position)
-                        .expect("BUG: a boundary's entries are indexed by u32");
-                    let at = EntryAddress {
-                        node: id,
-                        entry: index,
-                    };
+                    let at = address(id, position);
                     // The entries are in paint order and an effect's scope is
                     // contiguous: an entry whose parent is not the innermost
                     // open effect closes the effects above its parent.
                     close_until(version, id, &mut open, entry.parent(), visitor);
-                    position += 1;
-                    if open.last().is_some_and(|top| !top.entered) {
-                        if matches!(entry, Entry::Effect { .. }) {
-                            open.push(Open {
-                                entry: index,
-                                entered: false,
-                            });
+                    // What cannot land in the damage is stepped over whole, an
+                    // effect with its scope, up to a sibling that can or the
+                    // end of the parent: no effect opens or closes among it.
+                    if let Some(cull) = cull.as_mut() {
+                        let missed = cull.missed(at);
+                        if missed > 0 {
+                            position += missed;
+                            continue;
                         }
-                        continue;
                     }
                     match entry {
                         Entry::Effect { .. } => {
                             let layer = content
-                                .effect_layer(index)
+                                .effect_layer(at.entry)
                                 .expect("BUG: a boundary's effect entry holds its layer");
-                            let entered = visitor
-                                .enter(Site::Entry(version, at), &Item::Layer(layer))
-                                == Step::Descend;
-                            open.push(Open {
-                                entry: index,
-                                entered,
-                            });
+                            match visitor.enter(Site::Entry(version, at), &Item::Layer(layer)) {
+                                Step::Descend => {
+                                    open.push(at.entry);
+                                    position += 1;
+                                }
+                                Step::SkipSubtree => position = content.scope_end(position),
+                            }
                         }
                         Entry::Chunk { chunk, .. } => {
-                            // A run of chunks the cull cannot land in the
-                            // damage, this one first, is skipped whole: they
-                            // share this one's parent, so no effect opens or
-                            // closes among them.
-                            if let Some(cull) = cull.as_mut() {
-                                let missed = cull.chunks_missed(at);
-                                if missed > 0 {
-                                    position = index.get() + missed;
-                                    continue;
-                                }
-                            }
+                            position += 1;
                             let item = Item::Chunk(chunk);
                             if visitor.enter(Site::Entry(version, at), &item) == Step::Descend {
                                 visitor.exit(Site::Entry(version, at), &item);
                             }
                         }
                         Entry::Slot { node: child, .. } => {
-                            if cull.as_mut().is_some_and(|cull| !cull.meets(*child)) {
-                                continue;
-                            }
                             stack.push(Visit::Entries {
                                 node: id,
-                                next: position,
+                                next: position + 1,
                                 open: std::mem::take(&mut open),
                             });
                             stack.push(Visit::Node(*child));
@@ -288,114 +270,269 @@ pub(crate) fn walk_scene<V: SceneVisitor>(
             }
         }
     }
-    cull.map_or(0, |cull| cull.reaches_tested())
+    match cull {
+        Some(cull) => {
+            let tested = cull.reaches_tested();
+            scratch.cull = cull.into_scratch();
+            tested
+        }
+        None => 0,
+    }
 }
 
 /// Exits the open effects of `node` above `parent`, innermost first.
 fn close_until<V: SceneVisitor>(
     version: &SceneVersion,
     node: SceneNodeId,
-    open: &mut SmallVec<[Open; 8]>,
+    open: &mut SmallVec<[EntryIndex; 8]>,
     parent: Option<EntryIndex>,
     visitor: &mut V,
 ) {
-    while let Some(&top) = open.last()
-        && Some(top.entry) != parent
+    while let Some(&entry) = open.last()
+        && Some(entry) != parent
     {
         open.pop();
-        if !top.entered {
-            continue;
-        }
         let layer = version
             .node(node)
-            .and_then(|held| held.content().effect_layer(top.entry))
+            .and_then(|held| held.content().effect_layer(entry))
             .expect("BUG: an entered effect's node and layer outlive its scope");
-        let at = EntryAddress {
-            node,
-            entry: top.entry,
-        };
+        let at = EntryAddress { node, entry };
         visitor.exit(Site::Entry(version, at), &Item::Layer(layer));
     }
 }
 
 /// Record every consumer through the same layer semantics; GPU effects remain
-/// ordered IR. A partial frame passes its damage as `cull`; `reads` says
-/// whether a chunk may replay its kept recording. Answers what the
-/// walk and the recording did.
+/// ordered IR. A partial frame passes its damage as `cull`, and a full frame
+/// is culled by the surface: a node nothing of which lands on it is not
+/// entered. `reads` says whether a chunk may replay its kept recording.
+/// Answers what the walk and the recording did.
+///
+/// A display list or an effect layer whose recording meets a fault of its own
+/// is left out inside its [`ChunkScope`] and counted in the answer
+/// (ADR-0463); every other error is the frame's.
+///
+/// [`ChunkScope`]: crate::painter::ChunkScope
 pub(crate) fn record_scene(
     scene: &SceneVersion,
     cull: Option<Rect<f64>>,
     reads: crate::record::cache::CachePolicy,
     backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
-) -> crate::Result<crate::frame::protocol::RasterCounters> {
+) -> crate::Result<flui_foundation::RasterCounters> {
+    let mut left_out = LeftOutTally::default();
+    let mut counters = record_pass(scene, cull, reads, backend, &mut left_out)?;
+    left_out.write_into(&mut counters);
+    Ok(counters)
+}
+
+/// The display lists and effect layers one frame left out, over every
+/// region pass of it: each counted once however many passes reach it, and
+/// the first's region the union of what each pass left out of it.
+#[derive(Default)]
+pub(crate) struct LeftOutTally {
+    sites: rustc_hash::FxHashSet<EntryAddress>,
+    count: u64,
+    first: Option<(Option<EntryAddress>, flui_foundation::LeftOut)>,
+}
+
+impl LeftOutTally {
+    /// Notes the list or layer at `site` left out for `kind`; `bounds`
+    /// answers where, in the frame's device pixels, this pass left it out.
+    fn note(
+        &mut self,
+        site: Option<EntryAddress>,
+        kind: flui_foundation::LayerFault,
+        bounds: impl FnOnce() -> Rect<i32>,
+    ) {
+        // A site no pass left out before counts; a node's own site has no
+        // address and counts each time.
+        if site.is_none_or(|at| self.sites.insert(at)) {
+            self.count = self.count.saturating_add(1);
+        }
+        match &mut self.first {
+            None => self.first = Some((site, flui_foundation::LeftOut::new(kind, bounds()))),
+            Some((first, left_out)) if site.is_some() && *first == site => {
+                left_out.bounds = union_of_pixels(left_out.bounds, bounds());
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Sets the frame's count and first region on `counters`.
+    pub(crate) fn write_into(self, counters: &mut flui_foundation::RasterCounters) {
+        counters.chunks_left_out = self.count;
+        counters.first_left_out = self.first.map(|(_, left_out)| left_out);
+    }
+}
+
+/// The smallest rect of whole pixels holding both; one that holds no pixel
+/// adds none.
+fn union_of_pixels(a: Rect<i32>, b: Rect<i32>) -> Rect<i32> {
+    let holds_none = |rect: &Rect<i32>| rect.right() <= rect.left() || rect.bottom() <= rect.top();
+    if holds_none(&b) {
+        return a;
+    }
+    if holds_none(&a) {
+        return b;
+    }
+    Rect::from_min_max(
+        flui_foundation::geometry::Point::new(a.left().min(b.left()), a.top().min(b.top())),
+        flui_foundation::geometry::Point::new(a.right().max(b.right()), a.bottom().max(b.bottom())),
+    )
+}
+
+/// One pass of [`record_scene`], culled by `cull`: what it left out goes to
+/// `left_out`, which the frame's passes share, and not to its answer.
+pub(crate) fn record_pass(
+    scene: &SceneVersion,
+    cull: Option<Rect<f64>>,
+    reads: crate::record::cache::CachePolicy,
+    backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
+    left_out: &mut LeftOutTally,
+) -> crate::Result<flui_foundation::RasterCounters> {
+    use crate::record::fault::{ErrorScope, error_scope};
+
     struct Recorder<'a, 'b> {
         backend: &'a mut crate::layers::dispatcher::LayerDispatcher<'b>,
         error: Option<crate::Error>,
-        followers: Vec<EntryAddress>,
-        counters: crate::frame::protocol::RasterCounters,
+        counters: flui_foundation::RasterCounters,
         reads: crate::record::cache::CachePolicy,
+        left_out: &'a mut LeftOutTally,
     }
     impl Recorder<'_, '_> {
+        /// Notes the list or layer at `site` left out for `fault`, `local`
+        /// its bounds where the painter stands now. When an unregistered
+        /// external texture caused the fault, records its bounds on the
+        /// registry so registering that id owes them to the slot's damage
+        /// tracker (ADR-0463 §3).
+        fn leave_out(
+            &mut self,
+            site: Site<'_>,
+            fault: crate::record::budget::ScopeFault,
+            local: Option<Rect<f64>>,
+        ) {
+            let bounds = self.backend.painter().left_out_bounds(local);
+            if let Some(texture_id) = fault.missing_texture {
+                self.backend
+                    .painter_mut()
+                    .note_missing_texture(texture_id, bounds);
+            }
+            self.left_out.note(site.key(), fault.kind, || bounds);
+        }
+
+        /// Takes an error an effect's entry returned: refused inside the
+        /// entry's scope when it is the layer's own, the frame's otherwise.
+        fn refuse(&mut self, scope: &mut crate::painter::ChunkScope, error: crate::Error) {
+            match error_scope(&error) {
+                ErrorScope::Layer(kind) => scope.refuse(kind),
+                ErrorScope::Frame => {
+                    self.error.get_or_insert(error);
+                }
+            }
+        }
+
         fn enter_layer(&mut self, site: Site<'_>, layer: &Layer) -> Step {
             match layer {
-                Layer::Follower(_) => {
-                    let (Some(transform), Some(key)) = (site.follower_transform(), site.key())
-                    else {
-                        return Step::SkipSubtree;
+                Layer::MeshSurface(layer) => {
+                    return if self.backend.painter_mut().begin_mesh_surface(layer) {
+                        Step::Descend
+                    } else {
+                        Step::SkipSubtree
                     };
-                    self.backend
-                        .push_transform(&TransformLayer::at_rest(transform));
-                    self.followers.push(key);
+                }
+                Layer::Picture(picture) => {
+                    let scope = self.backend.painter_mut().begin_list();
+                    crate::layers::routing::dispatch_commands(picture.picture(), self.backend);
+                    match scope.finish(self.backend.painter_mut(), None) {
+                        None => self
+                            .backend
+                            .painter_mut()
+                            .note_recorded_chunk(picture.picture().bounds()),
+                        Some(kind) => self.leave_out(site, kind, picture.picture().bounds()),
+                    }
+                    return Step::Descend;
+                }
+                _ => {}
+            }
+            // An effect whose own input is refused opens nothing: its entry
+            // records inside a scope that takes back whatever it began.
+            let mut scope = self.backend.painter_mut().begin_effect_entry();
+            let mut local = None;
+            let mut kernels = None;
+            let step = match layer {
+                Layer::Follower(_) => match (site.follower_transform(), site.key()) {
+                    (Some(transform), Some(at)) => {
+                        self.backend
+                            .push_follower(at, &TransformLayer::at_rest(transform));
+                        Step::Descend
+                    }
+                    _ => Step::SkipSubtree,
+                },
+                Layer::ImageFilter(layer) => {
+                    kernels = self.backend.enter_image_filter(layer);
+                    Step::Descend
                 }
                 Layer::BackdropFilter(layer) => {
-                    if let Err(error) = self.backend.painter_mut().record_backdrop_filter(
+                    local = Some(layer.bounds());
+                    let filter = layer.filter_at(self.backend.painter_mut().track_time());
+                    match self.backend.painter_mut().record_backdrop_filter(
                         layer.bounds(),
-                        layer.filter(),
+                        &filter,
                         layer.blend_mode(),
                         layer.group(),
                     ) {
-                        self.error = Some(error);
-                        return Step::SkipSubtree;
+                        Ok(drawn) => {
+                            kernels = drawn;
+                            Step::Descend
+                        }
+                        Err(error) => {
+                            self.refuse(&mut scope, error);
+                            Step::SkipSubtree
+                        }
                     }
                 }
                 Layer::ShaderMask(layer) => {
+                    local = Some(layer.bounds());
                     match self
                         .backend
                         .painter_mut()
                         .begin_shader_mask(layer.bounds(), layer.shader())
                     {
-                        Ok(true) => {}
-                        Ok(false) => return Step::SkipSubtree,
+                        Ok(true) => Step::Descend,
+                        Ok(false) => Step::SkipSubtree,
                         Err(error) => {
-                            self.error = Some(error);
-                            return Step::SkipSubtree;
+                            self.refuse(&mut scope, error);
+                            Step::SkipSubtree
                         }
                     }
                 }
-                Layer::MeshSurface(layer) => {
-                    if !self.backend.painter_mut().begin_mesh_surface(layer) {
-                        return Step::SkipSubtree;
-                    }
+                _ => {
+                    self.backend.enter_layer(layer);
+                    Step::Descend
                 }
-                _ => self.backend.enter_layer(layer),
+            };
+            if let Some(kind) = scope.finish(self.backend.painter_mut(), None) {
+                self.leave_out(site, kind, local);
+                return Step::SkipSubtree;
             }
-            Step::Descend
+            if let (Some(at), Some(kernels)) = (site.key(), kernels) {
+                self.backend.painter_mut().note_kernels(at, kernels);
+            }
+            step
         }
 
         fn exit_layer(&mut self, site: Site<'_>, layer: &Layer) {
             match layer {
                 Layer::Follower(_) => {
-                    if site.key().is_some() && self.followers.last() == site.key().as_ref() {
-                        self.followers.pop();
-                        self.backend.pop_transform();
+                    if let Some(at) = site.key() {
+                        self.backend.pop_follower(at);
                     }
                 }
                 Layer::ShaderMask(layer) => {
-                    if let Err(error) = self
-                        .backend
-                        .painter_mut()
-                        .end_shader_mask(layer.shader(), layer.blend_mode())
-                        && self.error.is_none()
+                    if let Err(error) = self.backend.painter_mut().end_shader_mask(
+                        layer.bounds(),
+                        layer.shader(),
+                        layer.blend_mode(),
+                    ) && self.error.is_none()
                     {
                         self.error = Some(error);
                     }
@@ -437,28 +574,35 @@ pub(crate) fn record_scene(
                             self.counters.recording_cache_hits =
                                 self.counters.recording_cache_hits.saturating_add(1);
                         }
-                        ChunkStart::Record(entry) => {
-                            self.counters.chunks_recorded =
-                                self.counters.chunks_recorded.saturating_add(1);
+                        ChunkStart::Record(scope) => {
                             crate::layers::routing::dispatch_commands(
                                 chunk.commands(),
                                 self.backend,
                             );
-                            if let Some(entry) = entry {
-                                let origin = match site {
-                                    Site::Entry(version, at) => version.node(at.node).map(|node| {
-                                        crate::record::cache::ChunkOrigin {
-                                            slot: crate::record::cache::ChunkSlot {
-                                                node: at.node,
-                                                owner: chunk.owner(),
-                                                ordinal: chunk.ordinal(),
-                                            },
-                                            content: node.content(),
-                                        }
-                                    }),
-                                    Site::Node(..) => None,
-                                };
-                                self.backend.painter_mut().end_chunk(&entry, origin);
+                            let origin = match site {
+                                Site::Entry(version, at) => version.node(at.node).map(|node| {
+                                    crate::record::cache::ChunkOrigin {
+                                        slot: crate::record::cache::ChunkSlot {
+                                            node: at.node,
+                                            owner: chunk.owner(),
+                                            ordinal: chunk.ordinal(),
+                                        },
+                                        content: node.content(),
+                                    }
+                                }),
+                                Site::Node(..) => None,
+                            };
+                            match scope.finish(self.backend.painter_mut(), origin) {
+                                None => {
+                                    self.counters.chunks_recorded =
+                                        self.counters.chunks_recorded.saturating_add(1);
+                                    self.backend
+                                        .painter_mut()
+                                        .note_recorded_chunk(chunk.commands().bounds());
+                                }
+                                Some(kind) => {
+                                    self.leave_out(site, kind, chunk.commands().bounds());
+                                }
                             }
                         }
                     }
@@ -496,21 +640,40 @@ pub(crate) fn record_scene(
         }
     }
     backend.painter_mut().evict_retired_scene_nodes(scene);
+    backend.painter_mut().forget_gone_filters(scene);
     backend.painter_mut().end_mesh_surfaces();
+    let cull = cull.unwrap_or_else(|| backend.painter().viewport_bounds());
     let surfaces = MeshSurfaceScope(backend);
+    let mut scratch = surfaces.0.painter_mut().take_walk_scratch();
     let mut recorder = Recorder {
         backend: &mut *surfaces.0,
         error: None,
-        followers: Vec::new(),
-        counters: crate::frame::protocol::RasterCounters::default(),
+        counters: flui_foundation::RasterCounters::default(),
         reads,
+        left_out,
     };
-    let cull_tests = walk_scene(scene, cull, &mut recorder);
-    if let Some(error) = recorder.error {
+    let cull_tests = walk_scene_with_scratch(scene, Some(cull), &mut scratch, &mut recorder);
+    let error = recorder.error;
+    let mut counters = recorder.counters;
+    surfaces.0.painter_mut().restore_walk_scratch(scratch);
+    if let Some(error) = error {
         return Err(error);
     }
-    recorder.counters.cull_tests = cull_tests;
-    Ok(recorder.counters)
+    counters.cull_tests = cull_tests;
+    Ok(counters)
+}
+
+/// Warns once for a frame that left anything out, with the count and the
+/// first region (ADR-0463 §4); a frame that left nothing out says nothing.
+pub(crate) fn report_left_out(counters: &flui_foundation::RasterCounters) {
+    if counters.chunks_left_out != 0 {
+        tracing::warn!(
+            event = "frame_left_out",
+            left_out = counters.chunks_left_out,
+            first = ?counters.first_left_out,
+            "the frame left out display lists or effect layers that faulted; the rest drew"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -559,9 +722,9 @@ mod tests {
     /// The property the module exists for: a deep chain walks on a small
     /// stack, because the walk allocates its work on the heap.
     ///
-    /// Same depth and stack budget as `flui-layer`'s own diagnostic-walker
-    /// test (`testing/inspect.rs::walkers_survive_a_deep_chain_on_a_small_stack`),
-    /// so the two walkers are held to one standard.
+    /// `flui-layer`'s diagnostic walkers are held to the same standard, at a
+    /// greater depth, by `a_deep_layer_chain_snapshots_without_recursion`
+    /// (`flui-layer/tests/inspect.rs`).
     #[test]
     fn a_deep_chain_survives_a_small_stack() {
         const DEPTH: usize = 10_000;
@@ -973,7 +1136,9 @@ mod tests {
         let mut content = BoundaryContent::builder();
         content.push_effect(
             Effect::from(ImageFilterLayer::new(
-                flui_painting::paint::ImageFilter::blur(4.0),
+                flui_painting::paint::ImageFilter::blur(flui_painting::paint::FilterLength::new(
+                    4.0,
+                )),
             )),
             flui_foundation::RenderId::new(2),
             0,
@@ -1101,7 +1266,9 @@ mod tests {
             // Drawn at 400..410, spread a few pixels past that by the blur.
             content.push_effect(
                 Effect::from(ImageFilterLayer::new(
-                    flui_painting::paint::ImageFilter::blur(4.0),
+                    flui_painting::paint::ImageFilter::blur(
+                        flui_painting::paint::FilterLength::new(4.0),
+                    ),
                 )),
                 flui_foundation::RenderId::new(row + 4),
                 0,

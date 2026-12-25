@@ -9,12 +9,12 @@
 //!
 //! [`TableBorder::border_radius`] rounds the outer border when it is uniform or its painted
 //! sides share one colour: the corners are handed to the box decoration's border painter as
-//! an [`RRect`], which rounds those two cases and ignores the radius on the four-edge path.
+//! a fitted rounded rect, which rounds those two cases and ignores the radius on the four-edge path.
 
 use crate::{paint::Paint, styling::TableBorder};
-use flui_foundation::geometry::{DevicePixelRatio, Point, RRect, Rect, resolve_stroke_width};
+use flui_foundation::geometry::{DevicePixelRatio, Point, Rect, resolve_stroke_width};
 
-use super::box_decoration_paint::paint_border;
+use super::box_decoration_paint::{fitted_rrect, paint_border};
 use crate::canvas::Canvas;
 
 impl TableBorder {
@@ -64,13 +64,7 @@ impl TableBorder {
 
         // Outer border painted last (on top of the interior grid). Its corners
         // come from `border.border_radius` (square when zero).
-        let outer_rrect = RRect::from_rect_and_corners(
-            rect,
-            border.border_radius.top_left,
-            border.border_radius.top_right,
-            border.border_radius.bottom_right,
-            border.border_radius.bottom_left,
-        );
+        let outer_rrect = fitted_rrect(rect, border.border_radius);
         paint_border(
             canvas,
             rect,

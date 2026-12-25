@@ -12,7 +12,7 @@ use flui_layer::{
     LayerLink, LeaderLayer, OpacityLayer, Placement, ResyncReason, SceneError, SceneNode,
     SceneNodeId, SceneOp, SceneOwner, SceneVersion, SurfaceKey,
 };
-use flui_painting::paint::{BlendMode, FilterQuality, ImageFilter, TextureId};
+use flui_painting::paint::{BlendMode, FilterLength, FilterQuality, ImageFilter, TextureId};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
@@ -104,6 +104,86 @@ pub(crate) fn a_patch_is_empty_until_an_op_is_buffered() {
     assert!(
         owner.writer().is_empty(),
         "an applied patch leaves none behind"
+    );
+}
+
+/// A version clears to the background its patch set (ADR-0469 §1): the same
+/// background buffers nothing, another makes the patch non-empty and damages
+/// the whole frame, later patches and a renewal carry it, and a refused patch
+/// drops it. Fails if the background is compared after the fact, so an equal
+/// one still publishes, or if a patch that sets none resets it.
+pub(crate) fn a_background_change_is_a_patch_and_damages_the_whole_frame() {
+    use flui_layer::SceneBackground;
+    use flui_painting::styling::OpaqueColor;
+
+    let (mut owner, leaves) = owner_with_leaves(1);
+    assert_eq!(owner.current().background(), SceneBackground::default());
+    let _ = owner.completed(Some(owner.current().id()));
+    let mut writer = owner.writer();
+    writer.set_background(SceneBackground::default());
+    assert!(
+        writer.is_empty(),
+        "the version's own background is no change"
+    );
+    let transparent = SceneBackground::for_window(OpaqueColor::BLACK, true);
+    writer.set_background(transparent);
+    assert!(!writer.is_empty(), "another background is a patch");
+    owner.apply(SURFACE).expect("a background alone applies");
+    assert_eq!(owner.current().background(), transparent);
+    assert_eq!(
+        owner.patch_damage(),
+        DamageRegion::Full(FullReason::BackgroundChanged)
+    );
+    assert_eq!(
+        owner.publication().damage,
+        DamageRegion::Full(FullReason::BackgroundChanged),
+        "the publication since the acknowledged version owes the whole frame"
+    );
+
+    let _ = owner.completed(Some(owner.current().id()));
+    apply(&mut owner, [publish(leaves[0], empty())]).expect("a repaint applies");
+    assert_eq!(
+        owner.current().background(),
+        transparent,
+        "a patch that sets none keeps the version's"
+    );
+    assert_ne!(
+        owner.patch_damage(),
+        DamageRegion::Full(FullReason::BackgroundChanged)
+    );
+
+    let root = owner.current().root();
+    let mut writer = owner.writer();
+    writer.set_background(SceneBackground::default());
+    writer.push(SceneOp::Retire { node: root });
+    owner
+        .apply(SURFACE)
+        .expect_err("retiring the root is refused");
+    assert_eq!(
+        owner.current().background(),
+        transparent,
+        "a refused patch changes no background"
+    );
+    // Applied with no writer between, so nothing but the refusal drops it.
+    owner.apply(SURFACE).expect("an empty patch applies");
+    assert_eq!(
+        owner.current().background(),
+        transparent,
+        "a refused patch leaves no background buffered"
+    );
+
+    owner.writer().set_background(SceneBackground::default());
+    let _released = owner.renew(ResyncReason::Rebuilt);
+    assert_eq!(
+        owner.current().background(),
+        transparent,
+        "a renewal keeps the window's background"
+    );
+    owner.apply(SURFACE).expect("an empty patch applies");
+    assert_eq!(
+        owner.current().background(),
+        transparent,
+        "a renewal drops the background the abandoned patch buffered"
     );
 }
 
@@ -473,7 +553,7 @@ pub(crate) fn the_indexes_follow_publish_and_retire() {
     content.pop_effect();
     content.push_effect(
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(4.0),
+            ImageFilter::blur(FilterLength::new(4.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(0.0, 0.0, 9.0, 9.0),
         )),

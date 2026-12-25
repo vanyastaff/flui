@@ -10,14 +10,17 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use flui_foundation::trail::Trail;
 use flui_protocol::endpoint::PolledStream;
-use flui_protocol::framing::MAX_LINE;
+use flui_protocol::framing::{Frame, FrameReader, MAX_LINE};
 use flui_protocol::version::{BREAKING, PROTOCOL_VERSION, ProtocolVersion};
 use flui_protocol::{
     act::ActParams, locator::Locator, locator::Target, session::AppDescription, tree::Node,
     tree::Tree, wait::Condition, wire::ActionName,
 };
+use flui_runtime::snapshot::{WindowSnapshotFormat, WindowSnapshotPixels};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
+use flui_view::dev_agent::DevAgentHook as _;
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::{Column, RawButton, Text};
@@ -26,7 +29,8 @@ use interprocess::local_socket::traits::Stream as _;
 use serde_json::{Value, json};
 
 use super::super::Disconnect;
-use super::{DriverAgent, Launch, Limits};
+use super::account::Composed;
+use super::{AppAccount, DriverAgent, Launch, Limits};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef-test";
 /// How long a whole scenario may take before the test fails instead of hanging.
@@ -137,7 +141,10 @@ fn driver_agent_journaling(
     });
     let agent = DriverAgent::new(
         launch,
-        AppDescription::new("counter", "headless").with_pid(7),
+        AppAccount::new(Composed {
+            app: AppDescription::new("counter", "headless").with_pid(7),
+            config: None,
+        }),
         Arc::clone(&disconnect),
         records_native,
     );
@@ -353,6 +360,30 @@ impl Client {
         }
     }
 
+    /// The frame behind the last reply, a payload of at most `longest` bytes.
+    fn payload(&mut self, longest: usize) -> Frame {
+        let deadline = Instant::now() + RECV;
+        let mut reader = FrameReader::new(MAX_LINE, longest as u64);
+        reader.push(&std::mem::take(&mut self.buffer));
+        let mut chunk = vec![0_u8; 64 << 10];
+        loop {
+            if let Some(frame) = reader.next_frame().expect("the agent keeps to its framing") {
+                return frame;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{} bytes came in time",
+                reader.buffered()
+            );
+            match (&self.stream).read(&mut chunk) {
+                Ok(0) => panic!("the agent closed the connection in a payload"),
+                Ok(read) => reader.push(&chunk[..read]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => std::thread::yield_now(),
+                Err(error) => panic!("the read failed: {error}"),
+            }
+        }
+    }
+
     /// Sends `{"id":…,"method":method,"params":params}` and returns the reply.
     fn call(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
@@ -433,14 +464,11 @@ impl Client {
 }
 
 fn node(tree: &Tree, name: &str) -> Option<Node> {
-    fn walk(nodes: &[Node], name: &str) -> Option<Node> {
-        nodes.iter().find_map(|node| {
-            (node.name.as_deref() == Some(name))
-                .then(|| node.clone())
-                .or_else(|| walk(&node.children, name))
-        })
-    }
-    walk(&tree.roots, name)
+    let named = tree
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some(name))?;
+    Some(named.node().clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -576,6 +604,105 @@ fn the_hello_lists_the_native_layer_only_when_the_loop_journals() {
             );
         });
     }
+}
+
+/// Each serving is a run of its own, so a handle of the one before can be told from its own. Fails
+/// if the host names one epoch for every run.
+#[test]
+fn each_run_names_an_epoch_of_its_own() {
+    let mut epochs = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        let address = Address::new();
+        let (agent, _, _) = driver_agent(address.launch());
+        let mut owner = Owner::new(agent);
+        let at = address.address;
+        let (named, epoch) = std::sync::mpsc::channel();
+        owner.drive(move |_| {
+            let (_client, welcome) = Client::greeted(&at);
+            let epoch = welcome["hello"]["epoch"]
+                .as_str()
+                .expect("the hello names the run")
+                .to_owned();
+            named.send(epoch).expect("the test waits for it");
+        });
+        let epoch = epoch.recv().expect("the hello was read");
+        assert!(epochs.insert(epoch), "two runs share an epoch: {epochs:?}");
+    }
+}
+
+/// Handles do not outlive the serving they came from: a host that attaches its agent again serves a
+/// new run. Fails if the epoch is drawn as the agent is made.
+#[test]
+fn an_agent_attached_again_is_another_run() {
+    let address = Address::new();
+    let (mut agent, _, _) = driver_agent(address.launch());
+    let mut epochs = std::collections::BTreeSet::new();
+    for serving in 1..=2 {
+        assert!(agent.attach(), "serving {serving}");
+        let (_client, welcome) = Client::greeted(&address.address);
+        epochs.insert(welcome["hello"]["epoch"].to_string());
+    }
+    assert_eq!(epochs.len(), 2, "{epochs:?}");
+}
+
+/// An app whose random source fails cannot tell its run from another, so it serves no agent: a
+/// handle kept from an earlier run would name something of this one.
+#[test]
+fn an_app_with_no_source_of_random_numbers_serves_no_agent() {
+    let address = Address::new();
+    let (agent, _, _) = driver_agent(address.launch());
+    let mut agent = agent.drawing_from(|| Err(getrandom::Error::UNSUPPORTED));
+    assert!(!agent.attach(), "nothing is served");
+    assert!(connect(&address.address).is_err(), "nothing is bound");
+}
+
+/// A development restart composes another application on the loop the agent serves: the agent
+/// answers for the earlier one until the later takes over, and for the later one from then on, to
+/// a client that was already talking to it. Fails if the service keeps what it was made with.
+#[test]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn an_application_composed_after_a_restart_is_the_one_the_agent_answers_for() {
+    let address = Address::new();
+    let earlier = crate::AppConfig::new().title("Ledger");
+    let account = AppAccount::new(Composed::of(&earlier));
+    let agent = DriverAgent::new(address.launch(), account.clone(), Arc::default(), false);
+    let mut owner = Owner::new(agent);
+    let at = address.address;
+    owner.drive(move |_| {
+        let mut client = Client::hello(&at);
+        let mut answered = || {
+            let build = client.call("app.build", json!({}));
+            let config = client.call("app.config", json!({}));
+            assert_eq!(
+                build["result"]["name"], config["result"]["window"]["title"],
+                "{build} {config}"
+            );
+            (
+                build["result"]["name"].as_str().map(str::to_owned),
+                config["result"]["exit_policy"].as_str().map(str::to_owned),
+            )
+        };
+        let ledger = (
+            Some("Ledger".to_owned()),
+            Some("on_last_window_closed".to_owned()),
+        );
+        assert_eq!(answered(), ledger);
+
+        let later = crate::AppConfig::new()
+            .title("Journal")
+            .exit_policy(crate::ExitPolicy::ExplicitQuit);
+        let later = account.later(&later);
+        assert_eq!(
+            answered(),
+            ledger,
+            "the later application has not started yet"
+        );
+        later.take_over();
+        assert_eq!(
+            answered(),
+            (Some("Journal".to_owned()), Some("explicit_quit".to_owned()))
+        );
+    });
 }
 
 #[test]
@@ -802,7 +929,7 @@ fn a_client_leaving_mid_request_does_not_stall_the_next() {
     });
 }
 
-fn an_unanswered_request_times_out_and_a_timed_out_act_still_runs() {
+fn an_unanswered_request_times_out_and_never_runs() {
     let address = Address::new();
     let launch = address.launch().with_limits(Limits {
         reply_timeout: Duration::from_millis(200),
@@ -811,7 +938,6 @@ fn an_unanswered_request_times_out_and_a_timed_out_act_still_runs() {
     let (agent, _, _) = driver_agent(launch);
     let mut owner = Owner::new(agent);
     let at = address.address;
-    let presses = Arc::clone(&owner.presses);
     owner.drive(move |owner| {
         let mut client = Client::hello(&at);
         let window = client.only_window();
@@ -819,22 +945,18 @@ fn an_unanswered_request_times_out_and_a_timed_out_act_still_runs() {
 
         owner.ask(Command::Pause);
         let act = client.tap(&button);
-        assert_eq!(act["error"]["code"], "timeout", "{act}");
-        assert_eq!(act["error"]["effect"]["kind"], "may_have_run", "{act}");
-        assert_eq!(act["error"]["retry"], "never", "{act}");
         let read = client.call("window.snapshot", json!({ "window": window }));
-        assert_eq!(read["error"]["code"], "timeout", "{read}");
-        assert_eq!(read["error"]["retry"], "soon", "{read}");
-        assert_eq!(presses.load(Ordering::SeqCst), 0, "nothing ran unpumped");
+        for answer in [act, read] {
+            assert_eq!(answer["error"]["code"], "timeout", "{answer}");
+            assert_eq!(answer["error"]["effect"], Value::Null, "{answer}");
+            assert_eq!(answer["error"]["retry"], "soon", "{answer}");
+        }
 
         owner.ask(Command::Resume);
-        client.wait_for_count(&window, 1);
+        // Answered at a turn that came past the tap.
+        client.button(&window);
     });
-    assert_eq!(
-        owner.presses(),
-        1,
-        "the timed-out action ran at the next drain, once"
-    );
+    assert_eq!(owner.presses(), 0, "the act nobody waited for never ran");
 }
 
 fn a_full_queue_answers_busy_and_keeps_what_it_took() {
@@ -943,6 +1065,59 @@ fn malformed_unknown_and_unserved_requests() {
     });
 }
 
+/// A window's capture crosses the endpoint whole behind its answer, within the time a client gives
+/// a call, and the conversation goes on after it. The window is 2560 by 1440 device pixels: about
+/// 29 000 writes of what a Windows pipe takes at once. Fails if the transport drops, cuts or
+/// reorders a payload, or waits a millisecond for each part of it.
+#[test]
+fn a_capture_crosses_the_endpoint_whole() {
+    let (width, height) = (2560_u32, 1440_u32);
+    let bytes = (0..width * height)
+        .flat_map(|pixel| [pixel.to_le_bytes()[0], pixel.to_le_bytes()[1], 7, 255])
+        .collect::<Vec<u8>>();
+    let expected = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[b, g, r, a]| [r, g, b, a])
+        .collect::<Vec<u8>>();
+    let address = Address::new();
+    let (agent, _, _) = driver_agent(address.launch());
+    let mut agent = HeadlessDevAgent::attach(agent);
+    let format = WindowSnapshotFormat::Bgra8Srgb;
+    let window = HeadlessWindow::new(400, 300)
+        .with_snapshot(WindowSnapshotPixels::new(format, width, height, bytes, 3));
+    let ui_runtime = HeadlessHost::new(window).with_dev_agent(&mut agent);
+    let presses = Arc::new(AtomicU32::new(0));
+    ui_runtime
+        .attach(&Counter {
+            presses: Arc::clone(&presses),
+        })
+        .expect("the counter attaches");
+    let mut owner = Owner {
+        agent: Some(agent),
+        ui_runtime: Some(ui_runtime),
+        second: None,
+        presses,
+    };
+    let at = address.address;
+    owner.drive(move |_| {
+        let mut client = Client::hello(&at);
+        let window = client.only_window();
+        let reply = client.call("window.screenshot", json!({ "window": window }));
+        let blob = &reply["result"]["blob"];
+        assert_eq!(blob["bytes"], json!(expected.len()), "{reply}");
+        match client.payload(expected.len()) {
+            Frame::Payload { id, bytes } => {
+                assert_eq!(json!(id), blob["id"]);
+                assert!(bytes == expected, "the pixels arrive as they were");
+            }
+            Frame::Line(line) => panic!("a line of {} bytes in its place", line.len()),
+        }
+        assert_eq!(client.windows(), [window], "the conversation goes on");
+    });
+}
+
 fn a_closed_window_answers_gone_and_leaves_the_list() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
@@ -972,6 +1147,9 @@ fn a_closed_window_answers_gone_and_leaves_the_list() {
     });
 }
 
+/// A subscription streams its window's events until it ends; a client follows a window opened
+/// later by subscribing there through that window's lease, and one subscription selects one
+/// window's events, not two windows'.
 fn events_stream_after_a_subscription_until_it_ends() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
@@ -981,19 +1159,21 @@ fn events_stream_after_a_subscription_until_it_ends() {
         let mut client = Client::hello(&at);
         let window = client.only_window();
         let button = client.button(&window);
+        // A filter that names no window is resolved to the app's only window.
         let subscribed = client.call(
             "events.subscribe",
             json!({ "events": [{ "event": "window.snapshot_changed" }] }),
         );
-        let subscription = subscribed["result"]["subscription"].clone();
-        assert!(subscription.is_u64(), "{subscribed}");
+        let subscription = subscribed["result"].clone();
+        assert!(subscription["subscription"].is_u64(), "{subscribed}");
+        assert_eq!(subscription["window"], json!(window), "{subscribed}");
         client.tap(&button);
         client.next_event(
             |event| event["event"] == "window.snapshot_changed",
             "a window.snapshot_changed event",
         );
 
-        // A window opened after the subscription is streamed too.
+        // A window opened after the subscription is followed by a subscription of its own.
         owner.ask(Command::OpenWindow);
         let deadline = Instant::now() + RECV;
         let second = loop {
@@ -1003,6 +1183,21 @@ fn events_stream_after_a_subscription_until_it_ends() {
             assert!(Instant::now() < deadline, "the second window never listed");
             std::thread::sleep(Duration::from_millis(5));
         };
+        let both = client.call(
+            "events.subscribe",
+            json!({ "events": [
+                { "event": "window.snapshot_changed", "window": window },
+                { "event": "window.snapshot_changed", "window": second },
+            ] }),
+        );
+        assert_eq!(both["error"]["code"], "invalid_argument", "{both}");
+        let followed = client.call(
+            "events.subscribe",
+            json!({ "events": [{ "event": "window.snapshot_changed", "window": second }] }),
+        );
+        let later = followed["result"].clone();
+        assert!(later["subscription"].is_u64(), "{followed}");
+        assert_eq!(later["window"], json!(second), "{followed}");
         let button = client.button(&second);
         client.events.clear();
         client.tap(&button);
@@ -1014,22 +1209,25 @@ fn events_stream_after_a_subscription_until_it_ends() {
             "a semantics event of the window opened later",
         );
 
-        let ended = client.call(
+        // A window's subscription is ended through its window: its number alone names none of
+        // the connection's subscriptions to the app's events.
+        let unnamed = client.call(
             "events.unsubscribe",
-            json!({ "subscription": subscription }),
+            json!({ "subscription": subscription["subscription"] }),
         );
-        assert_eq!(ended["result"], json!({}), "{ended}");
-        let again = client.call(
-            "events.unsubscribe",
-            json!({ "subscription": subscription }),
-        );
-        assert_eq!(again["error"]["code"], "unknown_handle", "{again}");
+        assert_eq!(unnamed["error"]["code"], "unknown_handle", "{unnamed}");
+        for subscription in [subscription, later] {
+            let ended = client.call("events.unsubscribe", subscription.clone());
+            assert_eq!(ended["result"], json!({}), "{ended}");
+            let again = client.call("events.unsubscribe", subscription);
+            assert_eq!(again["error"]["code"], "unknown_handle", "{again}");
+        }
     });
 }
 
 /// What the loop did with a version of the code reaches, over the endpoint, a client subscribed
-/// to `app.reloaded`, naming no window; a subscription to a window's events, or
-/// to `app.reloaded` naming a window, receives none.
+/// to `app.reloaded` alone, which holds nothing in a window; a subscription that mixes it with a
+/// window's events, or names a window for it, is refused, and its client receives none.
 fn a_reload_reaches_its_subscriber_and_no_other() {
     use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
     use flui_view::dev_agent::DevAgentHook;
@@ -1038,7 +1236,7 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
     let agent: Box<dyn DevAgentHook> = Box::new(agent);
-    let mut host = DevAgentHost::attach(AgentWindowSource::dev_agent(), [agent]);
+    let mut host = DevAgentHost::attach(AgentWindowSource::dev_agent(), Trail::new(), [agent]);
     assert!(host.is_serving(), "the agent listens");
     let at = address.address;
     let (subscribed, ready) = mpsc::channel();
@@ -1052,14 +1250,28 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
                 json!({ "events": [{ "event": "app.reloaded" }] }),
             );
             assert!(answer["result"]["subscription"].is_u64(), "{answer}");
-            let answer = other.call(
-                "events.subscribe",
-                json!({ "events": [{ "event": "window.closed" }, { "event": "app.reloaded", "window": "w1" }] }),
+            assert!(
+                answer["result"].get("window").is_none(),
+                "a subscription to the app's events names no window: {answer}"
             );
-            assert!(answer["result"]["subscription"].is_u64(), "{answer}");
+            for mixed in [
+                json!({ "events": [{ "event": "window.closed" }, { "event": "app.reloaded" }] }),
+                json!({ "events": [{ "event": "app.reloaded", "window": "w1" }] }),
+            ] {
+                let answer = other.call("events.subscribe", mixed);
+                assert_eq!(answer["error"]["code"], "invalid_argument", "{answer}");
+                assert_eq!(
+                    answer["error"]["message"],
+                    "a subscription selects the app's events or one window's, not both",
+                    "{answer}"
+                );
+            }
             subscribed.send(()).expect("the owner waits");
             told.recv().expect("the owner reports");
-            observer.next_event(|event| event["event"] == "app.reloaded", "an app.reloaded event");
+            observer.next_event(
+                |event| event["event"] == "app.reloaded",
+                "an app.reloaded event",
+            );
             assert_eq!(
                 observer.events,
                 [json!({
@@ -1078,7 +1290,7 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
             assert_eq!(
                 other.events,
                 Vec::<Value>::new(),
-                "no reload for another kind"
+                "no reload for a client whose subscriptions were refused"
             );
         });
         ready.recv().expect("the client subscribes");
@@ -1095,61 +1307,77 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
     drop(host);
 }
 
-fn a_window_too_busy_for_a_subscription_is_asked_again() {
+/// A window keeps `MAX_SUBSCRIPTIONS` (64) subscriptions over its leases and a lease
+/// `MAX_LEASE_SUBSCRIPTIONS` (16). Past either the caller is refused `busy`, retry `soon`, and
+/// nothing asks again in the background: the caller's retry, once a subscription ends, takes the
+/// place.
+fn a_window_at_its_subscription_bound_admits_the_retry_after_one_ends() {
     let address = Address::new();
-    // One past the cap a window keeps (`MAX_SUBSCRIPTIONS`, 64).
+    // Four leases of 16 fill the window, and a fifth connection asks past them.
     let launch = address.launch().with_limits(Limits {
-        subscriptions: 65,
+        max_connections: 5,
         ..Limits::default()
     });
     let (agent, _, _) = driver_agent(launch);
     let mut owner = Owner::new(agent);
     let at = address.address;
-    owner.drive(move |owner| {
-        let mut client = Client::hello(&at);
-        client.only_window();
+    owner.drive(move |_| {
+        let mut driver = Client::hello(&at);
+        let window = driver.only_window();
+        let button = driver.button(&window);
+        let mut observers: Vec<Client> = (0..3)
+            .map(|_| Client::hello_as(&at, Some("observer")))
+            .collect();
         let semantics = json!({ "events": [{ "event": "window.snapshot_changed" }] });
-        let first = client.call("events.subscribe", semantics.clone());
-        let first = first["result"]["subscription"].clone();
-        for _ in 1..64 {
-            let subscribed = client.call("events.subscribe", semantics.clone());
-            assert!(
-                subscribed["result"]["subscription"].is_u64(),
-                "{subscribed}"
-            );
-        }
-        // With no window open, the last subscription reaches none yet.
-        owner.ask(Command::CloseWindow);
-        let deadline = Instant::now() + RECV;
-        while !client.windows().is_empty() {
-            assert!(Instant::now() < deadline, "the window never closed");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let frames = client.call(
-            "events.subscribe",
-            json!({ "events": [{ "event": "window.frame" }] }),
-        );
-        assert!(frames["result"]["subscription"].is_u64(), "{frames}");
-
-        // The window opened next holds the 64 subscriptions made first, and
-        // refuses the last as busy.
-        owner.ask(Command::OpenWindow);
-        let second = loop {
-            if let Some(second) = client.windows().pop() {
-                break second;
+        let mut first = None;
+        for client in std::iter::once(&mut driver).chain(observers.iter_mut()) {
+            for _ in 0..16 {
+                let subscribed = client.call("events.subscribe", semantics.clone());
+                assert!(
+                    subscribed["result"]["subscription"].is_u64(),
+                    "{subscribed}"
+                );
+                first.get_or_insert_with(|| subscribed["result"].clone());
             }
-            assert!(Instant::now() < deadline, "the second window never listed");
-            std::thread::sleep(Duration::from_millis(5));
+        }
+        let busy = |reply: &Value| {
+            assert_eq!(reply["error"]["code"], "busy", "{reply}");
+            assert_eq!(reply["error"]["retry"], "soon", "{reply}");
         };
-        let button = client.button(&second);
-        // Ending one frees a place, and the refused subscription takes it.
-        let ended = client.call("events.unsubscribe", json!({ "subscription": first }));
+        // The lease's own bound, then the window's.
+        busy(&driver.call("events.subscribe", semantics));
+        let mut late = Client::hello_as(&at, Some("observer"));
+        let frames = json!({ "events": [{ "event": "window.frame" }] });
+        busy(&late.call("events.subscribe", frames.clone()));
+
+        // Ending one frees a place, which the refused subscription does not take by itself.
+        let first = first.expect("the driver subscribed");
+        let ended = driver.call("events.unsubscribe", first);
         assert_eq!(ended["result"], json!({}), "{ended}");
-        client.events.clear();
-        client.tap(&button);
-        client.next_event(
+        driver.events.clear();
+        driver.tap(&button);
+        driver.next_event(
+            |event| event["event"] == "window.snapshot_changed",
+            "the tap's semantics event",
+        );
+        // Each call is answered at a poll that drained what the tap's frame queued first.
+        for _ in 0..2 {
+            let listed = late.call("window.list", json!({}));
+            assert!(listed.get("result").is_some(), "{listed}");
+        }
+        assert_eq!(
+            late.events,
+            Vec::<Value>::new(),
+            "a refused subscription is not asked again"
+        );
+
+        // The caller's retry takes the place.
+        let taken = late.call("events.subscribe", frames);
+        assert!(taken["result"]["subscription"].is_u64(), "{taken}");
+        driver.tap(&button);
+        late.next_event(
             |event| {
-                event["event"] == "window.frame" && event["params"]["window"] == second.as_str()
+                event["event"] == "window.frame" && event["params"]["window"] == window.as_str()
             },
             "a frame event of the window that was busy",
         );
@@ -1525,8 +1753,8 @@ fn the_driver_agent_contains_every_failure() {
             a_client_leaving_mid_request_does_not_stall_the_next,
         ),
         (
-            "an_unanswered_request_times_out_and_a_timed_out_act_still_runs",
-            an_unanswered_request_times_out_and_a_timed_out_act_still_runs,
+            "an_unanswered_request_times_out_and_never_runs",
+            an_unanswered_request_times_out_and_never_runs,
         ),
         (
             "a_full_queue_answers_busy_and_keeps_what_it_took",
@@ -1549,8 +1777,8 @@ fn the_driver_agent_contains_every_failure() {
             a_reload_reaches_its_subscriber_and_no_other,
         ),
         (
-            "a_window_too_busy_for_a_subscription_is_asked_again",
-            a_window_too_busy_for_a_subscription_is_asked_again,
+            "a_window_at_its_subscription_bound_admits_the_retry_after_one_ends",
+            a_window_at_its_subscription_bound_admits_the_retry_after_one_ends,
         ),
         (
             "a_wait_without_a_timeout_is_answered_by_the_window",
@@ -1643,6 +1871,39 @@ fn the_launch_is_read_through_its_keys() {
         cfg!(any(target_os = "linux", target_os = "android")),
         "an abstract socket admits only the peers its rule does"
     );
+}
+
+/// A process is its driver's own where it has an endpoint to serve and ends when the driver goes: not one a person
+/// starts with an agent beside it, and not one that only carries the exit.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn a_process_is_its_drivers_own_when_it_ends_with_it() {
+    let agent = Some("/run/user/agent.sock");
+    let token = Some("0123456789abcdef0123456789abcdef");
+    let rows = [
+        (agent, token, Some("1"), true),
+        (agent, token, Some("0"), false),
+        (agent, token, None, false),
+        (None, token, Some("1"), false),
+        (None, None, None, false),
+        // No agent is served without a token it takes, so the driver has nothing to end.
+        (agent, None, Some("1"), false),
+        (agent, Some("short"), Some("1"), false),
+    ];
+    for (endpoint, token, exit, expected) in rows {
+        let read = |key| {
+            let value = if key == super::launch::ENDPOINT {
+                endpoint
+            } else if key == super::launch::TOKEN {
+                token
+            } else {
+                exit
+            };
+            value.map(str::to_owned)
+        };
+        let is_own = Launch::ends_with_its_driver(read);
+        assert_eq!(is_own, expected, "{endpoint:?}, {token:?}, {exit:?}");
+    }
 }
 
 #[test]

@@ -18,7 +18,10 @@ use crate::host::MemoryClipboard;
 use flui_foundation::geometry::Point;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{ClaimSlot, DataTransferId, claim_slot};
-use flui_platform::transfer::data::{DropFeedback, RepresentationDescriptor, TransferActions};
+use flui_platform::transfer::data::{
+    DropFeedback, RepresentationDescriptor, TransferActions, TransferCompleter, TransferError,
+    TransferPayload,
+};
 use flui_platform::transfer::drag::{
     OsDragEndHook, OsDragProvider, OsDragStart, PlatformDragSource,
 };
@@ -43,51 +46,113 @@ type OpenWindowResult = Result<crate::owner::OpenedWindow, OpenWindowError>;
 
 struct HeadlessWindowEntry {
     id: WindowId,
-    delivery: std::rc::Weak<WindowDelivery>,
+    frames: std::rc::Weak<HeadlessFrames>,
 }
 
 thread_local! {
     /// Open headless windows on this owner thread, keyed by their global
     /// [`WindowId`] so a window's `Send + Sync` [`RedrawRequester`] can find
-    /// its owner-local [`WindowDelivery`] on a same-thread redraw without
-    /// holding it or using `unsafe impl Send`. Weak handles only: dropping an
+    /// its owner-local [`HeadlessFrames`] on a same-thread redraw without
+    /// holding them or using `unsafe impl Send`. Weak handles only: dropping an
     /// entry runs no user or window code.
     #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
-    static HEADLESS_DELIVERIES: std::cell::RefCell<Vec<HeadlessWindowEntry>> =
+    static HEADLESS_WINDOWS: std::cell::RefCell<Vec<HeadlessWindowEntry>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub(crate) fn register_window_delivery(id: WindowId, delivery: &Rc<WindowDelivery>) {
+pub(crate) fn register_window_frames(id: WindowId, frames: &Rc<HeadlessFrames>) {
     let entry = HeadlessWindowEntry {
         id,
-        delivery: Rc::downgrade(delivery),
+        frames: Rc::downgrade(frames),
     };
-    let _ = HEADLESS_DELIVERIES.try_with(|entries| {
+    let _ = HEADLESS_WINDOWS.try_with(|entries| {
         let mut entries = entries.borrow_mut();
-        entries.retain(|existing| existing.id != id && existing.delivery.strong_count() > 0);
+        entries.retain(|existing| existing.id != id && existing.frames.strong_count() > 0);
         entries.push(entry);
     });
 }
 
-pub(crate) fn unregister_window_delivery(id: WindowId) {
-    let _ = HEADLESS_DELIVERIES.try_with(|entries| {
+pub(crate) fn unregister_window_frames(id: WindowId) {
+    let _ = HEADLESS_WINDOWS.try_with(|entries| {
         entries
             .borrow_mut()
-            .retain(|existing| existing.id != id && existing.delivery.strong_count() > 0);
+            .retain(|existing| existing.id != id && existing.frames.strong_count() > 0);
     });
 }
 
-pub(crate) fn delivery_on_owner(id: WindowId) -> Option<Rc<WindowDelivery>> {
-    HEADLESS_DELIVERIES
+pub(crate) fn frames_on_owner(id: WindowId) -> Option<Rc<HeadlessFrames>> {
+    HEADLESS_WINDOWS
         .try_with(|entries| {
             entries
                 .borrow()
                 .iter()
                 .find(|entry| entry.id == id)
-                .and_then(|entry| entry.delivery.upgrade())
+                .and_then(|entry| entry.frames.upgrade())
         })
         .ok()
         .flatten()
+}
+
+/// The frames of one headless window. A window that puts nothing on the screen
+/// is given none, and a request it makes meanwhile is served once it does
+/// again: so have it a Wayland compositor, a browser and AppKit, and what works
+/// here must not lean on the systems that give such a window frames all the
+/// same.
+pub(crate) struct HeadlessFrames {
+    delivery: std::rc::Weak<WindowDelivery>,
+    withheld: std::cell::Cell<bool>,
+    /// Whether a frame asked for waits for the screen's next refresh.
+    paced: bool,
+    owed: std::cell::Cell<bool>,
+}
+
+impl HeadlessFrames {
+    /// The frames of the window behind `delivery`: given when it asks, or at the screen's
+    /// refreshes where they are `paced`.
+    pub(crate) fn of(delivery: &Rc<WindowDelivery>, paced: bool) -> Rc<Self> {
+        Rc::new(Self {
+            delivery: Rc::downgrade(delivery),
+            paced,
+            withheld: std::cell::Cell::new(false),
+            owed: std::cell::Cell::new(false),
+        })
+    }
+
+    /// Deliver a frame now, at the screen's next refresh, or once the window has frames again.
+    pub(crate) fn request(&self) {
+        if self.withheld.get() || self.paced {
+            self.owed.set(true);
+        } else if let Some(delivery) = self.delivery.upgrade() {
+            delivery.dispatch_request_frame();
+        }
+    }
+
+    /// Whether the window system gives the window no frames from now on.
+    pub(crate) fn withhold(&self, withheld: bool) {
+        self.withheld.set(withheld);
+    }
+
+    /// Deliver the frame asked for while the window had none; a paced window's waits on for the
+    /// screen's refresh.
+    pub(crate) fn deliver_owed(&self) {
+        if !self.withheld.get() && !self.paced && self.owed.replace(false) {
+            self.request();
+        }
+    }
+
+    /// The screen refreshes at `vsync`: deliver the frame a paced window asked for since the last
+    /// refresh.
+    /// One it asks for while that frame runs waits for the next.
+    #[cfg(feature = "scripted")]
+    pub(crate) fn refresh(&self, vsync: flui_platform::EventTime) {
+        if self.paced
+            && !self.withheld.get()
+            && self.owed.replace(false)
+            && let Some(delivery) = self.delivery.upgrade()
+        {
+            delivery.dispatch_frame(flui_platform::FrameRequest::new(vsync));
+        }
+    }
 }
 
 /// Builds the text-store host a headless window offers
@@ -288,7 +353,13 @@ pub(crate) struct OsDrags {
     /// The providers behind offers still open at the system, by id, so a
     /// target may fetch after the drop until it concludes it.
     pub(crate) open: FxHashMap<DataTransferId, Rc<std::cell::RefCell<Option<OsDragProvider>>>>,
+    /// The answers of a source that reads its data from another process, until
+    /// the test has it give them; `None` for one that answers at once.
+    pub(crate) held: Option<Vec<HeldAnswer>>,
 }
+
+/// An answer the source has and its target waits for.
+pub(crate) type HeldAnswer = (TransferCompleter, Result<TransferPayload, TransferError>);
 
 /// One drag session in flight at the simulated system.
 #[cfg_attr(
@@ -303,6 +374,9 @@ pub(crate) struct OsDragSession {
     /// application.
     pub(crate) on_end: Option<OsDragEndHook>,
     pub(crate) over: Option<DragOver>,
+    /// The offer the drag dropped on a window and the action it resolved to, until its
+    /// target concludes it.
+    pub(crate) dropped: Option<(DataTransferId, TransferActions)>,
 }
 
 /// The window the simulated pointer is over.
@@ -387,6 +461,9 @@ pub(crate) struct HeadlessState {
     pub(crate) text_store_host: Option<TextStoreHostFactory>,
     /// What this backend reports implemented ([`HeadlessPlatform::with_input_availability`](crate::testing::HeadlessPlatform::with_input_availability)).
     pub(crate) input_availability: flui_platform::input::capabilities::InputCapabilities,
+    /// Whether this process holds the name a desktop calls the application by
+    /// ([`HeadlessPlatform::beside_another_instance`](crate::testing::HeadlessPlatform::beside_another_instance)).
+    pub(crate) answers_the_desktop: bool,
     /// The attached input devices, as the table made them
     /// ([`HeadlessHost::devices`]).
     pub(crate) devices: Box<dyn SimulatedDevices>,
@@ -489,6 +566,7 @@ impl HeadlessLoop {
                 table: H::offers(),
                 session: None,
                 open: FxHashMap::default(),
+                held: None,
             })),
             os_drag_start: None,
             owner_signal: Weak::new(),
@@ -506,6 +584,7 @@ impl HeadlessLoop {
             exit_reevaluation_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             text_store_host: None,
             input_availability: default_input_availability(),
+            answers_the_desktop: true,
             devices: H::devices(),
             displays: Arc::new(CrossThreadMutex::new(SimulatedDisplays {
                 snapshot: H::displays(),
@@ -662,7 +741,7 @@ impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
     /// the default synchronous `Ready` resolution to the deferred
     /// `Pending` arm a backend that defers a call after
     /// `on_ready` would return — a test-only seam for exercising Pending-arm completion
-    /// paths (e.g. `flui-app`'s `open_secondary_window`) without a real
+    /// paths (e.g. `flui-app`'s main window) without a real
     /// event loop. Must be called before [`Platform::run`]; the returned
     /// [`HeadlessDeferredWindowOpens`] resolves each request in FIFO order,
     /// on demand, via [`HeadlessDeferredWindowOpens::resolve_next`].
@@ -801,6 +880,10 @@ impl host::Launch for HeadlessLoop {
     /// Only a page has an origin.
     fn page_origin(&self) -> Option<String> {
         None
+    }
+
+    fn answers_the_desktop(&self) -> bool {
+        self.with_state(|state| state.answers_the_desktop)
     }
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {

@@ -1,0 +1,21 @@
+error[E0080]: evaluation panicked: a gradient needs one colour or more
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `<flui_painting::styling::ColorRamp as std::convert::From<[flui_painting::styling::Color; 0]>>::from::{constant#1}` failed here
+  |
+ ::: src/styling/color_ramp.rs
+  |
+  |         const { assert!(N > 0, "a gradient needs one colour or more") };
+  |                 ----------------------------------------------------- in this macro invocation
+
+note: erroneous constant encountered
+ --> src/styling/color_ramp.rs
+  |
+  |         const { assert!(N > 0, "a gradient needs one colour or more") };
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: the above error was encountered while instantiating `fn <ColorRamp as From<[flui_painting::styling::Color; 0]>>::from`
+ --> tests/compile_fail/color_ramp_of_no_colors.rs:8:17
+  |
+8 |     let _ramp = ColorRamp::from(none);
+  |                 ^^^^^^^^^^^^^^^^^^^^^

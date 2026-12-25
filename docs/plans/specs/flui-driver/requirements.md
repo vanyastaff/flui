@@ -103,7 +103,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
   nothing in the app reacts to the driver's environment.
 - **R4.** The connection is local and authenticated: a token handed over at launch, at least 32
   bytes, compared in constant time. It never uses a TCP port on a network interface. Android uses
-  an `adb`-forwarded local socket; Chrome uses the WebDriver BiDi session the driver owns.
+  an `adb`-forwarded local socket; Chrome uses two pipes the driver alone holds.
 - **R5.** Every target reports its *capabilities*: which input paths, trees, capture sources and
   recording layers it supports. An unsupported operation fails as `not_supported` and names the
   missing capability. It never silently falls back.
@@ -236,18 +236,19 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 - **R26.** Native recordings captured through the driver are the golden files of
   `crates/flui-platform/tests/native_recording/`. Blessing them is an explicit driver option that
   replaces `FLUI_NATIVE_RECORDING_BLESS`, and the existing hold tests read them unchanged.
-- **R27.** Text in recordings and traces is redacted by default (ADR-0215 §5). Keeping it is an
-  explicit `keep_text` choice. Captures cover the target's own windows only, never the whole
-  screen.
+- **R27.** Text in recordings and traces is redacted by default (ADR-0215 §5), the keys that spell
+  it and the captures that show it with it. Keeping it is an explicit `keep_text` choice, and
+  keeping the captures alone an explicit `keep_captures`. Captures cover the target's own windows
+  only, never the whole screen.
 
 ### Surfaces
 
 - **R28.** One protocol, three front ends: the Rust API (`flui_testing::Tester`), the `flui drive` CLI and the `flui mcp`
   server. All three expose the same operations, with the same names, parameters, results and
   errors, generated from one method table. None can do what the others cannot.
-- **R28a.** MCP lists a **core tool set** by default, 13 tools enough to launch, read,
+- **R28a.** MCP lists a **core tool set** by default, 13 tools enough to read a window and its log,
   locate, act, type, wait, take a screenshot and audit a screen. The other methods are grouped
-  into capability sets the client enables with `--caps <group>`: `control` (attach,
+  into capability sets the client enables with `--caps <group>`: `control` (launch, attach,
   capabilities, reload, window placement, frame and settle waits, the animation clock, the
   build status), `input`, `inspect`, `pixels`, `record`, `perf`, `audit`, `explore`, `vision`,
   `layout`. Every method stays reachable from MCP; tiering only changes what is listed by
@@ -291,7 +292,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
     `not_supported` naming `ios_simulator_hid` (D23); the app's accessibility tree through the
     Mac's AX API on the Simulator's window, matched to the app's tree, and `AXPress`; `simctl`
     capture and process;
-  - Chrome: WebDriver BiDi `input.performActions`, CDP IME composition, `captureScreenshot`.
+  - Chrome: the DevTools protocol's input domain, IME composition and `captureScreenshot`.
 - **R32a.** OS-lane runs are **deterministic by rule**:
   - a scenario fixes its window size (logical size and scale factor), and the run refuses when the
     OS gives another;
@@ -361,16 +362,18 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 
 ### Exploration
 
-- **R39.** `explore.run` performs seeded random actions over the actionable elements of a window:
+- **R39.** An exploration performs seeded random actions over the actionable elements of a window:
   taps, drags, scrolls and text on the elements it finds, through a chosen input path, for N steps
   or a time budget. After each step it checks these invariants:
   - no panic or contained frame failure;
-  - no visible enabled element is `not_actionable` unless covered by another app element;
-  - semantics stay consistent (unique refs, parents and children agree, bounds finite);
+  - the element of a step, visible and enabled, is not `not_actionable` unless another app element covers
+    it;
+  - semantics stay consistent (unique refs; a tree is sent in a form where parents and children agree and
+    bounds are whole numbers);
   - no injected input stays held after its step.
 
-  A failure stops the run and keeps the trace. The seed replays it exactly, and the run shrinks the
-  failing action list to a minimal trace that still fails. Shrinking works on the locator-level
+  A failure stops the run, which shrinks the failing action list to a minimal one that still fails in a
+  fresh start of the app. That list reproduces the failure, not the seed. Shrinking works on the locator-level
   action list, never on raw coordinates. The run takes Monkey-style knobs: action-mix weights,
   a throttle between steps, and a continue-after-failure mode that collects distinct failures. The
   spec promises reproducible faults, not coverage, since the literature's coverage rankings
@@ -480,12 +483,11 @@ needs none of them. Everything comes in the box.
   An AI agent is an optional user of the tool, never a dependency of a check: no check calls a
   model, and every check passes or fails the same with no model present.
 - **R47.** The only things outside FLUI a run may need are the platform vendors' own free tools
-  for a target: the Android SDK (`adb`, emulator), Xcode and its Simulator, and Chrome with its
-  matching ChromeDriver. ChromeDriver comes from the Chrome for Testing archive and is cached, and
-  every one of these can be pointed at a local install for fully offline runs (`FLUI_CHROME`,
-  `CHROMEDRIVER`, `ANDROID_HOME`, `DEVELOPER_DIR`). A missing tool is *cannot verify* with the
-  command that installs it, never a silent download of anything else. The driver opens no network
-  connection beyond loopback, the `adb` forward and that one archive fetch.
+  for a target: the Android SDK (`adb`, emulator), Xcode and its Simulator, and Chrome. Every one of these
+  can be pointed at a local install for fully offline runs (`FLUI_CHROME`,
+  `ANDROID_HOME`, `DEVELOPER_DIR`). A missing tool is *cannot verify* with the
+  command that installs it, never a silent download. The driver opens no network
+  connection beyond loopback and the `adb` forward.
 - **R48.** What paid services sell is built in:
   - **Visual and layout review:** `flui drive baselines review` and the inspector's review view list
     every changed, new and missing baseline (pixel and layout snapshot). Each shows expected,
@@ -544,7 +546,7 @@ and each idea was accepted or rejected there with a reason.
   - frame-path fields are primitives only (`u64`, `i64`, `bool`, `f64`, `&'static str`); ids are
     `u64` that map back to generational ids, and kinds are `&'static str`. No `?x` or `%x` on a hot
     path;
-  - the hierarchy is a `frame` span, then phase spans (build, layout, compositing, paint,
+  - the hierarchy is a `frame` span, then phase spans (build, layout, paint,
     semantics, commit, submit) at DEBUG, then per-node spans at TRACE only at relayout-boundary and
     rebuild roots. `element_rebuild` moves from INFO to TRACE, and carries the rebuild reasons as a
     bitmask;
@@ -559,10 +561,10 @@ and each idea was accepted or rejected there with a reason.
   becomes a view over the capture, not a second recorder. Tree mutation stays on the ADR-0040
   observer and time stays on spans; the driver joins them by element id.
 - **R54.** **Creation sites.** A debug-only `CreationSite` moves from `flui-animation` to
-  `flui-foundation`. It is zero-sized in release and filled by `#[track_caller]` constructors and
-  builders, which the widget derive generates. Elements copy it at mount, and the inspector,
-  findings (SARIF locations), errors and traces show `file:line:col`. Struct-literal construction
-  gets no site; constructors are the documented entry point.
+  `flui-foundation`. It is zero-sized in release and filled by `#[track_caller]` constructors.
+  Elements copy it at mount, and the inspector, findings (SARIF locations), errors and traces show
+  `file:line:col`. Struct-literal construction gets no site; the inspector then shows the line the
+  view's type is written on, which the derive records.
 - **R55.** **Errors with tree context.** A `TreeError<E>` wrapper carries an ancestor path (kind
   and id, capped) and the creation site. It is attached by the boundary that owns the tree, the
   pipeline owner or the build owner, so hot-path error values stay id-only. Frame containment adds
@@ -579,9 +581,9 @@ and each idea was accepted or rejected there with a reason.
   held synthetic input (its held-input lane releases on disconnect). The launched app is ended by
   the OS-level owner of its process (job object, process group, `adb` force-stop or `simctl
   terminate`).
-- **F3 Timeout of an accepted action.** The action stays queued and runs at the next frame
-  boundary. The driver reports `may_have_run` and never resends. The next read shows whether it
-  ran.
+- **F3 Timeout of an accepted action.** The action is withdrawn. One its window had not taken never
+  runs, and the driver says that nothing reached the app; of one it had taken the driver reports
+  `may_have_run` and never resends, and the next read shows whether it ran.
 - **F4 Panic in app code during a driver request.** The request fails as `platform`, carrying the
   first failure. The agent stays serving, and the next request is answered (contained per
   `docs/PANIC-POLICY.md`).
@@ -606,9 +608,9 @@ and each idea was accepted or rejected there with a reason.
 - **F11 User interrupts an OS run.** The user moves the mouse or types mid-run. The lane
   stops before its next event, releases everything it pressed, and the run ends *cannot verify*
   ("interrupted by user input") with the trace kept. It never fails and never continues.
-- **F12 Exploration finds a fault.** The run stops at the first broken invariant, keeps the
-  trace, and shrinks it. A shrink step that no longer fails is discarded. The reported seed and
-  the minimal trace reproduce the failure on replay.
+- **F12 Exploration finds a fault.** The run stops at the first broken invariant and shrinks its
+  steps. A shrink step that no longer fails is discarded. The steps left reproduce the failure when
+  they are taken again; the seed alone does not promise it.
 
 ## Out of scope
 

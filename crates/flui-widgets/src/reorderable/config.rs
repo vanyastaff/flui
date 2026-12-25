@@ -20,6 +20,7 @@ use flui_view::{EventContext, EventOutcome};
 use crate::interaction::ControlPlacement;
 
 use super::types::{Reorder, ReorderHandles, ReorderPreview, ReorderableItem};
+use flui_view::handler::value_callback;
 
 pub(super) type KeyFn = Rc<dyn Fn(usize) -> Rc<dyn ViewKey>>;
 pub(super) type ItemFn = Rc<dyn Fn(&ReorderableItem<'_>) -> BoxedView>;
@@ -61,6 +62,7 @@ pub(super) struct Config {
 }
 
 impl Config {
+    #[track_caller]
     pub(super) fn new<K, V, R>(
         layout: Layout,
         item_count: usize,
@@ -79,7 +81,7 @@ impl Config {
             item: Rc::new(move |row| item(row).into_view().boxed()),
             feedback: None,
             proxy_decorator: None,
-            on_reorder: Rc::new(move |ctx, change| on_reorder(ctx, change).report()),
+            on_reorder: value_callback(on_reorder),
             on_reorder_preview: None,
             item_label: None,
             handles: ReorderHandles::default(),
@@ -97,13 +99,13 @@ impl Config {
         self.feedback = Some(Rc::new(move |row| feedback(row).into_view().boxed()));
     }
 
+    #[track_caller]
     pub(super) fn on_reorder_preview<F, R>(&mut self, callback: F)
     where
         F: Fn(&mut EventContext<'_>, ReorderPreview) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_reorder_preview =
-            Some(Rc::new(move |ctx, preview| callback(ctx, preview).report()));
+        self.on_reorder_preview = Some(value_callback(callback));
     }
 
     /// The index of the item keyed `key`, by the keys now.

@@ -5,17 +5,20 @@ use std::num::NonZeroUsize;
 
 use web_time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::frame_pacing::WakeAction;
 use super::BeforeFrame;
 
 use super::shared_host::SharedRasterHost;
+use super::slot_surface::SurfaceWants;
 
 use flui_engine::{RasterPlacement, device::DeviceHealth, executor::SlotVisibility};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{FrameEpoch, PresentationAddress};
-use flui_layer::ScenePublication;
+use flui_layer::{ScenePublication, TrackTime};
 use flui_platform::DisplayColor;
 use flui_runtime::pump::SampledClock;
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
+use flui_runtime::sink::{FrameSink, SubmitVerdict, TracksDrawn, TracksRedraw};
 
 /// One frame's sink: the window's size measured once at frame start, and the
 /// host it submits through.
@@ -63,6 +66,26 @@ impl FrameSink for SlotFrame {
             .unwrap_or(SubmitVerdict::Retry)
     }
 
+    fn draw_tracks(&mut self, at: TrackTime) -> TracksDrawn {
+        if self.host.placement == RasterPlacement::Threaded {
+            return TracksDrawn::OnCadence;
+        }
+        // A frame dispatched while the host is turning leaves its tracks to the next one.
+        self.host
+            .try_with(|host| host.draw_tracks(self.address, at))
+            .unwrap_or(TracksDrawn::InFrame {
+                redraw: TracksRedraw::NotDrawn,
+                moving: true,
+            })
+    }
+
+    fn set_debug_overlays(&mut self, overlays: flui_foundation::DebugOverlays) {
+        let address = self.address;
+        let _synced = self
+            .host
+            .try_with(|host| host.follow_debug_overlays(address, overlays));
+    }
+
     fn take_gpu_times(&mut self, into: &mut Vec<flui_foundation::GpuFrameTime>) {
         // A host that is turning keeps them: the executor holds the times
         // until a later frame of the window takes them.
@@ -76,6 +99,13 @@ impl FrameSink for SlotFrame {
         let address = self.address;
         self.host
             .try_with(|host| host.take_last_counters(address))
+            .flatten()
+    }
+
+    fn take_gpu_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        let address = self.address;
+        self.host
+            .try_with(|host| host.take_last_fault(address))
             .flatten()
     }
 }
@@ -134,6 +164,18 @@ impl RasterSlot {
         SlotFrame::new(self.host.clone(), self.address, self.size)
     }
 
+    /// Whether the window's frames are paced by the refresh deadline: its
+    /// surface is paced by the display and its last frame presented in a mode
+    /// whose present does not wait (ADR-0462 §2).
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn paces_by_refresh(&self) -> bool {
+        self.host.paces_by_refresh(self.address)
+    }
+
     /// Report the first panic of the window's frames since the last report
     /// to `ui_runtime`, which hands it to the application's frame-failure
     /// handler, then resume a panic of the work that met the host busy (a
@@ -176,9 +218,16 @@ impl RasterSlot {
         &mut self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
     ) -> (ThreadSettled, FirstPanic) {
-        let mut caught = FirstPanic::new();
+        let (late_settled, mut caught) = self.settle_late_faults(ui_runtime);
         if self.host.placement == RasterPlacement::Inline {
-            return (ThreadSettled::Nothing, caught);
+            let address = self.address;
+            let _drained = self.host.try_with(|host| host.drain_snapshots(address));
+            let settled = if late_settled {
+                ThreadSettled::NotPresented
+            } else {
+                ThreadSettled::Nothing
+            };
+            return (settled, caught);
         }
         let address = self.address;
         let mut drained = self
@@ -192,7 +241,11 @@ impl RasterSlot {
             .try_with(|host| host.drain_settled(address, &mut drained));
         // Every settlement reaches the runtime whatever an earlier one ran
         // into: a frame left unsettled holds its place for good.
-        let mut settled = ThreadSettled::Nothing;
+        let mut settled = if late_settled {
+            ThreadSettled::NotPresented
+        } else {
+            ThreadSettled::Nothing
+        };
         for settlement in drained.drain(..) {
             let shown = settlement.verdict == SubmitVerdict::Presented;
             let answer = caught.contain(|| ui_runtime.settle_frame(settlement));
@@ -214,11 +267,58 @@ impl RasterSlot {
         (settled, caught)
     }
 
-    /// Hand `ui_runtime` the executor's report that the window's scene came to rest
-    /// (`UiRuntime::settle_tracks`, ADR-0439 §6), with no borrow of the host held: the render
-    /// objects it tells are not ours. A host that is turning keeps the report for the next
-    /// wake. Run after each frame of an inline executor, whose turn draws the ticks, and in
-    /// each wake a raster thread's report brings. Answers the first panic of the hooks it ran.
+    /// Drain late GPU fault answers of the window's already-settled frames
+    /// (browser WebGPU error scopes, ADR-0460 §1, §2) and pass each to
+    /// [`UiRuntime::correct_settled_frame`](flui_runtime::ui_runtime::UiRuntime::correct_settled_frame),
+    /// with no borrow of the host held. Answers whether any late fault
+    /// corrected a frame, and the first panic of the callbacks or wakes it ran.
+    pub(crate) fn settle_late_faults(
+        &mut self,
+        ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
+    ) -> (bool, FirstPanic) {
+        let mut caught = FirstPanic::new();
+        let address = self.address;
+        let mut faults = Vec::new();
+        let _drained = self
+            .host
+            .try_with(|host| host.drain_late_faults(address, &mut faults));
+        if faults.is_empty() {
+            return (false, caught);
+        }
+        let mut any = false;
+        for late in faults {
+            let verdict = match late.status {
+                flui_engine::executor::FrameStatus::Retry => SubmitVerdict::Retry,
+                flui_engine::executor::FrameStatus::SurfaceStale => SubmitVerdict::SurfaceStale,
+                flui_engine::executor::FrameStatus::NotShown => SubmitVerdict::NotShown,
+                flui_engine::executor::FrameStatus::DeviceLost => SubmitVerdict::DeviceLost,
+                flui_engine::executor::FrameStatus::Failed
+                | flui_engine::executor::FrameStatus::Presented
+                | flui_engine::executor::FrameStatus::NoPresent => SubmitVerdict::Failed,
+            };
+            let answer = caught.contain(|| {
+                ui_runtime.correct_settled_frame(address, late.epoch, verdict, late.fault)
+            });
+            if !matches!(answer, Some(flui_runtime::sink::Settled::Stale)) {
+                any = true;
+            }
+        }
+        caught.contain(|| self.report_frame_panic(ui_runtime));
+        caught.contain(|| {
+            if self.settle_device(ui_runtime) {
+                ui_runtime.mark_primary_needs_full_repaint();
+            }
+        });
+        (any, caught)
+    }
+
+    /// Hand `ui_runtime` the executor's report of how the ticks of the window's scene ended,
+    /// with no borrow of the host held: the render objects it tells are not ours. A scene that
+    /// came to rest is settled (`UiRuntime::settle_tracks`, ADR-0439 §6). One whose tick could
+    /// not be drawn is owed a frame, which moves its tracks on or is tried again as any frame
+    /// that was not shown (§3). A host that is turning keeps the report for the next wake.
+    /// Run after each frame of an inline executor, whose turn draws the ticks, and in each
+    /// wake a raster thread's report brings. Answers the first panic of the code it ran.
     pub(crate) fn settle_tracks(
         &self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
@@ -233,6 +333,10 @@ impl RasterSlot {
             // The report names the frame it came with; its address is the slot's.
             let _told =
                 caught.contain(|| ui_runtime.settle_tracks(settled.frame.address, settled.at));
+        }
+        let cut = (self.host.try_read(|host| host.take_tracks_cut(address))).unwrap_or(false);
+        if cut {
+            caught.contain(|| ui_runtime.mark_primary_needs_full_repaint());
         }
         caught
     }
@@ -265,6 +369,29 @@ impl RasterSlot {
             .unwrap_or(false)
     }
 
+    /// Tell the window's host that no frame of it is on its way to a present,
+    /// when none waits on a raster thread
+    /// (`SurfaceTarget::frames_settled_notify`): a frame that had no work, or
+    /// that the renderer settled without a present, holds nothing back. A
+    /// host already turning is told after the next wake instead.
+    #[cfg_attr(
+        any(
+            target_arch = "wasm32",
+            all(not(test), any(target_os = "android", target_os = "ios"))
+        ),
+        expect(dead_code, reason = "only the desktop loop turns a raster thread")
+    )]
+    pub(crate) fn notify_if_settled(&self) {
+        let address = self.address;
+        let target = self
+            .host
+            .try_read(|host| host.settled_target(address))
+            .flatten();
+        if let Some(target) = target {
+            target.frames_settled_notify(flui_platform::SettledFrames::All);
+        }
+    }
+
     /// The deadline this window's own frame serves, for its wake's dirty
     /// gate: [`RasterHost::window_deadline`](super::RasterHost::window_deadline), which the loop also wakes for
     /// while the window's frames run.
@@ -275,23 +402,40 @@ impl RasterSlot {
             .flatten()
     }
 
-    /// Tell the executor whether the window can be seen (`shown`): a slot
-    /// that cannot is not drawn, and draws in full when it shows again. A host
-    /// already turning defers the change until that turn ends.
-    pub(crate) fn show(&self, shown: bool) {
-        let visibility = if shown {
-            SlotVisibility::Shown
-        } else {
-            SlotVisibility::Hidden
-        };
-        self.host.set_visibility(self.address, visibility);
+    /// Show or hide the window's slot for a wake that comes to `action`, before
+    /// the wake runs; one that does nothing leaves the slot as it is.
+    ///
+    /// A window whose frames are off cannot be seen, and hides, unless its own
+    /// frame serves the one it owes its surface (ADR-0389). One whose frames
+    /// only do not come may be seen, and keeps what it shows (ADR-0507 §1).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app::runner) fn show_for(
+        &self,
+        ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
+        action: WakeAction,
+    ) {
+        if action != WakeAction::Skip {
+            let shown = action == WakeAction::Render || ui_runtime.scheduler().frames_enabled();
+            self.show(ui_runtime, shown);
+        }
     }
 
-    /// Whether the window's executor can draw a lent scene: one that turns
-    /// inline, which draws it within the call. A raster thread cannot.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn lends_scenes(&self) -> bool {
-        self.host.placement == RasterPlacement::Inline
+    /// Show the window's slot, or hide it when the window cannot be seen: a slot
+    /// that is hidden is not drawn, and draws in full when it shows again. A host
+    /// already turning defers the change until that turn ends.
+    ///
+    /// Tracks on their way in a window that hides are owed a frame
+    /// ([`settle_tracks`](Self::settle_tracks)), which waits in `ui_runtime` until the window is
+    /// seen: nothing else would ask for one then.
+    pub(crate) fn show(&self, ui_runtime: &mut crate::app::ui_runtime::UiRuntime, shown: bool) {
+        if shown {
+            self.host
+                .set_visibility(self.address, SlotVisibility::Shown);
+        } else {
+            self.host
+                .set_visibility(self.address, SlotVisibility::Hidden);
+            self.settle_tracks(ui_runtime).resume();
+        }
     }
 
     /// Show the window and draw `scene`, lent for this call alone, into it
@@ -305,7 +449,8 @@ impl RasterSlot {
         font_reset: flui_engine::executor::FontReset,
     ) -> bool {
         // A window back from the background draws the plugin's scene first.
-        self.show(true);
+        self.host
+            .set_visibility(self.address, SlotVisibility::Shown);
         let (address, size) = (self.address, self.size);
         self.host
             .try_with(|host| host.render_immediate(address, size, scene, font_reset))
@@ -335,7 +480,7 @@ impl RasterSlot {
     /// the application the device is given up again), a surface the window is owed whose pace is due
     /// ([`RasterHost::restore_due`](super::RasterHost::restore_due)), the colour of the display the window is
     /// on (`display`; a changed profile sets the surface up again, ADR-0256
-    /// §6), and a turn of the executor, which asks for a lost device that is
+    /// §6), the stripes its text takes (ADR-0528 §4), and a turn of the executor, which asks for a lost device that is
     /// due, or installs one whose request answered, even when the frame has
     /// nothing new to draw. A device or a surface
     /// that came back, a display that changed, or a painter the executor let go (a device rebuilt, a render that panicked), repaints the window in
@@ -349,13 +494,20 @@ impl RasterSlot {
         now: Instant,
         display: Option<DisplayColor>,
     ) -> bool {
+        let (_, mut first) = self.settle_late_faults(ui_runtime);
         let address = self.address;
+        let wanted = SurfaceWants {
+            display,
+            stripes: ui_runtime.window_text_stripes(address.presentation_id),
+            swap_mode: ui_runtime.window_swap_mode(address.presentation_id),
+            frame_latency: ui_runtime.window_frame_latency(address.presentation_id),
+        };
         let retry = self.device_retry_asked(ui_runtime);
         // A host already turning is asked again on the next wake: the
         // device stays given up and the runtime's request stands.
         let before = self
             .host
-            .try_with(|host| host.before_frame(address, now, display, retry));
+            .try_with(|host| host.before_frame(address, now, wanted, retry));
         if let (
             Some(BeforeFrame {
                 retry_failed: true, ..
@@ -373,7 +525,6 @@ impl RasterSlot {
         if repaint | self.settle_device(ui_runtime) {
             ui_runtime.mark_primary_needs_full_repaint();
         }
-        let mut first = flui_foundation::panic::FirstPanic::new();
         let presented = first
             .contain(|| {
                 let mut sink = self.frame();
@@ -382,9 +533,13 @@ impl RasterSlot {
                     .presented()
             })
             .unwrap_or(false);
-        // Before the report, so a hook's panic is resumed with the frame's: an inline turn, in
-        // the frame or before it, drew the tick the report came with.
+
+        // Before the report, so a hook's panic is resumed with the frame's: an inline turn of
+        // the frame drew the tick the report came with.
         first.absorb(self.settle_tracks(ui_runtime));
+        first.contain(|| {
+            let _drained = self.host.try_with(|host| host.drain_snapshots(address));
+        });
         first.contain(|| self.report_frame_panic(ui_runtime));
         first.contain(|| {
             let _ = self.settle_device(ui_runtime);

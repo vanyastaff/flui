@@ -13,8 +13,10 @@ ellipsis. One shaper, one font door, and a shaped paragraph on the wire make
   a `ShapedParagraph`)
 - **Date:** 2026-09-18
 - **Revised:** 2026-10-11 — original font-system doors are explicitly historical; live font registration and paragraph authority remain ADR-0092.
-- **Revised:** 2026-11-03 — a span recolour rebuilds the paragraph from the measuring layout
-  without shaping (Part 2).
+- **Revised:** 2026-12-23: every recolour is paint (Part 2). A span's colour was in the layout, so
+  recolouring one span of a run laid the text out again; the colours are held beside it now.
+- **Revised:** 2026-12-24: the op and the painter carry a fill, a colour or a gradient, where they carried a colour
+  (ADR-0509 §4).
 - **Superseded-by:** [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md)
   for Part 2's "one `Paragraph` op on the wire" only: a paragraph also crosses as the shadows
   its spans cast and the rectangles of their backgrounds.
@@ -92,16 +94,19 @@ render objects at the next frame, and paint consumes the carried shaped runs.
 ### Part 2 — one `Paragraph` op on the wire
 
 `DrawCommand::DrawText` and `DrawTextSpan` are replaced by
-`Paragraph { layout: Arc<TextLayout>, offset, color }`, recorded by
+`Paragraph { layout: Arc<TextLayout>, offset, fill }`, recorded by
 `Canvas::draw_paragraph`. `TextPainter::paint` records the very `Arc` it
 measured (`Arc::ptr_eq` is the contract). `TextLayout` is immutable after
 construction (its caret query walks the laid-out runs, lock-free). The
 engine reads `TextLayout::buffer()` and hands it to glyphon; its shaper, its
-two caches, and its style→attrs copy are deleted. The root colour rides on
-the op, so a root-only recolour is `Invalidation::Paint` with the same
-shaped buffer; a span colour is baked into the layout's attrs, so a span
-recolour is `Invalidation::Layout` and shapes once at the next layout
-(`TextPainter::set_text` classifies by comparing the per-run colours).
+two caches, and its style→attrs copy are deleted. The root's fill, a colour or a gradient, rides on
+the op. A fill moves no glyph, so no layout holds one: `TextPainter` keeps the
+fills of its spans' glyphs beside the layout, every new one is
+`Invalidation::Paint`, and none shapes a glyph or breaks a line. A new fill that
+leaves the spans' own as they were (the root's alone) records the very
+`Arc` again; one that changes them has the next paint build the paragraph
+from the same layout, so painted-as-measured holds by the identity of the layout
+that measured (ADR-0416 §4).
 `FramePainter::draw_text` (the hand-driven painter's plain-text
 convenience) shapes through `TextLayout` and records a paragraph.
 
@@ -113,19 +118,6 @@ the UI runtime's `TextContext` at scene assembly into the chunk the overlay publ
 and the engine replays them, and a hand-driven painter shapes a paragraph
 itself and calls `draw_paragraph`.
 
-**Amended 2026-11-03: a span recolour shapes nothing.** A colour is not shaped:
-Parley splits shaping items on font properties, never on the brush. The brush a
-glyph run carries is the index of its paint run (adjacent non-empty spans that
-paint one colour), and the layout keeps each paint run's colour beside its runs.
-`TextPainter::set_text` gives a span recolour's colours to the cached layout and
-builds a new `Arc<ShapedParagraph>` from that same layout, so painted-as-measured
-still holds by the identity of the layout that measured (ADR-0416 §4), and the
-recolour is `Invalidation::Paint`. A root-only recolour keeps the very `Arc`, as
-before. A recolour that gives two spans of one paint run different colours
-splits a glyph run, which only a new layout does: it stays
-`Invalidation::Layout`. The sentences above that make every span recolour a
-layout change record the original decision.
-
 ## Consequences
 
 - `max_lines`, the ellipsis, per-span styling: painted as measured, by
@@ -136,7 +128,7 @@ layout change record the original decision.
   longest line × height), tighter than Flutter's `Offset.zero & size` box
   of the render object; the ink is inside either.
 - The structural snapshots print what reached the shaper per run (family,
-  weight, style, size, span colour) instead of the span tree's requested
+  weight, style, size, span fill) instead of the span tree's requested
   styles — so a pinned face set that carries no bold face now shows
   `weight=400`, which is what is painted.
 - `cosmic_text::Buffer` was reachable through one painting accessor
@@ -175,13 +167,12 @@ empty host database receives Roboto and both icon faces:
 **Unasserted:** no test pins this.
 
 Part 2: `a_truncated_paragraph_paints_exactly_the_lines_it_measured`
-(records the measured `Arc`, one line, ellipsis in the text) and
+(records the measured `Arc`, one line, the ellipsis for what is hidden) and
 `a_recolour_paints_what_a_fresh_layout_paints`
-(`crates/flui-painting/tests/text_overflow_unit.rs`);
-that `max_lines: 1` reaches the composited picture as one line through the
-`Text` widget is **Unasserted:** no test pins this (the widget wires
-`max_lines` but not `TextOverflow::Ellipsis`, a gap this ADR names and does
-not close);
+(`crates/flui-painting/tests/text_overflow_unit.rs`); a line limit and an ellipsis
+reach the lines through the `Text` widget in
+`an_ellipsis_keeps_the_lines_its_box_is_high_for`
+(`crates/flui-widgets/tests/text_overflow.rs`);
 the mechanical `the_engine_does_not_shape`
 (`crates/flui-engine/src/tests/paragraph_readback.rs`).
 Flutter's `text_painter_test.dart` maxLines/intrinsics block is

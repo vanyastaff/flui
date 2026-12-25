@@ -28,21 +28,25 @@
 use std::any::{Any, TypeId};
 use std::rc::Rc;
 
-use flui_foundation::ChangeNotifier;
+use flui_foundation::{ChangeNotifier, CreationSite};
 use flui_interaction::focus::{
     FocusManager, FocusNode, FocusNodeRegistration, KeyEventResult, NodeContext,
 };
 use flui_platform::TargetPlatform;
+use flui_platform::input::keyboard::NamedKey;
 use flui_view::element::ElementKind;
 
 use flui_view::prelude::*;
 use flui_view::{EventContext, EventOutcome, Provided, ProvidedValue};
 
-use crate::support::{RefCallback, ref_callback};
+/// `#[derive(Intent)]`: `impl Intent`, with the fields marked `#[argument]` open to a caller (ADR-0526 §1).
+pub use flui_macros::Intent;
+pub use flui_semantics::ActionOutcome;
+use flui_semantics::arguments::{ArgumentForm, ArgumentValues, WrongArguments};
+use flui_view::handler::Handler;
 
-/// A marker for "something the user wants to happen".
-/// Carries the operation's parameters; an [`Action`] bound to its type
-/// performs it.
+/// Something the user wants to happen, with the operation's parameters as its fields; an [`Action`] bound
+/// to its type performs it.
 ///
 /// ```rust
 /// # use flui_widgets::Intent;
@@ -55,32 +59,55 @@ use crate::support::{RefCallback, ref_callback};
 /// can perform the same one ([`GestureCommand`](crate::GestureCommand),
 /// ADR-0216): passing a closure where an intent is expected is a compile
 /// error that says so.
+///
+/// An agent performs it too, and may give some of its fields other values: those its author opens with
+/// `#[argument]` in `#[derive(Intent)]`, within the bounds written there (ADR-0526).
+///
+/// ```rust
+/// # use flui_widgets::Intent;
+/// # #[derive(Clone)] struct Product;
+/// #[derive(Clone, Intent)]
+/// struct AddToBasket {
+///     product: Product,
+///     in_stock: u32,
+///     /// How many of them.
+///     #[argument(least = 1, most = self.in_stock)]
+///     count: u32,
+/// }
+/// # let apples = AddToBasket { product: Product, in_stock: 12, count: 1 };
+/// let arguments = apples.arguments().expect("one of twelve");
+/// assert_eq!(arguments[0].name, "count");
+/// assert_eq!(arguments[0].kind.to_string(), "1..=12");
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an `Intent`",
     label = "a gesture performs an `Intent`, not a callback",
     note = "declare the operation as a type (`struct Archive; impl Intent for Archive {{}}`) and bind what it does with `Actions`, so its key, assistive-technology and pointer paths perform the same intent"
 )]
-pub trait Intent: Any {}
+pub trait Intent: Any {
+    /// The fields a call may set, each with what it takes and the value it holds. An intent opens none
+    /// unless its `#[derive(Intent)]` marks some `#[argument]`.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] where a field holds a value that is out of its own bounds: the operation is then
+    /// offered to nobody, as one whose action is disabled is not.
+    fn arguments(&self) -> Result<Vec<ArgumentForm>, WrongArguments> {
+        Ok(Vec::new())
+    }
 
-/// What an [`Action::invoke`] did, threaded through to
-/// [`Action::to_key_event_result`], where `NextFocusAction` maps "focus
-/// actually moved" onto the key result.
-///
-/// What a key-dispatched action can say is *whether it did anything*. (ADR-0023 dropped the
-/// return value entirely — "until a non-key caller needs one". The Tab
-/// intents are that caller, and ADR-0026's review chose the breaking
-/// signature over a second parallel method: two methods that must agree is a
-/// permanent hazard, a break today is one afternoon. Prime Directive #2.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum ActionOutcome {
-    /// The action ran and did its thing.
-    #[default]
-    Performed,
-    /// The action ran but changed nothing — a `Tab` at a `Stop` edge with
-    /// nowhere to go. On the key path this reports the event **unconsumed**,
-    /// so an outer handler may still see it.
-    NotPerformed,
+    /// The intent with the fields of `given` set to its values, or `None` where it gives none and the
+    /// caller performs this one.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] naming every value the intent does not take.
+    fn with_arguments(
+        &self,
+        given: &ArgumentValues,
+    ) -> Result<Option<Rc<dyn Intent>>, WrongArguments> {
+        given.none_is_known()
+    }
 }
 
 /// Performs the operation an intent of type `T` describes.
@@ -100,10 +127,11 @@ pub trait Action<T: Intent> {
     /// enablement follows state outside the widget tree (a page view's
     /// position) returns the notifier that state changes through.
     ///
-    /// What listens is the semantics layer: it offers a gesture's custom
-    /// accessibility action only while its action is enabled, and describes the
-    /// node again on this signal, so the action appears or goes without
-    /// the view rebuilding.
+    /// What listens is a control that performs an intent (a button's `performs`),
+    /// which is built again as enabled or disabled, and the semantics layer: it
+    /// offers a gesture's custom accessibility action only while its action is
+    /// enabled, and describes the node again on this signal, so the action appears
+    /// or goes without the view rebuilding.
     ///
     /// `None`, the default, means enablement never changes after the action is
     /// bound: it is a fact about the action, not a forgotten override. It is
@@ -126,9 +154,9 @@ pub trait Action<T: Intent> {
     /// agree would disagree the moment an action's key result depends on its
     /// work, as the focus-traversal actions' does.)
     ///
-    /// The default consumes the key when the action did something, and reports
-    /// it unconsumed when the action declined — so an action that changed
-    /// nothing lets the event keep bubbling.
+    /// The default consumes the key when the action did what was asked. When it did not, no handler
+    /// further out in this view hears the key either, since the binding that resolved it is the
+    /// nearest, and the platform gets it unconsumed for its own default ([`KeyEventResult::SkipRemainingHandlers`]).
     fn to_key_event_result(&self, intent: &T, outcome: ActionOutcome) -> KeyEventResult {
         let _ = intent;
         match outcome {
@@ -141,8 +169,9 @@ pub trait Action<T: Intent> {
 /// An [`Action`] from a closure.
 ///
 /// The closure receives the key event's [`EventContext`] and the intent, and may
-/// return `()` or a `Result` whose refusal is reported at the dispatch
-/// boundary (ADR-0086):
+/// return `()`, a `Result` whose refusal is reported at the dispatch
+/// boundary (ADR-0086), or the [`ActionOutcome`]: a closure that did not do it
+/// says so, and whoever asked is told:
 ///
 /// ```rust
 /// # use flui_view::{Signal, SignalWriteExt};
@@ -155,18 +184,26 @@ pub trait Action<T: Intent> {
 /// }
 /// ```
 pub struct CallbackAction<T: Intent> {
-    on_invoke: RefCallback<T>,
+    on_invoke: OnInvoke<T>,
 }
 
+/// What a [`CallbackAction`] keeps of its closure.
+type OnInvoke<T> = Rc<dyn Fn(&mut EventContext<'_>, &T) -> ActionOutcome>;
+
 impl<T: Intent> CallbackAction<T> {
-    /// An always-enabled, key-consuming action calling `on_invoke`.
+    /// An always-enabled action calling `on_invoke`, which consumes its key unless `on_invoke`
+    /// answers [`ActionOutcome::NotPerformed`].
+    #[track_caller]
     pub fn new<F, R>(on_invoke: F) -> Self
     where
         F: for<'a> Fn(&mut EventContext<'_>, &'a T) -> R + 'static,
         R: EventOutcome,
     {
+        let on_invoke = Handler::new(on_invoke);
         Self {
-            on_invoke: ref_callback(on_invoke),
+            on_invoke: Rc::new(move |ctx: &mut EventContext<'_>, intent: &T| {
+                on_invoke.enter(ctx)(ctx, intent).report()
+            }),
         }
     }
 }
@@ -181,8 +218,7 @@ impl<T: Intent> std::fmt::Debug for CallbackAction<T> {
 
 impl<T: Intent> Action<T> for CallbackAction<T> {
     fn invoke(&self, ctx: &mut EventContext<'_>, intent: &T) -> ActionOutcome {
-        (self.on_invoke)(ctx, intent);
-        ActionOutcome::Performed
+        (self.on_invoke)(ctx, intent)
     }
 }
 
@@ -418,14 +454,17 @@ pub struct Actions {
     /// no list.
     own: Rc<Vec<(TypeId, ErasedAction)>>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl Actions {
     /// An action scope around `child` with no bindings yet.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             own: Rc::default(),
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -451,6 +490,10 @@ impl std::fmt::Debug for Actions {
 impl View for Actions {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateless(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -728,9 +771,9 @@ impl Intent for PreviousFocusIntent {}
 
 /// Advances the focus through the active scope's traversal order.
 ///
-/// The key result is **what the traversal did**: `Handled` when focus moved,
-/// `SkipRemainingHandlers` when it did not (a `Stop` edge with nowhere to go),
-/// so an unmoved Tab keeps bubbling instead of being swallowed (`:2340-2348`).
+/// The key result is **what the traversal did**: `Handled` when focus moved, `SkipRemainingHandlers` when it
+/// did not (a `Stop` edge with nowhere to go), so the key goes to no handler further up, and the platform
+/// may still use it.
 #[derive(Debug, Clone)]
 pub struct NextFocusAction {
     focus_manager: Rc<FocusManager>,
@@ -746,11 +789,7 @@ impl NextFocusAction {
 
 impl Action<NextFocusIntent> for NextFocusAction {
     fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &NextFocusIntent) -> ActionOutcome {
-        if self.focus_manager.focus_next() {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        ActionOutcome::performed_if(self.focus_manager.focus_next())
     }
 }
 
@@ -771,11 +810,7 @@ impl PreviousFocusAction {
 
 impl Action<PreviousFocusIntent> for PreviousFocusAction {
     fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &PreviousFocusIntent) -> ActionOutcome {
-        if self.focus_manager.focus_previous() {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        ActionOutcome::performed_if(self.focus_manager.focus_previous())
     }
 }
 
@@ -806,11 +841,7 @@ impl Action<DirectionalFocusIntent> for DirectionalFocusAction {
         _ctx: &mut EventContext<'_>,
         intent: &DirectionalFocusIntent,
     ) -> ActionOutcome {
-        if self.focus_manager.focus_in_direction(intent.0) {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        ActionOutcome::performed_if(self.focus_manager.focus_in_direction(intent.0))
     }
 }
 
@@ -845,3 +876,48 @@ impl Intent for PasteTextIntent {}
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SelectAllTextIntent;
 impl Intent for SelectAllTextIntent {}
+
+/// Undo or redo an edit of the focused field. Bound to Ctrl+Z and to Ctrl+Shift+Z and Ctrl+Y by
+/// [`DefaultFocusTraversal`](super::shortcuts::DefaultFocusTraversal), to Cmd+Z and Cmd+Shift+Z on
+/// Apple platforms. With nothing to undo the key is not consumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "an edit is taken back or made again"
+)]
+pub enum TextHistoryIntent {
+    /// Take the newest edit back.
+    Undo,
+    /// Make the edit taken back last again.
+    Redo,
+}
+impl Intent for TextHistoryIntent {}
+
+/// What a Control chord of the Cocoa text system does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppleTextKey {
+    /// What this key does.
+    Named(NamedKey),
+    /// The caret goes a character on in the text, whichever way it reads.
+    Step { forward: bool },
+    /// The caret goes to an end of its paragraph.
+    ParagraphEnd { forward: bool },
+    /// The rest of the paragraph is taken out.
+    Kill,
+    /// What `Kill` took out is put back.
+    Yank,
+    /// The characters around the caret swap.
+    Transpose,
+    /// A line break goes after the caret.
+    OpenLine,
+}
+
+/// A Control chord of the Cocoa text system, which the focused field answers.
+/// Bound on macOS and iOS by [`DefaultFocusTraversal`](super::shortcuts::DefaultFocusTraversal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AppleTextKeyIntent {
+    pub(crate) key: AppleTextKey,
+    /// Whether a motion extends the selection.
+    pub(crate) extend: bool,
+}
+impl Intent for AppleTextKeyIntent {}

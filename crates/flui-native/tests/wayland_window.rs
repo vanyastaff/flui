@@ -22,13 +22,18 @@ use flui_native::testing::wayland::{
     fullscreen_on, offers_activation, outputs, present, run_for, suspend,
 };
 use flui_native::{ExitAnswer, HostWindow, Platform as _, WaylandPlatform};
+use flui_platform::PlatformInput;
 use flui_platform::WindowFrame;
+use flui_platform::input::pointer::PointerEvent;
 use flui_platform::{
-    PlatformWindow, UnsupportedReason, WindowCapability, WindowCommand, WindowOptions,
+    IconImage, PlatformWindow, UnsupportedReason, WindowCapability, WindowCommand, WindowIcon,
+    WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
+
+use crate::placement::{self, Place};
 
 /// The platform on the compositor `WAYLAND_DISPLAY` names, or `None` where
 /// there is none to run against. Where `FLUI_REQUIRE_WAYLAND` is set (CI
@@ -69,12 +74,13 @@ struct WaylandFixture {
 
 impl WaylandFixture {
     fn open(platform: WaylandPlatform, title: &str) -> Self {
+        Self::open_with(platform, WindowOptions::default().title(title))
+    }
+
+    fn open_with(platform: WaylandPlatform, options: WindowOptions) -> Self {
         let handler = RecordingWindowHandler::new();
         let window = platform
-            .open_window(
-                WindowOptions::default().title(title),
-                Rc::clone(&handler) as _,
-            )
+            .open_window(options, Rc::clone(&handler) as _)
             .expect("a Wayland window opens");
         let mut fixture = Self {
             platform,
@@ -179,10 +185,10 @@ impl WindowFixture for WaylandFixture {
             metrics,
             focused: has(ACTIVATED),
             active: has(ACTIVATED),
-            // A toplevel is shown until it closes; whether the compositor
+            // A toplevel is shown while it is one; whether the compositor
             // draws it is its occlusion. A window it has not shown yet is on
             // no output and waits for its first frame unoccluded.
-            visible: true,
+            visible: report.toplevel,
             occluded: Some(
                 report.configures == 0
                     || has(SUSPENDED)
@@ -240,6 +246,23 @@ impl WindowFixture for WaylandFixture {
         None
     }
 
+    /// The compositor activates a constraint once the pointer is over the
+    /// window: whether its last `wl_pointer` crossing left it, or none came
+    /// (a headless compositor's pointer rests where it started).
+    fn grab_waits_for_a_pointer(&self) -> bool {
+        let over = self
+            .handler
+            .calls()
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Enter(_))) => Some(true),
+                HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Leave(_))) => Some(false),
+                _ => None,
+            });
+        over != Some(true)
+    }
+
     /// A second window, which the compositor activates as it maps it (Weston
     /// and sway give a new toplevel the keyboard), takes the keyboard from the
     /// first. Where the compositor moves no activation (no seat), it is
@@ -284,9 +307,13 @@ impl WindowFixture for WaylandFixture {
     /// A frame drawn as the renderer would into a window of its own (the
     /// compositor shows no frame of a window an earlier check minimized, and
     /// Wayland cannot bring it back), then the next asked for, turning the
-    /// loop until a frame request carries the compositor's report of the
-    /// first, or two seconds pass: `presented` follows the compositor's
-    /// repaint, and the window's next frame request carries it.
+    /// loop until a frame request carries the compositor's report of one
+    /// drawn, or two seconds pass: `presented` follows the compositor's
+    /// repaint, and the window's next frame request carries it. Each request
+    /// without a report is answered with another frame, as a renderer
+    /// answers it: a compositor that tiles sizes the window as it maps,
+    /// and the commit that acknowledges the size replaces the first frame
+    /// before a refresh shows it (`discarded`).
     fn present_and_request_frame(&mut self) -> Option<flui_platform::FrameRequest> {
         let handler = RecordingWindowHandler::new();
         let window = self
@@ -300,11 +327,15 @@ impl WindowFixture for WaylandFixture {
         // A report of a frame shown before this one may still wait for a
         // request: the one wanted is this frame's.
         let presented_since = flui_platform::EventTime::now();
-        window.surface_target().pre_present_notify(
-            Some(flui_testing::window_conformance::fixture_frame(1)),
-            flui_platform::SwapChainStatistics::None,
-        );
-        let _ = present(window.as_ref());
+        let draw = |frame: u64| {
+            window.surface_target().pre_present_notify(
+                Some(flui_testing::window_conformance::fixture_frame(frame)),
+                flui_platform::SwapChainStatistics::None,
+            );
+            let _ = present(window.as_ref());
+        };
+        let mut drawn = 1;
+        draw(drawn);
         handler.take_calls();
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut last = None;
@@ -330,6 +361,8 @@ impl WindowFixture for WaylandFixture {
                         );
                         break;
                     }
+                    drawn += 1;
+                    draw(drawn);
                 }
             }
         }
@@ -391,6 +424,99 @@ fn a_window_maximized_before_fullscreen_returns_to_normal() {
         !report.states.contains(&1) && !report.states.contains(&2),
         "the compositor still sizes the window: {report:?}"
     );
+}
+
+/// A window left normal, maximized or fullscreen opens in the next run in that
+/// mode, over the content size it had in normal mode. Where it stands is the
+/// compositor's to say, which tells a client nothing of it. A compositor that
+/// carries out no maximize (sway) leaves that mode out.
+#[test]
+fn a_window_opens_where_the_last_run_left_it() {
+    use flui_platform::WindowMode::{Fullscreen, Maximized, Normal};
+
+    let case = "a_window_opens_where_the_last_run_left_it";
+    for left_in in [Normal, Maximized, Fullscreen] {
+        let Some(last) = platform(case) else {
+            return;
+        };
+        let options = placement::first_run(&last);
+        let mut last = WaylandFixture::open_with(last, options);
+        let was = Place::of(&last.platform, &last.window.state());
+        // The mode a window opens in needs no command.
+        let asked = if left_in == Normal {
+            Ok(())
+        } else {
+            last.window.admit_and_apply(WindowCommand::SetMode(left_in))
+        };
+        last.settle();
+        // xdg-shell's `maximized` (1). A compositor that maximizes no window says so and the
+        // command is refused (sway from 1.11), or answers the request with a window that is not
+        // maximized (sway 1.9).
+        let report = compositor_report(last.window.as_ref()).expect("a Wayland window");
+        if left_in == Maximized && (asked.is_err() || !report.states.contains(&1)) {
+            optional::Optional::Maximize.missing(case, "the other modes");
+            continue;
+        }
+        asked.unwrap_or_else(|refusal| panic!("SetMode({left_in:?}): {refusal:?}"));
+        let left = last.window.state();
+        assert_eq!(left.mode, left_in);
+        Place::of(&last.platform, &left).assert_same(&was, "left");
+        let stored = placement::remember(&last.platform, &left);
+        drop(last);
+
+        let next = platform(case).expect("the compositor of the last run");
+        let options = placement::next_run(&next, &stored);
+        let mut next = WaylandFixture::open_with(next, options);
+        let state = next.window.state();
+        assert_eq!(state.mode, left_in, "opened in the mode it was left in");
+        Place::of(&next.platform, &state).assert_same(&was, "opened");
+        if left_in != Normal {
+            next.window
+                .admit_and_apply(WindowCommand::SetMode(Normal))
+                .unwrap_or_else(|refusal| panic!("SetMode(Normal): {refusal:?}"));
+            next.settle();
+        }
+        let state = next.window.state();
+        assert_eq!(state.mode, Normal);
+        Place::of(&next.platform, &state).assert_same(&was, "in normal mode");
+    }
+}
+
+/// A compositor takes a window that hides off every output, and maps it again
+/// as it is shown, with the content size and the title it had: it takes the
+/// surface's second role, and its frames. Sway says of no output that the hidden
+/// surface left it, so what it is on is asked of a shown window alone.
+#[test]
+fn a_hidden_window_leaves_the_screen_and_comes_back() {
+    let Some(platform) = platform("a_hidden_window_leaves_the_screen_and_comes_back") else {
+        return;
+    };
+    let mut fixture = WaylandFixture::open(platform, "hidden and shown");
+    let on_screen = |fixture: &WaylandFixture| {
+        let report = compositor_report(fixture.window.as_ref()).expect("a Wayland window");
+        report.shown && !report.outputs.is_empty()
+    };
+    let before = fixture.window.state();
+    for round in 0..3 {
+        assert!(on_screen(&fixture), "round {round}: shown");
+        for (command, shown) in [(WindowCommand::Hide, false), (WindowCommand::Show, true)] {
+            fixture.window.admit_and_apply(command).expect("admitted");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while on_screen(&fixture) != shown {
+                assert!(
+                    Instant::now() < deadline,
+                    "round {round}: the window is on a screen: {}",
+                    !shown
+                );
+                fixture.settle();
+            }
+        }
+        let after = fixture.window.state();
+        assert_eq!(
+            (&after.title, after.content_size, after.mode),
+            (&before.title, before.content_size, before.mode)
+        );
+    }
 }
 
 /// A window the compositor suspends (occluded) is given no frame, and gives up
@@ -828,7 +954,7 @@ mod optional {
 
     /// What a case needs of the compositor that one may not offer.
     #[derive(Debug, Clone, Copy)]
-    enum Optional {
+    pub(super) enum Optional {
         /// A second output.
         TwoOutputs,
         /// A seat, without which a compositor activates no window.
@@ -844,11 +970,15 @@ mod optional {
         /// `zwlr_foreign_toplevel_manager_v1`, through which another client reads
         /// a window's app id.
         ForeignToplevels,
+        /// `xdg_toplevel_icon_manager_v1`.
+        ToplevelIcon,
+        /// A maximized window: a tiling compositor has none.
+        Maximize,
     }
 
     impl Optional {
         /// Every subject, which `FLUI_REQUIRE_COMPOSITOR` names from.
-        const ALL: [Self; 7] = [
+        const ALL: [Self; 9] = [
             Self::TwoOutputs,
             Self::Seat,
             Self::XdgActivation,
@@ -856,6 +986,8 @@ mod optional {
             Self::FractionalScale,
             Self::XdgForeign,
             Self::ForeignToplevels,
+            Self::ToplevelIcon,
+            Self::Maximize,
         ];
 
         /// The subjects `FLUI_REQUIRE_COMPOSITOR`, a comma-separated list,
@@ -891,6 +1023,8 @@ mod optional {
                 Self::FractionalScale => "fractional-scale",
                 Self::XdgForeign => "xdg-foreign",
                 Self::ForeignToplevels => "foreign-toplevel",
+                Self::ToplevelIcon => "toplevel-icon",
+                Self::Maximize => "maximize",
             }
         }
 
@@ -899,7 +1033,7 @@ mod optional {
         /// `FLUI_REQUIRE_COMPOSITOR`, a comma-separated list, names it, the
         /// case fails: the run was to prove the subject on a compositor that
         /// has it.
-        fn missing(self, case: &str, instead: &str) {
+        pub(super) fn missing(self, case: &str, instead: &str) {
             assert!(
                 !Self::required()
                     .iter()
@@ -1071,9 +1205,10 @@ mod optional {
 
     /// `WindowCommand::Activate` asks the compositor for an activation token and
     /// hands it back once it comes: the window does not focus itself, the
-    /// compositor decides from the token. A token that names no user input asks
-    /// for attention: a window covered by a second one stays behind it (sway
-    /// marks it urgent). Where the compositor takes no activation request
+    /// compositor decides from the token. The test gives no user input, so the
+    /// token names the one thing the seats report, the focus a covering window
+    /// took, and the test says whether the covered one came forward: that is
+    /// the compositor's rule. Where the compositor takes no activation request
     /// (Weston 13 has no `xdg_activation_v1`), the command is refused at
     /// admission as the device's; where it activates no window (no seat), the
     /// covering half is not run, and the test says so.
@@ -1138,14 +1273,12 @@ mod optional {
          the token back"
         );
         let came_forward = activated(fixture.window.as_ref());
-        if covered {
-            // The token names no user input (the test gives none), so the
-            // compositor is asked for the user's attention, never the focus.
-            assert!(
-                !came_forward,
-                "an activation with no user input behind it took the focus from the window in front"
-            );
-        } else {
+        // Whether the window comes forward is the compositor's rule, so it is
+        // told and not checked. The test gives no user input, and the token
+        // names the one thing the seats report, the focus the covering window
+        // took: sway and Mutter leave the window behind, KWin lets the
+        // application that has the focus hand it to another of its windows.
+        if !covered {
             Optional::Seat.missing(
                 case,
                 "no window is activated, so the token was not asked from behind a cover",
@@ -1582,6 +1715,50 @@ mod optional {
                     .expect("the compositor answers");
                 self.heard.toplevels.clone()
             }
+        }
+    }
+
+    /// A compositor that takes icons (`xdg_toplevel_icon_manager_v1`) keeps
+    /// the window through one of its own, another and none: a picture it
+    /// refuses, by its shape or its buffer, ends the connection. What it draws
+    /// is its shell's, which no client reads. Where it takes none, the command
+    /// is refused at admission as the device's.
+    #[test]
+    fn a_window_keeps_its_connection_through_its_icons() {
+        let case = "a_window_keeps_its_connection_through_its_icons";
+        let Some(platform) = platform(case) else {
+            return;
+        };
+        let fixture = WaylandFixture::open(platform, "a window with an icon");
+        let capabilities = fixture.window.state().capabilities;
+        let picture = |side: u16, pixel: [u8; 4]| {
+            let pixels = pixel.repeat(usize::from(side).pow(2));
+            WindowIcon::from(IconImage::try_new(side, pixels).expect("a square of pixels"))
+        };
+        if !capabilities.sets_icon().is_available() {
+            let refused = WindowCommand::SetIcon(Some(picture(32, [255; 4])))
+                .admit(&capabilities)
+                .expect_err("a compositor without icons takes none");
+            assert_eq!(
+                refused.unsupported().map(|unsupported| unsupported.reason),
+                Some(UnsupportedReason::NotOnThisDevice),
+                "refused as this compositor's"
+            );
+            Optional::ToplevelIcon.missing(case, "only the refusal was checked");
+            return;
+        }
+        for icon in [
+            Some(picture(512, [255, 0, 0, 128])),
+            Some(picture(24, [0, 0, 255, 255])),
+            None,
+        ] {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::SetIcon(icon))
+                .expect("the compositor takes icons");
+            let _ = present(fixture.window.as_ref());
+            run_for(&fixture.platform, Duration::from_millis(100))
+                .expect("the compositor kept the connection");
         }
     }
 

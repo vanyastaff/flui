@@ -18,13 +18,12 @@
 //! Every command sits inside the [`Alternative`], so no command can exist
 //! without its single-pointer path.
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use flui_foundation::ChangeNotifier;
 use flui_foundation::geometry::Offset;
+use flui_foundation::{ChangeNotifier, CreationSite};
 use flui_interaction::gesture::SequencedBranch;
 use flui_interaction::{
     events::{PointerEvent, PointerEventExt},
@@ -38,18 +37,19 @@ use flui_interaction::{
 use flui_platform::TargetPlatform;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_view::environment::{GestureArenaScope, GesturePolicy, PlatformConvention};
+use flui_view::handler::{Handler, ValueCallback, value_callback};
 use flui_view::prelude::*;
 use flui_view::{InheritedView, RebuildHandle, RebuildReason, WriterSource, impl_inherited_view};
 use smallvec::SmallVec;
 
 use super::actions::{
     Action, ActionChain, ActionOutcome, Actions, EnclosingActions, Intent, ShowContextMenuIntent,
-    resolve,
 };
 use super::companion::{CompanionGap, CompanionLink, LinkedCompanions};
 use super::focus::Focus;
 use super::focus_ring::FocusRing;
 use super::listener::Listener;
+use super::operation::{Availability, Operation};
 use super::raw_button::RawButton;
 use super::raw_gesture_detector::{
     GestureRecognizerFactory, RawGestureDetector, RecognizerContext,
@@ -88,8 +88,7 @@ use flui_semantics::SemanticsAnchor;
 #[derive(Clone)]
 pub struct GestureCommand {
     label: Rc<str>,
-    intent: Rc<dyn Intent>,
-    intent_name: &'static str,
+    operation: Operation,
     keys: Vec<CommandKey>,
 }
 
@@ -117,12 +116,15 @@ const COMMAND_FAMILIES: [TargetPlatform; 2] = [TargetPlatform::MacOS, TargetPlat
 
 impl GestureCommand {
     /// A command performing `intent`, shown as `label`, with no keys.
+    ///
+    /// An intent with open fields (`#[argument]` of [`Intent`](macro@crate::Intent)) is offered to an agent
+    /// with them, and to nobody while a field it is filled with lies out of its own bounds.
     #[must_use]
     pub fn new<I: Intent>(label: impl Into<String>, intent: I) -> Self {
+        let label: Rc<str> = Rc::from(label.into());
         Self {
-            label: Rc::from(label.into()),
-            intent: Rc::new(intent),
-            intent_name: std::any::type_name::<I>(),
+            operation: Operation::new(Some(Rc::clone(&label)), intent),
+            label,
             keys: Vec::new(),
         }
     }
@@ -157,10 +159,12 @@ impl GestureCommand {
     }
 
     /// The keys bound to the command on `platform`: its own, resolved for
-    /// that platform, less any the platform reserves.
+    /// that platform, less any the platform reserves, and none while a value
+    /// the command is filled with lies out of its own bounds.
     pub fn keys(&self, platform: TargetPlatform) -> impl Iterator<Item = SingleActivator> + '_ {
-        self.resolved_keys(platform)
-            .filter(move |activator| reserved_key(platform, activator).is_none())
+        self.resolved_keys(platform).filter(move |activator| {
+            self.operation.is_in_bounds() && reserved_key(platform, activator).is_none()
+        })
     }
 
     /// Every key of the command resolved for `platform`, reserved or not.
@@ -193,55 +197,35 @@ impl GestureCommand {
     /// answers one intent itself checks the commands it was given.
     #[must_use]
     pub fn performs<I: Intent>(&self) -> bool {
-        let intent: &dyn Any = &*self.intent;
+        let intent = self.operation.as_any();
         intent.is::<I>()
     }
 
     /// Whether `other` is shown as this command and performs an intent of
     /// the same type.
     pub(crate) fn same_command(&self, other: &Self) -> bool {
-        self.label == other.label && self.intent_any().type_id() == other.intent_any().type_id()
-    }
-
-    fn intent_any(&self) -> &dyn Any {
-        &*self.intent
+        self.label == other.label
+            && self.operation.as_any().type_id() == other.operation.as_any().type_id()
     }
 
     /// Whether assistive technology is offered this command as a custom
-    /// action: unless the action bound to its intent in `chain` is disabled.
-    /// An intent with no action bound stays offered, so the missing binding
-    /// is reported when the command is performed rather than hidden.
+    /// action: where the values it is filled with lie in their own bounds,
+    /// unless the action bound to its intent in `chain` is disabled. An intent
+    /// with no action bound stays offered, so the missing binding is reported
+    /// when the command is performed rather than hidden.
     fn is_offered_in(&self, chain: Option<&ActionChain>) -> bool {
-        let intent = self.intent_any();
-        chain
-            .and_then(|chain| chain.get(intent.type_id()))
-            .is_none_or(|action| action.is_enabled(intent))
+        self.operation.availability_in(chain) != Availability::Off
     }
 
     /// The signal that this command's offer may have changed, from the action
     /// bound to its intent in `chain`.
     fn offer_changes_in(&self, chain: Option<&ActionChain>) -> Option<ChangeNotifier> {
-        chain
-            .and_then(|chain| chain.get(self.intent_any().type_id()))
-            .and_then(|action| action.enablement_changes().cloned())
+        self.operation.changes_in(chain)
     }
 
-    /// Perform the intent through `chain`.
+    /// Perform the intent through `chain`, as it is filled in.
     fn perform(&self, ctx: &mut EventContext<'_>, chain: Option<&ActionChain>) -> ActionOutcome {
-        let intent: &dyn Any = &*self.intent;
-        let Some(action) = chain.and_then(|chain| resolve(chain, intent)) else {
-            if chain.is_none_or(|chain| !chain.declares(intent.type_id())) {
-                tracing::warn!(
-                    target: "flui.a11y",
-                    intent = self.intent_name,
-                    command = &*self.label,
-                    "a gesture command's intent has no action above its GestureAlternatives; \
-                     bind it with Actions"
-                );
-            }
-            return ActionOutcome::NotPerformed;
-        };
-        action.invoke(ctx, intent)
+        self.operation.perform(ctx, chain)
     }
 
     /// Report this command's keys reserved on `platform`, except those
@@ -268,7 +252,7 @@ impl fmt::Debug for GestureCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GestureCommand")
             .field("label", &self.label)
-            .field("intent", &self.intent_name)
+            .field("operation", &self.operation)
             .field("keys", &self.keys)
             .finish()
     }
@@ -396,7 +380,37 @@ impl fmt::Debug for ControlSpec {
 
 /// Shows a context menu: called with each [`MenuRequest`], it presents the
 /// request's items until one is chosen or the menu is dismissed.
-pub type MenuPresenter = Rc<dyn Fn(&mut EventContext<'_>, MenuRequest)>;
+///
+/// ```
+/// use flui_widgets::{MenuPresenter, SwipeAlternative};
+///
+/// let presenter = MenuPresenter::new(|_ctx, request| {
+///     println!("{} items", request.items().len());
+/// });
+/// let alternative = SwipeAlternative::PresentedMenu(presenter);
+/// ```
+#[derive(Clone)]
+pub struct MenuPresenter(ValueCallback<MenuRequest>);
+
+impl MenuPresenter {
+    /// Shows a menu through `present`.
+    #[must_use]
+    #[track_caller]
+    pub fn new(present: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static) -> Self {
+        Self(value_callback(present))
+    }
+
+    /// Present `request`.
+    pub fn present(&self, ctx: &mut EventContext<'_>, request: MenuRequest) {
+        (self.0)(ctx, request);
+    }
+}
+
+impl fmt::Debug for MenuPresenter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MenuPresenter").finish_non_exhaustive()
+    }
+}
 
 /// The items of [`Alternative::ContextMenu`], the first performing the
 /// widget's gesture command, and the presenter that shows them.
@@ -428,13 +442,19 @@ impl MenuSpec {
     /// A menu whose first item is `first`, the gesture's command, shown by
     /// `presenter`.
     #[must_use]
+    #[track_caller]
     pub fn new(
         first: GestureCommand,
         presenter: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static,
     ) -> Self {
+        Self::presented(first, MenuPresenter::new(presenter))
+    }
+
+    /// A menu whose first item is `first`, shown by `presenter`.
+    pub(crate) fn presented(first: GestureCommand, presenter: MenuPresenter) -> Self {
         Self {
             items: vec![first],
-            presenter: Rc::new(presenter),
+            presenter,
             dismiss: None,
         }
     }
@@ -450,8 +470,10 @@ impl MenuSpec {
     /// hands its contact to a drag. Without it the menu stays open behind
     /// the drag.
     #[must_use]
+    #[track_caller]
     pub fn dismiss(mut self, dismiss: impl Fn(&mut EventContext<'_>) + 'static) -> Self {
-        self.dismiss = Some(Rc::new(dismiss));
+        let dismiss = Handler::new(dismiss);
+        self.dismiss = Some(Rc::new(move |ctx| dismiss.enter(ctx)(ctx)));
         self
     }
 }
@@ -514,7 +536,7 @@ impl CompanionSpec {
     /// [`CompanionGap::Unregistered`] when no companion is registered,
     /// [`CompanionGap::Unavailable`] when none has a node for the command.
     pub fn node_for(&self, command: &GestureCommand) -> Result<SemanticsAnchor, CompanionGap> {
-        self.link.node_for(command.intent_any())
+        self.link.node_for(command.operation.as_any())
     }
 }
 
@@ -611,8 +633,9 @@ impl Default for AlternativeKind {
 impl AlternativeKind {
     /// A context menu shown by `presenter`.
     #[must_use]
+    #[track_caller]
     pub fn context_menu(presenter: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static) -> Self {
-        Self::ContextMenu(Rc::new(presenter))
+        Self::ContextMenu(MenuPresenter::new(presenter))
     }
 }
 
@@ -630,6 +653,7 @@ impl fmt::Debug for AlternativeKind {
 impl GestureAlternatives {
     /// The alternatives of `commands`, the first the gesture's, reached the
     /// way `kind` says.
+    #[track_caller]
     pub(crate) fn of_kind(
         kind: AlternativeKind,
         first: (GestureCommand, BoxedView),
@@ -644,11 +668,7 @@ impl GestureAlternatives {
                 Alternative::VisibleControl(spec.placement(placement))
             }
             AlternativeKind::ContextMenu(presenter) => {
-                let menu = MenuSpec {
-                    items: vec![first.0],
-                    presenter,
-                    dismiss: None,
-                };
+                let menu = MenuSpec::presented(first.0, presenter);
                 Alternative::ContextMenu(
                     more.into_iter()
                         .fold(menu, |menu, (command, _)| menu.item(command)),
@@ -659,7 +679,7 @@ impl GestureAlternatives {
     }
 }
 
-/// What opened a context menu.
+/// What opened a menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum MenuCause {
@@ -673,6 +693,9 @@ pub enum MenuCause {
     Assistive,
     /// The control revealed while focus is in the row.
     Control,
+    /// A [`MenuAnchor`](crate::MenuAnchor)'s handle, from the view it hangs
+    /// from (a button's press).
+    Anchor,
 }
 
 /// One request to show a context menu, handed to its [`MenuPresenter`].
@@ -866,6 +889,8 @@ pub struct GestureAlternatives {
     /// The hold a menu's long press joins instead of composing its own: the
     /// widget's own long-press drag succeeds it.
     hold: Option<Rc<SequencedBranch>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl GestureAlternatives {
@@ -878,12 +903,14 @@ impl GestureAlternatives {
     /// with one, [`GestureAlternativesError::DuplicateKey`] for two commands
     /// with one key, [`GestureAlternativesError::ForeignIntent`] for a
     /// companion command whose intent its link does not carry.
+    #[track_caller]
     pub fn try_new(alternative: Alternative) -> Result<Self, GestureAlternativesError> {
         let alternatives = Self {
             alternative,
             target: None,
             child: None,
             hold: None,
+            site: CreationSite::here(),
         };
         let mut seen: Vec<&str> = Vec::new();
         let mut keys: [Vec<SingleActivator>; 2] = [Vec::new(), Vec::new()];
@@ -912,7 +939,7 @@ impl GestureAlternatives {
                 }
             }
             if let Alternative::Companion(spec) = &alternatives.alternative
-                && !spec.link.accepts(command.intent_any())
+                && !spec.link.accepts(command.operation.as_any())
             {
                 return Err(GestureAlternativesError::ForeignIntent {
                     label: command.label().to_owned(),
@@ -924,7 +951,8 @@ impl GestureAlternatives {
 
     /// Name what the commands act on ("Alice"): the localized labels the
     /// alternatives make themselves, such as the menu control's, take it as
-    /// a parameter.
+    /// a parameter. It also names the group the commands are offered on, unless
+    /// the content names it itself.
     #[must_use]
     pub fn target(mut self, name: impl Into<String>) -> Self {
         self.target = Some(Rc::from(name.into()));
@@ -1308,22 +1336,25 @@ impl GestureAlternatives {
         let min_target = GestureArenaScope::settings_or_default_of(ctx)
             .min_target_for(flui_platform::input::pointer::PointerKind::Touch);
         let mut semantics = Semantics::new().container(true);
+        if let Some(target) = &self.target {
+            semantics = semantics.fallback_label(target);
+        }
         let mut shortcuts_bindings = Vec::new();
         for command in self.commands() {
             for activator in command.keys(platform) {
-                shortcuts_bindings.push((activator, Rc::clone(&command.intent)));
+                shortcuts_bindings.push((activator, Rc::clone(command.operation.intent())));
             }
             if let Some(changes) = command.offer_changes_in(chain.as_ref()) {
                 semantics = semantics.refresh_on(changes);
             }
             let (gate, command, chain) = (command.clone(), command.clone(), chain.clone());
             let gate_chain = chain.clone();
-            semantics = semantics.custom_action_when(
+            let arguments = command.operation.arguments();
+            semantics = semantics.custom_action_with(
                 command.label().to_owned(),
                 move || gate.is_offered_in(gate_chain.as_ref()),
-                move |ctx| {
-                    let _ = command.perform(ctx, chain.as_ref());
-                },
+                arguments,
+                move |ctx, given| Ok(command.operation.with(given)?.perform(ctx, chain.as_ref())),
             );
         }
 
@@ -1400,9 +1431,9 @@ impl GestureAlternatives {
                     .iter()
                     .map(|command| MenuItem::new(command.clone(), chain.clone()))
                     .collect();
-                let presenter = Rc::clone(&menu.presenter);
+                let presenter = menu.presenter.clone();
                 let opener: MenuOpener = Rc::new(move |ctx, cause, position| {
-                    presenter(
+                    presenter.present(
                         ctx,
                         MenuRequest {
                             items: Rc::clone(&items),
@@ -1470,6 +1501,7 @@ impl GestureAlternatives {
 /// content draws is not read out), drawn at least `min_target` square with
 /// the content centred in it, so neither a window edge nor a neighbour can
 /// clip the target (WCAG 2.2, 2.5.8).
+#[track_caller]
 fn control_button(
     label: String,
     content: BoxedView,

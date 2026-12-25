@@ -2,23 +2,30 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use raw_window_handle::{
-    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
-    RawWindowHandle, WindowHandle, XcbDisplayHandle, XcbWindowHandle,
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, WindowHandle,
+    XcbWindowHandle,
 };
 
-use crate::owner::linux::x11::{Doorbell, X11Connection};
+use super::present_events::PresentEvents;
+use crate::owner::frame_asked::FrameAsked;
+use crate::owner::linux::x11::{Doorbell, DriverConnection};
 use crate::owner::window_delivery::Retirement;
 
-/// An X11 window's surface target (ADR-0254 §5): the platform's connection
-/// as its display and the window as its window, until the window's
-/// retirement.
+/// An X11 window's surface target (ADR-0254 §5): the connection a graphics
+/// driver has to itself as its display and the window as its window, until
+/// the window's retirement.
 pub(super) struct X11Surface {
-    pub(super) connection: Arc<X11Connection>,
+    pub(super) driver: Arc<DriverConnection>,
     pub(super) xid: NonZeroU32,
     pub(super) visual: Option<NonZeroU32>,
+    /// Where each present is told of before it is made.
+    pub(super) presents: PresentEvents,
+    /// Wakes the loop for a frame that has room by what the renderer did not
+    /// present.
+    pub(super) doorbell: Doorbell,
     pub(super) retirement: Retirement,
 }
 
@@ -47,56 +54,79 @@ impl HasDisplayHandle for X11Surface {
         if self.retirement.is_retired() {
             return Err(HandleError::Unavailable);
         }
-        xcb_display(&self.connection)
+        self.driver.display_handle()
     }
 }
 
-/// The X11 host's display connection (ADR-0305 §2): the connection its windows
-/// are made on, so its handle is every window target's.
-pub(crate) struct X11Display(pub(crate) Arc<X11Connection>);
-
-impl HasDisplayHandle for X11Display {
-    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-        xcb_display(&self.0)
+impl X11Surface {
+    /// The window's next frame has room that no completion tells of.
+    fn end_wait_for_room(&self) {
+        if self.retirement.is_retired() {
+            return;
+        }
+        if let Err(error) = self.doorbell.ring() {
+            tracing::debug!(%error, "a frame waits its grace out for room it has");
+        }
     }
-}
-
-impl flui_platform::DisplayConnection for X11Display {}
-
-/// The XCB display handle of `connection`, borrowed for as long as the
-/// connection is.
-#[expect(
-    unsafe_code,
-    reason = "a raw display handle is borrowed for as long as the connection lives"
-)]
-fn xcb_display(connection: &X11Connection) -> Result<DisplayHandle<'_>, HandleError> {
-    let raw = std::ptr::NonNull::new(connection.xcb().get_raw_xcb_connection());
-    let screen = i32::try_from(connection.screen_number()).map_err(|_| HandleError::Unavailable)?;
-    // SAFETY: the libxcb connection the pointer names closes only when the
-    // last `Arc<X11Connection>` drops, and the borrow cannot outlive the
-    // `&X11Connection` it is made from.
-    Ok(unsafe {
-        DisplayHandle::borrow_raw(RawDisplayHandle::Xcb(XcbDisplayHandle::new(raw, screen)))
-    })
 }
 
 impl flui_platform::SurfaceTarget for X11Surface {
-    /// X11 has no frame callback to arm: a present is paced by the swap
-    /// chain, and this returns at once. The swap chain's completion events go
-    /// to the GPU driver's own connection, so the host learns nothing of when
-    /// the frame is shown.
+    /// X11 has no frame callback to arm, and this returns at once. The frame is kept
+    /// by the number the driver gives its present, until the server says when it
+    /// showed that one (`PresentEvents`).
     fn pre_present_notify(
         &self,
-        _: Option<flui_foundation::FrameStamp>,
-        _: flui_platform::SwapChainStatistics,
+        frame: Option<flui_foundation::FrameStamp>,
+        statistics: flui_platform::SwapChainStatistics,
     ) {
+        if self.retirement.is_retired() {
+            return;
+        }
+        self.presents.presenting(frame, statistics);
+    }
+
+    /// The window's next frame starts once the server completed enough presents
+    /// of the swap chain (`WindowPresents::hold`).
+    fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
+        let waits = (chain.as_ref()).is_none_or(|chain| chain.mode.waits_for_refresh());
+        let latency = chain.map(|chain| chain.latency);
+        self.presents.swap_chain(latency, waits);
+    }
+
+    /// The frame keeps the room it started with until it is presented, and the next
+    /// one waits for room of its own.
+    fn frame_sent_notify(&self, frame: flui_foundation::FrameStamp) {
+        self.presents.sent(frame);
+    }
+
+    /// The room the frame kept is the next one's.
+    fn frames_settled_notify(&self, settled: flui_platform::SettledFrames) {
+        if self.presents.settled(settled) {
+            self.end_wait_for_room();
+        }
+    }
+
+    /// A tick has the room of the swap chain no frame of the window needs.
+    fn tick_has_room(&self, interval: Duration) -> bool {
+        self.presents.tick_has_room(interval)
+    }
+
+    fn tick_settled_notify(&self) {
+        if self.presents.tick_settled() {
+            self.end_wait_for_room();
+        }
+    }
+
+    /// What the window's next frame needs is guessed by what this one took.
+    fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {
+        self.presents.gpu(time);
     }
 
     /// Records the keep and changes nothing else: a window still open keeps
     /// showing and taking input. Its retirement, whichever way it comes (a
     /// user's close, a command, the platform's release at quit), then unmaps
     /// the X window instead of destroying it (`X11Window::retire`), and this
-    /// target, leaked, keeps the connection the window and the surface's
+    /// target, leaked, keeps the connections the window and the surface's
     /// display live on. A keep after the retirement destroyed the window, or
     /// after another client did, does nothing.
     fn keep_past_close(&self) {
@@ -108,7 +138,7 @@ impl flui_platform::SurfaceTarget for X11Surface {
 /// the loop's doorbell. It holds no window, so a requester a waker keeps
 /// never keeps a closed window alive.
 pub(super) struct X11Redraw {
-    pub(super) redraw: Arc<AtomicBool>,
+    pub(super) asked: Arc<FrameAsked>,
     pub(super) doorbell: Doorbell,
     pub(super) retirement: Retirement,
 }
@@ -118,7 +148,7 @@ impl flui_platform::RedrawRequester for X11Redraw {
         if self.retirement.is_retired() {
             return;
         }
-        self.redraw.store(true, Ordering::Release);
+        self.asked.ask();
         if let Err(error) = self.doorbell.ring() {
             tracing::error!(%error, "a frame request could not wake the X11 loop");
         }

@@ -30,7 +30,7 @@ pub(crate) fn sync() -> CliResult<()> {
             &json!({
                 "package": skill.package,
                 "version": skill.version,
-                "path": root.join(SYNC_DIR).join(&skill.dir).display().to_string(),
+                "path": ui::path(&root.join(SYNC_DIR).join(&skill.dir)),
             }),
         );
         ui::success(format!(
@@ -39,10 +39,7 @@ pub(crate) fn sync() -> CliResult<()> {
         ))?;
     }
     for dir in &done.removed {
-        ui::emit(
-            "skills.removed",
-            &json!({ "path": dir.display().to_string() }),
-        );
+        ui::emit("skills.removed", &json!({ "path": ui::path(dir) }));
         ui::info(format!("Removed {}", dir.display()))?;
     }
     refused.extend(done.refused);
@@ -50,7 +47,7 @@ pub(crate) fn sync() -> CliResult<()> {
         ui::emit(
             "skills.refused",
             &json!({
-                "path": finding.path.display().to_string(),
+                "path": ui::path(&finding.path),
                 "message": finding.message,
             }),
         );

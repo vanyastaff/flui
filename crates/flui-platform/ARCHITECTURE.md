@@ -40,6 +40,10 @@ this one path (ADR-0151 §9).
   GPU's texture limit with it and the native hosts read it (what each does with it is in
   `docs/gaps.md`, "A window larger than a renderer draws"), since `flui-native` and
   `flui-engine` both read this crate and neither the other.
+- **The stripes of text are the display's, wanted by the user.** `DisplayDescription::subpixels` is
+  what a host reads of the panel and `SystemPreferences::text_smoothing` what it reads of the user's
+  setting; `WindowDisplay::text_stripes` alone puts them together with the scale of the window
+  (ADR-0528 §4).
 - **A headroom is finite and at least white; an absent colour says why.** A display's
   colour profile is `DisplayDescription::color`: a `DisplayColor` or the `CapabilityAbsence` the
   platform gives, which `color_space()` and `headroom()` answer as `Unsupported`.
@@ -115,8 +119,10 @@ this one path (ADR-0151 §9).
   snapshot. The one query beside it, `gesture_geometry`, answers no fact of
   the window: it is the system's gesture distances read at the window's
   scale, which can fail and is retried, so it stays a query. Each fact is
-  stated once in one shape: the theme is a `Brightness` (what the window
-  system draws behind the content is its `WindowMaterial`, a command), and
+  stated once in one shape: the theme is a `Brightness` (the material the
+  window system draws behind the content is asked for by a command,
+  `WindowMaterial`, and whether a backdrop is in place, by any path, is the
+  snapshot's `backdrop` fact, ADR-0469 §1), and
   focus and activation are one `WindowFocus` (`Inactive`, `Active`,
   `Focused`), so a window that holds the keyboard and is not active cannot
   be published; a host whose window system reports the two apart reads them
@@ -162,7 +168,7 @@ this one path (ADR-0151 §9).
     published ones (a window's first snapshot has an empty rectangle and no
     metrics);
   - `normal_geometry` follows the mode the report gives, as the field's own
-    rule says: none for a normal window; the published outer rectangle for a
+    rule says: none for a normal window; the published outer rectangle and content extent for a
     window that left the normal mode since, when it encloses an area, none
     otherwise; the published one for a window already away from it;
   - every other fact of the report (focus, activation, visibility, mode,
@@ -255,9 +261,33 @@ this one path (ADR-0151 §9).
   (the conformance check `a_grab_ends_with_the_focus`). A locked pointer's motion is
   `PointerEvent::RawMotion` instead of moves. The level is a snapshot fact (`WindowLevel`); the
   resize steps and the proportion (`AspectRatio`, lowest terms) are requests the window system
-  holds during the user's resize, not facts, as the material. A live resize is
+  holds during the user's resize, not facts, as the material asked for is (the backdrop in place
+  is a fact, `WindowState::backdrop`). A live resize is
   `WindowInteraction::UserResizing`, and `WindowInteraction::is_user` is the one reading of "the
   user changed it".
+- **An icon is one picture, and a host shows it at no size it did not draw.** `WindowIcon`
+  holds square `IconImage`s of straight-alpha sRGB pixels, no side twice, each checked where it
+  is built (`1..=IconImage::MAX_SIDE`, sides before pixels); `at_side` answers any size, as
+  drawn or as the mean of the area each pixel covers in linear light, weighted by alpha, since a
+  window system that scales an icon itself drops its thin lines
+  (`a_reduced_pixel_is_the_mean_of_the_area_it_covers`). A host asks for the sizes its window
+  system shows and works from `within` the largest of them. `WindowOptions::icon` and
+  `SetIcon(Some)`/`SetIcon(None)` are admitted against `sets_icon`; without an icon a window
+  shows the application's own (the executable's, the desktop entry's). The icon is no snapshot
+  fact: no window system changes it under the application.
+- **A request that is taken back needs no capability.** `RequestAttention(Some)` points the user
+  at a window and never moves the focus, which `Activate` asks for; it is admitted against
+  `requests_attention`, and the window the user is in asks for nothing. `ExcludeFromCapture(true)`
+  is admitted against `excludes_from_capture`, which a host answers for the running system: a
+  capability that the system no longer honours is an absence, since an application that shows a
+  password must know that a recording sees it. `KeepScreenOn(true)` is admitted against
+  `keeps_screen_on`. `RequestAttention(None)`, `ExcludeFromCapture(false)` and
+  `KeepScreenOn(false)` ask for what every window already is, so every host admits them. None is
+  a snapshot fact.
+- **A host holds the screen on until it is told otherwise, or the window closes.** Who asks and
+  when is not its matter: `KeepScreenOn` is a switch, and the holds that add up to it, and the
+  rule that a window nobody sees keeps no screen on, are `WindowHandle::keep_screen_on`'s in
+  `flui-view`, once for every host.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
   one required method per obligation (`input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no
@@ -322,14 +352,21 @@ this one path (ADR-0151 §9).
 - **The window stays on its owner thread; other threads get a target and a
   requester (ADR-0254 §5).** `PlatformWindow` is neither `Send` nor `Sync`, so
   no window, nor any `Rc`, `Arc` or borrow of one, crosses a thread
-  (`a_platform_window_cannot_cross_a_thread`, a compile-fail fixture, and
-  `assert_not_impl_any!` in `tests/surface_target.rs`). The thread that
+  (`assert_not_impl_any!` in `tests/surface_target.rs`). The thread that
   presents frames takes `surface_target()`: a `SurfaceTarget`
   (`HasWindowHandle + HasDisplayHandle + Send + Sync + 'static`) that answers
   `HandleError::Unavailable` once the window is gone, does not keep the
   window open (it may keep the native object its surface draws into alive,
   as wgpu needs), and has the required `pre_present_notify` the raster side
-  calls before each present. The Apple targets hand out their view on the
+  calls before each present. `swap_chain_notify`, which most hosts ignore, tells it
+  of each swap chain before the chain's first present, and of a surface left with
+  none, so an X11 or Win32 host
+  counts the chain's room and starts a frame as late as it may (ADR-0495, ADR-0514), which
+  `frame_gpu_time_notify` tells it by how long the frames before took on the GPU.
+  `layers`, which only the Win32 host answers, gives the presenter layers the
+  window can be composed of, so it makes a swap chain beside the one on the
+  screen and shows it once it holds a frame (ADR-0500).
+  The Apple targets hand out their view on the
   main thread only, where AppKit and UIKit make a surface, and Android's on
   its looper thread. A thread that wants a frame asks
   `redraw_requester()`, a `RedrawRequester`; any `Fn() + Send + Sync` closure
@@ -344,7 +381,10 @@ this one path (ADR-0151 §9).
   answers and keeps answering it after any window closed; Win32, AppKit,
   UIKit, Android and the web their pointerless handle; headless none
   (`HandleError::NotSupported`). No window target implements it, since a
-  target answers `Unavailable` once its window is gone.
+  target answers `Unavailable` once its window is gone. It says too whether its
+  host waits for the room of a swap chain by the chain's own signal
+  (`waits_for_room`, Win32 alone), since the instance made on it then waits for
+  none itself (ADR-0495).
 - **A frame request carries when earlier frames reached the screen, on the
   event timeline, each report naming its frame (ADR-0347).**
   `FrameRequest::presented` is a `FramePresented { frame, at, refresh }`: the
@@ -353,7 +393,8 @@ this one path (ADR-0151 §9).
   started showing it, an `EventTime` like every input stamp, so
   input-to-photon time is a subtraction, and the display's period as a checked
   `RefreshPeriod`; never a prediction (a platform that names when a frame is
-  due fills `target_present`). The raster side hands each present's stamp to
+  due, or a host that chose its start for a refresh, fills `target_present`).
+  The raster side hands each present's stamp to
   the target (`pre_present_notify(Option<FrameStamp>, SwapChainStatistics)`,
   `None` for a present that shows no frame), and a host carries it to the
   platform's answer for that present, never to "the newest present". Whether a
@@ -364,7 +405,9 @@ this one path (ADR-0151 §9).
   hands the surface target what it read before each present
   (`SwapChainStatistics::Dxgi(DxgiStatistics)`: the presents made so far,
   which number the next, and `DxgiShown`, in the platform's own units), and
-  the host rebases it; a presenter that reads nothing passes
+  the host rebases it. Where the swap chain tells nothing it hands over the count of
+  the presents alone (`SwapChainStatistics::Presents`), which the X11 host matches
+  the server's completions by; a presenter that reads nothing passes
   `SwapChainStatistics::None`.
 - **A frame request says when the platform discarded what the window
   showed.** `FrameRequest::content_lost` is set by a host whose server keeps
@@ -378,6 +421,23 @@ this one path (ADR-0151 §9).
   frame shown would draw nothing where the tree did not change, and leave
   the exposed part showing what lay there before. A host whose compositor
   keeps the window's last frame never sets it.
+- **A frame request says when the user's drag waits for it.**
+  `FrameRequest::resize_step` is set by the Win32 host, whose window takes its
+  size once the request returns, whatever is drawn by then (ADR-0523).
+- **A host may hold a frame until its size can follow.**
+  `SurfaceTarget::before_shown` is called on the thread that presents, right
+  before a frame can be seen. The Win32 host waits there in a drag, so the
+  desktop finds the frame and the window's size at one refresh (ADR-0523 §2).
+- **A surface target hears of a frame twice.** `frame_sent_notify` on the
+  window's thread as a frame goes to a raster thread, then `pre_present_notify`
+  as it presents or `frames_settled_notify` where it does not, each with the
+  frame's stamp, so a host counts the room of its swap chain for frames on
+  their way too (ADR-0495 §2). `SettledFrames` says whether the frame changed
+  nothing, so that the one before it is what it would show, or was not drawn: a
+  resize the window manager waits for is answered by the first and left to a
+  later frame by the second. `tick_has_room` asks it before the thread draws
+  a tick of an animation with no frame of the window's, and
+  `tick_settled_notify` tells of one that had room and presents nothing.
 
 ## Mapping decisions
 
@@ -495,6 +555,17 @@ thread, refuse a relative path and any Windows prefix but a drive letter, and `o
 a name that `runs_when_opened` (`RUNNABLE_EXTENSIONS`, a class id). That name list is the floor; a
 backend opens the file off the owner thread and judges what it opened, by its resolved name and
 by its own system, before it hands it on.
+
+### What an HTTP request means is decided here
+
+`http` holds the rules of a request, and a backend sends one and answers what came back
+(ADR-0498). An address is an `HttpUrl`: checked and written one way before any stack sees it, so no
+stack parses one. `HttpRequest::follow` turns a request into the next one of a redirect, or leaves
+the answer to the caller; `admit_head` and `has_body` say which answers the request admits.
+Another origin is sent only the headers that describe what is asked for, by an allow-list
+(`redirect.rs`). `Http::send` leaves out the headers that frame a message or belong to its
+connection, which the stack writes, and refuses a `GET` or a `HEAD` with a body. In a browser the
+page's own rules hold instead: `fetch` gives a page no other.
 
 ### A capability's double is built from one scenario primitive
 
@@ -737,25 +808,17 @@ framework never re-checks finiteness downstream.
 scroll units, button sets, generated key spellings, key-down kinds, the dead
 key) and `flui-native`'s backend conformance table.
 
-### Bounded measured history retains checked ownership
+### One rule folds a move into the next
 
-`PointerMove::retain_latest_coalesced` removes an oldest prefix from its
-already-checked chronological readings without exposing a mutable vector or
-revalidating copied data. `flui-interaction`'s resampler uses it after canonical
-coalescing to enforce its queue's retained-history bound. Zero is a valid bound;
-the current reading, predictions and complete pointer metadata stay unchanged.
-`bounded_coalesced_history_keeps_latest_readings_and_predictions` in
-`input_vocabulary_contract` pins zero, one and multiple retained readings,
-including distinct sensor readings sharing a coarse timestamp.
-
-`PointerMove::try_coalesce_from` transfers the retiring movement's checked
-history storage to the receiving dispatch; only the older history becomes empty.
-The borrowed `try_coalesce` operation keeps its source intact. Both refuse a
-complete pointer-identity mismatch before any mutation. Checked history bounds
-allow already chronological concatenation to skip filtering and sorting;
-overlapping or out-of-order packets still use canonical filtering and stable
-sorting. `coalescing_transfers_only_checked_history_ownership` pins ordered,
-overlapping, equal-time sensor and future-reading cases through the public API.
+`PointerMove::try_coalesce_from` is how a queue drops a move for a later one: `flui-runtime`'s held
+input, `flui-interaction`'s frame queue and its resampler. The later move takes the earlier one's
+checked history with its storage and keeps the latest `COALESCED_HISTORY_LIMIT` readings, so a
+stalled frame neither copies nor grows it. A complete pointer-identity mismatch is refused before
+any mutation. Histories already in order are joined without filtering or sorting; overlapping or
+out-of-order packets go through both. `input_vocabulary_contract` holds it:
+`coalescing_transfers_only_checked_history_ownership` for ordered, overlapping, equal-time sensor
+and future readings, and `a_folded_history_keeps_the_latest_readings_in_its_storage` for the bound
+and the storage.
 
 ### Data-transfer delivery shares the foundation claim slot
 

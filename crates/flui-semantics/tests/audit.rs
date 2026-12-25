@@ -2,8 +2,6 @@
 //! an interactive element with no name, and one whose hit region, inside the
 //! window and the clips that do not scroll, is under the minimum target.
 
-use std::rc::Rc;
-
 use flui_foundation::geometry::AxisDirection;
 use flui_protocol::audit::AuditRule;
 use flui_semantics::{
@@ -18,7 +16,10 @@ fn button(c: &mut SemanticsConfiguration, label: Option<&'static str>) {
     if let Some(label) = label {
         c.set_label(label);
     }
-    c.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    c.add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
 }
 
 /// Marks the node at `index` as clipping its children.
@@ -316,7 +317,10 @@ fn a_revealed_target_is_judged_by_what_its_scrollables_show() {
 fn link(c: &mut SemanticsConfiguration, label: &'static str) {
     c.set_role(SemanticsRole::Link);
     c.set_label(label);
-    c.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    c.add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
 }
 
 /// A 400 × 300 window. Index → what it is:
@@ -435,7 +439,7 @@ fn a_link_that_is_the_whole_tree_is_judged() {
 /// only offers a context menu (as a `SelectionArea` does on its text) is not.
 #[test]
 fn each_action_that_operates_a_control_makes_it_interactive() {
-    let noop = || Rc::new(|_| {});
+    let noop = || flui_semantics::SemanticsActionHandler::new(|_| {});
     let mut f = Fixture::new();
     f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| {
         c.set_label("Form");
@@ -493,7 +497,7 @@ fn each_action_that_operates_a_control_makes_it_interactive() {
 /// selection region under the minimum is not judged.
 #[test]
 fn a_context_menu_region_is_no_target() {
-    let menu = || Rc::new(|_| {});
+    let menu = || flui_semantics::SemanticsActionHandler::new(|_| {});
     let mut f = Fixture::new();
     f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| {
         c.add_action(SemanticsAction::ShowContextMenu, menu());

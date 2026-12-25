@@ -113,7 +113,9 @@ pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
         TextScaleProfile as Profile, TextSize, TextSizeRequest, TextSizingIntent,
     };
     use flui_painting::styling::Color;
-    use flui_painting::{DrawOp, TextMeasurement, TextSizing, typography::TextBaseline};
+    use flui_painting::{
+        DrawOp, TextConstraints, TextMeasurement, TextSizing, typography::TextBaseline,
+    };
     let request = |size, profile| TextSizeRequest {
         size: TextSize::try_new(size).expect("authored size"),
         profile,
@@ -191,7 +193,9 @@ pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
         max
     );
     assert_eq!(
-        measurement.dry_size(&painter, 0.0, 400.0).expect("dry"),
+        measurement
+            .dry_size(&painter, TextConstraints::of_width(0.0, 400.0))
+            .expect("dry"),
         reference.size()
     );
     assert_eq!(
@@ -202,12 +206,16 @@ pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
     );
     assert_eq!(
         measurement
-            .dry_baseline(&painter, 0.0, 400.0, TextBaseline::Alphabetic)
+            .dry_baseline(
+                &painter,
+                TextConstraints::of_width(0.0, 400.0),
+                TextBaseline::Alphabetic
+            )
             .expect("baseline"),
         Some(reference.compute_distance_to_actual_baseline(TextBaseline::Alphabetic))
     );
     measurement
-        .layout(&mut painter, 0.0, 400.0)
+        .layout(&mut painter, TextConstraints::of_width(0.0, 400.0))
         .expect("exact layout");
     assert_eq!(painter.size(), reference.size());
     assert_eq!(
@@ -235,7 +243,17 @@ pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
                 .placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0)
                 .next()
                 .expect("painted glyph");
-            (glyph.key.size(), glyph.color)
+            // The painted glyph's key holds the run's size, rounded to the
+            // key's step; the run holds the resolved size exactly.
+            assert_eq!(
+                glyph.key.size(),
+                flui_painting::glyphs::GlyphKey::rounded_size(run.font_size()),
+                "the painted glyph is keyed at its run's size"
+            );
+            (
+                run.font_size(),
+                run.fill().and_then(flui_painting::GlyphFill::color),
+            )
         })
         .collect();
     for size in [24.25, 21.5, 17.75, 28.125] {
@@ -250,7 +268,7 @@ pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
     );
     let fixed = TextSizing::fixed();
     TextMeasurement::new(&mut context, &fixed)
-        .layout(&mut painter, 0.0, 400.0)
+        .layout(&mut painter, TextConstraints::of_width(0.0, 400.0))
         .expect("replace capture without changing fonts or authored text");
     assert!(painter.width() < reference.width());
     painter.set_text_sizing(Some(sizing.clone()));
@@ -261,7 +279,7 @@ pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
     painter.set_text_sizing(None);
     painter.set_text_scale_factor(1.0);
     TextMeasurement::new(&mut context, &sizing)
-        .layout(&mut painter, 0.0, 400.0)
+        .layout(&mut painter, TextConstraints::of_width(0.0, 400.0))
         .expect("explicit one overrides inheritance");
     let explicit = painter.size();
     painter
@@ -274,7 +292,7 @@ pub(crate) fn exact_frontier_is_complete_and_does_not_publish_stale_geometry() {
     use flui_foundation::{
         TextScaleProfile as Profile, TextSize, TextSizeRequest, TextSizingIntent,
     };
-    use flui_painting::{TextMeasurement, TextMeasurementError, TextSizing};
+    use flui_painting::{TextConstraints, TextMeasurement, TextMeasurementError, TextSizing};
     let (empty, mut admission) = TextSizing::captured();
     let source = admission.source();
     let mut context = text_ctx();
@@ -322,7 +340,8 @@ pub(crate) fn exact_frontier_is_complete_and_does_not_publish_stale_geometry() {
         ]
     );
     assert!(matches!(
-        TextMeasurement::new(&mut context, &empty).layout(&mut painter, 0.0, 400.0),
+        TextMeasurement::new(&mut context, &empty)
+            .layout(&mut painter, TextConstraints::of_width(0.0, 400.0)),
         Err(TextMeasurementError::Pending(_))
     ));
     assert!(
@@ -338,14 +357,14 @@ pub(crate) fn exact_frontier_is_complete_and_does_not_publish_stale_geometry() {
         }))
         .expect("consistent answers");
     TextMeasurement::new(&mut context, &empty)
-        .layout(&mut painter, 0.0, 400.0)
+        .layout(&mut painter, TextConstraints::of_width(0.0, 400.0))
         .expect("captured answers resume shaping");
     let mut empty_text = TextPainter::new()
         .with_text(TextSpan::new(""))
         .with_text_direction(TextDirection::Ltr);
     let unanswered = TextSizing::exact([]).expect("separate closed capture");
     let TextMeasurementError::Pending(frontier) = TextMeasurement::new(&mut context, &unanswered)
-        .layout(&mut empty_text, 0.0, 400.0)
+        .layout(&mut empty_text, TextConstraints::of_width(0.0, 400.0))
         .expect_err("empty paragraphs still request their default line size")
     else {
         panic!("expected preparation debt");
@@ -356,7 +375,9 @@ pub(crate) fn exact_frontier_is_complete_and_does_not_publish_stale_geometry() {
 
 pub(crate) fn captured_answers_reach_retained_clones_without_reshaping_old_geometry() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
-    use flui_painting::{DrawOp, TextMeasurement, TextMeasurementError, TextSizing};
+    use flui_painting::{
+        DrawOp, TextConstraints, TextMeasurement, TextMeasurementError, TextSizing,
+    };
     let request = |size| TextSizeRequest {
         size: TextSize::try_new(size).expect("authored size"),
         profile: TextScaleProfile::Body,
@@ -407,10 +428,10 @@ pub(crate) fn captured_answers_reach_retained_clones_without_reshaping_old_geome
     ));
     admission.admit([first, second]).expect("extended answers");
     TextMeasurement::new(&mut context, &sizing)
-        .layout(&mut pending, 0.0, 400.0)
+        .layout(&mut pending, TextConstraints::of_width(0.0, 400.0))
         .expect("a retained policy clone must receive native answer extension");
     TextMeasurement::new(&mut context, &sizing)
-        .layout(&mut old, 0.0, 400.0)
+        .layout(&mut old, TextConstraints::of_width(0.0, 400.0))
         .expect("unrelated answer extension preserves successful layout");
     let mut after = Canvas::new();
     old.paint(&mut after, Offset::ZERO);
@@ -508,7 +529,7 @@ pub(crate) fn captured_live_geometry_rejects_conflicts_after_warm_eviction() {
 
 pub(crate) fn captured_cohorts_converge_beyond_warm_capacity_and_retire_history() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
-    use flui_painting::{TextMeasurement, TextMeasurementError, TextSizing};
+    use flui_painting::{TextConstraints, TextMeasurement, TextMeasurementError, TextSizing};
     let request = |size| TextSizeRequest {
         size: TextSize::try_new(size).expect("authored size"),
         profile: TextScaleProfile::Body,
@@ -534,7 +555,8 @@ pub(crate) fn captured_cohorts_converge_beyond_warm_capacity_and_retire_history(
     let attempt = cohort.policy();
     for (painter, (input, output)) in painters.iter().zip(inputs.into_iter().zip(outputs)) {
         assert!(matches!(
-            TextMeasurement::new(&mut context, &attempt).dry_size(painter, 0.0, 140.0),
+            TextMeasurement::new(&mut context, &attempt)
+                .dry_size(painter, TextConstraints::of_width(0.0, 140.0)),
             Err(TextMeasurementError::Pending(_))
         ));
         admission
@@ -552,11 +574,13 @@ pub(crate) fn captured_cohorts_converge_beyond_warm_capacity_and_retire_history(
     }
     for painter in &painters {
         let measurement = TextMeasurement::new(&mut context, &attempt)
-            .dry_size(painter, 0.0, 140.0)
+            .dry_size(painter, TextConstraints::of_width(0.0, 140.0))
             .expect("whole finite cohort converges");
         assert!(measurement.width.is_finite() && measurement.height > 0.0);
     }
     drop(cohort);
+    // A painter keeps the sizes it was measured at for its layout, so the history is the painters'.
+    drop(painters);
     assert!(matches!(
         sizing.resolve(request(inputs[0])),
         Err(TextMeasurementError::Pending(_))
@@ -577,7 +601,7 @@ pub(crate) fn captured_cohorts_converge_beyond_warm_capacity_and_retire_history(
             .expect("ongoing animation has no cumulative admission cap");
         let painter = make_painter(authored);
         TextMeasurement::new(&mut context, &attempt)
-            .dry_size(&painter, 0.0, 140.0)
+            .dry_size(&painter, TextConstraints::of_width(0.0, 140.0))
             .expect("fractional measurement");
         drop(cohort);
     }
@@ -682,7 +706,7 @@ pub(crate) fn captured_cohorts_do_not_pin_other_attempts_history() {
 
 pub(crate) fn captured_attempts_retain_nested_sources_across_frontiers() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
-    use flui_painting::{TextMeasurement, TextMeasurementError, TextSizing};
+    use flui_painting::{TextConstraints, TextMeasurement, TextMeasurementError, TextSizing};
     let request = |size| TextSizeRequest {
         size: TextSize::try_new(size).expect("authored size"),
         profile: TextScaleProfile::Body,
@@ -705,14 +729,15 @@ pub(crate) fn captured_attempts_retain_nested_sources_across_frontiers() {
     let mut context = text_ctx();
     let root = make_painter(10.0, None);
     assert!(matches!(
-        TextMeasurement::new(&mut context, &inherited).dry_size(&root, 0.0, 400.0),
+        TextMeasurement::new(&mut context, &inherited)
+            .dry_size(&root, TextConstraints::of_width(0.0, 400.0)),
         Err(TextMeasurementError::Pending(_))
     ));
     root_writer
         .admit([(request(10.0), TextSize::try_new(15.0).expect("root answer"))])
         .expect("root frontier admission");
     TextMeasurement::new(&mut context, &inherited)
-        .dry_size(&root, 0.0, 400.0)
+        .dry_size(&root, TextConstraints::of_width(0.0, 400.0))
         .expect("root source resolves in the retained attempt");
 
     let mut measured = Vec::new();
@@ -724,7 +749,8 @@ pub(crate) fn captured_attempts_retain_nested_sources_across_frontiers() {
         let seed = nested_policy.begin_cohort();
         let painter = make_painter(authored, Some(seed.policy()));
         assert!(matches!(
-            TextMeasurement::new(&mut context, &inherited).dry_size(&painter, 0.0, 400.0),
+            TextMeasurement::new(&mut context, &inherited)
+                .dry_size(&painter, TextConstraints::of_width(0.0, 400.0)),
             Err(TextMeasurementError::Pending(_))
         ));
         nested_writer
@@ -734,23 +760,23 @@ pub(crate) fn captured_attempts_retain_nested_sources_across_frontiers() {
             )])
             .expect("nested frontier admission");
         let geometry = TextMeasurement::new(&mut context, &inherited)
-            .dry_size(&painter, 0.0, 400.0)
+            .dry_size(&painter, TextConstraints::of_width(0.0, 400.0))
             .expect("nested answer was actually measured");
         assert!(geometry.width > 0.0 && geometry.height > 0.0);
-        assert!(
-            !painter.has_layout(),
-            "dry measurement owns no live layout lease"
-        );
+        assert!(!painter.has_layout(), "a dry measurement lays nothing out");
         drop(seed);
         measured.push((painter, geometry));
     }
     for (painter, expected) in &measured {
         let revisited = TextMeasurement::new(&mut context, &inherited)
-            .dry_size(painter, 0.0, 400.0)
+            .dry_size(painter, TextConstraints::of_width(0.0, 400.0))
             .expect("root attempt retains every nested source across later frontiers");
         assert_eq!(revisited, *expected);
     }
     drop(root_attempt);
+    // A painter keeps the sizes it was measured at for its layout, and gives them back with itself.
+    assert!(nested_policy.resolve(request(12.25)).is_ok());
+    drop(measured);
     assert!(matches!(
         nested_policy.resolve(request(12.25)),
         Err(TextMeasurementError::Pending(_))
@@ -759,7 +785,7 @@ pub(crate) fn captured_attempts_retain_nested_sources_across_frontiers() {
 
 pub(crate) fn fixed_and_linear_attempts_retain_multiple_nested_sources() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
-    use flui_painting::{TextMeasurement, TextMeasurementError, TextSizing};
+    use flui_painting::{TextConstraints, TextMeasurement, TextMeasurementError, TextSizing};
     let request = |size| TextSizeRequest {
         size: TextSize::try_new(size).expect("authored size"),
         profile: TextScaleProfile::Body,
@@ -792,7 +818,8 @@ pub(crate) fn fixed_and_linear_attempts_retain_multiple_nested_sources() {
                 .with_text_direction(TextDirection::Ltr)
                 .with_text_sizing(Some(policy.clone()));
             assert!(matches!(
-                TextMeasurement::new(&mut context, &inherited).dry_size(&painter, 0.0, 400.0),
+                TextMeasurement::new(&mut context, &inherited)
+                    .dry_size(&painter, TextConstraints::of_width(0.0, 400.0)),
                 Err(TextMeasurementError::Pending(_))
             ));
             writer
@@ -802,15 +829,15 @@ pub(crate) fn fixed_and_linear_attempts_retain_multiple_nested_sources() {
                 )])
                 .expect("source-specific admission");
             let geometry = TextMeasurement::new(&mut context, &inherited)
-                .dry_size(&painter, 0.0, 400.0)
+                .dry_size(&painter, TextConstraints::of_width(0.0, 400.0))
                 .expect("root attempt retains a nested frontier");
-            assert!(!painter.has_layout(), "only copied geometry is retained");
+            assert!(!painter.has_layout(), "a dry measurement lays nothing out");
             measured.push((painter, geometry));
         }
         for (painter, expected) in &measured {
             assert_eq!(
                 TextMeasurement::new(&mut context, &inherited)
-                    .dry_size(painter, 0.0, 400.0)
+                    .dry_size(painter, TextConstraints::of_width(0.0, 400.0))
                     .expect("all nested sources survive later frontiers"),
                 *expected
             );
@@ -821,6 +848,10 @@ pub(crate) fn fixed_and_linear_attempts_retain_multiple_nested_sources() {
             Err(TextMeasurementError::Pending(_))
         ));
         drop(attempt);
+        for (policy, authored) in [(&first, 12.25), (&second, 17.75)] {
+            assert!(policy.resolve(request(authored)).is_ok(), "still measured");
+        }
+        drop(measured);
         for (policy, authored) in [(&first, 12.25), (&second, 17.75)] {
             assert!(matches!(
                 policy.resolve(request(authored)),
@@ -875,7 +906,7 @@ pub(crate) fn captured_debug_releases_infrastructure_before_formatter_reentry() 
 
 pub(crate) fn captured_cache_hits_pin_the_current_attempt_before_font_invalidation() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
-    use flui_painting::{TextMeasurement, TextMeasurementError, TextSizing};
+    use flui_painting::{TextConstraints, TextMeasurement, TextMeasurementError, TextSizing};
     for (name, authored_scope) in [
         ("inherited attempt", false),
         ("same-capture authored setter", true),
@@ -931,7 +962,8 @@ pub(crate) fn captured_cache_hits_pin_the_current_attempt_before_font_invalidati
         let result = if authored_scope {
             painter.layout(&mut context, 0.0, 400.0)
         } else {
-            TextMeasurement::new(&mut context, &next_policy).layout(&mut painter, 0.0, 400.0)
+            TextMeasurement::new(&mut context, &next_policy)
+                .layout(&mut painter, TextConstraints::of_width(0.0, 400.0))
         };
         result.unwrap_or_else(|error| {
             panic!("{name}: a cache-hit answer remains pinned through font invalidation: {error}")

@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_sdk::animation::{AnimatedValue, AnimatedValueView, Animation, MotionSpec, curves};
-use flui_sdk::foundation::Listenable;
+use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::{RRect, Rect};
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::paint::Paint;
@@ -34,6 +34,7 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::rendering::objects::MainAxisAlignment;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
@@ -279,6 +280,8 @@ pub struct NavigationBar {
     indicator_color: Option<Color>,
     overlay_color: Option<WidgetStateProperty<Option<Color>>>,
     motion: MotionSpec,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl MotionBuilder for NavigationBar {
@@ -294,6 +297,7 @@ impl NavigationBar {
     ///
     /// Panics if `destinations` contains fewer than two entries, in every build profile.
     #[must_use]
+    #[track_caller]
     pub fn new(destinations: Vec<NavigationDestination>) -> Self {
         assert!(
             destinations.len() >= 2,
@@ -311,6 +315,7 @@ impl NavigationBar {
             motion: MotionSpec::default()
                 .duration(NAVIGATION_INDICATOR_DURATION)
                 .curve(curves::EASE_IN_OUT_CUBIC_EMPHASIZED),
+            site: CreationSite::here(),
         }
     }
 
@@ -332,11 +337,12 @@ impl NavigationBar {
     /// Sets the callback fired with a destination's index when it is tapped
     /// (and [`NavigationDestination::enabled`]).
     #[must_use]
+    #[track_caller]
     pub fn on_destination_selected<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, usize) -> R + 'static,
     ) -> Self {
-        self.on_destination_selected = Some(crate::event_callback::value_callback(callback));
+        self.on_destination_selected = Some(value_callback(callback));
         self
     }
 

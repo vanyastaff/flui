@@ -14,36 +14,42 @@
 
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::num::{NonZeroU32, NonZeroU64};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use crate::input_lowering::LoweringError;
 use crate::renderer_binding::ViewHitTest;
-use flui_foundation::PresentationId;
+use flui_foundation::geometry::{AxisDirection, Point, Rect};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::trail::{Trail, WindowTrail};
+use flui_foundation::{PresentationId, RenderId};
 use flui_protocol::input::STEP;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::{
     act::ActOutcome, act::ActionRequest, act::ActionabilityCheck, act::ActionabilityParams,
-    act::Effect, act::EffectKind, act::EffectUnit, error::ErrorCode, error::ErrorObject,
-    error::HandleKind, error::Retry, events::EventFilter, input::InputPath, locator::Ambiguity,
-    locator::LocateParams, locator::Locator, locator::Matches, locator::Pick,
-    locator::STRICT_CANDIDATES, locator::resolve_strict, record::RecordParams, snapshot::Snapshot,
-    snapshot::SnapshotReading, tree::ElementId, tree::ElementRef, tree::ReadQuery, tree::Tree,
-    tree::WindowId, wait::WaitOutcome, wire::ActionName,
+    act::Effect, act::EffectKind, act::EffectUnit, arguments::WrongArguments, error::ErrorCode,
+    error::ErrorObject, error::HandleKind, error::Retry, geometry::LogicalPoint,
+    geometry::LogicalRect, input::Direction, input::InputPath, inspect::InspectHandle,
+    locator::Ambiguity, locator::DerivedLocator, locator::LocateParams, locator::Locator,
+    locator::Matches, locator::Pick, locator::STRICT_CANDIDATES, locator::resolve_strict,
+    session::ClientRole, snapshot::DELTA_NODES, snapshot::SNAPSHOT_NODES, snapshot::Snapshot,
+    snapshot::SnapshotReading, snapshot::TreeSnapshot, tree::ElementId, tree::ElementRef,
+    tree::ReadQuery, tree::Tree, tree::WindowId, wait::WaitOutcome, wire::ActionName,
 };
+use flui_rendering::constraints::GrowthDirection;
+use flui_rendering::pipeline::PipelineOwner;
 use flui_semantics::{
-    Placement, SemanticsActionError, TreeSnapshot, WireActionError, WireLocateError, WireReadError,
+    ActionOutcome, FocusReading, Placement, SemanticsActionError, SemanticsOwner, WireActionError,
+    WireLocateError, WireReadError,
 };
 use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
-use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentRecording, AgentWindow};
+use flui_view::dev_agent::{AgentWindow, WindowLease};
 use web_time::Instant;
 
 use super::UiRuntime;
 use super::agent_serve::PanicAnswer;
+use super::agent_trail::ActTrail;
 use super::commands::{CommandSendError, UiCommand, UiCommandSender};
 use crate::presentation::PresentationState;
 use crate::semantics_host::SemanticsHandle;
@@ -85,6 +91,18 @@ pub(crate) enum AgentError {
         /// The action it does not offer.
         action: ActionName,
     },
+    /// The element offers no command of the label asked for now.
+    #[error("element {element} offers no command of that label; its `commands` are what it offers")]
+    CommandUnsupported {
+        /// The element addressed.
+        element: ElementId,
+    },
+    /// The element offers several commands of the label asked for, which nothing on the wire tells apart.
+    #[error("element {element} offers several commands of that label")]
+    CommandAmbiguous {
+        /// The element addressed.
+        element: ElementId,
+    },
     /// The element refuses interaction.
     #[error("element {element} is disabled")]
     Disabled {
@@ -97,6 +115,9 @@ pub(crate) enum AgentError {
         /// What is wrong with it.
         reason: &'static str,
     },
+    /// The operation does not take values the call gives it. No action ran.
+    #[error(transparent)]
+    WrongArguments(WrongArguments),
     /// The published semantics tree breaks AccessKit's contract.
     #[error("the published semantics tree is malformed")]
     Malformed,
@@ -134,18 +155,14 @@ pub(crate) enum AgentError {
     /// taken.
     #[error("the window already holds as many waits as it admits")]
     TooManyWaits,
-    /// The presentation already has as many live subscriptions as it admits; one ends (its
-    /// stream is dropped) before another is taken.
+    /// The window, or the lease asked through, already holds as many subscriptions as it
+    /// admits; one ends (`events.unsubscribe`, or its lease's end) before another is taken.
     #[error("the window already has as many event subscriptions as it admits")]
     TooManySubscriptions,
     /// The UI runtime already holds as many recordings as it admits; one ends (its reader is
     /// dropped, or stops it) before another is taken.
     #[error("the window's runtime already holds as many recordings as it admits")]
     TooManyRecordings,
-    /// The window already keeps as many perf spans as it admits, one per caller; one ends (its
-    /// caller stops it, or its lease is released) before another is taken.
-    #[error("the window already keeps as many perf spans as it admits")]
-    TooManyPerfSpans,
     /// The runtime cannot start a recording: `reason` says why.
     #[error("{reason}")]
     RecordingRefused {
@@ -164,15 +181,8 @@ pub(crate) enum AgentError {
     /// An inspection's root is not in its tree: it was removed, or its slot holds a newer node.
     #[error("{node} is gone")]
     NodeGone {
-        /// The root asked for, as a handle.
-        node: String,
-    },
-    /// A node reference names a window that is not this one, or is closed: the node it names is
-    /// never looked up here.
-    #[error("the node reference names another window")]
-    UnknownPresentation {
-        /// The window the reference names.
-        window: WindowId,
+        /// The root asked for.
+        node: InspectHandle,
     },
     /// A locator matches no element now.
     #[error("the locator matches no element now")]
@@ -194,6 +204,20 @@ pub(crate) enum AgentError {
         /// Why, for people.
         reason: &'static str,
     },
+    /// A window snapshot was refused because no retained image or GPU device
+    /// is available (ADR-0472 §4).
+    #[error("{reason}")]
+    SnapshotGone {
+        /// Why the snapshot could not be taken.
+        reason: &'static str,
+    },
+    /// A window snapshot's staging buffer map timed out (ADR-0472 §4).
+    #[error("the window snapshot timed out")]
+    SnapshotTimedOut,
+    /// Four snapshots are already pending for the window or the lifecycle
+    /// queue is full (ADR-0472 §4).
+    #[error("the window has too many pending snapshots")]
+    SnapshotBusy,
     /// Serving the request panicked outside the steps that name their own failure; the panic
     /// continues on the owner thread.
     #[error("the window panicked while answering")]
@@ -202,9 +226,45 @@ pub(crate) enum AgentError {
     /// before another is taken.
     #[error("the window already has as much injected input queued as it keeps")]
     InputQueueFull,
-    /// The input lease the call was asked through was released before the call ran.
-    #[error("the input lease it was asked through was released before it ran")]
-    LeaseReleased,
+    /// The lease the call was asked through ended before the call ran, or its window closed and
+    /// ended it.
+    #[error("the lease it was asked through ended before it ran")]
+    LeaseEnded,
+    /// The window's driver's seat is taken: one driver lease is held, and another is admitted
+    /// once it ends (ADR-0421 §2).
+    #[error("the window's driver lease is held by another client")]
+    DriverSeatTaken,
+    /// The window holds as many observers' leases as it admits, or its runtime as many
+    /// observers' leases over all its windows (ADR-0421 §1).
+    #[error("the window or its runtime holds as many observers' leases as it admits")]
+    TooManyLeases,
+    /// The runtime keeps an end place for as many leases as it admits over all its windows,
+    /// [`MAX_RUNTIME_LEASES`](super::agent_lease::MAX_RUNTIME_LEASES); one is admitted once
+    /// another lease of the runtime ends (ADR-0421 §1).
+    #[error("the runtime holds as many leases as it admits over all its windows")]
+    RuntimeLeasesFull,
+    /// The window has given every number of `kind` it gives in its life (a lease id, a
+    /// recording's or a subscription's number): no later request of that kind is admitted there.
+    #[error("the window has given every {kind} number it has")]
+    NumbersSpent {
+        /// What the numbers name.
+        kind: &'static str,
+    },
+    /// The call's lease holds no recording or subscription of that number in this window: never
+    /// given there, given to another lease, or ended already.
+    #[error("this lease holds no {} {number} in this window", kind.name())]
+    UnknownHold {
+        /// What the number names: [`HandleKind::Recording`] or [`HandleKind::Subscription`].
+        kind: HandleKind,
+        /// The number the call named.
+        number: u32,
+    },
+    /// A lease that observes asked a row that changes the app: only the driver's lease acts.
+    #[error("{method} changes the app, and this lease observes: only the window's driver acts")]
+    NotDriver {
+        /// The row asked.
+        method: &'static str,
+    },
     /// An injection stopped part of the way through: `played` of its `total` ticks went out
     /// before `failure` stopped it.
     #[error("{failure} (after {played} of {total} ticks)")]
@@ -232,17 +292,29 @@ pub(crate) enum AgentError {
     /// taken.
     #[error("the window already holds as many acts as it admits")]
     TooManyActs,
-    /// A scroll's content stopped moving before the locator resolved under it: its extent
-    /// ended, or it does not scroll.
-    #[error("the scrollable stopped moving before the locator resolved under it")]
+    /// A search scrolled its content to the end without the locator resolving under it, or all of the
+    /// scrollable shows.
+    #[error("the content of the scrollable ended before the locator resolved under it")]
     ScrollEnded,
     /// Input a held act queued failed with this answer.
     #[error("{}", .0.message)]
-    InputFailed(Box<ErrorObject>),
+    InputFailed(ErrorObject),
+    /// An act that types stopped for this reason after it had moved the focus, or sent part of the
+    /// tap that moves it: no text and no key went out, and the window may show what the focus did.
+    #[error("{0}")]
+    AfterFocus(Box<AgentError>),
     /// The input an act queued did not play within the act's timeout: no frame started it by the
-    /// deadline, or the window stopped drawing before it played out.
-    #[error("the window drew no frames to play the act's input within its timeout")]
+    /// deadline, or the window stopped drawing before it played out. An act that types answers it
+    /// too where the input queued ahead of its own, or an edit of the platform's, was not over.
+    #[error(
+        "no frame played the act's input within its timeout: the window drew none, or other input \
+         was ahead of it"
+    )]
     InputTimedOut,
+    /// Another act of the window was giving its own target the keyboard focus, which one act has at
+    /// a time, until this one's timeout ran out.
+    #[error("another act was giving its target the keyboard focus until this act's timeout")]
+    FocusTaken,
 }
 
 impl AgentError {
@@ -256,27 +328,36 @@ impl AgentError {
             | Self::TooManyWaits
             | Self::TooManySubscriptions
             | Self::TooManyRecordings
-            | Self::TooManyPerfSpans
             | Self::InputQueueFull
             | Self::TooManyActs
-            | Self::TreeBusy(_) => ErrorCode::Busy,
-            Self::InputPartial { failure, .. } => failure.code(),
+            | Self::TooManyLeases
+            | Self::RuntimeLeasesFull
+            | Self::NumbersSpent { .. }
+            | Self::TreeBusy(_)
+            | Self::SnapshotBusy => ErrorCode::Busy,
+            Self::InputPartial { failure, .. } | Self::AfterFocus(failure) => failure.code(),
             Self::InputFailed(answer) => answer.code,
             Self::NotActionable { .. } => ErrorCode::NotActionable,
-            Self::InputTimedOut => ErrorCode::Timeout,
+            Self::InputTimedOut | Self::FocusTaken | Self::SnapshotTimedOut => ErrorCode::Timeout,
             Self::RuntimeGone => ErrorCode::ShuttingDown,
+            Self::DriverSeatTaken | Self::NotDriver { .. } => ErrorCode::NotDriver,
             Self::PresentationGone
-            | Self::LeaseReleased
+            | Self::LeaseEnded
             | Self::NodeNotFound { issued: true, .. }
-            | Self::NodeGone { .. } => ErrorCode::Gone,
-            Self::NodeNotFound { issued: false, .. } | Self::UnknownPresentation { .. } => {
+            | Self::NodeGone { .. }
+            | Self::SnapshotGone { .. } => ErrorCode::Gone,
+            Self::NodeNotFound { issued: false, .. } | Self::UnknownHold { .. } => {
                 ErrorCode::UnknownHandle
             }
-            Self::ActionUnsupported { .. } => ErrorCode::ActionUnsupported,
+            Self::ActionUnsupported { .. } | Self::CommandUnsupported { .. } => {
+                ErrorCode::ActionUnsupported
+            }
             Self::Disabled { .. } => ErrorCode::Disabled,
-            Self::InvalidArgument { .. } | Self::UnplayableInput(_) => ErrorCode::InvalidArgument,
+            Self::InvalidArgument { .. } | Self::WrongArguments(_) | Self::UnplayableInput(_) => {
+                ErrorCode::InvalidArgument
+            }
             Self::NoMatch | Self::ScrollEnded => ErrorCode::NotFound,
-            Self::Ambiguous { .. } => ErrorCode::Ambiguous,
+            Self::Ambiguous { .. } | Self::CommandAmbiguous { .. } => ErrorCode::Ambiguous,
             Self::NotSupported { .. } => ErrorCode::NotSupported,
             Self::Malformed
             | Self::HandlerPanicked { .. }
@@ -298,13 +379,19 @@ impl AgentError {
             | Self::TooManyWaits
             | Self::TooManySubscriptions
             | Self::TooManyRecordings
-            | Self::TooManyPerfSpans
             | Self::InputQueueFull
             | Self::TooManyActs
             | Self::InputTimedOut
-            | Self::TreeBusy(_) => Retry::Soon,
+            | Self::FocusTaken
+            | Self::TooManyLeases
+            | Self::RuntimeLeasesFull
+            | Self::DriverSeatTaken
+            | Self::TreeBusy(_)
+            | Self::SnapshotBusy
+            | Self::SnapshotTimedOut => Retry::Soon,
             Self::NoMatch | Self::NotActionable { .. } => Retry::WhenAppears,
             Self::InputFailed(answer) => answer.retry,
+            Self::AfterFocus(failure) => failure.retry(),
             _ => Retry::Never,
         }
     }
@@ -322,6 +409,8 @@ impl AgentError {
         match self {
             Self::NodeNotFound { element, .. }
             | Self::ActionUnsupported { element, .. }
+            | Self::CommandUnsupported { element }
+            | Self::CommandAmbiguous { element }
             | Self::Disabled { element }
             | Self::HandlerPanicked { element }
             | Self::ResolvePanicked { element }
@@ -332,7 +421,7 @@ impl AgentError {
 
     /// The protocol's error object for this failure in `window`: its code, retry advice and
     /// effect, the handle a `gone` or `unknown_handle` is about, and a message that names ids
-    /// only, never a label or a value.
+    /// only, never a label or a value, but for the arguments an operation refuses.
     pub(crate) fn into_error(self, window: WindowId) -> ErrorObject {
         let (code, retry, may_have_run) = (self.code(), self.retry(), self.may_have_run());
         let message = self.to_string();
@@ -349,16 +438,25 @@ impl AgentError {
                     EffectUnit::Tick,
                 ));
             }
-            Self::InputFailed(answer) => return *answer,
+            Self::InputFailed(answer) => return answer,
+            Self::AfterFocus(failure) => {
+                return failure
+                    .into_error(window)
+                    .effect(Effect::new(EffectKind::Incidental));
+            }
             Self::NotActionable { failed, covered_by } => {
                 ErrorObject::not_actionable(message, failed, covered_by)
             }
             Self::Ambiguous { candidates, .. } => ErrorObject::ambiguous(message, candidates),
+            Self::WrongArguments(arguments) => ErrorObject::wrong_arguments(arguments),
             Self::PresentationGone => {
                 ErrorObject::new(code, message).handle(HandleKind::Window, window.to_string())
             }
-            Self::UnknownPresentation { window: named } => {
-                ErrorObject::new(code, message).handle(HandleKind::Window, named.to_string())
+            Self::NodeGone { node } => {
+                ErrorObject::new(code, message).handle(HandleKind::InspectNode, node.to_string())
+            }
+            Self::UnknownHold { kind, number } => {
+                ErrorObject::new(code, message).handle(kind, number.to_string())
             }
             Self::NodeNotFound { element, .. } => {
                 ErrorObject::new(code, message).handle(HandleKind::Element, element.to_string())
@@ -407,6 +505,8 @@ impl AgentError {
             WireActionError::ActionUnsupported { element, action } => {
                 Self::ActionUnsupported { element, action }
             }
+            WireActionError::CommandUnsupported { element } => Self::CommandUnsupported { element },
+            WireActionError::CommandAmbiguous { element } => Self::CommandAmbiguous { element },
             WireActionError::InvalidArgument { reason } => Self::InvalidArgument { reason },
             _ => Self::Malformed,
         }
@@ -418,6 +518,15 @@ impl AgentError {
             CommandSendError::OwnerGone { .. } => Self::RuntimeGone,
         }
     }
+}
+
+/// Add what runs for `state`'s window to `trail` from now on.
+fn follow(state: &PresentationState, trail: &Trail) -> WindowTrail {
+    let trail = WindowTrail::new(trail.clone(), state.id());
+    state
+        .widgets()
+        .with_build_owner(|owner| owner.set_trail(trail.clone()));
+    trail
 }
 
 /// The window a presentation is on the wire.
@@ -516,20 +625,18 @@ impl IssuedHandles {
     /// The most runs of reported generations one slot keeps.
     pub(super) const MAX_RUNS: usize = 16;
 
-    fn split(element: ElementId) -> (u32, Option<NonZeroU32>) {
-        let packed = element.get();
+    /// The element's place, and which of the things that stood in it it is.
+    fn split(element: ElementId) -> (u32, u32) {
+        let packed = element.as_u64();
         let slot = u32::try_from(packed & u64::from(u32::MAX))
             .expect("BUG: the low half of a u64 fits a u32");
         let generation =
             u32::try_from(packed >> 32).expect("BUG: the high half of a u64 fits a u32");
-        (slot, NonZeroU32::new(generation))
+        (slot, generation)
     }
 
     pub(super) fn record(&mut self, element: ElementId) {
-        let (slot, Some(generation)) = Self::split(element) else {
-            return;
-        };
-        let generation = generation.get();
+        let (slot, generation) = Self::split(element);
         let runs = self.runs.entry(slot).or_default();
         // The first run that ends at or after the generation's predecessor:
         // the only runs the generation can fall in, extend or join.
@@ -558,12 +665,9 @@ impl IssuedHandles {
 
     pub(super) fn was_issued(&self, element: ElementId) -> bool {
         let (slot, generation) = Self::split(element);
-        generation.is_some_and(|generation| {
-            let generation = generation.get();
-            self.runs.get(&slot).is_some_and(|runs| {
-                let at = runs.partition_point(|&(_, end)| end < generation);
-                runs.get(at).is_some_and(|&(start, _)| start <= generation)
-            })
+        self.runs.get(&slot).is_some_and(|runs| {
+            let at = runs.partition_point(|&(_, end)| end < generation);
+            runs.get(at).is_some_and(|&(start, _)| start <= generation)
         })
     }
 
@@ -581,13 +685,9 @@ impl IssuedHandles {
 /// Records the element handles a read reported, so a later call naming one
 /// that is no longer in the tree answers `gone` rather than `unknown_handle`.
 pub(super) fn record_issued(tree: &Tree, issued: &mut IssuedHandles) {
-    fn walk(nodes: &[flui_protocol::tree::Node], issued: &mut IssuedHandles) {
-        for node in nodes {
-            issued.record(node.id);
-            walk(&node.children, issued);
-        }
+    for node in &tree.nodes {
+        issued.record(node.id);
     }
-    walk(&tree.roots, issued);
 }
 
 /// Records the element an action reported acting on, which a locator may have named, and the
@@ -637,15 +737,16 @@ pub(crate) struct DevAgentSlot {
     issued: Rc<RefCell<IssuedHandles>>,
     /// The input the window was delivered since the slot was made.
     pub(super) journal: super::agent_journal::InputJournal,
+    /// The application's trail as this window adds to it: the build owner has the same.
+    pub(super) trail: WindowTrail,
     /// The failures the window contained since the slot was made.
     pub(super) log: super::agent_log::WindowLog,
-    /// The frame samples a `perf.start` keeps until its starter's `perf.stop`, or until the
-    /// lease it was asked through is released ([`Self::take_released`]).
-    pub(super) perf: super::agent_perf::PerfSampling,
+    /// The window's leases: the one record of what each client holds in it (ADR-0421 §1).
+    pub(super) leases: RefCell<super::agent_lease::Leases>,
 }
 
-/// The development seam's port: a [`flui_view::dev_agent::AgentWindow`]
-/// enqueues its calls through it, while its presentation is open.
+/// The development seam's port: a [`flui_view::dev_agent::AgentWindow`] and its leases enqueue
+/// their requests through it, while its presentation is open.
 ///
 /// A call on another thread can hold the port (upgraded from the window's
 /// weak reference) past the presentation's close, so the port's lifetime
@@ -660,23 +761,8 @@ pub(crate) struct DevAgentPort {
     sender: UiCommandSender,
     window: WindowId,
     open: CrossThreadMutex<bool>,
-    /// The last input lease minted; ids are never reused within the port.
-    leases: AtomicU64,
-    /// Leases let go since the owner last took them: each is released once,
-    /// so the list holds at most one entry per lease minted, and the owner
-    /// empties it at each drain.
-    released: CrossThreadMutex<Vec<LeaseId>>,
 }
 
-// A refusal is the protocol's error object itself, which the window answers with.
-// The error object is under the lint's size only where a pointer is 32 bits.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer, returned once per call"
-    )
-)]
 impl DevAgentPort {
     /// Enqueue `command` if the window is open, holding admission open for it.
     fn admit(&self, command: UiCommand) -> Result<(), ErrorObject> {
@@ -706,68 +792,20 @@ impl AgentPort for DevAgentPort {
         *self.open.lock()
     }
 
-    fn call(&self, call: WindowCall) -> Result<(), ErrorObject> {
-        self.admit(UiCommand::Agent {
+    fn open_lease(&self, role: ClientRole, reply: Reply<WindowLease>) -> Result<(), ErrorObject> {
+        self.admit(UiCommand::AgentLeaseOpen {
             presentation_id: self.sender.presentation_id,
-            call,
+            role,
+            reply,
         })
     }
 
-    fn subscribe(
-        &self,
-        filters: Vec<EventFilter>,
-    ) -> Result<AgentAnswer<AgentEvents>, ErrorObject> {
-        let (reply, answer) = flui_view::__runtime::reply_pair();
-        self.admit(UiCommand::AgentSubscribe {
+    fn call(&self, lease: LeaseId, call: WindowCall) -> Result<(), ErrorObject> {
+        self.admit(UiCommand::Agent {
             presentation_id: self.sender.presentation_id,
-            filters,
-            reply,
-        })?;
-        Ok(answer)
-    }
-
-    fn lease(&self) -> Result<LeaseId, ErrorObject> {
-        if !self.is_open() {
-            return Err(AgentError::PresentationGone.into_error(self.window));
-        }
-        let last = self
-            .leases
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
-                last.checked_add(1)
-            })
-            .map_err(|_| {
-                ErrorObject::new(
-                    ErrorCode::Busy,
-                    "the window has handed out every input lease",
-                )
-                .retry(Retry::Never)
-            })?;
-        let minted = last
-            .checked_add(1)
-            .and_then(NonZeroU64::new)
-            .expect("BUG: the update refused the last lease id");
-        Ok(LeaseId::new(minted))
-    }
-
-    fn release(&self, lease: LeaseId) {
-        if !self.is_open() {
-            // The presentation released everything as it closed.
-            return;
-        }
-        self.released.lock().push(lease);
-        // Recorded first: the wake is the platform's, and a release it fails to deliver is
-        // taken at the owner's next drain all the same.
-        self.sender.wake_owner();
-    }
-
-    fn record(&self, params: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject> {
-        let (reply, answer) = flui_view::__runtime::reply_pair();
-        self.admit(UiCommand::AgentRecord {
-            presentation_id: self.sender.presentation_id,
-            params,
-            reply,
-        })?;
-        Ok(answer)
+            lease,
+            call,
+        })
     }
 }
 
@@ -776,21 +814,15 @@ impl DevAgentSlot {
         self.port.close();
     }
 
-    /// How many leases the window's handles have let go that the owner has not released yet.
-    pub(super) fn released_count(&self) -> usize {
-        self.port.released.lock().len()
+    /// The sender a lease's end goes through.
+    pub(super) fn sender(&self) -> &UiCommandSender {
+        &self.port.sender
     }
 
-    /// The first `count` leases let go, oldest first, taken to be released. A perf span one of
-    /// them started goes with it: its conversation has ended.
-    pub(super) fn take_released(&self, count: usize) -> Vec<LeaseId> {
-        let taken: Vec<LeaseId> = {
-            let mut released = self.port.released.lock();
-            let count = count.min(released.len());
-            released.drain(..count).collect()
-        };
-        self.perf.forget(&taken);
-        taken
+    /// The port a lease's calls go through.
+    pub(super) fn port(&self) -> Weak<dyn AgentPort> {
+        let port: Weak<dyn AgentPort> = Arc::downgrade(&self.port) as _;
+        port
     }
 }
 
@@ -824,20 +856,12 @@ pub(super) fn send_reply<T>(
     };
     if !reply.reply.send(answer) {
         tracing::trace!(
-            element = element.map(ElementId::get),
+            element = element.map(tracing::field::display),
             code = code.map(ErrorCode::name),
             "dropping a development agent reply nobody waits for"
         );
     }
 }
-
-/// The most entries one action's delta reports across appeared, gone and
-/// changed nodes; past it the delta says `truncated` and the caller reads the
-/// tree.
-const DELTA_CAP: usize = 256;
-
-/// The most nodes a full reading after an action reports.
-const READBACK_NODES: usize = 4096;
 
 /// The most readings one presentation owes at once: past it the oldest is
 /// answered as failed rather than kept for a frame that may never come (a
@@ -858,21 +882,35 @@ pub(super) struct ReadingOwed {
     snapshot: Snapshot,
     /// The tree the action started on, for a delta.
     before: Option<TreeSnapshot>,
+    /// Where the act began in the application's trail.
+    trail: Option<ActTrail>,
+    /// The field whose text the answer carries, whatever the reading ([`ActOutcome::value`]).
+    value_of: Option<ElementId>,
 }
 
 impl ReadingOwed {
     /// What an action that answered `outcome` owes once a frame has passed: the reading
-    /// `snapshot` asks for, against `before` for a delta.
+    /// `snapshot` asks for, against `before` for a delta, and what ran since `trail` began.
     pub(super) fn new(
         outcome: ActOutcome,
         snapshot: Snapshot,
         before: Option<TreeSnapshot>,
+        trail: Option<ActTrail>,
     ) -> Self {
         Self {
             outcome,
             snapshot,
             before,
+            trail,
+            value_of: None,
         }
+    }
+
+    /// The answer carries the text the field `element` holds once the frame has passed.
+    #[must_use]
+    pub(super) fn value_of(mut self, element: Option<ElementId>) -> Self {
+        self.value_of = element;
+        self
     }
 }
 
@@ -903,18 +941,23 @@ pub(super) fn tree_before(
 pub(crate) struct PendingActRead {
     owed: ReadingOwed,
     reply: ReplySender<ActOutcome>,
+    /// The lease the action was asked through: its end answers the reading without it.
+    lease: LeaseId,
     /// On the presentation's clock, when the act that owes it promised an answer by: a turn
     /// without a frame at or past it answers without the reading
-    /// ([`UiRuntime::expire_act_reads`]). `None` for `element.perform_action`, which no act holds.
+    /// ([`UiRuntime::expire_act_reads`]). `None` for `input.inject`, which promises none.
     answer_by: Option<Instant>,
 }
 
 impl PendingActRead {
     /// The window or the frame is gone before the reading could be taken, or no
     /// frame came by the act's promise: the action still ran, and the outcome
-    /// says the tree could not be read back when a reading was asked for.
-    pub(crate) fn abandon(mut self) {
-        self.owed.outcome.readback_failed = self.owed.snapshot != Snapshot::None;
+    /// says the tree could not be read back when a reading, or the text the act typed into, was
+    /// owed.
+    pub(crate) fn abandon(mut self, state: &PresentationState) {
+        self.owed.outcome.trail = self.owed.trail.map(|trail| trail.answer(state));
+        self.owed.outcome.readback_failed =
+            self.owed.snapshot != Snapshot::None || self.owed.value_of.is_some();
         let element = self.owed.outcome.element.map(|element| element.element);
         send_reply(&self.reply, element, Ok(self.owed.outcome));
     }
@@ -925,6 +968,69 @@ pub(super) fn placement_of(state: &PresentationState, window: WindowId) -> Place
     state
         .pipeline()
         .with(|pipeline| Placement::new(pipeline.device_pixel_ratio(), window))
+}
+
+/// The text the field `element` publishes in `state`'s committed tree, `None` for one that
+/// publishes none, as a password field, or has left the tree.
+///
+/// # Errors
+///
+/// The tree cannot be read.
+fn field_value(
+    state: &PresentationState,
+    placement: Placement,
+    element: ElementId,
+) -> Result<Option<String>, AgentError> {
+    let query = ReadQuery::new().root(element).max_nodes(1);
+    let read = state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .read_wire(&query, placement)
+            .map_err(|error| AgentError::from_read(error, true))
+    });
+    match read {
+        Ok(tree) => Ok(tree.nodes.into_nodes().next().and_then(|field| field.value)),
+        Err(AgentError::NodeNotFound { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `state`'s committed tree shows the focus its window has now. The input goes to the
+/// window's focus and the target is looked for in the tree, so an act that typed on a tree a later
+/// move has passed would type into another field.
+///
+/// It does when the last frame began after the last move, and also when nothing is left to draw:
+/// a move inside a frame that the rest of the frame drew, or one nothing shows, owes no other.
+pub(super) fn focus_is_drawn(state: &PresentationState) -> bool {
+    state.focus_drawn.get() == state.focus_manager().transitions()
+        || !(state.is_redraw_pending() || state.has_pending_work_snapshot())
+}
+
+/// Where the keyboard focus stands against `element` in `state`'s committed tree.
+pub(super) fn focus_against(
+    state: &PresentationState,
+    element: ElementId,
+) -> Result<FocusReading, AgentError> {
+    state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .focus_against(element)
+            .map_err(|error| AgentError::from_read(error, true))
+    })
+}
+
+/// The node that holds the keyboard focus in `state`'s committed tree, `None` with it on nothing the
+/// tree shows.
+pub(super) fn focused_element(state: &PresentationState) -> Result<Option<ElementId>, AgentError> {
+    state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .focused_element()
+            .map_err(|error| AgentError::from_read(error, true))
+    })
 }
 
 /// The owner half of `window.snapshot`: the committed tree as wire nodes.
@@ -958,6 +1064,24 @@ pub(super) fn locate(
             .ok_or(AgentError::NoTreeYet)?
             .locate_wire(params, placement)
             .map_err(AgentError::from_locate)
+    })
+}
+
+/// A locator that `element` alone matches in `state`'s committed tree; `issued` is whether an answer
+/// of this window's named it, which tells one that has gone from one that never was.
+pub(super) fn derive_locator(
+    state: &PresentationState,
+    window: WindowId,
+    element: ElementRef,
+    issued: bool,
+) -> Result<DerivedLocator, AgentError> {
+    let placement = placement_of(state, window);
+    state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .derive_locator_wire(element, placement)
+            .map_err(|error| AgentError::from_read(error, issued))
     })
 }
 
@@ -1052,7 +1176,7 @@ pub(super) fn actionability(
 
     let mut hit = Vec::new();
     if let Some(point) = point {
-        let mut result = flui_interaction::pointer::HitTestResult::new();
+        let mut result = state.gestures().hit_paths().path();
         // No physical contact: the check asks about the element, not
         // about the reach of a finger or a stylus.
         match state.renderer().hit_test(
@@ -1090,12 +1214,21 @@ pub(super) fn actionability(
         !state.has_pending_work_snapshot(),
         reading.facts.rect,
     );
+    let mut reading = match previous {
+        Some(_) => read(previous)?,
+        None => reading,
+    };
+    // An element the tree lost has no place against the focus.
+    let stands = focus_is_drawn(state)
+        .then(|| focus_against(state, params.element.element).ok())
+        .flatten();
+    reading.facts.focus = stands.map(|stands| stands.place);
+    reading.facts.editable =
+        stands.is_some_and(|stands| stands.on_line().is_some()) && state.text_input().has_client();
     Ok(ActionabilityRead {
-        reading: match previous {
-            Some(_) => read(previous)?,
-            None => reading,
-        },
+        reading,
         compared: previous.is_some(),
+        met: hit,
     })
 }
 
@@ -1107,6 +1240,316 @@ pub(super) struct ActionabilityRead {
     /// its `stable` is `false` because nothing says yet whether it holds still, not because it
     /// moved.
     pub(super) compared: bool,
+    /// The render objects a pointer at the element's point meets, the topmost first; none where it meets
+    /// none, or the element has no such point.
+    pub(super) met: Vec<RenderId>,
+}
+
+/// Whether something lies over `element` where a pointer aimed at it lands, as `read` found it. Nothing
+/// does where the pointer reaches the element, or what holds it below where the two part: a pointer goes
+/// through an element that takes none (a text in an `IgnorePointer`) to what holds it, and past a pane
+/// that hears it and lets it through to what lies under the pane. An element that takes none, drawn
+/// over something beside it that does, reads as covered.
+pub(super) fn is_covered(
+    state: &PresentationState,
+    element: ElementId,
+    read: &ActionabilityRead,
+) -> bool {
+    if read.reading.facts.receives {
+        return false;
+    }
+    state.pipeline().with(|pipeline| {
+        let Some(own) = pipeline
+            .semantics_owner()
+            .and_then(|owner| owner.render_object_of(element))
+        else {
+            return false;
+        };
+        let tree = pipeline.render_tree();
+        let is_in = |inner, outer| {
+            std::iter::successors(Some(inner), |&at| tree.parent(at)).any(|at| at == outer)
+        };
+        // Beside the element, and met before anything that holds it alone.
+        let mut over: Vec<RenderId> = Vec::new();
+        for &met in &read.met {
+            if !is_in(met, own) && !is_in(own, met) {
+                over.push(met);
+            } else if !over.iter().any(|&over| is_in(over, met)) {
+                return false;
+            }
+        }
+        !over.is_empty()
+    })
+}
+
+/// One way a wheel may be turned to bring out more: what scrolls, and which way on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Way {
+    /// `None` where nothing met says that it scrolls: the way is a guess.
+    pub(super) scrollable: Option<RenderId>,
+    pub(super) direction: Direction,
+}
+
+/// What going one way may still bring out of an element, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Room {
+    pub(super) way: Way,
+    /// How far it goes until nothing more comes out; infinite where nothing says.
+    left: f64,
+    /// The longest step that passes over nothing unseen.
+    pub(super) step: f64,
+}
+
+/// The ways to turn a wheel at `at` over `element`, whose part `shown` shows, that bring out more of what
+/// is in it now. `read` met the objects under `at`. They are the ways of
+///
+/// 1. the scrollables in it, and the scroll view a sliver is in as far as the sliver goes: those along the
+///    axis of the outermost first, the ones across it after them;
+/// 2. the scrollables around it, as far as they cut it off.
+///
+/// Of those that go one way the nearest to the pointer comes first, which is the one that takes a wheel
+/// turned that way. So a list in a panel is searched before the page the panel is on moves, a pager is not
+/// turned to look in a list that shows whole, and there is no way where all of the element shows. Where
+/// nothing met says that it scrolls, the ways are guessed: down, then right, or the one the call has
+/// `named`, which is taken at its word too where only what is around the element says so.
+pub(super) fn ways_to_scroll(
+    state: &PresentationState,
+    element: ElementId,
+    read: &ActionabilityRead,
+    at: LogicalPoint,
+    shown: LogicalRect,
+    named: Option<Direction>,
+) -> Vec<Room> {
+    let guess = |direction| Room {
+        way: Way {
+            scrollable: None,
+            direction,
+        },
+        left: f64::INFINITY,
+        step: along(direction, shown),
+    };
+    // A wheel does not reach what is covered: only what is around both can move it.
+    let is_covered = is_covered(state, element, read);
+    let guessed = || match named {
+        _ if is_covered => Vec::new(),
+        Some(named) => vec![guess(named)],
+        None => vec![guess(Direction::Down), guess(Direction::Right)],
+    };
+    state.pipeline().with(|pipeline| {
+        let own = pipeline
+            .semantics_owner()
+            .and_then(|owner| Some((owner, owner.render_object_of(element)?)));
+        let Some((owner, own)) = own else {
+            return guessed();
+        };
+        let tree = pipeline.render_tree();
+        let is_in = |inner, outer| {
+            std::iter::successors(Some(inner), |&at| tree.parent(at)).any(|at| at == outer)
+        };
+        let mut inside: Vec<[Room; 2]> = Vec::new();
+        let mut around: Vec<[Room; 2]> = Vec::new();
+        for &met in &read.met {
+            let Some(ways) = ways_of(pipeline, owner, met, at) else {
+                continue;
+            };
+            let whole = whole_in_window(pipeline, met);
+            let shows = whole.map_or(shown, |whole| overlap(whole, shown));
+            let rooms = ways.map(|(way, left)| {
+                let step = along(way.direction, shows);
+                Room { way, left, step }
+            });
+            if is_in(met, own) {
+                inside.push(rooms);
+            } else if is_in(own, met) {
+                around.push(rooms);
+            } else {
+                // Beside the element, and over what the pointer meets after it: it takes the wheel.
+                break;
+            }
+        }
+        let is_told = !inside.is_empty() || !around.is_empty();
+        let up_to = |room: Room, left: f64| Room {
+            left: room.left.min(left),
+            step: room.step.min(left),
+            ..room
+        };
+        if let Some((ahead, behind)) = hidden_of_sliver(pipeline, own)
+            && !around.is_empty()
+        {
+            let [on, back] = around.remove(0);
+            inside.push([up_to(on, ahead), up_to(back, behind)]);
+        }
+        let sideways = |rooms: &[Room; 2]| is_sideways(rooms[0].way.direction);
+        if let Some(outermost) = inside.last().map(sideways) {
+            inside.sort_by_key(|rooms| sideways(rooms) != outermost);
+        }
+        let whole = whole_in_window(pipeline, own);
+        let around = around.into_iter().flatten().map(|room| {
+            let cut = whole.map_or(0.0, |whole| hidden_past(whole, shown, room.way.direction));
+            up_to(room, cut)
+        });
+        let is_guessed = !is_told || (inside.is_empty() && named.is_some());
+        let rooms = inside.into_iter().flatten().chain(around);
+        let mut rooms: Vec<Room> = rooms.filter(|room| room.left >= 1.0).collect();
+        if is_guessed {
+            rooms.extend(guessed());
+        }
+        rooms
+    })
+}
+
+/// How much of the sliver `own` its scroll view hides on the way it goes on, and on the way back; `None`
+/// for a box.
+fn hidden_of_sliver(pipeline: &PipelineOwner, own: RenderId) -> Option<(f64, f64)> {
+    let sliver = pipeline.render_tree().get(own)?.as_sliver()?.state();
+    let (geometry, constraints) = (sliver.geometry()?, sliver.constraints()?);
+    // What a sliver pinned ahead of it lies over is hidden too.
+    let before = constraints.scroll_offset + constraints.overlap.max(0.0);
+    let after = geometry.scroll_extent - constraints.scroll_offset - geometry.paint_extent;
+    Some(match constraints.growth_direction {
+        GrowthDirection::Forward => (after, before),
+        GrowthDirection::Reverse => (before, after),
+    })
+}
+
+/// The two ways `scrollable` scrolls on screen at `at`, on and back, each with the pixels it has left.
+fn ways_of(
+    pipeline: &PipelineOwner,
+    owner: &SemanticsOwner,
+    scrollable: RenderId,
+    at: LogicalPoint,
+) -> Option<[(Way, f64); 2]> {
+    let range = owner.scroll_range_of(scrollable)?;
+    let on = direction_on_screen(pipeline, scrollable, range.goes, at)?;
+    let way = |direction| Way {
+        scrollable: Some(scrollable),
+        direction,
+    };
+    Some([(way(on), range.ahead), (way(opposite(on)), range.behind)])
+}
+
+/// The ways the scrollables around `element` have left to go at `at`, the nearest first, each with the pixels
+/// it has left.
+pub(super) fn ways_around(
+    state: &PresentationState,
+    element: ElementId,
+    at: LogicalPoint,
+) -> Vec<(Way, f64)> {
+    state.pipeline().with(|pipeline| {
+        let own = pipeline
+            .semantics_owner()
+            .and_then(|owner| Some((owner, owner.render_object_of(element)?)));
+        let Some((owner, own)) = own else {
+            return Vec::new();
+        };
+        let tree = pipeline.render_tree();
+        std::iter::successors(Some(own), |&at| tree.parent(at))
+            .filter_map(|around| ways_of(pipeline, owner, around, at))
+            .flatten()
+            .filter(|&(_, left)| left >= 1.0)
+            .collect()
+    })
+}
+
+/// The scrollable a wheel turned at `at` towards `direction` moves: the nearest that `read` met there with
+/// room that way.
+pub(super) fn turned_at(
+    state: &PresentationState,
+    read: &ActionabilityRead,
+    at: LogicalPoint,
+    direction: Direction,
+) -> Option<RenderId> {
+    state.pipeline().with(|pipeline| {
+        let owner = pipeline.semantics_owner()?;
+        read.met.iter().copied().find(|&met| {
+            ways_of(pipeline, owner, met, at).is_some_and(|ways| {
+                ways.iter()
+                    .any(|&(way, left)| way.direction == direction && left >= 1.0)
+            })
+        })
+    })
+}
+
+/// Whether `direction` is along the horizontal axis.
+pub(super) const fn is_sideways(direction: Direction) -> bool {
+    matches!(direction, Direction::Left | Direction::Right)
+}
+
+/// How long `bounds` are along `direction`.
+pub(super) const fn along(direction: Direction, bounds: LogicalRect) -> f64 {
+    if is_sideways(direction) {
+        bounds.width
+    } else {
+        bounds.height
+    }
+}
+
+const fn opposite(way: Direction) -> Direction {
+    match way {
+        Direction::Up => Direction::Down,
+        Direction::Left => Direction::Right,
+        Direction::Right => Direction::Left,
+        _ => Direction::Up,
+    }
+}
+
+/// The way on screen that scrolls `scrollable` on at `at`, whose content goes on along `goes` in its own
+/// space: a wheel is turned in the window's, and a list on its side goes on sideways.
+fn direction_on_screen(
+    pipeline: &PipelineOwner,
+    scrollable: RenderId,
+    goes: AxisDirection,
+    at: LogicalPoint,
+) -> Option<Direction> {
+    let (dx, dy) = match goes {
+        AxisDirection::TopToBottom => (0.0, 1.0),
+        AxisDirection::BottomToTop => (0.0, -1.0),
+        AxisDirection::LeftToRight => (1.0, 0.0),
+        AxisDirection::RightToLeft => (-1.0, 0.0),
+    };
+    let here = pipeline.global_to_local(scrollable, Point::new(at.x, at.y), None)?;
+    let ahead = Point::new(here.x + dx, here.y + dy);
+    let ahead = pipeline.local_to_global(scrollable, ahead, None)?;
+    let (dx, dy) = (ahead.x - at.x, ahead.y - at.y);
+    Some(match dx.abs() > dy.abs() {
+        true if dx < 0.0 => Direction::Left,
+        true => Direction::Right,
+        false if dy < 0.0 => Direction::Up,
+        false => Direction::Down,
+    })
+}
+
+/// The bounds in the window of all of `own`, by the object's size: the bounds of its node are cut to what a
+/// scroll view around it shows.
+fn whole_in_window(pipeline: &PipelineOwner, own: RenderId) -> Option<LogicalRect> {
+    let size = pipeline.render_tree().get(own)?.laid_out_size()?;
+    let to_window = pipeline.transform_to(own, pipeline.root_id()?)?;
+    let whole = to_window.transform_rect(&Rect::from_origin_size(Point::ZERO, size));
+    Some(LogicalRect::new(
+        whole.left(),
+        whole.top(),
+        whole.width(),
+        whole.height(),
+    ))
+}
+
+/// How far `whole` goes on `towards` there past the part `shown` of it.
+const fn hidden_past(whole: LogicalRect, shown: LogicalRect, towards: Direction) -> f64 {
+    match towards {
+        Direction::Up => shown.y - whole.y,
+        Direction::Left => shown.x - whole.x,
+        Direction::Right => (whole.x + whole.width) - (shown.x + shown.width),
+        _ => (whole.y + whole.height) - (shown.y + shown.height),
+    }
+}
+
+/// The part of `one` in `other`, empty where they do not meet.
+fn overlap(one: LogicalRect, other: LogicalRect) -> LogicalRect {
+    let x = one.x.max(other.x);
+    let y = one.y.max(other.y);
+    let right = (one.x + one.width).min(other.x + other.width);
+    let bottom = (one.y + one.height).min(other.y + other.height);
+    LogicalRect::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
 }
 
 /// The owner half of `element.perform_action` once its target is an element: the tree the action starts
@@ -1131,7 +1574,8 @@ pub(super) fn act(
     })?;
     let element = request.element;
     if_panics.set(AgentError::HandlerPanicked { element });
-    state
+    let trail = ActTrail::begin(state);
+    let did = state
         .dispatch_semantics_action(resolved)
         .map_err(|error| match error {
             SemanticsActionError::PresentationClosed => AgentError::PresentationGone,
@@ -1141,17 +1585,26 @@ pub(super) fn act(
                 action: request.action,
             },
             SemanticsActionError::Disabled { .. } => AgentError::Disabled { element },
+            SemanticsActionError::WrongArguments(arguments) => {
+                AgentError::WrongArguments(arguments)
+            }
             _ => AgentError::NodeNotFound { element, issued },
         })?;
-    let mut outcome = ActOutcome::new(InputPath::Semantic, Effect::new(EffectKind::Ran));
+    let effect = match did {
+        ActionOutcome::Performed => Effect::new(EffectKind::Ran),
+        ActionOutcome::NotPerformed => Effect::new(EffectKind::Declined)
+            .detail("the element was asked and did not do it: read the tree for the reason"),
+    };
+    let mut outcome = ActOutcome::new(InputPath::Semantic, effect);
     outcome.element = Some(ElementRef::new(window, element));
     Ok(match snapshot {
-        Snapshot::Delta | Snapshot::Full => Served::Reading(ReadingOwed {
-            outcome,
-            snapshot,
-            before,
-        }),
-        _ => Served::Answered(outcome),
+        Snapshot::Delta | Snapshot::Full => {
+            Served::Reading(ReadingOwed::new(outcome, snapshot, before, trail))
+        }
+        _ => {
+            outcome.trail = trail.map(|trail| trail.answer(state));
+            Served::Answered(outcome)
+        }
     })
 }
 
@@ -1169,8 +1622,15 @@ impl UiRuntime {
     /// Vending one while none is alive turns collection back on and requests
     /// a frame, which builds the tree; until it commits, a read answers
     /// `busy`.
+    ///
+    /// What runs for the window is added to `trail`, the application's, from its first vending on
+    /// (ADR-0496 §1).
     #[must_use]
-    pub fn dev_agent_window(&self, presentation: PresentationId) -> Option<AgentWindow> {
+    pub fn dev_agent_window(
+        &self,
+        presentation: PresentationId,
+        trail: &Trail,
+    ) -> Option<AgentWindow> {
         let state = self.presentations.get(presentation)?;
         // The one place that names the agent's owner side: from here on the runtime's drain,
         // frames and closes serve it (ADR-0402).
@@ -1180,7 +1640,8 @@ impl UiRuntime {
             .agent_side
             .set(Some(&super::agent_side::AGENT_OWNER_SIDE));
         let window = window_of(presentation);
-        let (port, collecting, fresh) = {
+        let is_first = state.dev_agent.borrow().is_none();
+        let (port, collecting, trail, fresh) = {
             let mut slot = state.dev_agent.borrow_mut();
             let slot = slot.get_or_insert_with(|| {
                 let mut sender = self.sender_prototype.clone();
@@ -1190,14 +1651,13 @@ impl UiRuntime {
                         sender,
                         window,
                         open: CrossThreadMutex::new(true),
-                        leases: AtomicU64::new(0),
-                        released: CrossThreadMutex::default(),
                     }),
                     collecting: Weak::new(),
                     issued: Rc::default(),
-                    journal: super::agent_journal::InputJournal::default(),
+                    trail: follow(state, trail),
+                    journal: super::agent_journal::InputJournal::since(state.written.so_far()),
                     log: super::agent_log::WindowLog::default(),
-                    perf: super::agent_perf::PerfSampling::default(),
+                    leases: RefCell::default(),
                 }
             });
             let kept = slot.collecting.upgrade();
@@ -1207,8 +1667,12 @@ impl UiRuntime {
                 slot.collecting = Arc::downgrade(&handle);
                 handle
             });
-            (Arc::clone(&slot.port), collecting, fresh)
+            let trail = slot.trail.trail().clone();
+            (Arc::clone(&slot.port), collecting, trail, fresh)
         };
+        if is_first {
+            state.begin_frame_cuts();
+        }
         if fresh {
             // Collection starts: no frame reported to an agent before the first vend, and the
             // tree may be a new owner's after a restart. The hub starts at what is shown, so a
@@ -1217,7 +1681,9 @@ impl UiRuntime {
             self.request_redraw_for(state);
         }
         let port: Weak<dyn AgentPort> = Arc::downgrade(&port) as _;
-        Some(flui_view::__runtime::agent_window(window, port, collecting))
+        Some(flui_view::__runtime::agent_window(
+            window, port, collecting, trail,
+        ))
     }
 
     /// Holds an action's reply until a frame has passed, and asks for one, so
@@ -1240,6 +1706,7 @@ impl UiRuntime {
         &self,
         state: &PresentationState,
         owed: ReadingOwed,
+        lease: LeaseId,
         act_ends: Option<Instant>,
         reply: ReplySender<ActOutcome>,
         after: &mut FirstPanic,
@@ -1248,6 +1715,7 @@ impl UiRuntime {
         let pending = PendingActRead {
             owed,
             reply,
+            lease,
             answer_by,
         };
         let displaced = {
@@ -1256,7 +1724,7 @@ impl UiRuntime {
             (parked.len() > MAX_OWED_READINGS).then(|| parked.remove(0))
         };
         if let Some(oldest) = displaced {
-            after.contain(|| oldest.abandon());
+            after.contain(|| oldest.abandon(state));
         }
         after.contain(|| self.request_agent_frame_for(state));
     }
@@ -1281,9 +1749,25 @@ impl UiRuntime {
                 *owed = kept;
                 expired
             };
-            first.absorb(super::deliver_each(expired, PendingActRead::abandon));
+            first.absorb(super::deliver_each(expired, |read: PendingActRead| {
+                read.abandon(state);
+            }));
         }
         first.resume();
+    }
+
+    /// The readings owed to actions asked through `lease`, taken off `state`, to be answered
+    /// without their reading: the actions ran, and nobody reads the lease's answers any more.
+    pub(super) fn take_act_reads_of(
+        state: &PresentationState,
+        lease: LeaseId,
+    ) -> Vec<PendingActRead> {
+        let mut owed = state.agent_reads.borrow_mut();
+        let (taken, kept) = std::mem::take(&mut *owed)
+            .into_iter()
+            .partition(|read: &PendingActRead| read.lease == lease);
+        *owed = kept;
+        taken
     }
 
     /// The earliest instant [`Self::expire_act_reads`] answers one of `state`'s readings at.
@@ -1315,15 +1799,16 @@ impl UiRuntime {
                 mut outcome,
                 snapshot,
                 before,
+                trail,
+                value_of,
             } = owed;
             let asked = snapshot;
             let reading = match (snapshot, before, &now) {
                 (Snapshot::Delta, Some(before), Some(Ok(now))) => Some(SnapshotReading::Delta(
-                    before.delta_to(now, false, DELTA_CAP),
+                    before.delta_to(now, false, DELTA_NODES),
                 )),
                 (Snapshot::Full, ..) => {
-                    let mut query = ReadQuery::new();
-                    query.max_nodes = Some(READBACK_NODES);
+                    let query = ReadQuery::new().max_nodes(SNAPSHOT_NODES);
                     state
                         .pipeline()
                         .with(|pipeline| {
@@ -1336,8 +1821,14 @@ impl UiRuntime {
                 }
                 _ => None,
             };
-            outcome.readback_failed = reading.is_none() && asked != Snapshot::None;
+            let value = value_of
+                .map(|field| field_value(state, placement, field))
+                .transpose();
+            outcome.readback_failed =
+                (reading.is_none() && asked != Snapshot::None) || value.is_err();
+            outcome.value = value.ok().flatten().flatten();
             outcome.snapshot = reading;
+            outcome.trail = trail.map(|trail| trail.answer(state));
             let element = outcome.element.map(|element| element.element);
             send_reply(&reply, element, Ok(outcome));
         }

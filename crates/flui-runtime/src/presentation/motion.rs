@@ -98,10 +98,20 @@ impl PresentationState {
 
     pub(crate) fn set_motion_override(&self, preference: flui_animation::MotionOverride) {
         self.motion_clock.borrow_mut().set_override(preference);
+        self.tell_real_time();
     }
 
     pub(crate) fn set_system_motion(&self, system: flui_platform::MotionPreference) {
         self.motion_clock.borrow_mut().set_system_motion(system);
+        self.tell_real_time();
+    }
+
+    /// Tells the registry whether runs move with the frame clock now
+    /// ([`Vsync::runs_in_real_time`]): after every change of the motion clock's rate or
+    /// policy, before the next build reads it.
+    pub(super) fn tell_real_time(&self) {
+        self.vsync_driver
+            .set_real_time(self.motion_clock.borrow().runs_in_real_time());
     }
 
     pub(crate) fn apply_motion(
@@ -122,13 +132,32 @@ impl PresentationState {
             clock.step(Duration::from_millis(step_ms));
         }
         let demand = clock.now() != old_time || (clock.rate() != old_rate && !clock.is_paused());
-        Ok((
-            flui_protocol::clock::ClockState::new(
-                clock.rate().get(),
-                clock.now().as_duration().as_secs_f64() * 1000.0,
-            ),
-            demand,
-        ))
+        let state = flui_protocol::clock::ClockState::new(
+            clock.rate().get(),
+            clock.now().as_duration().as_secs_f64() * 1000.0,
+        );
+        drop(clock);
+        self.tell_real_time();
+        Ok((state, demand))
+    }
+
+    /// The motion clock's rate other than its own, while a lease set one.
+    pub(crate) fn leased_motion_rate(&self) -> Option<flui_animation::PlaybackRate> {
+        let rate = self.motion_clock.borrow().rate();
+        (rate != flui_animation::PlaybackRate::NORMAL).then_some(rate)
+    }
+
+    /// Puts the motion clock back at its own rate, as the end of the lease that set another
+    /// does: whether it ran at another.
+    pub(crate) fn restore_own_motion_rate(&self) -> bool {
+        let mut clock = self.motion_clock.borrow_mut();
+        let other = clock.rate() != flui_animation::PlaybackRate::NORMAL;
+        if other {
+            clock.set_rate(flui_animation::PlaybackRate::NORMAL);
+        }
+        drop(clock);
+        self.tell_real_time();
+        other
     }
 
     /// This presentation's own physical-time produce-gate state machine

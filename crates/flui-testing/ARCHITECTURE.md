@@ -43,6 +43,24 @@ Its frame driver is `HeadlessHost`, which pumps a
   only. `closing_the_focused_window_moves_the_focus_to_a_survivor` and the
   last-window row of `a_read_pending_when_its_runtime_drops_ends_as_owner_retired`
   pin both. The widget harness closes through the same path.
+- **A window opened through `Windows` is a window of the host.** The host
+  installs one `WindowTable` (ADR-0446) and hands its capability to every
+  window it installs, the primary included; `src/host/windows.rs` maps the
+  table's calls and keeps no rule of its own. An open waits for the next
+  turn's lifecycle settle (`serve_window_requests`), which installs the
+  window, with the size of its `NewWindow` and the primary window's platform,
+  as another presentation of the host's one UI runtime, not a runtime of its
+  own as a runner opens it; the table hears `installed` after the first frame
+  that mounted the root, or `Failed(Panicked)` when that frame recovered a
+  panic of the root or caught a render object's paint panic (`MountWatch`,
+  ADR-0478 §5). A drop's ask joins the queue a widget's
+  own close request takes (`CloseReason::Owner`), `close_now` closes past the
+  guards, every close of a window reaches `WindowTable::closed`, and a quit
+  fails the opens still waiting, and a window still mounting, as `Quitting`
+  (closing that window) and refuses new ones with it; an open pending when
+  the last window closes fails as `LoopGone`.
+  `HeadlessHost::window_at` turns an `OpenWindow`'s address into the window's
+  id. `opened_windows` (in `tests/main.rs`) pins each of these.
 - **A turn runs a runner's owner-turn steps, not copies of them.** The host
   registers every window with a `flui_runtime::owner_turn::CloseRequestRouter`
   (its close guard, and the application's `CloseRequestHandler` a
@@ -51,8 +69,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   through a `SessionEnd`, the types a runner's turn uses; the closes the
   window's platform lets the application refuse are `close_vetoes`'. A close a
   widget asks for through its window's handle is queued and carried out at the
-  next turn after the router is asked as for its owner's close
-  (`CloseReason::Owner`, as a runner's window queue asks); what the guards let through is routed by `settled_steps` and
+  next turn after the router is asked for the reason its asker names
+  (`CloseReason::Owner` for `request_close`, `CloseReason::User` for
+  `request_user_close`, as a runner's window queue asks); what the guards let through is routed by `settled_steps` and
   carried out contained, the first panic resumed after the rest; a quit asks
   every window through a `QuitConsultation`, which cancels a quit whose
   consultation panicked, and the turn resumes that panic contained like its
@@ -138,6 +157,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   `discard_payload` (ADR-0281 §2). A lifecycle panic the tree recovered from (an
   `ErrorView`) is not raised: its frame completed. A report the UI runtime makes
   between pumps is raised by the next pump before it frames, not erased.
+  A render object's paint panic presents its frame with the object's box
+  filled (ADR-0478), so the host keeps its report, at most
+  `PAINT_PANIC_REPORT_BOUND` of them with a count of the rest, and the next
+  `pump` raises the first before it frames unless the test took them with
+  `HeadlessHost::take_paint_panics`; the scenario `Tester` raises it at its
+  next verb or its end, and `Tester::take_paint_panics` takes them.
   After any raise, including a pump that unwound past its commit anchor, the
   next pump frames and runs the grants the unwound one queued. Pinned by
   `tests/headless_host.rs`, `host::tests` and the failure tests in
@@ -184,7 +209,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   that tests with this one.
 - **An application's test goes through the agent.** `tester::Tester` (`src/tester.rs`,
   deprecated for `scenario::Tester` below)
-  holds a `HeadlessHost`, its window's `AgentWindow` and one `InputLease`, and
+  holds a `HeadlessHost`, its window's `AgentWindow` and its driver `WindowLease`, and
   nothing else: it finds with `element.locate`, checks with
   `element.actionability` and delivers input with `input.inject`, so it
   hit-tests and walks no tree itself and proves what the driver would. The
@@ -214,7 +239,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`src/scenario/`, ADR-0400) holds no host: each verb aimed through the agent is a protocol
   method sent through `Connection::call`, and the connection sets the depth.
   `Headless` (`Headless<Observed>`) is the in-process connection: a `HeadlessHost` with its agent,
-  the window's `AgentWindow` and one `InputLease`. A call is answered by an
+  the window's `AgentWindow` and its driver `WindowLease`. A call is answered by an
   owner turn (`HeadlessHost::owner_turn`, `UiRuntime::drain_owner_inbox` and
   no frame) or, when that turn did not answer it, by
   `HeadlessHost::run_until_answered` on the virtual clock and one more owner
@@ -264,7 +289,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   `work_left_pending_fails_the_settle_of_a_test_whose_window_closed`.
 - **A clock the test moves is a bound.** `pump`, `pump_for`, `settle`,
   `try_settle` and `freeze_at` exist on a `Tester<C>` whose target is a
-  `VirtualClock` (`src/scenario/clock.rs`), as `Headless` is, so a
+  `VirtualClock` (`flui_protocol::client`), as `Headless` is, so a
   scenario over a generic `Connection`, which a device on the wall's clock
   runs too, that settles or freezes a frame does not compile
   (`scenario_ui`'s `settle_on_a_connection`).
@@ -353,8 +378,18 @@ Its frame driver is `HeadlessHost`, which pumps a
   `a_window_opened_at_a_scale_presents_at_it_from_its_first_frame`). The root gets the
   window's tight constraints (the slot root around it, below, lays out nothing); a test that needs others writes `fixture::Constrain` around its
   view, which gives the child exactly the constraints it names, past the window's included
-  (`a_child_under_constrain_is_laid_out_under_the_constraints_it_names`). A device's window is
-  not compared with a spec yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+  (`a_child_under_constrain_is_laid_out_under_the_constraints_it_names`).
+  `Tester::attach` (`src/scenario/attach.rs`) takes a window opened elsewhere and holds its
+  `Placement` against the spec before the first step (`WindowSpec::differences`): another size,
+  scale or safe area, or another platform when the spec names one, is
+  `TestError::WindowMismatch` with each fact that differs
+  (`a_window_that_is_another_is_refused_by_the_fact_that_differs`). `Tester::attach_any` asks for no
+  window in particular: a test of what holds in any window has no spec to differ from, and it may lend its
+  connection, `&mut` being one itself, for a few steps between its own calls
+  (`a_lent_connection_is_driven_in_any_window`). The tester's end is still the connection's: a driver has
+  released its input and goes on (`a_lent_driver_goes_on_after_the_tester`), a headless one
+  has closed its window. An expectation holds out as long as the connection says (`Connection::expect_limit`),
+  5 s unless it was told otherwise (`an_expectation_waits_as_long_as_the_session_was_told`).
 - **A scenario for every target is listed once.** `scenarios!` (`src/scenario/scenarios.rs`,
   a `macro_rules!` that names the testing kit only through `$crate`, so the facade's re-export
   expands alone; the root and the scenarios are named in the invoking module)
@@ -363,8 +398,14 @@ Its frame driver is `HeadlessHost`, which pumps a
   `Tester::mount_in(root(), TestWindow::new(window))` carrying the attributes written before the
   name, and `each`, which visits the list in order for any `C`
   (`each_visits_the_scenarios_in_the_order_listed`, `a_scenarios_test_is_named_after_it`, the
-  facade's `each_lists_the_scenarios_in_order`). No target runs `each` over a device yet
-  ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+  facade's `each_lists_the_scenarios_in_order`). `flui-driver`'s `tests/device.rs` runs one list
+  over its `Driver`, in process and in an application's window under Xvfb; the nightly platform
+  lanes run none yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+- **An end asks its connection only what it can check.** `Connection::end_checks` names the
+  checks a connection can make, every one by default; a `Driver` names none, since a device
+  holds no exact frame and reads no ledger, so its test's `finish` releases the held input and
+  passes, and a device scenario audits with `Tester::audit`
+  (`an_end_is_judged_by_the_checks_its_connection_can_make`).
 - **One count of a frame's work.** `HeadlessHost::pump_reported_into`
   (`src/host/frame_report.rs`) is the frame the widget harness's deprecated
   `pump_report` (through `pump_reported`, into a fresh report) and the
@@ -430,7 +471,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   `flui_protocol::input::plan`, the check every player makes; it refuses a
   pointer press it does not release and a release it did not press, and lets
   keys stay down (`a_gesture_refuses_an_unpaired_press_or_release`). On
-  `Observed`, `Tester::perform` sends it through the window's input lease as
+  `Observed`, `Tester::perform` sends it through the window's driver lease as
   one `input.inject`, and the lease keeps what it leaves held, a key, a
   pointer's position or a gesture under way, for the next step. On `Unobserved` the host plays it as
   host input (below), and a sequence that ends holding input is refused. On
@@ -457,16 +498,17 @@ Its frame driver is `HeadlessHost`, which pumps a
 - **A contact held between steps is the lease's, not the test's.**
   `scenario::HeldPointer` (`src/scenario/held_pointer.rs`) is a pointer's name
   and device and nothing else: each verb is one `Tester::perform` of a
-  one-source sequence under that name, and the window's input lease keeps the
+  one-source sequence under that name, and the window's driver lease keeps the
   press, the position and the buttons between them, so only `Observed` has
   one. The window reports a pointer once a frame and a step lasts a frame or
   two, so a stroke whose release speed a test reads is one step (`sweep`,
   `flick`), its points a frame apart
   (`a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apart`).
 - **An action by name and an audit are the protocol's.**
-  `Tester::semantics_action` and `set_value` are `element.perform_action`, which the
+  `Tester::semantics_action`, `set_value` and `command` are `element.perform_action`, which the
   window answers from the actions the element's semantics published
-  (`a_semantics_action_reaches_the_handler_an_element_published`), and
+  (`a_semantics_action_reaches_the_handler_an_element_published`) and which fails as
+  `TestError::Declined` where the element did not do it, and
   `Tester::audit` and `Settled::audit` are `audit.accessibility` with the rules the
   test names: the kit judges nothing itself, and a verdict other than a pass
   (a finding, or a rule that did not run) is `TestError::AuditFailed` with

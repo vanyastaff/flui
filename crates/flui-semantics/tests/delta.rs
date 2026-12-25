@@ -3,8 +3,9 @@
 //! description changed, matched by element id, with bounds left out unless
 //! asked and a cap on what is reported.
 
+use flui_protocol::snapshot::TreeSnapshot;
 use flui_protocol::{snapshot::ChangedField, snapshot::SnapshotDelta, tree::ElementId};
-use flui_semantics::{SemanticsRole, Toggled, TreeSnapshot};
+use flui_semantics::{SemanticsRole, Toggled};
 
 use crate::fixture::{Fixture, element, element_of, placement, render_id};
 
@@ -250,10 +251,6 @@ fn a_delta_carries_the_node_as_it_is_now_and_the_revisions_it_spans() {
     assert_eq!(delta.to, after.revision());
     let change = &delta.changed[0];
     assert_eq!(change.node.name.as_deref(), Some("Saved"));
-    assert!(
-        change.node.children.is_empty(),
-        "a changed node has no children"
-    );
     assert_eq!(change.changed, vec![ChangedField::Name]);
 }
 

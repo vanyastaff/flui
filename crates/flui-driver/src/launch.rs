@@ -3,14 +3,12 @@
 //!
 //! A launched process gets a fresh endpoint, a token of [`MIN_TOKEN_LEN`] random bytes written as
 //! hex (twice the shortest an app takes) and [`EXIT_ON_DISCONNECT_ENV`], so it exits when the
-//! driver's connection closes, however the driver went. The driver also owns the child: dropping the session kills a process that is still
-//! running, on Windows with everything in its kill-on-close job and on Linux with its process
-//! group, where it also dies with the driver (`linux`). Building is not the driver's business,
-//! except [`Launch::cargo_example`], which builds one example of this workspace for host-desktop
-//! tests.
+//! driver's connection closes, however the driver went. The driver also owns the child with all it
+//! starts ([`tree`]): both end with the session, and with the driver's process. Building is not the
+//! driver's business, except [`Launch::cargo_example`], which builds one example of this workspace
+//! for host-desktop tests.
 
-#[cfg(target_os = "linux")]
-mod linux;
+pub mod tree;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -22,6 +20,8 @@ use std::time::{Duration, Instant};
 use flui_protocol::launch::{ENDPOINT_ENV, EXIT_ON_DISCONNECT_ENV, MIN_TOKEN_LEN, TOKEN_ENV};
 
 use crate::error::{Error, Result};
+use crate::interrupt::Interrupt;
+use crate::lane::tool;
 
 /// How long a launched app may take to bind its endpoint.
 const CONNECT_WAIT: Duration = Duration::from_secs(30);
@@ -58,11 +58,12 @@ pub struct Launch {
     pub(crate) target: Target,
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
+    current_dir: Option<PathBuf>,
+    is_quiet: bool,
+    interrupt: Interrupt,
     connect_wait: Duration,
     #[cfg(feature = "chrome")]
     viewport: (u32, u32),
-    #[cfg(feature = "chrome")]
-    chromedriver: crate::lane::chrome::ChromeDriverSource,
 }
 
 pub(crate) enum Target {
@@ -83,11 +84,12 @@ impl Launch {
             target: Target::Artifact(artifact),
             args: Vec::new(),
             env: Vec::new(),
+            current_dir: None,
+            is_quiet: false,
+            interrupt: Interrupt::new(),
             connect_wait: CONNECT_WAIT,
             #[cfg(feature = "chrome")]
             viewport: (800, 600),
-            #[cfg(feature = "chrome")]
-            chromedriver: crate::lane::chrome::ChromeDriverSource::default(),
         }
     }
 
@@ -140,10 +142,36 @@ impl Launch {
         self
     }
 
+    /// Start the app in `directory`; in the caller's own when not named. An executable named by a relative path
+    /// is looked for as [`Command::current_dir`] says, so name it by an absolute one.
+    pub fn current_dir(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.current_dir = Some(directory.into());
+        self
+    }
+
+    /// Throw away what the app writes to its standard output and error, which it otherwise writes to the
+    /// caller's: for one that is started many times over.
+    pub fn quiet(mut self) -> Self {
+        self.is_quiet = true;
+        self
+    }
+
     /// Give the app `wait` to bind its endpoint; 30 s when not named.
     pub fn connect_wait(mut self, wait: Duration) -> Self {
         self.connect_wait = wait;
         self
+    }
+
+    /// Wait for the app to start no longer once `interrupt` is raised: [`Driver::launch`](crate::Driver::launch)
+    /// ends the app and answers with an error. The build of an example and the start of a browser go on to
+    /// their own ends.
+    pub fn interruptible(mut self, interrupt: &Interrupt) -> Self {
+        self.interrupt = interrupt.clone();
+        self
+    }
+
+    pub(crate) const fn interrupt(&self) -> &Interrupt {
+        &self.interrupt
     }
 
     pub(crate) fn connect_timeout(&self) -> Duration {
@@ -213,6 +241,12 @@ impl Launch {
             .env(TOKEN_ENV, &token)
             .env(EXIT_ON_DISCONNECT_ENV, "1")
             .stdin(Stdio::null());
+        if let Some(directory) = &self.current_dir {
+            command.current_dir(directory);
+        }
+        if self.is_quiet {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
         let endpoint = place.address.clone();
         Ok(Launched {
             endpoint,
@@ -227,27 +261,11 @@ impl Launch {
         self.viewport
     }
 
-    /// Where a web build's ChromeDriver comes from.
-    #[cfg(feature = "chrome")]
-    pub(crate) fn chromedriver_source(&self) -> &crate::lane::chrome::ChromeDriverSource {
-        &self.chromedriver
-    }
-
     /// Launch a web build into a `width` by `height` CSS-pixel viewport at a device pixel ratio of
     /// one; 800 by 600, the scenarios' window, when not named. Only a web build has a viewport.
     #[cfg(feature = "chrome")]
     pub fn viewport(mut self, width: u32, height: u32) -> Self {
         self.viewport = (width, height);
-        self
-    }
-
-    /// Take a web build's ChromeDriver from `source`. The default,
-    /// [`ChromeDriverSource::Installed`](crate::lane::chrome::ChromeDriverSource::Installed),
-    /// reaches no network; only [`ChromeDriverSource::FetchAllowed`](crate::lane::chrome::ChromeDriverSource::FetchAllowed)
-    /// downloads one.
-    #[cfg(feature = "chrome")]
-    pub fn chromedriver(mut self, source: crate::lane::chrome::ChromeDriverSource) -> Self {
-        self.chromedriver = source;
         self
     }
 }
@@ -281,70 +299,31 @@ pub(crate) struct Launched {
     pub(crate) token: String,
 }
 
-/// A process the session owns: killed when the session ends while it still runs. On Windows it
-/// runs in a kill-on-close job, so whatever it started ends with it, and so does the app when the
-/// driver's process ends without dropping the session. On Unix it leads a process group, which
-/// ends with it.
+/// A process the session owns with everything it starts ([`tree`]): ended when the session ends,
+/// and with the driver's process, however that goes.
 pub(crate) struct AppProcess {
     child: Child,
-    #[cfg(windows)]
-    _job: crate::lane::windows::job::KillOnCloseJob,
-    /// The thread it was started from, whose end kills it: dropped after the process ended.
-    #[cfg(target_os = "linux")]
-    _starter: linux::Starter,
+    /// `None` once it was ended.
+    tree: Option<tree::Tree>,
     /// Where its agent listens: the private directory its socket lives in (Unix), removed with the
-    /// session, after the process ended; none for a process that serves no agent (ChromeDriver).
+    /// session, after the process ended; none for a process that serves no agent (a browser).
     _place: Option<EndpointPlace>,
 }
 
 impl AppProcess {
     /// Start `command` as a process the session owns (see [`AppProcess`]), keeping `place` until
     /// it ended.
-    pub(crate) fn spawn(command: Command, place: Option<EndpointPlace>) -> Result<Self> {
-        // Linux's starter takes the command whole; the other hosts configure it in place.
-        #[cfg(not(target_os = "linux"))]
-        let mut command = command;
-        let program = command.get_program().to_owned();
-        let started = |error: io::Error| {
-            Error::Io(io::Error::new(
-                error.kind(),
-                format!("could not start {}: {error}", Path::new(&program).display()),
-            ))
-        };
-        // The job comes first, and the app joins it before its first instruction: nothing it
-        // starts escapes the job.
-        #[cfg(windows)]
-        let job = crate::lane::windows::job::KillOnCloseJob::try_new()?;
-        #[cfg(windows)]
-        let child = job
-            .spawn_suspended(&mut command)
-            .map_err(|error| match error {
-                Error::Io(error) => started(error),
-                other => other,
-            })?
-            .resume()?;
-        // On Unix the app leads a process group of its own, which the session ends whole
-        // (`AppProcess::end`); on Linux it also dies with the session's starter thread.
-        #[cfg(target_os = "linux")]
-        let (child, starter) = linux::spawn(command).map_err(started)?;
-        #[cfg(all(unix, not(target_os = "linux")))]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        #[cfg(not(any(windows, target_os = "linux")))]
-        let child = command.spawn().map_err(started)?;
+    pub(crate) fn spawn(mut command: Command, place: Option<EndpointPlace>) -> Result<Self> {
+        let (child, tree) = tree::spawn(&mut command).map_err(|why| {
+            let error = io::Error::from(why);
+            let program = Path::new(command.get_program()).display();
+            io::Error::new(error.kind(), format!("could not start {program}: {error}"))
+        })?;
         Ok(Self {
             child,
-            #[cfg(windows)]
-            _job: job,
-            #[cfg(target_os = "linux")]
-            _starter: starter,
+            tree: Some(tree),
             _place: place,
         })
-    }
-
-    /// The process's standard output, when it was piped and not taken yet.
-    #[cfg(feature = "chrome")]
-    pub(crate) fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
-        self.child.stdout.take()
     }
 
     /// The process id.
@@ -352,14 +331,8 @@ impl AppProcess {
         self.child.id()
     }
 
-    /// How the process is. On Linux it is left unreaped until [`Self::end`], so its id names its
-    /// group until the group is killed.
+    /// How the process is.
     fn state(&mut self) -> ProcessState {
-        #[cfg(target_os = "linux")]
-        {
-            linux::state(&self.child)
-        }
-        #[cfg(not(target_os = "linux"))]
         match self.child.try_wait() {
             Ok(Some(status)) => ProcessState::Ended(status.code()),
             Ok(None) => ProcessState::Running,
@@ -387,24 +360,11 @@ impl AppProcess {
         }
     }
 
-    /// End the process if it still runs, and reap it, with the process group it leads on Unix.
-    /// On Linux the group ends whether or not the app itself still runs, while `waitid` answers
-    /// for the unreaped app (`linux::kill_group`). On other Unix hosts it ends while the leader
-    /// runs unreaped, when the group's id is still its own, so the signal reaches nothing else; a
-    /// leader that already exited leaves its group to [`EXIT_ON_DISCONNECT_ENV`].
+    /// End the process if it still runs, with everything it started, and reap it.
     pub(crate) fn end(&mut self) {
-        // Before the app is reaped, while its id still names its group.
-        #[cfg(target_os = "linux")]
-        linux::kill_group(&self.child);
-        if self.state() == ProcessState::Running {
-            #[cfg(all(unix, not(target_os = "linux")))]
-            {
-                let group = rustix::process::Pid::from_child(&self.child);
-                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-            }
-            let _ = self.child.kill();
+        if let Some(tree) = self.tree.take() {
+            tree.end(&mut self.child);
         }
-        let _ = self.child.wait();
     }
 }
 
@@ -493,7 +453,7 @@ pub(crate) fn random_hex(bytes: usize) -> Result<String> {
 /// running at `wait` (one queued behind another cargo's lock on the package cache or the build
 /// directory among them) is ended and answers [`Error::Timeout`] awaiting the host.
 fn build_example(example: &str, package: Option<&str>, wait: Duration) -> Result<PathBuf> {
-    use crate::lane::tool::{self, Failure};
+    use crate::lane::tool::Failure;
 
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
@@ -509,7 +469,7 @@ fn build_example(example: &str, package: Option<&str>, wait: Duration) -> Result
     let what = format!("`cargo build --example {example}`");
     let finished =
         tool::run(command, MAX_BUILD_MESSAGES, wait, "cargo").map_err(|failure| match failure {
-            Failure::Start(error) | Failure::Io(error) => Error::Io(error),
+            Failure::Start(error) | Failure::Kept(error) | Failure::Io(error) => Error::Io(error),
             Failure::Timeout => Error::Timeout {
                 awaited: crate::Awaited::Host,
                 effect: None,
@@ -554,6 +514,7 @@ pub(crate) struct HeadlessLaunch {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) insets: flui_platform::WindowInsets,
+    pub(crate) platform: flui_platform::TargetPlatform,
     pub(crate) reply_timeout: Duration,
     /// How far each frame moves the app's virtual clock.
     pub(crate) frame: Duration,
@@ -581,6 +542,7 @@ impl Launch {
                 width: 800,
                 height: 600,
                 insets: flui_platform::WindowInsets::ZERO,
+                platform: flui_platform::TargetPlatform::Unknown,
                 reply_timeout: Duration::from_secs(5),
                 frame: crate::connection::in_process::FRAME,
                 attach: Box::new(move |host| {
@@ -628,9 +590,27 @@ impl Launch {
         Ok(self)
     }
 
+    /// Open the headless window following `platform`'s conventions, which its widgets read and a client
+    /// types and presses its shortcuts by. Those of no one platform when not named.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] for a launch of anything but a headless view, whose windows follow the
+    /// system they run on.
+    pub fn window_platform(mut self, platform: flui_platform::TargetPlatform) -> Result<Self> {
+        let Target::Headless(headless) = &mut self.target else {
+            return Err(Error::invalid_argument(
+                "only a headless window takes its platform from the launch; a native window follows \
+                 the system it runs on",
+            ));
+        };
+        headless.platform = platform;
+        Ok(self)
+    }
+
     /// How long the headless app's agent waits for its window's answer, in virtual time, before
-    /// it answers `timeout`: an acting request then stays queued and runs at the window's next
-    /// drain. 5 s when not named.
+    /// it answers `timeout`: a call the window had not taken by then never runs. 5 s when not
+    /// named.
     pub fn reply_timeout(mut self, timeout: Duration) -> Self {
         if let Target::Headless(headless) = &mut self.target {
             headless.reply_timeout = timeout;

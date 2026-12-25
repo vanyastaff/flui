@@ -24,7 +24,7 @@ use super::ShownCursor;
 use super::cursor::SurfaceRequest;
 use super::{Objects, PointerObjects, Shared, cursor};
 use crate::input::assembly::NativeSurface;
-use crate::input::linux::cursor_image::premultiplied_argb;
+use crate::input::linux::argb::premultiplied;
 use crate::owner::linux::wayland::{CursorGlobals, WaylandState};
 
 /// The last application image shown as a cursor, as the buffer made of it:
@@ -326,7 +326,7 @@ fn image_buffer(source: &CursorGlobals, image: &CursorImage) -> Option<WlBuffer>
     let height = i32::from(image.height());
     let stride = width.checked_mul(4)?;
     let size = stride.checked_mul(height)?;
-    let pixels: Vec<u8> = premultiplied_argb(image)
+    let pixels: Vec<u8> = premultiplied(image.rgba())
         .flat_map(u32::to_le_bytes)
         .collect();
     let memory = File::from(

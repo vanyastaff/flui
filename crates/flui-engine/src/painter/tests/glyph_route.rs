@@ -4,37 +4,22 @@
 //! records no instance.
 
 use super::*;
-use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Matrix4, Offset, Point};
+use flui_foundation::geometry::{Matrix4, Point};
 use flui_layer::TransformLayer;
 use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
-use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
+use flui_painting::{FontCollection, ShapedParagraph};
 
 use crate::record::instancing::GlyphInstance;
+use crate::tests::support::shaped_paragraph;
 
 /// "Glyph" shaped at `size` logical pixels.
-fn paragraph(size: f64) -> Arc<ShapedParagraph> {
-    let fonts = FontCollection::new();
-    let mut text = TextPainter::new()
-        .with_text(TextSpan::styled(
-            "Glyph",
-            TextStyle::new().with_font_size(size),
-        ))
-        .with_text_direction(TextDirection::Ltr);
-    text.layout(&mut TextContext::new(&fonts), 0.0, f64::INFINITY)
-        .expect("route fixture has valid text geometry");
-    let mut canvas = Canvas::new();
-    text.paint(&mut canvas, Offset::ZERO);
-    canvas
-        .finish()
-        .iter()
-        .find_map(|command| match &command.op {
-            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
-            _ => None,
-        })
-        .expect("public paint records the paragraph")
+pub(super) fn paragraph(size: f64) -> Arc<ShapedParagraph> {
+    shaped_paragraph(
+        &FontCollection::new(),
+        TextSpan::styled("Glyph", TextStyle::new().with_font_size(size)),
+    )
 }
 
 /// Whether an instance was placed by a linear part rather than on the grid.
@@ -49,21 +34,34 @@ fn recorded(
     position: Point<f64>,
     set_up: impl FnOnce(&mut FramePainter),
 ) -> Vec<GlyphInstance> {
+    record_frame(&paragraph(size), position, set_up, |painter| {
+        painter.current_glyph_instances().to_vec()
+    })
+}
+
+/// What `read` finds once a 128 px frame has drawn `paragraph` in black at
+/// `position` under `set_up`, which pushes the transform and clips around
+/// it and may start the atlas's logs.
+pub(super) fn record_frame<T>(
+    paragraph: &ShapedParagraph,
+    position: Point<f64>,
+    set_up: impl FnOnce(&mut FramePainter),
+    read: impl FnOnce(&mut FramePainter) -> T,
+) -> T {
     let (device, queue) = test_device_and_queue();
-    let paragraph = paragraph(size);
-    let mut instances = Vec::new();
+    let mut out = None;
     render_to_rgba(&device, &queue, 128, wgpu::Color::WHITE, |painter| {
         let depth = painter.state.depth();
         painter.save();
         set_up(painter);
-        painter.draw_paragraph(&paragraph, position, Color::BLACK);
-        instances = painter.current_glyph_instances().to_vec();
+        painter.draw_paragraph(paragraph, position, Color::BLACK);
+        out = Some(read(painter));
         // A transform layer opens its own save, which the set-up leaves open.
         while painter.state.depth() > depth {
             painter.restore();
         }
     });
-    instances
+    out.expect("the frame draws")
 }
 
 #[test]

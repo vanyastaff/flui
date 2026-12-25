@@ -108,7 +108,6 @@ returned request or poll `try_result` to obtain the window result."
 //! | `single-instance` | off | one instance per user session on Linux and Windows (`Application::single_instance`): a later launch hands the running instance its links and files; off, each launch is a process of its own, and `flui build` and `flui run` refuse a desktop build of an application that declares URL schemes or file types |
 //! | `unstable-input` | off | `flui::platform::input_capabilities` and `flui::platform::haptics`, the unstable input vocabulary (ADR-0213 §5, ADR-0210 §9) |
 //! | `native` | off | `flui::native`, the operating systems' window extensions (Evolving, ADR-0089 §5) |
-//! | `unstable-windows` | off | `app::open_window`, `app::open_secondary_window` and `app::WindowPolicy`: windows beyond the first (unstable) |
 //! | `devtools` | off | `flui::devtools`: the frame profiler, timeline and inspector counters |
 //! | `driver` | off | the driver agent in an optimized build; every debug build serves its windows to a driver launched with an endpoint (ADR-0239) |
 //! | `release-max-level-info` | off | no `trace!` or `debug!` call site, FLUI's or the application's, in a build without debug assertions (ADR-0398); `flui build --release` and `flui run --release` turn it on, a plain `cargo build --release` does not, and `profiling` and agent builds keep every span |
@@ -123,16 +122,11 @@ returned request or poll `try_result` to obtain the window result."
 //! installs with `app::AppConfig::dev_reload`; the facade re-exports no
 //! package for it (ADR-0311 §6).
 //!
-//! `native` and `unstable-windows` are absent without their feature:
+//! `native` is absent without its feature:
 //!
 #![cfg_attr(not(feature = "native"), doc = "```compile_fail,E0432")]
 #![cfg_attr(feature = "native", doc = "```")]
 //! use flui::native::HostWindow;
-//! ```
-//!
-#![cfg_attr(not(feature = "unstable-windows"), doc = "```compile_fail,E0432")]
-#![cfg_attr(feature = "unstable-windows", doc = "```no_run")]
-//! use flui::app::WindowPolicy;
 //! ```
 //!
 //! # Using a design system
@@ -204,6 +198,10 @@ fn main() -> Result<(), flui::LaunchError> {
 //! reverse), which is why `flui` is on that ADR's allowlist of crates that
 //! may depend on both.
 
+#![doc(
+    html_logo_url = "https://raw.githubusercontent.com/vanyastaff/flui/main/assets/brand/flui-icon.svg",
+    html_favicon_url = "https://raw.githubusercontent.com/vanyastaff/flui/main/assets/brand/flui-icon-small.svg"
+)]
 // Every public facade item is documented; keep it that way.
 #![deny(missing_docs)]
 
@@ -286,6 +284,9 @@ pub mod foundation {
     }
 }
 pub use flui_foundation::geometry;
+/// A line that says the code reached it and what its values are, for a person or a development
+/// agent to add while following a program, and to take out again (ADR-0496).
+pub use flui_foundation::mark;
 /// The Material Design system (`flui-material`). Requires the `material`
 /// feature.
 #[cfg(feature = "material")]
@@ -382,28 +383,30 @@ pub mod platform {
         DxgiFrameStatistics, DxgiShown, DxgiStatistics, DynamicRange, EmptyPointerFrame,
         Environment, ExpiryClearing, FlingSpeeds, FramePacing, FramePresented, FrameRateHint,
         FrameRequest, GestureGeometry, GestureParts, GesturePreferences, HapticFeedback, Headroom,
-        HostNotice, HourCycle, ImeEvent, InputLatency, InsetCurve, InsetMotion, InvalidAppDataDir,
-        InvalidControlsOffset, InvalidDisplayBounds, InvalidGeometry, InvalidHeadroom,
-        InvalidInsets, InvalidLocale, InvalidPreference, InvalidRefreshPeriod,
-        InvalidRegionalFormat, InvalidWindowOption, KeyboardPlacement, Launch, Locale,
-        MAX_OPENED_URL_LEN, MAX_SURFACE_EXTENT, MeasurementSystem, MotionPreference,
-        NativeMouseGeometry, NativeTouchGeometry, NumberingSystem, OpenTarget, Opened, OpenedFile,
-        OpenedOverflow, OpeningGeometry, OsRelease, PlacementError, PlacementOffset,
-        PlatformFailure, PlatformInput, PlatformSystemChrome, PlatformTextInput, PlatformWindow,
-        PointerFrame, PortalParent, PortalParentAnswer, PreferenceParts, PreferenceQueryError,
-        PublicationMint, RedrawRequester, RefreshPeriod, RegionOverride, RegionalFormats,
-        RegionalParts, ResolvedPlacement, ScrollBarParts, ScrollBarPreferences,
-        ScrollBarVisibility, ScrollTrackClick, SessionEndAnswer, SessionEndBlock,
-        SessionEndBlockError, SessionEndRequest, SizeConstraints, SoftKeyboard, SrgbColor, Storage,
-        StorageError, StorageFuture, StorageName, Stored, StoredVersion, SubmitError,
-        SurfaceColorSpace, SurfaceTarget, SwapChainStatistics, SystemControls, SystemFailure,
-        SystemNotice, SystemPreferences, SystemUiOverlayStyle, TargetPlatform,
+        HostNotice, HourCycle, IconImage, IconImageError, ImeEvent, InputLatency, InsetCurve,
+        InsetMotion, InvalidAppDataDir, InvalidControlsOffset, InvalidDisplayBounds,
+        InvalidGeometry, InvalidHeadroom, InvalidInsets, InvalidLocale, InvalidPreference,
+        InvalidRefreshPeriod, InvalidRegionalFormat, InvalidWindowOption, KeyboardPlacement,
+        Launch, LayerSurface, Locale, MAX_OPENED_URL_LEN, MAX_SURFACE_EXTENT, MeasurementSystem,
+        MotionPreference, NativeMouseGeometry, NativeTouchGeometry, NewSwapChain, NormalGeometry,
+        NumberingSystem, OpenTarget, Opened, OpenedFile, OpenedOverflow, OpeningGeometry,
+        OsRelease, PlacementError, PlacementOffset, PlatformFailure, PlatformInput,
+        PlatformSystemChrome, PlatformTextInput, PlatformWindow, PointerFrame, PortalParent,
+        PortalParentAnswer, PreferenceParts, PreferenceQueryError, PublicationMint,
+        RedrawRequester, RefreshPeriod, RegionOverride, RegionalFormats, RegionalParts,
+        ResolvedPlacement, RoomSignal, ScrollBarParts, ScrollBarPreferences, ScrollBarVisibility,
+        ScrollTrackClick, SessionEndAnswer, SessionEndBlock, SessionEndBlockError,
+        SessionEndRequest, SizeConstraints, SoftKeyboard, SrgbColor, Storage, StorageError,
+        StorageFuture, StorageName, Stored, StoredVersion, StoredVersionBuilder, SubmitError,
+        SurfaceColorSpace, SurfaceLayers, SurfaceTarget, SwapChainStatistics, SystemControls,
+        SystemFailure, SystemNotice, SystemPreferences, SystemUiOverlayStyle, TargetPlatform,
         TextWeightPreference, Unsupported, UnsupportedReason, Weekday, WheelParts,
         WheelPreferences, WheelStep, WindowAt, WindowCapabilities, WindowCapability, WindowCommand,
         WindowDisplay, WindowExecutionState, WindowExtent, WindowFocus, WindowFrame,
-        WindowGeometry, WindowId, WindowInsets, WindowInteraction, WindowLevel, WindowMaterial,
-        WindowMode, WindowOption, WindowOptions, WindowPlacement, WindowPosition, WindowReveal,
-        WindowRevision, WindowRevisionExhausted, WindowState, WindowStateParts, WriteMode,
+        WindowGeometry, WindowIcon, WindowIconError, WindowId, WindowInsets, WindowInteraction,
+        WindowLevel, WindowMaterial, WindowMode, WindowOption, WindowOptions, WindowPlacement,
+        WindowPosition, WindowReveal, WindowRevision, WindowRevisionExhausted, WindowState,
+        WindowStateParts, WriteMode,
     };
     /// Capabilities: what an application registers, and the contracts a provider and a host meet.
     pub mod capability {
@@ -430,9 +433,9 @@ pub mod platform {
     /// Data a drag or a paste carries, in the formats its source offers.
     pub mod data_transfer {
         pub use flui_platform::transfer::data::{
-            DataTransferOffer, DragTransport, DropFeedback, Mime, RepresentationDescriptor,
-            RepresentationIndex, TransferCompleter, TransferError, TransferFormat, TransferLimits,
-            TransferPayload, TransferRequest,
+            DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime,
+            RepresentationDescriptor, RepresentationIndex, TransferCompleter, TransferError,
+            TransferFormat, TransferLimits, TransferPayload, TransferRequest,
         };
     }
     /// An operating-system drag session, as the host runs it.
@@ -451,8 +454,8 @@ pub mod platform {
     pub mod http {
         pub use flui_platform::http::{
             BodySource, HeaderName, HeaderValue, Headers, Http, HttpAuthority, HttpClient,
-            HttpError, HttpFuture, HttpRequest, HttpResponse, InvalidHeader, Method, ResponseBody,
-            StatusCode,
+            HttpError, HttpFuture, HttpRequest, HttpResponse, HttpUrl, InvalidHeader, InvalidUrl,
+            Method, RequestBody, ResponseBody, StatusCode,
         };
     }
     /// The regions of a window the system treats as caption, buttons or resize edges.

@@ -15,7 +15,7 @@ use console::style;
 use serde::Serialize;
 use std::fmt::Write as _;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
@@ -178,7 +178,7 @@ struct CheckEvent<'a> {
     status: Status,
     detail: &'a str,
     fix: Option<String>,
-    path: &'a Option<PathBuf>,
+    path: Option<String>,
     note: Option<&'a str>,
     url: Option<&'a str>,
 }
@@ -192,7 +192,7 @@ impl<'a> From<&'a Check> for CheckEvent<'a> {
             status: check.status,
             detail: &check.detail,
             fix: check.fix.as_ref().map(Fix::rendered),
-            path: &check.path,
+            path: check.path.as_deref().map(ui::path),
             note: check.note,
             url: check.url.as_deref(),
         }
@@ -483,6 +483,35 @@ fn core_checks(verbose: bool, installed_targets: Option<&[String]>) -> Vec<Check
     ]
 }
 
+/// A `rustc` older than FLUI builds with.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RefusedRustc {
+    /// What was found against what is needed.
+    pub(crate) detail: String,
+    /// The oldest release FLUI builds with.
+    pub(crate) minimum: &'static str,
+}
+
+/// The `rustc` that builds a project in `dir`, when FLUI refuses it. A compiler that is missing or
+/// does not say its version is not refused here: cargo says why it cannot run.
+pub(crate) fn refused_rustc(dir: &Path) -> Option<RefusedRustc> {
+    let Probe::Success(output) = probe(Command::new("rustc").arg("--version").current_dir(dir))
+    else {
+        return None;
+    };
+    refused_version(String::from_utf8_lossy(&output.stdout).trim())
+}
+
+/// The refusal of the compiler whose `--version` printed `text`, when it is too old.
+fn refused_version(text: &str) -> Option<RefusedRustc> {
+    let minimum = env!("CARGO_PKG_RUST_VERSION");
+    let found = version_token(text).and_then(major_minor)?;
+    (found < major_minor(minimum)?).then(|| RefusedRustc {
+        detail: format!("{text} is older than {minimum}, the oldest FLUI builds with"),
+        minimum,
+    })
+}
+
 fn check_rustc(verbose: bool) -> Check {
     const ID: &str = "core.rustc";
     const SECTION: &str = "core";
@@ -491,23 +520,18 @@ fn check_rustc(verbose: bool) -> Check {
     match probe(Command::new("rustc").arg("--version")) {
         Probe::Success(output) => {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let msrv = env!("CARGO_PKG_RUST_VERSION");
-            let msrv_pair = major_minor(msrv);
-            let found_pair = version_token(&text).and_then(major_minor);
-
-            match (found_pair, msrv_pair) {
-                (Some(found), Some(msrv_pair)) if found < msrv_pair => Check::failing(
+            if let Some(refused) = refused_version(&text) {
+                Check::failing(
                     ID,
                     SECTION,
                     TITLE,
                     Status::Error,
-                    format!("{text} is below the toolchain's MSRV ({msrv})"),
+                    refused.detail,
                     Some(Fix::manual("rustup update")),
-                ),
-                _ => {
-                    let path = verbose.then(|| which::which("rustc").ok()).flatten();
-                    Check::ok(ID, SECTION, TITLE, text).with_path(path)
-                }
+                )
+            } else {
+                let path = verbose.then(|| which::which("rustc").ok()).flatten();
+                Check::ok(ID, SECTION, TITLE, text).with_path(path)
             }
         }
         probe => Check::failing(
@@ -782,6 +806,17 @@ fn check_android_ndk(sdk_home: Option<&std::path::Path>, promote: bool) -> Check
     }
 }
 
+/// The version line of what `java -version` prints, `openjdk version "21.0.2" 2024-01-16`. The
+/// JVM prints a line of its own before it for each options variable it picked up.
+fn java_version(printed: &str) -> String {
+    printed
+        .lines()
+        .map(str::trim)
+        .find(|line| line.contains(" version \""))
+        .unwrap_or("version unknown")
+        .to_string()
+}
+
 /// `java -version` needs `status.success()`, not just a spawn: on macOS
 /// without a JDK installed, Apple's `/usr/bin/java` stub *runs* and prints
 /// "Unable to locate a Java Runtime" to stderr, then exits non-zero — a
@@ -793,13 +828,7 @@ fn check_java(verbose: bool, promote: bool) -> Check {
 
     match probe(Command::new("java").arg("-version")) {
         Probe::Success(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let line = stderr
-                .lines()
-                .next()
-                .unwrap_or("version unknown")
-                .trim()
-                .to_string();
+            let line = java_version(&String::from_utf8_lossy(&output.stderr));
             let path = verbose.then(|| which::which("java").ok()).flatten();
             Check::ok(ID, SECTION, TITLE, line).with_path(path)
         }
@@ -1068,5 +1097,47 @@ fn section_heading(section: &str) -> &'static str {
         "web" => "Web",
         "project" => "Project",
         _ => "Other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{java_version, refused_version};
+
+    #[test]
+    fn a_compiler_older_than_flui_builds_with_is_refused_by_both_versions() {
+        let minimum = env!("CARGO_PKG_RUST_VERSION");
+        let refused = refused_version("rustc 1.9.0 (e4e8b6668 2016-05-18)").expect("it is older");
+        assert_eq!(refused.minimum, minimum);
+        assert_eq!(
+            refused.detail,
+            format!(
+                "rustc 1.9.0 (e4e8b6668 2016-05-18) is older than {minimum}, the oldest FLUI builds with"
+            )
+        );
+        for accepted in [
+            format!("rustc {minimum}.0 (abcdef012 2026-12-01)"),
+            "rustc 2.0.0-nightly (abcdef012 2030-01-01)".to_owned(),
+            "a compiler that does not say its version".to_owned(),
+        ] {
+            assert_eq!(refused_version(&accepted), None, "{accepted}");
+        }
+    }
+
+    #[test]
+    fn javas_version_is_read_past_what_the_jvm_prints_before_it() {
+        for (printed, version) in [
+            (
+                "openjdk version \"21.0.2\" 2024-01-16\nOpenJDK Runtime Environment\n",
+                "openjdk version \"21.0.2\" 2024-01-16",
+            ),
+            (
+                "Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=proxy\njava version \"1.8.0_391\"\n",
+                "java version \"1.8.0_391\"",
+            ),
+            ("", "version unknown"),
+        ] {
+            assert_eq!(java_version(printed), version);
+        }
     }
 }

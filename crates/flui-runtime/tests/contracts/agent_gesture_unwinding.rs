@@ -6,6 +6,8 @@
 //! The headless host's wake cannot fail, so these drive [`Rig`], a runtime of their own whose wake
 //! panics while the test says so.
 
+use flui_foundation::trail::Trail;
+use flui_protocol::session::ClientRole;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -140,7 +142,7 @@ fn the_first_wake_that_panics_in_a_turn_continues_and_its_act_plays_nothing() {
             let wait =
                 WaitParams::new(rig.window.id(), Condition::Frames(1_000)).timeout_ms(60_000);
             let parked: AgentAnswer<WaitOutcome> = rig
-                .window
+                .lease
                 .call::<method::WaitUntil>(wait)
                 .expect("the inbox has room");
             Box::new(parked)
@@ -192,7 +194,7 @@ fn a_wake_that_panics_after_a_semantics_action_ran_leaves_its_answer_true() {
                 .expect("the inbox has room")
         }),
         ("element.perform_action", |rig| {
-            rig.window
+            rig.lease
                 .call::<method::ElementPerformAction>(
                     ActParams::new(named("Go"), ActionName::Invoke).snapshot(Snapshot::Delta),
                 )
@@ -245,7 +247,7 @@ fn a_wake_that_panics_as_a_scroll_step_is_queued_answers_the_search_and_plays_no
         .call::<method::ElementScrollUntilVisible>(until)
         .expect("the inbox has room");
     // Served, held, and its first step queued and played while the wake holds.
-    for _ in 0..3 {
+    for _ in 0..4 {
         rig.frame();
     }
     assert!(until.try_take().is_none(), "the search holds");
@@ -284,7 +286,7 @@ fn a_wake_that_panics_as_a_frames_wait_is_parked_answers_it_once() {
     }))
     .expect("frames params read");
     let mut parked = rig
-        .window
+        .lease
         .call::<method::WaitFrames>(frames)
         .expect("the inbox has room");
     assert_eq!(rig.failing_turn(), "wake 1");
@@ -327,18 +329,21 @@ fn a_wake_that_panics_for_one_window_leaves_the_next_windows_waits_answered() {
         .expect("mount the second window");
     let other = rig
         .runtime
-        .dev_agent_window(second)
+        .dev_agent_window(second, &Trail::new())
         .expect("the runtime hosts its second presentation");
     for _ in 0..4 {
         rig.frame();
     }
-    let wait = |window: &flui_view::dev_agent::AgentWindow, timeout_ms: u64| {
-        let wait = WaitParams::new(window.id(), Condition::Frames(1_000)).timeout_ms(timeout_ms);
-        window
+    let other = rig
+        .lease_on(&other, ClientRole::Driver)
+        .expect("the second window admits a driver lease");
+    let wait = |lease: &flui_view::dev_agent::WindowLease, timeout_ms: u64| {
+        let wait = WaitParams::new(lease.window(), Condition::Frames(1_000)).timeout_ms(timeout_ms);
+        lease
             .call::<method::WaitUntil>(wait)
             .expect("the inbox has room")
     };
-    let _first: AgentAnswer<WaitOutcome> = wait(&rig.window, 60_000);
+    let _first: AgentAnswer<WaitOutcome> = wait(&rig.lease, 60_000);
     let mut due: AgentAnswer<WaitOutcome> = wait(&other, 50);
     let _held: AgentAnswer<WaitOutcome> = wait(&other, 60_000);
     rig.runtime.pump_background();
@@ -489,7 +494,7 @@ fn app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once() {
                     .expect("the inbox has room");
                 rig.runtime.pump_background();
                 let mut show = rig
-                    .window
+                    .lease
                     .call::<method::ElementPerformAction>(ActParams::new(
                         named("Show"),
                         ActionName::Invoke,
@@ -614,7 +619,7 @@ fn a_call_that_panics_in_the_drain_wakes_the_owner_for_the_calls_behind_it() {
     for queued_behind in [false, true] {
         let mut rig = Rig::showing(&Traps);
         let mut show = rig
-            .window
+            .lease
             .call::<method::ElementPerformAction>(ActParams::new(named("Show"), ActionName::Invoke))
             .expect("the inbox has room");
         rig.runtime.pump_background();
@@ -631,7 +636,7 @@ fn a_call_that_panics_in_the_drain_wakes_the_owner_for_the_calls_behind_it() {
             .call::<method::ElementTap>(tap)
             .expect("the inbox has room");
         let behind = queued_behind.then(|| {
-            rig.window
+            rig.lease
                 .call::<method::InputJournal>(flui_protocol::input::JournalParams::new(
                     rig.window.id(),
                 ))

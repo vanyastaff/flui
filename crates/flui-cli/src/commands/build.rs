@@ -1,8 +1,14 @@
+mod training;
+
 use crate::BuildTarget;
-use crate::build::apple_signing::{self, BundlePlan, BundlePlatform};
+use crate::build::android::PackageFormats;
+use crate::build::app_icon::AppIcon;
+use crate::build::apple_signing::{self, BundlePlan, BundlePlatform, Notary, Signature};
 use crate::build::error::BuildError;
+use crate::build::linux_package::{self, Format};
 use crate::build::msix::{self, DeclaredPackage, Logo, LogoSource, ToolSearch};
 use crate::build::platform::{BuildUnit as CargoBuildUnit, BuilderContext};
+use crate::build::util::cargo;
 use crate::build::{
     AndroidBuilder, AppBundle, BuilderContextBuilder, DesktopBuilder, IosBuilder, Platform,
     Profile, WebBuilder,
@@ -54,6 +60,8 @@ impl UnitSelection {
 pub(crate) struct BuildOptions {
     /// Build in release mode.
     pub(crate) release: bool,
+    /// Desktops: optimize by a profile of the tests.
+    pub(crate) pgo: bool,
     /// iOS: Build device and simulator libraries (XCFramework without an Xcode project).
     pub(crate) universal: bool,
     /// Select iOS static-library/XCFramework delivery instead of an application.
@@ -68,8 +76,20 @@ pub(crate) struct BuildOptions {
     /// nested code they sign first is looked for; compile, stage and sign
     /// nothing.
     pub(crate) dry_run: bool,
+    /// macOS: have Apple notarise the signed bundle.
+    pub(crate) notarize: bool,
     /// Windows: package the application as MSIX.
     pub(crate) msix: bool,
+    /// iOS: also make the `.ipa` App Store Connect takes.
+    pub(crate) ipa: bool,
+    /// Linux: also make an AppImage.
+    pub(crate) appimage: bool,
+    /// Linux: also make a Flatpak bundle.
+    pub(crate) flatpak: bool,
+    /// Android: also make the app bundle Google Play takes.
+    pub(crate) aab: bool,
+    /// Android: the ABIs built, each once, or 64-bit ARM when empty.
+    pub(crate) abis: Vec<String>,
 }
 
 impl BuildOptions {
@@ -87,6 +107,21 @@ impl BuildOptions {
         self.unit.binary()
     }
 
+    /// The ABIs an Android build compiles, in the order given, each once:
+    /// 64-bit ARM when none is named.
+    fn android_abis(&self) -> Vec<String> {
+        if self.abis.is_empty() {
+            return vec!["arm64-v8a".to_owned()];
+        }
+        let mut abis = Vec::new();
+        for abi in &self.abis {
+            if !abis.contains(abi) {
+                abis.push(abi.clone());
+            }
+        }
+        abis
+    }
+
     /// The cargo unit's kind and name, for the `build.start` JSON event.
     fn unit_descriptor(&self) -> (&'static str, Option<String>) {
         if self.library {
@@ -101,21 +136,21 @@ impl BuildOptions {
 }
 
 /// How a package artifact is signed: its `signing` in the `--json` result,
-/// one value per state (`debug-key`, `application-key` for an APK; `signed`,
+/// one value per state (`debug-key`, `application-key` for an APK or an app bundle; `signed`,
 /// `ad-hoc`, `unsigned` for an Apple bundle; `signed`, `unsigned`,
 /// `test-package` for an MSIX package).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(untagged)]
 enum ArtifactSigning {
-    Apk(crate::build::android_signing::PackageSigning),
-    Apple(apple_signing::Signature),
+    Android(crate::build::android_signing::PackageSigning),
+    Apple(Signature),
     Msix(msix::Signing),
 }
 
 impl std::fmt::Display for ArtifactSigning {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Apk(signing) => signing.fmt(formatter),
+            Self::Android(signing) => signing.fmt(formatter),
             Self::Apple(signing) => signing.fmt(formatter),
             Self::Msix(signing) => signing.fmt(formatter),
         }
@@ -125,7 +160,7 @@ impl std::fmt::Display for ArtifactSigning {
 /// One artifact a build produced: reported in human output (path + size) and
 /// in the `build.done` JSON event.
 struct Artifact {
-    /// `"binary"` | `"app-bundle"` | `"apk"` | `"msix"` | `"xcframework"` | `"wasm"` |
+    /// `"binary"` | `"app-bundle"` | `"ipa"` | `"apk"` | `"aab"` | `"msix"` | `"xcframework"` | `"wasm"` |
     /// `"dir"`.
     ///
     /// This is the stable, machine-facing tag: it never changes shape based
@@ -179,7 +214,7 @@ impl Artifact {
     fn to_json(&self) -> serde_json::Value {
         let mut json = serde_json::json!({
             "kind": self.kind,
-            "path": self.path.display().to_string(),
+            "path": ui::path(&self.path),
             "size_bytes": self.size_bytes,
         });
         if let Some(signing) = self.signing {
@@ -216,11 +251,12 @@ fn human_size(bytes: u64) -> String {
 /// into an immediate, exact diagnosis.
 ///
 /// A project with a `flui.toml` also gets its `.cargo/config.toml` brought in
-/// line with the application identifier there, before anything compiles.
+/// line with the application identifier and the languages there, before
+/// anything compiles.
 fn ensure_flui_project(root: &Path) -> CliResult<Option<crate::config::FluiConfig>> {
     let config = read_flui_project(root)?;
     if let Some(config) = &config {
-        crate::config::sync_app_id_env(root, config)?;
+        crate::config::sync_app_env(root, config)?;
     }
     Ok(config)
 }
@@ -280,6 +316,16 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
             "Android APK builds select the current package's library; --example and --package are unsupported".into(),
         ));
     }
+    let is_desktop = matches!(
+        target,
+        BuildTarget::Desktop | BuildTarget::Windows | BuildTarget::Linux | BuildTarget::Macos
+    );
+    if options.pgo && !is_desktop {
+        return Err(CliError::Usage(format!(
+            "--pgo learns from the application's tests, which run on this machine: pass it with \
+             `flui build desktop --release --pgo`, not with `flui build {target}`"
+        )));
+    }
     if options.library && target != BuildTarget::Ios {
         return Err(CliError::Usage(
             "--lib is an iOS-only option; pass it with `flui build ios --lib`".into(),
@@ -291,6 +337,20 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
                 .into(),
         ));
     }
+    if options.ipa {
+        if target != BuildTarget::Ios {
+            return Err(CliError::Usage(
+                "--ipa is an iOS-only option; pass it with `flui build ios --ipa`".into(),
+            ));
+        }
+        if options.library || options.simulator.is_some() {
+            return Err(CliError::Usage(
+                "--ipa archives an application built for a device; --lib builds none and \
+                 --simulator builds for the Simulator"
+                    .into(),
+            ));
+        }
+    }
     if options.dry_run && !matches!(target, BuildTarget::Ios | BuildTarget::Macos) {
         return Err(CliError::Usage(format!(
             "--dry-run shows how an iOS or macOS bundle is signed, and only `flui build ios` and \
@@ -298,10 +358,58 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
              macos --dry-run`, not with `flui build {target}`"
         )));
     }
+    if options.notarize {
+        if target != BuildTarget::Macos {
+            return Err(CliError::Usage(
+                "--notarize is a macOS-only option; pass it with `flui build macos --notarize`"
+                    .into(),
+            ));
+        }
+        if options.universal || options.dry_run {
+            return Err(CliError::Usage(
+                "--notarize sends a signed .app to Apple; --universal delivers a bare executable \
+                 and --dry-run builds none"
+                    .into(),
+            ));
+        }
+    }
+    if target != BuildTarget::Linux {
+        for (given, flag) in [
+            (options.appimage, "--appimage"),
+            (options.flatpak, "--flatpak"),
+        ] {
+            if given {
+                return Err(CliError::Usage(format!(
+                    "{flag} is a Linux-only option; pass it with `flui build linux {flag}`"
+                )));
+            }
+        }
+    }
     if options.msix && target != BuildTarget::Windows {
         return Err(CliError::Usage(
             "--msix is a Windows-only option; pass it with `flui build windows --msix`".into(),
         ));
+    }
+    if target != BuildTarget::Android {
+        for (given, flag) in [(options.aab, "--aab"), (!options.abis.is_empty(), "--abi")] {
+            if given {
+                return Err(CliError::Usage(format!(
+                    "{flag} is an Android-only option; pass it with `flui build android {flag}`"
+                )));
+            }
+        }
+    }
+    if options.aab {
+        // https://developer.android.com/google/play/requirements/64-bit
+        for (narrow, wide) in [("armeabi-v7a", "arm64-v8a"), ("x86", "x86_64")] {
+            let built = |abi: &str| options.android_abis().iter().any(|built| built == abi);
+            if built(narrow) && !built(wide) {
+                return Err(CliError::Usage(format!(
+                    "Google Play takes no app bundle with {narrow} libraries and no {wide} ones; \
+                     add `--abi {wide}`"
+                )));
+            }
+        }
     }
     if options.dry_run && (options.library || options.universal) {
         return Err(CliError::Usage(
@@ -421,13 +529,19 @@ fn macos_bundle() -> CliResult<AppBundle> {
     bundle_at(&root, crate::app_id::AppId::apple_bundle_id)
 }
 
-/// The application's identity for a Linux build, as `macos_bundle` resolves
+/// The application at `root` for a Linux build, resolved as `macos_bundle` does
 /// it: the name its desktop entry shows and, when `flui.toml` declares it,
 /// the identifier the entry and its MIME types are installed under (without
 /// one, the executable names them: `linux_desktop`).
-fn linux_bundle() -> CliResult<AppBundle> {
-    let root = std::env::current_dir().context("failed to resolve application directory")?;
-    bundle_at(&root, crate::app_id::AppId::desktop_entry_id)
+fn linux_bundle(root: &std::path::Path) -> CliResult<AppBundle> {
+    let mut bundle = bundle_at(root, crate::app_id::AppId::desktop_entry_id)?;
+    if let Some(crate::config::Project { config, dir }) = crate::config::project_at(root)? {
+        if let Some(icon) = &config.app.icon {
+            bundle.icon = Some(AppIcon::read(&dir, icon)?);
+        }
+        bundle.categories = config.linux.categories;
+    }
+    Ok(bundle)
 }
 
 /// The application at `root`, named by `flui.toml` (or its directory), with
@@ -468,12 +582,19 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
     ensure_flui_project(&workspace_root)?;
 
     let spinner = ui::spinner();
-    spinner.start("Building Android APK...");
+    spinner.start("Building Android package...");
 
     let profile = if options.release {
         Profile::Release
     } else {
         Profile::Debug
+    };
+
+    let abis = options.android_abis();
+    let packages = if options.aab {
+        PackageFormats::ApkAndBundle
+    } else {
+        PackageFormats::Apk
     };
 
     // Before SDK discovery: a refused `flui.toml` needs no SDK to report.
@@ -484,7 +605,7 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
     let mut builder = BuilderContextBuilder::new(workspace_root)
         .floors(floors)
         .platform(Platform::Android {
-            targets: vec!["arm64-v8a".to_string()],
+            targets: abis.clone(),
         })
         .profile(profile);
 
@@ -499,7 +620,7 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
     ui::emit("build.phase", &serde_json::json!({ "name": "validate" }));
     spinner.start("Validating Android environment...");
     android_builder
-        .validate_environment("arm64-v8a", profile)
+        .validate_environment(&abis, profile, packages)
         .context("Android environment validation failed")?;
 
     ui::emit("build.phase", &serde_json::json!({ "name": "build_rust" }));
@@ -511,16 +632,19 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
         "build.phase",
         &serde_json::json!({ "name": "build_platform" }),
     );
-    spinner.start("Building APK...");
-    let package = block_on(android_builder.build_platform(&ctx, &artifacts))
-        .context("failed to build APK")?;
+    spinner.start("Packaging...");
+    let package = block_on(android_builder.build_platform(&ctx, &artifacts, packages))
+        .context("failed to package the application")?;
 
-    spinner.stop(format!("{} Android APK built", style("✓").green()));
+    spinner.stop(format!("{} Android package built", style("✓").green()));
 
-    Ok(vec![
-        Artifact::new("apk", package.apk.app_binary, package.apk.size_bytes)
-            .signed(ArtifactSigning::Apk(package.signing)),
-    ])
+    let signing = ArtifactSigning::Android(package.signing);
+    Ok(std::iter::once(("apk", package.apk))
+        .chain(package.bundle.map(|bundle| ("aab", bundle)))
+        .map(|(kind, built)| {
+            Artifact::new(kind, built.app_binary, built.size_bytes).signed(signing)
+        })
+        .collect())
 }
 
 fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<Artifact>> {
@@ -584,6 +708,11 @@ fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<
                 show_plan(&planned, &ctx.output_dir)?;
                 return Ok(Vec::new());
             }
+            if options.ipa
+                && let Some(remark) = planned.store_remark()
+            {
+                ui::remark(remark)?;
+            }
             let signing = planned.plan.signing();
             ctx.apple_signing = Some(planned.plan);
             Some(signing)
@@ -622,15 +751,25 @@ fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<
             final_artifacts.size_bytes,
         )]);
     }
-    let artifact = Artifact::new(
-        "app-bundle",
-        final_artifacts.app_binary,
-        final_artifacts.size_bytes,
-    );
-    Ok(vec![match signing {
-        Some(signing) => artifact.signed(ArtifactSigning::Apple(signing)),
-        None => artifact,
-    }])
+    let app = final_artifacts.app_binary;
+    let archive = options
+        .ipa
+        .then(|| -> CliResult<Artifact> {
+            let archive = app.with_extension("ipa");
+            let size_bytes =
+                crate::build::ipa::write(&app, &archive).context("failed to archive the bundle")?;
+            Ok(Artifact::new("ipa", archive, size_bytes))
+        })
+        .transpose()?;
+    Ok(
+        std::iter::once(Artifact::new("app-bundle", app, final_artifacts.size_bytes))
+            .chain(archive)
+            .map(|artifact| match signing {
+                Some(signing) => artifact.signed(ArtifactSigning::Apple(signing)),
+                None => artifact,
+            })
+            .collect(),
+    )
 }
 
 /// How the bundle `ctx` builds for `triple` on `platform` is signed, as the
@@ -688,7 +827,7 @@ fn unbundled_signing_remark(
 fn macos_artifact(
     path: PathBuf,
     size_bytes: u64,
-    staged: Option<apple_signing::Signature>,
+    staged: Option<Signature>,
     config: Option<&crate::config::FluiConfig>,
     universal: bool,
 ) -> Artifact {
@@ -703,7 +842,7 @@ fn macos_artifact(
         artifact
     };
     match unbundled_signing_remark(config, universal) {
-        Some(_) => artifact.signed(ArtifactSigning::Apple(apple_signing::Signature::Unsigned)),
+        Some(_) => artifact.signed(ArtifactSigning::Apple(Signature::Unsigned)),
         None => artifact,
     }
 }
@@ -806,7 +945,7 @@ fn build_desktop(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
     }
     #[cfg(target_os = "linux")]
     {
-        builder = builder.bundle(linux_bundle()?);
+        builder = builder.bundle(linux_bundle(&workspace_root)?);
     }
 
     // Placed after the bundle-metadata resolution above (not before
@@ -836,6 +975,11 @@ fn build_desktop(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
     } else {
         None
     };
+
+    if options.pgo {
+        let host = DesktopBuilder::detect_host_target(&ctx.workspace_root)?;
+        ctx.guide = Some(training::guide(&ctx, &host)?);
+    }
 
     std::fs::create_dir_all(&ctx.output_dir)?;
 
@@ -881,6 +1025,12 @@ fn build_specific_platform(
     if target == BuildTarget::Macos && options.universal {
         return build_macos_universal(options, output);
     }
+    if options.notarize && !cfg!(target_os = "macos") {
+        return Err(CliError::Unsupported {
+            what: "--notarize on this host".into(),
+            reason: "only a Mac stages and signs the .app that Apple notarises".into(),
+        });
+    }
 
     let target_triple = target.target_triple();
     let workspace_root = std::env::current_dir()?;
@@ -906,7 +1056,7 @@ fn build_specific_platform(
         builder = builder.bundle(macos_bundle()?);
     }
     if target == BuildTarget::Linux {
-        builder = builder.bundle(linux_bundle()?);
+        builder = builder.bundle(linux_bundle(&workspace_root)?);
     }
 
     // See the matching comment in `build_desktop`: bundle-metadata parse
@@ -936,7 +1086,16 @@ fn build_specific_platform(
             show_plan(&planned, &ctx.output_dir)?;
             return Ok(Vec::new());
         }
-        let signing = planned.plan.signing();
+        let signing = if options.notarize {
+            let account = config.as_ref().and_then(|config| config.app_store.as_ref());
+            ctx.notary = Some(
+                Notary::resolve(&planned.plan, account, &ctx.workspace_root)
+                    .map_err(BuildError::from)?,
+            );
+            Signature::Notarised
+        } else {
+            planned.plan.signing()
+        };
         ctx.apple_signing = Some(planned.plan);
         Some(signing)
     } else if target == BuildTarget::Macos
@@ -957,6 +1116,15 @@ fn build_specific_platform(
     } else {
         None
     };
+    let linux = if target == BuildTarget::Linux {
+        linux_plan(&ctx, target_triple, config.as_ref(), options)?
+    } else {
+        None
+    };
+
+    if options.pgo {
+        ctx.guide = Some(training::guide(&ctx, target_triple)?);
+    }
 
     std::fs::create_dir_all(&ctx.output_dir)?;
 
@@ -975,7 +1143,11 @@ fn build_specific_platform(
         "build.phase",
         &serde_json::json!({ "name": "build_platform" }),
     );
-    spinner.start("Copying artifacts...");
+    spinner.start(if options.notarize {
+        "Signing, then waiting for Apple's notary service..."
+    } else {
+        "Copying artifacts..."
+    });
     let final_artifacts =
         DesktopBuilder::build_platform(&ctx, &artifacts).context("failed to copy artifacts")?;
 
@@ -1000,6 +1172,16 @@ fn build_specific_platform(
         }
         None => None,
     };
+    let linux_packages = match linux {
+        Some(plan) => {
+            ui::emit("build.phase", &serde_json::json!({ "name": "package" }));
+            spinner.start("Packaging for Linux...");
+            let packages = plan.package(&final_artifacts.app_binary)?;
+            spinner.stop(format!("{} Linux packages built", style("✓").green()));
+            packages
+        }
+        None => Vec::new(),
+    };
     let artifact = if target == BuildTarget::Macos {
         macos_artifact(
             final_artifacts.app_binary,
@@ -1017,6 +1199,10 @@ fn build_specific_platform(
     };
     Ok(std::iter::once(artifact)
         .chain(package)
+        .chain(linux_packages.into_iter().map(|package| {
+            Artifact::new(package.format.kind(), package.path, package.size_bytes)
+                .with_label(package.format.label())
+        }))
         .collect::<Vec<Artifact>>())
 }
 
@@ -1035,7 +1221,8 @@ fn msix_plan(ctx: &BuilderContext, triple: &str) -> CliResult<msix::Plan> {
         })
         .map_err(BuildError::from)?;
     let test_package = declared.identity().is_test_package();
-    let declarations = block_on(DesktopBuilder::declarations_before_build(ctx, triple))?;
+    let selected = block_on(cargo::select_target(root, &ctx.target))?;
+    let declarations = DesktopBuilder::declarations_before_build(ctx, &selected, triple)?;
     let plan = msix::Plan::try_new(declared, &declarations, &ctx.output_dir, &search)?;
     if test_package {
         ui::remark(
@@ -1044,6 +1231,50 @@ fn msix_plan(ctx: &BuilderContext, triple: &str) -> CliResult<msix::Plan> {
         )?;
     }
     Ok(plan)
+}
+
+/// The packages `options` asks for of the Linux application `ctx` builds for
+/// `triple`: every refusal the project or the host decides, made before
+/// anything compiles. `None` when it asks for none.
+fn linux_plan(
+    ctx: &BuilderContext,
+    triple: &str,
+    config: Option<&crate::config::FluiConfig>,
+    options: &BuildOptions,
+) -> CliResult<Option<linux_package::Plan>> {
+    let formats: Vec<Format> = [
+        (options.appimage, Format::AppImage),
+        (options.flatpak, Format::Flatpak),
+    ]
+    .into_iter()
+    .filter_map(|(asked, format)| asked.then_some(format))
+    .collect();
+    if formats.is_empty() {
+        return Ok(None);
+    }
+    let bundle = ctx
+        .bundle
+        .clone()
+        .expect("BUG: a Linux build names its application");
+    let selected = block_on(cargo::select_target(&ctx.workspace_root, &ctx.target))?;
+    let request = linux_package::Request {
+        formats: &formats,
+        triple,
+        executable: selected.name(),
+        output_dir: &ctx.output_dir,
+        permissions: config.map_or_default(|config| config.linux.flatpak_permissions.clone()),
+        appimage_runtime: std::env::var_os(linux_package::APPIMAGE_RUNTIME_ENV),
+        find: &|tool| which::which(tool).is_ok(),
+        tool: &mut linux_package::run_tool,
+    };
+    let declarations = DesktopBuilder::declarations_before_build(ctx, &selected, triple)?;
+    let assets = crate::build::assets::of_project(&ctx.workspace_root)?;
+    Ok(Some(linux_package::Plan::try_new(
+        request,
+        bundle,
+        declarations,
+        assets,
+    )?))
 }
 
 /// Which logos an MSIX package carries: the project's own or FLUI's.
@@ -1161,10 +1392,7 @@ fn build_macos_universal(
     let status = std::process::Command::new("lipo")
         .args(&args)
         .status()
-        .map_err(|e| crate::error::CliError::BuildFailed {
-            platform: "macos".to_string(),
-            details: format!("failed to run lipo: {e}"),
-        })?;
+        .map_err(|error| crate::build::util::not_started("lipo", "lipo -create", error))?;
     if !status.success() {
         return Err(crate::error::CliError::BuildFailed {
             platform: "macos".to_string(),
@@ -1353,6 +1581,201 @@ mod tests {
         }
     }
 
+    /// `--ipa` is refused, naming the flag, for every platform but iOS, and on
+    /// iOS where the build makes no bundle a device runs, before any build
+    /// work.
+    #[test]
+    fn an_ipa_archives_an_ios_device_application() {
+        let ipa = BuildOptions {
+            ipa: true,
+            ..BuildOptions::default()
+        };
+        assert!(validate_options(BuildTarget::Ios, &ipa).is_ok());
+        let refused = |target: BuildTarget, options: &BuildOptions| {
+            let answer = validate_options(target, options);
+            assert!(
+                matches!(&answer, Err(CliError::Usage(message)) if message.contains("--ipa")),
+                "{target}: {answer:?}"
+            );
+        };
+        for target in [
+            BuildTarget::Android,
+            BuildTarget::Linux,
+            BuildTarget::Macos,
+            BuildTarget::Windows,
+            BuildTarget::Desktop,
+            BuildTarget::Web,
+        ] {
+            refused(target, &ipa);
+        }
+        refused(
+            BuildTarget::Ios,
+            &BuildOptions {
+                library: true,
+                ..ipa.clone()
+            },
+        );
+        refused(
+            BuildTarget::Ios,
+            &BuildOptions {
+                simulator: Some("booted".to_owned()),
+                ..ipa
+            },
+        );
+    }
+
+    /// `--appimage` and `--flatpak` are refused, naming the flag, for every
+    /// target but Linux, before any build work.
+    #[test]
+    fn linux_packages_are_refused_for_any_other_platform() {
+        let asked = [
+            BuildOptions {
+                appimage: true,
+                ..BuildOptions::default()
+            },
+            BuildOptions {
+                flatpak: true,
+                ..BuildOptions::default()
+            },
+        ];
+        for (options, flag) in asked.iter().zip(["--appimage", "--flatpak"]) {
+            assert!(validate_options(BuildTarget::Linux, options).is_ok());
+            for target in [
+                BuildTarget::Desktop,
+                BuildTarget::Macos,
+                BuildTarget::Windows,
+            ] {
+                let answer = validate_options(target, options);
+                assert!(
+                    matches!(&answer, Err(CliError::Usage(message)) if message.contains(flag)),
+                    "{target}: {answer:?}"
+                );
+            }
+        }
+    }
+
+    /// `--notarize` is refused, naming the flag, for every target but the one
+    /// that delivers a signed `.app`, before any build work.
+    #[test]
+    fn only_a_mac_application_is_notarised() {
+        let options = |universal: bool, dry_run: bool| BuildOptions {
+            notarize: true,
+            universal,
+            dry_run,
+            ..BuildOptions::default()
+        };
+        assert!(validate_options(BuildTarget::Macos, &options(false, false)).is_ok());
+        for (target, options) in [
+            (BuildTarget::Ios, options(false, false)),
+            (BuildTarget::Windows, options(false, false)),
+            (BuildTarget::Desktop, options(false, false)),
+            (BuildTarget::Macos, options(true, false)),
+            (BuildTarget::Macos, options(false, true)),
+        ] {
+            let answer = validate_options(target, &options);
+            assert!(
+                matches!(&answer, Err(CliError::Usage(message)) if message.contains("--notarize")),
+                "{target}: {answer:?}"
+            );
+        }
+    }
+
+    /// A host that stages no `.app` refuses `--notarize` instead of copying an
+    /// executable Apple never read.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_host_without_a_mac_bundle_notarises_none() {
+        let options = BuildOptions {
+            notarize: true,
+            ..BuildOptions::default()
+        };
+        let answer = super::build_specific_platform(BuildTarget::Macos, &options, None)
+            .map(|artifacts| artifacts.len());
+        assert!(
+            matches!(&answer, Err(CliError::Unsupported { what, .. }) if what.contains("--notarize")),
+            "{answer:?}"
+        );
+    }
+
+    /// A Linux build shows the icon and the menu sections `flui.toml` names; a
+    /// directory without one is packaged under its own name, with no icon.
+    #[test]
+    fn a_linux_build_takes_the_icon_and_the_sections_the_project_names() {
+        let project = tempfile::tempdir().expect("a project");
+        std::fs::write(
+            project.path().join("flui.toml"),
+            "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\
+             icon = \"icon.png\"\n\
+             [linux]\ncategories = [\"Office\"]\n",
+        )
+        .expect("a flui.toml");
+        let refused = super::linux_bundle(project.path()).expect_err("no icon yet");
+        let said = format!("{refused:?}");
+        assert!(said.contains("[app] icon"), "{said}");
+        crate::build::app_icon::sample()
+            .write(&project.path().join("icon.png"))
+            .expect("the icon");
+        let bundle = super::linux_bundle(project.path()).expect("a bundle");
+        assert_eq!(bundle.identifier, "com.example.notes");
+        assert!(bundle.icon.is_some());
+        assert_eq!(Vec::from(bundle.categories), ["Office"]);
+
+        let bare = tempfile::tempdir().expect("a directory");
+        let bundle = super::linux_bundle(bare.path()).expect("a bundle");
+        assert!(bundle.icon.is_none());
+        assert_eq!(Vec::from(bundle.categories), ["Utility"]);
+    }
+
+    /// `--aab` and `--abi` are refused, naming the flag, for every platform but
+    /// Android, and a bundle Google Play takes no update from, 32-bit
+    /// libraries without the 64-bit ones, before any build work.
+    #[test]
+    fn android_packages_are_refused_where_no_store_takes_them() {
+        let options = |aab: bool, abis: &[&str]| BuildOptions {
+            aab,
+            abis: abis.iter().map(|abi| (*abi).to_owned()).collect(),
+            ..BuildOptions::default()
+        };
+        for target in [
+            BuildTarget::Linux,
+            BuildTarget::Macos,
+            BuildTarget::Windows,
+            BuildTarget::Desktop,
+            BuildTarget::Ios,
+            BuildTarget::Web,
+        ] {
+            for (flag, given) in [
+                ("--aab", options(true, &[])),
+                ("--abi", options(false, &["x86_64"])),
+            ] {
+                let refused = validate_options(target, &given);
+                assert!(
+                    matches!(&refused, Err(CliError::Usage(message)) if message.contains(flag)),
+                    "{target}: {refused:?}"
+                );
+            }
+        }
+        for (aab, abis, missing) in [
+            (true, &[][..], None),
+            (true, &["armeabi-v7a", "arm64-v8a"], None),
+            (true, &["armeabi-v7a"], Some("--abi arm64-v8a")),
+            (true, &["arm64-v8a", "x86"], Some("--abi x86_64")),
+            (false, &["armeabi-v7a"], None),
+        ] {
+            let answer = validate_options(BuildTarget::Android, &options(aab, abis));
+            match (&answer, missing) {
+                (Ok(()), None) => {}
+                (Err(CliError::Usage(message)), Some(missing)) if message.contains(missing) => {}
+                _ => panic!("--aab {aab}, {abis:?}: {answer:?}"),
+            }
+        }
+        assert_eq!(options(false, &[]).android_abis(), ["arm64-v8a"]);
+        assert_eq!(
+            options(false, &["x86_64", "arm64-v8a", "x86_64"]).android_abis(),
+            ["x86_64", "arm64-v8a"]
+        );
+    }
+
     /// A `--json` result says how an APK was signed, so a CI job sees a
     /// release signed with the debug key, whether an Apple bundle is signed,
     /// signed ad hoc or unsigned, and whether an MSIX package is signed,
@@ -1361,16 +1784,21 @@ mod tests {
     #[test]
     fn the_json_result_says_how_a_package_was_signed() {
         let apk = Artifact::new("apk", "notes-release.apk".into(), 1)
-            .signed(ArtifactSigning::Apk(PackageSigning::DebugKey));
+            .signed(ArtifactSigning::Android(PackageSigning::DebugKey));
         assert_eq!(apk.to_json()["signing"], "debug-key");
         let keyed = Artifact::new("apk", "notes-release.apk".into(), 1)
-            .signed(ArtifactSigning::Apk(PackageSigning::ApplicationKey));
+            .signed(ArtifactSigning::Android(PackageSigning::ApplicationKey));
         assert_eq!(keyed.to_json()["signing"], "application-key");
         for (signing, json, shown) in [
             (
                 Signature::Signed,
                 "signed",
                 "signed with the application's certificate",
+            ),
+            (
+                Signature::Notarised,
+                "notarised",
+                "signed with the application's certificate and notarised",
             ),
             (Signature::AdHoc, "ad-hoc", "signed ad hoc"),
             (Signature::Unsigned, "unsigned", "unsigned"),

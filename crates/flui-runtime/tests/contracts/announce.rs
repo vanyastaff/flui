@@ -1,6 +1,8 @@
 //! A mounted widget announces through its presentation (ADR-0204 §4), and a
 //! presentation builds what assistive technology reads only while it listens.
 
+use flui_foundation::trail::Trail;
+use flui_protocol::session::ClientRole;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,8 +47,8 @@ struct Bridge {
 }
 
 impl flui_semantics::platform::PlatformAccessibility for Bridge {
-    fn publish(&self, update: accesskit::TreeUpdate) {
-        self.updates.borrow_mut().push(update);
+    fn publish(&self, update: &accesskit::TreeUpdate) {
+        self.updates.borrow_mut().push(update.clone());
     }
     fn is_active(&self) -> bool {
         true
@@ -176,9 +178,17 @@ fn an_idle_presentation_speaks_an_announcement() {
     // The announcer nodes stay out of an agent's reads; the journal is where
     // it hears what was said, one entry per announcement.
     let agent = runtime
-        .dev_agent_window(runtime.presentation_id())
+        .dev_agent_window(runtime.presentation_id(), &Trail::new())
         .expect("the runtime hosts its primary presentation");
-    let mut reply = agent
+    let mut asked = agent
+        .lease(ClientRole::Observer)
+        .expect("the inbox has room");
+    let _ = runtime.drain_commands();
+    let lease = asked
+        .try_take()
+        .expect("the drain delivers the lease")
+        .expect("the window admits an observer");
+    let mut reply = lease
         .call::<flui_protocol::method::WindowAnnouncements>(
             flui_protocol::events::AnnouncementsParams::new(agent.id()),
         )

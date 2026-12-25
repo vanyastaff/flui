@@ -10,10 +10,14 @@ use std::rc::Rc;
 
 use flui_interaction::pointer::HitMetadata;
 use flui_semantics::{ActionCall, SemanticsAction, SemanticsConfiguration};
-use flui_widgets::{WidgetStateProperty, WidgetStatesController};
+use flui_widgets::{
+    ScrollController, TextEditingController, WidgetStateProperty, WidgetStatesController,
+};
 
 static_assertions::assert_not_impl_any!(WidgetStateProperty<u32>: Send, Sync);
 static_assertions::assert_not_impl_any!(WidgetStatesController: Send, Sync);
+static_assertions::assert_not_impl_any!(TextEditingController: Send, Sync);
+static_assertions::assert_not_impl_any!(ScrollController: Send, Sync);
 static_assertions::assert_not_impl_any!(SemanticsConfiguration: Send, Sync);
 
 #[test]
@@ -32,11 +36,13 @@ fn owner_local_values_fit_hit_metadata_and_semantics_actions() {
     let clicks = shared.clone();
     configuration.add_action(
         SemanticsAction::Click,
-        Rc::new(move |_call: ActionCall| clicks.set(clicks.get() + 1)),
+        flui_semantics::SemanticsActionHandler::new(move |_call: ActionCall| {
+            clicks.set(clicks.get() + 1);
+        }),
     );
     let handler = configuration
         .action_handler(SemanticsAction::Click)
         .expect("the handler just added");
-    handler(ActionCall::Click);
+    let _ = handler.run(ActionCall::click());
     assert_eq!(shared.get(), 1);
 }

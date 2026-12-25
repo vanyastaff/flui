@@ -42,6 +42,7 @@ mod lock;
 mod owner_calls;
 mod projection;
 mod session;
+mod stand_in;
 pub mod utf16;
 
 pub use contract::{EditCommand, TextStore, TextStoreChange, TextStoreObserver};
@@ -62,3 +63,4 @@ pub use session::{
     Composition, PointMode, PressTarget, RangeRect, Selection, TextChange, TextStoreEdit,
     TextStoreRead, TextStoreStatus,
 };
+pub use stand_in::StandIn;

@@ -1,25 +1,124 @@
-//! Persistent, admitted clip expressions and bounded mature-curve lowering.
+//! Persistent, admitted clip expressions.
 use std::sync::Arc;
 
+use flui_foundation::geometry::{RRect, Rect};
+use flui_painting::paint::PathCommand;
+use glam::{DAffine2, DVec2, Vec2, dvec2};
+
 use crate::{
-    error::{Error, GeometryError, Result},
-    record::budget::RecordingBudget,
-    record::clip_geometry::{ValidatedAffine, ValidatedClip},
-    record::command_ir::RecordError,
-    replay::clip_mask::{MaskEdge, MaskNode},
+    error::{GeometryError, Result},
+    record::{
+        budget::RecordingBudget,
+        clip_contour::{ClipContours, on_grid},
+        clip_geometry::{ValidatedAffine, ValidatedClip},
+        clip_slot::ClipSlot,
+        command_ir::RecordError,
+    },
 };
-use flui_foundation::geometry::{Point, RRect, Radius, Rect};
-use flui_painting::paint::{PathCommand, PathFillType};
-use lyon::path::{PathEvent, iterator::Flattened};
 
 pub(crate) const MAX_CLIP_DEPTH: usize = 64;
-pub(crate) const MAX_CLIP_EDGES: usize = 512;
-pub(crate) const MAX_PATH_COMMANDS: usize = 512;
+/// The most commands a path clip may hold.
+pub(crate) const MAX_PATH_COMMANDS: usize = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClipOp {
     Intersect,
     Difference,
+}
+
+/// What cuts a draw the way its clip chain does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ClipForm {
+    /// Nothing: the chain is empty.
+    #[default]
+    Unclipped,
+    /// The draw's scissor: every link is a rectangle that leaves whole pixels
+    /// ([`held_pixels`]).
+    Scissor,
+    /// The draw's slot of the clip table, inside its scissor: the slot is one
+    /// link's shape ([`ClipSlot`]), and the scissor holds the rest.
+    Slot,
+    /// A coverage mask alone.
+    Mask,
+}
+
+impl ClipForm {
+    /// The form of a chain of form `self` under one more link.
+    fn with(self, link: Self) -> Self {
+        match (self, link) {
+            (Self::Mask, _) | (_, Self::Mask) | (Self::Slot, Self::Slot) => Self::Mask,
+            (Self::Slot, _) | (_, Self::Slot) => Self::Slot,
+            (_, link) => link,
+        }
+    }
+
+    /// The form of a chain of this link alone.
+    fn of_link(shape: &ValidatedClip, affine: ValidatedAffine, op: ClipOp, hard: bool) -> Self {
+        if op != ClipOp::Intersect {
+            return Self::Mask;
+        }
+        match shape {
+            ValidatedClip::Rect(rect) if held_pixels(*rect, affine, hard).is_some() => {
+                Self::Scissor
+            }
+            // `GpuStateStack` holds the slot of the same shape and matrix.
+            _ if Self::slot_of(shape, affine, hard).is_some() => Self::Slot,
+            _ => Self::Mask,
+        }
+    }
+
+    /// The slot an intersection with `shape` is cut by where one is near it, a
+    /// rectangle as a rounded one of square corners; `None` for a rectangle a
+    /// scissor cuts ([`held_pixels`]).
+    pub(crate) fn slot_of(
+        shape: &ValidatedClip,
+        affine: ValidatedAffine,
+        hard: bool,
+    ) -> Option<ClipSlot> {
+        let matrix = affine.matrix();
+        match shape {
+            ValidatedClip::RRect(rrect) => ClipSlot::rrect(*rrect, &matrix, hard),
+            ValidatedClip::RSuperellipse(rse) => ClipSlot::rsuperellipse(*rse, &matrix, hard),
+            ValidatedClip::Rect(rect) if held_pixels(*rect, affine, hard).is_none() => {
+                ClipSlot::rrect(RRect::from_rect(*rect), &matrix, hard)
+            }
+            ValidatedClip::Rect(_) | ValidatedClip::Path(_) => None,
+        }
+    }
+}
+
+/// The root pixels an intersection with `rect` leaves under `affine`, where it
+/// leaves each of them whole, so that a scissor is the clip: `rect` stands
+/// upright there, and is hard, which keeps the pixels whose centre it holds, or
+/// has every edge between two pixels. `None` for every other.
+///
+/// A centre on the left or the top edge is held and one on the right or the
+/// bottom is not, as in a mask. The edges are told on a mask's grid ([`on_grid`]),
+/// which takes out what an `f64` rounds off: an edge at 25 scaled by 1.1 stands
+/// at 27.500000000000004, and one of a turned box at -8.9e-16. An antialiased
+/// edge is told in the `f32` its geometry is drawn by besides.
+pub(crate) fn held_pixels(
+    rect: Rect<f64>,
+    affine: ValidatedAffine,
+    hard: bool,
+) -> Option<Rect<f64>> {
+    let matrix = affine.matrix();
+    let upright = (matrix.x_axis.y == 0.0 && matrix.y_axis.x == 0.0)
+        || (matrix.x_axis.x == 0.0 && matrix.y_axis.y == 0.0);
+    if !upright {
+        return None;
+    }
+    let bounds = affine.map_bounds(rect).ok()??;
+    let corners = [
+        on_grid(dvec2(bounds.left(), bounds.top())),
+        on_grid(dvec2(bounds.right(), bounds.bottom())),
+    ];
+    let whole = |corner: &DVec2| corner.as_vec2().fract() == Vec2::ZERO;
+    if !hard && !corners.iter().all(whole) {
+        return None;
+    }
+    let [first, last] = corners.map(|corner| (corner - 0.5).ceil());
+    Some(Rect::from_ltrb(first.x, first.y, last.x, last.y))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -33,6 +132,62 @@ struct ClipLink {
     op: ClipOp,
     hard: bool,
     depth: usize,
+    /// The form of the chain that ends in this link.
+    form: ClipForm,
+}
+
+impl ClipLink {
+    /// Whether a link of these parts cuts exactly where this one does. Paths
+    /// are not compared: theirs would cost their length.
+    fn is_repeated_by(
+        &self,
+        shape: &ValidatedClip,
+        affine: ValidatedAffine,
+        op: ClipOp,
+        hard: bool,
+    ) -> bool {
+        let same_shape = match (&self.shape, shape) {
+            (ValidatedClip::Rect(a), ValidatedClip::Rect(b)) => a == b,
+            (ValidatedClip::RRect(a), ValidatedClip::RRect(b)) => a == b,
+            (ValidatedClip::RSuperellipse(a), ValidatedClip::RSuperellipse(b)) => a == b,
+            _ => false,
+        };
+        same_shape && self.op == op && self.hard == hard && self.affine.matrix() == affine.matrix()
+    }
+
+    /// The root pixels' extent of the shape, empty for one without area.
+    fn root_bounds(&self) -> Result<Rect<f64>> {
+        let local = match &self.shape {
+            ValidatedClip::Rect(rect) => *rect,
+            ValidatedClip::RRect(rrect) => rrect.rect,
+            ValidatedClip::RSuperellipse(rse) => rse.outer_rect(),
+            ValidatedClip::Path(clip) => clip.bounds,
+        };
+        Ok(self.affine.map_bounds(local)?.unwrap_or(Rect::ZERO))
+    }
+
+    /// The whole root pixels an intersection with the shape can leave a part of.
+    fn root_pixels(&self) -> Result<Rect<f64>> {
+        if let ValidatedClip::Rect(rect) = self.shape
+            && let Some(held) = held_pixels(rect, self.affine, self.hard)
+        {
+            return Ok(held);
+        }
+        let bounds = self.root_bounds()?;
+        // Told as [`held_pixels`] tells an antialiased edge.
+        let low = on_grid(dvec2(bounds.left(), bounds.top()))
+            .as_vec2()
+            .floor();
+        let high = on_grid(dvec2(bounds.right(), bounds.bottom()))
+            .as_vec2()
+            .ceil();
+        Ok(Rect::from_ltrb(
+            low.x.into(),
+            low.y.into(),
+            high.x.into(),
+            high.y.into(),
+        ))
+    }
 }
 
 const MAX_POOLED_CLIP_LINKS: usize = 256;
@@ -87,18 +242,7 @@ impl std::hash::Hash for ClipChain {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ClipTape {
-    pub(crate) nodes: Vec<MaskNode>,
-    pub(crate) edges: Vec<MaskEdge>,
-    events: Vec<PathEvent>,
-}
-
 impl ClipChain {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_none()
-    }
-
     /// The device rectangle each rectangle link of the chain cuts at, its
     /// rectangle under the transform it was captured with, innermost first.
     #[cfg(test)]
@@ -134,77 +278,100 @@ impl ClipChain {
         text
     }
 
-    /// These clips have exact hardware-scissor coverage in root device pixels.
-    pub(crate) fn integral_rect_scissor(&self) -> crate::record::command_ir::ScissorRect {
-        if self.is_unclipped() {
-            return None;
-        }
-        let mut cursor = self.0.as_deref();
-        while let Some(link) = cursor {
-            let ValidatedClip::Rect(rect) = link.shape else {
-                return None;
-            };
-            let matrix = link.affine.matrix();
-            if !link.hard
-                || link.op != ClipOp::Intersect
-                || matrix.x_axis.y != 0.0
-                || matrix.y_axis.x != 0.0
-                || matrix.x_axis.x <= 0.0
-                || matrix.y_axis.y <= 0.0
-            {
-                return None;
-            }
-            let Ok(Some(bounds)) = link.affine.map_bounds(rect) else {
-                return None;
-            };
-            if [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
-                .into_iter()
-                .any(|edge| (edge as f32).fract() != 0.0)
-            {
-                return None;
-            }
-            cursor = link.parent.0.as_deref();
-        }
-        // Geometry and scissor producers pack coordinates into the same f32
-        // device lattice. Harmless f64 DPR roundoff must not allocate a mask.
-        let bounds = self.root_bounds().ok().flatten()?;
-        let x = bounds.left() as f32 as i64;
-        let y = bounds.top() as f32 as i64;
-        let right = bounds.right() as f32 as i64;
-        let bottom = bounds.bottom() as f32 as i64;
-        Some(crate::pixel_space::RootRect::new(
-            x,
-            y,
-            u32::try_from(right.checked_sub(x)?).ok()?,
-            u32::try_from(bottom.checked_sub(y)?).ok()?,
-        ))
-    }
-
     /// Conservative root-space output bound; Difference never shrinks it.
     /// None is unbounded. A disjoint or singular intersection is empty.
     pub(crate) fn root_bounds(&self) -> Result<Option<Rect<f64>>> {
+        self.meet(ClipLink::root_bounds)
+    }
+
+    /// The part common to what `extent` answers for every link that intersects,
+    /// empty where they are apart.
+    fn meet(&self, extent: impl Fn(&ClipLink) -> Result<Rect<f64>>) -> Result<Option<Rect<f64>>> {
+        self.links()
+            .filter(|link| link.op == ClipOp::Intersect)
+            .try_fold(None, |met: Option<Rect<f64>>, link| {
+                let extent = extent(link)?;
+                Ok(Some(met.map_or(extent, |met| {
+                    met.intersect(&extent).unwrap_or(Rect::ZERO)
+                })))
+            })
+    }
+
+    /// The links, innermost first.
+    fn links(&self) -> impl Iterator<Item = &ClipLink> {
+        std::iter::successors(self.0.as_deref(), |link| link.parent.0.as_deref())
+    }
+
+    /// Inward integer device-pixel rectangle inside which every link of `self`
+    /// is an axis-aligned rectangle intersection with unit coverage.
+    ///
+    /// Returns `None` when `self` is unclipped or when any link subtracts
+    /// (`ClipOp::Difference`), rotates or shears off the device axes, or clips
+    /// to a rounded corner, superellipse or path. Both hard-edged and
+    /// anti-aliased rectangular links evaluate to full coverage (`1.0`) at
+    /// every pixel inside `[left.ceil(), top.ceil(), right.floor(), bottom.floor()]`.
+    pub(crate) fn axis_aligned_interior(&self) -> Option<Rect<f64>> {
         let mut result: Option<Rect<f64>> = None;
         let mut cursor = self.0.as_deref();
         while let Some(link) = cursor {
-            if matches!(link.op, ClipOp::Intersect) {
-                let local = match &link.shape {
-                    ValidatedClip::Rect(rect) => *rect,
-                    ValidatedClip::RRect(rect) => rect.rect,
-                    ValidatedClip::RSuperellipse(rect) => rect.outer_rect(),
-                    ValidatedClip::Path(path) => path.compute_bounds(),
-                };
-                let Some(mapped) = link.affine.map_bounds(local)? else {
-                    return Ok(Some(Rect::ZERO));
-                };
-                result = Some(match result {
-                    Some(previous) => previous.intersect(&mapped).unwrap_or(Rect::ZERO),
-                    None => mapped,
-                });
+            if link.op != ClipOp::Intersect {
+                return None;
             }
+            let local = match &link.shape {
+                ValidatedClip::Rect(rect) => *rect,
+                ValidatedClip::RRect(rrect)
+                    if [
+                        rrect.top_left,
+                        rrect.top_right,
+                        rrect.bottom_right,
+                        rrect.bottom_left,
+                    ]
+                    .into_iter()
+                    .all(|r| r.x == 0.0 && r.y == 0.0) =>
+                {
+                    rrect.rect
+                }
+                _ => return None,
+            };
+            let snapped = if link.affine.is_empty() {
+                Rect::ZERO
+            } else {
+                let matrix = link.affine.matrix();
+                let axis_aligned = (matrix.x_axis.y == 0.0 && matrix.y_axis.x == 0.0)
+                    || (matrix.x_axis.x == 0.0 && matrix.y_axis.y == 0.0);
+                if !axis_aligned {
+                    return None;
+                }
+                match link.affine.map_bounds(local).ok()? {
+                    None => Rect::ZERO,
+                    Some(mapped) => {
+                        let left = mapped.left().ceil();
+                        let top = mapped.top().ceil();
+                        let right = mapped.right().floor();
+                        let bottom = mapped.bottom().floor();
+                        if !left.is_finite()
+                            || !top.is_finite()
+                            || !right.is_finite()
+                            || !bottom.is_finite()
+                            || right <= left
+                            || bottom <= top
+                        {
+                            Rect::ZERO
+                        } else {
+                            Rect::from_ltrb(left, top, right, bottom)
+                        }
+                    }
+                }
+            };
+            result = Some(match result {
+                Some(previous) => previous.intersect(&snapped).unwrap_or(Rect::ZERO),
+                None => snapped,
+            });
             cursor = link.parent.0.as_deref();
         }
-        Ok(result)
+        result
     }
+
     pub(crate) fn has_antialias(&self) -> bool {
         let mut cursor = self.0.as_deref();
         while let Some(link) = cursor {
@@ -219,16 +386,40 @@ impl ClipChain {
         self.0.is_none()
     }
 
-    /// Whether the chain is one intersecting rounded rectangle and nothing
-    /// above it: the clip `GpuStateStack::clip_rrect` also installs as the
-    /// draws' SDF slot, so a draw that names that slot of the clip table
-    /// holds the whole chain without a coverage mask (ADR-0427 §3).
-    pub(crate) fn is_one_rounded_link(&self) -> bool {
-        self.0.as_deref().is_some_and(|link| {
-            link.parent.is_unclipped()
-                && link.op == ClipOp::Intersect
-                && matches!(link.shape, ValidatedClip::RRect(_))
-        })
+    /// What cuts a draw the way this chain does, told link by link as the
+    /// chain is recorded.
+    pub(crate) fn form(&self) -> ClipForm {
+        self.0
+            .as_ref()
+            .map_or(ClipForm::Unclipped, |link| link.form)
+    }
+
+    /// [`Self::form`] on an attachment `to_root` maps to the root. Scissors and
+    /// slots are in root pixels, so any map but the identity takes masks.
+    pub(crate) fn form_through(&self, to_root: [f64; 6]) -> ClipForm {
+        match self.form() {
+            ClipForm::Unclipped => ClipForm::Unclipped,
+            form if to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] => form,
+            _ => ClipForm::Mask,
+        }
+    }
+
+    /// The slot that cuts a chain of the form [`ClipForm::Slot`], for a
+    /// draw recorded without one; `None` for every other form.
+    pub(crate) fn slot(&self) -> Option<ClipSlot> {
+        if self.form() != ClipForm::Slot {
+            return None;
+        }
+        self.links()
+            .find_map(|link| ClipForm::slot_of(&link.shape, link.affine, link.hard))
+    }
+
+    /// The whole root pixels the chain can leave a part of, `None` where no
+    /// link intersects: the clip itself for a chain of the form
+    /// [`ClipForm::Scissor`], and what a scissor beside the slot holds for one
+    /// of the form [`ClipForm::Slot`].
+    pub(crate) fn root_pixels(&self) -> Result<Option<Rect<f64>>> {
+        self.meet(ClipLink::root_pixels)
     }
 
     pub(crate) fn append(
@@ -269,6 +460,18 @@ impl ClipChain {
         if affine.is_empty() && matches!(op, ClipOp::Difference) {
             return Ok(self.clone());
         }
+        // An edge between two pixels leaves no part of one to be antialiased.
+        let hard = hard
+            || matches!(shape, ValidatedClip::Rect(rect) if held_pixels(rect, affine, hard).is_some());
+        // Membership in a shape twice is membership in it once, so a clip repeated
+        // over itself is the chain it repeats, slot included.
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|last| last.is_repeated_by(&shape, affine, op, hard))
+        {
+            return Ok(self.clone());
+        }
         let depth = self.0.as_ref().map_or(1, |node| node.depth + 1);
         if depth > MAX_CLIP_DEPTH {
             let error = RecordError::Limit {
@@ -288,6 +491,9 @@ impl ClipChain {
             budget.record_error(error.clone());
             return Err(error);
         }
+        let form = self
+            .form()
+            .with(ClipForm::of_link(&shape, affine, op, hard));
         // Conservatively charge shared COW command storage for each admitted
         // owner, plus the Arc's two counters; this is not allocator RSS.
         let bytes = std::mem::size_of::<ClipLink>()
@@ -308,6 +514,7 @@ impl ClipChain {
                 link.op = op;
                 link.hard = hard;
                 link.depth = depth;
+                link.form = form;
                 recycled
             } else {
                 Arc::new(ClipLink {
@@ -317,6 +524,7 @@ impl ClipChain {
                     op,
                     hard,
                     depth,
+                    form,
                 })
             };
             pool.frame_links.push(Arc::clone(&arc));
@@ -329,274 +537,198 @@ impl ClipChain {
                 op,
                 hard,
                 depth,
+                form,
             })
         };
         Ok(Self(Some(arc)))
     }
 
-    /// Lowers `self` into reusable `tape` buffers without allocating on warm frames.
-    pub(crate) fn lower_into(&self, tape: &mut ClipTape) -> Result<()> {
-        tape.nodes.clear();
-        tape.edges.clear();
-        tape.events.clear();
-        if tape.nodes.capacity() < MAX_CLIP_DEPTH {
-            tape.nodes
-                .try_reserve_exact(MAX_CLIP_DEPTH - tape.nodes.len())
-                .map_err(|source| Error::PreparedResourceAllocation {
-                    resource: "clip nodes",
-                    source,
-                })?;
-        }
-        if tape.edges.capacity() < MAX_CLIP_EDGES {
-            tape.edges
-                .try_reserve_exact(MAX_CLIP_EDGES - tape.edges.len())
-                .map_err(|source| Error::PreparedResourceAllocation {
-                    resource: "clip edges",
-                    source,
-                })?;
-        }
-        let mut ordered = [None; MAX_CLIP_DEPTH];
+    /// Lays the links out on the pixels of a mask of `extent`, which
+    /// `to_pixels` takes a root point to, for no more than `most` work.
+    pub(crate) fn contours_into(
+        &self,
+        to_pixels: DAffine2,
+        extent: (u32, u32),
+        most: usize,
+        contours: &mut ClipContours,
+    ) -> Result<()> {
+        contours.start(extent, most);
+        let mut links = [None; MAX_CLIP_DEPTH];
         let mut cursor = self.0.as_deref();
-        let mut count = 0;
-        while let Some(link) = cursor {
-            ordered[count] = Some(link);
-            count += 1;
+        for place in &mut links {
+            let Some(link) = cursor else { break };
+            *place = Some(link);
             cursor = link.parent.0.as_deref();
         }
-        for link in ordered[..count].iter().rev().flatten() {
-            let mut node = MaskNode {
-                bounds: [0.0; 4],
-                radii_x: [0.0; 4],
-                radii_y: [0.0; 4],
-                inverse: [1.0, 0.0, 0.0, 1.0],
-                translation: [0.0; 4],
-                meta: [
-                    0,
-                    u32::from(matches!(link.op, ClipOp::Difference)),
-                    u32::from(link.hard),
-                    0,
-                ],
-                path_range: [0; 4],
-            };
-            if let Some(inv) = link.affine.inverse_coefficients()? {
-                node.inverse.copy_from_slice(&inv[..4]);
-                node.translation[..2].copy_from_slice(&inv[4..]);
-                match &link.shape {
-                    ValidatedClip::Rect(rect) => node.bounds = pack_rect(*rect)?,
-                    ValidatedClip::RRect(rect) => {
-                        node.meta[0] = 1;
-                        node.bounds = pack_rect(rect.rect)?;
-                        let radii = normalize_radii(
-                            rect.rect,
-                            [
-                                rect.top_left,
-                                rect.top_right,
-                                rect.bottom_right,
-                                rect.bottom_left,
-                            ],
-                        );
-                        pack_radii(&mut node, radii)?;
-                    }
-                    ValidatedClip::RSuperellipse(rect) => {
-                        node.meta[0] = 2;
-                        node.bounds = pack_rect(rect.outer_rect())?;
-                        // Hit testing reads the same normalized shape.
-                        let shape = rect.normalized();
-                        pack_radii(
-                            &mut node,
-                            [
-                                shape.tl_radius(),
-                                shape.tr_radius(),
-                                shape.br_radius(),
-                                shape.bl_radius(),
-                            ],
-                        )?;
-                    }
-                    ValidatedClip::Path(path) => {
-                        node.meta[0] = 3;
-                        node.meta[3] = u32::from(matches!(path.fill_type(), PathFillType::EvenOdd));
-                        node.path_range[0] = tape.edges.len() as u32;
-                        flatten_path(path, link.affine, &mut tape.events, &mut tape.edges)?;
-                        node.path_range[1] = tape.edges.len() as u32 - node.path_range[0];
-                    }
-                }
-            }
-            tape.nodes.push(node);
+        for link in links.iter().rev().flatten() {
+            let to_pixels = to_pixels * link.affine.affine();
+            contours.push(&link.shape, to_pixels, link.op, link.hard)?;
         }
         Ok(())
     }
 }
 
-fn packed(value: f64) -> Result<f32, GeometryError> {
-    crate::record::clip_geometry::pack_clip_value(value, "clip payload")
-}
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::{RRect, Rect};
 
-fn pack_rect(rect: Rect<f64>) -> Result<[f32; 4], GeometryError> {
-    let result = [
-        packed(rect.left())?,
-        packed(rect.top())?,
-        packed(rect.width())?,
-        packed(rect.height())?,
-    ];
-    let right = result[0] + result[2];
-    let bottom = result[1] + result[3];
-    if !right.is_finite()
-        || !bottom.is_finite()
-        || (rect.width() > 0.0 && right == result[0])
-        || (rect.height() > 0.0 && bottom == result[1])
-    {
-        return Err(GeometryError::Unrepresentable {
-            context: "clip bounds extent",
-        });
-    }
-    Ok(result)
-}
+    use super::{ClipChain, ClipForm, ClipOp};
+    use crate::record::{
+        budget::RecordingBudget,
+        clip_geometry::{ValidatedAffine, ValidatedClip},
+    };
 
-/// Radii fitted to `rect` by [`RRect::normalized`], the shape
-/// `RRect::contains` hit-tests.
-fn normalize_radii(rect: Rect<f64>, [tl, tr, br, bl]: [Radius<f64>; 4]) -> [Radius<f64>; 4] {
-    let shape = RRect::new(rect, tl, tr, br, bl).normalized();
-    [
-        shape.top_left,
-        shape.top_right,
-        shape.bottom_right,
-        shape.bottom_left,
-    ]
-}
-
-fn pack_radii(node: &mut MaskNode, radii: [Radius<f64>; 4]) -> Result<(), GeometryError> {
-    for (i, radius) in radii.into_iter().enumerate() {
-        node.radii_x[i] = packed(radius.x)?;
-        node.radii_y[i] = packed(radius.y)?;
-    }
-    Ok(())
-}
-
-fn point(p: Point<f64>) -> Result<lyon::math::Point, GeometryError> {
-    Ok(lyon::math::point(packed(p.x)?, packed(p.y)?))
-}
-
-fn flatten_path(
-    path: &flui_painting::paint::Path,
-    affine: ValidatedAffine,
-    events: &mut Vec<PathEvent>,
-    edges: &mut Vec<MaskEdge>,
-) -> Result<()> {
-    // Conversion emits at most Begin+End per command, then one final End.
-    let capacity = path.commands().len() * 2 + 1;
-    events.clear();
-    if events.capacity() < capacity {
-        events
-            .try_reserve_exact(capacity - events.len())
-            .map_err(|source| Error::PreparedResourceAllocation {
-                resource: "clip path events",
-                source,
-            })?;
-    }
-    let mut contour = None;
-    for command in path.commands() {
-        match command {
-            PathCommand::MoveTo(p) => {
-                if let Some((first, last)) = contour.take() {
-                    events.push(PathEvent::End {
-                        last,
-                        first,
-                        close: true,
-                    });
-                }
-                let at = point(p)?;
-                events.push(PathEvent::Begin { at });
-                contour = Some((at, at));
-            }
-            PathCommand::Close => {
-                if let Some((first, last)) = contour.take() {
-                    events.push(PathEvent::End {
-                        last,
-                        first,
-                        close: true,
-                    });
-                }
-            }
-            other => {
-                let Some((_, ref mut last)) = contour else {
-                    return Err(GeometryError::InvalidExtent.into());
-                };
-                let from = *last;
-                let event = match other {
-                    PathCommand::LineTo(p) => {
-                        let to = point(p)?;
-                        *last = to;
-                        PathEvent::Line { from, to }
-                    }
-                    PathCommand::QuadraticTo(a, b) => {
-                        let to = point(b)?;
-                        *last = to;
-                        PathEvent::Quadratic {
-                            from,
-                            ctrl: point(a)?,
-                            to,
-                        }
-                    }
-                    PathCommand::CubicTo(a, b, c) => {
-                        let to = point(c)?;
-                        *last = to;
-                        PathEvent::Cubic {
-                            from,
-                            ctrl1: point(a)?,
-                            ctrl2: point(b)?,
-                            to,
-                        }
-                    }
-                    PathCommand::MoveTo(_) | PathCommand::Close => {
-                        unreachable!("BUG: contour control commands handled above")
-                    }
-                };
-                events.push(event);
-            }
-        }
-    }
-    if let Some((first, last)) = contour {
-        events.push(PathEvent::End {
-            last,
-            first,
-            close: true,
-        });
-    }
-    let m = affine.matrix().to_cols_array();
-    // Frobenius norm bounds stretch even for shear, unlike largest column.
-    let scale = m[0].hypot(m[1]).hypot(m[4].hypot(m[5]));
-    let tolerance = (0.1 / scale) as f32;
-    // With coordinates bounded by 2^20, Wang's cubic l is below 2^51.
-    // tolerance >= 2^-35 bounds l/(8*tolerance)^2 below 2^115,
-    // avoiding lyon's nonfinite segment-count fallback and u32 overflow.
-    if !tolerance.is_finite() || tolerance < 1.0 / 34_359_738_368.0 {
-        return Err(GeometryError::Unrepresentable {
-            context: "clip flatten tolerance",
-        }
-        .into());
-    }
-    for event in Flattened::new(tolerance, events.iter().copied()) {
-        let edge = match event {
-            PathEvent::Line { from, to } => Some((from, to)),
-            PathEvent::End { last, first, .. } if last != first => Some((last, first)),
-            _ => None,
+    /// A scissor and a slot are in pixels of the root, so an attachment that
+    /// lies elsewhere takes a mask for the same chain, and none for no clip.
+    #[test]
+    fn a_chain_read_through_a_mapping_takes_a_mask() {
+        const HERE: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        const ELSEWHERE: [[f64; 6]; 2] = [
+            [1.0, 0.0, 0.0, 1.0, 8.0, 0.0],
+            [2.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+        ];
+        let mut budget = RecordingBudget::default_frame();
+        let identity = ValidatedAffine::try_new(glam::DMat4::IDENTITY).expect("identity");
+        let card = Rect::from_xywh(4.0, 4.0, 40.0, 30.0);
+        let mut chain_of = |shape| {
+            ClipChain::default()
+                .append(shape, identity, ClipOp::Intersect, false, &mut budget)
+                .expect("the link records")
         };
-        if let Some((from, to)) = edge {
-            if edges.len() == MAX_CLIP_EDGES {
-                return Err(Error::PreparedResourceLimit {
-                    resource: "clip flattened edges",
-                    requested: MAX_CLIP_EDGES + 1,
-                    limit: MAX_CLIP_EDGES,
-                });
+        let rounded = ValidatedClip::rrect(RRect::from_rect_circular(card, 6.0)).expect("rounded");
+        let rows = [
+            (
+                ClipChain::default(),
+                ClipForm::Unclipped,
+                ClipForm::Unclipped,
+            ),
+            (
+                chain_of(ValidatedClip::rect(card).expect("upright")),
+                ClipForm::Scissor,
+                ClipForm::Mask,
+            ),
+            (chain_of(rounded), ClipForm::Slot, ClipForm::Mask),
+        ];
+        for (chain, here, elsewhere) in rows {
+            assert_eq!(chain.form_through(HERE), here);
+            for to_root in ELSEWHERE {
+                assert_eq!(
+                    chain.form_through(to_root),
+                    elsewhere,
+                    "{here:?} {to_root:?}"
+                );
             }
-            if ![from.x, from.y, to.x, to.y].iter().all(|v| v.is_finite()) {
-                return Err(GeometryError::NonFinite {
-                    context: "flattened clip edge",
-                }
-                .into());
-            }
-            edges.push(MaskEdge([from.x, from.y, to.x, to.y]));
         }
     }
-    Ok(())
+
+    #[test]
+    fn empty_inner_rect_under_difference_or_non_rect_ancestor_returns_none() {
+        let mut budget = RecordingBudget::default_frame();
+        let identity = ValidatedAffine::try_new(glam::DMat4::IDENTITY).expect("identity");
+        let rotated = ValidatedAffine::try_new(glam::DMat4::from_rotation_z(0.4)).expect("rotated");
+        let outer_shape =
+            ValidatedClip::rect(Rect::from_xywh(0.0, 0.0, 100.0, 100.0)).expect("outer");
+        let empty_shape = ValidatedClip::rect(Rect::ZERO).expect("empty");
+        let singular =
+            ValidatedAffine::try_new(glam::DMat4::from_scale(glam::DVec3::new(0.0, 1.0, 1.0)))
+                .expect("singular");
+
+        let diff_parent = ClipChain::default()
+            .append(
+                outer_shape.clone(),
+                identity,
+                ClipOp::Difference,
+                true,
+                &mut budget,
+            )
+            .expect("difference parent");
+        let empty_under_diff = diff_parent
+            .append(
+                empty_shape.clone(),
+                identity,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("empty under difference");
+        assert_eq!(empty_under_diff.axis_aligned_interior(), None);
+
+        let singular_under_diff = diff_parent
+            .append(
+                outer_shape.clone(),
+                singular,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("singular under difference");
+        assert_eq!(singular_under_diff.axis_aligned_interior(), None);
+
+        let rotated_parent = ClipChain::default()
+            .append(
+                outer_shape.clone(),
+                rotated,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("rotated parent");
+        let empty_under_rotated = rotated_parent
+            .append(
+                empty_shape.clone(),
+                identity,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("empty under rotated");
+        assert_eq!(empty_under_rotated.axis_aligned_interior(), None);
+
+        let rounded_shape = ValidatedClip::rrect(RRect::from_rect_circular(
+            Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            8.0,
+        ))
+        .expect("rounded");
+        let rounded_parent = ClipChain::default()
+            .append(
+                rounded_shape,
+                identity,
+                ClipOp::Intersect,
+                false,
+                &mut budget,
+            )
+            .expect("rounded parent");
+        let empty_under_rounded = rounded_parent
+            .append(
+                empty_shape.clone(),
+                identity,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("empty under rounded");
+        assert_eq!(empty_under_rounded.axis_aligned_interior(), None);
+
+        let rect_parent = ClipChain::default()
+            .append(outer_shape, identity, ClipOp::Intersect, true, &mut budget)
+            .expect("rect parent");
+        let empty_under_rect = rect_parent
+            .append(empty_shape, identity, ClipOp::Intersect, true, &mut budget)
+            .expect("empty under rect");
+        assert_eq!(empty_under_rect.axis_aligned_interior(), Some(Rect::ZERO));
+
+        let fractional = ClipChain::default()
+            .append(
+                ValidatedClip::rect(Rect::from_xywh(13.9, 14.1, 60.0, 60.0)).expect("fractional"),
+                identity,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("fractional chain");
+        assert_eq!(
+            fractional.axis_aligned_interior(),
+            Some(Rect::from_ltrb(14.0, 15.0, 73.0, 74.0))
+        );
+    }
 }

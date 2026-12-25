@@ -10,17 +10,22 @@ use flui_foundation::{LayerId, RenderId, SurfaceGeneration};
 use flui_layer::Effect;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipRectLayer, Closures,
-    ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry, EntryAddress,
-    EntryIndex, FollowerLayer, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode,
-    LayerTree, LeaderClip, LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer, Placement, Region,
+    ColorFilterLayer, ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry,
+    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode,
+    LeaderClip, LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer, Placement, Region,
     SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer, StampedNode, StampedTree,
-    SubtreeCull, SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
+    SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
 };
-use flui_painting::paint::{BlendMode, Clip, ImageFilter, ImageSampling, ImageTransform};
+use flui_painting::paint::{
+    BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
+    ImageTransform, MaskFilter, TileMode,
+};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
-const SURFACE: SurfaceKey = SurfaceKey {
+use crate::scene_cull::{address, subtree_meets};
+
+pub(crate) const SURFACE: SurfaceKey = SurfaceKey {
     size: (800, 600),
     generation: SurfaceGeneration::ZERO,
 };
@@ -31,7 +36,7 @@ fn paint(rect: Rect<f64>) -> flui_painting::DisplayList {
     canvas.finish()
 }
 
-fn chunk(owner: u32, version: ContentVersion, rect: Rect<f64>) -> Arc<Chunk> {
+pub(crate) fn chunk(owner: u32, version: ContentVersion, rect: Rect<f64>) -> Arc<Chunk> {
     Arc::new(Chunk::new(
         RenderId::new(owner as usize),
         0,
@@ -40,21 +45,21 @@ fn chunk(owner: u32, version: ContentVersion, rect: Rect<f64>) -> Arc<Chunk> {
     ))
 }
 
-fn place(node: SceneNodeId, x: f64, y: f64) -> SceneOp {
+pub(crate) fn place(node: SceneNodeId, x: f64, y: f64) -> SceneOp {
     SceneOp::Place {
         node,
         placement: Placement::try_new(Offset::new(x, y)).expect("a finite offset"),
     }
 }
 
-fn publish(node: SceneNodeId, content: BoundaryContent) -> SceneOp {
+pub(crate) fn publish(node: SceneNodeId, content: BoundaryContent) -> SceneOp {
     SceneOp::Publish {
         node,
         content: Arc::new(content),
     }
 }
 
-fn covering(l: f64, t: f64, r: f64, b: f64) -> DamageRect {
+pub(crate) fn covering(l: f64, t: f64, r: f64, b: f64) -> DamageRect {
     DamageRect::try_covering(Rect::from_ltrb(l, t, r, b), SURFACE.size)
         .expect("finite")
         .expect("on the surface")
@@ -68,7 +73,7 @@ fn rects(damage: DamageRegion) -> Vec<DamageRect> {
 }
 
 /// Whether one rect of `damage` covers `rect`.
-fn covered(damage: &[DamageRect], rect: DamageRect) -> bool {
+pub(crate) fn covered(damage: &[DamageRect], rect: DamageRect) -> bool {
     damage.iter().any(|outer| {
         outer.left() <= rect.left()
             && outer.top() <= rect.top()
@@ -314,7 +319,7 @@ pub(crate) fn damage_under_one_backdrop_group_member_takes_every_member() {
         let filter = |x: f64, grouped: bool| {
             Effect::from(
                 BackdropFilterLayer::new(
-                    ImageFilter::blur(2.0),
+                    ImageFilter::blur(FilterLength::new(2.0)),
                     BlendMode::SrcOver,
                     Rect::from_ltrb(x, 10.0, x + 40.0, 50.0),
                 )
@@ -461,10 +466,11 @@ pub(crate) fn a_magnifier_reads_a_partly_covered_source_pixel_whole() {
             "a box to {right}: the repaint damages its last shown pixel: {damage:?}"
         );
         assert!(
-            owner
-                .current()
-                .subtree_cull(Rect::from_ltrb(shown_to - 1.0, 20.0, shown_to, 21.0))
-                .meets(lens),
+            subtree_meets(
+                owner.current(),
+                Rect::from_ltrb(shown_to - 1.0, 20.0, shown_to, 21.0),
+                lens
+            ),
             "a box to {right}: the cull keeps the node where its last pixel shows"
         );
     }
@@ -661,46 +667,58 @@ pub(crate) fn a_hidden_follower_hides_the_followers_of_the_leader_inside_it() {
     );
 }
 
-/// A filter under a shrinking ancestor spreads by the renderer's
-/// device-pixel kernel, not by its local reach scaled down: a move of its
-/// boundary damages where the kernel lands, even when the shrunk content
-/// itself lies off the surface.
-pub(crate) fn a_filter_under_a_shrinking_ancestor_damages_its_device_kernel() {
-    let mut owner = SceneOwner::new();
-    let mut writer = owner.writer();
-    let root = writer.current().root();
-    let filtered = writer.mint_node();
-    let version = writer.next_content_version().expect("a version");
-    let mut content = BoundaryContent::builder();
-    content.push_effect(
-        Effect::from(ImageFilterLayer::new(ImageFilter::Dilate { radius: 20.0 })),
-        RenderId::new(1),
-        0,
-    );
-    content.chunk(chunk(1, version, Rect::from_xywh(0.0, 0.0, 100.0, 100.0)));
-    writer.push(publish(filtered, content.finish()));
-    let mut top = BoundaryContent::builder();
-    top.push_effect(
-        Effect::from(TransformLayer::at_rest(
-            Matrix4::translation(-10.0, 100.0, 0.0) * Matrix4::scaling(0.01, 0.01, 1.0),
-        )),
-        RenderId::new(2),
-        0,
-    );
-    top.slot(filtered);
-    writer.push(publish(root, top.finish()));
-    owner
-        .apply(SURFACE)
-        .expect("a dilated boundary under a shrink");
+/// A filter under a shrinking ancestor spreads by its kernel shrunk with the
+/// content (ADR-0447 §5): a move of its boundary damages where that kernel
+/// lands on the surface, even when the shrunk content itself lies off it, and
+/// nothing when the kernel does not reach the surface either.
+pub(crate) fn a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel() {
+    for (radius, reaches) in [(2_000.0, true), (500.0, false)] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let filtered = writer.mint_node();
+        let version = writer.next_content_version().expect("a version");
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
+                FilterLength::new(radius),
+            ))),
+            RenderId::new(1),
+            0,
+        );
+        content.chunk(chunk(1, version, Rect::from_xywh(0.0, 0.0, 100.0, 100.0)));
+        writer.push(publish(filtered, content.finish()));
+        let mut top = BoundaryContent::builder();
+        top.push_effect(
+            Effect::from(TransformLayer::at_rest(
+                Matrix4::translation(-10.0, 100.0, 0.0) * Matrix4::scaling(0.01, 0.01, 1.0),
+            )),
+            RenderId::new(2),
+            0,
+        );
+        top.slot(filtered);
+        writer.push(publish(root, top.finish()));
+        owner
+            .apply(SURFACE)
+            .expect("a dilated boundary under a shrink");
 
-    let mut writer = owner.writer();
-    writer.push(place(filtered, 10.0, 0.0));
-    owner.apply(SURFACE).expect("the boundary moves");
-    let damage = rects(owner.patch_damage());
-    assert!(
-        covered(&damage, covering(0.0, 90.0, 8.0, 110.0)),
-        "the kernel's on-surface pixels: {damage:?}"
-    );
+        let mut writer = owner.writer();
+        writer.push(place(filtered, 10.0, 0.0));
+        owner.apply(SURFACE).expect("the boundary moves");
+        if reaches {
+            let damage = rects(owner.patch_damage());
+            assert!(
+                covered(&damage, covering(0.0, 90.0, 8.0, 110.0)),
+                "the kernel's on-surface pixels: {damage:?}"
+            );
+        } else {
+            assert_eq!(
+                owner.patch_damage(),
+                DamageRegion::Unchanged,
+                "a radius of {radius} ends 4 pixels short of the surface"
+            );
+        }
+    }
 }
 
 /// A boundary of thirty thousand nested effects publishes and moves on a
@@ -750,9 +768,9 @@ pub(crate) fn a_deep_effect_chain_applies_without_recursion() {
 }
 
 /// A clip around a filter under a shrinking effect bounds what the filter's
-/// device kernel draws, not the shrunk content alone: moving the boundary
+/// kernel draws there, not the shrunk content alone: moving the boundary
 /// damages the clipped dilation.
-pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_device_kernel() {
+pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_kernel() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -773,7 +791,9 @@ pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_device_kernel() {
         1,
     );
     content.push_effect(
-        Effect::from(ImageFilterLayer::new(ImageFilter::Dilate { radius: 20.0 })),
+        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
+            FilterLength::new(2_000.0),
+        ))),
         RenderId::new(1),
         2,
     );
@@ -801,9 +821,9 @@ pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_device_kernel() {
 }
 
 /// The same clip over a shrunk filter when the filter arrives in a slotted
-/// child: growing the parent's bounds keeps the device kernel through the
+/// child: growing the parent's bounds keeps its kernel through the
 /// clip, so moving the parent damages the clipped dilation.
-pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel() {
+pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -836,7 +856,9 @@ pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel() {
     let version = writer.next_content_version().expect("a version");
     let mut filtered = BoundaryContent::builder();
     filtered.push_effect(
-        Effect::from(ImageFilterLayer::new(ImageFilter::Dilate { radius: 20.0 })),
+        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
+            FilterLength::new(2_000.0),
+        ))),
         RenderId::new(2),
         0,
     );
@@ -862,7 +884,8 @@ pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel() {
 /// it, and then in one fold of its content: fifty nested blurs over two
 /// hundred chunks cost one visit of each filter when a node far away
 /// moves, never a pass over the chunks, and each version's entries once
-/// when a chunk under them changes.
+/// when a chunk under them changes. A blur of 1 reaches 6 pixels, so the fifty
+/// reach 300 of the 490 between the chunks and the far node.
 pub(crate) fn filter_inputs_are_read_once_the_damage_reaches_them() {
     const FILTERS: u32 = 50;
     const CHUNKS: u32 = 200;
@@ -875,7 +898,9 @@ pub(crate) fn filter_inputs_are_read_once_the_damage_reaches_them() {
         let mut content = BoundaryContent::builder();
         for ordinal in 0..FILTERS {
             content.push_effect(
-                Effect::from(ImageFilterLayer::new(ImageFilter::blur(2.0))),
+                Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                    1.0,
+                )))),
                 RenderId::new(1),
                 ordinal,
             );
@@ -923,6 +948,17 @@ pub(crate) fn filter_inputs_are_read_once_the_damage_reaches_them() {
         owner.filter_input_reads() - reads - missed,
         2 * u64::from(FILTERS) + 2 * u64::from(FILTERS + CHUNKS),
         "each version's filters, then one fold of each version"
+    );
+
+    let mut writer = owner.writer();
+    writer.push(place(mover, 480.0, 100.0));
+    owner
+        .apply(SURFACE)
+        .expect("the far node moves into what the blurs spread to");
+    let damage = rects(owner.patch_damage());
+    assert!(
+        covered(&damage, covering(500.0, 0.0, 510.0, 209.0)),
+        "the damage takes the chunks the blurs under it read: {damage:?}"
     );
 }
 
@@ -982,13 +1018,13 @@ pub(crate) fn sibling_followers_pair_in_one_pass_over_their_links() {
 /// span given, and moving the boundary by one device pixel damages both
 /// ends of it.
 pub(crate) fn nested_filter_kernels_add_along_the_chain() {
-    let dilate = || ImageFilter::Dilate { radius: 20.0 };
-    let blur = || ImageFilter::blur(10.0);
+    let dilate = || ImageFilter::dilate(FilterLength::new(2_000.0));
+    let blur = || ImageFilter::blur(FilterLength::new(500.0));
     let magnify = || {
         ImageFilter::try_magnify(Point::new(10_050.0, 10_050.0), 2.0).expect("a finite magnifier")
     };
     // Outermost first; the renderer's span: a dilate grows 20 px, a blur of
-    // sigma 10 grows ceil(sqrt(3) * 10) = 18 px, a 2x magnifier about the
+    // sigma 5 grows its reach of 2 x 8 + 3 = 19 px, a 2x magnifier about the
     // centre doubles what it takes, half a source pixel of read and one of
     // rounding included. Three deep, so that the outermost filter's own
     // closure, which sees its input's kernel, does not stand in for the sum.
@@ -1001,9 +1037,9 @@ pub(crate) fn nested_filter_kernels_add_along_the_chain() {
         (
             "dilate over two blurs",
             vec![dilate(), blur(), blur()],
-            (44.0, 157.0),
+            (42.0, 159.0),
         ),
-        ("three blurs", vec![blur(), blur(), blur()], (46.0, 155.0)),
+        ("three blurs", vec![blur(), blur(), blur()], (43.0, 158.0)),
         (
             "two dilates over a magnifier over a dilate",
             vec![dilate(), dilate(), magnify(), dilate()],
@@ -1156,7 +1192,7 @@ pub(crate) fn damage_under_a_backdrop_takes_what_it_reads() {
     top.slot(a);
     top.push_effect(
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(2.0),
+            ImageFilter::blur(FilterLength::new(2.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(200.0, 200.0, 100.0, 100.0),
         )),
@@ -1233,7 +1269,7 @@ pub(crate) fn a_texture_frame_damages_the_footprint_of_its_users() {
     top.slot(b);
     top.push_effect(
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(2.0),
+            ImageFilter::blur(FilterLength::new(2.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(290.0, 290.0, 60.0, 60.0),
         )),
@@ -1252,7 +1288,7 @@ pub(crate) fn a_texture_frame_damages_the_footprint_of_its_users() {
 
     let version = owner.current();
     // One scratch serves every call: each clears what it reads.
-    let mut scratch = flui_layer::TextureDamageScratch::default();
+    let mut scratch = flui_layer::RedrawScratch::default();
     let damage = rects(version.texture_damage([texture], SURFACE.size, &mut scratch));
     assert!(
         covered(&damage, covering(110.0, 110.0, 130.0, 130.0)),
@@ -1338,17 +1374,17 @@ pub(crate) fn a_version_draws_only_the_textures_of_attached_users() {
 
 /// A small deterministic generator, so a failing case is reproducible by its
 /// seed.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 
@@ -1356,11 +1392,11 @@ impl Rng {
         self.next() % 100 < percent
     }
 
-    fn coord(&mut self, max: usize) -> f64 {
+    pub(crate) fn coord(&mut self, max: usize) -> f64 {
         self.below(max) as f64
     }
 
-    fn rect(&mut self) -> Rect<f64> {
+    pub(crate) fn rect(&mut self) -> Rect<f64> {
         Rect::from_xywh(
             self.coord(700),
             self.coord(500),
@@ -1370,9 +1406,26 @@ impl Rng {
     }
 }
 
+/// A chunk of a [`Model`]: a red box, and in about one of five a blurred one, whose blur a map
+/// that scales the axes apart takes as wide along both.
+fn model_chunk(owner: u32, version: ContentVersion, rect: Rect<f64>) -> Arc<Chunk> {
+    if rect.width() % 5.0 != 0.0 {
+        return chunk(owner, version, rect);
+    }
+    let mut canvas = Canvas::new();
+    let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a positive sigma");
+    canvas.draw_rect(rect, &Paint::fill(Color::RED).with_mask_filter(blur));
+    Arc::new(Chunk::new(
+        RenderId::new(owner as usize),
+        0,
+        version,
+        canvas.finish(),
+    ))
+}
+
 /// One entry of a model boundary.
 #[derive(Clone)]
-enum Item {
+pub(crate) enum Item {
     Chunk {
         owner: u32,
         version: ContentVersion,
@@ -1381,26 +1434,155 @@ enum Item {
     Effect {
         owner: u32,
         layer: Effect,
+        /// A clip around it alone, for a filter whose output only a clip bounds.
+        clip: Option<Rect<f64>>,
         items: Vec<Item>,
     },
     Slot(usize),
 }
 
 /// The scene a case drives, as plain data: node 0 is the root.
-struct Model {
-    ids: Vec<SceneNodeId>,
-    items: Vec<Vec<Item>>,
+pub(crate) struct Model {
+    pub(crate) ids: Vec<SceneNodeId>,
+    pub(crate) items: Vec<Vec<Item>>,
     owners: u32,
     leader: Option<(usize, LayerLink)>,
+    /// What makes its effects.
+    effect: fn(&mut Rng) -> Effect,
+    /// What makes its foreground filters, each under a clip of its own; `None` for a model of none.
+    filter: Option<fn(&mut Rng) -> Effect>,
+    /// How many boundaries it has at most.
+    most: usize,
+    /// The nodes retired since: no slot names one and no patch touches it.
+    pub(crate) gone: Vec<bool>,
+    /// Whether a slot may stand under an effect.
+    nested_slots: bool,
+    /// Whether a patch may move a boundary to another parent, leave it
+    /// unattached, add one and retire one, and slots share an effect.
+    reshapes: bool,
 }
 
 impl Model {
+    /// A model of up to eight boundaries whose damage the full diff bounds:
+    /// it cuts no backdrop by a clip above it, so every slot stands at the
+    /// top of its boundary, where no clip is.
+    fn bounded_by_the_diff() -> Self {
+        Self {
+            filter: Some(foreground_filter),
+            nested_slots: false,
+            ..Self::of(effect, 8)
+        }
+    }
+
+    /// A model of up to `most` boundaries, some of them slotted under the
+    /// effects `effect` makes.
+    pub(crate) fn of(effect: fn(&mut Rng) -> Effect, most: usize) -> Self {
+        Self {
+            ids: Vec::new(),
+            gone: Vec::new(),
+            items: Vec::new(),
+            owners: 0,
+            leader: None,
+            effect,
+            most,
+            filter: None,
+            nested_slots: true,
+            reshapes: false,
+        }
+    }
+
+    /// [`Self::of`], whose tree the patches change too, and whose
+    /// boundaries stand several to an effect.
+    pub(crate) fn reshaped(effect: fn(&mut Rng) -> Effect, most: usize) -> Self {
+        Self {
+            reshapes: true,
+            ..Self::of(effect, most)
+        }
+    }
+
+    /// The same scene over the nodes `ids`.
+    pub(crate) fn over(&self, ids: Vec<SceneNodeId>) -> Self {
+        Self {
+            ids,
+            items: self.items.clone(),
+            owners: self.owners,
+            leader: self.leader,
+            effect: self.effect,
+            most: self.most,
+            filter: self.filter,
+            nested_slots: self.nested_slots,
+            gone: self.gone.clone(),
+            reshapes: self.reshapes,
+        }
+    }
+
+    /// Adds a boundary with nothing in it, slotted nowhere.
+    fn add(&mut self, id: SceneNodeId) -> usize {
+        self.ids.push(id);
+        self.items.push(Vec::new());
+        self.gone.push(false);
+        self.ids.len() - 1
+    }
+
+    /// Whether `node` stands in the subtree of `top`.
+    fn inside(&self, node: usize, top: usize) -> bool {
+        node == top
+            || slots(&self.items[top])
+                .into_iter()
+                .any(|child| self.inside(node, child))
+    }
+
+    /// Takes the slot of `child` out of its parent, which is returned.
+    fn take_slot(&mut self, child: usize) -> Option<usize> {
+        let parent = self
+            .items
+            .iter()
+            .position(|items| slots(items).contains(&child))?;
+        drop_slot(&mut self.items[parent], child);
+        Some(parent)
+    }
+
+    /// Slots `child` in `parent`: often beside others under an effect it
+    /// has, else under one or two of its own or at the top.
+    fn hold_slot(&mut self, rng: &mut Rng, parent: usize, child: usize) {
+        let effects = plain_effects(&self.items[parent]);
+        if !effects.is_empty() && rng.chance(60) {
+            let at = effects[rng.below(effects.len())];
+            let Item::Effect { items, .. } = &mut self.items[parent][at] else {
+                unreachable!("the position holds an effect");
+            };
+            items.insert(rng.below(items.len() + 1), Item::Slot(child));
+            return;
+        }
+        let slot = if rng.chance(50) {
+            Item::Effect {
+                owner: self.owner(),
+                layer: (self.effect)(rng),
+                clip: None,
+                items: vec![if rng.chance(30) {
+                    Item::Effect {
+                        owner: self.owner(),
+                        layer: (self.effect)(rng),
+                        clip: None,
+                        items: vec![Item::Slot(child)],
+                    }
+                } else {
+                    Item::Slot(child)
+                }],
+            }
+        } else {
+            Item::Slot(child)
+        };
+        let at = rng.below(self.items[parent].len() + 1);
+        self.items[parent].insert(at, slot);
+    }
+
     fn owner(&mut self) -> u32 {
         self.owners += 1;
         self.owners
     }
 
-    fn content(&self, node: usize) -> BoundaryContent {
+    pub(crate) fn content(&self, node: usize) -> BoundaryContent {
         fn build(model: &Model, builder: &mut flui_layer::ContentBuilder, items: &[Item]) {
             for item in items {
                 match item {
@@ -1409,16 +1591,25 @@ impl Model {
                         version,
                         rect,
                     } => {
-                        builder.chunk(chunk(*owner, *version, *rect));
+                        builder.chunk(model_chunk(*owner, *version, *rect));
                     }
                     Item::Effect {
                         owner,
                         layer,
+                        clip,
                         items,
                     } => {
-                        builder.push_effect(layer.clone(), RenderId::new(*owner as usize), 0);
+                        let owner = RenderId::new(*owner as usize);
+                        if let Some(clip) = clip {
+                            let clip = ClipRectLayer::hard_edge(*clip);
+                            builder.push_effect(Effect::from(clip), owner, 1);
+                        }
+                        builder.push_effect(layer.clone(), owner, 0);
                         build(model, builder, items);
                         builder.pop_effect();
+                        if clip.is_some() {
+                            builder.pop_effect();
+                        }
                     }
                     Item::Slot(child) => {
                         builder.slot(model.ids[*child]);
@@ -1434,13 +1625,27 @@ impl Model {
 
 /// An effect the oracle bounds the way the patch does: an opacity, an
 /// affine transform, a clip or a backdrop blur.
-fn effect(rng: &mut Rng) -> Effect {
+pub(crate) fn effect(rng: &mut Rng) -> Effect {
     match rng.below(4) {
         0 => Effect::from(OpacityLayer::new([0.3, 0.6, 1.0][rng.below(3)])),
         1 => {
-            let scale = [0.5, 1.0, 2.0][rng.below(3)];
-            let matrix = Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0)
-                * Matrix4::scaling(scale, scale, 1.0);
+            // Out of the plane, a chain of layers is not the product of its
+            // matrices: each drops the depth its own gives (ADR-0437). Half to
+            // the last bit across: the two walks fold a chain in different
+            // orders, and an edge a rounding error past a whole pixel in one of
+            // them would take a pixel more there, of which it covers nothing a
+            // renderer shows.
+            let mut sideways = Matrix4::rotation_y(std::f64::consts::FRAC_PI_3);
+            sideways.m[0] = 0.5;
+            let shape = [
+                Matrix4::scaling(0.5, 0.5, 1.0),
+                Matrix4::scaling(1.0, 0.25, 1.0),
+                Matrix4::IDENTITY,
+                Matrix4::scaling(2.0, 2.0, 1.0),
+                sideways,
+            ][rng.below(5)];
+            let matrix =
+                Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0) * shape;
             // A moving translation carries a pixel (ADR-0425 §3).
             Effect::from(if rng.below(2) == 0 {
                 TransformLayer::at_rest(matrix)
@@ -1450,10 +1655,42 @@ fn effect(rng: &mut Rng) -> Effect {
         }
         2 => Effect::from(ClipRectLayer::hard_edge(rng.rect())),
         _ => Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur([1.0, 3.0][rng.below(2)]),
+            ImageFilter::blur(FilterLength::new([1.0, 3.0][rng.below(2)])),
             BlendMode::SrcOver,
             rng.rect(),
         )),
+    }
+}
+
+/// An effect that draws all its clip allows, a tint that colours transparent pixels, a blur that
+/// smears or tiles its content or a group that erases, or a filter that keeps to its content's pixels. Not one that
+/// spreads its content by a kernel: the diff places what is under one anywhere in its clips, which
+/// bounds no patch.
+fn foreground_filter(rng: &mut Rng) -> Effect {
+    match rng.below(4) {
+        3 => Effect::from(OpacityLayer::group(
+            GroupComposite::new([0.0, 1.0][rng.below(2)], BlendMode::DstIn),
+            Offset::ZERO,
+        )),
+        0 => Effect::from(ColorFilterLayer::new(ColorFilter::Mode {
+            color: Color::BLUE,
+            blend_mode: [BlendMode::Src, BlendMode::SrcIn][rng.below(2)],
+        })),
+        1 => {
+            // It makes a transparent pixel a fifth opaque.
+            let mut values = *ColorMatrix::identity().values();
+            values[19] = 0.2;
+            Effect::from(ImageFilterLayer::new(ImageFilter::Matrix(
+                ColorMatrix::new(values),
+            )))
+        }
+        _ => {
+            let sigma = FilterLength::new([1.0, 3.0][rng.below(2)]);
+            let edges = [TileMode::Clamp, TileMode::Repeat, TileMode::Mirror][rng.below(3)];
+            Effect::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
+                sigma, sigma, edges,
+            )))
+        }
     }
 }
 
@@ -1465,18 +1702,31 @@ fn new_chunk(rng: &mut Rng, model: &mut Model, writer: &mut flui_layer::SceneWri
     }
 }
 
-/// A random tree of up to eight boundaries, with a leader in one of them
+/// A random tree of the boundaries `model` allows, with a leader in one of them
 /// and its follower drawn last by the root.
-fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) {
+pub(crate) fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) {
     let mut writer = owner.writer();
-    let count = 2 + rng.below(7);
-    model.ids.push(writer.current().root());
-    model.items.push(Vec::new());
+    let count = 2 + rng.below(model.most - 1);
+    model.add(writer.current().root());
     for node in 1..count {
-        model.ids.push(writer.mint_node());
-        model.items.push(Vec::new());
+        model.add(writer.mint_node());
         let parent = rng.below(node);
-        model.items[parent].push(Item::Slot(node));
+        if model.reshapes {
+            model.hold_slot(rng, parent, node);
+            continue;
+        }
+        let slot = Item::Slot(node);
+        let slot = if model.nested_slots && rng.chance(30) {
+            Item::Effect {
+                owner: model.owner(),
+                layer: (model.effect)(rng),
+                clip: None,
+                items: vec![slot],
+            }
+        } else {
+            slot
+        };
+        model.items[parent].push(slot);
     }
     for node in 0..count {
         for _ in 0..rng.below(4) {
@@ -1484,9 +1734,14 @@ fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) {
                 new_chunk(rng, model, &mut writer)
             } else {
                 let items = vec![new_chunk(rng, model, &mut writer)];
+                let (layer, clip) = match model.filter {
+                    Some(filter) if rng.chance(50) => (filter(rng), Some(rng.rect())),
+                    _ => ((model.effect)(rng), None),
+                };
                 Item::Effect {
                     owner: model.owner(),
-                    layer: effect(rng),
+                    layer,
+                    clip,
                     items,
                 }
             };
@@ -1502,6 +1757,7 @@ fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) {
             0,
             Item::Effect {
                 owner,
+                clip: None,
                 layer: Effect::from(LeaderLayer::with_offset(
                     link,
                     Size::new(10.0, 10.0),
@@ -1515,6 +1771,7 @@ fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) {
         model.items[0].push(Item::Effect {
             owner,
             layer: Effect::from(FollowerLayer::new(link)),
+            clip: None,
             items,
         });
         model.leader = Some((node, link));
@@ -1526,6 +1783,39 @@ fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) {
         }
     }
     owner.apply(SURFACE).expect("a generated scene applies");
+}
+
+/// The children `items` slots, nested ones included.
+fn slots(items: &[Item]) -> Vec<usize> {
+    let mut children = Vec::new();
+    for item in items {
+        match item {
+            Item::Chunk { .. } => {}
+            Item::Effect { items, .. } => children.extend(slots(items)),
+            Item::Slot(child) => children.push(*child),
+        }
+    }
+    children
+}
+
+/// Drops the slot of `child` out of `items`.
+fn drop_slot(items: &mut Vec<Item>, child: usize) {
+    items.retain(|item| !matches!(item, Item::Slot(slotted) if *slotted == child));
+    for item in items {
+        if let Item::Effect { items, .. } = item {
+            drop_slot(items, child);
+        }
+    }
+}
+
+/// The positions of the top-level effects of `items` that link nothing.
+fn plain_effects(items: &[Item]) -> Vec<usize> {
+    (0..items.len())
+        .filter(|&index| {
+            matches!(&items[index], Item::Effect { layer, .. }
+                if !matches!(layer.as_layer(), Layer::Leader(_) | Layer::Follower(_)))
+        })
+        .collect()
 }
 
 /// The chunks of `items`, as paths of top-level and nested positions.
@@ -1547,16 +1837,67 @@ fn chunk_paths(items: &[Item]) -> Vec<(usize, Option<usize>)> {
     paths
 }
 
+/// Moves `node` to another parent or leaves it unattached, adds a boundary to
+/// it, or retires it when it holds none.
+fn reshape(
+    rng: &mut Rng,
+    writer: &mut flui_layer::SceneWriter<'_>,
+    model: &mut Model,
+    node: usize,
+    ops: &mut Vec<SceneOp>,
+    republish: &mut Vec<usize>,
+) {
+    match rng.below(4) {
+        0 if model.ids.len() < model.most => {
+            let child = model.add(writer.mint_node());
+            let drawn = new_chunk(rng, model, writer);
+            model.items[child].push(drawn);
+            model.hold_slot(rng, node, child);
+            republish.extend([node, child]);
+        }
+        1 if node > 0
+            && slots(&model.items[node]).is_empty()
+            && model.leader.is_none_or(|(leader, _)| leader != node)
+            && writer.current().node(model.ids[node]).is_some() =>
+        {
+            republish.extend(model.take_slot(node));
+            model.gone[node] = true;
+            model.items[node].clear();
+            ops.push(SceneOp::Retire {
+                node: model.ids[node],
+            });
+        }
+        _ if node > 0 => {
+            republish.extend(model.take_slot(node));
+            let parent = rng.below(model.ids.len());
+            if !model.gone[parent] && !model.inside(parent, node) {
+                model.hold_slot(rng, parent, node);
+                republish.push(parent);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// One random patch of one to three marks, moves, effect changes, added or
-/// dropped chunks, swaps and leader moves; returns its operation count.
-fn mutate(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model, plant: bool) -> usize {
+/// dropped chunks, swaps and leader moves, and of a model that reshapes its
+/// tree, moved, added and retired boundaries; returns its operation count.
+pub(crate) fn mutate(
+    rng: &mut Rng,
+    owner: &mut SceneOwner,
+    model: &mut Model,
+    plant: bool,
+) -> usize {
     let mut writer = owner.writer();
     let mut ops = Vec::new();
     let mut republish = Vec::new();
     let count = model.ids.len();
     for _ in 0..=rng.below(3) {
         let node = rng.below(count);
-        match rng.below(6) {
+        if model.gone[node] {
+            continue;
+        }
+        match rng.below(if model.reshapes { 10 } else { 6 }) {
             0 => {
                 let paths = chunk_paths(&model.items[node]);
                 if paths.is_empty() {
@@ -1587,18 +1928,28 @@ fn mutate(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model, plant: bool)
                 ops.push(place(model.ids[node], rng.coord(400), rng.coord(300)));
             }
             2 => {
-                let effects: Vec<usize> = (0..model.items[node].len())
-                    .filter(|&index| {
-                        matches!(&model.items[node][index], Item::Effect { layer, .. }
-                            if !matches!(layer.as_layer(), Layer::Leader(_) | Layer::Follower(_)))
-                    })
-                    .collect();
+                let effects = plain_effects(&model.items[node]);
                 if effects.is_empty() {
                     continue;
                 }
                 let index = effects[rng.below(effects.len())];
-                if let Item::Effect { layer, .. } = &mut model.items[node][index] {
-                    *layer = effect(rng);
+                match (&mut model.items[node][index], model.filter) {
+                    (
+                        Item::Effect {
+                            clip: Some(clip), ..
+                        },
+                        _,
+                    ) if rng.chance(50) => *clip = rng.rect(),
+                    (
+                        Item::Effect {
+                            layer,
+                            clip: Some(_),
+                            ..
+                        },
+                        Some(filter),
+                    ) => *layer = filter(rng),
+                    (Item::Effect { layer, .. }, _) => *layer = (model.effect)(rng),
+                    _ => unreachable!("the position holds an effect"),
                 }
                 republish.push(node);
             }
@@ -1630,6 +1981,7 @@ fn mutate(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model, plant: bool)
                 items.swap(at - 1, at);
                 republish.push(node);
             }
+            6..=8 => reshape(rng, &mut writer, model, node, &mut ops, &mut republish),
             _ => {
                 let Some((leader, link)) = model.leader else {
                     continue;
@@ -1652,6 +2004,7 @@ fn mutate(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model, plant: bool)
             }
         }
     }
+    republish.retain(|&node| !model.gone[node]);
     republish.sort_unstable();
     republish.dedup();
     for node in republish {
@@ -1673,7 +2026,7 @@ fn mutate(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model, plant: bool)
 /// recording, so the differ pairs them across versions, and each follower
 /// is baked into the transform it resolves to, so the differ sees where its
 /// content lands instead of damaging it every frame.
-struct Oracle {
+pub(crate) struct Oracle {
     differ: LayerDiffer,
     ids: FxHashMap<(SceneNodeId, u8, usize), RenderId>,
     tokens: FxHashMap<ContentVersion, ContentToken>,
@@ -1682,7 +2035,7 @@ struct Oracle {
 }
 
 impl Oracle {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             differ: LayerDiffer::new(DamageMode::On { full_above: 2.0 }),
             ids: FxHashMap::default(),
@@ -1697,14 +2050,13 @@ impl Oracle {
         *self.ids.entry(key).or_insert_with(|| RenderId::new(next))
     }
 
-    fn diff(&mut self, version: &SceneVersion) -> (DamageRegion, Closures) {
+    pub(crate) fn diff(&mut self, version: &SceneVersion) -> (DamageRegion, Closures) {
         let stamped = self.stamped(version);
         let mut baked = StampedTree::new(copy(&stamped, stamped.root(), None));
         let root = baked.root();
         bake(&stamped, stamped.root(), &mut baked, root);
-        let mut closures = Closures::new();
-        backdrops(&baked, baked.root(), Matrix4::IDENTITY, &mut closures);
-        (self.differ.diff(&baked, SURFACE.size), closures)
+        let damage = self.differ.diff(&baked, SURFACE.size);
+        (damage, self.differ.closures().clone())
     }
 
     fn stamped(&mut self, version: &SceneVersion) -> StampedTree {
@@ -1800,14 +2152,27 @@ fn bake(tree: &StampedTree, from: LayerId, baked: &mut StampedTree, to: LayerId)
     }
 }
 
-/// Whether `patch` covers `diff`. The differ answers one rect, which closes
-/// over every backdrop its bounding box meets, so the patch's region is
-/// compared the same way: its bounds, closed over the same backdrops.
+/// Whether `patch` covers `diff`. The patch's region holds every effect it
+/// meets, by the effects the differ found. The differ answers one rect, which
+/// closes over every effect its bounding box meets, so the patch's region is
+/// compared the same way: its bounds, closed over the same effects.
 fn covers(patch: DamageRegion, diff: DamageRegion, closures: &Closures) -> bool {
     match (patch, diff) {
         (_, DamageRegion::Unchanged) | (DamageRegion::Full(_), _) => true,
         (_, DamageRegion::Full(_)) | (DamageRegion::Unchanged, DamageRegion::Region(_)) => false,
         (DamageRegion::Region(patch), DamageRegion::Region(diff)) => {
+            let DamageRegion::Region(held) =
+                close_over(DamageRegion::Region(patch), closures, SURFACE.size)
+            else {
+                return false;
+            };
+            if !held
+                .rects()
+                .iter()
+                .all(|rect| covered(patch.rects(), *rect))
+            {
+                return false;
+            }
             match close_over(
                 DamageRegion::Region(Region::new(patch.bounds())),
                 closures,
@@ -1821,23 +2186,6 @@ fn covers(patch: DamageRegion, diff: DamageRegion, closures: &Closures) -> bool 
     }
 }
 
-/// What each backdrop of `tree` reads and writes.
-fn backdrops(tree: &LayerTree, id: LayerId, parent: Matrix4, out: &mut Closures) {
-    let layer = tree.layer(id).expect("a node of the tree");
-    let ctm = if let Layer::Transform(transform) = layer {
-        parent * transform.transform()
-    } else {
-        let offset = layer.local_translation();
-        parent * Matrix4::translation(offset.dx, offset.dy, 0.0)
-    };
-    if let Layer::BackdropFilter(_) = layer {
-        out.push_effect(layer, &ctm, Rect::ZERO);
-    }
-    for &child in tree.children(id).expect("a node of the tree") {
-        backdrops(tree, child, ctm, out);
-    }
-}
-
 /// Runs `cases` random scenes of three patches each; the first case whose
 /// patch damage misses the diff's, by seed and step.
 fn first_miss(cases: u64, plant: bool) -> Option<String> {
@@ -1845,12 +2193,7 @@ fn first_miss(cases: u64, plant: bool) -> Option<String> {
         let seed = 0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let mut rng = Rng(seed);
         let mut owner = SceneOwner::new();
-        let mut model = Model {
-            ids: Vec::new(),
-            items: Vec::new(),
-            owners: 0,
-            leader: None,
-        };
+        let mut model = Model::bounded_by_the_diff();
         let mut oracle = Oracle::new();
         initial(&mut rng, &mut owner, &mut model);
         let _ = oracle.diff(owner.current());
@@ -1896,12 +2239,7 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
             if unshared {
                 owner.force_unshared_damage();
             }
-            let mut model = Model {
-                ids: Vec::new(),
-                items: Vec::new(),
-                owners: 0,
-                leader: None,
-            };
+            let mut model = Model::of(effect, 8);
             initial(&mut rng, &mut owner, &mut model);
             let mut seen = vec![owner.patch_damage()];
             for _ in 0..3 {
@@ -1921,165 +2259,6 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
     assert!(
         damaged > 0,
         "no case damaged a region, so no chunk was landed"
-    );
-}
-
-/// Whether the chunk at `at` can land in `rect`, asked of a cull of its own;
-/// `false` for an address that names no chunk.
-fn chunk_meets(version: &SceneVersion, rect: Rect<f64>, at: EntryAddress) -> bool {
-    version.subtree_cull(rect).rects_met_by_chunk(at, &[rect]) == 1
-}
-
-/// Asks `cull` about each slot and chunk under `node` in paint order,
-/// descending where a slot meets, and checks each answer against a cull
-/// asked fresh, which builds the chain from the root. Counts the slots and
-/// chunks it skips.
-fn walk_cull(
-    version: &SceneVersion,
-    rect: Rect<f64>,
-    cull: &mut SubtreeCull<'_>,
-    node: SceneNodeId,
-    skipped: &mut (u32, u32),
-) -> Result<(), String> {
-    let Some(held) = version.node(node) else {
-        return Ok(());
-    };
-    for (position, entry) in held.content().entries().iter().enumerate() {
-        match entry {
-            Entry::Slot { node: child, .. } => {
-                let walked = cull.meets(*child);
-                let fresh = version.subtree_cull(rect).meets(*child);
-                if walked != fresh {
-                    return Err(format!("{child:?}: walked {walked}, fresh {fresh}"));
-                }
-                if walked {
-                    walk_cull(version, rect, cull, *child, skipped)?;
-                } else {
-                    skipped.0 += 1;
-                }
-            }
-            Entry::Chunk { .. } => {
-                let at = EntryAddress {
-                    node,
-                    entry: EntryIndex::try_from(position).expect("a small content"),
-                };
-                let walked = cull.chunks_missed(at) == 0;
-                let fresh = version.subtree_cull(rect).chunks_missed(at) == 0;
-                if walked != fresh {
-                    return Err(format!("{at:?}: walked {walked}, fresh {fresh}"));
-                }
-                skipped.1 += u32::from(!walked);
-                // The rects a chunk meets, counted in walk order, are the
-                // rects whose own fresh cull it meets.
-                let rects = [
-                    rect,
-                    rect.translate_offset(Offset::new(rect.width() + 1.0, 0.0)),
-                    Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
-                ];
-                let counted = cull.rects_met_by_chunk(at, &rects);
-                let fresh = rects
-                    .iter()
-                    .filter(|&&each| chunk_meets(version, each, at))
-                    .count();
-                if counted != fresh {
-                    return Err(format!("{at:?}: counted {counted}, fresh {fresh}"));
-                }
-            }
-            Entry::Effect { .. } => {}
-        }
-    }
-    Ok(())
-}
-
-/// A cull asked in walk order, which keeps the chains of the path it walks,
-/// answers each slot and chunk as a cull asked about it alone (ADR-0304 §9);
-/// a chunk lands through its node's placement, and an address that names no
-/// chunk meets nothing; the rects it counts a chunk meeting are the rects whose
-/// own cull it meets.
-pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
-    let mut skipped = (0_u32, 0_u32);
-    for case in 0..2_000_u64 {
-        let seed = 0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        let mut rng = Rng(seed);
-        let mut owner = SceneOwner::new();
-        let mut model = Model {
-            ids: Vec::new(),
-            items: Vec::new(),
-            owners: 0,
-            leader: None,
-        };
-        initial(&mut rng, &mut owner, &mut model);
-        mutate(&mut rng, &mut owner, &mut model, false);
-        let version = owner.current();
-        let rect = rng.rect();
-        let mut cull = version.subtree_cull(rect);
-        if let Err(miss) = walk_cull(version, rect, &mut cull, version.root(), &mut skipped) {
-            panic!("case {case} (seed {seed:#x}): {miss}");
-        }
-    }
-    assert!(
-        skipped.0 > 0 && skipped.1 > 0,
-        "no case skipped both a subtree and a chunk, so a walk never climbed back past \
-         one or asked a chunk it left out: {skipped:?}"
-    );
-
-    // A chunk lands through its node's chain, and an address that names no
-    // chunk of the version meets nothing.
-    let mut owner = SceneOwner::new();
-    let mut writer = owner.writer();
-    let root = writer.current().root();
-    let child = writer.mint_node();
-    let version = writer.next_content_version().expect("a version");
-    let square = Rect::from_xywh(0.0, 0.0, 10.0, 10.0);
-    let mut own = BoundaryContent::builder();
-    own.chunk(chunk(2, version, square));
-    writer.push(SceneOp::Publish {
-        node: child,
-        content: Arc::new(own.finish()),
-    });
-    writer.push(place(child, 100.0, 0.0));
-    let mut content = BoundaryContent::builder();
-    content.chunk(chunk(1, version, square));
-    content.slot(child);
-    writer.push(SceneOp::Publish {
-        node: root,
-        content: Arc::new(content.finish()),
-    });
-    owner.apply(SURFACE).expect("a placed child applies");
-    let version = owner.current();
-    let at = |node, entry: usize| EntryAddress {
-        node,
-        entry: EntryIndex::try_from(entry).expect("a small index"),
-    };
-    let moved = Rect::from_xywh(102.0, 2.0, 4.0, 4.0);
-    let drawn = Rect::from_xywh(2.0, 2.0, 4.0, 4.0);
-    assert!(
-        chunk_meets(version, moved, at(child, 0)),
-        "the child's square where its placement moves it"
-    );
-    assert!(
-        !chunk_meets(version, drawn, at(child, 0)),
-        "not where the child's square is drawn before its placement"
-    );
-    assert!(chunk_meets(version, drawn, at(root, 0)));
-    assert!(!chunk_meets(version, moved, at(root, 0)));
-    let everywhere = Rect::from_xywh(0.0, 0.0, 200.0, 20.0);
-    let mut cull = version.subtree_cull(everywhere);
-    assert_eq!(
-        cull.rects_met_by_chunk(at(root, 1), &[everywhere]),
-        0,
-        "a slot is no chunk"
-    );
-    assert_eq!(
-        cull.rects_met_by_chunk(at(root, 2), &[everywhere]),
-        0,
-        "past the content's end"
-    );
-    let mut other = SceneOwner::new();
-    let stranger = other.writer().current().root();
-    assert!(
-        cull.rects_met_by_chunk(at(stranger, 0), &[everywhere]) == 0,
-        "a node of another lineage"
     );
 }
 
@@ -2127,24 +2306,33 @@ pub(crate) fn damage_under_a_fractional_clip_edge_takes_the_shared_pixel() {
     // A cull of only that pixel keeps the node, which a clip in the root's
     // content holds.
     assert!(
-        owner
-            .current()
-            .subtree_cull(Rect::from_ltrb(89.0, 4.0, 90.0, 28.0))
-            .meets(node),
+        subtree_meets(
+            owner.current(),
+            Rect::from_ltrb(89.0, 4.0, 90.0, 28.0),
+            node
+        ),
         "the cull keeps the node for the shared pixel"
     );
 }
 
+/// What [`content_clip_repaint`] saw.
+struct Repainted {
+    damage: DamageRegion,
+    /// Whether a cull of the pixels keeps the holder.
+    kept: bool,
+    /// Whether it keeps the box in it.
+    drawn: bool,
+}
+
 /// A holder slotted at the origin of the root, whose own content clips a box
 /// with an anti-aliased `clip`, under `transform` outside the clip
-/// when there is one, and a cull of the pixels `pixels` meet it after the
-/// box repaints; the damage of that repaint is returned.
+/// when there is one, the box painted a second time and `pixels` asked of a cull after.
 fn content_clip_repaint(
     clip: Rect<f64>,
     boxed: Rect<f64>,
     transform: Option<Matrix4>,
     pixels: Rect<f64>,
-) -> (Vec<DamageRect>, bool) {
+) -> Repainted {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -2183,9 +2371,13 @@ fn content_clip_repaint(
     let next = content(&mut writer);
     writer.push(publish(holder, next));
     owner.apply(SURFACE).expect("the box repaints");
-    let damage = shown(owner.patch_damage());
-    let kept = owner.current().subtree_cull(pixels).meets(holder);
-    (damage, kept)
+    let version = owner.current();
+    let entry = 1 + usize::from(transform.is_some());
+    Repainted {
+        damage: owner.patch_damage(),
+        kept: subtree_meets(version, pixels, holder),
+        drawn: version.subtree_cull(pixels).missed(address(holder, entry)) == 0,
+    }
 }
 
 pub(crate) fn a_clip_in_a_nodes_own_content_keeps_the_pixel_it_shares() {
@@ -2196,30 +2388,40 @@ pub(crate) fn a_clip_in_a_nodes_own_content_keeps_the_pixel_it_shares() {
         ("a box up to the clip", 89.6, 89.6),
         ("a box 0.9 short, in the clip's edge pixel", 89.95, 89.05),
     ] {
-        let (damage, kept) = content_clip_repaint(
+        let Repainted { damage, kept, .. } = content_clip_repaint(
             Rect::from_ltrb(left, 0.0, 128.0, 40.0),
             Rect::from_ltrb(70.0, 4.0, right, 28.0),
             None,
             column,
         );
+        let damage = shown(damage);
         assert!(
             covered(&damage, covering(89.0, 4.0, 90.0, 28.0)),
             "{name}: the repaint damages the pixel the clip's edge shows it in: {damage:?}"
         );
         assert!(kept, "{name}: a cull of that pixel keeps the holder");
     }
-    // A box a pixel and more short of the clip shows nowhere.
-    let (damage, kept) = content_clip_repaint(
-        Rect::from_ltrb(89.6, 0.0, 128.0, 40.0),
-        Rect::from_ltrb(70.0, 4.0, 88.4, 28.0),
-        None,
-        column,
-    );
-    assert!(damage.is_empty(), "a box apart from the clip: {damage:?}");
-    assert!(
-        !kept,
-        "a box apart from the clip: the cull drops the holder"
-    );
+    // A box a pixel and more short of the clip shows nowhere, however the content scales the two.
+    // The bound the holder stores knows no scale above it, so a cull may still enter the holder,
+    // and drops the box there.
+    for scale in [None, Some(0.25), Some(0.5), Some(2.0)] {
+        let to = |device: f64| device / scale.unwrap_or(1.0);
+        let Repainted { damage, drawn, .. } = content_clip_repaint(
+            Rect::from_ltrb(to(89.6), 0.0, to(128.0), to(40.0)),
+            Rect::from_ltrb(to(70.0), to(4.0), to(88.4), to(28.0)),
+            scale.map(|scale| Matrix4::scaling(scale, scale, 1.0)),
+            column,
+        );
+        let damage = shown(damage);
+        assert!(
+            damage.is_empty(),
+            "a box apart from the clip under {scale:?}: {damage:?}"
+        );
+        assert!(
+            !drawn,
+            "a box apart from the clip under {scale:?}: a cull drops it"
+        );
+    }
 }
 
 pub(crate) fn a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixel_it_shares() {
@@ -2241,6 +2443,14 @@ pub(crate) fn a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixe
             Rect::from_ltrb(35.0, 140.0, 60.0, 178.1),
             Rect::from_ltrb(70.0, 89.0, 120.0, 90.0),
         ),
+        // Turned out of the plane by 60°, a length across it is halved.
+        (
+            "a turn about Y",
+            Matrix4::rotation_y(std::f64::consts::FRAC_PI_3),
+            Rect::from_ltrb(179.2, 0.0, 256.0, 40.0),
+            Rect::from_ltrb(140.0, 4.0, 178.1, 28.0),
+            Rect::from_ltrb(89.0, 4.0, 90.0, 28.0),
+        ),
         // The first row mirrored: a reflection grows lengths as its turn does.
         (
             "a mirror scaling by 0.5",
@@ -2250,7 +2460,9 @@ pub(crate) fn a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixe
             Rect::from_ltrb(89.0, 4.0, 90.0, 28.0),
         ),
     ] {
-        let (damage, kept) = content_clip_repaint(clip, boxed, Some(transform), pixels);
+        let Repainted { damage, kept, .. } =
+            content_clip_repaint(clip, boxed, Some(transform), pixels);
+        let damage = shown(damage);
         let shared = DamageRect::try_covering(pixels, SURFACE.size)
             .expect("finite")
             .expect("on the surface");
@@ -2262,19 +2474,102 @@ pub(crate) fn a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixe
     }
 }
 
-/// A map that takes the plane out of itself bounds no distance in it, so a
-/// clip under it that cuts a box away whole keeps itself whole.
-pub(crate) fn a_clip_under_a_map_out_of_the_plane_keeps_the_whole_clip() {
-    let mut transform = Matrix4::IDENTITY;
-    // x feeds z.
-    transform.m[2] = 0.5;
-    let (_, kept) = content_clip_repaint(
-        Rect::from_ltrb(89.6, 0.0, 128.0, 40.0),
-        Rect::from_ltrb(70.0, 4.0, 80.0, 28.0),
-        Some(transform),
-        Rect::from_ltrb(100.0, 4.0, 101.0, 28.0),
-    );
-    assert!(kept, "a cull inside the clip keeps the holder");
+/// A perspective bounds no distance in the plane, so a clip under it that cuts
+/// a box away whole keeps itself whole.
+pub(crate) fn a_clip_under_a_perspective_keeps_the_whole_clip() {
+    for (entry, kept) in [(3, true), (2, false)] {
+        let mut transform = Matrix4::IDENTITY;
+        // x feeds w, which divides what it maps, or z, which the plane drops.
+        transform.m[entry] = 0.001;
+        let Repainted { kept: met, .. } = content_clip_repaint(
+            Rect::from_ltrb(89.6, 0.0, 128.0, 40.0),
+            Rect::from_ltrb(70.0, 4.0, 80.0, 28.0),
+            Some(transform),
+            Rect::from_ltrb(100.0, 4.0, 101.0, 28.0),
+        );
+        assert_eq!(met, kept, "a cull inside the clip, entry {entry}");
+    }
+}
+
+/// A layer over an anti-aliased clip damages every pixel the clip shows some of
+/// its ink in, where the map above them turns the two: such a pixel can touch
+/// the clip and the ink beside the corner of what they share, and between the
+/// two where they share nothing.
+pub(crate) fn a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows() {
+    use std::f64::consts::FRAC_PI_4;
+    let turned = |x: f64, across: f64| {
+        Matrix4::translation(x, 10.0, 0.0)
+            * Matrix4::scaling(across, 1.0, 1.0)
+            * Matrix4::rotation_z(FRAC_PI_4)
+    };
+    // The clip and the ink of the first two share [0, 0, 1, 1], whose corner
+    // (1, 0) lands short of the pixel's left edge, which both cross below and
+    // above it. Those of the third stand 1.2 apart along x, less than the
+    // diagonal of the pixel that holds a point of each.
+    for (name, map, ink, clip, pixel) in [
+        (
+            "a turn",
+            turned(20.29, 1.0),
+            Rect::from_ltrb(0.0, -10.0, 1.0, 1.0),
+            Rect::from_ltrb(0.0, 0.0, 10.0, 1.0),
+            covering(21.0, 10.0, 22.0, 11.0),
+        ),
+        (
+            "a turn in a stretch",
+            turned(20.0, 10.0),
+            Rect::from_ltrb(0.0, -10.0, 1.0, 1.0),
+            Rect::from_ltrb(0.0, 0.0, 10.0, 1.0),
+            covering(28.0, 10.0, 29.0, 11.0),
+        ),
+        (
+            "apart by less than a diagonal",
+            turned(20.75, 1.0),
+            Rect::from_ltrb(0.0, 0.0, 1.0, 10.0),
+            Rect::from_ltrb(2.2, 0.0, 12.0, 10.0),
+            covering(18.0, 14.0, 19.0, 15.0),
+        ),
+    ] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let version = writer.next_content_version().expect("a version");
+        let mut content = BoundaryContent::builder();
+        let effects = [
+            Effect::from(TransformLayer::at_rest(map)),
+            Effect::from(OpacityLayer::new(0.5)),
+            Effect::from(ClipRectLayer::new(clip, Clip::AntiAlias)),
+        ];
+        let mut opacity = None;
+        for (ordinal, effect) in (0..).zip(effects) {
+            let at = content.push_effect(effect, RenderId::new(1), ordinal);
+            if ordinal == 1 {
+                opacity = Some(at);
+            }
+        }
+        content.chunk(chunk(2, version, ink));
+        for _ in 0..3 {
+            content.pop_effect();
+        }
+        let content = Arc::new(content.finish());
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: Arc::clone(&content),
+        });
+        owner.apply(SURFACE).expect("a clip under a turn");
+
+        let opacity = opacity.expect("the layer over the clip");
+        let mut writer = owner.writer();
+        let faded = writer
+            .with_effects(&content, [(opacity, Effect::from(OpacityLayer::new(0.9)))])
+            .expect("an update of the opacity");
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: faded,
+        });
+        owner.apply(SURFACE).expect("the layer fades");
+        let damage = shown(owner.patch_damage());
+        assert!(covered(&damage, pixel), "{name}: {damage:?}");
+    }
 }
 
 /// A follower over an anti-aliased clip over a box, its leader under a
@@ -2333,10 +2628,11 @@ pub(crate) fn a_follower_over_a_content_clip_takes_the_scale_it_resolves_to() {
         .apply(SURFACE)
         .expect("a follower of a leader under a scale");
     assert!(
-        owner
-            .current()
-            .subtree_cull(Rect::from_ltrb(89.0, 4.0, 90.0, 28.0))
-            .meets(follower),
+        subtree_meets(
+            owner.current(),
+            Rect::from_ltrb(89.0, 4.0, 90.0, 28.0),
+            follower
+        ),
         "a cull of the shared pixel keeps the follower's node"
     );
 
@@ -2400,10 +2696,11 @@ pub(crate) fn a_child_under_a_content_clip_grows_its_parent_by_the_pixel_it_shar
     writer.push(publish(child, content));
     owner.apply(SURFACE).expect("the child repaints");
     assert!(
-        owner
-            .current()
-            .subtree_cull(Rect::from_ltrb(89.0, 4.0, 90.0, 28.0))
-            .meets(holder),
+        subtree_meets(
+            owner.current(),
+            Rect::from_ltrb(89.0, 4.0, 90.0, 28.0),
+            holder
+        ),
         "a cull of the shared pixel keeps the holder"
     );
 }
@@ -2583,258 +2880,164 @@ pub(crate) fn a_repaint_in_a_scrolled_viewport_damages_only_what_it_shows() {
     }
 }
 
-pub(crate) fn an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares() {
-    // The known gap of docs/gaps.md "A clip in a node's own content under an
-    // ancestor's scale below 1": the holder's bound is kept in its own space,
-    // where the scale above it is not known, so a box 1.1 short of the clip
-    // there is cut away although the surface shows it in the clip's edge
-    // pixel, by the cull and by the damage of a move. This test pins the
-    // misses; it flips when the gap closes.
-    let mut owner = SceneOwner::new();
-    let mut writer = owner.writer();
-    let root = writer.current().root();
-    let holder = writer.mint_node();
-    let version = writer.next_content_version().expect("a version");
-    let mut content = BoundaryContent::builder();
-    content.push_effect(
-        Effect::from(ClipRectLayer::new(
-            Rect::from_ltrb(179.2, 0.0, 256.0, 80.0),
-            Clip::AntiAlias,
-        )),
-        RenderId::new(1),
-        0,
-    );
-    content.chunk(chunk(2, version, Rect::from_ltrb(140.0, 8.0, 178.1, 56.0)));
-    content.pop_effect();
-    writer.push(publish(holder, content.finish()));
-    let mut top = BoundaryContent::builder();
-    top.push_effect(
-        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0))),
-        RenderId::new(3),
-        0,
-    );
-    top.slot(holder);
-    top.pop_effect();
-    writer.push(publish(root, top.finish()));
-    writer.push(place(holder, 0.0, 0.0));
-    owner.apply(SURFACE).expect("a clipped box under a scale");
-    assert!(
-        !owner
-            .current()
-            .subtree_cull(Rect::from_ltrb(89.0, 4.0, 90.0, 28.0))
-            .meets(holder),
-        "the known gap: a cull of the shared pixel drops the holder"
-    );
-    // A placement reads the same stored bound: moving the holder damages
-    // neither the pixel it leaves nor the one it comes to.
-    let mut writer = owner.writer();
-    writer.push(place(holder, 0.0, 100.0));
-    owner.apply(SURFACE).expect("the holder moves");
-    assert!(
-        shown(owner.patch_damage()).is_empty(),
-        "the known gap: the move damages nothing"
-    );
-}
-
-/// The rects of `damage`, none when the patch changed nothing.
-fn shown(damage: DamageRegion) -> Vec<DamageRect> {
-    match damage {
-        DamageRegion::Unchanged => Vec::new(),
-        other => rects(other),
-    }
-}
-
-/// A random root content of up to a few hundred entries: chunks at random
-/// rects, runs of them under a transform, a clip or a blur, and child
-/// boundaries between them, so the blocks a cull skips by span every kind of
-/// entry and parent.
-fn long_content(rng: &mut Rng) -> SceneOwner {
-    let mut owner = SceneOwner::new();
-    let mut writer = owner.writer();
-    let root = writer.current().root();
-    let version = writer.next_content_version().expect("a version");
-    let mut content = BoundaryContent::builder();
-    let mut open = 0_u32;
-    let mut ordinal = 0_u32;
-    let mut children = Vec::new();
-    for index in 0..(16 + rng.below(600)) {
-        let owner_id = u32::try_from(index).expect("a small index") + 2;
-        match rng.below(40) {
-            0 if open < 3 => {
-                let layer = match rng.below(3) {
-                    0 => Effect::from(TransformLayer::at_rest(
-                        Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0)
-                            * Matrix4::rotation_z(rng.coord(100) / 100.0),
-                    )),
-                    1 => Effect::from(ClipRectLayer::new(rng.rect(), Clip::HardEdge)),
-                    _ => Effect::from(ImageFilterLayer::new(ImageFilter::blur(1.0 + rng.coord(8)))),
-                };
-                content.push_effect(layer, RenderId::new(1), ordinal);
-                ordinal += 1;
-                open += 1;
-            }
-            1 if open > 0 => {
-                content.pop_effect();
-                open -= 1;
-            }
-            2 => {
-                let child = writer.mint_node();
-                let mut own = BoundaryContent::builder();
-                own.chunk(chunk(owner_id, version, rng.rect()));
-                children.push((child, own.finish()));
-                content.slot(child);
-            }
-            _ => {
-                content.chunk(chunk(owner_id, version, rng.rect()));
-            }
-        }
-    }
-    for (child, own) in children {
-        writer.push(publish(child, own));
-        writer.push(place(child, rng.coord(100), rng.coord(100)));
-    }
-    writer.push(publish(root, content.finish()));
-    owner.apply(SURFACE).expect("a long content applies");
-    owner
-}
-
-/// A cull skips a run of chunks, a block of them at a time, only where it
-/// would skip each chunk of the run alone, and only chunks under the parent
-/// of the first, so a walk that steps over the run opens and closes no
-/// effect it would have met (ADR-0304 §9); a long run, under the boundary
-/// itself or under one effect, takes a test per block rather than per chunk.
-/// A content's command count is the sum of its chunks'.
-pub(crate) fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
-    let (mut runs, mut blocks) = (0_usize, 0_usize);
-    for case in 0..300_u64 {
-        let seed = 0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0x2545_F491_4F6C_DD1D);
-        let mut rng = Rng(seed);
-        let owner = long_content(&mut rng);
-        let version = owner.current();
-        let root = version.root();
-        let content = version.node(root).expect("the root").content();
-        let entries = content.entries();
-        let summed: u64 = entries
-            .iter()
-            .map(|entry| match entry {
-                Entry::Chunk { chunk, .. } => chunk.commands().len() as u64,
-                Entry::Effect { .. } | Entry::Slot { .. } => 0,
-            })
-            .sum();
-        assert_eq!(content.commands(), summed, "case {case}: the command count");
-        let rect = rng.rect();
-        let at = |position: usize| EntryAddress {
-            node: root,
-            entry: EntryIndex::try_from(position).expect("a small content"),
-        };
-        let mut cull = version.subtree_cull(rect);
-        let mut position = 0;
-        while let Some(entry) = entries.get(position) {
-            let Entry::Chunk { parent, .. } = entry else {
-                assert_eq!(cull.chunks_missed(at(position)), 0, "case {case}: no chunk");
-                position += 1;
-                continue;
-            };
-            let missed = cull.chunks_missed(at(position));
-            let meets = chunk_meets(version, rect, at(position));
-            assert_eq!(
-                missed == 0,
-                meets,
-                "case {case} (seed {seed:#x}): the chunk at {position} skipped as it meets"
-            );
-            for (skipped, entry) in entries.iter().enumerate().skip(position).take(missed) {
-                assert!(
-                    matches!(entry, Entry::Chunk { parent: under, .. } if under == parent),
-                    "case {case} (seed {seed:#x}): the run from {position} takes {skipped}, \
-                     no chunk under its parent"
-                );
-                assert!(
-                    !chunk_meets(version, rect, at(skipped)),
-                    "case {case} (seed {seed:#x}): the run from {position} skips {skipped}, \
-                     which meets {rect:?}"
-                );
-            }
-            runs += usize::from(missed > 1);
-            blocks += usize::from(missed >= 16);
-            position += missed.max(1);
-        }
-    }
-    assert!(
-        runs > 0 && blocks > 0,
-        "no cull skipped a run, or none a block: {runs} runs, {blocks} blocks"
-    );
-
-    // A long run under the boundary itself, and one under an effect, is
-    // skipped a block at a time: the cull tests far fewer reaches than the
-    // chunks it skips, and the chunk the run stops at, found to meet, is
-    // answered again without a test.
-    for under_effect in [false, true] {
-        let side = 64_usize;
-        let offset = if under_effect { 10.0 } else { 0.0 };
+/// A scale below 1 above a node makes a device pixel wider than a unit of the node's space, so
+/// a box several units short of the clip in the node's own content may share a pixel with it.
+/// The bound the node stores does not know that scale: a cull of the pixel keeps the node all
+/// the same, and a move of it damages the pixel it leaves and the one it comes to.
+///
+/// Fails against a stored bound that takes a device pixel as no wider than a unit.
+pub(crate) fn an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares() {
+    for scale in [0.5, 0.25, 0.1] {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let root = writer.current().root();
+        let holder = writer.mint_node();
         let version = writer.next_content_version().expect("a version");
+        // On the surface the box ends at 89.05 and the clip starts at 89.6.
+        let device = |l: f64, t: f64, r: f64, b: f64| {
+            Rect::from_ltrb(l / scale, t / scale, r / scale, b / scale)
+        };
         let mut content = BoundaryContent::builder();
-        if under_effect {
-            content.push_effect(
-                Effect::from(TransformLayer::at_rest(Matrix4::translation(
-                    offset, offset, 0.0,
-                ))),
-                RenderId::new(1),
-                0,
+        content.push_effect(
+            Effect::from(ClipRectLayer::new(
+                device(89.6, 0.0, 128.0, 40.0),
+                Clip::AntiAlias,
+            )),
+            RenderId::new(1),
+            0,
+        );
+        content.chunk(chunk(2, version, device(70.0, 4.0, 89.05, 28.0)));
+        content.pop_effect();
+        writer.push(publish(holder, content.finish()));
+        let mut top = BoundaryContent::builder();
+        top.push_effect(
+            Effect::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
+            RenderId::new(3),
+            0,
+        );
+        top.slot(holder);
+        top.pop_effect();
+        writer.push(publish(root, top.finish()));
+        writer.push(place(holder, 0.0, 0.0));
+        owner.apply(SURFACE).expect("a clipped box under a scale");
+        let shared = Rect::from_ltrb(89.0, 4.0, 90.0, 28.0);
+        assert!(
+            subtree_meets(owner.current(), shared, holder),
+            "a cull of the shared pixel keeps the holder under {scale}"
+        );
+        owner.writer().push(place(holder, 0.0, 100.0 / scale));
+        owner.apply(SURFACE).expect("the holder moves");
+        let damage = shown(owner.patch_damage());
+        for pixel in [
+            covering(89.0, 4.0, 90.0, 28.0),
+            covering(89.0, 104.0, 90.0, 128.0),
+        ] {
+            assert!(
+                covered(&damage, pixel),
+                "under {scale} the move damages {pixel:?}: {damage:?}"
             );
         }
-        for index in 0..side * side {
-            let (column, row) = ((index % side) as f64, (index / side) as f64);
-            let owner_id = u32::try_from(index).expect("a small index") + 2;
-            content.chunk(chunk(
-                owner_id,
-                version,
-                Rect::from_xywh(4.0 * column, 4.0 * row, 2.0, 2.0),
-            ));
-        }
-        if under_effect {
-            content.pop_effect();
-        }
-        writer.push(publish(root, content.finish()));
-        owner.apply(SURFACE).expect("a grid applies");
-        let version = owner.current();
-        let first = usize::from(under_effect);
-        let last = first + side * side - 1;
-        let at = |position: usize| EntryAddress {
-            node: version.root(),
-            entry: EntryIndex::try_from(position).expect("a small content"),
+    }
+}
+
+/// The renderer blurs a shadow as wide along both axes of the surface as the transform stretches
+/// the longer one. Under a transform that squeezes one axis the shadow reaches past its box
+/// along that axis by as much as along the other, and a repaint, a move and a cull take it so,
+/// whether the transform stands in the content of the shadow or above its boundary, and through
+/// a clip between the two.
+///
+/// Fails against bounds grown by the blur in the shadow's own space and mapped after.
+pub(crate) fn a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both() {
+    let blurred = |version: ContentVersion| {
+        let mut canvas = Canvas::new();
+        let blur = MaskFilter::blur(BlurStyle::Normal, 5.0).expect("a positive sigma");
+        let paint = Paint::fill(Color::RED).with_mask_filter(blur);
+        canvas.draw_rect(Rect::from_ltrb(100.0, 1000.0, 200.0, 2000.0), &paint);
+        Arc::new(Chunk::new(RenderId::new(2), 0, version, canvas.finish()))
+    };
+    let squeezed = || Effect::from(TransformLayer::at_rest(Matrix4::scaling(1.0, 0.1, 1.0)));
+    let clip = || {
+        Effect::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
+            0.0, 0.0, 800.0, 9000.0,
+        )))
+    };
+    // The box shows from 100 to 200 on the surface, and the blur ten pixels above and below it.
+    let above = Rect::from_ltrb(140.0, 90.0, 150.0, 91.0);
+    let below = Rect::from_ltrb(140.0, 209.0, 150.0, 210.0);
+    for (named, around, inside) in [
+        ("over its boundary", vec![squeezed()], vec![]),
+        ("in its content", vec![], vec![squeezed()]),
+        ("over a clip of its content", vec![squeezed()], vec![clip()]),
+    ] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let holder = writer.mint_node();
+        let under = |effects: &[Effect], fill: &dyn Fn(&mut flui_layer::ContentBuilder)| {
+            let mut content = BoundaryContent::builder();
+            for (at, effect) in effects.iter().enumerate() {
+                content.push_effect(effect.clone(), RenderId::new(3 + at), 0);
+            }
+            fill(&mut content);
+            for _ in effects {
+                content.pop_effect();
+            }
+            content.finish()
         };
-        // Over the last square alone, where the effect moves it.
-        let corner = 4.0 * (side - 1) as f64 + offset;
-        let rect = Rect::from_xywh(corner + 0.5, corner + 0.5, 1.0, 1.0);
-        assert!(
-            chunk_meets(version, rect, at(last)),
-            "under {under_effect}: the last square"
-        );
-        let mut cull = version.subtree_cull(rect);
-        let missed = cull.chunks_missed(at(first));
-        let tested = cull.reaches_tested();
-        assert_eq!(
-            missed,
-            last - first,
-            "under {under_effect}: every square but the last"
-        );
-        assert!(
-            tested * 8 < u64::try_from(missed).expect("a small run"),
-            "under {under_effect}: skipping {missed} squares tested {tested} reaches"
-        );
-        assert_eq!(
-            cull.chunks_missed(at(last)),
-            0,
-            "under {under_effect}: the last meets"
-        );
-        assert_eq!(
-            cull.reaches_tested(),
-            tested,
-            "under {under_effect}: the chunk the run stopped at is not tested again"
-        );
+        let shadow = |version: ContentVersion| {
+            under(&inside, &|content| {
+                content.chunk(blurred(version));
+            })
+        };
+        let version = writer.next_content_version().expect("a version");
+        writer.push(publish(holder, shadow(version)));
+        writer.push(publish(
+            root,
+            under(&around, &|content| {
+                content.slot(holder);
+            }),
+        ));
+        writer.push(place(holder, 0.0, 0.0));
+        owner.apply(SURFACE).expect("a shadow under a squeeze");
+        let entry = inside.len();
+        for pixel in [above, below] {
+            let version = owner.current();
+            assert!(
+                subtree_meets(version, pixel, holder),
+                "{named}: a cull of {pixel:?} keeps the boundary"
+            );
+            assert_eq!(
+                version.subtree_cull(pixel).missed(address(holder, entry)),
+                0,
+                "{named}: a cull of {pixel:?} keeps the shadow"
+            );
+        }
+        let version = owner.writer().next_content_version().expect("a version");
+        owner.writer().push(publish(holder, shadow(version)));
+        owner.apply(SURFACE).expect("the shadow repaints");
+        let repainted = shown(owner.patch_damage());
+        owner.writer().push(place(holder, 300.0, 0.0));
+        owner.apply(SURFACE).expect("the shadow moves");
+        let moved = shown(owner.patch_damage());
+        for (how, damage) in [("a repaint", repainted), ("a move", moved)] {
+            for pixel in [above, below] {
+                let pixel = DamageRect::try_covering(pixel, SURFACE.size)
+                    .expect("finite")
+                    .expect("on the surface");
+                assert!(
+                    covered(&damage, pixel),
+                    "{named}: {how} damages {pixel:?}: {damage:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The rects of `damage`, none when the patch changed nothing.
+pub(crate) fn shown(damage: DamageRegion) -> Vec<DamageRect> {
+    match damage {
+        DamageRegion::Unchanged => Vec::new(),
+        other => rects(other),
     }
 }
 
@@ -2850,42 +3053,48 @@ fn under_transform(layer: TransformLayer, chunk: &Arc<Chunk>) -> BoundaryContent
 
 /// A patch that changes only a transform's motion is one damage: the scope's
 /// footprint with the pixel a moving translation carries, whichever way the
-/// motion flips (ADR-0425 §3, §7).
+/// motion flips (ADR-0425 §3, §7). A matrix whose depth or common scale does
+/// not reach the plane is a translation there too, and is carried as one.
 pub(crate) fn a_motion_flip_damages_the_scope_once() {
-    let mut owner = SceneOwner::new();
-    let mut writer = owner.writer();
-    let root = writer.current().root();
-    let version = writer.next_content_version().expect("a version");
-    let boxed = chunk(2, version, Rect::from_xywh(0.0, 0.0, 40.0, 20.0));
-    let matrix = Matrix4::translation(10.25, 20.5, 0.0);
-    writer.push(publish(
-        root,
-        under_transform(TransformLayer::at_rest(matrix), &boxed),
-    ));
-    owner
-        .apply(SURFACE)
-        .expect("a box under a settled translation");
+    let mut doubled = Matrix4::translation(10.25, 20.5, 0.0);
+    for entry in &mut doubled.m {
+        *entry *= 2.0;
+    }
+    for (name, matrix) in [
+        ("in the plane", Matrix4::translation(10.25, 20.5, 0.0)),
+        ("out of the plane", Matrix4::translation(10.25, 20.5, 5.0)),
+        ("under a common scale", doubled),
+    ] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let version = writer.next_content_version().expect("a version");
+        let boxed = chunk(2, version, Rect::from_xywh(0.0, 0.0, 40.0, 20.0));
+        writer.push(publish(
+            root,
+            under_transform(TransformLayer::at_rest(matrix), &boxed),
+        ));
+        owner
+            .apply(SURFACE)
+            .expect("a box under a settled translation");
 
-    // The box lands on [10.25, 20.5, 50.25, 40.5]; moving, a pixel more on
-    // every side, which covers where it was at rest.
-    let carried = vec![covering(9.25, 19.5, 51.25, 41.5)];
-    let mut writer = owner.writer();
-    writer.push(publish(
-        root,
-        under_transform(TransformLayer::moving(matrix), &boxed),
-    ));
-    owner
-        .apply(SURFACE)
-        .expect("the translation starts to move");
-    assert_eq!(rects(owner.patch_damage()), carried, "the flip to moving");
-
-    let mut writer = owner.writer();
-    writer.push(publish(
-        root,
-        under_transform(TransformLayer::at_rest(matrix), &boxed),
-    ));
-    owner.apply(SURFACE).expect("the translation comes to rest");
-    assert_eq!(rects(owner.patch_damage()), carried, "the flip to rest");
+        // The box lands on [10.25, 20.5, 50.25, 40.5]; moving, a pixel more on
+        // every side, which covers where it was at rest.
+        let carried = vec![covering(9.25, 19.5, 51.25, 41.5)];
+        for (flip, layer) in [
+            ("to moving", TransformLayer::moving(matrix)),
+            ("to rest", TransformLayer::at_rest(matrix)),
+        ] {
+            let mut writer = owner.writer();
+            writer.push(publish(root, under_transform(layer, &boxed)));
+            owner.apply(SURFACE).expect("the motion flips");
+            assert_eq!(
+                rects(owner.patch_damage()),
+                carried,
+                "a translation {name}, {flip}"
+            );
+        }
+    }
 }
 
 /// Under a moving translation every footprint the scene maps out grows by the
@@ -2953,10 +3162,11 @@ pub(crate) fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
     // The child's box lands on [110.25, 30.5, 120.25, 40.5], covered by
     // [110, 30, 121, 41]; the carried pixel reaches column 109.
     assert!(
-        owner
-            .current()
-            .subtree_cull(Rect::from_ltrb(109.0, 35.0, 110.0, 36.0))
-            .meets(child),
+        subtree_meets(
+            owner.current(),
+            Rect::from_ltrb(109.0, 35.0, 110.0, 36.0),
+            child
+        ),
         "the cull keeps the child for the carried pixel"
     );
 
@@ -3092,12 +3302,14 @@ pub(crate) fn warm_layer_differ_over_200_boundaries_allocates_zero_heap() {
         );
         let filtered = tree.push_child(
             clipped,
-            LayerNode::new(Layer::from(ImageFilterLayer::new(ImageFilter::blur(2.0)))),
+            LayerNode::new(Layer::from(ImageFilterLayer::new(ImageFilter::blur(
+                FilterLength::new(2.0),
+            )))),
         );
         let _backdrop = tree.push_child(
             filtered,
             LayerNode::new(Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(1.5),
+                ImageFilter::blur(FilterLength::new(1.5)),
                 BlendMode::SrcOver,
                 Rect::from_xywh(0.0, 0.0, 120.0, 120.0),
             ))),

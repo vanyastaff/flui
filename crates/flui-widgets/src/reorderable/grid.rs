@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use flui_animation::Animation;
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
 use flui_rendering::delegates::SliverGridDelegate;
 
@@ -55,6 +56,7 @@ use super::types::{Reorder, ReorderHandles, ReorderPreview, ReorderableItem};
 #[derive(Clone)]
 pub struct ReorderableGrid {
     config: Config,
+    site: CreationSite,
 }
 
 impl fmt::Debug for ReorderableGrid {
@@ -77,6 +79,7 @@ impl ReorderableGrid {
     /// each item in the app's model, `item` builds its tile, and `on_reorder`
     /// moves it there when the user moves the tile (see [`Reorder`] for what
     /// `to` counts).
+    #[track_caller]
     pub fn builder<K, V, R>(
         grid_delegate: impl SliverGridDelegate + 'static,
         item_count: usize,
@@ -94,6 +97,7 @@ impl ReorderableGrid {
         };
         Self {
             config: Config::new(layout, item_count, key, item, on_reorder),
+            site: CreationSite::here(),
         }
     }
 
@@ -132,6 +136,7 @@ impl ReorderableGrid {
     /// Called as a drag of a tile moves over the tiles: where a drop would
     /// put it now.
     #[must_use]
+    #[track_caller]
     pub fn on_reorder_preview<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ReorderPreview) -> R + 'static,
@@ -197,6 +202,10 @@ impl fmt::Debug for ReorderableGridState {
 impl View for ReorderableGrid {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

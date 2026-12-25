@@ -23,8 +23,8 @@
 
 use std::hash::Hash;
 
-use crate::record::recency::{EntryId, RecencyList};
 use crate::record::tallied_map::TalliedMap;
+use crate::resources::recency::{EntryId, RecencyList};
 
 /// The frames a chunk is drawn on under one key before its recording is
 /// captured: it records on each, and the last one captures.

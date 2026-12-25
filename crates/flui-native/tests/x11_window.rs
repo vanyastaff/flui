@@ -25,6 +25,19 @@ mod x11_input;
 // The X11 host's window against the backend conformance table, through XTest.
 #[cfg(target_os = "linux")]
 mod x11_backend_conformance;
+// When the server shows a window's frame, with a stand-in GPU driver.
+#[cfg(target_os = "linux")]
+mod x11_presented;
+// A window carried from one run to the next.
+#[cfg(target_os = "linux")]
+#[path = "support/desktop_session.rs"]
+mod desktop_session;
+#[cfg(target_os = "linux")]
+#[path = "support/placement.rs"]
+mod placement;
+#[cfg(target_os = "linux")]
+#[path = "support/private_bus.rs"]
+mod private_bus;
 // The native recordings an input session captured are held against.
 #[cfg(all(target_os = "linux", debug_assertions, feature = "native-capture"))]
 mod native_recording;
@@ -39,17 +52,21 @@ mod cases {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
+    use crate::desktop_session::SessionSaver;
+    use crate::private_bus::PrivateBus;
     use flui_foundation::geometry::{Size, WindowMetrics};
     use flui_native::testing::app::{AppCall, AppLog, with_log};
     use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::x11::run_for;
     use flui_native::{
-        AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _,
+        AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _, WhenRunning,
         WindowRequest, X11Platform,
     };
+    use flui_platform::capability::{ForwardToken, WayBack};
     use flui_platform::{
-        CloseDecision, CursorGrab, PlatformWindow, WindowCommand, WindowHandler, WindowMode,
-        WindowOptions, WindowPlacement, WindowReveal,
+        Attention, CloseDecision, CursorGrab, IconImage, NormalGeometry, PlatformWindow,
+        WindowCommand, WindowHandler, WindowIcon, WindowMode, WindowOptions, WindowPlacement,
+        WindowReveal,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_conformance::{self, Readback, WindowFixture};
@@ -66,6 +83,8 @@ mod cases {
     use x11rb::rust_connection::RustConnection;
     use x11rb::wrapper::ConnectionExt as _;
 
+    use super::placement::{self, Place};
+
     const CASES: &[(&str, fn())] = &[
         (
             "the_host_runs_its_io_on_the_runtime_it_is_handed",
@@ -74,6 +93,22 @@ mod cases {
         (
             "a_window_carries_the_application_id_it_was_started_with",
             a_window_carries_the_application_id_it_was_started_with,
+        ),
+        (
+            "a_window_carries_its_icon_at_a_themes_sizes",
+            a_window_carries_its_icon_at_a_themes_sizes,
+        ),
+        (
+            "a_window_asks_for_attention_until_it_has_the_focus",
+            a_window_asks_for_attention_until_it_has_the_focus,
+        ),
+        (
+            "a_window_keeps_the_servers_screen_saver_off",
+            a_window_keeps_the_servers_screen_saver_off,
+        ),
+        (
+            "a_window_keeps_the_desktops_session_from_idling",
+            a_window_keeps_the_desktops_session_from_idling,
         ),
         (
             "a_decorated_window_is_placed_and_measured_by_its_frame",
@@ -87,6 +122,18 @@ mod cases {
         (
             "a_window_opened_in_a_mode_is_mapped_in_it",
             a_window_opened_in_a_mode_is_mapped_in_it,
+        ),
+        (
+            "a_window_opens_where_the_last_run_left_it",
+            a_window_opens_where_the_last_run_left_it,
+        ),
+        (
+            "a_window_returns_to_the_size_and_the_place_it_was_last_asked_for",
+            a_window_returns_to_the_size_and_the_place_it_was_last_asked_for,
+        ),
+        (
+            "a_window_opened_maximized_with_no_place_is_remembered",
+            a_window_opened_maximized_with_no_place_is_remembered,
         ),
         (
             "the_window_managers_close_asks_the_handler",
@@ -149,8 +196,16 @@ mod cases {
             a_later_launch_while_no_window_is_shown_asks_to_reopen,
         ),
         (
+            "a_launch_told_to_run_beside_leaves_the_running_one_alone",
+            a_launch_told_to_run_beside_leaves_the_running_one_alone,
+        ),
+        (
             "the_window_reopened_for_a_later_launch_comes_forward",
             the_window_reopened_for_a_later_launch_comes_forward,
+        ),
+        (
+            "a_window_activated_for_a_choice_comes_forward_at_its_time",
+            a_window_activated_for_a_choice_comes_forward_at_its_time,
         ),
         (
             "a_window_outlives_a_window_manager_that_was_killed",
@@ -213,8 +268,8 @@ mod cases {
             a_synchronised_resize_is_answered_after_its_frame,
         ),
         (
-            "a_window_manager_that_paces_frames_sees_each_one_drawn",
-            a_window_manager_that_paces_frames_sees_each_one_drawn,
+            "the_extended_counter_tells_the_answer_alone",
+            the_extended_counter_tells_the_answer_alone,
         ),
         (
             "a_frame_handlers_panic_leaves_the_other_windows_their_frames",
@@ -244,6 +299,7 @@ mod cases {
             .iter()
             .chain(crate::x11_input::CASES)
             .chain(crate::x11_backend_conformance::CASES)
+            .chain(crate::x11_presented::CASES)
             .copied()
             .chain(recording_cases())
             .collect();
@@ -283,7 +339,7 @@ mod cases {
     /// is installed).
     struct Session {
         server: Child,
-        bus: Option<Child>,
+        _bus: Option<PrivateBus>,
     }
 
     impl Session {
@@ -304,44 +360,8 @@ mod cases {
             .expect("Xvfb starts (apt-get install xvfb)")
         }
 
-        /// A `dbus-daemon` that activates no service, so the session's own
-        /// services (a portal, the accessibility bus) stay out of the cases,
-        /// and its address.
-        fn bus() -> Option<(Child, String)> {
-            let config = std::env::temp_dir()
-                .join(format!("flui-x11-window-bus-{}.conf", std::process::id()));
-            std::fs::write(
-                &config,
-                "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>\
-                 <auth>EXTERNAL</auth><policy context=\"default\">\
-                 <allow send_destination=\"*\" eavesdrop=\"true\"/>\
-                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
-            )
-            .ok()?;
-            let mut daemon = Command::new("dbus-daemon")
-                .arg(format!("--config-file={}", config.display()))
-                .args(["--nofork", "--print-address"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok()?;
-            let mut address = String::new();
-            let read = std::io::BufRead::read_line(
-                &mut std::io::BufReader::new(daemon.stdout.take()?),
-                &mut address,
-            );
-            let _ = std::fs::remove_file(&config);
-            let address = address.trim().to_owned();
-            if read.is_err() || address.is_empty() {
-                let _ = daemon.kill();
-                let _ = daemon.wait();
-                return None;
-            }
-            Some((daemon, address))
-        }
-
         fn finish(server: Child, display: &str) -> Self {
-            let bus = Self::bus();
+            let bus = PrivateBus::start();
             #[expect(
                 unsafe_code,
                 reason = "the environment is set before any thread exists"
@@ -356,25 +376,20 @@ mod cases {
                 // be installed.
                 std::env::set_var("LC_CTYPE", "en_US.UTF-8");
                 match &bus {
-                    Some((_, address)) => std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address),
+                    Some(bus) => std::env::set_var("DBUS_SESSION_BUS_ADDRESS", bus.address()),
                     None => std::env::remove_var("DBUS_SESSION_BUS_ADDRESS"),
                 }
             }
             start_window_manager();
-            Self {
-                server,
-                bus: bus.map(|(daemon, _)| daemon),
-            }
+            Self { server, _bus: bus }
         }
     }
 
     impl Drop for Session {
         fn drop(&mut self) {
             kill_window_manager();
-            for child in std::iter::once(&mut self.server).chain(self.bus.as_mut()) {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            let _ = self.server.kill();
+            let _ = self.server.wait();
         }
     }
 
@@ -486,8 +501,37 @@ mod cases {
             .atom
     }
 
+    /// A connection that hears what clients ask of the window manager.
+    fn watch_root() -> RustConnection {
+        let (watcher, screen) = RustConnection::connect(None).expect("the X server answers");
+        watcher
+            .change_window_attributes(
+                watcher.setup().roots[screen].root,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
+            )
+            .expect("request")
+            .check()
+            .expect("the root's substructure notifies");
+        watcher
+    }
+
+    /// The messages of `kind` the window manager was sent since the last look.
+    fn asked_of_the_manager(
+        watcher: &RustConnection,
+        kind: u32,
+    ) -> impl Iterator<Item = ClientMessageEvent> {
+        std::iter::from_fn(|| watcher.poll_for_event().expect("the X server answers")).filter_map(
+            move |event| match event {
+                x11rb::protocol::Event::ClientMessage(message) if message.type_ == kind => {
+                    Some(message)
+                }
+                _ => None,
+            },
+        )
+    }
+
     /// The X id behind a window's surface target, as an embedder reads it.
-    fn xid_of(window: &dyn HostWindow) -> u32 {
+    pub(crate) fn xid_of(window: &dyn HostWindow) -> u32 {
         let target = window.surface_target();
         let handle = target.window_handle().expect("an open window has a handle");
         match handle.as_raw() {
@@ -796,6 +840,52 @@ mod cases {
             true
         }
 
+        /// Two frames a stand-in driver puts into a window of its own, which
+        /// is on the screen whatever the earlier checks did to the fixture's,
+        /// then the frame request that says when the server showed the second.
+        fn present_and_request_frame(&mut self) -> Option<flui_platform::FrameRequest> {
+            let handler = RecordingWindowHandler::new();
+            let window = self
+                .platform
+                .open_window(
+                    WindowOptions::default().title("presenting"),
+                    Rc::clone(&handler) as _,
+                )
+                .expect("an X11 window opens");
+            run_for(&self.platform, Duration::from_millis(200)).expect("the loop turns");
+            let driver = crate::x11_presented::StandInDriver::new(xid_of(window.as_ref()));
+            let target = window.surface_target();
+            for made in 0..2 {
+                target.pre_present_notify(
+                    Some(flui_testing::window_conformance::fixture_frame(made + 1)),
+                    flui_platform::SwapChainStatistics::Presents(made),
+                );
+                driver.present(u32::try_from(made + 1).expect("a small number"));
+            }
+            handler.take_calls();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut last = None;
+            while Instant::now() < deadline
+                && last
+                    .is_none_or(|request: flui_platform::FrameRequest| request.presented.is_none())
+            {
+                window.request_redraw();
+                run_for(&self.platform, Duration::from_millis(20)).expect("the loop turns");
+                last = handler
+                    .take_calls()
+                    .into_iter()
+                    .filter_map(|call| match call {
+                        HandlerCall::FrameRequested(request) => Some(request),
+                        _ => None,
+                    })
+                    .find(|request| request.presented.is_some())
+                    .or(last);
+            }
+            window.close_for_cleanup();
+            run_for(&self.platform, Duration::from_millis(100)).expect("the loop turns");
+            last
+        }
+
         /// An X11 window takes the chrome regions (ADR-0286 §10), as its input
         /// capabilities say.
         fn input_capabilities(&self) -> flui_platform::input::capabilities::InputCapabilities {
@@ -975,6 +1065,132 @@ mod cases {
         let mut request = PortalParentRequest::ask(window.as_ref());
         let parent = request.answer().expect("an X11 window answers at once");
         assert_eq!(parent.as_str(), format!("x11:{xid:x}"));
+    }
+
+    /// A window opens where the last run left it: at its size and place, in
+    /// its mode, and out of maximized to the rectangle it had before.
+    fn a_window_opens_where_the_last_run_left_it() {
+        for left_in in [
+            WindowMode::Normal,
+            WindowMode::Maximized,
+            WindowMode::Fullscreen,
+        ] {
+            let platform = X11Platform::try_new().expect("the X11 platform");
+            let options = placement::first_run(&platform);
+            let mut last = X11Fixture::open_on(platform, options, RecordingWindowHandler::new());
+            let was = Place::of(&last.platform, &last.window.state());
+            if left_in != WindowMode::Normal {
+                last.window
+                    .admit_and_apply(WindowCommand::SetMode(left_in))
+                    .expect("openbox takes every mode");
+                last.settle();
+            }
+            let left = last.window.state();
+            assert_eq!(left.mode, left_in);
+            let stored = placement::remember(&last.platform, &left);
+            drop(last);
+
+            let platform = X11Platform::try_new().expect("the X11 platform");
+            let options = placement::next_run(&platform, &stored);
+            let mut next = X11Fixture::open_on(platform, options, RecordingWindowHandler::new());
+            let state = next.window.state();
+            assert_eq!(state.mode, left_in, "opened in the mode it was left in");
+            if left_in != WindowMode::Normal {
+                Place::of(&next.platform, &state).assert_same(&was, "opened maximized");
+                next.window
+                    .admit_and_apply(WindowCommand::SetMode(WindowMode::Normal))
+                    .expect("openbox takes every mode");
+                next.settle();
+            }
+            let now = Place::of(&next.platform, &next.window.state());
+            now.assert_same(&was, "in normal mode");
+        }
+    }
+
+    /// A window resized, moved and maximized in one turn returns to the size
+    /// and the place it was asked for, though it never was read there: the
+    /// window manager answers after the last command. So does one resized
+    /// while it is iconic.
+    fn a_window_returns_to_the_size_and_the_place_it_was_last_asked_for() {
+        let mut fixture = X11Fixture::open("returns to what was asked");
+        let display = fixture
+            .window
+            .state()
+            .display
+            .expect("a window on a listed output names it");
+        let asked = |width: f64, height: f64| {
+            flui_platform::WindowExtent::try_new(Size::new(width, height)).expect("an extent")
+        };
+        let at = flui_platform::WindowPosition::try_new(
+            display,
+            flui_foundation::geometry::Point::new(140.0, 120.0),
+        )
+        .expect("a finite point");
+        let returns_to = |fixture: &X11Fixture| {
+            fixture
+                .window
+                .state()
+                .normal_geometry
+                .expect("a window away from normal mode returns somewhere")
+        };
+
+        for command in [
+            WindowCommand::SetSize(asked(520.0, 340.0)),
+            WindowCommand::SetPosition(at),
+            WindowCommand::SetMode(WindowMode::Maximized),
+        ] {
+            fixture
+                .window
+                .admit_and_apply(command)
+                .expect("openbox takes it");
+        }
+        fixture.settle();
+        assert_eq!(fixture.window.state().mode, WindowMode::Maximized);
+        let normal = returns_to(&fixture);
+        assert_eq!(normal.content_size(), asked(520.0, 340.0));
+        assert_eq!(normal.position(), Some(at));
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::SetMode(WindowMode::Normal))
+            .expect("openbox takes every mode");
+        fixture.settle();
+        let state = fixture.window.state();
+        assert_eq!(state.content_size, Size::new(520.0, 340.0));
+        assert_eq!(state.outer.position(), Some(at));
+
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::SetMode(WindowMode::Minimized))
+            .expect("openbox takes every mode");
+        fixture.settle();
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::SetSize(asked(360.0, 280.0)))
+            .expect("openbox takes a size of an iconic window");
+        fixture.settle();
+        assert_eq!(fixture.window.state().mode, WindowMode::Minimized);
+        assert_eq!(returns_to(&fixture).content_size(), asked(360.0, 280.0));
+    }
+
+    /// A window opened maximized with no place asked for has none to return
+    /// to, and is remembered all the same: on the display it covers.
+    fn a_window_opened_maximized_with_no_place_is_remembered() {
+        let platform = X11Platform::try_new().expect("the X11 platform");
+        let options = WindowOptions::default()
+            .size(flui_platform::WindowExtent::try_new(Size::new(420.0, 300.0)).expect("an extent"))
+            .mode(WindowMode::Maximized);
+        let fixture = X11Fixture::open_on(platform, options, RecordingWindowHandler::new());
+        let state = fixture.window.state();
+        assert_eq!(state.mode, WindowMode::Maximized);
+        let stored = placement::remember(&fixture.platform, &state);
+        let next = placement::next_run(&fixture.platform, &stored);
+        assert_eq!(next.mode, WindowMode::Maximized);
+        assert_eq!(next.size, Size::new(420.0, 300.0));
+        assert_eq!(
+            next.position.map(flui_platform::WindowPosition::display),
+            state.display,
+            "on the display the window covers"
+        );
     }
 
     /// A window opened maximized is mapped once `_NET_WM_STATE` holds the
@@ -1363,6 +1579,17 @@ mod cases {
             unmapped.iter().all(|request| !request.content_lost),
             "nothing is lost before the window is shown: {unmapped:?}"
         );
+        let map_state = server
+            .get_window_attributes(xid_of(window.as_ref()))
+            .expect("request")
+            .reply()
+            .expect("the window's attributes")
+            .map_state;
+        assert_eq!(
+            map_state,
+            MapState::UNMAPPED,
+            "nobody sees the window before its first frame"
+        );
 
         window.reveal_after_first_frame();
         let mut mapped = Vec::new();
@@ -1552,23 +1779,11 @@ mod cases {
             eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
             return;
         }
-        let watcher = RustConnection::connect(None)
-            .expect("the X server answers")
-            .0;
-        let root = watcher.setup().roots[0].root;
-        watcher
-            .change_window_attributes(
-                root,
-                &x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
-                    .event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
-            )
-            .expect("request")
-            .check()
-            .expect("the root's substructure notifies");
+        let watcher = watch_root();
         let active_window = atom(&watcher, "_NET_ACTIVE_WINDOW");
 
         let HostStart::Started(platform) = CurrentHost::X11
-            .start_single(NativeExecutor::own(), &app_id(APP_ID))
+            .start_single(NativeExecutor::own(), &app_id(APP_ID), WhenRunning::HandOn)
             .expect("the X11 platform")
         else {
             panic!("the first launch owns the application's name");
@@ -1597,7 +1812,11 @@ mod cases {
         log.bootstrap(move |owner| {
             quit_after(owner.proxy(), Duration::from_secs(10));
             std::thread::spawn(move || {
-                let started = CurrentHost::X11.start_single(NativeExecutor::own(), &app_id(APP_ID));
+                let started = CurrentHost::X11.start_single(
+                    NativeExecutor::own(),
+                    &app_id(APP_ID),
+                    WhenRunning::HandOn,
+                );
                 let _ = later.send(matches!(started, Ok(HostStart::Forwarded)));
             });
             Ok(())
@@ -1611,19 +1830,53 @@ mod cases {
             "the later launch forwards to the first and ends"
         );
         assert_eq!(log.count(AppCall::Reopen), 1, "{:?}", log.calls());
-        let mut activations = 0;
-        while let Some(event) = watcher.poll_for_event().expect("the X server answers") {
-            if let x11rb::protocol::Event::ClientMessage(message) = event
-                && message.type_ == active_window
-                && message.data.as_data32()[0] == SOURCE_APPLICATION
-            {
-                activations += 1;
-            }
-        }
+        let activations = asked_of_the_manager(&watcher, active_window)
+            .filter(|message| message.data.as_data32()[0] == SOURCE_APPLICATION)
+            .count();
         assert_eq!(
             activations, 1,
             "the reopened window is brought forward once, as it is mapped"
         );
+    }
+
+    /// A window activated, or shown again, as the user chose something beside the
+    /// clock comes forward at the time of that choice, once: a window manager that
+    /// prevents focus stealing compares it with the user's last input.
+    fn a_window_activated_for_a_choice_comes_forward_at_its_time() {
+        const CHOSEN: u32 = 123_456;
+        let watcher = watch_root();
+        let active_window = atom(&watcher, "_NET_ACTIVE_WINDOW");
+        let platform = CurrentHost::X11.start().expect("the X11 platform");
+        let held: Rc<RefCell<Option<Rc<dyn HostWindow>>>> = Rc::default();
+        let log = AppLog::new();
+        log.bootstrap(move |owner| {
+            quit_after(owner.proxy(), Duration::from_millis(500));
+            let window = owner
+                .open_window(WindowOptions::default(), RecordingWindowHandler::new())?
+                .try_ready()?;
+            let way_back = WayBack::default();
+            owner.keep_way_back(way_back.clone());
+            let until = web_time::Instant::now() + Duration::from_secs(10);
+            way_back.may_come_forward(ForwardToken::X11Time(CHOSEN), until);
+            for _ in 0..2 {
+                WindowCommand::Activate
+                    .admit_and_apply(&*window)
+                    .expect("an X11 window takes the focus");
+            }
+            way_back.may_come_forward(ForwardToken::X11Time(CHOSEN + 1), until);
+            for command in [WindowCommand::Hide, WindowCommand::Show] {
+                (command.admit_and_apply(&*window)).expect("an X11 window hides and shows");
+            }
+            *held.borrow_mut() = Some(window);
+            Ok(())
+        });
+        platform
+            .run(Rc::clone(&log) as Rc<dyn AppHandler>)
+            .expect("the loop runs");
+        let times: Vec<u32> = asked_of_the_manager(&watcher, active_window)
+            .map(|message| message.data.as_data32()[1])
+            .collect();
+        assert_eq!(times, [CHOSEN, x11rb::CURRENT_TIME, CHOSEN + 1]);
     }
 
     /// An application that keeps one instance and shows no window (it holds
@@ -1638,7 +1891,7 @@ mod cases {
             return;
         }
         let HostStart::Started(platform) = CurrentHost::X11
-            .start_single(NativeExecutor::own(), &app_id(APP_ID))
+            .start_single(NativeExecutor::own(), &app_id(APP_ID), WhenRunning::HandOn)
             .expect("the X11 platform")
         else {
             panic!("the first launch owns the application's name");
@@ -1667,7 +1920,11 @@ mod cases {
                 .try_ready()?;
             *window_slot.borrow_mut() = Some(window);
             std::thread::spawn(move || {
-                let started = CurrentHost::X11.start_single(NativeExecutor::own(), &app_id(APP_ID));
+                let started = CurrentHost::X11.start_single(
+                    NativeExecutor::own(),
+                    &app_id(APP_ID),
+                    WhenRunning::HandOn,
+                );
                 let _ = later.send(matches!(started, Ok(HostStart::Forwarded)));
             });
             Ok(())
@@ -1686,6 +1943,47 @@ mod cases {
             Some(true),
             "the hidden window stays hidden until the application shows it"
         );
+    }
+
+    /// A launch told to run beside the application's running instance starts its host and asks nothing of
+    /// that instance, which still takes the next person's launch.
+    fn a_launch_told_to_run_beside_leaves_the_running_one_alone() {
+        const APP_ID: &str = "org.flui.X11WindowCases.Beside";
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+            return;
+        }
+        let start =
+            |when| CurrentHost::X11.start_single(NativeExecutor::own(), &app_id(APP_ID), when);
+        // Alone, it holds the name as any other launch does.
+        let Ok(HostStart::Started(platform)) = start(WhenRunning::RunBeside) else {
+            panic!("the first launch starts");
+        };
+        let (later, came_to) = std::sync::mpsc::channel();
+        let log = AppLog::new();
+        log.react(|call, owner| {
+            if call == AppCall::Reopen {
+                let _ = owner.proxy().request_quit();
+            }
+        });
+        log.bootstrap(move |owner| {
+            quit_after(owner.proxy(), Duration::from_secs(10));
+            std::thread::spawn(move || {
+                let beside = matches!(start(WhenRunning::RunBeside), Ok(HostStart::Started(_)));
+                let handed_on = matches!(start(WhenRunning::HandOn), Ok(HostStart::Forwarded));
+                let _ = later.send((beside, handed_on));
+            });
+            Ok(())
+        });
+        platform
+            .run(Rc::clone(&log) as Rc<dyn AppHandler>)
+            .expect("the loop runs");
+        assert_eq!(
+            came_to.recv_timeout(Duration::from_secs(5)),
+            Ok((true, true)),
+            "one runs beside the first, and the next is handed on to it"
+        );
+        assert_eq!(log.count(AppCall::Reopen), 1, "{:?}", log.calls());
     }
 
     /// The loop ends when its last window closes and the application lets
@@ -1842,6 +2140,226 @@ mod cases {
     /// An application id parsed for the cases.
     fn app_id(id: &str) -> flui_foundation::AppId {
         flui_foundation::AppId::try_new(id).expect("a valid application id")
+    }
+
+    /// The pictures of `xid`'s `_NET_WM_ICON`, each as its side and its first
+    /// pixel: straight alpha, the alpha in the top byte.
+    fn icon_pictures(server: &RustConnection, xid: u32) -> Vec<(u32, u32)> {
+        let property = server
+            .get_property(
+                false,
+                xid,
+                atom(server, "_NET_WM_ICON"),
+                AtomEnum::CARDINAL,
+                0,
+                u32::MAX / 4,
+            )
+            .expect("request")
+            .reply()
+            .expect("the property");
+        let words: Vec<u32> = property.value32().map_or_default(Iterator::collect);
+        let mut rest = words.as_slice();
+        let mut pictures = Vec::new();
+        while let [width, height, pixels @ ..] = rest {
+            assert_eq!(width, height, "an icon's picture is a square");
+            let (picture, after) = pixels.split_at((width * height) as usize);
+            pictures.push((*width, picture[0]));
+            rest = after;
+        }
+        pictures
+    }
+
+    /// A window carries its icon at an icon theme's sizes from the moment a
+    /// window manager sees it, takes another one, and has none of its own once
+    /// told to show none, so its desktop entry's shows.
+    fn a_window_carries_its_icon_at_a_themes_sizes() {
+        const SIDES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
+        let picture = |pixel: [u8; 4]| {
+            WindowIcon::from(
+                IconImage::try_new(512, pixel.repeat(512 * 512)).expect("a square of pixels"),
+            )
+        };
+        let fixture = X11Fixture::open_with_options(
+            WindowOptions::default()
+                .title("an icon")
+                .icon(Some(picture([255, 0, 0, 128]))),
+            RecordingWindowHandler::new(),
+        );
+        let shown = || icon_pictures(&fixture.server, fixture.xid);
+        assert_eq!(shown(), SIDES.map(|side| (side, 0x80ff_0000)));
+        let change = |icon| {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::SetIcon(icon))
+                .expect("an X11 window takes an icon");
+            // The change is sent with the loop's turn, on the host's own
+            // connection.
+            run_for(&fixture.platform, Duration::from_millis(20)).expect("the loop turns");
+        };
+        change(Some(picture([0, 0, 255, 255])));
+        assert_eq!(shown(), SIDES.map(|side| (side, 0xff00_00ff)));
+
+        change(None);
+        // openbox writes a picture of its own, 48 pixels wide, on a window that
+        // has none.
+        let left = shown();
+        assert!(
+            left.is_empty() || left.iter().map(|(side, _)| *side).eq([48]),
+            "the window's own icon is gone: {left:?}"
+        );
+    }
+
+    /// A window without the focus is marked by its own hint (`WM_HINTS`,
+    /// `UrgencyHint`) and in the window manager's state, until it takes the
+    /// request back, has the focus or is hidden; one with the focus asks for
+    /// nothing. The window manager is asked for its mark by name, since openbox
+    /// makes it of the hint too, and a hidden window leaves it where the window
+    /// manager reads it as the window is shown.
+    ///
+    /// Red-check: write one of the two marks, leave the hint once the window
+    /// has the focus or is hidden, ask for the end of no mark but the window's
+    /// own, or leave the mark out as a hidden window is shown.
+    fn a_window_asks_for_attention_until_it_has_the_focus() {
+        const URGENCY: u32 = 1 << 8;
+        /// `_NET_WM_STATE`'s actions.
+        const REMOVE: u32 = 0;
+        const ADD: u32 = 1;
+        let mut fixture = X11Fixture::open("attention");
+        let watcher = watch_root();
+        let state = atom(&watcher, "_NET_WM_STATE");
+        let mark = atom(&watcher, "_NET_WM_STATE_DEMANDS_ATTENTION");
+        let marks = |fixture: &X11Fixture| {
+            let hints = fixture
+                .server
+                .get_property(
+                    false,
+                    fixture.xid,
+                    AtomEnum::WM_HINTS,
+                    AtomEnum::WM_HINTS,
+                    0,
+                    9,
+                )
+                .expect("request")
+                .reply()
+                .expect("the hints");
+            let flags = hints.value32().and_then(|mut words| words.next());
+            let state = atom_names(&fixture.server, fixture.xid, "_NET_WM_STATE");
+            (
+                flags.is_some_and(|flags| flags & URGENCY != 0),
+                state.contains(&"_NET_WM_STATE_DEMANDS_ATTENTION".to_owned()),
+            )
+        };
+        let ask = |fixture: &X11Fixture, command| {
+            fixture
+                .window
+                .admit_and_apply(command)
+                .expect("a window manager marks windows");
+        };
+        // What the window asked the window manager to do with its mark, since the last call.
+        let asked_for = || -> Vec<u32> {
+            asked_of_the_manager(&watcher, state)
+                .map(|message| message.data.as_data32())
+                .filter(|data| data[1] == mark)
+                .map(|data| data[0])
+                .collect()
+        };
+        turn_until(&fixture, "the window's focus", || {
+            fixture.window.state().focus.is_focused()
+        });
+        let until_seen = WindowCommand::RequestAttention(Some(Attention::UntilSeen));
+        ask(&fixture, until_seen.clone());
+        fixture.settle();
+        assert_eq!(marks(&fixture), (false, false), "the user is in it");
+        assert!(!asked_for().contains(&ADD), "the user is in it");
+
+        fixture.take_focus_away();
+        turn_until(&fixture, "the other window's focus", || {
+            !fixture.window.state().focus.is_focused()
+        });
+        for (command, marked, asked) in [
+            // The window manager may have marked it for a refused activation.
+            (
+                WindowCommand::RequestAttention(None),
+                (false, false),
+                REMOVE,
+            ),
+            (until_seen.clone(), (true, true), ADD),
+            (
+                WindowCommand::RequestAttention(None),
+                (false, false),
+                REMOVE,
+            ),
+            (until_seen.clone(), (true, true), ADD),
+            (WindowCommand::Activate, (false, false), REMOVE),
+        ] {
+            let what = format!("the marks after {command:?}");
+            ask(&fixture, command);
+            turn_until(&fixture, &what, || marks(&fixture) == marked);
+            assert_eq!(asked_for(), [asked], "{what}");
+        }
+
+        ask(&fixture, WindowCommand::Hide);
+        fixture.settle();
+        for (command, marked) in [
+            (until_seen.clone(), (true, true)),
+            (WindowCommand::RequestAttention(None), (false, false)),
+            (until_seen, (true, true)),
+            (WindowCommand::Hide, (false, false)),
+        ] {
+            let what = format!("the hidden window's marks after {command:?}");
+            ask(&fixture, command);
+            turn_until(&fixture, &what, || marks(&fixture) == marked);
+        }
+
+        // A window manager empties the state of a window it lets go of, and may do so after
+        // the window wrote its mark there.
+        ask(
+            &fixture,
+            WindowCommand::RequestAttention(Some(Attention::UntilSeen)),
+        );
+        turn_until(&fixture, "the hidden window's marks", || {
+            marks(&fixture) == (true, true)
+        });
+        (fixture.server.delete_property(fixture.xid, state))
+            .expect("request")
+            .check()
+            .expect("a state emptied");
+        watcher
+            .change_window_attributes(
+                fixture.xid,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+            )
+            .expect("request")
+            .check()
+            .expect("the window's property notifies");
+        ask(&fixture, WindowCommand::Show);
+        let mut marked_when_taken = None;
+        turn_until(&fixture, "the window manager to take the window", || {
+            while let Some(event) = watcher.poll_for_event().expect("the X server answers") {
+                let told = match event {
+                    x11rb::protocol::Event::PropertyNotify(written) if written.atom == state => {
+                        Some(true)
+                    }
+                    // openbox writes a state of its own once the window is in its frame.
+                    x11rb::protocol::Event::ReparentNotify(taken)
+                        if taken.window == fixture.xid && taken.parent != fixture.root() =>
+                    {
+                        Some(false)
+                    }
+                    _ => None,
+                };
+                marked_when_taken = marked_when_taken.or(told);
+            }
+            marked_when_taken.is_some()
+        });
+        assert_eq!(marked_when_taken, Some(true), "marked before it is mapped");
+        // openbox flashes the frame of a marked window on a timer of 600 ms, and loses it where
+        // the flash stops and starts again meanwhile (3.6.1, `frame_flash_start`): it would
+        // fire on the frame of a window closed by then.
+        turn_until(&fixture, "the shown window's focus", || {
+            fixture.window.state().focus.is_focused()
+        });
+        run_for(&fixture.platform, Duration::from_millis(700)).expect("the loop turns");
     }
 
     /// A window of a host started with an application id carries it as both
@@ -2505,7 +3023,9 @@ mod cases {
                 "{case} read {between:?} on the way: {modes:?}"
             );
             for state in &seen {
-                let returns = state.normal_geometry.unwrap_or(state.outer);
+                let returns = state
+                    .normal_geometry
+                    .map_or(state.outer, NormalGeometry::outer);
                 assert_eq!(returns, opened.outer, "{case}: {state:?}");
                 assert_eq!(placed(state), opened_place, "{case}: {state:?}");
             }
@@ -2532,6 +3052,11 @@ mod cases {
             .window
             .admit_and_apply(WindowCommand::SetMode(WindowMode::Fullscreen))
             .expect("openbox takes fullscreen");
+        // The window's request is on a connection of its own: were the pager's
+        // two sent before it was served, the server could serve them first.
+        until("the window manager to take fullscreen", || {
+            state_names(server, fixture.xid).contains(&"_NET_WM_STATE_FULLSCREEN".to_owned())
+        });
         // EWMH: action 1 adds, 0 removes; source 2 is a pager's request.
         for data in [[0, fullscreen, 0, 2, 0], [1, horizontal, vertical, 2, 0]] {
             server
@@ -2974,7 +3499,7 @@ mod cases {
 
     /// Send `xid` the window manager's `_NET_WM_SYNC_REQUEST` for `value`,
     /// waited for on the extended counter when `extended`.
-    fn send_sync_request(server: &RustConnection, xid: u32, value: i64, extended: bool) {
+    pub(crate) fn send_sync_request(server: &RustConnection, xid: u32, value: i64, extended: bool) {
         let bits = value.cast_unsigned();
         let low = u32::try_from(bits & 0xFFFF_FFFF).expect("a low half");
         let high = u32::try_from(bits >> 32).expect("a high half");
@@ -2997,11 +3522,130 @@ mod cases {
     }
 
     /// Turn the fixture's loop until `done` holds, bounded at 5 s.
-    fn turn_until(fixture: &X11Fixture, what: &str, mut done: impl FnMut() -> bool) {
+    pub(crate) fn turn_until(fixture: &X11Fixture, what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             run_for(&fixture.platform, Duration::from_millis(20)).expect("the loop turns");
+        }
+    }
+
+    /// The server's screen saver, set to a second, stays off while a window
+    /// keeps its screen on, comes on once the window lets it go, and does so
+    /// too when it closes without a word.
+    ///
+    /// Red-check: keep the saver suspended past the close; suspend nothing.
+    fn a_window_keeps_the_servers_screen_saver_off() {
+        use x11rb::protocol::screensaver::{ConnectionExt as _, State};
+        use x11rb::protocol::xproto::{Blanking, Exposures, ScreenSaver};
+
+        /// What the server came with, given back as the case ends or fails.
+        struct Saver<'a>(&'a RustConnection, i16);
+        impl Saver<'_> {
+            fn after(&self, seconds: i16) {
+                self.0
+                    .set_screen_saver(seconds, 0, Blanking::DEFAULT, Exposures::DEFAULT)
+                    .expect("request")
+                    .check()
+                    .expect("the server sets its saver");
+            }
+        }
+        impl Drop for Saver<'_> {
+            fn drop(&mut self) {
+                self.after(self.1);
+            }
+        }
+
+        let (server, screen) = RustConnection::connect(None).expect("the X server answers");
+        let root = server.setup().roots[screen].root;
+        let came_with = server
+            .get_screen_saver()
+            .expect("request")
+            .reply()
+            .expect("the saver's settings");
+        let saver = Saver(&server, i16::try_from(came_with.timeout).unwrap_or(0));
+        let is_on = || {
+            let info = server
+                .screensaver_query_info(root)
+                .expect("request")
+                .reply()
+                .expect("the saver's state");
+            info.state == u8::from(State::ON)
+        };
+        let user_comes_back = || {
+            server
+                .force_screen_saver(ScreenSaver::RESET)
+                .expect("request")
+                .check()
+                .expect("the saver is reset");
+        };
+        let keep = |fixture: &X11Fixture, on| {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::KeepScreenOn(on))
+                .expect("an X11 window keeps its screen on");
+        };
+
+        let film = X11Fixture::open("a film");
+        saver.after(1);
+        turn_until(&film, "the saver of a window that asks for nothing", is_on);
+
+        for closes in [false, true] {
+            keep(&film, true);
+            user_comes_back();
+            let deadline = Instant::now() + Duration::from_millis(2500);
+            while Instant::now() < deadline {
+                run_for(&film.platform, Duration::from_millis(20)).expect("the loop turns");
+                assert!(!is_on(), "the window keeps the screen on");
+            }
+            if closes {
+                film.window
+                    .admit_and_apply(WindowCommand::Close)
+                    .expect("the window closes");
+            } else {
+                keep(&film, false);
+            }
+            turn_until(&film, "the saver once the window let go", is_on);
+        }
+        user_comes_back();
+    }
+
+    /// The desktop, which dims and locks by a timer of its own beside the
+    /// server's saver, hears of a window that keeps its screen on, and of the
+    /// end of it, also by the window's close.
+    ///
+    /// Red-check: suspend the server's saver alone.
+    fn a_window_keeps_the_desktops_session_from_idling() {
+        let Some(session) = SessionSaver::serve() else {
+            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+            return;
+        };
+        let program = std::env::current_exe().expect("the test's executable");
+        let program = program
+            .file_stem()
+            .expect("a file's name")
+            .to_string_lossy();
+        let film = X11Fixture::open("a film");
+        let mut expected: Vec<String> = Vec::new();
+        for (command, said) in [
+            (
+                WindowCommand::KeepScreenOn(true),
+                format!("inhibit {program}"),
+            ),
+            (WindowCommand::KeepScreenOn(false), "uninhibit 1".to_owned()),
+            (
+                WindowCommand::KeepScreenOn(true),
+                format!("inhibit {program}"),
+            ),
+            (WindowCommand::Close, "uninhibit 3".to_owned()),
+        ] {
+            film.window
+                .admit_and_apply(command)
+                .expect("an X11 window keeps its screen on");
+            expected.push(said);
+            turn_until(&film, "the desktop's session to hear of it", || {
+                session.heard() == expected
+            });
         }
     }
 
@@ -3208,135 +3852,76 @@ mod cases {
         );
     }
 
-    /// `_NET_SUPPORTED` with `name` added beside what the window manager lists,
-    /// put back as it drops.
-    struct Listed<'a> {
-        fixture: &'a X11Fixture,
-        supported: Vec<u32>,
-    }
-
-    impl<'a> Listed<'a> {
-        fn add(fixture: &'a X11Fixture, name: &str) -> Self {
-            let server = &fixture.server;
-            let supported_atom = atom(server, "_NET_SUPPORTED");
-            let supported: Vec<u32> = server
-                .get_property(
-                    false,
-                    fixture.root(),
-                    supported_atom,
-                    AtomEnum::ATOM,
-                    0,
-                    1024,
-                )
-                .expect("request")
-                .reply()
-                .expect("the property")
-                .value32()
-                .map_or_default(Iterator::collect);
-            let mut listed = supported.clone();
-            listed.push(atom(server, name));
-            server
-                .change_property32(
-                    PropMode::REPLACE,
-                    fixture.root(),
-                    supported_atom,
-                    AtomEnum::ATOM,
-                    &listed,
-                )
-                .expect("request");
-            server.flush().expect("flush");
-            Self { fixture, supported }
-        }
-    }
-
-    impl Drop for Listed<'_> {
-        fn drop(&mut self) {
-            let server = &self.fixture.server;
-            let _ = server.change_property32(
-                PropMode::REPLACE,
-                self.fixture.root(),
-                atom(server, "_NET_SUPPORTED"),
-                AtomEnum::ATOM,
-                &self.supported,
-            );
-            let _ = server.flush();
-        }
-    }
-
-    /// Under a window manager that synchronises frames (it lists
-    /// `_NET_WM_FRAME_DRAWN`), a window's extended counter is odd while each
-    /// frame draws and even once it is drawn, also after a frame whose
-    /// handler panicked, which would otherwise leave the compositor showing
-    /// the window frozen; a request on the extended counter is answered
-    /// there, even and no lower than its value, and never on the basic one.
-    fn a_window_manager_that_paces_frames_sees_each_one_drawn() {
+    /// A window manager that waits on the extended counter may take any change of the
+    /// counter for its answer (xfwm4 does): the counter reads as it was while the frame at
+    /// the new size draws, and changes once, to an even value no lower than the request's.
+    /// The basic counter tells nothing of it. A frame whose handler panics leaves no request
+    /// waiting.
+    fn the_extended_counter_tells_the_answer_alone() {
         let handler = RecordingWindowHandler::new();
-        let fixture = X11Fixture::open_with("paced", Rc::clone(&handler));
+        let fixture = X11Fixture::open_with("extended", Rc::clone(&handler));
         let [basic, extended] = resize_counters(&fixture.server, fixture.xid);
         let reader = Rc::new(counter_reader());
-        let listed = Listed::add(&fixture, "_NET_WM_FRAME_DRAWN");
-        run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
+        // What each frame at the new size finds.
         let during = Rc::new(RefCell::new(Vec::new()));
-        let panic_next = Rc::new(std::cell::Cell::new(false));
         handler.react_to_frame({
             let (reader, during) = (Rc::clone(&reader), Rc::clone(&during));
-            let panic_next = Rc::clone(&panic_next);
+            let window = Rc::downgrade(&fixture.window);
             move |_| {
-                during.borrow_mut().push(counter_value(&reader, extended));
-                assert!(!panic_next.replace(false), "a frame's handler panics");
+                let width = window
+                    .upgrade()
+                    .map(|window| window.state().content_size.get().width);
+                if width == Some(470.0) {
+                    during.borrow_mut().push(counter_value(&reader, extended));
+                }
+                assert_ne!(width, Some(480.0), "a frame's handler panics");
             }
         });
-        let drawn = |above: i64| {
-            let value = counter_value(&reader, extended);
-            value > above && value % 2 == 0
+        let resize = |value: i64, width: u32| {
+            send_sync_request(&fixture.server, fixture.xid, value, true);
+            fixture
+                .server
+                .configure_window(fixture.xid, &ConfigureWindowAux::new().width(width))
+                .expect("request");
+            fixture.server.flush().expect("flush");
         };
+        resize(41, 470);
+        turn_until(&fixture, "the extended answer", || {
+            counter_value(&reader, extended) == 42
+        });
+        {
+            let during = during.borrow();
+            assert_eq!(during.first(), Some(&0), "told nothing yet: {during:?}");
+            assert!(
+                during.iter().all(|value| [0, 42].contains(value)),
+                "told once: {during:?}"
+            );
+        }
 
-        fixture.window.request_redraw();
-        turn_until(&fixture, "a frame drawn", || drawn(0));
-        assert!(
-            !during.borrow().is_empty() && during.borrow().iter().all(|value| value % 2 == 1),
-            "odd while each frame draws: {:?}",
-            during.borrow()
-        );
-
-        // A request on the extended counter, then the resize.
-        send_sync_request(&fixture.server, fixture.xid, 41, true);
-        fixture
-            .server
-            .configure_window(
-                fixture.xid,
-                &ConfigureWindowAux::new().width(480).height(340),
-            )
-            .expect("request");
-        fixture.server.flush().expect("flush");
-        turn_until(&fixture, "the extended answer", || drawn(40));
-        assert!(
-            during.borrow().iter().all(|value| value % 2 == 1),
-            "{:?}",
-            during.borrow()
-        );
-        assert_eq!(
-            counter_value(&reader, basic),
-            0,
-            "an extended request is not answered on the basic counter"
-        );
-
-        // A frame whose handler panics.
-        let before = counter_value(&reader, extended);
-        panic_next.set(true);
-        fixture.window.request_redraw();
+        resize(50, 480);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             turn_until(&fixture, "the panicking frame", || false);
         }))
         .expect_err("the handler's panic goes on");
-        assert_eq!(
-            flui_foundation::panic::payload_text(unwound.as_ref()),
-            Some("a frame's handler panics"),
-            "the handler's own panic, not a timeout"
+        let text = flui_foundation::panic::payload_text(unwound.as_ref()).unwrap_or_default();
+        assert!(
+            text.contains("a frame's handler panics"),
+            "not a timeout: {text}"
         );
-        assert!(drawn(before), "the panicking frame ended even");
-        drop(listed);
-        run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
+        // Another connection reads the counter, so the server may answer it
+        // before it takes the window's last request.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while counter_value(&reader, extended) != 50 {
+            assert!(Instant::now() < deadline, "the resize is answered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            counter_value(&reader, basic),
+            0,
+            "asked on the other counter"
+        );
+        // A later frame of that width would panic as the fixture closes.
+        handler.react_to_frame(|_| {});
     }
 
     /// Two windows of one platform whose frame handlers both panic in one

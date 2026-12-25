@@ -15,7 +15,7 @@ use flui_painting::pixels::compare_rgba8;
 use super::scene3d_readback::{
     front_orthographic, pixel_at, render_160x100, shaded_channel, unlit,
 };
-use crate::scene3d::sample_dfg;
+use crate::replay::scene3d::sample_dfg;
 
 /// The camera of `front_orthographic`, from which every view vector starts.
 const EYE: [f32; 3] = [0.0, 0.0, 2.0];
@@ -455,7 +455,7 @@ fn partial_metallic_direct_brdf_avoids_double_attenuation_and_srgb_target_linear
             )
             .expect("record sRGB Scene3d");
         }
-        let mut enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut enc = crate::device::encoder::FrameEncoder::new(&device, None);
         srgb_painter
             .render_to_texture(&srgb_target, &mut enc)
             .expect("render Scene3d on Rgba8UnormSrgb");

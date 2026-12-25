@@ -8,10 +8,16 @@
 
 pub use flui_app::DevReload;
 pub use flui_app::{
-    AppConfig, AppId, AppIdError, AppIdentity, BackendFailure, DiagnosticsProfile, EXIT_CODE_HUNG,
-    FontRegistrationError, FrameLatency, GpuBackend, PointerResampling, UnsupportedSystem,
+    AdapterKind, AppConfig, AppId, AppIdError, AppIdentity, BackendFailure, BackendRefusal,
+    DebugOverlays, DeviceReport, DiagnosticsProfile, EXIT_CODE_HUNG, FontRegistrationError,
+    FrameLatency, GpuBackend, LimitReduction, MAX_REGISTERED_PROGRAMS, PointerResampling,
+    PresentGrant, PresentedMode, ProgramDraws, ProgramUse, SwapMode, UnsupportedSystem,
     register_font,
 };
+
+// A window's icon out of an image or an `.ico` file (`AppConfig::icon`).
+#[cfg(feature = "images")]
+pub use flui_app::{WindowIconDecodeError, decode_window_icon};
 
 /// The entry macro's seam: `#[flui::main]` expands to calls into it.
 #[doc(hidden)]
@@ -33,8 +39,9 @@ pub use flui_app::{
 // A frame that fails, and the hooks around the application's lifecycle.
 pub use flui_app::{
     DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook, PanicText,
-    RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage, SegmentPhase,
+    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook,
+    PaintPanicSite, PanicText, RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage,
+    SegmentPhase,
 };
 
 // Closing windows and ending the application.
@@ -46,22 +53,16 @@ pub use flui_app::{
     PresentationCloseError, request_presentation_close, window_handle,
 };
 
-// Windows an application opens and controls while it runs.
-#[cfg(all(not(target_os = "ios"), feature = "unstable-windows"))]
-pub use flui_app::WindowPolicy;
+// The main window's handle and its requests while the application runs. A window beyond the
+// first is opened through `flui::view::Windows` (ADR-0446).
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-pub use flui_app::{AppControlError, AppHandle, AppWindowError, WindowRequest};
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32"),
-    feature = "unstable-windows"
-))]
-pub use flui_app::{open_secondary_window, open_window};
+pub use flui_app::{
+    AppControlError, AppHandle, AppWindowError, FragmentProgramError, WindowRequest,
+};
 
 // The input tap a development build installs through `AppConfig::input_tap`, and the rows it
 // receives.

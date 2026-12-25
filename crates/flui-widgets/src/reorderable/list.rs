@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use flui_animation::Animation;
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
 
 use flui_view::element::ElementKind;
@@ -43,6 +44,7 @@ use super::types::{Reorder, ReorderHandles, ReorderPreview, ReorderableItem};
 #[derive(Clone)]
 pub struct ReorderableList {
     config: Config,
+    site: CreationSite,
 }
 
 impl fmt::Debug for ReorderableList {
@@ -60,6 +62,7 @@ impl ReorderableList {
     /// A list of `item_count` rows: `key` names each item in the app's model,
     /// `item` builds its row, and `on_reorder` moves it there when the user
     /// moves the row (see [`Reorder`] for what `to` counts).
+    #[track_caller]
     pub fn builder<K, V, R>(
         item_count: usize,
         key: impl Fn(usize) -> K + 'static,
@@ -76,6 +79,7 @@ impl ReorderableList {
         };
         Self {
             config: Config::new(layout, item_count, key, item, on_reorder),
+            site: CreationSite::here(),
         }
     }
 
@@ -114,6 +118,7 @@ impl ReorderableList {
     /// Called as a drag of a row moves over the rows: where a drop would put
     /// it now.
     #[must_use]
+    #[track_caller]
     pub fn on_reorder_preview<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ReorderPreview) -> R + 'static,
@@ -191,6 +196,10 @@ impl fmt::Debug for ReorderableListState {
 impl View for ReorderableList {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

@@ -11,7 +11,7 @@ use flui_rendering::constraints::AxisDirection::{
 };
 
 use flui_rendering::{
-    constraints::{SliverConstraints, SliverGeometry, child_paint_offset},
+    constraints::{SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     parent_data::SliverPhysicalParentData,
     traits::RenderSliver,
@@ -19,11 +19,7 @@ use flui_rendering::{
 
 /// A Sliver-protocol adapter that lays out one Box-protocol child.
 ///
-/// 2B field dedup: `constraints` and `geometry` live solely on
-/// `RenderState<SliverProtocol>`. `perform_layout` returns its geometry
-/// directly; the `child_main_axis_position` hook receives the incoming
-/// `SliverConstraints` as an argument; the paint/hit gates (visibility and
-/// `hit_test_extent`) are owned by the pipeline driver.
+/// The paint and hit gates (visibility and `hit_test_extent`) are owned by the pipeline driver.
 #[derive(Debug, Clone)]
 pub struct RenderSliverToBoxAdapter;
 
@@ -84,14 +80,6 @@ impl RenderSliver for RenderSliverToBoxAdapter {
         let child_paint_offset = child_paint_offset(&constraints, &geometry, 0.0, child_extent);
         ctx.position_child(0, child_paint_offset);
         Ok(geometry)
-    }
-
-    fn child_main_axis_position(
-        &self,
-        constraints: &SliverConstraints,
-        _child: &dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::SliverProtocol>,
-    ) -> f64 {
-        -constraints.scroll_offset
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {

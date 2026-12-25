@@ -2,6 +2,7 @@
 //! defaults: a colored, softly-rounded, lightly-elevated panel wrapped in a
 //! fixed margin.
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::geometry::Radius;
 use flui_sdk::painting::paint::Clip;
@@ -81,6 +82,8 @@ pub struct Card {
     clip_behavior: Option<Clip>,
     margin: Option<EdgeInsets>,
     child: Option<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Card {
@@ -96,6 +99,7 @@ impl std::fmt::Debug for Card {
 }
 
 impl Default for Card {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -106,6 +110,7 @@ impl Card {
     /// to `_CardDefaultsM3` (see [`Card`]'s docs' token table). Flutter's
     /// `Card.child` is nullable: an empty card is its margin around an
     /// empty surface.
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             color: None,
@@ -114,6 +119,7 @@ impl Card {
             clip_behavior: None,
             margin: None,
             child: None,
+            site: CreationSite::here(),
         }
     }
 

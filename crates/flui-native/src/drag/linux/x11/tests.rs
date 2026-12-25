@@ -18,9 +18,9 @@ use flui_foundation::geometry::{DevicePixelRatio, Point};
 use flui_foundation::{DataTransferId, DragSessionId, UiRuntimeId};
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::transfer::data::{
-    DragTransport as _, DropFeedback, Mime, RepresentationDescriptor, RepresentationIndex,
-    TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
-    TransferRequest,
+    DragTransport as _, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
+    RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
+    TransferPayload, TransferRequest,
 };
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragProvider, OsDragRequest, OsDragTerms, ProcessNonce,
@@ -40,7 +40,8 @@ use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
 use super::X11Drag;
 use super::model::{self, ActionAtoms, Message, MessageAtoms};
-use super::source::{FINISH_TIMEOUT, MAX_CHUNK};
+use super::source::FINISH_TIMEOUT;
+use crate::host::{MAX_CHUNK, MAX_TRANSFERS, TRANSFER_TIMEOUT};
 use crate::owner::linux::x11::{
     InputTarget, LoopDrag as _, PeerWindows, WindowRef, WindowScale, X11Connection,
 };
@@ -389,7 +390,7 @@ const QUIET: Duration = Duration::from_secs(1);
 
 /// `XdndSelection` is the server's, one for every client: the cases take
 /// turns at it. The lock keeps one process's cases apart; under nextest, a
-/// process per case, the `xdnd-selection` test group does. The connection
+/// process per case, the `x11-server` test group does. The connection
 /// it holds keeps the server from resetting between cases, as Xvfb does
 /// once its last client leaves.
 static SERVER: CrossThreadMutex<Option<RustConnection>> = CrossThreadMutex::new(None);
@@ -595,6 +596,7 @@ struct SourceAtoms {
     selection: xproto::Atom,
     type_list: xproto::Atom,
     copy: xproto::Atom,
+    move_: xproto::Atom,
     incr: xproto::Atom,
     uri_list: xproto::Atom,
     utf8: xproto::Atom,
@@ -605,7 +607,7 @@ struct SourceAtoms {
 impl Source {
     fn new() -> Self {
         let (connection, _) = RustConnection::connect(None).expect("the X server answers");
-        let names: [&[u8]; 14] = [
+        let names: [&[u8]; 15] = [
             b"XdndEnter",
             b"XdndPosition",
             b"XdndStatus",
@@ -615,6 +617,7 @@ impl Source {
             b"XdndSelection",
             b"XdndTypeList",
             b"XdndActionCopy",
+            b"XdndActionMove",
             b"INCR",
             b"text/uri-list",
             b"UTF8_STRING",
@@ -639,12 +642,13 @@ impl Source {
             selection,
             type_list,
             copy,
+            move_,
             incr,
             uri_list,
             utf8,
             html,
             png,
-        ] = <[xproto::Atom; 14]>::try_from(atoms).expect("one atom a name");
+        ] = <[xproto::Atom; 15]>::try_from(atoms).expect("one atom a name");
         let window = connection.generate_id().expect("an X id");
         let root = connection.setup().roots[0].root;
         connection
@@ -679,6 +683,7 @@ impl Source {
                 selection,
                 type_list,
                 copy,
+                move_,
                 incr,
                 uri_list,
                 utf8,
@@ -876,6 +881,20 @@ impl Source {
     }
 }
 
+/// Deliver events until the window hears the drop.
+fn until_dropped(target: &Target) {
+    let deadline = Instant::now() + STEP;
+    while !target
+        .heard()
+        .iter()
+        .any(|event| matches!(event, DragDropEvent::Dropped { .. }))
+    {
+        assert!(Instant::now() < deadline, "the window heard no drop");
+        target.deliver_events();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// The id the window's `Entered` named.
 fn entered(heard: &[DragDropEvent]) -> DataTransferId {
     match heard.first() {
@@ -940,16 +959,7 @@ fn an_accepted_drop_is_fetched_and_finished() {
     source.position(target.xid, (60, 60), 11, atoms.copy);
     source.expect_message(&target, atoms.status);
     source.send(target.xid, atoms.drop, [source.window, 0, 12, 0, 0]);
-    let deadline = Instant::now() + STEP;
-    while !target
-        .heard()
-        .iter()
-        .any(|event| matches!(event, DragDropEvent::Dropped { .. }))
-    {
-        assert!(Instant::now() < deadline, "the window heard no drop");
-        target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    until_dropped(&target);
     assert_same!(
         target.heard().last(),
         Some(&DragDropEvent::Dropped {
@@ -976,7 +986,7 @@ fn an_accepted_drop_is_fetched_and_finished() {
         })
     );
 
-    target.drag.conclude_drop(id);
+    target.drag.conclude_drop(id, DropConclusion::Taken);
     let finished = source.expect_message(&target, atoms.finished);
     assert_eq!(finished, model::finished(target.xid, Some(atoms.copy)));
     let stale = target
@@ -986,6 +996,67 @@ fn an_accepted_drop_is_fetched_and_finished() {
         target.resolve(&source, stale, |_, _| {}),
         Err(TransferError::StaleOffer(id))
     );
+}
+
+/// A drop whose target went without the data finishes unaccepted: a source told that it
+/// moved would delete its own.
+#[test]
+fn a_drop_without_its_data_finishes_unaccepted() {
+    let _server = server();
+    let Some(target) = Target::open(1.0) else {
+        return;
+    };
+    target.answer(Some(TransferActions::COPY));
+    let source = Source::new();
+    let atoms = &source.atoms;
+    source.enter(target.xid, &[atoms.utf8]);
+    source.position(target.xid, (20, 30), 10, atoms.copy);
+    source.expect_message(&target, atoms.status);
+    source.send(target.xid, atoms.drop, [source.window, 0, 11, 0, 0]);
+    until_dropped(&target);
+    let id = entered(&target.heard());
+    target.drag.conclude_drop(id, DropConclusion::Failed);
+    let finished = source.expect_message(&target, atoms.finished);
+    assert_eq!(finished, model::finished(target.xid, None));
+}
+
+/// A source older than version 5 takes every finish for a drop that was done, so its move is
+/// permitted as a copy, by which it keeps what a failed drop never brought.
+#[test]
+fn a_move_of_a_source_that_hears_no_failure_is_a_copy() {
+    const COPY: TransferActions = TransferActions::COPY;
+    const MOVE: TransferActions = TransferActions::MOVE;
+    const LINK: TransferActions = TransferActions::LINK;
+    for (asked, version, permitted) in [
+        (MOVE, 5, MOVE),
+        (MOVE | LINK, 5, MOVE | LINK),
+        (MOVE, 4, COPY),
+        (MOVE | LINK, 4, COPY | LINK),
+        (LINK, 3, LINK),
+        (TransferActions::empty(), 3, TransferActions::empty()),
+    ] {
+        assert_eq!(
+            model::permitted(asked, version),
+            permitted,
+            "{asked:?} of a version {version} source"
+        );
+    }
+
+    let _server = server();
+    let Some(target) = Target::open(1.0) else {
+        return;
+    };
+    target.answer(Some(MOVE | COPY));
+    let source = Source::new();
+    let atoms = &source.atoms;
+    source.send(
+        target.xid,
+        atoms.enter,
+        [source.window, 4 << 24, atoms.utf8, NONE, NONE],
+    );
+    source.position(target.xid, (20, 30), 10, atoms.move_);
+    let status = source.expect_message(&target, atoms.status);
+    assert_eq!(status, model::status(target.xid, Some(atoms.copy)));
 }
 
 /// A window that caches no acceptance is answered refused at every
@@ -1291,16 +1362,7 @@ fn a_dropped_offer_whose_source_goes_answers_gone_at_once() {
     source.position(target.xid, (20, 30), 10, atoms.copy);
     source.expect_message(&target, atoms.status);
     source.send(target.xid, atoms.drop, [source.window, 0, 11, 0, 0]);
-    let deadline = Instant::now() + STEP;
-    while !target
-        .heard()
-        .iter()
-        .any(|event| matches!(event, DragDropEvent::Dropped { .. }))
-    {
-        assert!(Instant::now() < deadline, "the window heard no drop");
-        target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    until_dropped(&target);
     let id = entered(&target.heard());
     // A fetch under way: the source is asked, and never answers.
     let under_way = target
@@ -1317,14 +1379,14 @@ fn a_dropped_offer_whose_source_goes_answers_gone_at_once() {
     let started = Instant::now();
     assert_same!(settle(&target, under_way), Err(TransferError::SourceGone));
     assert!(
-        started.elapsed() < super::TRANSFER_TIMEOUT,
+        started.elapsed() < TRANSFER_TIMEOUT,
         "answered as the source went, not at the fetch's timeout"
     );
     let after = target
         .drag
         .request(id, RepresentationIndex(0), TransferLimits::default());
     assert_same!(settle(&target, after), Err(TransferError::SourceGone));
-    target.drag.conclude_drop(id);
+    target.drag.conclude_drop(id, DropConclusion::Failed);
     let concluded = target
         .drag
         .request(id, RepresentationIndex(0), TransferLimits::default());
@@ -1457,16 +1519,7 @@ fn a_retired_offer_frees_its_fetches_for_the_requests_waiting() {
     source.position(target.xid, (20, 30), 10, atoms.copy);
     source.expect_message(&target, atoms.status);
     source.send(target.xid, atoms.drop, [source.window, 0, 11, 0, 0]);
-    let deadline = Instant::now() + STEP;
-    while !target
-        .heard()
-        .iter()
-        .any(|event| matches!(event, DragDropEvent::Dropped { .. }))
-    {
-        assert!(Instant::now() < deadline, "the window heard no drop");
-        target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    until_dropped(&target);
     let dropped = entered(&target.heard());
     // The dropped offer stays until concluded; a second drag over the
     // window is a second offer.
@@ -1479,7 +1532,7 @@ fn a_retired_offer_frees_its_fetches_for_the_requests_waiting() {
     };
 
     let woken = target.wakes.load(Ordering::SeqCst);
-    let held: Vec<TransferRequest> = (0..super::MAX_FETCHES)
+    let held: Vec<TransferRequest> = (0..MAX_TRANSFERS)
         .map(|_| {
             target
                 .drag
@@ -1490,11 +1543,11 @@ fn a_retired_offer_frees_its_fetches_for_the_requests_waiting() {
         target.wakes.load(Ordering::SeqCst) > woken,
         "a fetch started off the loop wakes it"
     );
-    let unanswered = conversions(&target, &source, super::MAX_FETCHES);
+    let unanswered = conversions(&target, &source, MAX_TRANSFERS);
     let waiting = target
         .drag
         .request(hovering, RepresentationIndex(0), TransferLimits::default());
-    target.drag.conclude_drop(dropped);
+    target.drag.conclude_drop(dropped, DropConclusion::Failed);
     for request in held {
         let mut context = Context::from_waker(Waker::noop());
         let mut request = request;

@@ -1,5 +1,9 @@
 //! What a committed frame reports of the painter's context-wide work: the
-//! pipelines compiled on the frame path and the recordings the cache evicted.
+//! pipelines compiled on the frame path, the recordings the cache evicted,
+//! the `KTX2` levels the texture cache decoded and the images it refused,
+//! the colour glyphs at rest drawn from their field image because the
+//! glyph atlas could not place their device-size image, and the `SVG `
+//! glyphs drawn as their outline.
 //!
 //! That work belongs to the painter every slot of a context shares, not to the
 //! frame that happened to run when it was done, so one record per context
@@ -12,26 +16,32 @@
 //! is in the next report. A settlement its window never drains (the window
 //! closed first) loses the work of the report it carried.
 //!
-//! [`WindowReport::of`] decides what a window frame reports, for
-//! `GpuContext::draw_window` and the headless capture alike.
+//! [`SlotReport::of`] decides what a slot's frame reports, for every frame
+//! `GpuContext::draw_slot` runs and for the crate's retained capture.
 
 use flui_foundation::RasterCounters;
 
-use crate::executor::PresentOutcome;
+use super::outcome::PresentOutcome;
 use crate::painter::FramePainter;
 
-/// What drew a window frame.
+/// What drew a slot's frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WindowFrame {
-    /// One of the window's frames, which the executor settles.
+pub(crate) enum SlotFrame {
+    /// One of the slot's frames or ticks, which the executor settles, or a
+    /// headless capture.
     Managed,
-    /// A scene lent outside the window's frames, which no settlement carries.
+    /// A scene lent to a window outside its frames, which no settlement
+    /// carries.
     Lent,
 }
 
-/// What a window frame that returned hands the executor.
+/// What a slot's frame that returned hands the executor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WindowReport {
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one report lives on the stack per frame; boxing the counters would allocate on every frame (ADR-0328)"
+)]
+pub(crate) enum SlotReport {
     /// No report: a lent scene, or a frame whose counters the executor does
     /// not deliver. The painter's work waits for the next report.
     Withheld,
@@ -43,18 +53,20 @@ pub(crate) enum WindowReport {
     Committed(RasterCounters),
 }
 
-impl WindowReport {
-    /// The report of a window frame of `frame` that ended in `outcome`, its
+impl SlotReport {
+    /// The report of a slot's frame of `frame` that ended in `outcome`, its
     /// committed passes having done `recorded` (`None` when none committed).
     pub(crate) fn of(
-        frame: WindowFrame,
+        frame: SlotFrame,
         outcome: PresentOutcome,
-        recorded: Option<RasterCounters>,
+        recorded: Option<&RasterCounters>,
     ) -> Self {
         match frame {
-            WindowFrame::Lent => Self::Withheld,
-            WindowFrame::Managed if !outcome.delivers_counters() => Self::Withheld,
-            WindowFrame::Managed => recorded.map_or(Self::Empty, Self::Committed),
+            SlotFrame::Lent => Self::Withheld,
+            SlotFrame::Managed if !outcome.delivers_counters() => Self::Withheld,
+            SlotFrame::Managed => {
+                recorded.map_or(Self::Empty, |recorded| Self::Committed(*recorded))
+            }
         }
     }
 }
@@ -64,6 +76,13 @@ impl WindowReport {
 struct PainterCounts {
     pipeline_builds: u64,
     recording_cache_evictions: u64,
+    ktx2_levels_decoded: u64,
+    ktx2_images_refused: u64,
+    color_glyphs_unplaced: u64,
+    svg_glyphs_drawn_as_fallback: u64,
+    dashed_strokes_drawn_solid: u64,
+    scene3d_viewports_clamped: u64,
+    shader_images_missing: u64,
 }
 
 impl PainterCounts {
@@ -74,6 +93,27 @@ impl PainterCounts {
             recording_cache_evictions: self
                 .recording_cache_evictions
                 .saturating_sub(earlier.recording_cache_evictions),
+            ktx2_levels_decoded: self
+                .ktx2_levels_decoded
+                .saturating_sub(earlier.ktx2_levels_decoded),
+            ktx2_images_refused: self
+                .ktx2_images_refused
+                .saturating_sub(earlier.ktx2_images_refused),
+            color_glyphs_unplaced: self
+                .color_glyphs_unplaced
+                .saturating_sub(earlier.color_glyphs_unplaced),
+            svg_glyphs_drawn_as_fallback: self
+                .svg_glyphs_drawn_as_fallback
+                .saturating_sub(earlier.svg_glyphs_drawn_as_fallback),
+            dashed_strokes_drawn_solid: self
+                .dashed_strokes_drawn_solid
+                .saturating_sub(earlier.dashed_strokes_drawn_solid),
+            scene3d_viewports_clamped: self
+                .scene3d_viewports_clamped
+                .saturating_sub(earlier.scene3d_viewports_clamped),
+            shader_images_missing: self
+                .shader_images_missing
+                .saturating_sub(earlier.shader_images_missing),
         }
     }
 }
@@ -95,12 +135,12 @@ pub(crate) struct PainterReports {
 
 impl PainterReports {
     /// Takes what `painter` counted since it was last gathered into the
-    /// totals, and answers the bytes its recording cache holds now. Called
-    /// before a report and before a painter whose frame unwound is dropped,
-    /// whose recording cache goes with it.
-    pub(crate) fn gather(&mut self, painter: &mut FramePainter) -> u64 {
+    /// totals. Called before a report and before a painter whose frame
+    /// unwound is dropped, whose recording cache goes with it.
+    pub(crate) fn gather(&mut self, painter: &mut FramePainter) {
         let pipeline_builds = painter.take_pipeline_builds();
-        let (evictions, bytes) = painter.take_recording_cache_counts();
+        let evictions = painter.take_recording_cache_evictions();
+        let ktx2 = painter.take_ktx2_work();
         self.totals.pipeline_builds = self
             .totals
             .pipeline_builds
@@ -109,7 +149,34 @@ impl PainterReports {
             .totals
             .recording_cache_evictions
             .saturating_add(evictions);
-        bytes
+        self.totals.ktx2_levels_decoded = self
+            .totals
+            .ktx2_levels_decoded
+            .saturating_add(ktx2.levels_decoded);
+        self.totals.ktx2_images_refused = self
+            .totals
+            .ktx2_images_refused
+            .saturating_add(ktx2.images_refused);
+        self.totals.color_glyphs_unplaced = self
+            .totals
+            .color_glyphs_unplaced
+            .saturating_add(painter.take_color_glyphs_unplaced());
+        self.totals.svg_glyphs_drawn_as_fallback = self
+            .totals
+            .svg_glyphs_drawn_as_fallback
+            .saturating_add(painter.take_svg_glyphs_drawn_as_fallback());
+        self.totals.dashed_strokes_drawn_solid = self
+            .totals
+            .dashed_strokes_drawn_solid
+            .saturating_add(painter.take_dashed_strokes_drawn_solid());
+        self.totals.scene3d_viewports_clamped = self
+            .totals
+            .scene3d_viewports_clamped
+            .saturating_add(painter.take_scene3d_viewports_clamped());
+        self.totals.shader_images_missing = self
+            .totals
+            .shader_images_missing
+            .saturating_add(painter.take_shader_images_missing());
     }
 
     /// Adds `builds` pipelines a frame built outside the painter (the
@@ -131,18 +198,26 @@ impl PainterReports {
         painter: &mut FramePainter,
         mut recorded: RasterCounters,
     ) -> RasterCounters {
-        let bytes = self.gather(painter);
+        self.gather(painter);
         let since = self.totals.since(self.reported);
         recorded.pipeline_builds = u32::try_from(since.pipeline_builds).unwrap_or(u32::MAX);
         recorded.recording_cache_evictions = since.recording_cache_evictions;
-        recorded.recording_cache_bytes = bytes;
+        recorded.ktx2_levels_decoded = since.ktx2_levels_decoded;
+        recorded.ktx2_images_refused = since.ktx2_images_refused;
+        recorded.color_glyphs_unplaced = since.color_glyphs_unplaced;
+        recorded.svg_glyphs_drawn_as_fallback = since.svg_glyphs_drawn_as_fallback;
+        recorded.dashed_strokes_drawn_solid = since.dashed_strokes_drawn_solid;
+        recorded.scene3d_viewports_clamped = since.scene3d_viewports_clamped;
+        recorded.shader_images_missing = since.shader_images_missing;
+        recorded.memory = painter.memory_snapshot();
         let (glyph, texture) = painter.atlas_occupancies_permille();
         recorded.glyph_atlas_occupancy_permille = glyph;
         recorded.texture_atlas_occupancy_permille = texture;
         tracing::trace!(
             pipeline_builds = recorded.pipeline_builds,
             recording_cache_evictions = recorded.recording_cache_evictions,
-            recording_cache_bytes = recorded.recording_cache_bytes,
+            memory_cache_bytes = recorded.memory.cache,
+            memory_transient_bytes = recorded.memory.transient,
             glyph_atlas_permille = glyph,
             texture_atlas_permille = texture,
             "frame reported"
@@ -153,18 +228,23 @@ impl PainterReports {
         recorded
     }
 
-    /// The counters a window frame hands the executor, as `decided`: none
-    /// for a withheld report, zero for an empty one (the baseline stays),
-    /// and for a committed frame its report, which moves the baseline.
+    /// The counters a slot's frame hands the executor, as `decided`: none
+    /// for a withheld report, no work for an empty one (the baseline stays)
+    /// with the memory the engine holds now, a level and not work, and for
+    /// a committed frame its report, which moves the baseline.
     pub(crate) fn deliver(
         &mut self,
         painter: &mut FramePainter,
-        decided: WindowReport,
+        decided: &SlotReport,
     ) -> Option<RasterCounters> {
         match decided {
-            WindowReport::Withheld => None,
-            WindowReport::Empty => Some(RasterCounters::default()),
-            WindowReport::Committed(recorded) => Some(self.report(painter, recorded)),
+            SlotReport::Withheld => None,
+            SlotReport::Empty => {
+                let mut empty = RasterCounters::default();
+                empty.memory = painter.memory_snapshot();
+                Some(empty)
+            }
+            SlotReport::Committed(recorded) => Some(self.report(painter, *recorded)),
         }
     }
 }
@@ -173,11 +253,11 @@ impl PainterReports {
 mod tests {
     use flui_foundation::RasterCounters;
 
-    use super::{WindowFrame, WindowReport};
-    use crate::executor::PresentOutcome;
+    use super::{SlotFrame, SlotReport};
+    use crate::frame::PresentOutcome;
 
     /// Every frame kind, outcome and committed-or-not pass: only a delivered
-    /// frame of the window reports, a committed one with what it did and a
+    /// frame of the slot reports, a committed one with what it did and a
     /// skipped one empty; a lent scene and an undelivered frame withhold.
     ///
     /// Red-check: drop the `delivers_counters` arm and the `NotShown` rows
@@ -187,84 +267,84 @@ mod tests {
     fn a_window_frame_reports_only_when_its_counters_are_delivered() {
         let mut recorded = RasterCounters::default();
         recorded.nodes_entered = 3;
-        let committed = WindowReport::Committed(recorded);
+        let committed = SlotReport::Committed(recorded);
         let rows = [
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::Presented,
                 Some(recorded),
                 committed,
             ),
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::Presented,
                 None,
-                WindowReport::Empty,
+                SlotReport::Empty,
             ),
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::NoDamage,
                 Some(recorded),
                 committed,
             ),
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::NoDamage,
                 None,
-                WindowReport::Empty,
+                SlotReport::Empty,
             ),
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::NotShown,
                 Some(recorded),
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::NotShown,
                 None,
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::Presented,
                 Some(recorded),
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::Presented,
                 None,
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::NoDamage,
                 Some(recorded),
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::NoDamage,
                 None,
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::NotShown,
                 Some(recorded),
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::NotShown,
                 None,
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
         ];
         for (frame, outcome, passes, expected) in rows {
             assert_eq!(
-                WindowReport::of(frame, outcome, passes),
+                SlotReport::of(frame, outcome, passes.as_ref()),
                 expected,
                 "{frame:?} {outcome:?} {passes:?}"
             );

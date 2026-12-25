@@ -8,6 +8,7 @@ use std::rc::Rc;
 use flui_foundation::Leaf;
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderSliverLayoutBuilder, RenderSliverToBoxAdapter};
+use flui_painting::Alignment;
 use flui_rendering::constraints::{BoxConstraints, SliverConstraints};
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::parent_data::BoxParentData;
@@ -17,8 +18,8 @@ use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, ViewExt};
 use flui_widgets::{
-    CustomScrollView, LayoutBuilder, ScrollController, ScrollView, SizedBox, SliverLayoutBuilder,
-    SliverLayoutDimensions, SliverToBoxAdapter, Text,
+    Align, CustomScrollView, LayoutBuilder, ScrollController, ScrollView, SingleChildScrollView,
+    SizedBox, SliverLayoutBuilder, SliverLayoutDimensions, SliverToBoxAdapter, Text,
 };
 
 /// The window the scroll views fill.
@@ -622,58 +623,85 @@ fn a_panicking_sliver_layout_builder_shows_the_error_view_until_it_recovers() {
 }
 
 /// Opening a scroll view at a non-zero `initial_scroll_offset` whose content
-/// starts with a `SliverLayoutBuilder` (either form) or a `LayoutBuilder` in a
-/// `SliverToBoxAdapter` must keep that initial scroll offset on frame 1 rather
-/// than clamping it to zero during the provisional pass before the builder runs.
+/// starts with a `SliverLayoutBuilder` (either form) or a `LayoutBuilder`, in a
+/// `SliverToBoxAdapter` or in the one box of a `SingleChildScrollView`, must
+/// keep that initial scroll offset on frame 1 rather than clamping it to zero
+/// during the provisional pass before the builder runs.
 #[test]
 fn a_scroll_view_over_a_layout_builder_keeps_its_initial_scroll_offset() {
     const INITIAL_OFFSET: f64 = 120.0;
     const AFTER_TOP: f64 = 200.0;
     const TAIL_EXTENT: f64 = 800.0;
 
-    let built_box = || {
+    fn built_box() -> impl IntoView {
         flui_widgets::Column::new((
             SizedBox::new(WINDOW.width, AFTER_TOP),
             SizedBox::new(WINDOW.width, 50.0).child(Text::new("Marker")),
             SizedBox::new(WINDOW.width, TAIL_EXTENT),
         ))
-    };
+    }
+    fn box_builder() -> impl IntoView {
+        LayoutBuilder::new(|_ctx, _constraints: BoxConstraints| built_box())
+    }
+    fn slivers(only_sliver: BoxedView, controller: ScrollController) -> BoxedView {
+        CustomScrollView::new((only_sliver,))
+            .controller(controller)
+            .boxed()
+    }
 
-    let cases: [(&str, BoxedView); 3] = [
-        (
-            "SliverLayoutBuilder::new",
-            SliverLayoutBuilder::new(move |_ctx, _dimensions| {
+    type Opened = fn(ScrollController) -> BoxedView;
+    let cases: [(&str, Opened); 5] = [
+        ("SliverLayoutBuilder::new", |controller| {
+            let sliver = SliverLayoutBuilder::new(|_ctx, _dimensions| {
                 SliverToBoxAdapter::new().child(built_box())
-            })
-            .boxed(),
-        ),
-        (
-            "SliverLayoutBuilder::of_constraints",
-            SliverLayoutBuilder::of_constraints(move |_ctx, _constraints| {
+            });
+            slivers(sliver.boxed(), controller)
+        }),
+        ("SliverLayoutBuilder::of_constraints", |controller| {
+            let sliver = SliverLayoutBuilder::of_constraints(|_ctx, _constraints| {
                 SliverToBoxAdapter::new().child(built_box())
-            })
-            .boxed(),
-        ),
+            });
+            slivers(sliver.boxed(), controller)
+        }),
+        ("LayoutBuilder in SliverToBoxAdapter", |controller| {
+            slivers(
+                SliverToBoxAdapter::new().child(box_builder()).boxed(),
+                controller,
+            )
+        }),
+        ("LayoutBuilder in SingleChildScrollView", |controller| {
+            SingleChildScrollView::new()
+                .controller(controller)
+                .child(box_builder())
+                .boxed()
+        }),
         (
-            "LayoutBuilder in SliverToBoxAdapter",
-            SliverToBoxAdapter::new()
-                .child(LayoutBuilder::new(
-                    move |_ctx, _constraints: BoxConstraints| built_box(),
-                ))
-                .boxed(),
+            "LayoutBuilder in a fixed box in a loose SingleChildScrollView",
+            |controller| {
+                let content = SizedBox::new(WINDOW.width, AFTER_TOP + 50.0 + TAIL_EXTENT);
+                Align::new(Alignment::TOP_LEFT)
+                    .child(
+                        SingleChildScrollView::new()
+                            .controller(controller)
+                            .child(content.child(box_builder())),
+                    )
+                    .boxed()
+            },
         ),
     ];
 
-    for (name, only_sliver) in cases {
+    for (name, scroll_view) in cases {
         let controller = ScrollController::with_initial_scroll_offset(INITIAL_OFFSET);
-        let mut t = Tester::mount(
-            Constrain::tight(WINDOW)
-                .child(CustomScrollView::new((only_sliver,)).controller(controller.clone())),
-        );
+        let mut t = Tester::mount(Constrain::tight(WINDOW).child(scroll_view(controller.clone())));
         let pixels = controller.position().extents_snapshot().pixels;
         assert!(
             (pixels - INITIAL_OFFSET).abs() < 0.5,
             "{name}: initial scroll offset must survive first frame (got {pixels}, want {INITIAL_OFFSET})"
+        );
+        assert_eq!(
+            controller.position().extents_snapshot().max_scroll_extent,
+            AFTER_TOP + 50.0 + TAIL_EXTENT - WINDOW.height,
+            "{name}: what is left to scroll is the built content's"
         );
         let marker_y = t.rect(&find::text("Marker")).y;
         assert!(

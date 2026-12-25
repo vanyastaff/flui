@@ -11,11 +11,59 @@
 //! - [`try_test_device_and_queue`] returns `None` instead — for suites whose
 //!   tests self-skip on hosts without a usable adapter.
 //!
-//! Not served here: `profiler.rs`'s acquisition (it negotiates timestamp-query
-//! features and inspects the adapter, a genuinely different contract).
+//! A test that needs tighter limits (a device with fewer uniform buffers, say)
+//! takes [`try_test_device_with_limits`]; one that needs features the shared
+//! device lacks requests its own from wgpu.
 
 #[cfg(feature = "testing")]
 use std::sync::Arc;
+
+#[cfg(feature = "testing")]
+use flui_painting::{FontCollection, ShapedParagraph, typography::TextSpan};
+
+/// The same numbers on every run, for a test over random input (xorshift64).
+pub(crate) struct Numbers(u64);
+
+impl Numbers {
+    /// The numbers of `seed`, which is not zero.
+    pub(crate) fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    /// The next one, below `bound`.
+    pub(crate) fn below(&mut self, bound: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % u64::from(bound)) as u32
+    }
+}
+
+/// `text` laid out left to right without a width limit over `fonts` and
+/// shaped as the public paint records it: the paragraph a scene hands the
+/// engine.
+#[cfg(feature = "testing")]
+pub(crate) fn shaped_paragraph(fonts: &FontCollection, text: TextSpan) -> Arc<ShapedParagraph> {
+    use flui_foundation::{TextDirection, geometry::Offset};
+    use flui_painting::{Canvas, DrawOp, TextContext, TextPainter};
+
+    let mut painter = TextPainter::new()
+        .with_text(text)
+        .with_text_direction(TextDirection::Ltr);
+    painter
+        .layout(&mut TextContext::new(fonts), 0.0, f64::INFINITY)
+        .expect("a text fixture has valid text geometry");
+    let mut canvas = Canvas::new();
+    painter.paint(&mut canvas, Offset::ZERO);
+    canvas
+        .finish()
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
+            _ => None,
+        })
+        .expect("public paint records the paragraph")
+}
 
 /// Requests the low-power test adapter every GPU suite uses.
 ///
@@ -24,7 +72,7 @@ use std::sync::Arc;
 /// real limits. Same answer as the production sites in
 /// [`crate::device::adapter::trusted_adapter_options`].
 #[cfg(feature = "testing")]
-fn request_test_adapter() -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
+pub(crate) fn request_test_adapter() -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -35,10 +83,13 @@ fn request_test_adapter() -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
     }))
 }
 
+/// The device asks for no limit the adapter lacks, as the engine's own request
+/// does: a GLES 3.0 adapter has fewer storage buffers than wgpu's default.
 #[cfg(feature = "testing")]
 fn request_device(adapter: &wgpu::Adapter, label: &str) -> (wgpu::Device, wgpu::Queue) {
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some(label),
+        required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
         ..Default::default()
     }))
     .expect("GPU device creation succeeded when adapter was found")
@@ -48,6 +99,39 @@ fn request_device(adapter: &wgpu::Adapter, label: &str) -> (wgpu::Device, wgpu::
 /// resource-pool and render-graph invariants without touching hardware GPUs.
 #[cfg(feature = "testing")]
 pub(crate) fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    noop_device_and_queue_with(wgpu::Features::empty())
+}
+
+/// A `Backends::NOOP` device and queue with `features`, which the noop adapter
+/// offers all of: a device with or without a texture compression family, for
+/// a test of what an upload does on each.
+#[cfg(feature = "testing")]
+pub(crate) fn noop_device_and_queue_with(
+    features: wgpu::Features,
+) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    noop_device_and_queue_described(&wgpu::DeviceDescriptor {
+        required_features: features,
+        ..Default::default()
+    })
+}
+
+/// A `Backends::NOOP` device and queue whose textures are at most `limit`
+/// texels a side, so what grows to the limit reaches it soon.
+#[cfg(feature = "testing")]
+pub(crate) fn noop_device_and_queue_of_limit(limit: u32) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    noop_device_and_queue_described(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: limit,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+
+#[cfg(feature = "testing")]
+fn noop_device_and_queue_described(
+    descriptor: &wgpu::DeviceDescriptor<'_>,
+) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::NOOP,
         backend_options: wgpu::BackendOptions {
@@ -60,15 +144,68 @@ pub(crate) fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("noop adapter");
     let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            .expect("noop device");
+        pollster::block_on(adapter.request_device(descriptor)).expect("noop device");
     (Arc::new(device), Arc::new(queue))
 }
+
+/// An 8 by 8 `KTX2` image of `format` with two levels, every block of each
+/// `block`.
+#[cfg(feature = "testing")]
+pub(crate) fn two_level_ktx2(
+    format: flui_painting::paint::Ktx2Format,
+    block: &[u8],
+) -> flui_painting::paint::Image {
+    use flui_painting::paint::{Image, Ktx2Image};
+
+    let (block_width, block_height) = format.block_dimensions();
+    let level = |side: u32| block.repeat((side / block_width * (side / block_height)) as usize);
+    let encoded = Ktx2Image::encode(format, 8, 8, &[level(8), level(4)]).expect("encodes");
+    Image::from_ktx2_bytes(&encoded).expect("parses")
+}
+
+/// A `BC1` block in 3-colour mode whose texels all select index 3: a `BC1`
+/// RGB image of it decodes on the CPU on every device
+/// ([`ktx2_native_format`](crate::resources::texture_cache::ktx2_native_format)).
+#[cfg(feature = "testing")]
+pub(crate) const BC1_BLACK: [u8; 8] = [0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 
 /// Creates a wgpu `Backends::NOOP` device for unit tests that do not need a queue.
 #[cfg(feature = "testing")]
 pub(crate) fn noop_device() -> Arc<wgpu::Device> {
     noop_device_and_queue().0
+}
+
+/// Asks `device` for a texture of no texels, which wgpu refuses as a
+/// `Validation` error handed to the device's handler.
+pub(crate) fn refused_allocation(device: &wgpu::Device) {
+    let _refused = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("refused allocation"),
+        size: wgpu::Extent3d {
+            width: 0,
+            height: 0,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+}
+
+/// The pipelines of `format` on `device`, found through a table of their own.
+#[cfg(feature = "testing")]
+pub(crate) fn pipeline_set(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> crate::replay::pipeline_set::PipelineSet {
+    crate::replay::pipeline_set::PipelineSet::new(
+        crate::device::pipeline_device::PipelineSource::default().ahead(device),
+        format,
+        &crate::pipelines::registered::ProgramTable::default(),
+    )
 }
 
 /// Acquires the shared test device + queue, panicking when no adapter exists.
@@ -88,11 +225,22 @@ pub(crate) fn test_device_and_queue(label: &str) -> (Arc<wgpu::Device>, Arc<wgpu
 pub(crate) fn try_test_device_and_queue(
     label: &str,
 ) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    try_test_device_with_limits(label, wgpu::Limits::default())
+}
+
+/// [`try_test_device_and_queue`] for a device held to `limits`, such as one that
+/// binds two uniform buffers a shader stage.
+#[cfg(feature = "testing")]
+pub(crate) fn try_test_device_with_limits(
+    label: &str,
+    limits: wgpu::Limits,
+) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     let device_and_queue = request_test_adapter()
         .map_err(|error| error.to_string())
         .and_then(|adapter| {
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some(label),
+                required_limits: limits,
                 ..Default::default()
             }))
             .map_err(|error| error.to_string())
@@ -117,6 +265,19 @@ pub(crate) fn try_test_device_and_queue(
 pub(crate) fn try_timestamp_device_and_queue(
     label: &str,
 ) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    try_device_with_features(label, wgpu::Features::TIMESTAMP_QUERY)
+}
+
+/// A device with `features`; `None` without an adapter (as
+/// [`try_test_device_and_queue`]). An adapter that offers not all of them is
+/// skipped with the reason printed, `FLUI_REQUIRE_GPU` or not: a feature is
+/// optional on every backend, so its absence is a capability the host lacks,
+/// not an unavailable GPU.
+#[cfg(feature = "testing")]
+pub(crate) fn try_device_with_features(
+    label: &str,
+    features: wgpu::Features,
+) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     let adapter = match request_test_adapter() {
         Ok(adapter) => adapter,
         Err(error) => {
@@ -124,26 +285,23 @@ pub(crate) fn try_timestamp_device_and_queue(
             return None;
         }
     };
-    if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+    if !adapter.features().contains(features) {
         let info = adapter.get_info();
-        let reason = format!(
-            "{label}: the adapter {:?} offers no TIMESTAMP_QUERY",
+        // `TIMESTAMP_QUERY` is never listed by an OpenGL ES context or a
+        // virtual adapter such as the macOS runner's "Apple Paravirtual
+        // device".
+        eprintln!(
+            "skipping {label}: the adapter {:?} offers not all of {features:?}",
             info.name
         );
-        // `TIMESTAMP_QUERY` is optional on every backend: an OpenGL ES
-        // context never lists it, and neither does a virtual adapter such
-        // as the macOS runner's "Apple Paravirtual device". A GPU that works
-        // but lacks it is a capability the host lacks, not an unavailable
-        // GPU, so `FLUI_REQUIRE_GPU` does not turn it into a failure.
-        eprintln!("skipping {reason}");
         return None;
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some(label),
-        required_features: wgpu::Features::TIMESTAMP_QUERY,
+        required_features: features,
         ..Default::default()
     }))
-    .expect("an adapter that offers TIMESTAMP_QUERY gives a device with it");
+    .expect("an adapter that offers the features gives a device with them");
     Some((Arc::new(device), Arc::new(queue)))
 }
 
@@ -209,7 +367,7 @@ pub(crate) fn clear_target(
     color: wgpu::Color,
 ) {
     let mut encoder =
-        crate::frame::encoder::FrameEncoder::new(device, Some("test_support clear encoder"));
+        crate::device::encoder::FrameEncoder::new(device, Some("test_support clear encoder"));
     {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("test_support clear pass"),
@@ -271,7 +429,7 @@ pub(crate) fn readback_texels(
     });
 
     let mut encoder =
-        crate::frame::encoder::FrameEncoder::new(device, Some("test_support readback encoder"));
+        crate::device::encoder::FrameEncoder::new(device, Some("test_support readback encoder"));
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -295,9 +453,9 @@ pub(crate) fn readback_texels(
     );
     let copied = queue.submit(encoder.finish());
 
-    crate::headless::map_for_read(device, staging.slice(..), copied).unwrap_or_else(|error| {
-        panic!("the test readback could not map its staging buffer: {error}")
-    });
+    crate::device::readback::map_for_read(device, staging.slice(..), copied).unwrap_or_else(
+        |error| panic!("the test readback could not map its staging buffer: {error}"),
+    );
 
     let raw_bytes = staging
         .slice(..)
@@ -438,6 +596,195 @@ impl tracing::Subscriber for PanickingSubscriber {
     fn enter(&self, _span: &tracing::span::Id) {}
 
     fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// What [`PanicAtEvent`] panics with, so a test can tell its payload from
+/// another panic's.
+#[cfg(feature = "testing")]
+pub(crate) const INJECTED_AT_EVENT: &str = "injected panic at a tracing event";
+
+/// A `tracing` subscriber that panics once, at the first event whose message
+/// holds `marker`, so a test unwinds the engine at a chosen point of its
+/// work: a subscriber is code the engine does not own.
+#[cfg(feature = "testing")]
+pub(crate) struct PanicAtEvent {
+    marker: &'static str,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "testing")]
+impl PanicAtEvent {
+    /// Panics at the first event whose message holds `marker`.
+    pub(crate) fn new(marker: &'static str) -> Self {
+        Self {
+            marker,
+            armed: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl tracing::Subscriber for PanicAtEvent {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Message(String);
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        if message.0.contains(self.marker)
+            && self.armed.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            std::panic::panic_any(INJECTED_AT_EVENT);
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// A `tracing` subscriber that counts the events whose `event` field is one
+/// of its names, each into a count the test reads after the subscriber is
+/// gone.
+pub(crate) struct EventCounter {
+    counted: Vec<(&'static str, std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
+    /// Whether a counted event then panics, as a subscriber that is user code
+    /// may, where every other event passes.
+    panics: bool,
+}
+
+impl EventCounter {
+    /// Counts the events named `name` into `count`.
+    pub(crate) fn new(
+        name: &'static str,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        Self {
+            counted: vec![(name, count)],
+            panics: false,
+        }
+    }
+
+    /// Panics at each counted event, once it is counted.
+    #[cfg(feature = "testing")]
+    pub(crate) fn then_panics(mut self) -> Self {
+        self.panics = true;
+        self
+    }
+
+    /// Also counts the events named `name`, into `count`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn and(
+        mut self,
+        name: &'static str,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        self.counted.push((name, count));
+        self
+    }
+}
+
+impl tracing::Subscriber for EventCounter {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        /// The event's `event` field, when it is a string.
+        struct Named(Option<String>);
+        impl tracing::field::Visit for Named {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    self.0 = Some(value.to_owned());
+                }
+            }
+
+            fn record_debug(
+                &mut self,
+                _field: &tracing::field::Field,
+                _value: &dyn std::fmt::Debug,
+            ) {
+            }
+        }
+        let mut named = Named(None);
+        event.record(&mut named);
+        let Some(name) = named.0 else {
+            return;
+        };
+        for (counted, count) in &self.counted {
+            if *counted == name {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert!(!self.panics, "the subscriber fails at {name} on purpose");
+            }
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// The straight `RGBA8` texels `bytes` as an image of half floats, which no upload
+/// premultiplies: with a translucent texel in it, an image draw walks its texels where the
+/// sampler reads the same picture in bytes (ADR-0501 §1).
+#[cfg(feature = "testing")]
+pub(crate) fn half_float_image(
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+) -> flui_painting::paint::Image {
+    // A byte over 255 as an IEEE half, rounded to the nearest. Every quotient but zero is a
+    // normal half: the exponent moves from a bias of 127 to one of 15, and the mantissa keeps
+    // ten of its bits.
+    let half = |value: &u8| match value {
+        0 => 0,
+        value => {
+            let bits = (f32::from(*value) / 255.0).to_bits() + 0x1000;
+            ((bits >> 13) - (112 << 10)) as u16
+        }
+    };
+    flui_painting::paint::Image::try_from_pixels(
+        width,
+        height,
+        bytes.iter().map(half).flat_map(u16::to_le_bytes).collect(),
+        flui_painting::paint::ImagePixels::Rgba16Float,
+    )
+    .expect("finite half floats")
+}
+
+/// `ramp` blended in the encoded sRGB channels with straight alpha, for an oracle
+/// that predicts that blend.
+pub(crate) fn straight_srgb(
+    ramp: impl Into<flui_painting::styling::ColorRamp>,
+) -> flui_painting::styling::ColorRamp {
+    ramp.into()
+        .in_color_space(flui_painting::styling::GradientColorSpace::Srgb)
+        .in_alpha(flui_painting::styling::GradientAlpha::Straight)
 }
 
 #[cfg(test)]

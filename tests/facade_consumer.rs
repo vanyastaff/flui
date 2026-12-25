@@ -500,11 +500,7 @@ fn external_consumers_extend_and_test_through_the_facade() {
         let mut dependencies = toml::Table::new();
         dependencies.insert(alias.into(), dependency("flui", root, false));
         let mut dev_dependencies = toml::Table::new();
-        // `unstable-windows` for the secondary-window case, the one that names it.
-        dev_dependencies.insert(
-            alias.into(),
-            facade_with_features(root, &["testing", "unstable-windows"]),
-        );
+        dev_dependencies.insert(alias.into(), facade_with_features(root, &["testing"]));
         let source = rename_facade(include_str!("fixtures/facade_extensions.rs"), alias);
         let output = run_consumer(dependencies, Some(dev_dependencies), &source, "test");
         assert!(
@@ -529,7 +525,6 @@ fn external_consumers_extend_and_test_through_the_facade() {
             "interaction_callback_vocabulary_is_nameable_through_the_facade",
             "retained_focus_node_uses_context_capabilities_through_the_facade",
             "presentation_lifecycle_subscription_runs_through_the_facade",
-            "secondary_window_entry_point_requires_a_running_application",
             "semantics_vocabulary_is_named_through_the_facade",
         ] {
             assert!(

@@ -5,7 +5,9 @@
 - **Superseded-by:** [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
   for the method name `run.reload` and the tier name `session` (§1) and the tool name
   `flui_reload` (§4) only: the method is `app.reload`, its tier is named `control`, and its
-  tool is named for it; §3's `run.reload` event of `flui run --json` keeps its name.
+  tool is named for it; §3's `run.reload` event of `flui run --json` keeps its name;
+  [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md) §4 for what
+  becomes of the reload of a client that goes (§2) only.
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md) (the method table and its
   conversation), [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) (the session
   `flui run --agent` writes), [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md)
@@ -62,7 +64,15 @@ ADR-0393 §5 prints (protocol 0.35). Its fallback is the `ProcessFallback` that 
 replaced the process after it handed the running app a build the app did not apply in its process
 (protocol 0.42): no outcome in time, settings a restart left, a failed restart, the agent's
 connection gone, or an outcome the tool does not know. No agent serves the method, and
-`flui-driver` refuses it `not_supported`, naming the run endpoint.
+`flui-driver` refuses it `not_supported`, naming the run endpoint. The supervisor also serves
+`app.process` (protocol 0.47), effect `read_only`, tier `control`: the process the run started
+last, as a `ProcessState { running, code?, signal?, stderr,
+dropped }` whose `stderr` holds the
+last 100 lines of the process's standard error, each cut at 1 KiB (a line over 64 KiB counts as
+one line per 64 KiB piece), with `dropped` counting the
+older ones. It answers after the app crashed and its own endpoint is gone. The run marks the exit
+once it read the app's output to its end, or 2 s after the exit when a process the app left
+behind holds the pipe open, so the panic the app printed is in the tail its exit comes with.
 
 §2. **The run endpoint.** A `flui run --agent` that rebuilds on saves (a desktop application,
 an Android device or a browser, with hot reload and without `--release`) binds a fresh private
@@ -71,7 +81,8 @@ then rewrites the session file with its address as `run`, before `run.agent.read
 as `run`, so neither the file nor the event names an endpoint nobody serves. A run that does not
 rebuild on saves names none. The conversation is ADR-0238 §2's: a hello with the session's
 token, compared by `launch::same_token`, answered by a hello that names no app and lists the
-methods the role may call; then requests. One thread serves every client, polling, and holds:
+methods the role may call (`app.process` only from a run that starts the app's process on this
+machine; a device or a page answers it `not_supported`); then requests. One thread serves every client, polling, and holds:
 
 - every client that presents the token, a driver or an observer: who drives is the app's seat
   (ADR-0288 §8), and the run holds no second one. A seat in each process could be held by two
@@ -85,8 +96,10 @@ methods the role may call; then requests. One thread serves every client, pollin
   connection refused `busy`, retry `soon`; at most 8 reloads untaken by the loop, a reload whose
   client went among them, and one past them refused `busy`;
 - every reload handed to the loop is answered: with its report, or `shutting_down` when the loop
-  drops it unanswered (the run ended, or the step failed), and so is one a client sent before the
-  run ended that the loop never took. A client that goes leaves its reload to run.
+  drops it unanswered (the run ended, or the step failed), which says `may_have_run` once the loop
+  had taken it. One a client sent before the run ended that the loop never took is answered so too.
+  A reload whose client went, or withdrew it, before the loop took it is not made, and one the loop
+  had goes on (ADR-0421 §4).
 
 §3. **One report.** Every step of the loop that builds returns a `Reloaded`, and the loop
 writes one `ReloadReport` from it: the `run.reload` event, timed from the moment the loop took what
@@ -107,13 +120,14 @@ same edit restart the app once. On Windows the app stops before every build, so 
 is `unchanged`. Protocol 0.34 adds the outcome as a break `BREAKING` lists: `Reloaded` has no
 fallback an older client could read it with.
 
-§4. **`flui mcp`'s `flui_reload`.** The tool calls `run.reload` over a connection of its own to
-the run endpoint, kept beside the app's, and waits up to 600 s: a build whose dependencies
-changed takes minutes. A session without `run` answers `not_supported`. The method is
-destructive, so a call that timed out or whose connection broke is not sent again (ADR-0395 §4).
-A connection whose other end closed since the last call (the app a reload restarted, a run that
-ended) sends nothing: the call is unsent and goes on a new connection whatever its method, so the
-first call after a restart reaches the new app.
+§4. **The run through `flui mcp`.** The tool `app_reload` (protocol 0.43 named `run.reload`
+`app.reload`) connects to the run endpoint for its call and closes the connection after it, as
+`flui drive app reload` does: a run restarts the app, ends and is started anew between two calls,
+and a connection kept from the one before would have to be asked each time whether it still
+stands. It waits up to 600 s: a build whose dependencies changed takes minutes. A session without
+`run` answers `not_supported`. The method is destructive, so it does not repeat, and a call that
+timed out or whose connection broke is not sent again (ADR-0421 §4). The tool `app_process` calls
+`app.process` the same way.
 
 ### Consequences
 
@@ -145,16 +159,16 @@ first call after a restart reaches the new app.
   `a_second_reload_on_one_connection_is_busy_until_the_first_is_answered`,
   `the_hello_lists_the_reload_to_a_driver_alone`, `a_broken_request_is_answered_by_its_id` and
   `the_loop_holds_a_bounded_number_of_reloads` (§2);
-  `a_reload_asks_the_run_with_its_tier_and_waits_for_the_build`,
+  `a_reload_is_asked_of_the_run_that_builds_the_app`,
   `a_reload_goes_to_the_run_the_session_file_names` and
-  `a_request_after_the_app_closed_the_connection_is_unsent` (§4);
+  `a_call_after_the_end_was_not_sent` (§4);
   `the_cause_of_a_fallback_restart_reaches_the_report` (§1, `fallback`).
 - `an_agent_reloads_the_app_through_the_run_that_started_it`, end to end: `flui run --agent`
-  names the endpoint in the file and in `run.agent.ready`; a `flui_reload` of the build the app
+  names the endpoint in the file and in `run.agent.ready`; an `app_reload` of the build the app
   runs is `unchanged` and leaves it running, with the report the `run.reload` event carries,
   timed within the call; a save restarts the app once, on the executable its build wrote (no
   `cargo run` names the package to it) with the build's `deps` on its library path, and a
-  `flui_reload` after it is `unchanged`; an executable changed since the app started, and an
+  `app_reload` after it is `unchanged`; an executable changed since the app started, and an
   app that exited, are started again; the first call that acts after a restart reaches the new
   app; a broken build answers its compiler error; a restart stops the app before it builds; and
   an unknown tier is refused. `the_app_searches_the_libraries_cargo_run_would` and

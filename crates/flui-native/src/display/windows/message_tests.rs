@@ -131,8 +131,13 @@ fn the_displays_and_the_preferences_hear_every_change_in_either_order() {
     use crate::owner::windows::HostDisplays;
     use crate::owner::windows::broadcast::{Receiver, Subscriber};
     use crate::owner::windows::control::OwnerPreferences;
-    use crate::preferences::windows::PreferenceSource;
+    use crate::preferences::windows::{PreferenceSource, preference_source};
 
+    let reads_again = |preferences: &PreferenceSource| {
+        let before = preferences.system().asked();
+        preferences.sample().expect("a preference read");
+        preferences.system().asked() > before
+    };
     let samples_again = |displays: &Arc<dyn HostDisplays>| {
         let before = displays.sample_count();
         displays.snapshot().expect("a snapshot");
@@ -147,7 +152,7 @@ fn the_displays_and_the_preferences_hear_every_change_in_either_order() {
         let signal = OwnerSignal::new(Arc::new(|| Ok(())));
         signal.start().expect("the owner signal starts");
         let displays: Arc<dyn HostDisplays> = Arc::new(WindowsDisplays::new());
-        let preferences = PreferenceSource::try_new(&signal).expect("native preference source");
+        let preferences = preference_source(&signal).expect("native preference source");
         let display_subscriber: Rc<dyn Subscriber> =
             Rc::new(DisplayBroadcasts::new(&displays, &signal));
         let preference_subscriber: Rc<dyn Subscriber> = preferences.broadcasts();
@@ -166,7 +171,7 @@ fn the_displays_and_the_preferences_hear_every_change_in_either_order() {
             "{order}: the displays did not hear the work-area change"
         );
         assert!(
-            preferences.pending(),
+            reads_again(&preferences),
             "{order}: the preferences did not hear the work-area change"
         );
 

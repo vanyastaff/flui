@@ -90,6 +90,49 @@ pub enum DisplayColor {
     Absent(Absence),
 }
 
+vocabulary! {
+    /// How the stripes of a pixel stand, left to right as the user sees the screen.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+    #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+    #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+    pub enum StripeOrder {
+        /// Red on the left.
+        Rgb => "rgb",
+        /// Blue on the left.
+        Bgr => "bgr",
+    }
+}
+
+/// The stripes of a display's pixels, or why the platform does not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum DisplayStripes {
+    /// They stand side by side in this order.
+    SideBySide(StripeOrder),
+    /// None stand side by side: a pixel of another shape, or a display turned by a quarter.
+    NotSideBySide,
+    /// The platform does not say.
+    Absent(Absence),
+}
+
+/// What a recording made before the field says.
+impl Default for DisplayStripes {
+    fn default() -> Self {
+        Self::Absent(Absence::NotYetOnThisHost)
+    }
+}
+
+impl DisplayStripes {
+    #[cfg(feature = "serde")]
+    fn is_unread(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// One display as a read of the system reported it.
 ///
 /// `label` is the display's id as its platform issued it: it names the display within this
@@ -133,6 +176,12 @@ pub struct Display {
     pub persistent_key: Option<String>,
     /// Its colour.
     pub color: DisplayColor,
+    /// The stripes of its pixels; absent where the host does not read them yet.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "DisplayStripes::is_unread")
+    )]
+    pub stripes: DisplayStripes,
 }
 
 /// What one read of the displays returned.

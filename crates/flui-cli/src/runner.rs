@@ -30,6 +30,9 @@
 //! ```
 
 use crate::error::{CliError, CliResult, ResultExt};
+use crate::interrupt::Stop;
+use crate::output_lines::Lines;
+use crate::process_tree::{End, follow, follow_stdout};
 use crate::ui;
 use std::process::{Command, ExitStatus, Stdio};
 
@@ -59,6 +62,8 @@ pub(crate) enum OutputStyle {
 /// converted when the command actually fails.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum CommandFailure {
+    /// The tests did not build.
+    TestBuild,
     /// Tests failed.
     Test,
     /// Clippy analysis found issues.
@@ -77,6 +82,7 @@ impl From<CommandFailure> for CliError {
     fn from(failure: CommandFailure) -> Self {
         match failure {
             CommandFailure::Test => CliError::TestsFailed,
+            CommandFailure::TestBuild => CliError::TestsNotBuilt,
             CommandFailure::Clippy => CliError::AnalysisFailed,
             CommandFailure::Format => CliError::FormattingFailed,
             CommandFailure::FormatCheck => CliError::FormattingCheckFailed,
@@ -122,6 +128,8 @@ pub(crate) struct CommandRunner {
     output_style: OutputStyle,
     error_context: String,
     failure_type: Option<CommandFailure>,
+    /// What ends the command early where its output is read here.
+    stop: Stop,
 }
 
 impl CommandRunner {
@@ -132,6 +140,7 @@ impl CommandRunner {
             output_style: OutputStyle::default(),
             error_context: context.into(),
             failure_type: None,
+            stop: Stop::default(),
         }
     }
 
@@ -147,6 +156,34 @@ impl CommandRunner {
     pub(crate) fn on_failure(mut self, failure: CommandFailure) -> Self {
         self.failure_type = Some(failure);
         self
+    }
+
+    /// Execute the command, handing `each` every line it and what it starts write, standard output
+    /// and error merged in the order they were written. The order is what ties a line of one stream
+    /// to the line of the other before it. The word to stop stops it with what it started.
+    /// It reads no input: it is not of the terminal's foreground.
+    pub(crate) fn run_lines(mut self, mut each: impl FnMut(&str)) -> CliResult<CommandResult> {
+        ui::debug(format!("running: {:?}", self.command));
+        self.command.stdin(Stdio::null());
+        let mut lines = Lines::default();
+        let end = follow(self.command, None, &self.stop, |chunk| {
+            lines.push(chunk, &mut each);
+        })
+        .with_context(|| format!("failed to execute: {}", self.error_context))?;
+        lines.finish(&mut each);
+        judge_end(end, &self.stop, self.failure_type, &self.error_context)
+    }
+
+    /// Execute the command and hand back what it wrote to standard output; its standard error
+    /// streams through.
+    pub(crate) fn run_for_stdout(self) -> CliResult<Vec<u8>> {
+        ui::debug(format!("running: {:?}", self.command));
+        let mut written = Vec::new();
+        let end = follow_stdout(self.command, &self.stop, |chunk| {
+            written.extend_from_slice(chunk);
+        })
+        .with_context(|| format!("failed to execute: {}", self.error_context))?;
+        judge_end(end, &self.stop, self.failure_type, &self.error_context).map(|_| written)
     }
 
     /// Execute the command and handle output.
@@ -170,14 +207,39 @@ impl CommandRunner {
         }
         .with_context(|| format!("failed to execute: {}", self.error_context))?;
 
-        let result = CommandResult { status };
-        if result.success() {
-            Ok(result)
-        } else if let Some(failure) = self.failure_type {
-            Err(failure.into())
-        } else {
-            Err(CliError::command_failed(&self.error_context, result.code()))
-        }
+        judge(status, self.failure_type, &self.error_context)
+    }
+}
+
+/// The result of a run without a limit that came to `end`. One that failed while `stop` was being
+/// said ended by that: Ctrl-C reaches it too.
+fn judge_end(
+    end: End,
+    stop: &Stop,
+    failure: Option<CommandFailure>,
+    context: &str,
+) -> CliResult<CommandResult> {
+    match end {
+        End::Ended(status) if status.success() || !stop.is_set() => judge(status, failure, context),
+        End::Ended(_) | End::Interrupted => Err(CliError::Interrupted),
+        End::OverTime => unreachable!("BUG: a run without a limit is not over it"),
+    }
+}
+
+/// The result of a command that ended with `status`: a failure is `failure`, when the command names
+/// one.
+fn judge(
+    status: ExitStatus,
+    failure: Option<CommandFailure>,
+    context: &str,
+) -> CliResult<CommandResult> {
+    let result = CommandResult { status };
+    if result.success() {
+        Ok(result)
+    } else if let Some(failure) = failure {
+        Err(failure.into())
+    } else {
+        Err(CliError::command_failed(context, result.code()))
     }
 }
 
@@ -194,8 +256,10 @@ pub(crate) struct CargoCommand {
     separator_args: Vec<String>,
     /// Variables set in cargo's environment, and so in every process it starts.
     envs: Vec<(String, std::ffi::OsString)>,
+    removed_envs: Vec<String>,
     output_style: OutputStyle,
     failure_type: Option<CommandFailure>,
+    stop: Stop,
 }
 
 impl CargoCommand {
@@ -236,9 +300,18 @@ impl CargoCommand {
             args: Vec::new(),
             separator_args: Vec::new(),
             envs: Vec::new(),
+            removed_envs: Vec::new(),
             output_style: OutputStyle::Streaming,
             failure_type: None,
+            stop: Stop::default(),
         }
+    }
+
+    /// End cargo, with what it started, once `stop` says so.
+    #[must_use]
+    pub(crate) fn stopped_by(mut self, stop: &Stop) -> Self {
+        self.stop = stop.clone();
+        self
     }
 
     /// Set the variable `key` to `value` in cargo's environment.
@@ -249,6 +322,13 @@ impl CargoCommand {
         value: impl Into<std::ffi::OsString>,
     ) -> Self {
         self.envs.push((key.into(), value.into()));
+        self
+    }
+
+    /// Leave the variable `key` of this process out of cargo's environment.
+    #[must_use]
+    pub(crate) fn without_env(mut self, key: impl Into<String>) -> Self {
+        self.removed_envs.push(key.into());
         self
     }
 
@@ -302,28 +382,6 @@ impl CargoCommand {
         self.arg("--check")
     }
 
-    /// Add test filter.
-    #[must_use]
-    pub(crate) fn filter(self, filter: impl Into<String>) -> Self {
-        self.arg(filter)
-    }
-
-    /// Add --lib flag (test only library).
-    #[must_use]
-    pub(crate) fn lib_only(self) -> Self {
-        self.arg("--lib")
-    }
-
-    /// Add --tests flag (test only integration tests).
-    ///
-    /// `--test` (singular) needs a harness *name* and is a usage error
-    /// without one; `--tests` (plural) means "every integration-test
-    /// target", which is what "integration tests only" means here.
-    #[must_use]
-    pub(crate) fn integration_only(self) -> Self {
-        self.arg("--tests")
-    }
-
     /// Add --all-targets flag (lint/build every target: lib, bins, tests,
     /// examples, benches).
     #[must_use]
@@ -365,8 +423,26 @@ impl CargoCommand {
 
     /// Execute the command.
     pub(crate) fn run(self) -> CliResult<CommandResult> {
+        self.runner().run()
+    }
+
+    /// Execute the command, handing `each` every line it and what it starts write
+    /// ([`CommandRunner::run_lines`]).
+    pub(crate) fn run_lines(self, each: impl FnMut(&str)) -> CliResult<CommandResult> {
+        self.runner().run_lines(each)
+    }
+
+    /// Execute the command and hand back its standard output ([`CommandRunner::run_for_stdout`]).
+    pub(crate) fn run_for_stdout(self) -> CliResult<Vec<u8>> {
+        self.runner().run_for_stdout()
+    }
+
+    fn runner(self) -> CommandRunner {
         let mut cmd = Command::new("cargo");
         cmd.arg(&self.subcommand);
+        for key in &self.removed_envs {
+            cmd.env_remove(key);
+        }
         cmd.envs(self.envs.iter().map(|(key, value)| (key, value)));
         for arg in &self.args {
             cmd.arg(arg);
@@ -383,7 +459,8 @@ impl CargoCommand {
         if let Some(failure) = self.failure_type {
             runner = runner.on_failure(failure);
         }
-        runner.run()
+        runner.stop = self.stop;
+        runner
     }
 }
 

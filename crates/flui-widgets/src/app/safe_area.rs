@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::{EdgeInsets, Edges};
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
@@ -41,11 +42,14 @@ pub struct SafeArea {
     bottom: bool,
     minimum: EdgeInsets,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SafeArea {
     /// A `SafeArea` around `child`, with all four edge-toggles on and no
     /// minimum insets.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             left: true,
@@ -54,6 +58,7 @@ impl SafeArea {
             bottom: true,
             minimum: EdgeInsets::ZERO,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

@@ -25,36 +25,37 @@ use std::{
 };
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
-use flui_platform::{Brightness, SizeConstraints, WindowExtent, WindowId, WindowMode};
+use flui_platform::{
+    Brightness, CapabilityAbsence, SizeConstraints, WindowCapability, WindowExtent, WindowId,
+    WindowMode,
+};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
-    Graphics::{
-        Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
-        Gdi::{BeginPaint, ClientToScreen, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient},
-    },
+    Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, PAINTSTRUCT, ScreenToClient},
     System::Threading::GetCurrentThreadId,
     UI::WindowsAndMessaging::{
         DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClientRect,
-        GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCLIENT, IsIconic,
-        IsWindowVisible, IsZoomed, MINMAXINFO, NCCALCSIZE_PARAMS, SC_KEYMENU, SC_RESTORE, SW_SHOW,
-        SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_NOSIZE, SendMessageW, WA_INACTIVE, WINDOWPOS,
+        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCLIENT,
+        IsZoomed, MINMAXINFO, NCCALCSIZE_PARAMS, PBT_APMRESUMESUSPEND, SC_KEYMENU, SC_RESTORE,
+        SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_NOSIZE, WA_INACTIVE, WINDOWPOS,
         WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-        WM_ERASEBKGND, WM_GETDPISCALEDSIZE, WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVE, WM_NCCALCSIZE,
-        WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_SETTINGCHANGE,
-        WM_SHOWWINDOW, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
-        WM_WINDOWPOSCHANGING, WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE,
-        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME,
+        WM_ERASEBKGND, WM_GETDPISCALEDSIZE, WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVE, WM_NCACTIVATE,
+        WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_SETCURSOR, WM_SETFOCUS,
+        WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND,
+        WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WS_CAPTION, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW,
+        WS_POPUP, WS_THICKFRAME,
     },
 };
 
-use super::frame_timing::{RefreshTiming, refresh_timing};
+use super::dpi::KeptLogical;
+use super::frames::{FramePost, FrameRoom};
 use super::geometry::{DeviceRects, sampled_geometry, window_display};
 use super::mode::NativeMode;
 use super::record::WindowRecord;
-use super::set::{WindowSet, checked_logical_to_device, restore_rectangle};
-use super::window::WindowsWindow;
+use super::set::{WindowSet, restore_rectangle};
+use super::standing::{Keyboard, Standing, Told};
+use super::visibility::Visibility;
 
-use crate::lifecycle::windows::messages::{SessionChange, SessionSight};
 use crate::owner::hwnd_affinity::ContextLedger;
 use crate::owner::window_delivery::{Publication, WindowDelivery};
 use crate::owner::windows::HostDisplays;
@@ -87,12 +88,12 @@ pub(crate) const DELIVER_QUEUED: u32 = WM_APP + 5;
 #[derive(Clone)]
 pub(crate) struct WindowPost {
     /// The handle as an integer: only posted to, never dereferenced.
-    hwnd: isize,
+    pub(super) hwnd: isize,
     identity: WindowIdentity,
     message: u32,
     /// Set from a post until the window takes it.
     posted: Arc<AtomicBool>,
-    queue: OwnerQueue,
+    pub(super) queue: OwnerQueue,
 }
 
 impl WindowPost {
@@ -139,53 +140,6 @@ impl std::fmt::Debug for WindowPost {
             .field("message", &self.message)
             .field("posted", &self.posted.load(Ordering::Relaxed))
             .finish_non_exhaustive()
-    }
-}
-
-/// A window's frame requests, from any thread.
-///
-/// A window that is shown and not minimized is invalidated, and Win32 folds
-/// every invalidation before its paint into one `WM_PAINT`. Win32 paints
-/// neither a hidden window nor a minimized one, whose client area is empty:
-/// those get [`REQUEST_FRAME`] posted through a [`WindowPost`], so a burst of
-/// wakes is one frame there too and never fills the thread's queue. Their
-/// frame is what earns a deferred window its reveal, and what polls the tasks
-/// woken while nobody sees the window.
-///
-/// The visibility is read without holding the window: one hidden or restored
-/// on its thread between the read and the request gets one frame request of
-/// the other kind as well, an invalidation nothing paints or a posted frame
-/// beside its paint. That costs at most one extra frame, never a lost one.
-#[derive(Clone, Debug)]
-pub(crate) struct FramePost(WindowPost);
-
-impl FramePost {
-    pub(crate) fn new(hwnd: HWND, identity: WindowIdentity, queue: OwnerQueue) -> Self {
-        Self(WindowPost::new(hwnd, identity, REQUEST_FRAME, queue))
-    }
-
-    /// Ask for a frame of the window.
-    pub(crate) fn request(&self) {
-        let hwnd = HWND(self.0.hwnd as *mut _);
-        // SAFETY: plain queries of a window handle with no pointer arguments,
-        // legal from any thread; for a window that is already gone they
-        // answer false, which leaves nothing to paint.
-        let painted = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
-        if painted {
-            // SAFETY: as above; an invalidation of a window that closed
-            // meanwhile fails and draws nothing.
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-            // A drag loop resting in OLE dispatches no paint: its pacing
-            // paints the window once knocked.
-            self.0.queue.wake_modal();
-        } else {
-            self.0.ask();
-        }
-    }
-
-    /// The window took the posted request.
-    fn taken(&self) {
-        self.0.taken();
     }
 }
 
@@ -264,13 +218,10 @@ pub(crate) struct WindowContext {
     /// The windows the platform tracks. Weak: tracking and cache access do
     /// not keep wrappers or their state alive.
     pub windows: std::rc::Weak<WindowSet>,
-    /// What the window honours and observes, fixed when it opens: the build
-    /// it runs on does not change under it.
-    pub(crate) capabilities: flui_platform::WindowCapabilities,
-    /// The window's accessibility bridge, notified on `WM_SETTINGCHANGE` so it
-    /// can deactivate when no screen reader or UIA client is listening.
-    pub(crate) accessibility:
-        std::cell::OnceCell<std::rc::Weak<dyn crate::host::WindowAccessibility>>,
+    /// What the window honours and observes, fixed as it opens, since the build it
+    /// runs on does not change under it, but for `excludes_from_capture`: the system
+    /// may refuse that to a window that asks later.
+    pub(crate) capabilities: Cell<flui_platform::WindowCapabilities>,
     /// What the window procedure records of the window, shared with its
     /// wrappers. Weak: the context does not keep the wrappers' count up.
     pub(crate) window_state: std::rc::Weak<Cell<WindowRecord>>,
@@ -286,6 +237,8 @@ pub(crate) struct WindowContext {
     pub(crate) queue: OwnerQueue,
     /// The window's frame requests, shared with its wrappers' surfaces.
     pub(crate) frame_post: FramePost,
+    /// The room its frames wait for before they start.
+    pub(crate) frame_room: FrameRoom,
     /// The window's requests to deliver what other threads raised for it,
     /// shared with its delivery.
     pub(crate) deliveries: WindowPost,
@@ -329,9 +282,9 @@ pub(crate) struct WindowContext {
     /// the snapshot; the chrome is drawn in it while
     /// `chrome_follows_system`.
     pub appearance: std::cell::Cell<Brightness>,
-    /// Whether the last `WM_ACTIVATE` made the window the active one of its
-    /// desktop: it, or a window it owns, has the keyboard.
-    pub(crate) active: std::cell::Cell<bool>,
+    /// Where the window stands in the desktop's input, as its messages last
+    /// told.
+    pub(crate) standing: std::cell::Cell<Standing>,
     /// Whether the title bar follows the system theme; `false` once the app
     /// chose it through `Win32Window::set_dark_mode` or `set_theme`, or opened
     /// with a theme of its own (`Win32WindowOptions::theme`).
@@ -344,6 +297,9 @@ pub(crate) struct WindowContext {
     /// The cursor this window shows over its client area, as its presentation
     /// selected it.
     pub cursor: std::cell::RefCell<super::cursor::NativeCursor>,
+    /// The application's icon as the window shows it; `None` while it shows its
+    /// class's.
+    pub(crate) icon: std::cell::RefCell<Option<super::icon::ShownIcon>>,
     /// The grab the window holds; `None` whenever it lost the focus.
     pub(crate) pointer_hold: Cell<Option<super::cursor::Held>>,
     /// Whether the window is kept below the others, a level Win32 has no
@@ -403,9 +359,17 @@ pub(crate) struct WindowContext {
     /// What occludes a shown window in its snapshot: a cloak or a locked
     /// session.
     pub(crate) visibility: Visibility,
-    /// Set between `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE`: a live resize,
-    /// whose `WM_SIZE` renders at once.
+    /// Set between `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE`: each `WM_SIZING` and
+    /// `WM_SIZE` is a step of the user's, whose frame is drawn in it.
     pub in_size_move: std::cell::Cell<bool>,
+    /// The size a drag is about to give the window, whose frame is drawn first.
+    pub(super) next_size: std::cell::Cell<super::resize_step::NextSize>,
+    /// The flash of its taskbar button.
+    pub(super) flash: super::attention::TaskbarFlash,
+    /// The system keeps the window out of captures.
+    pub(super) out_of_captures: std::cell::Cell<bool>,
+    /// The display it keeps lit.
+    pub(super) screen_on: crate::window::screen_on::ScreenOn<super::screen::LitDisplay>,
     /// Set while the default procedure carries out a placement system command
     /// (`SC_MAXIMIZE`, `SC_MINIMIZE`, `SC_RESTORE`) the user worked: a caption
     /// button, the system menu or a double click on the title bar. A system
@@ -436,49 +400,7 @@ pub(crate) struct WindowContext {
     pub(crate) retiring: std::cell::Cell<bool>,
 }
 
-/// The compositor's last and next refresh around now, from the desktop window manager's timing
-/// report and the performance counter it is measured on (ADR-0347). `None` when the window manager
-/// is not compositing (it has no timing to report) or the report cannot be placed.
-fn compositor_refresh() -> Option<RefreshTiming> {
-    use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
-    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-
-    let mut info = DWM_TIMING_INFO {
-        cbSize: u32::try_from(std::mem::size_of::<DWM_TIMING_INFO>()).ok()?,
-        ..DWM_TIMING_INFO::default()
-    };
-    let (mut now, mut frequency) = (0_i64, 0_i64);
-    // SAFETY: `info` is an initialized structure whose `cbSize` is its size, which the call fills
-    // in; a null window handle asks for the system-wide timing, which needs no window to be alive.
-    // The counter calls write one `i64` each through pointers to initialized locals.
-    unsafe {
-        DwmGetCompositionTimingInfo(HWND::default(), &raw mut info).ok()?;
-        QueryPerformanceCounter(&raw mut now).ok()?;
-        QueryPerformanceFrequency(&raw mut frequency).ok()?;
-    }
-    refresh_timing(
-        u64::try_from(now).ok()?,
-        info.qpcVBlank,
-        info.qpcRefreshPeriod,
-        u64::try_from(frequency).ok()?.try_into().ok()?,
-    )
-}
-
 impl WindowContext {
-    /// Runs this window's frame callback; its callbacks count it on the
-    /// platform only if one is registered to run. The request carries the
-    /// compositor's last and next refresh when DWM reports them, and the
-    /// event clock's reading otherwise.
-    pub(crate) fn request_frame(&self) {
-        match compositor_refresh() {
-            Some(timing) => self.delivery.dispatch_frame(crate::frame_request_timed(
-                timing.since_refresh,
-                Some(timing.until_refresh),
-            )),
-            None => self.delivery.dispatch_request_frame(),
-        }
-    }
-
     /// Tell the class's hooks that this window, `hwnd`, took `step`. A hook
     /// may run user code, which may close the window: a caller that goes on
     /// asks [`Self::still_owns`] first where the next step would act on the
@@ -486,6 +408,40 @@ impl WindowContext {
     pub(crate) fn step(&self, hwnd: HWND, step: WindowStep) {
         let hooks = Rc::clone(&self.hooks);
         window_step(&hooks, WindowRef::new(hwnd, self.identity), step);
+    }
+
+    /// Take what a message told of the thread's input, and publish where the
+    /// window now stands in the desktop's. The hooks hear of the keyboard when
+    /// the window gains or loses it, whichever message told. A grab ends with
+    /// it: the desktop's clip before anything that can run user code. The hooks
+    /// go before the rest of that end, whose callbacks may bring the window
+    /// back to the front and tell them so.
+    fn stand(&self, hwnd: HWND, told: Told) {
+        // SAFETY: a plain query with no arguments.
+        let front = unsafe { GetForegroundWindow() };
+        // None is in front on a desktop that takes no input, and for a moment
+        // between two windows: no reason to doubt the message.
+        let behind = !front.is_invalid() && front != hwnd;
+        // Whichever message tells it: a window that opened behind another is
+        // told that it is active then, and of its title alone as the user comes.
+        if front == hwnd {
+            self.flash.end(hwnd);
+        }
+        let before = self.standing.get();
+        let now = before.after(told, behind);
+        self.standing.set(now);
+        match now.heard(before, told) {
+            Some(Keyboard::Lost) => {
+                self.release_pointer(hwnd);
+                self.step(hwnd, WindowStep::FocusLost);
+                if self.still_owns(hwnd) {
+                    self.settle_deferred_covering(hwnd);
+                }
+            }
+            Some(Keyboard::Gained) => self.step(hwnd, WindowStep::FocusGained),
+            None => {}
+        }
+        self.publish_window_state(hwnd);
     }
 
     /// The window's client size is `device` pixels at its current scale:
@@ -554,16 +510,16 @@ impl WindowContext {
     pub(crate) fn tracking(&self, hwnd: HWND) -> OwnerTracking {
         let (display, desktop) = window_display(&*self.displays, hwnd);
         OwnerTracking {
-            mode: self.mode.get(),
+            mode: self.first_show.get().reported(self.mode.get()),
             restore_style: self.restore_style.get(),
             constraints: self.constraints.get(),
             display,
             desktop,
             occluded: self.effective_occluded(hwnd),
             appearance: self.appearance.get(),
-            active: self.active.get(),
+            focus: self.standing.get().focus(),
             hovered: self.delivery.hovered(),
-            capabilities: self.capabilities,
+            capabilities: self.capabilities.get(),
             frame: self.frame.get(),
             interaction: if self.in_size_move.get() && self.live_resize.get() {
                 flui_platform::WindowInteraction::UserResizing
@@ -574,6 +530,7 @@ impl WindowContext {
             },
             cursor_grab: self.cursor_grab(),
             kept_below: self.kept_below.get(),
+            next_size: self.next_size.get(),
         }
     }
 
@@ -593,6 +550,37 @@ impl WindowContext {
         self.snapshot.publish_report(&self.delivery, || {
             sample_state(hwnd, record.get(), self.tracking(hwnd))
         });
+    }
+
+    /// Keep the window out of captures, or let them have it again. One that was
+    /// not kept out has nothing to undo, and a system that takes no affinity
+    /// would refuse that too.
+    pub(super) fn exclude_from_capture(
+        &self,
+        hwnd: HWND,
+        excluded: bool,
+    ) -> Result<(), flui_platform::PlatformFailure> {
+        if !excluded && !self.out_of_captures.get() {
+            return Ok(());
+        }
+        let set = super::capture::exclude(hwnd, excluded);
+        if set.is_ok() {
+            self.out_of_captures.set(excluded);
+        } else if excluded {
+            self.note_seen_by_captures();
+        }
+        set
+    }
+
+    /// The system did not keep the window out of captures: its capabilities
+    /// say so, or an application that shows a secret would take the window for
+    /// hidden.
+    fn note_seen_by_captures(&self) {
+        let mut capabilities = self.capabilities.get().into_parts();
+        capabilities.excludes_from_capture =
+            WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE);
+        self.capabilities.set(capabilities.into_capabilities());
+        self.snapshot.invalidate();
     }
 
     /// Hold back publishing until the returned guard drops; the caller then
@@ -852,6 +840,7 @@ impl WindowMessages for WindowProc {
             }
             WindowStep::Resized(_)
             | WindowStep::Minimized
+            | WindowStep::FocusGained
             | WindowStep::FocusLost
             | WindowStep::Painting
             | WindowStep::SizeMoveStarted
@@ -881,9 +870,10 @@ impl WindowMessages for WindowProc {
             | WM_SIZE | WM_SHOWWINDOW | WM_MOVE | WM_DPICHANGED | WM_WINDOWPOSCHANGING
             | WM_WINDOWPOSCHANGED | CLOSE_WINDOW | DELIVER_QUEUED | WM_SETTEXT
             | WM_STYLECHANGED | WM_GETMINMAXINFO | REQUEST_FRAME | WM_SETCURSOR | WM_SETFOCUS
-            | WM_KILLFOCUS | WM_ACTIVATE | WM_SETTINGCHANGE | WM_NCCALCSIZE | WM_NCHITTEST
-            | WM_GETDPISCALEDSIZE | WM_DISPLAYCHANGE => true,
+            | WM_KILLFOCUS | WM_ACTIVATE | WM_NCACTIVATE | WM_SETTINGCHANGE | WM_NCCALCSIZE
+            | WM_NCHITTEST | WM_GETDPISCALEDSIZE | WM_DISPLAYCHANGE => true,
             WM_TIMER => wparam.0 == MODAL_DEADLINE_TIMER,
+            WM_POWERBROADCAST => wparam.0 == PBT_APMRESUMESUSPEND as usize,
             WM_SYSCOMMAND => {
                 (wparam.0 & 0xFFF0) == SC_KEYMENU as usize || is_user_placement_command(wparam)
             }
@@ -1019,6 +1009,7 @@ impl WindowProc {
                     if let Some(ctx) = ctx {
                         ctx.step(hwnd, WindowStep::SizeMoveStarted);
                         ctx.in_size_move.set(true);
+                        ctx.starts_drag();
                         ctx.enter_modal_loop(hwnd);
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1029,6 +1020,7 @@ impl WindowProc {
                         ctx.exit_modal_loop();
                         ctx.in_size_move.set(false);
                         ctx.live_resize.set(false);
+                        ctx.ends_drag(hwnd);
                         ctx.step(hwnd, WindowStep::SizeMoveEnded);
                         // The snapshot ends the user's placement here: the next
                         // report that changes the placement is not the user's
@@ -1050,10 +1042,14 @@ impl WindowProc {
                         // the dragged `RECT`, which the system owns for the call
                         // and reads back; the null check guards a sender that
                         // breaks that contract.
-                        if let Some(proposed) = (lparam.0 as *mut RECT).as_mut()
-                            && ctx.hold_sizing(hwnd, wparam.0, proposed)
-                        {
-                            return Some(LRESULT(1));
+                        if let Some(proposed) = (lparam.0 as *mut RECT).as_mut() {
+                            let held = ctx.hold_sizing(hwnd, wparam.0, proposed);
+                            if ctx.in_size_move.get() {
+                                ctx.draws_ahead(hwnd, edges(*proposed));
+                            }
+                            if held {
+                                return Some(LRESULT(1));
+                            }
                         }
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1083,8 +1079,13 @@ impl WindowProc {
                 }
 
                 WM_PAINT => {
-                    // The frame follows the scrolling it shows.
+                    // The frame follows the scrolling it shows, and the input that
+                    // came while it waited.
                     if let Some(ctx) = ctx {
+                        if !ctx.starts_frame(hwnd) {
+                            // Not validated: the system asks for the paint again.
+                            return Some(LRESULT(0));
+                        }
                         ctx.step(hwnd, WindowStep::Painting);
                     }
                     // SAFETY: `ps` is a stack-local `PAINTSTRUCT`; `&raw mut
@@ -1130,21 +1131,14 @@ impl WindowProc {
 
                     if let Some(ctx) = ctx {
                         let size = Size::new(width, height);
+                        // Before anyone reads the window: from here on it has its own size.
+                        let drawn_ahead = ctx.takes_size(size);
                         let prev_mode = ctx.mode.get();
                         if size_type != SIZE_MINIMIZED {
                             // The pointer the window holds follows its client area.
                             ctx.hold_again(hwnd);
                             ctx.step(hwnd, WindowStep::Resized((width, height)));
-                            ctx.update_window_state(|record| WindowRecord {
-                                bounds: Bounds {
-                                    size: Size::new(
-                                        ctx.scale.ratio().to_logical(width as f64),
-                                        ctx.scale.ratio().to_logical(height as f64),
-                                    ),
-                                    ..record.bounds
-                                },
-                                ..record
-                            });
+                            ctx.record_client_size(size);
                         }
 
                         // Handle the state transition
@@ -1246,19 +1240,18 @@ impl WindowProc {
                             ctx.report_resize(size);
                         }
 
-                        // During a live resize, render synchronously at the new size,
-                        // in the same WM_SIZE that reconfigured the surface: Win32 does
-                        // not post a WM_PAINT for every drag step of the modal loop, so
-                        // the next frame would lag behind the window and the compositor
-                        // would stretch the stale one. Any other resize (a command, a
+                        // A step of a live resize ends here with its frame on the screen,
+                        // drawn before the window took the size or now: Win32 does not
+                        // post a WM_PAINT for every drag step of the modal loop, so the
+                        // next frame would lag behind the window. Any other resize (a command, a
                         // mode change, a DPI change) asks for one frame instead, which
                         // the owner draws after whatever else this turn changes: a
                         // frame per step of a multi-step change would show its
-                        // intermediate sizes. A minimized window has nothing to present.
+                        // intermediate sizes. So does a step whose swap chain gives no
+                        // room in time. A minimized window has nothing to present.
                         if size_type != SIZE_MINIMIZED {
-                            if ctx.in_size_move.get() {
-                                ctx.request_frame();
-                            } else {
+                            let drawn = ctx.in_size_move.get() && ctx.ends_step(hwnd, drawn_ahead);
+                            if !drawn {
                                 ctx.redraw_if_still_owned(hwnd);
                             }
                         }
@@ -1324,7 +1317,13 @@ impl WindowProc {
                         // The pointer the window holds follows its client
                         // area, a lock at its pixel of it.
                         ctx.hold_again(hwnd);
-                        ctx.publish_window_state(hwnd);
+                        // Not published here: the `WM_SIZE` that says the mode
+                        // comes after this message, so a maximize would be
+                        // reported as a normal window at the maximized
+                        // rectangle, and a restore as a maximized one at the
+                        // normal rectangle. The position change both messages
+                        // come from publishes once they are done.
+                        ctx.snapshot.invalidate();
                     }
 
                     LRESULT(0)
@@ -1371,8 +1370,16 @@ impl WindowProc {
                 WM_WINDOWPOSCHANGED => {
                     // `WM_MOVE` and `WM_SIZE` come from the default procedure;
                     // the snapshot reads the monitor once the move has landed.
+                    // SAFETY: for this message `lParam` is the address of a
+                    // `WINDOWPOS` the system owns for the call.
+                    let flags = (lparam.0 as *const WINDOWPOS).as_ref().map(|pos| pos.flags);
                     let result = DefWindowProcW(hwnd, msg, wparam, lparam);
                     if let Some(ctx) = ctx {
+                        if flags.is_some_and(|flags| {
+                            flags.contains(windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW)
+                        }) {
+                            ctx.flash.shown(hwnd);
+                        }
                         // Position, size and z-order changes all land here.
                         ctx.publish_window_state(hwnd);
                         // A window shown on another virtual desktop is shown
@@ -1573,47 +1580,36 @@ impl WindowProc {
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
 
-                // Activation, apart from focus: a window whose owned popup has
+                // Activation, apart from focus: a window whose child window has
                 // the keyboard stays active without the focus. The default
                 // procedure then moves the focus as Win32 does.
                 WM_ACTIVATE => {
                     if let Some(ctx) = ctx {
                         let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
-                        if ctx.active.replace(active) != active {
-                            ctx.publish_window_state(hwnd);
-                        }
+                        ctx.stand(hwnd, Told::Active(active));
+                    }
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
+
+                // The default procedure draws the title as it says.
+                WM_NCACTIVATE => {
+                    if let Some(ctx) = ctx {
+                        ctx.stand(hwnd, Told::Title);
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
 
                 WM_SETFOCUS => {
-                    tracing::debug!("Window Focused");
-
                     if let Some(ctx) = ctx {
-                        ctx.update_window_state(|record| WindowRecord {
-                            focused: true,
-                            ..record
-                        });
-                        ctx.publish_window_state(hwnd);
+                        ctx.stand(hwnd, Told::Focus(true));
                     }
-
                     LRESULT(0)
                 }
 
                 WM_KILLFOCUS => {
-                    tracing::debug!("Window Unfocused");
-
                     if let Some(ctx) = ctx {
-                        ctx.update_window_state(|record| WindowRecord {
-                            focused: false,
-                            ..record
-                        });
-                        // A grab ends with the focus.
-                        ctx.let_pointer_go(hwnd);
-                        ctx.step(hwnd, WindowStep::FocusLost);
-                        ctx.publish_window_state(hwnd);
+                        ctx.stand(hwnd, Told::Focus(false));
                     }
-
                     LRESULT(0)
                 }
 
@@ -1636,13 +1632,6 @@ impl WindowProc {
                         // The taskbar's settings arrive here too: a bar set to
                         // hide itself, or moved to another edge.
                         ctx.app_bars_may_have_changed(hwnd);
-                        // Re-check whether a screen reader or UIA client is
-                        // still listening (`SPI_GETSCREENREADER` +
-                        // `UiaClientsAreListening`).
-                        if let Some(a11y) = ctx.accessibility.get().and_then(std::rc::Weak::upgrade)
-                        {
-                            a11y.setting_changed();
-                        }
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
@@ -1660,6 +1649,20 @@ impl WindowProc {
                         if held && ctx.pointer_hold.get().is_none() {
                             ctx.publish_window_state(hwnd);
                         }
+                    }
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
+
+                // The user is back after a sleep, which ended the power
+                // request the window's screen stayed on by. A machine that
+                // woke by itself is not told of here, so it may sleep again.
+                WM_POWERBROADCAST => {
+                    let renewed = ctx.map(|ctx| {
+                        ctx.screen_on
+                            .renew(|| super::screen::LitDisplay::request(hwnd))
+                    });
+                    if let Some(Err(error)) = renewed {
+                        tracing::warn!(%error, "the display is not kept on after a sleep");
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
@@ -1743,8 +1746,8 @@ pub(crate) struct OwnerTracking {
     /// The user's theme as `WM_SETTINGCHANGE` last read it: never the
     /// dark-mode flag this host sets on the chrome to match (ADR-0222).
     pub(crate) appearance: Brightness,
-    /// Whether the last `WM_ACTIVATE` made the window the active one.
-    pub(crate) active: bool,
+    /// Where the window stands in the desktop's input.
+    pub(crate) focus: flui_platform::WindowFocus,
     /// Whether the mouse is over the window, as its input last reported it.
     pub(crate) hovered: bool,
     /// What the window honours and observes.
@@ -1761,6 +1764,8 @@ pub(crate) struct OwnerTracking {
     /// Whether the window is kept below the others; whether it is kept above
     /// them is its `WS_EX_TOPMOST` style, which another program may change.
     pub(crate) kept_below: bool,
+    /// The rectangle a drag is about to give the window, which it reads as its own.
+    pub(super) next_size: super::resize_step::NextSize,
 }
 
 /// Whether a `WM_SYSCOMMAND` is one that places the window: maximize, minimize
@@ -1836,18 +1841,18 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         desktop,
         occluded,
         appearance,
-        active,
+        focus,
         hovered,
         capabilities,
         frame,
         interaction,
         cursor_grab,
         kept_below,
+        next_size,
     } = tracking;
     // SAFETY: a plain style query; a stale handle reads as no style.
-    let topmost = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 }
-        & windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST.0
-        != 0;
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
+    let topmost = ex_style & windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST.0 != 0;
     let level = if topmost {
         flui_platform::WindowLevel::AlwaysOnTop
     } else if kept_below {
@@ -1859,7 +1864,6 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         bounds: Bounds { size: cached, .. },
         scale_factor,
         visible,
-        focused,
     } = record;
     let mut window = RECT::default();
     let mut client = RECT::default();
@@ -1879,6 +1883,20 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
             },
         )
     };
+    if let super::resize_step::NextSize::Coming(next) = next_size {
+        window = RECT {
+            left: next.window.left,
+            top: next.window.top,
+            right: next.window.right,
+            bottom: next.window.bottom,
+        };
+        client = RECT {
+            left: 0,
+            top: 0,
+            right: next.client.width,
+            bottom: next.client.height,
+        };
+    }
     // The rectangle the window returns to: Win32's own for a maximized or
     // minimized window (`rcNormalPosition`), and for a fullscreen one the
     // rectangle it was given on entering, taken from the same source.
@@ -1901,6 +1919,16 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         },
         display,
         &desktop,
+        |scale| {
+            super::set::outer_size(
+                style,
+                ex_style,
+                super::set::dpi_at(scale),
+                (0, 0),
+                matches!(frame, flui_platform::WindowFrame::AppTitleBar(_)),
+            )
+            .unwrap_or((0, 0))
+        },
     );
     Sample::read(geometry, |state| {
         let state = state
@@ -1934,334 +1962,15 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
             // others it does not report.
             occluded,
             hovered,
-            focus: flui_platform::WindowFocus::reported(focused, active),
+            focus,
             capabilities,
             interaction,
             cursor_grab,
             level,
+            backdrop: super::backdrop::draws_backdrop(hwnd, capabilities.material()),
         }
         .onto(state)
     })
-}
-
-/// The rectangle a window leaving fullscreen returns to, in screen device
-/// pixels, and how far the work area of the monitor it lands on starts from
-/// that monitor's origin (what `WINDOWPLACEMENT` measures from). `saved`
-/// stands where it reaches a monitor that is there; when none is (the monitor
-/// it entered fullscreen on was disconnected), it is fitted to the work area
-/// of the nearest one (`mode::fit_within`), so the window never comes back
-/// off every screen.
-fn returning_rectangle(saved: Bounds<i32>) -> (RECT, (i32, i32)) {
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
-        MonitorFromRect,
-    };
-
-    let as_rect = |bounds: Bounds<i32>| RECT {
-        left: bounds.origin.x,
-        top: bounds.origin.y,
-        right: bounds.origin.x.saturating_add(bounds.size.width),
-        bottom: bounds.origin.y.saturating_add(bounds.size.height),
-    };
-    let rect = as_rect(saved);
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `rect` and `info` are stack locals, `info` with `cbSize` set;
-    // the calls read the one and fill the other and keep neither.
-    let (on_a_monitor, found) = unsafe {
-        let on_a_monitor = !MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONULL).is_invalid();
-        let nearest = MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONEAREST);
-        (
-            on_a_monitor,
-            GetMonitorInfoW(nearest, &raw mut info).as_bool(),
-        )
-    };
-    if !found {
-        return (rect, (0, 0));
-    }
-    let origin = (
-        info.rcWork.left - info.rcMonitor.left,
-        info.rcWork.top - info.rcMonitor.top,
-    );
-    if on_a_monitor {
-        return (rect, origin);
-    }
-    let work = Bounds {
-        origin: Point::new(info.rcWork.left, info.rcWork.top),
-        size: Size::new(
-            info.rcWork.right - info.rcWork.left,
-            info.rcWork.bottom - info.rcWork.top,
-        ),
-    };
-    (as_rect(super::mode::fit_within(saved, work)), origin)
-}
-
-/// The mode a window leaving fullscreen ends in: the one the application's
-/// command names. A borderless fullscreen window has no way out of its own
-/// (no frame, no key of the host's), so every exit is a command that names
-/// where it goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FullscreenExit {
-    /// Back at the rectangle it had before fullscreen, with its frame.
-    Normal,
-    /// Maximized, with the rectangle it had before fullscreen as the one it
-    /// is restored to.
-    Maximized,
-}
-
-impl WindowsWindow {
-    /// Take the fullscreen window `hwnd` out of fullscreen into `exit`, from
-    /// fullscreen or from minimized out of fullscreen: its style comes back
-    /// (keeping whether it is shown now), and the rectangle it had before
-    /// fullscreen is the one it shows (`Normal`) or the one it is restored
-    /// to (`Maximized`). That rectangle is first fitted to a monitor that is
-    /// there: the one it was on may have been disconnected meanwhile.
-    ///
-    /// The window publishes once, in the mode it ends in: a subscriber never
-    /// sees it normal on its way to maximized, nor a minimized window back in
-    /// fullscreen on its way out, and no report says the user placed it (no
-    /// system command is sent). A window that holds no fullscreen is left
-    /// alone.
-    ///
-    /// Only effective on the window's own thread: elsewhere the context gate
-    /// refuses it with a warning.
-    pub(crate) fn leave_fullscreen_for_hwnd(hwnd: HWND, exit: FullscreenExit) {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GWL_STYLE, GetWindowLongPtrW, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SWP_FRAMECHANGED,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
-            SetWindowPlacement, SetWindowPos, WS_VISIBLE,
-        };
-
-        let left = with_window_context(hwnd, "leave_fullscreen", |ctx| {
-            let Some(restore_bounds) = ctx.mode.get().fullscreen_bounds() else {
-                return;
-            };
-            let hold = ctx.hold_publishing();
-            let (normal, work_origin) = returning_rectangle(restore_bounds);
-            // SAFETY: `IsIconic`/`GetWindowLongPtrW`/`SetWindowLongPtrW`/
-            // `SetWindowPos`/`SetWindowPlacement` take `hwnd` and plain values
-            // or a pointer to the fully initialized stack local `placement`;
-            // against a dead `hwnd` each fails with an error return. The
-            // window can die inside them (`SetWindowPos` re-enters
-            // `window_proc`, whose callbacks may close it), and `ctx` stays
-            // valid regardless: the gate's `ContextGuard` defers the context's
-            // free past this closure (`ContextLedger`).
-            unsafe {
-                let iconic = IsIconic(hwnd).as_bool();
-                // Restore the style the window had, but not its visibility:
-                // a window entered hidden and shown since must stay shown. A
-                // minimized window keeps its minimized bit until the placement
-                // below takes it out.
-                let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-                let kept = style & (WS_VISIBLE.0 | WS_MINIMIZE.0);
-                let restore_style = (ctx.restore_style.get() & !WS_VISIBLE.0) | kept;
-                SetWindowLongPtrW(hwnd, GWL_STYLE, restore_style as isize);
-
-                // The window is normal from here on, so the size limits the
-                // app set (also while it was fullscreen) apply to the rectangle
-                // it returns to, and the `WM_SIZE` the placement below sends
-                // reads a normal window: one restored from minimized is no
-                // longer the fullscreen window it would come back as.
-                ctx.mode.set(NativeMode::Normal);
-                if exit == FullscreenExit::Normal && !iconic {
-                    if let Err(error) = SetWindowPos(
-                        hwnd,
-                        None,
-                        normal.left,
-                        normal.top,
-                        normal.right - normal.left,
-                        normal.bottom - normal.top,
-                        SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
-                    ) {
-                        tracing::warn!(handle = ?hwnd, ?error, "the window left fullscreen in place");
-                    }
-                } else {
-                    // The frame is measured again for the restored style, then
-                    // one placement shows the window in the mode it ends in,
-                    // with the rectangle it had before fullscreen as its normal
-                    // one: it shows neither that rectangle on the way to
-                    // maximized nor fullscreen on the way out of minimized.
-                    if let Err(error) = SetWindowPos(
-                        hwnd,
-                        None,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                    ) {
-                        tracing::warn!(handle = ?hwnd, ?error, "the restored frame was not measured");
-                    }
-                    let show = match exit {
-                        FullscreenExit::Normal => SW_SHOWNORMAL,
-                        FullscreenExit::Maximized => SW_SHOWMAXIMIZED,
-                    };
-                    let placed = super::set::placement_of(hwnd).and_then(|mut placement| {
-                        placement.showCmd = show.0 as u32;
-                        placement.rcNormalPosition = to_workspace(normal, work_origin);
-                        SetWindowPlacement(hwnd, &raw const placement)
-                    });
-                    if let Err(error) = placed {
-                        tracing::warn!(handle = ?hwnd, ?error, ?exit, "the window left fullscreen in place");
-                    }
-                }
-            }
-            drop(hold);
-            ctx.publish_window_state(hwnd);
-        });
-        if left.is_none() {
-            tracing::warn!(handle = ?hwnd, "cannot leave fullscreen: no usable window context");
-        }
-    }
-
-    /// Make `hwnd` borderless over its whole monitor. The style and the normal
-    /// rectangle it returns to are kept first; a visible maximized or
-    /// minimized window is restored on the way in, by a system command the
-    /// window marks as the application's (ADR-0343 §2). The size limits do
-    /// not apply while it is fullscreen. Publishes once, fullscreen. A window
-    /// already fullscreen is left alone.
-    ///
-    /// Only effective on the window's own thread: elsewhere the context gate
-    /// refuses it with a warning.
-    pub(crate) fn enter_fullscreen_for_hwnd(hwnd: HWND) {
-        use windows::Win32::{
-            Graphics::Gdi::{
-                GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-                MonitorFromWindow,
-            },
-            UI::WindowsAndMessaging::{
-                GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOP, SWP_FRAMECHANGED,
-                SWP_NOACTIVATE, SetWindowLongPtrW, SetWindowPos, WS_POPUP, WS_VISIBLE,
-            },
-        };
-
-        let entered = with_window_context(hwnd, "enter_fullscreen", |ctx| {
-            let current_mode = ctx.mode.get();
-            if current_mode.is_fullscreen() {
-                return;
-            }
-            let hold = ctx.hold_publishing();
-
-            // SAFETY: `GetWindowRect`/`GetWindowLongPtrW`/`SetWindowLongPtrW`/
-            // `SetWindowPos`/`MonitorFromWindow`/`GetMonitorInfoW` below all
-            // take `hwnd` or a `&raw mut` to a stack-local out-parameter
-            // whose size matches what each call expects; against a dead
-            // `hwnd` each fails with an error return. The window can die
-            // inside them (`SetWindowPos` and the restore re-enter
-            // `window_proc`, whose callbacks may close it), and `ctx` stays
-            // valid regardless: the gate's `ContextGuard` defers the context's
-            // free past this closure (`ContextLedger`).
-            unsafe {
-                // Get current window rect
-                let mut rect = RECT::default();
-                if let Err(error) = GetWindowRect(hwnd, &raw mut rect) {
-                    tracing::warn!(
-                        handle = ?hwnd,
-                        ?error,
-                        "GetWindowRect failed entering fullscreen; restore bounds will be zeroed"
-                    );
-                }
-
-                // Save the style the window returns to. Whether it is
-                // maximized or minimized is its state, not its style: that
-                // is restored below, so it never comes back from fullscreen
-                // flagged as something it no longer is.
-                let current_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-                ctx.restore_style
-                    .set(current_style & !(WS_MAXIMIZE.0 | WS_MINIMIZE.0));
-
-                // Save the bounds the window returns to: its normal
-                // rectangle, which is not its current one when it was
-                // maximized (or minimized) on the way in.
-                let restore_bounds = restore_rectangle(hwnd).unwrap_or(Bounds {
-                    origin: Point::new(rect.left, rect.top),
-                    size: Size::new(rect.right - rect.left, rect.bottom - rect.top),
-                });
-
-                // The monitor the window is on. A minimized window is parked
-                // off-screen, so it goes to the monitor of its normal rectangle.
-                let iconic = IsIconic(hwnd).as_bool();
-                let monitor = if iconic {
-                    let normal = RECT {
-                        left: restore_bounds.origin.x,
-                        top: restore_bounds.origin.y,
-                        right: restore_bounds
-                            .origin
-                            .x
-                            .saturating_add(restore_bounds.size.width),
-                        bottom: restore_bounds
-                            .origin
-                            .y
-                            .saturating_add(restore_bounds.size.height),
-                    };
-                    MonitorFromRect(&raw const normal, MONITOR_DEFAULTTONEAREST)
-                } else {
-                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
-                };
-                // Fullscreen starts from the normal state: a visible maximized
-                // or minimized window is restored first. The restore is the
-                // application's command, so its sender marks it as such.
-                if (iconic || IsZoomed(hwnd).as_bool()) && IsWindowVisible(hwnd).as_bool() {
-                    let was = ctx.in_app_command.replace(true);
-                    SendMessageW(
-                        hwnd,
-                        WM_SYSCOMMAND,
-                        Some(WPARAM(SC_RESTORE as usize)),
-                        Some(LPARAM(0)),
-                    );
-                    ctx.in_app_command.set(was);
-                }
-                let mut monitor_info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if let Err(error) = GetMonitorInfoW(monitor, &raw mut monitor_info).ok() {
-                    tracing::warn!(
-                        handle = ?hwnd,
-                        ?error,
-                        "GetMonitorInfoW failed entering fullscreen; monitor rect will be zeroed"
-                    );
-                }
-
-                let monitor_rect = monitor_info.rcMonitor;
-
-                // Set borderless style, shown only if the window is.
-                let shown = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0;
-                let fullscreen_style = WS_POPUP.0 | shown;
-                SetWindowLongPtrW(hwnd, GWL_STYLE, fullscreen_style as isize);
-
-                // Position window to cover entire monitor. The size limits do not
-                // apply: a fullscreen window covers its monitor whatever they say.
-                ctx.limits_waived.set(true);
-                if let Err(error) = SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOP),
-                    monitor_rect.left,
-                    monitor_rect.top,
-                    monitor_rect.right - monitor_rect.left,
-                    monitor_rect.bottom - monitor_rect.top,
-                    SWP_FRAMECHANGED | SWP_NOACTIVATE,
-                ) {
-                    tracing::warn!(handle = ?hwnd, ?error, "SetWindowPos (enter fullscreen) failed");
-                }
-                ctx.limits_waived.set(false);
-                ctx.mode.set(NativeMode::Fullscreen { restore_bounds });
-            }
-            drop(hold);
-            ctx.publish_window_state(hwnd);
-        });
-        if entered.is_none() {
-            tracing::warn!(handle = ?hwnd, "cannot enter fullscreen: no usable window context");
-        }
-    }
-}
-
-/// `extent` at a scale `ratio` times the one it was measured at, or `None`
-/// when that is not a device value a window command may name.
-fn rescaled(extent: i32, ratio: f64) -> Option<i32> {
-    checked_logical_to_device(f64::from(extent), ratio)
 }
 
 impl WindowContext {
@@ -2276,7 +1985,7 @@ impl WindowContext {
 
     /// Whether `hwnd` is still this context's window: a callback that closed
     /// it may have let a window opened in its place take the handle.
-    fn still_owns(&self, hwnd: HWND) -> bool {
+    pub(super) fn still_owns(&self, hwnd: HWND) -> bool {
         use windows::Win32::UI::WindowsAndMessaging::{GWLP_USERDATA, GetWindowLongPtrW};
 
         // SAFETY: a pointer-sized read of the window's userdata slot; nothing
@@ -2284,392 +1993,6 @@ impl WindowContext {
         let slot = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
         slot == std::ptr::from_ref(self) as isize
     }
-
-    /// `WM_DPICHANGED`: the window is now at `dpi`, and the system suggests
-    /// the rectangle `suggested` for it.
-    ///
-    /// The message is the sender's word: any process may send one, with any
-    /// number in it. A DPI of zero is no DPI, and the window keeps its scale
-    /// and its rectangle.
-    pub(crate) fn change_dpi(&self, hwnd: HWND, dpi: u16, suggested: Option<RECT>) {
-        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-
-        // The DPI goes through the hosts' one scale rule before it is stored:
-        // any process can send the message, with any DPI, in a loop. One that
-        // is no ratio a screen can have is refused, reported once per run of
-        // them for this window (each report is a call into the subscriber,
-        // with nothing borrowed here), and the window keeps its scale.
-        let mut streak = self.dpi_streak.get();
-        let told = streak.admit(
-            crate::owner::windows::WindowDpi::try_new(u32::from(dpi)),
-            crate::owner::windows::dpi_scale(u32::from(dpi)),
-            "WM_DPICHANGED",
-        );
-        self.dpi_streak.set(streak);
-        let dpi = match told {
-            Ok(dpi) => dpi,
-            Err(refused) => {
-                if let Some(refused) = refused {
-                    refused.report();
-                }
-                return;
-            }
-        };
-        let old_dpi = self.scale.dpi();
-        self.scale.rescale(dpi);
-        let new_scale = self.scale.ratio();
-        tracing::info!(handle = ?hwnd, scale = new_scale.get(), "window scale changed");
-        // The display's scale changed, so its snapshot entry did.
-        self.displays.invalidate();
-        self.step(hwnd, WindowStep::Rescaled);
-        // The scale and the rectangle change together: a subscriber sees the
-        // window once, at its new size.
-        let hold = self.hold_publishing();
-        self.update_window_state(|record| WindowRecord {
-            scale_factor: new_scale,
-            ..record
-        });
-        self.apply_dpi_rectangle(hwnd, suggested, old_dpi, dpi.get());
-        // The state callback the rectangle's `WM_SIZE` ran may have closed the
-        // window: its resize and frame are then not for whatever window has
-        // the handle now.
-        if !self.still_owns(hwnd) {
-            return;
-        }
-        // Keep a held pointer clip at the same logical client anchor under the
-        // new scale even when the rectangle did not trigger `WM_MOVE`/`WM_SIZE`.
-        self.hold_again(hwnd);
-        drop(hold);
-        self.publish_window_state(hwnd);
-
-        // When the rectangle kept the client size in device pixels, or the
-        // move failed, no `WM_SIZE` brought the new metrics.
-        let mut client = RECT::default();
-        // SAFETY: `client` is a stack local out-parameter.
-        let measured = unsafe { GetClientRect(hwnd, &raw mut client) }.is_ok();
-        if measured && !self.mode.get().is_minimized() {
-            let size = Size::new(
-                (client.right - client.left).max(1),
-                (client.bottom - client.top).max(1),
-            );
-            if self.last_resize.get() != Some((size, new_scale)) {
-                self.update_window_state(|record| WindowRecord {
-                    bounds: Bounds {
-                        size: Size::new(
-                            new_scale.to_logical(f64::from(size.width)),
-                            new_scale.to_logical(f64::from(size.height)),
-                        ),
-                        ..record.bounds
-                    },
-                    ..record
-                });
-                self.report_resize(size);
-                self.redraw_if_still_owned(hwnd);
-            }
-        }
-        // The field's screen rectangles follow the new scale and rectangle.
-        self.step(hwnd, WindowStep::ScaleApplied);
-    }
-
-    /// `WM_GETDPISCALEDSIZE`: the outer size the window takes at `dpi`, its
-    /// pending size `pending` now, written back into `pending`. The size keeps
-    /// the content's logical size ([`rescale`](super::rescale)), where the
-    /// system's linear scaling would not.
-    ///
-    /// Answers whether it wrote one. A window that is not in its normal mode
-    /// answers none: a maximized or fullscreen window covers its monitor at
-    /// any DPI (the fullscreen one's way back is rescaled with
-    /// [`apply_dpi_rectangle`](Self::apply_dpi_rectangle)), and a minimized
-    /// one has no size on screen. Neither does a DPI no screen has, which the
-    /// `WM_DPICHANGED` that follows refuses and reports.
-    fn dpi_scaled_size(&self, hwnd: HWND, dpi: usize, pending: &mut SIZE) -> bool {
-        use crate::owner::windows::WindowDpi;
-
-        if !self.mode.get().is_normal() {
-            return false;
-        }
-        let Some(to) = u32::try_from(dpi).ok().and_then(WindowDpi::try_new) else {
-            return false;
-        };
-        // SAFETY: a plain style query of the live window the message was sent to.
-        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
-        let outer = super::limits::PixelSize::new(pending.cx, pending.cy);
-        let mut kept = self.kept_logical.get();
-        let Some(rescaled) = self.rescaled_outer(
-            hwnd,
-            style,
-            outer,
-            (self.scale.dpi(), to.get()),
-            kept.content,
-        ) else {
-            return false;
-        };
-        kept.content = Some(rescaled.logical);
-        self.kept_logical.set(kept);
-        pending.cx = rescaled.outer.width;
-        pending.cy = rescaled.outer.height;
-        true
-    }
-
-    /// The outer size of a window of `style` that is `outer` at the first DPI
-    /// of `dpis`, once it is at the second with its content at the same
-    /// logical size (`kept` where the pixels are still its); the frame is
-    /// measured for `style` at each DPI. `None` where either DPI is no
-    /// screen's, the frame cannot be measured, or the content is no size.
-    fn rescaled_outer(
-        &self,
-        hwnd: HWND,
-        style: u32,
-        outer: super::limits::PixelSize,
-        (from, to): (u32, u32),
-        kept: Option<Size<f64>>,
-    ) -> Option<super::rescale::Rescaled> {
-        use super::rescale::{FramedScale, rescaled_outer};
-
-        // SAFETY: a plain style query of the live window.
-        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-        let app_title_bar = self.draws_app_title_bar();
-        let framed = |dpi: u32| {
-            let ratio = crate::owner::windows::WindowDpi::try_new(dpi)?.ratio();
-            let (width, height) =
-                super::set::outer_size(style, ex_style, dpi, (0, 0), app_title_bar).ok()?;
-            Some(FramedScale {
-                ratio,
-                frame: super::limits::PixelSize::new(width, height),
-            })
-        };
-        rescaled_outer(outer, framed(from)?, framed(to)?, kept)
-    }
-
-    /// Give the window the rectangle its new DPI asks for; it was at `from`
-    /// DPI and is at `to` now.
-    ///
-    /// A window that is not fullscreen takes the rectangle the system
-    /// suggests, which for a normal window is the size it answered
-    /// `WM_GETDPISCALEDSIZE` with. A fullscreen window covers its monitor
-    /// again instead, which the suggestion, scaled from its old size, need not
-    /// do; the rectangle it returns to is rescaled with it, its content kept
-    /// at the same logical size under the style it returns to.
-    pub(crate) fn apply_dpi_rectangle(
-        &self,
-        hwnd: HWND,
-        suggested: Option<RECT>,
-        from: u32,
-        to: u32,
-    ) {
-        use windows::Win32::{
-            Graphics::Gdi::{
-                GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-            },
-            UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos},
-        };
-
-        let mode = self.mode.get();
-        if let Some(bounds) = mode.fullscreen_bounds() {
-            let outer = super::limits::PixelSize::new(bounds.size.width, bounds.size.height);
-            // The frame is the one the window returns to; a way back whose
-            // content is no size is scaled as the system would scale it.
-            let ratio = f64::from(to) / f64::from(from);
-            let mut kept = self.kept_logical.get();
-            let rescaled_bounds = self.rescaled_outer(
-                hwnd,
-                self.restore_style.get(),
-                outer,
-                (from, to),
-                kept.restore,
-            );
-            kept.restore = rescaled_bounds.map(|rescaled| rescaled.logical);
-            self.kept_logical.set(kept);
-            let size = rescaled_bounds
-                .map(|rescaled| (rescaled.outer.width, rescaled.outer.height))
-                .or_else(|| {
-                    rescaled(bounds.size.width, ratio).zip(rescaled(bounds.size.height, ratio))
-                });
-            if let Some((width, height)) = size {
-                self.mode.set(mode.with_fullscreen_bounds(Bounds {
-                    origin: bounds.origin,
-                    size: Size::new(width, height),
-                }));
-            }
-        }
-        let target = if mode.is_fullscreen() {
-            let mut monitor = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: `monitor` is a stack local with `cbSize` set; the
-            // monitor handle comes from the live window.
-            let read = unsafe {
-                GetMonitorInfoW(
-                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
-                    &raw mut monitor,
-                )
-            };
-            read.as_bool().then_some(monitor.rcMonitor)
-        } else {
-            suggested
-        };
-        let Some(rect) = target else {
-            return;
-        };
-        let (Some(width), Some(height)) = (
-            rect.right.checked_sub(rect.left),
-            rect.bottom.checked_sub(rect.top),
-        ) else {
-            return;
-        };
-        // A fullscreen window covers its monitor whatever its limits say.
-        self.limits_waived.set(mode.is_fullscreen());
-        // SAFETY: plain integer and flag arguments on the live window, with
-        // `None` as the documented no-op z-order handle.
-        let moved = unsafe {
-            SetWindowPos(
-                hwnd,
-                None,
-                rect.left,
-                rect.top,
-                width,
-                height,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
-        self.limits_waived.set(false);
-        if let Err(error) = moved {
-            tracing::warn!(handle = ?hwnd, ?error, "SetWindowPos (DPI change) failed");
-        }
-    }
-}
-
-/// The logical sizes a window keeps across scale changes
-/// (`rescale::rescaled_outer`).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct KeptLogical {
-    /// Its content's.
-    pub(crate) content: Option<Size<f64>>,
-    /// The content's of the rectangle a fullscreen window returns to.
-    pub(crate) restore: Option<Size<f64>>,
-}
-
-/// What hides a window whose surface is shown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Occlusion {
-    /// The desktop window manager cloaks the window.
-    pub(crate) cloaked: bool,
-    /// Whether the user's session is locked or has no display.
-    pub(crate) session: SessionSight,
-    /// Whether opaque desktop windows above this window cover all of its pixels.
-    pub(crate) covered: bool,
-}
-
-/// What occludes a shown window in its snapshot.
-pub(crate) struct Visibility {
-    pub(super) occlusion: Cell<Occlusion>,
-    pub(crate) covered_flag: Arc<AtomicBool>,
-}
-
-impl Visibility {
-    /// A window in a session as it is now: locked or not, with a display or
-    /// not.
-    pub(crate) fn new() -> Self {
-        Self {
-            occlusion: Cell::new(Occlusion {
-                cloaked: false,
-                session: session_now(),
-                covered: false,
-            }),
-            covered_flag: Arc::new(AtomicBool::new(false)),
-        }
-    }
-}
-
-impl WindowContext {
-    /// The session locked or unlocked, lost its display or got it back, as
-    /// the lifecycle's hook tells the window ([`WindowStep::Session`]).
-    pub(crate) fn change_session(&self, change: SessionChange) {
-        let occlusion = self.visibility.occlusion.get();
-        self.visibility.occlusion.set(Occlusion {
-            session: occlusion.session.after(change),
-            ..occlusion
-        });
-        self.settle_visibility();
-    }
-
-    /// Read whether the desktop window manager cloaks the window.
-    pub(crate) fn refresh_cloaked(&self, hwnd: HWND) {
-        let mut cloaked = 0_u32;
-        // SAFETY: `cloaked` is a live `u32`, the size `DWMWA_CLOAKED` writes,
-        // passed with that size.
-        let read = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                (&raw mut cloaked).cast(),
-                size_of::<u32>() as u32,
-            )
-        };
-        if read.is_err() {
-            return;
-        }
-        let occlusion = self.visibility.occlusion.get();
-        self.visibility.occlusion.set(Occlusion {
-            cloaked: cloaked != 0,
-            ..occlusion
-        });
-        self.settle_visibility();
-    }
-
-    pub(super) fn settle_visibility(&self) {
-        // A cloak, a lock or a session without a display occludes a shown
-        // window in its snapshot: read it again and publish it, which says
-        // nothing when nothing changed.
-        self.snapshot.invalidate();
-        self.delivery.publish_state();
-    }
-}
-
-/// Whether the session this process runs in is locked and whether it has a
-/// display: a window opened while it is gets no message of either. Unknown
-/// counts as unlocked and connected.
-fn session_now() -> SessionSight {
-    use windows::Win32::System::RemoteDesktop::{
-        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSDisconnected,
-        WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
-    };
-
-    let mut buffer = windows::core::PWSTR::null();
-    let mut bytes = 0_u32;
-    // SAFETY: both out-parameters are live locals; on success the system
-    // allocates `buffer`, freed below with `WTSFreeMemory`.
-    let queried = unsafe {
-        WTSQuerySessionInformationW(
-            Some(WTS_CURRENT_SERVER_HANDLE),
-            WTS_CURRENT_SESSION,
-            WTSSessionInfoEx,
-            &raw mut buffer,
-            &raw mut bytes,
-        )
-    };
-    if queried.is_err() || buffer.is_null() {
-        return SessionSight::default();
-    }
-    let sight = (bytes as usize >= size_of::<WTSINFOEXW>()).then(|| {
-        // SAFETY: for `WTSSessionInfoEx` the buffer holds a `WTSINFOEXW`, at
-        // least as many bytes as checked above, read without assuming the
-        // allocation's alignment; level 1 is the union's only member.
-        let info = unsafe { std::ptr::read_unaligned(buffer.0.cast::<WTSINFOEXW>()) };
-        (info.Level == 1).then(|| {
-            // SAFETY: `Level == 1` names the union's active member, which is
-            // also its only one.
-            let level = unsafe { info.Data.WTSInfoExLevel1 };
-            SessionSight {
-                locked: level.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK,
-                disconnected: level.SessionState == WTSDisconnected,
-            }
-        })
-    });
-    // SAFETY: the buffer the query allocated, freed once.
-    unsafe { WTSFreeMemory(buffer.0.cast()) };
-    sight.flatten().unwrap_or_default()
 }
 
 /// Wake deadlines while the system runs a modal loop for the window (moving
@@ -2710,14 +2033,34 @@ pub(crate) enum FirstShow {
     /// it this mode. Until then it is hidden for the system and visible for
     /// the runtime, whose frames must run to earn the reveal.
     AfterFirstFrame(WindowMode),
+    /// The show is under way in this mode, and the messages it sends come
+    /// before the one that says the mode.
+    Showing(WindowMode),
 }
 
 impl FirstShow {
-    /// The mode the first show gives the window; `None` once it has happened.
+    /// The mode the first show gives the window; `None` once it has happened
+    /// or is under way.
     pub(crate) fn mode(self) -> Option<WindowMode> {
         match self {
-            Self::Done => None,
+            Self::Done | Self::Showing(_) => None,
             Self::OnShow(mode) | Self::AfterFirstFrame(mode) => Some(mode),
+        }
+    }
+
+    /// The mode the window is reported in while Win32 has it in `native`. A
+    /// window to be shown maximized is a hidden normal one until its show: a
+    /// reader of its state is told the mode it opens in, never that it is out
+    /// of it.
+    pub(crate) fn reported(self, native: NativeMode) -> NativeMode {
+        match (self, native) {
+            (
+                Self::OnShow(WindowMode::Maximized)
+                | Self::AfterFirstFrame(WindowMode::Maximized)
+                | Self::Showing(WindowMode::Maximized),
+                NativeMode::Normal,
+            ) => NativeMode::Maximized,
+            (_, native) => native,
         }
     }
 
@@ -2729,7 +2072,7 @@ impl FirstShow {
     /// The same wait with another mode; nothing to change once shown.
     pub(crate) fn staged(self, mode: WindowMode) -> Self {
         match self {
-            Self::Done => Self::Done,
+            Self::Done | Self::Showing(_) => self,
             Self::OnShow(_) => Self::OnShow(mode),
             Self::AfterFirstFrame(_) => Self::AfterFirstFrame(mode),
         }
@@ -2806,15 +2149,20 @@ pub(crate) fn to_screen(rect: RECT, origin: (i32, i32)) -> RECT {
 }
 
 impl WindowContext {
-    /// Before a window is first shown in `mode`: a window shown minimized is
-    /// already minimized when the system announces the show, so the show does
-    /// not read as the window appearing.
-    pub(crate) fn begin_first_show(&self, mode: WindowMode) {
+    /// Take the first show, which the caller carries out in the mode returned
+    /// and ends with [`settle_shown`](Self::settle_shown); `None` once it has
+    /// happened or is under way. A window shown minimized is already
+    /// minimized when the system announces the show, so the show does not
+    /// read as the window appearing.
+    pub(crate) fn take_first_show(&self) -> Option<WindowMode> {
+        let mode = self.first_show.get().mode()?;
+        self.first_show.set(FirstShow::Showing(mode));
         if mode == WindowMode::Minimized {
             self.mode.set(NativeMode::Minimized {
                 from_fullscreen: None,
             });
         }
+        Some(mode)
     }
 
     /// After a window was first shown, or restored and hidden again: publish
@@ -2822,6 +2170,9 @@ impl WindowContext {
     /// minimized mode in its snapshot, whatever the first show asked for (a
     /// launcher can choose the first show state).
     pub(crate) fn settle_shown(&self) {
+        if matches!(self.first_show.get(), FirstShow::Showing(_)) {
+            self.first_show.set(FirstShow::Done);
+        }
         self.delivery.publish_state();
     }
 
@@ -2949,7 +2300,10 @@ mod frame_tests {
         },
     };
 
-    use super::{WindowMode, first_show_command, frame_style, restyled, to_screen, to_workspace};
+    use super::{
+        FirstShow, NativeMode, WindowMode, first_show_command, frame_style, restyled, to_screen,
+        to_workspace,
+    };
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {
@@ -3001,6 +2355,27 @@ mod frame_tests {
         // Fullscreen is entered while hidden and shown like a normal window.
         assert_eq!(first_show_command(WindowMode::Normal), SW_SHOW);
         assert_eq!(first_show_command(WindowMode::Fullscreen), SW_SHOW);
+    }
+
+    fn a_window_yet_to_be_shown_maximized_reads_as_maximized() {
+        let maximized = WindowMode::Maximized;
+        for waiting in [
+            FirstShow::OnShow(maximized),
+            FirstShow::AfterFirstFrame(maximized),
+            FirstShow::Showing(maximized),
+        ] {
+            assert!(waiting.reported(NativeMode::Normal).is_maximized());
+            // A launcher's first show state stands over the application's.
+            let minimized = NativeMode::Minimized {
+                from_fullscreen: None,
+            };
+            assert!(waiting.reported(minimized).is_minimized());
+        }
+        for settled in [FirstShow::Done, FirstShow::OnShow(WindowMode::Normal)] {
+            assert!(settled.reported(NativeMode::Normal).is_normal());
+        }
+        // The show under way is nobody else's to carry out.
+        assert_eq!(FirstShow::Showing(maximized).mode(), None);
     }
 
     fn a_frame_has_a_caption_and_sizing_only_as_asked() {
@@ -3059,6 +2434,10 @@ mod frame_tests {
                 (
                     "the_first_show_gives_the_opening_mode",
                     the_first_show_gives_the_opening_mode as fn(),
+                ),
+                (
+                    "a_window_yet_to_be_shown_maximized_reads_as_maximized",
+                    a_window_yet_to_be_shown_maximized_reads_as_maximized,
                 ),
                 (
                     "a_frame_has_a_caption_and_sizing_only_as_asked",

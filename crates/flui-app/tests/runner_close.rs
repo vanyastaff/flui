@@ -7,26 +7,27 @@ use flui_foundation::sync::CrossThreadMutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle, RunExit, StandInRenderer, TeardownStep};
 use flui_app::{
-    AppConfig, AppHandle, AppWindowError, Application, CloseReason, CloseRequestHandler,
-    CloseResponse, DeviceRecovery, ExitPolicy, FrameFailureHandler, FrameFailureHandlerFactory,
-    FrameFailureKind, WindowPolicy, open_window, request_presentation_close,
+    AppConfig, AppHandle, Application, CloseReason, CloseRequestHandler, CloseResponse,
+    DeviceRecovery, ExitPolicy, FrameFailureHandler, FrameFailureHandlerFactory, FrameFailureKind,
+    request_presentation_close,
 };
 use flui_foundation::Leaf;
 use flui_foundation::PresentationAddress;
 use flui_foundation::geometry::Size;
 use flui_foundation::{ManualClock, MonotonicClock};
+use flui_painting::FontCollection;
 use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
 };
 use flui_testing::drop_ledger::{DropLedger, DropSentinel};
 use flui_view::element::FutureBuilder;
 use flui_view::prelude::*;
-use flui_view::{CloseGuard, PendingClose};
+use flui_view::{CloseGuard, NewWindow, OpenError, OpenState, PendingClose, Windows};
 
 /// The order every loop's teardown runs in.
 const TEARDOWN_ORDER: [TeardownStep; 6] = [
@@ -41,6 +42,15 @@ const TEARDOWN_ORDER: [TeardownStep; 6] = [
 /// The exit's budget (ADR-0258 §7) and a second of slack.
 const EXIT_BUDGET_AND_SLACK: Duration = Duration::from_secs(7);
 
+/// A face the frame-failure handler registers on a collection. The handler runs
+/// in the panicked frame's turn, before the turn decides when the window draws
+/// next, as fonts landing from the feed's thread during that frame are there
+/// for the same decision.
+struct LandingFace {
+    fonts: FontCollection,
+    face: &'static [u8],
+}
+
 /// What the observed tree plants and reports.
 #[derive(Clone, Default)]
 struct Observed {
@@ -52,9 +62,6 @@ struct Observed {
     disposed: Rc<Cell<u32>>,
     /// The root's rebuild, once it is mounted.
     rebuild: Rc<RefCell<Option<RebuildHandle>>>,
-    /// While set, the leaf under the load fails its paint: the frame is
-    /// dropped.
-    fail_paint: Arc<AtomicBool>,
     /// How many times the leaf under the load painted.
     paints: Arc<std::sync::atomic::AtomicU32>,
     /// The presentation the root's next build closes, and what the close
@@ -71,6 +78,8 @@ struct Observed {
     device_reports: Arc<CrossThreadMutex<Vec<DeviceRecovery>>>,
     /// Frames a panic dropped, as the frame-failure handler was told.
     frame_panics: Arc<std::sync::atomic::AtomicU32>,
+    /// The face the handler registers when the next frame panics.
+    lands_in_a_panic: Arc<CrossThreadMutex<Option<LandingFace>>>,
 }
 
 impl Observed {
@@ -132,29 +141,26 @@ impl std::future::Future for GatedLoad {
     }
 }
 
-/// A leaf whose paint fails while `armed` is set: the pipeline drops the
-/// frame for it (`RenderError::Poisoned`).
+/// A leaf that counts its paints.
 #[derive(Clone)]
-struct PaintTrip {
-    armed: Arc<AtomicBool>,
+struct PaintCount {
     paints: Arc<std::sync::atomic::AtomicU32>,
 }
 
 #[derive(Debug)]
-struct PaintTripBox {
-    armed: Arc<AtomicBool>,
+struct PaintCountBox {
     paints: Arc<std::sync::atomic::AtomicU32>,
 }
 
-impl flui_foundation::inspect::Inspect for PaintTripBox {
+impl flui_foundation::inspect::Inspect for PaintCountBox {
     fn kind(&self) -> &'static str {
-        "PaintTripBox"
+        "PaintCountBox"
     }
 
     fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
 }
 
-impl RenderBox for PaintTripBox {
+impl RenderBox for PaintCountBox {
     type Arity = Leaf;
     type ParentData = BoxParentData;
 
@@ -167,20 +173,15 @@ impl RenderBox for PaintTripBox {
 
     fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {
         self.paints.fetch_add(1, Ordering::SeqCst);
-        assert!(
-            !self.armed.load(Ordering::SeqCst),
-            "the leaf's paint failed"
-        );
     }
 }
 
-impl RenderView for PaintTrip {
+impl RenderView for PaintCount {
     type Protocol = flui_rendering::protocol::BoxProtocol;
-    type RenderObject = PaintTripBox;
+    type RenderObject = PaintCountBox;
 
-    fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> PaintTripBox {
-        PaintTripBox {
-            armed: Arc::clone(&self.armed),
+    fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> PaintCountBox {
+        PaintCountBox {
             paints: Arc::clone(&self.paints),
         }
     }
@@ -188,14 +189,14 @@ impl RenderView for PaintTrip {
     fn update_render_object(
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut PaintTripBox,
+        _render_object: &mut PaintCountBox,
     ) -> flui_rendering::RenderUpdateImpact {
-        // A rebuild repaints, so arming the trip and rebuilding fails a frame.
+        // A rebuild repaints, so the leaf counts each frame a rebuild asks for.
         flui_rendering::RenderUpdateImpact::PAINT
     }
 }
 
-impl View for PaintTrip {
+impl View for PaintCount {
     fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
         flui_view::element::ElementKind::render_variable(self)
     }
@@ -237,7 +238,6 @@ impl ViewState<ObservedRoot> for ObservedRootState {
             self.observed.closed_from_build.borrow_mut().push(closed);
         }
         let observed = self.observed.clone();
-        let trip = Arc::clone(&self.observed.fail_paint);
         let paints = Arc::clone(&self.observed.paints);
         FutureBuilder::keyed(
             Some(0_u32),
@@ -248,8 +248,7 @@ impl ViewState<ObservedRoot> for ObservedRootState {
                 }) as flui_view::element::BoxedResultFuture<(), ()>
             }),
             Rc::new(move |_, _| {
-                PaintTrip {
-                    armed: Arc::clone(&trip),
+                PaintCount {
                     paints: Arc::clone(&paints),
                 }
                 .boxed()
@@ -262,34 +261,45 @@ impl ViewState<ObservedRoot> for ObservedRootState {
     }
 }
 
+/// What `on_ready` gave the application: its handle and the loop's `Windows`.
+type Ready = Rc<RefCell<Option<(AppHandle, Option<Windows>)>>>;
+
 /// An application whose main window holds the observed tree and which exits
 /// when its last window closes, with what `configure` adds to its
 /// configuration. It hands its control to `ready`.
 fn observed_app(
     observed: Observed,
-    ready: Rc<RefCell<Option<AppHandle>>>,
+    ready: Ready,
     configure: impl FnOnce(AppConfig) -> AppConfig,
 ) -> (Application, ObservedRoot) {
     let device_reports = Arc::clone(&observed.device_reports);
     let frame_panics = Arc::clone(&observed.frame_panics);
+    let lands_in_a_panic = Arc::clone(&observed.lands_in_a_panic);
     let mut config = AppConfig::new()
         .exit_policy(ExitPolicy::OnLastWindowClosed)
         .frame_failure_handler(FrameFailureHandlerFactory::new(move || {
             let reports = Arc::clone(&device_reports);
             let panics = Arc::clone(&frame_panics);
+            let lands_in_a_panic = Arc::clone(&lands_in_a_panic);
             FrameFailureHandler::new(move |report| match report.kind {
                 FrameFailureKind::DeviceLost { recovery, .. } => reports.lock().push(recovery),
                 FrameFailureKind::CallbackPanic { .. } => {
                     panics.fetch_add(1, Ordering::SeqCst);
+                    let landing = lands_in_a_panic.lock().take();
+                    if let Some(LandingFace { fonts, face }) = landing {
+                        fonts.register_font(face).expect("the face is accepted");
+                    }
                 }
                 _ => {}
             })
         }));
     config = configure(config);
     let root = ObservedRoot { observed };
-    let application = Application::new().config(config).on_ready(move |handle| {
-        ready.replace(Some(handle.clone()));
-    });
+    let application = Application::new()
+        .config(config)
+        .on_ready(move |handle, windows| {
+            ready.replace(Some((handle.clone(), windows)));
+        });
     (application, root)
 }
 
@@ -297,6 +307,8 @@ fn observed_app(
 struct Started {
     run: HeadlessRunHandle,
     handle: AppHandle,
+    /// The loop's capability to open windows.
+    windows: Windows,
     window: flui_native::testing::HeadlessHostWindow,
     renderer: StandInRenderer,
     /// What the platform reports, as the operating system does.
@@ -329,7 +341,8 @@ fn start_configured(
     let clock = ManualClock::new();
     let run = HeadlessRun::start_on_clock(application, root, platform, clock.clone());
     run.run_owner_turn();
-    let handle = ready.take().expect("on_ready ran during start");
+    let (handle, opens) = ready.take().expect("on_ready ran during start");
+    let opens = opens.expect("the desktop runner hands on_ready the capability");
     let windows = run.open_windows();
     assert_eq!(windows.len(), 1, "the main window opened");
     let window = windows.into_iter().next().expect("one window");
@@ -342,6 +355,7 @@ fn start_configured(
     Started {
         run,
         handle,
+        windows: opens,
         window,
         renderer,
         events,
@@ -526,9 +540,16 @@ pub(crate) fn the_runner_sleeps_until_the_failure_retry_deadline() {
         None,
         "an idle loop sleeps until an event"
     );
-    observed.fail_paint.store(true, Ordering::SeqCst);
-    observed.schedule_rebuild();
-    started.run.run_owner_turn();
+    // A panic that escapes the frame's pipeline segment drops the frame and reports it: a
+    // `tracing` subscriber that panics as the paint pass opens. A render object's paint panic
+    // drops no frame (ADR-0478).
+    flui_rendering::testing::unwind::panics_once_under(
+        flui_rendering::testing::unwind::Trigger::SpanOpens("paint"),
+        || {
+            observed.schedule_rebuild();
+            started.run.run_owner_turn();
+        },
+    );
     let failed_at = started.clock.now();
     let presented = started.renderer.frames_presented();
 
@@ -541,7 +562,6 @@ pub(crate) fn the_runner_sleeps_until_the_failure_retry_deadline() {
         "the retry is due at once, so the loop would spin: {:?} before the failure",
         failed_at.saturating_duration_since(deadline)
     );
-    observed.fail_paint.store(false, Ordering::SeqCst);
     started.run.run_owner_turn();
     assert_eq!(
         started.renderer.frames_presented(),
@@ -988,6 +1008,43 @@ pub(crate) fn a_handle_close_is_the_owners_and_holds_no_quit() {
     }
 }
 
+/// A close asked through the handle as the user's (a drawn close button) is
+/// put to the close-request handler as `CloseReason::User` by the runner's
+/// window queue, and a refusal is recorded as the user's close.
+///
+/// Red-check: consult every queued close as `CloseReason::Owner` in the
+/// window queue; the handler hears `Owner`.
+pub(crate) fn a_handle_close_the_user_pressed_is_the_users() {
+    let observed = Observed::default();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let counted = Rc::clone(&asked);
+    let handler = CloseRequestHandler::new(move |request| {
+        counted.borrow_mut().push(request.reason());
+        CloseResponse::KeepOpen
+    });
+    let started = start_with(&observed, Some(handler));
+
+    observed
+        .window
+        .borrow()
+        .as_ref()
+        .expect("the root mounted with its window's handle")
+        .request_user_close()
+        .expect("the window is open");
+    started.run.run_owner_turn();
+    started.run.run_owner_turn();
+    assert_nothing_disposed(&observed, &started, "user close");
+    assert_eq!(*asked.borrow(), [CloseReason::User], "asked as the user");
+    assert_eq!(
+        observed.pending().map(|pending| pending.reason()),
+        Some(CloseReason::User),
+        "recorded as the user's close"
+    );
+    ask_quit(&started, QuitFrom::Application);
+    turn_until_stopped(&started.run, 6);
+    join_ok(started.run);
+}
+
 /// R21: a lost device whose rebuild keeps failing is rebuilt on its backoff,
 /// not at once: the turn that lost it tries one rebuild, reports the failed
 /// rebuild with the dropped frame, and asks its loop to wake later instead of
@@ -1113,6 +1170,59 @@ pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
     join_ok_after_close(started);
 }
 
+/// The application's handle reports the device its windows draw on, from
+/// any thread: none while the device is lost, the adapter the rebuild
+/// answered on once it is back, and none once the application shut down.
+pub(crate) fn the_handle_reports_the_device_the_windows_draw_on() {
+    let observed = Observed::default();
+    let started = start(&observed);
+    let handle = started.handle.clone();
+    let first = std::thread::spawn(move || handle.device_report())
+        .join()
+        .expect("the handle answers off the owner's thread")
+        .expect("the first window placed a device");
+    assert_ne!(first.adapter, "rebuilt adapter");
+
+    started.renderer.name_adapter("rebuilt adapter");
+    started.renderer.fail_recoveries(1);
+    started.renderer.lose_device();
+    observed.schedule_rebuild();
+    started.run.run_owner_turn();
+    assert!(
+        !device_reports(&observed).is_empty(),
+        "the window met the lost device"
+    );
+    assert_eq!(
+        started.handle.device_report(),
+        None,
+        "no device draws while it is lost"
+    );
+
+    let deadline = started
+        .run
+        .wake_deadline()
+        .expect("the failed rebuild asks to be woken for the next");
+    wake_at(&started, deadline);
+    let rebuilt = started
+        .handle
+        .device_report()
+        .expect("the rebuilt device reports");
+    assert_eq!(rebuilt.adapter, "rebuilt adapter");
+    assert_eq!(
+        (rebuilt.backend, rebuilt.kind, &rebuilt.reduced_limits),
+        (first.backend, first.kind, &first.reduced_limits),
+        "only the adapter moved"
+    );
+
+    let handle = started.handle.clone();
+    join_ok_after_close(started);
+    assert_eq!(
+        handle.device_report(),
+        None,
+        "a closed application draws on nothing"
+    );
+}
+
 /// Close the last window and join the run.
 /// Every window of a run draws on the run's one device (ADR-0305): a lost
 /// device fails the frames of both windows, one rebuild brings it back for
@@ -1124,16 +1234,13 @@ pub(crate) fn two_windows_draw_on_one_device() {
     let ready_slot = Rc::clone(&ready);
     let opened = secondary.clone();
     let (application, root) = observed_app(main.clone(), Rc::clone(&ready), |config| config);
-    let application = application.on_ready(move |handle| {
-        ready_slot.replace(Some(handle.clone()));
-        drop(
-            open_window(
-                AppConfig::new(),
-                WindowPolicy::Isolated,
-                ObservedRoot { observed: opened },
-            )
-            .expect("an isolated window opens on the headless platform"),
-        );
+    let application = application.on_ready(move |handle, windows| {
+        ready_slot.replace(Some((handle.clone(), None)));
+        windows
+            .expect("the desktop runner hands on_ready the capability")
+            .open(NewWindow::new(), ObservedRoot { observed: opened })
+            .expect("the runner admits the open")
+            .detach();
     });
     let clock = ManualClock::new();
     let run = HeadlessRun::start_on_clock(
@@ -1242,15 +1349,15 @@ pub(crate) fn a_panicking_frame_is_reported_and_the_window_draws_again() {
         "the renderer's panic was reported to the frame-failure handler after its frame"
     );
     let paints = observed.paints.load(Ordering::SeqCst);
-    // The loop's own deadlines pass with nothing asked of the window: the
-    // panicked frame is not retried into the same panic.
-    for _ in 0..3 {
-        let Some(deadline) = started.run.wake_deadline() else {
-            break;
-        };
-        pass_to(&started.clock, deadline);
-        started.run.run_owner_turn_at(started.clock.now());
-    }
+    assert_eq!(
+        started.run.wake_deadline(),
+        None,
+        "no retry of the panicked frame is armed"
+    );
+    // A frame the window is asked for with nothing changed does not draw the
+    // panicked one again.
+    let now = started.clock.now();
+    wake_at(&started, now + Duration::from_millis(20));
     assert_eq!(
         observed.frame_panics.load(Ordering::SeqCst),
         1,
@@ -1271,29 +1378,96 @@ pub(crate) fn a_panicking_frame_is_reported_and_the_window_draws_again() {
     join_ok_after_close(started);
 }
 
+/// Fonts that land in the turn of a panicked frame leave the window with work
+/// that frame did not show, so its next frame waits for a deadline within one
+/// display period (ADR-0353 §4). A change made before that deadline draws in
+/// its frame, and a change made after it draws in a frame of its own.
+///
+/// Fails if the turn at the deadline leaves the window asking for no further
+/// frame, or arms the deadline again. That the landed face reaches the text
+/// is not read here: the tree holds none.
+pub(crate) fn fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw() {
+    const FACES: [&[u8]; 2] = [
+        include_bytes!("../../flui-painting/assets/fonts/probe-sans-400.ttf"),
+        include_bytes!("../../flui-painting/assets/fonts/probe-mono-600.ttf"),
+    ];
+    // Each case lands a face of its own: a thread's runs share one collection.
+    for (change_before_the_deadline, face) in [true, false].into_iter().zip(FACES) {
+        let case = format!("change_before_the_deadline={change_before_the_deadline}");
+        let observed = Observed::default();
+        let started = start(&observed);
+        let presented = started.renderer.frames_presented();
+        observed.lands_in_a_panic.lock().replace(LandingFace {
+            fonts: started.run.font_collection(),
+            face,
+        });
+        started.renderer.panic_in_next_frames(8);
+        observed.schedule_rebuild();
+        started.run.run_owner_turn();
+        assert_eq!(
+            observed.frame_panics.load(Ordering::SeqCst),
+            1,
+            "{case}: the frame panicked, and the face landed in its turn"
+        );
+        let deadline = started
+            .run
+            .wake_deadline()
+            .expect("the work the panicked frame left waits for a deadline");
+        assert!(
+            deadline <= started.clock.now() + Duration::from_millis(17),
+            "{case}: the wait is within one display period"
+        );
+        if change_before_the_deadline {
+            started.renderer.panic_in_next_frames(0);
+            observed.schedule_rebuild();
+        }
+        wake_at(&started, deadline);
+        assert_eq!(
+            started.run.wake_deadline(),
+            None,
+            "{case}: the frame at the deadline left nothing to wake for"
+        );
+        if !change_before_the_deadline {
+            // The renderer still panics here, so a frame drawn again would count.
+            assert_eq!(
+                observed.frame_panics.load(Ordering::SeqCst),
+                1,
+                "{case}: that frame did not draw the panicked one again"
+            );
+            started.renderer.panic_in_next_frames(0);
+            observed.schedule_rebuild();
+            started.run.run_owner_turn();
+        }
+        assert!(
+            started.renderer.frames_presented() > presented,
+            "{case}: the window's next change drew after the panic"
+        );
+        join_ok_after_close(started);
+    }
+}
+
 /// A window whose surface the run's GPU cannot draw to fails to open with
 /// a renderer error, instead of opening blank.
 pub(crate) fn a_window_the_gpu_refuses_does_not_open() {
     let observed = Observed::default();
     let started = start(&observed);
     started.renderer.refuse_next_window();
-    let mut request = open_window(
-        AppConfig::new(),
-        WindowPolicy::Isolated,
-        ObservedRoot {
-            observed: Observed::default(),
-        },
-    )
-    .expect("the window is admitted");
+    let opened = started
+        .windows
+        .open(
+            NewWindow::new(),
+            ObservedRoot {
+                observed: Observed::default(),
+            },
+        )
+        .expect("the window is admitted");
     for _ in 0..4 {
         started.run.run_owner_turn();
     }
-    let answer = request
-        .try_result()
-        .expect("the window request is answered");
+    let state = opened.state();
     assert!(
-        matches!(answer, Err(AppWindowError::Renderer { .. })),
-        "{answer:?}"
+        matches!(state, OpenState::Failed(OpenError::Renderer(_))),
+        "{state:?}"
     );
     assert_eq!(
         started.run.open_windows().len(),
@@ -1758,8 +1932,16 @@ fn runner_close() {
                 a_handle_close_is_the_owners_and_holds_no_quit,
             ),
             (
+                "a_handle_close_the_user_pressed_is_the_users",
+                a_handle_close_the_user_pressed_is_the_users,
+            ),
+            (
                 "a_lost_device_waits_out_its_rebuild_backoff",
                 a_lost_device_waits_out_its_rebuild_backoff,
+            ),
+            (
+                "the_handle_reports_the_device_the_windows_draw_on",
+                the_handle_reports_the_device_the_windows_draw_on,
             ),
             (
                 "two_windows_draw_on_one_device",
@@ -1768,6 +1950,10 @@ fn runner_close() {
             (
                 "a_panicking_frame_is_reported_and_the_window_draws_again",
                 a_panicking_frame_is_reported_and_the_window_draws_again,
+            ),
+            (
+                "fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw",
+                fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw,
             ),
             (
                 "a_window_the_gpu_refuses_does_not_open",

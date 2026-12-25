@@ -2,8 +2,8 @@ name: Docs
 
 # Builds the mdBook site under `book/` and deploys it to GitHub Pages from
 # `main`. Scoped to `book/**`, `src/book.rs` and this file via `paths:`, so it
-# never runs on a PR that doesn't touch the book; `ci.yml`'s main-only
-# `doc-test` job runs the book's samples with every other doctest after any
+# never runs on a PR that doesn't touch the book; the `doc-test` job of
+# `ci.yml`'s full lane runs the book's samples with every other doctest after any
 # change to the facade they compile against.
 #
 # `mdbook test` is not used: it compiles each fence without the workspace's
@@ -47,7 +47,7 @@ jobs:
           persist-credentials: false
 
       - name: Install mdbook
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           # Pinned like every CI tool: a new release is a deliberate bump.
           tool: mdbook@0.5.4
@@ -65,7 +65,7 @@ jobs:
             book/book
           fail: true
 
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         with:
           path: book/book
@@ -73,7 +73,7 @@ jobs:
   # Every `rust` fence in the book compiles against the facade, and the ones
   # not marked `no_run` run: src/book.rs makes each chapter a doctest, and its
   # unit tests refuse an `ignore` fence and a chapter missing from the list.
-  # ci.yml's `doc-test` runs the same doctests on main, where a facade change
+  # The full lane's `doc-test` (ci.yml) runs the same doctests, where a facade change
   # can break a sample without touching the book.
   samples:
     name: samples

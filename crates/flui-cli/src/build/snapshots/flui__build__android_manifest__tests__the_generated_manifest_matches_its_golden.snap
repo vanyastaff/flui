@@ -9,7 +9,8 @@ expression: "render(&FACTS, &framework_declarations(&[\"http\"]))"
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- No resources: the platform's default launcher icon applies.
+    <!-- The one resource is the list of languages, where flui.toml names
+         them: the platform's default launcher icon applies.
          `hasCode`: the APK carries FLUI's Java classes, the dex of the crates
          the app links, which the Activity below is one of (ADR-0255).
          `enableOnBackInvokedCallback`: from Android 13, back is predictive
@@ -20,6 +21,7 @@ expression: "render(&FACTS, &framework_declarations(&[\"http\"]))"
          finishes the Activity). -->
     <application
         android:label="R&amp;D &lt;Notes&gt;"
+        android:localeConfig="@xml/flui_locales"
         android:hasCode="true"
         android:enableOnBackInvokedCallback="true">
         <!-- Android recreates the Activity for a configuration change the app

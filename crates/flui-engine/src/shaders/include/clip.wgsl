@@ -1,141 +1,143 @@
-// Per-encoded-use coverage in attachment coordinates. No sampler is required.
-struct ClipMaskConsumer {
-    origin_enabled: vec4<i32>,
-};
-@group(0) @binding(1) var final_clip_mask: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> final_clip_consumer: ClipMaskConsumer;
+// What a clip leaves of a pixel, by the shape its draw carries or by
+// the mask bound to it. Every primitive that can be clipped reads this one
+// definition, so all of them agree on what a clip means.
 
-fn finalClipCoverage(attachment_pos: vec2<f32>) -> f32 {
+/// The part of a pixel a straight line leaves on its inner side, and the
+/// length of the line within the pixel.
+struct LineCut {
+    inside: f32,
+    chord: f32,
+}
+
+/// The pixel cut by a line `distance` from its centre, negative inside, where
+/// `run` is how the distance changes along each screen axis, a unit vector.
+///
+/// Exact at every angle: the line leaves a trapezoid of the pixel on its far
+/// side, or a triangle once it passes a corner.
+fn cutByLine(distance: f32, run: vec2<f32>) -> LineCut {
+    let steep = max(abs(run.x), abs(run.y));
+    let slow = min(abs(run.x), abs(run.y));
+    // From the line to the last corner it leaves.
+    let left = max(0.5 * (steep + slow) - abs(distance), 0.0);
+    let chord = min(1.0 / steep, left / max(steep * slow, 1e-12));
+    let less = select(0.5 * left * chord, 0.5 - abs(distance) * chord, left > slow);
+    return LineCut(select(less, 1.0 - less, distance < 0.0), chord);
+}
+
+/// The area `shape` covers of the pixel at `position`, or for a hard clip
+/// whether it holds the pixel's centre.
+///
+/// Beside the corners the area is what the two nearest sides leave. In a
+/// corner it is what the tangent nearest the pixel leaves, less the sliver
+/// between the tangent and the curve: a curve of the bend `k` falls `k x^2 / 2`
+/// away from its tangent at `x` from where they touch, `k c^3 / 24` in all
+/// over a chord `c`. It holds while no corner bends to much less than a pixel
+/// (`ClipSlot::placed` draws a smaller one square).
+///
+/// `position` is the centre of the pixel but for the few `f32` its interpolation
+/// rounds off. A pass begins on a whole pixel, so the centre itself is known,
+/// and two hard shapes that share a side ask about one point whatever their
+/// draws are.
+fn clipShapeCoverage(shape: ClipShape, position: vec2<f32>) -> f32 {
+    let centre = floor(position) + vec2<f32>(0.5);
+    let at = shape.axes.xy * centre.x + shape.axes.zw * centre.y;
+    let within_first = at - shape.first;
+    let within_last = shape.last - at;
+    let is_last = at.x > shape.turn_across;
+    let after = vec2<bool>(is_last, at.y > select(shape.turn_down.x, shape.turn_down.y, is_last));
+    // The corner on this side of both axes, and the pixel from its centre.
+    let across_x = select(shape.radii_x.xw, shape.radii_x.yz, after.x);
+    let across_y = select(shape.radii_y.xw, shape.radii_y.yz, after.x);
+    let radii = select(
+        vec2<f32>(across_x.x, across_y.x),
+        vec2<f32>(across_x.y, across_y.y),
+        after.y,
+    );
+    let past = radii - select(within_first, within_last, after);
+    let hard = (shape.kind & CLIP_HARD) != 0u;
+    // Either side may be the nearer of a corner's end, whichever `after`.
+    let within = min(within_first, within_last);
+    let holds_centre = all(within >= vec2<f32>(0.0));
+
     var coverage = 1.0;
-    if final_clip_consumer.origin_enabled.z != 0 {
-        let texel = vec2<i32>(floor(attachment_pos)) - final_clip_consumer.origin_enabled.xy;
-        let extent = vec2<i32>(textureDimensions(final_clip_mask));
-        coverage = 0.0;
-        if all(texel >= vec2<i32>(0)) && all(texel < extent) {
-            coverage = textureLoad(final_clip_mask, texel, 0).r;
+    if radii.x > 0.0 && all(past > vec2<f32>(0.0)) {
+        // The corner is the curve `|u| = 1` in its own norm. Its gradient there
+        // is `u * flat / |u|` for either norm.
+        let superellipse = (shape.kind & CLIP_SUPERELLIPSE) != 0u;
+        // Past this many radii a pixel is outside, and its fourth power fits.
+        let u = min(past / radii, vec2<f32>(1e4));
+        let square = u * u;
+        let norm_squared = select(square.x + square.y, length(square), superellipse);
+        let flat = select(vec2<f32>(1.0), square / norm_squared, superellipse);
+        let norm = sqrt(norm_squared);
+        let gradient = u * flat / (norm * radii);
+        let outward = select(-gradient, gradient, after);
+        // The same in the screen's pixels.
+        let slope = vec2<f32>(dot(outward, shape.axes.xy), dot(outward, shape.axes.zw));
+        let steepness = length(slope);
+        let normal = slope / steepness;
+        let along = (shape.axes.zw * normal.x - shape.axes.xy * normal.y) / radii;
+        let bend = select(1.0, 3.0, superellipse) * dot(flat, along * along) / steepness;
+        let cut = cutByLine((norm - 1.0) / steepness, normal);
+        // The corner may reach the opposite side of the box, as in a quarter
+        // circle, and end in the pixel that side cuts.
+        let opposite = saturate(0.5 + select(within_last, within_first, after));
+        coverage = select(
+            max(cut.inside - bend * cut.chord * cut.chord * cut.chord / 24.0, 0.0)
+                * opposite.x * opposite.y,
+            // A centre on an open side is out by one `f32`, which the norm of a
+            // wide corner rounds off.
+            select(0.0, 1.0, holds_centre && norm <= 1.0),
+            hard,
+        );
+    } else {
+        if hard {
+            coverage = select(0.0, 1.0, holds_centre);
+        } else if any(within < vec2<f32>(0.7072)) {
+            // A side of the box is within the half diagonal of a pixel. A box
+            // thinner than the pixel leaves no more of it than its own width.
+            let size = shape.last - shape.first;
+            let across = min(cutByLine(-within.x, shape.axes.xz).inside, size.x);
+            let down = min(cutByLine(-within.y, shape.axes.yw).inside, size.y);
+            coverage = across * down;
         }
     }
     return coverage;
 }
 
-// Shared clip evaluation over `include/sdf.wgsl` (prepended ahead of this file in `shaders.rs`).
-//
-// Evaluates the attachment-space `final_clip_mask` and per-instance analytic `ClipRRect` /
-// `ClipRSuperellipse` coverage in clip-local space.
+/// Where a point of the screen lies from the `middle` of a shape of these `axes`: within 1 of 0
+/// on both, it is in the middle (`isInMiddle`).
+fn placeInShape(axes: vec4<f32>, middle: vec4<f32>, position: vec2<f32>) -> vec2<f32> {
+    return (axes.xy * position.x + axes.zw * position.y) * middle.xy + middle.zw;
+}
 
-/// Coverage from the SDF clip; 1.0 when no clip is attached.
-///
-/// `clip_bounds` is `[x, y, w, h]` and `clip_radii` is `[tl, tr, br, bl]`, both
-/// in CLIP-LOCAL space — the shape the caller asked for, untransformed.
-/// `device_to_local` maps a device-space fragment position into that space:
-/// `[a, b, c, d]` columns first, `local_origin.xy` the translation.
-///
-/// Evaluating in local space is what lets a rotated or non-uniformly scaled
-/// clip be exact. Device-space bounds cannot express a rotation at all, and a
-/// scaled circular corner is an ellipse that one radius per corner cannot
-/// hold — so the old form refused rotations and clamped scaled radii.
-///
-/// AA survives the change: `sdfToAlpha` measures the distance field's rate of
-/// change per SCREEN pixel via `dpdx`/`dpdy`, so it picks up the mapping's
-/// Jacobian automatically and the band stays ~1 device pixel wide.
-///
-/// `clip_kind` selects the distance function: 0 = none, 2 = rounded
-/// superellipse, anything else = rounded rect (the safe default for a kind
-/// this shader has not learned about yet).
-///
-/// The layer's `Clip` mode rides in bit 2 of the same value
-/// ([`CLIP_HARD_BIT`]): clear feathers the boundary (`Clip::AntiAlias`), set
-/// thresholds it (`Clip::HardEdge`). Packed rather than carried as its own
-/// varying so no shader has to grow an interpolant, and every existing call
-/// site keeps its arity.
-///
-/// It is separate from the instance's own `aliased` lane on purpose — that one
-/// is the *paint's* `anti_alias`, and a shape drawn with a hard edge inside a
-/// smooth clip must still get the smooth clip. The two are
-/// independent for the same reason: the clip mode belongs to the clip layer,
-/// the anti-alias flag to the paint.
-///
-/// The whole evaluation lives here rather than being pasted into each fragment
-/// shader for the same reason the distance functions do: every clip-capable
-/// primitive must agree on what a clip means, and a pasted copy is free to
-/// disagree silently.
-fn clipAlpha(
-    attachment_pos: vec2<f32>,
-    world_pos: vec2<f32>,
-    clip_bounds: vec4<f32>,
-    clip_radii: vec4<f32>,
-    clip_kind_packed: u32,
-    device_to_local: vec4<f32>,
-    local_origin: vec4<f32>,
-) -> f32 {
-    let clip_kind = clip_kind_packed & CLIP_KIND_MASK;
-    let clip_hard = (clip_kind_packed & CLIP_HARD_BIT) != 0u;
-    let clip_active = clip_kind != 0u && clip_bounds.z > 0.0 && clip_bounds.w > 0.0;
+/// Whether a pixel is in the middle of its clip, which covers it whole. Most of what a clip
+/// holds is, and none of it needs the shape. A place that is no number is not within 1.
+fn isInMiddle(place: vec2<f32>) -> bool {
+    return all(abs(place) < vec2<f32>(1.0));
+}
 
-    // Everything below runs for EVERY fragment, clipped or not, and the
-    // choice is made afterwards with `select`. `sdfToAlpha` takes
-    // screen-space derivatives, and WebGPU's uniformity analysis (Tint, in
-    // every browser) admits a derivative only in uniform control flow: the
-    // clip kind and mode arrive per instance, so a branch on them is
-    // non-uniform, and a derivative inside it fails module creation — which
-    // is what made every clip-capable pipeline invalid in the browser on
-    // 2026-09-21 while native naga accepted the same source. An inactive
-    // clip evaluates a unit box at the origin so the arithmetic stays finite
-    // (the superellipse divides by its corner radius) and the derivatives a
-    // neighbouring fragment reads are never NaN.
-    let local = vec2<f32>(
-        device_to_local.x * world_pos.x + device_to_local.z * world_pos.y + local_origin.x,
-        device_to_local.y * world_pos.x + device_to_local.w * world_pos.y + local_origin.y,
-    );
-    let clip_center = clip_bounds.xy + clip_bounds.zw * 0.5;
-    let clip_p = select(vec2<f32>(0.0), local - clip_center, clip_active);
-    let clip_half = select(vec2<f32>(1.0), clip_bounds.zw * 0.5, clip_active);
-    let radii = select(vec4<f32>(0.0), clip_radii, clip_active);
-
-    let clip_dist = select(
-        sdRoundedBox(clip_p, clip_half, radii),
-        sdRoundedSuperellipse(clip_p, clip_half, radii),
-        clip_kind == 2u,
-    );
-
-    // `Clip::HardEdge`: inside or out, no partial coverage. The half-open
-    // rule matches the SDF's own sign convention — a fragment exactly on
-    // the boundary is inside. `Clip::AntiAlias` feathers the boundary.
-    let hard_alpha = select(0.0, 1.0, clip_dist <= 0.0);
-    let clip_normal = select(
-        sdRoundedBoxNormal(clip_p, clip_half, radii),
-        sdRoundedSuperellipseNormal(clip_p, clip_half, radii),
-        clip_kind == 2u,
-    );
-    let soft_alpha = sdfToAlpha(clip_dist, clip_p, clip_normal);
-    let alpha = select(1.0, select(soft_alpha, hard_alpha, clip_hard), clip_active);
-    var coverage = alpha;
-    var clipped_out = clip_active && alpha <= 0.0;
-
-    // Resolve derivatives before any mask-dependent discard or early return.
-    if final_clip_consumer.origin_enabled.z != 0 {
+/// Coverage of the clip bound to a draw, or of the shape it carries; 1 under
+/// neither.
+///
+/// A pixel the clip leaves nothing of is discarded, not only made transparent:
+/// a transparent source still zeroes or replaces the destination under a
+/// destination-destructive mode (`Clear`, `Src`, `SrcIn`, `DstIn`), so a
+/// full-surface `Clear` through a rounded clip would wipe the clip's whole
+/// bounding box. The threshold is zero, not small: a pixel of any partial
+/// coverage must reach the blender.
+///
+/// It keeps a single return and a single discard at its exit: early returns
+/// beside a `discard` are an error of FXC's (`0x80004005`, "argument pulled
+/// into unrelated predicate") on Direct3D 12.
+fn clipAlpha(attachment_pos: vec2<f32>, world_pos: vec2<f32>, shape: ClipShape) -> f32 {
+    var coverage = 1.0;
+    if readsClipMask() {
         coverage = finalClipCoverage(attachment_pos);
-        clipped_out = coverage <= 0.0;
+    } else if !isInMiddle(placeInShape(shape.axes, shape.middle, world_pos)) {
+        coverage = clipShapeCoverage(shape, world_pos);
     }
-
-    // Fully clipped-out fragments are DISCARDED, not merely made
-    // transparent.
-    //
-    // Returning zero alpha is enough for `SrcOver` — nothing is
-    // contributed either way — but not for a destination-destructive mode.
-    // A TRANSPARENT SOURCE still zeroes or replaces the destination there:
-    // `Clear` is `(Zero, Zero)`, `Src` is `(One, Zero)`, `SrcIn` is
-    // `(DstAlpha, Zero)`, and `DstIn` is `(Zero, SrcAlpha)` — which does
-    // read source alpha, and reads it as zero, scaling the destination to
-    // nothing. So `alpha = 0` is not equivalent to being clipped, and a
-    // full-surface `Clear` through a rounded clip wiped the clip's whole
-    // bounding box, corners included.
-    //
-    // The threshold is exactly zero, not "small". At any partial coverage
-    // the fragment must still reach the blender: `sdfToAlpha` feathers the
-    // edge, and discarding a fringe fragment because its coverage is
-    // merely low would harden every anti-aliased clip.
-    if clipped_out {
+    if coverage <= 0.0 {
         discard;
     }
     return coverage;

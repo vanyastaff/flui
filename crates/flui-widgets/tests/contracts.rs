@@ -47,6 +47,7 @@ fn window_chrome() {
             ("window_chrome::the_maximize_button_maximizes_and_restores", crate::window_chrome::the_maximize_button_maximizes_and_restores),
             ("window_chrome::the_minimize_button_minimizes", crate::window_chrome::the_minimize_button_minimizes),
             ("window_chrome::the_close_button_asks_to_close", crate::window_chrome::the_close_button_asks_to_close),
+            ("window_chrome::the_close_button_asks_as_the_user", crate::window_chrome::the_close_button_asks_as_the_user),
             ("window_chrome::caption_buttons_are_buttons_named_after_what_they_do", crate::window_chrome::caption_buttons_are_buttons_named_after_what_they_do),
         ],
     );
@@ -128,7 +129,7 @@ fn reactivity_and_dependencies() {
             ("directionality_dependency::a_start_aligned_column_depends_on_directionality", crate::directionality_dependency::a_start_aligned_column_depends_on_directionality),
             ("directionality_dependency::directional_geometry_registers_a_direction_dependency_only_when_directional", crate::directionality_dependency::directional_geometry_registers_a_direction_dependency_only_when_directional),
             ("directionality_dependency::a_vertical_viewport_depends_on_directionality_but_a_horizontal_one_does_not", crate::directionality_dependency::a_vertical_viewport_depends_on_directionality_but_a_horizontal_one_does_not),
-            ("directionality_dependency::a_swapped_render_view_reconfigures_once_with_its_inherited_data", crate::directionality_dependency::a_swapped_render_view_reconfigures_once_with_its_inherited_data),
+            ("directionality_dependency::a_render_object_is_configured_once_with_its_inherited_data", crate::directionality_dependency::a_render_object_is_configured_once_with_its_inherited_data),
             ("directionality_dependency::a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view", crate::directionality_dependency::a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view),
             ("directionality_dependency::a_direction_flip_reconfigures_preserved_render_objects_in_place", crate::directionality_dependency::a_direction_flip_reconfigures_preserved_render_objects_in_place),
             ("directionality_dependency::shifted_boxes_resolve_a_directional_alignment_against_the_ambient_direction", crate::directionality_dependency::shifted_boxes_resolve_a_directional_alignment_against_the_ambient_direction),
@@ -295,6 +296,112 @@ fn reorderable_grid() {
     );
 }
 
+/// `EditableText` of many lines: its breaks, its size and scroll, its keys by line and page,
+/// its pointers, and what assistive technology and an input method read of it.
+#[test]
+fn many_line_editing() {
+    run_cases(
+        "many_line_editing",
+        &[
+            ("editable_text_lines::enter_breaks_the_line_and_the_field_grows_to_its_most_lines", crate::editable_text_lines::enter_breaks_the_line_and_the_field_grows_to_its_most_lines as fn()),
+            ("editable_text_lines::an_enter_key_with_an_action_submits_and_shift_enter_breaks", crate::editable_text_lines::an_enter_key_with_an_action_submits_and_shift_enter_breaks),
+            ("editable_text_lines::up_and_down_keep_their_column_and_end_by_platform", crate::editable_text_lines::up_and_down_keep_their_column_and_end_by_platform),
+            ("editable_text_lines::up_and_down_step_out_of_a_selection_by_platform", crate::editable_text_lines::up_and_down_step_out_of_a_selection_by_platform),
+            ("editable_text_lines::end_and_home_go_to_the_ends_of_a_wrapped_line", crate::editable_text_lines::end_and_home_go_to_the_ends_of_a_wrapped_line),
+            ("editable_text_lines::shift_selects_to_the_ends_by_platform", crate::editable_text_lines::shift_selects_to_the_ends_by_platform),
+            ("editable_text_lines::page_keys_move_the_caret_or_scroll_by_platform", crate::editable_text_lines::page_keys_move_the_caret_or_scroll_by_platform),
+            ("editable_text_lines::a_paste_keeps_its_breaks_in_a_field_of_many_lines", crate::editable_text_lines::a_paste_keeps_its_breaks_in_a_field_of_many_lines),
+            ("editable_text_lines::a_screen_reader_reads_and_writes_a_field_of_many_lines", crate::editable_text_lines::a_screen_reader_reads_and_writes_a_field_of_many_lines),
+            ("editable_text_lines::a_finger_scrolls_the_field_and_a_tap_places_the_caret", crate::editable_text_lines::a_finger_scrolls_the_field_and_a_tap_places_the_caret),
+            ("editable_text_lines::a_tap_commits_a_composition_begun_under_the_finger", crate::editable_text_lines::a_tap_commits_a_composition_begun_under_the_finger),
+            ("editable_text_lines::a_finger_that_stops_a_fling_places_no_caret", crate::editable_text_lines::a_finger_that_stops_a_fling_places_no_caret),
+            ("editable_text_lines::a_key_typed_during_a_fling_keeps_its_caret_in_view", crate::editable_text_lines::a_key_typed_during_a_fling_keeps_its_caret_in_view),
+            ("editable_text_lines::a_mouse_selects_across_lines_and_a_wheel_scrolls", crate::editable_text_lines::a_mouse_selects_across_lines_and_a_wheel_scrolls),
+            ("editable_text_lines::a_selection_dragged_past_the_field_scrolls_it", crate::editable_text_lines::a_selection_dragged_past_the_field_scrolls_it),
+            ("editable_text_lines::only_a_focus_from_outside_the_field_scrolls_to_the_caret", crate::editable_text_lines::only_a_focus_from_outside_the_field_scrolls_to_the_caret),
+            ("editable_text_lines::a_field_at_its_end_leaves_the_scroll_to_the_list_around_it", crate::editable_text_lines::a_field_at_its_end_leaves_the_scroll_to_the_list_around_it),
+            ("editable_text_lines::a_key_pressed_before_an_edit_is_shown_reads_the_new_text", crate::editable_text_lines::a_key_pressed_before_an_edit_is_shown_reads_the_new_text),
+            ("editable_text_lines::a_caret_that_leaves_the_end_of_a_wrapped_line_goes_to_the_next", crate::editable_text_lines::a_caret_that_leaves_the_end_of_a_wrapped_line_goes_to_the_next),
+            ("editable_text_lines::a_field_at_its_end_leaves_the_page_key_to_what_is_around_it", crate::editable_text_lines::a_field_at_its_end_leaves_the_page_key_to_what_is_around_it),
+            ("editable_text_lines::clearing_a_field_as_it_submits_is_no_edit_of_the_users", crate::editable_text_lines::clearing_a_field_as_it_submits_is_no_edit_of_the_users),
+            ("editable_text_lines::a_handle_leaves_with_the_end_scrolled_out_of_the_field", crate::editable_text_lines::a_handle_leaves_with_the_end_scrolled_out_of_the_field),
+            ("editable_text_lines::the_plain_and_the_form_field_take_lines", crate::editable_text_lines::the_plain_and_the_form_field_take_lines),
+            ("editable_text_lines::the_input_method_hears_whether_the_field_takes_many_lines", crate::editable_text_lines::the_input_method_hears_whether_the_field_takes_many_lines),
+            ("editable_text_lines::the_input_method_finds_a_character_on_its_line", crate::editable_text_lines::the_input_method_finds_a_character_on_its_line),
+            ("editable_text_lines::the_input_method_finds_an_empty_line", crate::editable_text_lines::the_input_method_finds_an_empty_line),
+        ],
+    );
+}
+
+/// Undo and redo of a text field: the steps, their bounds, the chords.
+#[test]
+fn undo_and_redo() {
+    run_cases(
+        "undo_and_redo",
+        &[
+            (
+                "editable_text_history::a_step_is_a_word_a_paste_or_a_run_of_deletions",
+                crate::editable_text_history::a_step_is_a_word_a_paste_or_a_run_of_deletions
+                    as fn(),
+            ),
+            (
+                "editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo",
+                crate::editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo,
+            ),
+            (
+                "editable_text_history::a_step_takes_back_the_letter_that_was_typed",
+                crate::editable_text_history::a_step_takes_back_the_letter_that_was_typed,
+            ),
+            (
+                "editable_text_history::a_replaced_text_begins_another_history",
+                crate::editable_text_history::a_replaced_text_begins_another_history,
+            ),
+            (
+                "editable_text_history::the_history_is_bounded",
+                crate::editable_text_history::the_history_is_bounded,
+            ),
+            (
+                "editable_text_history::a_composition_is_one_step",
+                crate::editable_text_history::a_composition_is_one_step,
+            ),
+            (
+                "editable_text_history::an_undo_ends_a_composition_and_takes_it_back",
+                crate::editable_text_history::an_undo_ends_a_composition_and_takes_it_back,
+            ),
+            (
+                "editable_text_history::the_chords_undo_and_redo_by_platform",
+                crate::editable_text_history::the_chords_undo_and_redo_by_platform,
+            ),
+            (
+                "editable_text_history::a_field_disabled_by_the_commit_keeps_it",
+                crate::editable_text_history::a_field_disabled_by_the_commit_keeps_it,
+            ),
+        ],
+    );
+}
+
+/// The keys of a text field on macOS and iOS.
+#[test]
+fn apple_text_keys() {
+    run_cases(
+        "apple_text_keys",
+        &[
+            ("editable_text_apple_keys::a_field_of_one_line_goes_to_its_ends", crate::editable_text_apple_keys::a_field_of_one_line_goes_to_its_ends as fn()),
+            ("editable_text_apple_keys::option_and_an_arrow_pass_over_punctuation", crate::editable_text_apple_keys::option_and_an_arrow_pass_over_punctuation),
+            (
+                "editable_text_apple_keys::a_step_past_the_last_line_begins_a_column",
+                crate::editable_text_apple_keys::a_step_past_the_last_line_begins_a_column,
+            ),
+            ("editable_text_apple_keys::option_up_and_down_go_by_paragraph", crate::editable_text_apple_keys::option_up_and_down_go_by_paragraph),
+            ("editable_text_apple_keys::control_and_a_letter_move_the_caret", crate::editable_text_apple_keys::control_and_a_letter_move_the_caret),
+            ("editable_text_apple_keys::the_editing_chords_of_an_apple_field", crate::editable_text_apple_keys::the_editing_chords_of_an_apple_field),
+            ("editable_text_apple_keys::a_protected_field_keeps_nothing_it_takes_out", crate::editable_text_apple_keys::a_protected_field_keeps_nothing_it_takes_out),
+            ("editable_text_apple_keys::what_encloses_the_field_gets_the_keys_it_has_no_use_for", crate::editable_text_apple_keys::what_encloses_the_field_gets_the_keys_it_has_no_use_for),
+            ("editable_text_apple_keys::a_field_elsewhere_keeps_its_own_keys", crate::editable_text_apple_keys::a_field_elsewhere_keeps_its_own_keys),
+        ],
+    );
+}
+
 /// The editable-text capability: selection gestures, obscuring, IME, clipboard, keys.
 #[test]
 fn text_editing() {
@@ -317,6 +424,7 @@ fn text_editing() {
             ("editable_text::native_actions::re_adoption_before_queued_delivery_retires_the_old_field_authority", crate::editable_text::native_actions::re_adoption_before_queued_delivery_retires_the_old_field_authority),
             ("editable_text::native_actions::re_adoption_during_a_deferred_grant_refuses_the_resumed_semantic_edit", crate::editable_text::native_actions::re_adoption_during_a_deferred_grant_refuses_the_resumed_semantic_edit),
             ("editable_text::native_actions::a_screen_reader_moves_by_word_where_the_caret_steps", crate::editable_text::native_actions::a_screen_reader_moves_by_word_where_the_caret_steps),
+            ("editable_text::native_actions::a_position_a_screen_reader_holds_outlives_an_edit", crate::editable_text::native_actions::a_position_a_screen_reader_holds_outlives_an_edit),
             ("editable_text::native_actions::a_screen_reader_types_into_an_empty_field_and_selects_in_it", crate::editable_text::native_actions::a_screen_reader_types_into_an_empty_field_and_selects_in_it),
             ("editable_text::native_actions::a_password_field_publishes_only_its_mask", crate::editable_text::native_actions::a_password_field_publishes_only_its_mask),
             ("editable_text::native_actions::a_long_cluster_and_a_long_line_read_whole", crate::editable_text::native_actions::a_long_cluster_and_a_long_line_read_whole),
@@ -351,6 +459,7 @@ fn text_editing() {
             ("editable_text_platform_selection::an_obscured_field_offers_the_platform_no_copy_or_cut", crate::editable_text_platform_selection::an_obscured_field_offers_the_platform_no_copy_or_cut),
             ("editable_text::a_field_measures_and_hit_tests_the_current_text_scale", crate::editable_text::a_field_measures_and_hit_tests_the_current_text_scale),
             ("editable_text::a_pointer_down_and_a_paste_commit_the_composition_first", crate::editable_text::a_pointer_down_and_a_paste_commit_the_composition_first),
+            ("editable_text::a_selection_set_while_composing_shows_the_caret_the_input_method_hid", crate::editable_text::a_selection_set_while_composing_shows_the_caret_the_input_method_hid),
             ("editable_text::moving_focus_off_a_composing_field_commits_it_in_either_mount_order", crate::editable_text::moving_focus_off_a_composing_field_commits_it_in_either_mount_order),
             ("editable_text::a_press_reentered_by_its_commit_is_not_a_second_contact", crate::editable_text::a_press_reentered_by_its_commit_is_not_a_second_contact),
             ("editable_text::an_obscured_field_never_hands_its_real_text_to_the_render_object", crate::editable_text::an_obscured_field_never_hands_its_real_text_to_the_render_object),
@@ -360,6 +469,7 @@ fn text_editing() {
             ("editable_text::text_store::typing_after_a_deferred_commit_lands_after_the_commit", crate::editable_text::text_store::typing_after_a_deferred_commit_lands_after_the_commit),
             ("editable_text::text_store::on_changed_runs_after_the_lock_is_released", crate::editable_text::text_store::on_changed_runs_after_the_lock_is_released),
             ("editable_text::text_store::the_owner_reads_the_controller_from_its_callbacks", crate::editable_text::text_store::the_owner_reads_the_controller_from_its_callbacks),
+            ("editable_text::text_store::a_commit_left_waiting_is_written_as_the_window_closes", crate::editable_text::text_store::a_commit_left_waiting_is_written_as_the_window_closes),
             ("editable_text::text_store::an_app_edit_during_a_lock_is_not_overwritten", crate::editable_text::text_store::an_app_edit_during_a_lock_is_not_overwritten),
             ("editable_text::text_store::a_no_layout_answer_is_followed_by_a_layout_notification", crate::editable_text::text_store::a_no_layout_answer_is_followed_by_a_layout_notification),
             ("editable_text::text_store::focus_gain_and_loss_reach_the_store_host", crate::editable_text::text_store::focus_gain_and_loss_reach_the_store_host),
@@ -414,6 +524,7 @@ fn text_editing() {
             ("text::a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read", crate::text::a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read),
             ("text::select_opens_a_link_and_space_activates_nothing_around_it", crate::text::select_opens_a_link_and_space_activates_nothing_around_it),
             ("text::a_link_the_layout_cut_takes_no_focus", crate::text::a_link_the_layout_cut_takes_no_focus),
+            ("text::a_link_is_a_stop_while_the_layout_shows_it", crate::text::a_link_is_a_stop_while_the_layout_shows_it),
             ("text::links_keep_their_focus_when_links_before_them_change", crate::text::links_keep_their_focus_when_links_before_them_change),
             ("text::a_press_spanning_a_rebuild_opens_the_link_it_began_on", crate::text::a_press_spanning_a_rebuild_opens_the_link_it_began_on),
             ("text::unmounting_a_linked_paragraph_releases_its_links", crate::text::unmounting_a_linked_paragraph_releases_its_links),
@@ -436,6 +547,10 @@ fn text_store_kit_conformance() {
             (
                 "text_store_kit::obscured_editable_text_conforms_to_kit_v1",
                 crate::text_store_kit::obscured_editable_text_conforms_to_kit_v1,
+            ),
+            (
+                "text_store_kit::an_editable_text_of_many_lines_conforms_to_the_kit",
+                crate::text_store_kit::an_editable_text_of_many_lines_conforms_to_the_kit,
             ),
         ],
     );
@@ -526,6 +641,7 @@ fn pointer_and_gesture_recognition() {
             ("gesture_detector_advanced::double_tap_combined_with_tap_fires_double_tap_once_and_tap_never", crate::gesture_detector_advanced::double_tap_combined_with_tap_fires_double_tap_once_and_tap_never),
             ("gesture_detector_advanced::long_press_fires_when_held_past_the_deadline", crate::gesture_detector_advanced::long_press_fires_when_held_past_the_deadline),
             ("absorb_pointer::absorbing_true_blocks_the_tap_from_reaching_a_child_gesture_detector", crate::absorb_pointer::absorbing_true_blocks_the_tap_from_reaching_a_child_gesture_detector),
+            ("hit_slop::a_reused_clip_token_is_hit_by_the_new_function", crate::hit_slop::a_reused_clip_token_is_hit_by_the_new_function),
             ("hit_slop::overlapping_slops_go_to_the_nearest_edge_then_the_topmost", crate::hit_slop::overlapping_slops_go_to_the_nearest_edge_then_the_topmost),
             ("hit_slop::a_visual_hit_beats_a_neighbours_slop", crate::hit_slop::a_visual_hit_beats_a_neighbours_slop),
             ("hit_slop::slop_does_not_leave_its_composited_layer", crate::hit_slop::slop_does_not_leave_its_composited_layer),
@@ -535,6 +651,7 @@ fn pointer_and_gesture_recognition() {
             ("hit_slop::min_target_follows_a_live_settings_update", crate::hit_slop::min_target_follows_a_live_settings_update),
             ("hit_slop::slop_takes_the_gap_between_items_in_their_own_layers", crate::hit_slop::slop_takes_the_gap_between_items_in_their_own_layers),
             ("hit_slop::a_modal_barrier_blocks_slop_on_both_sides", crate::hit_slop::a_modal_barrier_blocks_slop_on_both_sides),
+            ("listener::a_capture_that_panics_when_dropped_leaves_no_other_claim_registered", crate::listener::a_capture_that_panics_when_dropped_leaves_no_other_claim_registered),
             ("listener::listener_routes_down_and_up_to_their_own_callbacks", crate::listener::listener_routes_down_and_up_to_their_own_callbacks),
             ("listener::a_press_on_a_list_row_reaches_the_listeners_above_the_list", crate::listener::a_press_on_a_list_row_reaches_the_listeners_above_the_list),
             ("listener::listener_capture_retains_one_target_and_drop_delivers_loss", crate::listener::listener_capture_retains_one_target_and_drop_delivers_loss),
@@ -779,6 +896,7 @@ fn selection_area_text_runs() {
             ("selection_area::a_document_selection_snaps_into_its_texts_or_is_withheld", crate::selection_area::a_document_selection_snaps_into_its_texts_or_is_withheld),
             ("selection_area::links_in_a_selection_area_keep_their_own_nodes", crate::selection_area::links_in_a_selection_area_keep_their_own_nodes),
             ("selection_area::links_in_selectable_text_hold_their_own_runs", crate::selection_area::links_in_selectable_text_hold_their_own_runs),
+            ("selection_area::the_runs_a_link_holds_lie_on_it_wherever_the_text_moved", crate::selection_area::the_runs_a_link_holds_lie_on_it_wherever_the_text_moved),
             ("selection_area::a_wrapped_link_holds_a_run_on_each_line", crate::selection_area::a_wrapped_link_holds_a_run_on_each_line),
             ("selection_area::a_clipped_link_leaves_its_runs_with_the_text", crate::selection_area::a_clipped_link_leaves_its_runs_with_the_text),
             ("selection_area::a_link_inside_a_cluster_leaves_the_runs_with_the_text", crate::selection_area::a_link_inside_a_cluster_leaves_the_runs_with_the_text),
@@ -796,6 +914,7 @@ fn selection_area_text_runs() {
             ("selection_area::an_edited_text_keeps_its_highlight_current", crate::selection_area::an_edited_text_keeps_its_highlight_current),
             ("selection_area::sort_keys_order_the_reported_text", crate::selection_area::sort_keys_order_the_reported_text),
             ("selection_area::a_line_limit_bounds_what_a_paragraph_reports", crate::selection_area::a_line_limit_bounds_what_a_paragraph_reports),
+            ("selection_area::a_cut_text_is_read_and_reported_whole", crate::selection_area::a_cut_text_is_read_and_reported_whole),
         ],
     );
 }
@@ -831,10 +950,12 @@ fn editable_text_handles() {
             ("editable_text_handles::a_caret_handle_follows_the_field_or_its_default", crate::editable_text_handles::a_caret_handle_follows_the_field_or_its_default),
             ("editable_text_handles::a_caret_handle_hides_after_its_timeout", crate::editable_text_handles::a_caret_handle_hides_after_its_timeout),
             ("editable_text_handles::a_long_press_selects_a_word_whose_handles_move_its_ends", crate::editable_text_handles::a_long_press_selects_a_word_whose_handles_move_its_ends),
+            ("editable_text_handles::a_long_press_at_rest_puts_a_caret_where_it_asks_for_one", crate::editable_text_handles::a_long_press_at_rest_puts_a_caret_where_it_asks_for_one),
             ("editable_text_handles::a_handle_drag_shows_the_magnifier_over_the_dragged_end", crate::editable_text_handles::a_handle_drag_shows_the_magnifier_over_the_dragged_end),
             ("editable_text_handles::a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks", crate::editable_text_handles::a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks),
             ("editable_text_handles::a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier", crate::editable_text_handles::a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier),
             ("editable_text_handles::a_key_a_mouse_or_the_focus_leaving_hides_the_handles", crate::editable_text_handles::a_key_a_mouse_or_the_focus_leaving_hides_the_handles),
+            ("editable_text_handles::a_press_on_the_caret_hides_its_handle_only_from_a_mouse", crate::editable_text_handles::a_press_on_the_caret_hides_its_handle_only_from_a_mouse),
             ("editable_text_handles::a_long_press_in_an_obscured_field_selects_all_of_it", crate::editable_text_handles::a_long_press_in_an_obscured_field_selects_all_of_it),
             ("editable_text_handles::an_edit_that_keeps_the_offsets_still_hides_the_handles", crate::editable_text_handles::an_edit_that_keeps_the_offsets_still_hides_the_handles),
             ("editable_text_handles::a_finger_resting_on_the_caret_handle_keeps_it", crate::editable_text_handles::a_finger_resting_on_the_caret_handle_keeps_it),
@@ -860,6 +981,7 @@ fn selection_area_menu() {
         "selection_area_menu",
         &[
             ("selection_area_menu::an_area_s_long_press_shows_its_toolbar", crate::selection_area_menu::an_area_s_long_press_shows_its_toolbar as fn()),
+            ("selection_area_menu::an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection", crate::selection_area_menu::an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection),
             ("selection_area_menu::an_area_s_secondary_click_opens_its_popup", crate::selection_area_menu::an_area_s_secondary_click_opens_its_popup),
             ("selection_area_menu::the_menu_key_and_assistive_technology_open_an_area_s_popup", crate::selection_area_menu::the_menu_key_and_assistive_technology_open_an_area_s_popup),
             ("selection_area_menu::an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go", crate::selection_area_menu::an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go),
@@ -953,6 +1075,7 @@ fn selection_area_handles() {
         "selection_area_handles",
         &[
             ("selection_area_handles::a_long_press_selects_a_word_and_shows_a_handle_under_each_end", crate::selection_area_handles::a_long_press_selects_a_word_and_shows_a_handle_under_each_end as fn()),
+            ("selection_area_handles::a_text_that_leaves_its_area_publishes_no_end", crate::selection_area_handles::a_text_that_leaves_its_area_publishes_no_end),
             ("selection_area_handles::dragging_a_handle_moves_its_end", crate::selection_area_handles::dragging_a_handle_moves_its_end),
             ("selection_area_handles::a_tap_esc_or_the_mouse_hides_the_handles", crate::selection_area_handles::a_tap_esc_or_the_mouse_hides_the_handles),
             ("selection_area_handles::handles_come_from_the_area_then_the_default_and_need_an_overlay", crate::selection_area_handles::handles_come_from_the_area_then_the_default_and_need_an_overlay),
@@ -974,6 +1097,8 @@ fn selection_area_handles() {
             ("selection_area_handles::shown_handles_rebuild_with_new_handles", crate::selection_area_handles::shown_handles_rebuild_with_new_handles),
             ("selection_area_handles::a_panicking_listener_still_shows_the_handles", crate::selection_area_handles::a_panicking_listener_still_shows_the_handles),
             ("selection_area_handles::a_handle_scrolled_out_of_view_takes_no_touch", crate::selection_area_handles::a_handle_scrolled_out_of_view_takes_no_touch),
+            ("selection_area_handles::a_handle_past_the_edge_of_a_clipped_text_takes_no_touch", crate::selection_area_handles::a_handle_past_the_edge_of_a_clipped_text_takes_no_touch),
+            ("selection_area_handles::a_handle_hangs_from_the_shown_part_of_a_clipped_line", crate::selection_area_handles::a_handle_hangs_from_the_shown_part_of_a_clipped_line),
             ("selection_area_handles::shown_handles_follow_a_relayout_without_a_build", crate::selection_area_handles::shown_handles_follow_a_relayout_without_a_build),
             ("selection_area_handles::a_controller_selection_hides_the_handles", crate::selection_area_handles::a_controller_selection_hides_the_handles),
             ("selection_area_handles::a_listener_selecting_elsewhere_leaves_no_handles", crate::selection_area_handles::a_listener_selecting_elsewhere_leaves_no_handles),
@@ -996,6 +1121,9 @@ fn selection_area_input() {
             ("selection_area_input::a_drag_without_semantics_reads_where_the_texts_are_laid_out", crate::selection_area_input::a_drag_without_semantics_reads_where_the_texts_are_laid_out),
             ("selection_area_input::a_blur_dims_the_highlight_and_keeps_the_selection", crate::selection_area_input::a_blur_dims_the_highlight_and_keeps_the_selection),
             ("selection_area_input::a_removed_text_hands_its_end_to_the_text_beside_it", crate::selection_area_input::a_removed_text_hands_its_end_to_the_text_beside_it),
+            ("selection_area_input::a_text_that_moves_belongs_to_the_area_above_it", crate::selection_area_input::a_text_that_moves_belongs_to_the_area_above_it),
+            ("selection_area_input::a_text_with_links_is_selected_with_the_pointer", crate::selection_area_input::a_text_with_links_is_selected_with_the_pointer),
+            ("selection_area_input::a_press_below_a_clipped_text_finds_the_text_there", crate::selection_area_input::a_press_below_a_clipped_text_finds_the_text_there),
             ("selection_area_input::a_drag_ends_where_it_is_released", crate::selection_area_input::a_drag_ends_where_it_is_released),
             ("selection_area_input::a_click_targets_the_keys_which_cross_at_the_shown_end", crate::selection_area_input::a_click_targets_the_keys_which_cross_at_the_shown_end),
             ("selection_area_input::a_panicking_blur_listener_keeps_the_clicked_selection", crate::selection_area_input::a_panicking_blur_listener_keeps_the_clicked_selection),
@@ -1049,12 +1177,12 @@ fn semantics_translation_and_routing() {
             ("semantics::collection_consumer_uses_member_totals_for_separated_and_composed_delegates", crate::semantics::collection_consumer_uses_member_totals_for_separated_and_composed_delegates),
             ("semantics::rich_text_accessible_labels_follow_span_overrides_and_replacement", crate::semantics::rich_text_accessible_labels_follow_span_overrides_and_replacement),
             ("semantics::a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary", crate::semantics::a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary),
-            ("semantics::a_moved_transform_re_places_the_semantics_inside_it", crate::semantics::a_moved_transform_re_places_the_semantics_inside_it),
+            ("semantics::a_moved_transform_moves_the_semantics_inside_it", crate::semantics::a_moved_transform_moves_the_semantics_inside_it),
             ("semantics::semantics_sort_keys_reorder_published_siblings_after_local_updates", crate::semantics::semantics_sort_keys_reorder_published_siblings_after_local_updates),
             ("semantics::flow_repaint_and_delegate_replacement_update_accessible_children", crate::semantics::flow_repaint_and_delegate_replacement_update_accessible_children),
             ("semantics::custom_painter_regions_follow_semantics_only_updates_and_layout_size", crate::semantics::custom_painter_regions_follow_semantics_only_updates_and_layout_size),
             ("semantics::an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves", crate::semantics::an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves),
-            ("semantics::a_fields_runs_keep_their_identities_until_their_text_changes", crate::semantics::a_fields_runs_keep_their_identities_until_their_text_changes),
+            ("semantics::a_fields_runs_keep_their_identities_through_an_edit", crate::semantics::a_fields_runs_keep_their_identities_through_an_edit),
             ("semantics::a_clip_behavior_switch_republishes_what_the_clip_hides", crate::semantics::a_clip_behavior_switch_republishes_what_the_clip_hides as fn()),
             ("semantics::retained_visibility_hides_child_semantics_by_default", crate::semantics::retained_visibility_hides_child_semantics_by_default as fn()),
             ("semantics::transparent_opacity_hides_semantics_unless_always_included", crate::semantics::transparent_opacity_hides_semantics_unless_always_included),
@@ -1181,6 +1309,14 @@ fn scroll_physics_and_activity() {
                 crate::scroll::standard_scroll_views_scroll_themselves,
             ),
             (
+                "scroll::a_rebuilt_scroll_view_measures_from_its_new_edge",
+                crate::scroll::a_rebuilt_scroll_view_measures_from_its_new_edge,
+            ),
+            (
+                "scroll::a_scroll_view_shows_its_content_from_a_seed_that_is_not_finite",
+                crate::scroll::a_scroll_view_shows_its_content_from_a_seed_that_is_not_finite,
+            ),
+            (
                 "scroll::a_scroll_configuration_answers_what_a_scroll_view_leaves_open",
                 crate::scroll::a_scroll_configuration_answers_what_a_scroll_view_leaves_open,
             ),
@@ -1260,6 +1396,18 @@ fn scroll_physics_and_activity_default_behavior() {
                 crate::scroll::a_snap_rests_on_its_target_when_the_end_clamps_the_offset,
             ),
             (
+                "scroll::a_snap_cut_short_by_the_end_goes_on_when_the_end_moves_out",
+                crate::scroll::a_snap_cut_short_by_the_end_goes_on_when_the_end_moves_out,
+            ),
+            (
+                "scroll::a_list_that_shrinks_under_an_animation_goes_on_from_its_end",
+                crate::scroll::a_list_that_shrinks_under_an_animation_goes_on_from_its_end,
+            ),
+            (
+                "scroll::an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset",
+                crate::scroll::an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset,
+            ),
+            (
                 "scroll::a_rebuilt_run_keeps_the_mode_its_release_started_in",
                 crate::scroll::a_rebuilt_run_keeps_the_mode_its_release_started_in,
             ),
@@ -1290,6 +1438,7 @@ fn lazy_slivers() {
             ("lazy_list::lazy_list_view_builder_pathological_extents_under_nested_layout_builders_defer_instead_of_panicking", crate::lazy_list::lazy_list_view_builder_pathological_extents_under_nested_layout_builders_defer_instead_of_panicking),
             ("lazy_list::lazy_list_view_builder_stateful_items_init_and_dispose_with_the_band", crate::lazy_list::lazy_list_view_builder_stateful_items_init_and_dispose_with_the_band),
             ("lazy_list::replacing_nested_lazy_hosts_disposes_every_resident_once", crate::lazy_list::replacing_nested_lazy_hosts_disposes_every_resident_once),
+            ("lazy_list::a_scroll_view_is_an_item_of_each_scrolling_host", crate::lazy_list::a_scroll_view_is_an_item_of_each_scrolling_host),
             ("lazy_grid::lazy_grid_view_builder_places_tiles_at_oracle_positions", crate::lazy_grid::lazy_grid_view_builder_places_tiles_at_oracle_positions),
             ("sliver_persistent_header::a_floating_snap_header_snaps_fully_open_when_a_startward_scroll_ends", crate::sliver_persistent_header::a_floating_snap_header_snaps_fully_open_when_a_startward_scroll_ends),
             ("sliver_persistent_header::an_active_floating_snap_migrates_and_unmounts", crate::sliver_persistent_header::an_active_floating_snap_migrates_and_unmounts),
@@ -1315,8 +1464,10 @@ fn navigator_and_overlay() {
             ("navigator::navigator_pop_removes_top_route_and_completes_result", crate::navigator::navigator_pop_removes_top_route_and_completes_result),
             ("navigator::navigator_push_builds_new_route_and_rearranges_overlay", crate::navigator::navigator_push_builds_new_route_and_rearranges_overlay),
             ("navigator::pop_scope_vetoes_maybe_pop_but_not_programmatic_pop", crate::navigator::pop_scope_vetoes_maybe_pop_but_not_programmatic_pop),
+            ("overlay::overlay_mounted_beside_a_leaving_one_takes_its_handle_over", crate::overlay::overlay_mounted_beside_a_leaving_one_takes_its_handle_over),
             ("overlay::overlay_opaque_top_entry_drops_lower_entries_entirely", crate::overlay::overlay_opaque_top_entry_drops_lower_entries_entirely),
             ("overlay::overlay_rearrange_reorders_and_preserves_entry_state", crate::overlay::overlay_rearrange_reorders_and_preserves_entry_state),
+            ("overlay::overlay_waiters_take_the_handle_over_and_withdraw_on_leaving", crate::overlay::overlay_waiters_take_the_handle_over_and_withdraw_on_leaving),
         ],
     );
 }
@@ -1774,6 +1925,9 @@ fn layout_and_render_object_wiring() {
             ("layer_inspection::backdrop_filters_in_one_group_share_a_stable_identity", crate::layer_inspection::backdrop_filters_in_one_group_share_a_stable_identity),
             ("layer_inspection::a_magnifier_shows_its_focal_point_at_its_centre_enlarged", crate::layer_inspection::a_magnifier_shows_its_focal_point_at_its_centre_enlarged),
             ("layer_inspection::a_magnifier_scale_is_finite_and_above_zero", crate::layer_inspection::a_magnifier_scale_is_finite_and_above_zero),
+            ("layer_inspection::a_magnifier_casts_its_shadow_around_its_glass", crate::layer_inspection::a_magnifier_casts_its_shadow_around_its_glass),
+            ("layer_inspection::a_round_magnifier_and_its_sharp_shadow_share_a_centre", crate::layer_inspection::a_round_magnifier_and_its_sharp_shadow_share_a_centre),
+            ("layer_inspection::a_rebuilt_magnifier_casts_its_new_shadow", crate::layer_inspection::a_rebuilt_magnifier_casts_its_new_shadow),
         ],
     );
 }
@@ -1930,6 +2084,7 @@ fn nested_scroll_channel_photo_in_pager() {
             ("interactive_viewer::viewer_pan_past_its_boundary_stretches_and_snaps_back", crate::interactive_viewer::viewer_pan_past_its_boundary_stretches_and_snaps_back),
             ("interactive_viewer::viewer_fling_into_its_boundary_overshoots_and_settles", crate::interactive_viewer::viewer_fling_into_its_boundary_overshoots_and_settles),
             ("refresh_indicator::pull_past_threshold_refreshes_once", crate::refresh_indicator::pull_past_threshold_refreshes_once),
+            ("refresh_indicator::a_pull_beside_short_content_refreshes", crate::refresh_indicator::a_pull_beside_short_content_refreshes),
             ("refresh_indicator::pull_released_short_settles_back", crate::refresh_indicator::pull_released_short_settles_back),
             ("refresh_indicator::a_refresh_style_rebuilds_its_indicator_as_the_pull_grows", crate::refresh_indicator::a_refresh_style_rebuilds_its_indicator_as_the_pull_grows),
             ("refresh_indicator::pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss", crate::refresh_indicator::pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss),
@@ -1984,6 +2139,7 @@ fn nested_scroll_channel_anchored_drag() {
             ("swipe_actions::a_cancelled_swipe_returns_where_it_began", crate::swipe_actions::a_cancelled_swipe_returns_where_it_began),
             ("swipe_actions::swipe_actions_refuse_rows_without_distinct_actions", crate::swipe_actions::swipe_actions_refuse_rows_without_distinct_actions),
             ("collapsing_header::collapsing_header_collapses_before_or_after_the_content", crate::collapsing_header::collapsing_header_collapses_before_or_after_the_content),
+            ("collapsing_header::collapsing_header_takes_a_drag_beside_a_narrow_body", crate::collapsing_header::collapsing_header_takes_a_drag_beside_a_narrow_body),
             ("collapsing_header::collapsing_header_expands_first_or_last", crate::collapsing_header::collapsing_header_expands_first_or_last),
             ("collapsing_header::collapsing_header_takes_a_wheel_over_the_list_scrollbar", crate::collapsing_header::collapsing_header_takes_a_wheel_over_the_list_scrollbar),
             ("collapsing_header::collapsing_header_inherits_the_fling_across_its_collapse", crate::collapsing_header::collapsing_header_inherits_the_fling_across_its_collapse),
@@ -2145,6 +2301,10 @@ fn gesture_alternatives_page_view() {
             (
                 "gesture_alternatives::controls_follow_the_reading_direction",
                 crate::gesture_alternatives::controls_follow_the_reading_direction,
+            ),
+            (
+                "gesture_alternatives::a_row_is_named_by_its_target_unless_its_content_names_it",
+                crate::gesture_alternatives::a_row_is_named_by_its_target_unless_its_content_names_it,
             ),
             (
                 "gesture_alternatives::the_revealed_menu_control_names_its_target",
@@ -2387,6 +2547,26 @@ fn motion_tracks() {
             (
                 "motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity",
                 crate::motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity,
+            ),
+            (
+                "motion_tracks::a_curve_draws_the_same_as_a_track_and_as_an_animation",
+                crate::motion_tracks::a_curve_draws_the_same_as_a_track_and_as_an_animation,
+            ),
+            (
+                "motion_tracks::a_blur_that_clears_is_drawn_with_no_frame_of_the_tree",
+                crate::motion_tracks::a_blur_that_clears_is_drawn_with_no_frame_of_the_tree,
+            ),
+            (
+                "motion_tracks::glass_that_clears_is_drawn_with_no_frame_of_the_tree",
+                crate::motion_tracks::glass_that_clears_is_drawn_with_no_frame_of_the_tree,
+            ),
+            (
+                "motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track",
+                crate::motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track,
+            ),
+            (
+                "motion_tracks::a_fade_to_nothing_draws_its_child_until_the_track_rests",
+                crate::motion_tracks::a_fade_to_nothing_draws_its_child_until_the_track_rests,
             ),
         ],
     );

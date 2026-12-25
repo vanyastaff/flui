@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::trail::Trail;
 use flui_protocol::tree::WindowId;
+use flui_protocol::window::Windows;
 use flui_view::__runtime::WakeSlot;
 use flui_view::dev_agent::AgentWindow;
 
@@ -36,6 +38,8 @@ struct Inner {
     /// Ids seen closed, so a request naming one answers `gone` rather than `unknown_handle`.
     /// Grows by one per window the application opened.
     closed: BTreeSet<WindowId>,
+    /// The application's trail, which every window of its host names; `None` before the first.
+    trail: Option<Trail>,
     /// Each live conversation's wake, by conversation.
     watchers: BTreeMap<u64, Arc<WakeSlot>>,
 }
@@ -46,11 +50,12 @@ impl Registry {
     #[must_use]
     pub(super) fn insert(&self, window: AgentWindow) -> Vec<Arc<WakeSlot>> {
         let mut inner = self.inner.lock();
+        let trail = inner.trail.replace(window.trail().clone());
         inner.closed.remove(&window.id());
         let displaced = inner.open.insert(window.id(), Arc::new(window));
         let watchers = inner.watchers.values().map(Arc::clone).collect();
         drop(inner);
-        drop(displaced);
+        drop((displaced, trail));
         watchers
     }
 
@@ -63,8 +68,13 @@ impl Registry {
         }
     }
 
-    /// The open windows, in id order; the closed ones move out.
-    pub(super) fn list(&self) -> Vec<WindowId> {
+    /// The application's trail, once a window was handed over: it stays when the window closes.
+    pub(super) fn trail(&self) -> Option<Trail> {
+        self.inner.lock().trail.clone()
+    }
+
+    /// The open windows, in id order, and whether none was handed over yet; the closed ones move out.
+    pub(super) fn list(&self) -> Windows {
         // Asked with the lock let go: the port a window reads its state from may drop its
         // last reference in the asking, and with it the wake closure the port holds.
         let mut closed: Vec<(WindowId, Arc<AgentWindow>)> = self
@@ -88,10 +98,15 @@ impl Registry {
                 inner.closed.insert(*id);
             }
         }
-        let open = inner.open.keys().copied().collect();
+        // The trail comes with the first window and stays when that closes.
+        let listed = if inner.trail.is_none() {
+            Windows::starting()
+        } else {
+            Windows::new(inner.open.keys().copied().collect())
+        };
         drop(inner);
         drop(gone);
-        open
+        listed
     }
 
     /// The wakes of the live conversations, for the caller to wake once this returns.
@@ -121,7 +136,7 @@ impl Registry {
     #[must_use]
     pub(super) fn clear(&self) -> Vec<Arc<WakeSlot>> {
         let mut inner = self.inner.lock();
-        let open = std::mem::take(&mut inner.open);
+        let open = (std::mem::take(&mut inner.open), inner.trail.take());
         inner.closed.clear();
         let watchers = inner.watchers.values().map(Arc::clone).collect();
         drop(inner);
@@ -143,10 +158,13 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use flui_foundation::sync::CrossThreadMutex;
+    use flui_foundation::trail::Trail;
+    use flui_protocol::error::ErrorObject;
+    use flui_protocol::session::ClientRole;
     use flui_protocol::tree::WindowId;
-    use flui_protocol::{error::ErrorObject, events::EventFilter, record::RecordParams};
-    use flui_view::__runtime::{AgentPort, LeaseId, WindowCall};
-    use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentRecording};
+    use flui_protocol::window::Windows;
+    use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
+    use flui_view::dev_agent::WindowLease;
 
     use flui_view::dev_agent::AgentWindow;
 
@@ -168,21 +186,11 @@ mod tests {
             false
         }
 
-        fn call(&self, _: WindowCall) -> Result<(), ErrorObject> {
-            unreachable!("the registry makes no call")
+        fn open_lease(&self, _: ClientRole, _: Reply<WindowLease>) -> Result<(), ErrorObject> {
+            unreachable!("the registry opens no lease")
         }
 
-        fn subscribe(&self, _: Vec<EventFilter>) -> Result<AgentAnswer<AgentEvents>, ErrorObject> {
-            unreachable!("the registry makes no call")
-        }
-
-        fn lease(&self) -> Result<LeaseId, ErrorObject> {
-            unreachable!("the registry makes no call")
-        }
-
-        fn release(&self, _: LeaseId) {}
-
-        fn record(&self, _: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject> {
+        fn call(&self, _: LeaseId, _: WindowCall) -> Result<(), ErrorObject> {
             unreachable!("the registry makes no call")
         }
     }
@@ -205,13 +213,23 @@ mod tests {
         });
         let as_port: Arc<dyn AgentPort> = Arc::<LastReferenceInTheAsking>::clone(&port);
         *port.itself.lock() = Some(Arc::clone(&as_port));
-        let id = WindowId::from_u64(7).expect("non-zero");
-        let window = flui_view::__runtime::agent_window(id, Arc::downgrade(&as_port), Arc::new(()));
+        let id = WindowId::nth(7).expect("non-zero");
+        let window = flui_view::__runtime::agent_window(
+            id,
+            Arc::downgrade(&as_port),
+            Arc::new(()),
+            Trail::new(),
+        );
         drop(as_port);
         drop(port);
+        assert_eq!(registry.list(), Windows::starting());
         drop(registry.insert(window));
 
-        assert!(registry.list().is_empty(), "the closed window moves out");
+        assert_eq!(
+            registry.list(),
+            Windows::new(Vec::new()),
+            "the closed window moves out, and the app is past its start"
+        );
         assert!(
             matches!(registry.lookup(id), Lookup::Closed),
             "a request naming it answers gone"
@@ -239,21 +257,11 @@ mod tests {
             self.open
         }
 
-        fn call(&self, _: WindowCall) -> Result<(), ErrorObject> {
-            unreachable!("the registry makes no call")
+        fn open_lease(&self, _: ClientRole, _: Reply<WindowLease>) -> Result<(), ErrorObject> {
+            unreachable!("the registry opens no lease")
         }
 
-        fn subscribe(&self, _: Vec<EventFilter>) -> Result<AgentAnswer<AgentEvents>, ErrorObject> {
-            unreachable!("the registry makes no call")
-        }
-
-        fn lease(&self) -> Result<LeaseId, ErrorObject> {
-            unreachable!("the registry makes no call")
-        }
-
-        fn release(&self, _: LeaseId) {}
-
-        fn record(&self, _: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject> {
+        fn call(&self, _: LeaseId, _: WindowCall) -> Result<(), ErrorObject> {
             unreachable!("the registry makes no call")
         }
     }
@@ -261,26 +269,34 @@ mod tests {
     #[test]
     fn a_window_handed_over_again_while_listed_stays_open() {
         let registry = Arc::new(Registry::default());
-        let id = WindowId::from_u64(9).expect("non-zero");
+        let id = WindowId::nth(9).expect("non-zero");
         let open_port: Arc<dyn AgentPort> = Arc::new(HandedOverAgain {
             registry: Arc::clone(&registry),
             replacement: CrossThreadMutex::new(None),
             open: true,
         });
-        let replacement =
-            flui_view::__runtime::agent_window(id, Arc::downgrade(&open_port), Arc::new(()));
+        let replacement = flui_view::__runtime::agent_window(
+            id,
+            Arc::downgrade(&open_port),
+            Arc::new(()),
+            Trail::new(),
+        );
         let closing_port: Arc<dyn AgentPort> = Arc::new(HandedOverAgain {
             registry: Arc::clone(&registry),
             replacement: CrossThreadMutex::new(Some(replacement)),
             open: false,
         });
-        let first =
-            flui_view::__runtime::agent_window(id, Arc::downgrade(&closing_port), Arc::new(()));
+        let first = flui_view::__runtime::agent_window(
+            id,
+            Arc::downgrade(&closing_port),
+            Arc::new(()),
+            Trail::new(),
+        );
         drop(registry.insert(first));
 
         assert_eq!(
             registry.list(),
-            [id],
+            Windows::new(vec![id]),
             "the window handed over again is listed"
         );
         assert!(

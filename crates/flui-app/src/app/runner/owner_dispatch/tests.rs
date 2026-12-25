@@ -20,14 +20,8 @@ use flui_platform::{PlatformInput, PlatformWindow};
 use super::super::host::{
     OwnerHostClearGuard, install_exit_policy_hook, install_owner_platform, with_owner_platform,
 };
-#[cfg(not(target_os = "ios"))]
-use super::super::secondary_window::open_secondary_window;
 use super::*;
-#[cfg(not(target_os = "ios"))]
-use crate::app::AppConfig;
 use crate::app::runtime::ExitPolicy;
-#[cfg(not(target_os = "ios"))]
-use crate::app::runtime::WindowPolicy;
 
 static_assertions::assert_impl_all!(RuntimeEvent: Send);
 
@@ -476,6 +470,28 @@ fn background_owner_pump_drains_before_polling_without_a_frame() {
         .runtime()
         .background()
         .expect("replacement progresses");
+    teardown_platform_ui_runtime();
+}
+
+/// A turn of the loop that a runtime's own code runs, in a modal loop of the system, serves
+/// every other runtime without frames; that one is owed a turn, since the wake which gave this
+/// one may have been its own.
+/// Red-check: count only the runtimes that can be served now.
+fn a_runtime_on_the_stack_is_owed_the_owners_turn() {
+    let _clear = OwnerHostClearGuard::arm();
+    let dispatcher = install_test_ui_runtime();
+    let owed = || APP_RUNTIME.with(|slot| slot.borrow().background_pace.next_turn(None));
+    dispatcher
+        .runtime()
+        .lifecycle(AppLifecycleState::Hidden)
+        .expect("the window is hidden");
+    assert_eq!(owed(), None);
+    dispatch_platform_ui_runtime(
+        dispatcher,
+        RuntimeTask::TestCallback(Box::new(|_| super::serve_unseen_runtimes())),
+    )
+    .expect("its code runs the loop");
+    assert!(owed().is_some());
     teardown_platform_ui_runtime();
 }
 
@@ -1084,37 +1100,70 @@ fn install_ui_runtime_a_with_driver(
     )
 }
 
-/// `WindowPolicy::Isolated`, driven through the REAL embedder seam
-/// (`open_secondary_window`) rather than a direct
-/// `install_ui_runtime_alongside` call — proves the POLICY-driven fork itself
-/// routes to the share-nothing path, not just the underlying primitive.
-/// The oracle: a pointer dispatched only to UI runtime A must leave UI runtime B's
-/// gesture arena completely untouched.
+/// A window of the installed owner platform. The test keeps it: the headless
+/// platform does not.
 #[cfg(not(target_os = "ios"))]
-fn two_ui_runtimes_via_isolated_policy_share_nothing() {
+fn owner_window() -> Rc<dyn PlatformWindow> {
+    with_owner_platform(|owner| owner.open_routed(flui_platform::WindowOptions::default()))
+        .expect("an installed owner")
+        .and_then(flui_native::WindowOpen::try_ready)
+        .expect("headless windows are ready")
+}
+
+/// Installs, beside the UI runtimes already hosted, a UI runtime the host
+/// builds as every runner builds one (`host::build_ui_runtime`), over a
+/// window of the installed owner platform.
+#[cfg(not(target_os = "ios"))]
+fn install_built_ui_runtime_alongside() -> (PresentationDispatcher, Rc<dyn PlatformWindow>) {
+    let window = owner_window();
+    let ui_runtime = super::super::host::build_ui_runtime(Rc::clone(&window), 1.0)
+        .expect("the host builds a ui_runtime");
+    let dispatcher = install_ui_runtime_alongside(ui_runtime, &window)
+        .expect("the ui_runtime installs beside the hosted ones");
+    (dispatcher, window)
+}
+
+/// Installs a second presentation of `primary`'s UI runtime, over a window of
+/// the installed owner platform.
+#[cfg(not(target_os = "ios"))]
+fn install_presentation_beside(
+    primary: PresentationDispatcher,
+) -> (PresentationDispatcher, Rc<dyn PlatformWindow>) {
+    let window = owner_window();
+    let dispatcher = install_presentation_alongside(primary, Rc::clone(&window))
+        .expect("a second presentation installs into the primary's ui_runtime");
+    (dispatcher, window)
+}
+
+/// A UI runtime the host builds as every runner builds one, installed beside
+/// UI runtime A, shares nothing with it. The oracle: a pointer dispatched
+/// only to UI runtime A must leave UI runtime B's gesture arena completely
+/// untouched.
+#[cfg(not(target_os = "ios"))]
+fn two_ui_runtimes_alongside_share_nothing() {
     let (dispatcher_a, _clear_guard) = install_ui_runtime_a_through_a_real_owner_platform();
 
-    open_secondary_window(AppConfig::default(), WindowPolicy::Isolated)
-        .expect("WindowPolicy::Isolated must install a second ui_runtime cleanly");
+    let (_, _window_b) = install_built_ui_runtime_alongside();
 
     let dispatcher_b = APP_RUNTIME
         .with(|slot| {
             let state = slot.borrow();
             let host = state.installed_host.logical();
-            let id = host.runtime_ids().expect("host readable").into_iter()
+            let id = host
+                .runtime_ids()
+                .expect("host readable")
+                .into_iter()
                 .find(|id| *id != dispatcher_a.address.ui_runtime_id)?;
             Some(PresentationDispatcher {
                 owner_thread: state.loop_thread()?,
                 address: host.runtime_status(id).ok()?.primary,
             })
         })
-        .expect(
-            "open_secondary_window(WindowPolicy::Isolated) must install a second, distinct ui_runtime",
-        );
+        .expect("the host must hold a second, distinct ui_runtime");
 
     assert_ne!(
         dispatcher_a.address.ui_runtime_id, dispatcher_b.address.ui_runtime_id,
-        "WindowPolicy::Isolated must install a genuinely distinct ui_runtime, never \
+        "the built ui_runtime must be genuinely distinct, never \
          displace or merge into ui_runtime A"
     );
 
@@ -1142,9 +1191,7 @@ fn two_ui_runtimes_via_isolated_policy_share_nothing() {
             assert_eq!(
                 ui_runtime.gestures().active_pointer_count(),
                 0,
-                "the policy-driven secondary ui_runtime must share no gesture-arena state with \
-                 ui_runtime A -- open_secondary_window(WindowPolicy::Isolated) must route through \
-                 install_ui_runtime_alongside, never a path that merges state with a sibling"
+                "the secondary ui_runtime must share no gesture-arena state with ui_runtime A"
             );
         })),
     )
@@ -2161,6 +2208,13 @@ fn platform_replacement_contains_reentrant_retirement() {
         ) {
             drop(answer);
         }
+        fn read(
+            &self,
+            _: flui_platform::ClipboardAsk,
+            answer: flui_platform::capability::Resolver<flui_platform::ClipboardPayloadRead>,
+        ) {
+            drop(answer);
+        }
         fn write(
             &self,
             _: flui_platform::ClipboardWrite,
@@ -2272,9 +2326,9 @@ fn platform_replacement_contains_reentrant_retirement() {
 }
 
 /// Every UI runtime a runner builds shapes over the app's one font collection
-/// (ADR-0416 §2): two `WindowPolicy::Isolated` windows go through
-/// `host::build_ui_runtime`, the one call every runner site (desktop, web,
-/// Android, iOS, secondary windows) builds its UI runtime with, and each UI runtime's
+/// (ADR-0416 §2): two isolated UI runtimes go through `host::build_ui_runtime`,
+/// the one call every runner site (desktop, web, Android, iOS, windows opened
+/// through `Windows`) builds its UI runtime with, and each UI runtime's
 /// `TextContext` must be built over `runtime_font_collection()`. Runtime A comes
 /// from `UiRuntime::for_test`, which builds its own collection, so it is not
 /// asserted on. Fails if that call hands a UI runtime a fresh collection (a UI runtime
@@ -2285,10 +2339,9 @@ fn platform_replacement_contains_reentrant_retirement() {
 fn isolated_windows_shape_over_the_runtimes_font_collection() {
     let (dispatcher_a, _clear_guard) = install_ui_runtime_a_through_a_real_owner_platform();
 
-    for _ in 0..2 {
-        open_secondary_window(AppConfig::default(), WindowPolicy::Isolated)
-            .expect("WindowPolicy::Isolated must install a second ui_runtime cleanly");
-    }
+    let _windows: Vec<_> = (0..2)
+        .map(|_| install_built_ui_runtime_alongside().1)
+        .collect();
 
     let secondaries: Vec<PresentationDispatcher> = APP_RUNTIME.with(|slot| {
         let state = slot.borrow();
@@ -2313,11 +2366,7 @@ fn isolated_windows_shape_over_the_runtimes_font_collection() {
             })
             .collect()
     });
-    assert_eq!(
-        secondaries.len(),
-        2,
-        "two WindowPolicy::Isolated windows, two ui_runtimes"
-    );
+    assert_eq!(secondaries.len(), 2, "two built ui_runtimes beside A");
 
     let app_fonts = super::super::host::runtime_font_collection();
     for dispatcher in secondaries {
@@ -2339,13 +2388,12 @@ fn isolated_windows_shape_over_the_runtimes_font_collection() {
     teardown_platform_ui_runtime();
 }
 
-/// `WindowPolicy::Shared`, driven through the REAL embedder seam
-/// (`open_secondary_window`) — proves this really is forest-membership
-/// routing (a second PRESENTATION of the SAME UI runtime), not a second UI runtime
-/// in disguise: the hosted-UI runtime count must stay at one, while the
-/// UI runtime's own presentation count grows from one to two.
+/// A second presentation installed into UI runtime A is forest membership (a
+/// second PRESENTATION of the SAME UI runtime), not a second UI runtime in
+/// disguise: the hosted-UI runtime count must stay at one, while the UI
+/// runtime's own presentation count grows from one to two.
 #[cfg(not(target_os = "ios"))]
-fn one_ui_runtime_two_windows_policy_routes_by_presentation() {
+fn one_ui_runtime_two_windows_route_by_presentation() {
     let (dispatcher_a, _clear_guard) = install_ui_runtime_a_through_a_real_owner_platform();
 
     let ui_runtime_count_before =
@@ -2357,9 +2405,7 @@ fn one_ui_runtime_two_windows_policy_routes_by_presentation() {
     assert_eq!(ui_runtime_count_before, 1);
     assert_eq!(presentation_count_before, 1);
 
-    open_secondary_window(AppConfig::default(), WindowPolicy::Shared).expect(
-        "WindowPolicy::Shared must install a second presentation into ui_runtime A cleanly",
-    );
+    let (_, _window) = install_presentation_beside(dispatcher_a);
 
     let ui_runtime_count_after =
         APP_RUNTIME.with(|slot| slot.borrow().installed_host.logical().runtime_count());
@@ -2369,12 +2415,12 @@ fn one_ui_runtime_two_windows_policy_routes_by_presentation() {
     );
     assert_eq!(
         ui_runtime_count_after, ui_runtime_count_before,
-        "WindowPolicy::Shared must NOT install a second ui_runtime -- it routes into the \
+        "a second presentation must NOT install a second ui_runtime -- it routes into the \
          existing one via a second presentation"
     );
     assert_eq!(
         presentation_count_after, 2,
-        "WindowPolicy::Shared must install a genuine second presentation into ui_runtime \
+        "a genuine second presentation must join ui_runtime \
          A's forest -- real forest-membership routing, not a second ui_runtime in disguise"
     );
 
@@ -2387,12 +2433,7 @@ fn one_ui_runtime_two_windows_policy_routes_by_presentation() {
 #[cfg(not(target_os = "ios"))]
 fn resized_rescales_only_the_addressed_presentation() {
     let (primary, _clear_guard) = install_ui_runtime_a_through_a_real_owner_platform();
-    let (secondary, _window) = super::super::secondary_window::open_secondary_window_impl(
-        AppConfig::default(),
-        WindowPolicy::Shared,
-    )
-    .expect("WindowPolicy::Shared installs a second presentation into ui_runtime A")
-    .expect("the headless platform opens windows Ready");
+    let (secondary, _window) = install_presentation_beside(primary);
     assert_eq!(
         secondary.address.ui_runtime_id,
         primary.address.ui_runtime_id
@@ -2458,12 +2499,7 @@ fn resizing_a_secondary_leaves_the_primary_surface_alone() {
         ));
     });
     let (primary, _clear_guard) = install_ui_runtime_a_with_driver(Some(driver));
-    let (secondary, _window) = super::super::secondary_window::open_secondary_window_impl(
-        AppConfig::default(),
-        WindowPolicy::Shared,
-    )
-    .expect("WindowPolicy::Shared installs a second presentation into ui_runtime A")
-    .expect("the headless platform opens windows Ready");
+    let (secondary, _window) = install_presentation_beside(primary);
     let primary_ratio = || {
         observe_runtime(primary, move |runtime| {
             runtime
@@ -2851,7 +2887,7 @@ fn recovered_surface_notification_resubmits_the_scene() {
     );
     dispatch_platform_ui_runtime(
         dispatcher,
-        RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
+        RuntimeTask::Event(RuntimeEvent::SurfaceRestored),
     )
     .expect("surface notification accepted");
     pump();
@@ -3204,6 +3240,10 @@ fn owner_dispatch_matrix() {
                 "background_owner_pump_drains_before_polling_without_a_frame",
                 background_owner_pump_drains_before_polling_without_a_frame as fn(),
             ),
+            (
+                "a_runtime_on_the_stack_is_owed_the_owners_turn",
+                a_runtime_on_the_stack_is_owed_the_owners_turn as fn(),
+            ),
             #[cfg(not(target_os = "ios"))]
             (
                 "explicit_platform_quit_detaches_every_installed_ui_runtime",
@@ -3249,13 +3289,13 @@ fn owner_dispatch_matrix() {
             ),
             #[cfg(not(target_os = "ios"))]
             (
-                "two_ui_runtimes_via_isolated_policy_share_nothing",
-                two_ui_runtimes_via_isolated_policy_share_nothing as fn(),
+                "two_ui_runtimes_alongside_share_nothing",
+                two_ui_runtimes_alongside_share_nothing as fn(),
             ),
             #[cfg(not(target_os = "ios"))]
             (
-                "one_ui_runtime_two_windows_policy_routes_by_presentation",
-                one_ui_runtime_two_windows_policy_routes_by_presentation as fn(),
+                "one_ui_runtime_two_windows_route_by_presentation",
+                one_ui_runtime_two_windows_route_by_presentation as fn(),
             ),
             #[cfg(not(target_os = "ios"))]
             (

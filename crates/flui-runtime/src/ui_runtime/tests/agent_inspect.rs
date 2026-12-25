@@ -1,15 +1,15 @@
 //! An agent's reads of a window's trees (ADR-0238 §6, ADR-0242): the element, render and layer
-//! trees as the typed snapshot they describe themselves with, a subtree by its handle or by a
-//! reference that must name this window, and the limits.
+//! trees as the typed snapshot they describe themselves with, a subtree by its handle, and the
+//! limits.
 
-use flui_foundation::PresentationId;
-use flui_foundation::inspect::{Link, NodeRef};
+use super::LeasedWindow;
+use flui_foundation::inspect::Link;
 use flui_protocol::method;
 use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry, inspect::InspectLevel,
     inspect::InspectNode, inspect::InspectParams, inspect::InspectReading, tree::WindowId,
 };
-use flui_view::dev_agent::{AgentAnswer, AgentWindow};
+use flui_view::dev_agent::AgentAnswer;
 
 use super::agent_semantics::{counter, frame};
 use super::pump_transaction::manual_clock_ui_runtime;
@@ -26,15 +26,8 @@ enum InspectTarget {
 }
 
 /// Asks `window` to inspect `target` with `params`.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn ask(
-    window: &AgentWindow,
+    window: &LeasedWindow,
     target: InspectTarget,
     params: InspectParams,
 ) -> Result<AgentAnswer<InspectReading>, ErrorObject> {
@@ -63,28 +56,21 @@ fn assert_window_gone(error: &ErrorObject, window: WindowId) {
 }
 
 /// A counter on a manual clock, one frame in, and its window.
-fn shown() -> (UiRuntime, AgentWindow) {
+fn shown() -> (UiRuntime, LeasedWindow) {
     let clock = flui_foundation::ManualClock::new();
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
     (ui_runtime, window)
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn inspect(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     target: InspectTarget,
     params: InspectParams,
 ) -> Result<InspectReading, ErrorObject> {
@@ -93,16 +79,9 @@ fn inspect(
     reply.try_take().expect("the owner answered at the drain")
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn whole(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     target: InspectTarget,
 ) -> Result<InspectReading, ErrorObject> {
     inspect(
@@ -113,15 +92,8 @@ fn whole(
     )
 }
 
-fn nodes(node: &InspectNode) -> Vec<&InspectNode> {
-    let mut all = vec![node];
-    let mut next = 0;
-    while next < all.len() {
-        let children = all[next].children.iter().collect::<Vec<_>>();
-        all.extend(children);
-        next += 1;
-    }
-    all
+fn link_of(node: &InspectNode) -> Link {
+    node.id.as_str().parse().expect("a node of a tree")
 }
 
 #[test]
@@ -130,113 +102,63 @@ fn each_tree_answers_with_its_own_handles() {
     for (target, prefix) in [(InspectTarget::Widgets, 'v'), (InspectTarget::Render, 'r')] {
         let reading = whole(&ui_runtime, &window, target)
             .unwrap_or_else(|error| panic!("{target:?}: {error}"));
-        assert_eq!(reading.roots.len(), 1, "{target:?} has one root");
-        let all = nodes(&reading.roots[0]);
-        assert!(all.len() > 1, "{target:?}: a counter has more than a root");
-        assert_eq!(
-            usize::try_from(reading.count).expect("a count fits"),
-            all.len(),
-            "{target:?}: the count is the nodes reported"
-        );
+        assert_eq!(reading.nodes.roots().count(), 1, "{target:?} is one tree");
         assert!(!reading.truncated, "{target:?}: nothing was cut");
-        for node in all {
-            let link: Link = node
-                .id
-                .parse()
-                .unwrap_or_else(|error| panic!("{target:?}: {error}"));
-            assert_eq!(link.prefix(), prefix, "{target:?}: {}", node.id);
+        assert!(
+            reading.nodes.len() > 1,
+            "{target:?}: a counter has more than a root"
+        );
+        for node in &reading.nodes {
+            assert_eq!(link_of(&node).prefix(), prefix, "{target:?}: {}", node.id);
             assert!(!node.kind.is_empty(), "{target:?}: {} has a kind", node.id);
         }
     }
 }
 
 #[test]
-fn a_subtree_is_read_by_its_handle_or_by_a_reference_to_this_window() {
+fn a_subtree_is_read_by_its_handle() {
     let (ui_runtime, window) = shown();
     let all = whole(&ui_runtime, &window, InspectTarget::Render).expect("the render tree");
-    let child = &all.roots[0].children[0];
+    let child = all.nodes.iter().nth(1).expect("a tree of more than a root");
 
     let mut params = InspectParams::new(window_id(&ui_runtime));
     params.root = Some(child.id.clone());
     let sub = inspect(&ui_runtime, &window, InspectTarget::Render, params).expect("a subtree");
-    assert_eq!(sub.roots[0].id, child.id);
-    assert!(sub.count < all.count, "a subtree is a part of the tree");
-
-    let link = child.id.parse::<Link>().expect("a handle");
-    let reference = NodeRef::new(ui_runtime.presentation_id(), link);
-    let mut params = InspectParams::new(window_id(&ui_runtime));
-    params.root = Some(reference.to_string());
-    let by_reference =
-        inspect(&ui_runtime, &window, InspectTarget::Render, params).expect("by reference");
-    assert_eq!(by_reference, sub, "the reference reads the same subtree");
-}
-
-#[test]
-fn a_reference_to_another_window_is_unknown_and_never_read_here() {
-    let (ui_runtime, window) = shown();
-    let all = whole(&ui_runtime, &window, InspectTarget::Render).expect("the render tree");
-    let link = all.roots[0].id.parse::<Link>().expect("a handle");
-
-    let own = ui_runtime.presentation_id();
-    let reused = PresentationId::new_gen(
-        own.index(),
-        own.generation()
-            .next()
-            .expect("a generation after the first"),
+    assert_eq!(
+        sub.nodes.first().map(|node| &node.node().id),
+        Some(&child.id)
     );
-    let elsewhere = PresentationId::new_gen(own.index() + 1, own.generation());
-    for other in [reused, elsewhere] {
-        let mut params = InspectParams::new(window_id(&ui_runtime));
-        params.root = Some(NodeRef::new(other, link).to_string());
-        let error = inspect(&ui_runtime, &window, InspectTarget::Render, params)
-            .expect_err("a reference to another window");
-        assert_eq!(error.code, ErrorCode::UnknownHandle, "{other:?}");
-        let named = flui_protocol::tree::WindowId::from_u64(other.as_u64())
-            .expect("a presentation id is non-zero")
-            .to_string();
-        assert_eq!(
-            (error.kind, error.handle.as_deref()),
-            (
-                Some(flui_protocol::error::HandleKind::Window),
-                Some(named.as_str())
-            ),
-            "the error names the window the reference names: {other:?}"
-        );
-        assert!(
-            error.message.contains("another window"),
-            "{other:?}: {}",
-            error.message
-        );
-    }
+    assert!(
+        sub.nodes.len() < all.nodes.len(),
+        "a subtree is a part of the tree"
+    );
 }
 
 #[test]
 fn a_root_that_is_not_a_node_of_the_tree_asked_is_refused_or_gone() {
     let (ui_runtime, window) = shown();
-    let render = whole(&ui_runtime, &window, InspectTarget::Render).expect("the render tree");
-
-    for (root, target) in [
-        (render.roots[0].id.as_str(), InspectTarget::Widgets),
-        ("banana", InspectTarget::Widgets),
-        ("p1/", InspectTarget::Render),
-        ("", InspectTarget::Render),
-    ] {
+    let of = |root: &str, target| {
         let mut params = InspectParams::new(window_id(&ui_runtime));
-        params.root = Some(root.to_owned());
-        let error =
-            inspect(&ui_runtime, &window, target, params).expect_err("not a handle of that tree");
-        assert_eq!(error.code, ErrorCode::InvalidArgument, "`{root}`");
+        params.root = Some(root.parse().expect("a node's name"));
+        inspect(&ui_runtime, &window, target, params).expect_err("no node of that tree")
+    };
+    for (root, target) in [
+        ("r1", InspectTarget::Widgets),
+        ("v1", InspectTarget::Render),
+    ] {
+        assert_eq!(
+            of(root, target).code,
+            ErrorCode::InvalidArgument,
+            "`{root}`"
+        );
     }
 
-    let mut params = InspectParams::new(window_id(&ui_runtime));
-    params.root = Some("r999999".to_owned());
-    let error = inspect(&ui_runtime, &window, InspectTarget::Render, params)
-        .expect_err("no such render object");
-    assert_eq!(error.code, ErrorCode::Gone);
-    assert!(
-        error.message.contains("r999999"),
-        "the root that is gone is named: {}",
-        error.message
+    let gone = of("r999999", InspectTarget::Render);
+    assert_eq!(gone.code, ErrorCode::Gone);
+    assert_eq!(
+        (gone.kind, gone.handle.as_deref()),
+        (Some(HandleKind::InspectNode), Some("r999999")),
+        "the root that is gone is named"
     );
 }
 
@@ -246,21 +168,16 @@ fn the_limits_cut_the_tree_and_say_so() {
     let mut params = InspectParams::new(window_id(&ui_runtime));
     params.max_nodes = Some(2);
     let cut = inspect(&ui_runtime, &window, InspectTarget::Widgets, params).expect("a cut read");
-    assert_eq!(cut.count, 2);
+    assert_eq!(cut.nodes.len(), 2);
     assert!(cut.truncated);
-    assert!(
-        nodes(&cut.roots[0])
-            .iter()
-            .any(|node| node.omitted_children > 0)
-    );
+    assert!(cut.nodes.iter().any(|node| node.omitted_children > 0));
 
     let mut params = InspectParams::new(window_id(&ui_runtime));
     params.max_depth = Some(0);
     let root_only =
         inspect(&ui_runtime, &window, InspectTarget::Render, params).expect("a root only");
-    assert_eq!(root_only.count, 1);
+    assert_eq!(root_only.nodes.len(), 1);
     assert!(root_only.truncated);
-    assert_eq!(root_only.roots[0].children, []);
 }
 
 #[test]
@@ -271,7 +188,8 @@ fn a_deeper_level_adds_fields() {
         params.level = level;
         let reading =
             inspect(&ui_runtime, &window, InspectTarget::Render, params).expect("the render tree");
-        nodes(&reading.roots[0])
+        reading
+            .nodes
             .iter()
             .map(|node| node.fields.len())
             .sum::<usize>()
@@ -284,7 +202,7 @@ fn a_window_that_closed_answers_gone() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     assert!(ui_runtime.close_presentation_entered(second));
 
@@ -299,11 +217,21 @@ fn a_window_that_closed_answers_gone() {
     assert_window_gone(&error, second_window);
 }
 
-/// A runtime woken through `wake`, whose window shows a render object that panics when named
-/// while the returned flag is set, and the agent's window onto it.
-fn runtime_with_an_unnameable_render_object(
+/// The question a render object panics at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// What it is.
+    Kind,
+    /// Where its own drawing is placed.
+    DrawnTransform,
+}
+
+/// A runtime woken through `wake`, whose window shows a render object that panics when asked
+/// `question` while the returned flag is set, and the agent's window onto it.
+fn runtime_with_a_panicking_render_object(
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> (UiRuntime, AgentWindow, Arc<AtomicBool>) {
+    question: Asked,
+) -> (UiRuntime, LeasedWindow, Arc<AtomicBool>) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -316,19 +244,24 @@ fn runtime_with_an_unnameable_render_object(
     use flui_widgets::{Stack, Text};
 
     #[derive(Debug)]
-    struct PanicsWhenNamedBox(Arc<AtomicBool>);
-    impl flui_foundation::inspect::Inspect for PanicsWhenNamedBox {
-        fn kind(&self) -> &'static str {
+    struct PanicsWhenAskedBox(Arc<AtomicBool>, Asked);
+    impl PanicsWhenAskedBox {
+        fn asked(&self, question: Asked) {
             assert!(
-                !self.0.load(Ordering::SeqCst),
-                "a render object that cannot be named"
+                self.1 != question || !self.0.load(Ordering::SeqCst),
+                "a render object that cannot answer {question:?}"
             );
-            "PanicsWhenNamedBox"
+        }
+    }
+    impl flui_foundation::inspect::Inspect for PanicsWhenAskedBox {
+        fn kind(&self) -> &'static str {
+            self.asked(Asked::Kind);
+            "PanicsWhenAskedBox"
         }
 
         fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
     }
-    impl RenderBox for PanicsWhenNamedBox {
+    impl RenderBox for PanicsWhenAskedBox {
         type Arity = Leaf;
         type ParentData = BoxParentData;
         fn perform_layout(
@@ -338,28 +271,32 @@ fn runtime_with_an_unnameable_render_object(
             Ok(Size::new(10.0, 10.0))
         }
         fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
+        fn drawn_transform(&self, _size: Size) -> Option<flui_foundation::geometry::Matrix4> {
+            self.asked(Asked::DrawnTransform);
+            None
+        }
     }
 
     #[derive(Clone)]
-    struct PanicsWhenNamed(Arc<AtomicBool>);
-    impl RenderView for PanicsWhenNamed {
+    struct PanicsWhenAsked(Arc<AtomicBool>, Asked);
+    impl RenderView for PanicsWhenAsked {
         type Protocol = flui_rendering::protocol::BoxProtocol;
-        type RenderObject = PanicsWhenNamedBox;
+        type RenderObject = PanicsWhenAskedBox;
         fn create_render_object(
             &self,
             _ctx: &flui_view::RenderObjectContext<'_>,
-        ) -> PanicsWhenNamedBox {
-            PanicsWhenNamedBox(Arc::clone(&self.0))
+        ) -> PanicsWhenAskedBox {
+            PanicsWhenAskedBox(Arc::clone(&self.0), self.1)
         }
         fn update_render_object(
             &self,
             _ctx: &flui_view::RenderObjectContext<'_>,
-            _render_object: &mut PanicsWhenNamedBox,
+            _render_object: &mut PanicsWhenAskedBox,
         ) -> flui_rendering::RenderUpdateImpact {
             flui_rendering::RenderUpdateImpact::NONE
         }
     }
-    impl View for PanicsWhenNamed {
+    impl View for PanicsWhenAsked {
         fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
             flui_view::element::ElementKind::render_variable(self)
         }
@@ -373,13 +310,15 @@ fn runtime_with_an_unnameable_render_object(
                 ui_runtime.presentation_id(),
                 &Stack::new(vec![
                     Text::new("Press").into_view().boxed(),
-                    PanicsWhenNamed(Arc::clone(&panics)).into_view().boxed(),
+                    PanicsWhenAsked(Arc::clone(&panics), question)
+                        .into_view()
+                        .boxed(),
                 ]),
             )
         })
         .expect("the stack attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -393,7 +332,8 @@ fn runtime_with_an_unnameable_render_object(
 fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let (ui_runtime, window, panics) = runtime_with_an_unnameable_render_object(Arc::new(|| {}));
+    let (ui_runtime, window, panics) =
+        runtime_with_a_panicking_render_object(Arc::new(|| {}), Asked::Kind);
 
     panics.store(true, Ordering::SeqCst);
     let mut reply = ask(
@@ -418,6 +358,61 @@ fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resu
     assert_eq!(failed.effect, None, "a read changes nothing");
 }
 
+/// The render objects of the window that say where it shows them, by kind.
+fn placed(ui_runtime: &UiRuntime, window: &LeasedWindow) -> Vec<String> {
+    let reading = whole(ui_runtime, window, InspectTarget::Render).expect("the render tree");
+    assert!(
+        reading.nodes.len() > 1,
+        "the tree is answered whole: {reading:?}"
+    );
+    reading
+        .nodes
+        .iter()
+        .filter(|node| node.shown.is_some())
+        .map(|node| node.kind.clone())
+        .collect::<Vec<_>>()
+}
+
+/// A render object that panics when asked where it is drawn, a question only this read asks of
+/// it, costs the tree its places and not the answer, and the owner goes on.
+///
+/// Fails when the panic leaves the read: the agent is answered `platform`, and the owner unwinds.
+#[test]
+fn a_render_object_that_panics_when_placed_leaves_the_tree_without_places() {
+    let (ui_runtime, window, panics) =
+        runtime_with_a_panicking_render_object(Arc::new(|| {}), Asked::DrawnTransform);
+    let healthy = placed(&ui_runtime, &window);
+    assert!(
+        healthy.iter().any(|kind| kind == "PanicsWhenAskedBox"),
+        "{healthy:?}"
+    );
+
+    panics.store(true, Ordering::SeqCst);
+    assert_eq!(placed(&ui_runtime, &window), Vec::<String>::new());
+
+    panics.store(false, Ordering::SeqCst);
+    assert_eq!(placed(&ui_runtime, &window), healthy);
+}
+
+/// While a frame that stopped part-way has withdrawn the window's layout, a render object says no
+/// place: what the abandoned pass laid out was never shown.
+#[test]
+fn a_withdrawn_layout_has_no_places() {
+    let (ui_runtime, window) = shown();
+    let whole = placed(&ui_runtime, &window);
+    assert_ne!(whole, Vec::<String>::new());
+
+    let pipeline = ui_runtime
+        .presentations
+        .get(ui_runtime.presentation_id())
+        .expect("the primary presentation is hosted")
+        .pipeline();
+    pipeline.withdraw_layout();
+    assert_eq!(placed(&ui_runtime, &window), Vec::<String>::new());
+    pipeline.publish_layout();
+    assert_eq!(placed(&ui_runtime, &window), whole);
+}
+
 /// A job's panic resumes after the owner is woken for the commands queued behind it, and a wake
 /// that fails does not replace it. With nothing queued the owner is not woken.
 #[test]
@@ -432,7 +427,8 @@ fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first(
             counted.fetch_add(1, Ordering::SeqCst);
             assert!(!failing.load(Ordering::SeqCst), "wake probe");
         });
-        let (ui_runtime, window, panics) = runtime_with_an_unnameable_render_object(wake);
+        let (ui_runtime, window, panics) =
+            runtime_with_a_panicking_render_object(wake, Asked::Kind);
         panics.store(true, Ordering::SeqCst);
         let mut reply = ask(
             &window,
@@ -455,7 +451,7 @@ fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first(
         let payload = unwound.expect_err("the job's panic continues on the owner");
         assert_eq!(
             flui_foundation::panic::payload_text(&*payload),
-            Some("a render object that cannot be named"),
+            Some("a render object that cannot answer Kind"),
             "the job's panic, not the wake's (queued behind: {queued_behind})"
         );
         assert_eq!(
@@ -476,7 +472,7 @@ fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first(
 fn an_answer_nobody_waits_for_is_traced_by_code_alone() {
     let (ui_runtime, window) = shown();
     let mut params = InspectParams::new(window_id(&ui_runtime));
-    params.root = Some("r999999".to_owned());
+    params.root = Some("r999999".parse().expect("a node's handle"));
     let asked = ask(&window, InspectTarget::Render, params).expect("the inbox has room");
     drop(asked);
     let (_report, log) = flui_testing::log_capture::capture(|| ui_runtime.drain_commands());
@@ -505,7 +501,7 @@ fn an_answer_nobody_waits_for_is_traced_by_code_alone() {
 
 fn park_layers(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     params: InspectParams,
 ) -> AgentAnswer<InspectReading> {
     let reply = ask(window, InspectTarget::Layers, params).expect("the inbox has room");
@@ -531,12 +527,12 @@ fn the_layers_are_read_from_the_next_scene_the_window_shows() {
         .try_take()
         .expect("the window showed a scene")
         .expect("the layers are read");
-    assert_eq!(reading.roots.len(), 1);
-    let all = nodes(&reading.roots[0]);
-    assert!(all.len() > 1, "a counter paints more than a root layer");
-    for node in all {
-        let link: Link = node.id.parse().expect("a layer handle");
-        assert_eq!(link.prefix(), 'l', "{}", node.id);
+    assert!(
+        reading.nodes.len() > 1,
+        "a counter paints more than a root layer"
+    );
+    for node in &reading.nodes {
+        assert_eq!(link_of(&node).prefix(), 'l', "{}", node.id);
     }
 
     frame(&ui_runtime, &mut ScriptedSink::always_presents());
@@ -590,42 +586,63 @@ fn a_window_parks_a_bounded_number_of_layer_reads() {
     }
 }
 
+/// A covered window shows no scene, so a client that gives up on one read and asks again would
+/// fill the list for everyone.
 #[test]
-fn a_layer_read_names_a_layer_and_this_window_before_it_waits() {
+fn a_layer_read_nobody_waits_for_takes_no_place() {
+    let (ui_runtime, window) = shown();
+    let layers = || {
+        park_layers(
+            &ui_runtime,
+            &window,
+            InspectParams::new(window_id(&ui_runtime)),
+        )
+    };
+    for _ in 0..16 {
+        drop(layers());
+    }
+    let mut awaited = layers();
+    assert!(awaited.try_take().is_none(), "it waits for a scene");
+    let parked = &ui_runtime.presentations.primary().agent_layer_reads;
+    assert_eq!(parked.borrow().len(), 1);
+
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
+    assert!(awaited.try_take().expect("answered by the scene").is_ok());
+}
+
+/// The layers are described for a reader, which costs a walk of the scene for each.
+#[test]
+fn a_scene_is_not_read_for_a_reader_that_is_gone() {
+    use crate::sink::SubmitVerdict;
+
+    let (ui_runtime, window) = shown();
+    drop(park_layers(
+        &ui_runtime,
+        &window,
+        InspectParams::new(window_id(&ui_runtime)),
+    ));
+    let mut queues = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    frame(&ui_runtime, &mut queues);
+    let presentation = ui_runtime.presentations.primary();
+    let staged: usize = presentation
+        .pending_frames
+        .borrow()
+        .iter()
+        .map(PendingFrame::staged_layer_reads)
+        .sum();
+    assert_eq!((queues.epochs.len(), staged), (1, 0));
+}
+
+#[test]
+fn a_layer_read_names_a_layer_before_it_waits() {
     let (ui_runtime, window) = shown();
     let mut params = InspectParams::new(window_id(&ui_runtime));
-    params.root = Some("r1".to_owned());
+    params.root = Some("r1".parse().expect("a render object's name"));
     let error = park_layers(&ui_runtime, &window, params)
         .try_take()
         .expect("a bad root answers at once")
         .expect_err("not a layer");
     assert_eq!(error.code, ErrorCode::InvalidArgument);
-
-    let own = ui_runtime.presentation_id();
-    let elsewhere = PresentationId::new_gen(own.index() + 1, own.generation());
-    let link: Link = "l1@1".parse().expect("a layer handle");
-    let mut params = InspectParams::new(window_id(&ui_runtime));
-    params.root = Some(NodeRef::new(elsewhere, link).to_string());
-    let error = park_layers(&ui_runtime, &window, params)
-        .try_take()
-        .expect("another window answers at once")
-        .expect_err("another window");
-    assert_eq!(error.code, ErrorCode::UnknownHandle);
-    let named = flui_protocol::tree::WindowId::from_u64(elsewhere.as_u64())
-        .expect("a presentation id is non-zero")
-        .to_string();
-    assert_eq!(
-        (error.kind, error.handle.as_deref()),
-        (
-            Some(flui_protocol::error::HandleKind::Window),
-            Some(named.as_str())
-        )
-    );
-    assert!(
-        error.message.contains("another window"),
-        "{}",
-        error.message
-    );
 }
 
 #[test]
@@ -633,7 +650,7 @@ fn a_layer_read_whose_window_closes_before_its_scene_is_gone() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let mut parked = park_layers(&ui_runtime, &window, InspectParams::new(window.id()));
     assert!(parked.try_take().is_none());
@@ -769,7 +786,7 @@ fn a_reply_that_panics_while_a_window_closes_does_not_strand_its_layer_read() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let second_window = WindowId::from_u64(second.as_u64()).expect("a generation");
     // A wait nobody listens to any more: answering it traces, and the trace panics.
@@ -856,18 +873,24 @@ fn a_sink_that_panics_on_submit_leaves_the_layer_reads_parked_for_the_next_scene
 fn the_first_panic_after_a_shown_scene_is_the_one_that_resumes() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
+    use crate::sink::SubmitVerdict;
+
     let (ui_runtime, window) = shown();
-    // A read nobody waits for any more: answering it traces, and the trace panics.
-    drop(park_layers(
+    // Its asker leaves while the frame is on its way: answering it traces, and the trace panics.
+    let mut asked = Some(park_layers(
         &ui_runtime,
         &window,
         InspectParams::new(window_id(&ui_runtime)),
     ));
+    let mut sink = ScriptedSink::new(move |_, _| {
+        drop(asked.take());
+        SubmitVerdict::Presented
+    });
 
     let unwound =
         with_panicking_subscriber(&["nobody waits for", "tree_revision_committed"], || {
             catch_unwind(AssertUnwindSafe(|| {
-                frame(&ui_runtime, &mut ScriptedSink::always_presents());
+                frame(&ui_runtime, &mut sink);
             }))
         })
         .expect_err("the traces' panics continue");
@@ -980,4 +1003,54 @@ fn a_subscriber_that_panics_as_the_submit_span_closes_does_not_lose_the_verdict(
         .try_take()
         .expect("the scene was shown, so the read is answered")
         .expect("the layers are read");
+}
+
+/// A lease's end answers `gone` a layer read of it staged with a frame whose settlement has not
+/// arrived, and the frame keeps no read of it.
+///
+/// Fails if the end answers only the reads parked for the next scene, so a staged one waits for
+/// the settlement and is answered with the scene's layers after its lease ended.
+#[test]
+fn a_lease_end_answers_a_layer_read_staged_in_a_pending_frame_gone() {
+    use crate::sink::SubmitVerdict;
+    use crate::ui_runtime::PendingFrame;
+
+    let (ui_runtime, window) = shown();
+    let mut parked = park_layers(
+        &ui_runtime,
+        &window,
+        InspectParams::new(window_id(&ui_runtime)),
+    );
+    frame(
+        &ui_runtime,
+        &mut ScriptedSink::new(|_, _| SubmitVerdict::Queued),
+    );
+    let presentation = ui_runtime
+        .presentations
+        .get(ui_runtime.presentation_id())
+        .expect("the primary presentation is open");
+    let staged = || {
+        presentation
+            .pending_frames
+            .borrow()
+            .iter()
+            .map(PendingFrame::staged_layer_reads)
+            .sum::<usize>()
+    };
+    assert!(parked.try_take().is_none(), "the scene is not settled yet");
+    assert!(
+        presentation.agent_layer_reads.borrow().is_empty(),
+        "the read left the parking list"
+    );
+    assert_eq!(staged(), 1, "the read is staged with the queued frame");
+
+    let (lease, _window) = window.into_parts();
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    let error = parked
+        .try_take()
+        .expect("the lease's end answers it")
+        .expect_err("its lease ended");
+    assert_eq!(error.code, ErrorCode::Gone, "{error:?}");
+    assert_eq!(staged(), 0, "the pending frame keeps no read of the lease");
 }

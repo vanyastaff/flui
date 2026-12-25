@@ -8,8 +8,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use flui_foundation::ValueKey;
 use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::{CreationSite, ValueKey};
 use flui_interaction::events::{PointerButton, PointerEvent};
 use flui_interaction::gesture::{
     DownTake, GestureComposition, MultiTapDetails, PanZoomDisposition, ScaleEndDetails,
@@ -32,6 +32,8 @@ use flui_interaction::{
 use flui_platform::EventTime;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerSource};
+use flui_semantics::ActionOutcome;
+use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_view::prelude::*;
 
 use super::raw_gesture_detector::{
@@ -39,8 +41,8 @@ use super::raw_gesture_detector::{
     RawGestureDetector, RecognizerContext,
 };
 use crate::Semantics;
-use crate::support::{EventCallback, ValueCallback, event_callback, value_callback};
 use crate::widget_state::WidgetStatesController;
+use flui_view::handler::{EventCallback, ValueCallback, event_callback, value_callback};
 
 /// Whether an unadmitted native update would act: the event, and how far its
 /// focal point moved since the session's start (the pinch's translation).
@@ -135,6 +137,7 @@ impl DragSlot {
 
     /// Called when a contact that may begin the drag goes down, before any
     /// movement threshold is met.
+    #[track_caller]
     pub fn on_down<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, DragDownDetails) -> R + 'static,
@@ -145,6 +148,7 @@ impl DragSlot {
     }
 
     /// Called once when the drag begins (the contact crosses the slop).
+    #[track_caller]
     pub fn on_start<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, DragStartDetails) -> R + 'static,
@@ -157,6 +161,7 @@ impl DragSlot {
     /// Called for each move of a drag in progress, with the delta since the
     /// previous update. A scope whose settings select position smoothing
     /// smooths the positions reported after recognition.
+    #[track_caller]
     pub fn on_update<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, DragUpdateDetails) -> R + 'static,
@@ -169,6 +174,7 @@ impl DragSlot {
     /// Called once when the drag ends, with the release velocity. An accepted
     /// drag that is cancelled ends here too, with [`DragEndDetails::reason`]
     /// set to [`flui_interaction::gesture::GestureEndReason::Cancelled`].
+    #[track_caller]
     pub fn on_end<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, DragEndDetails) -> R + 'static,
@@ -181,6 +187,7 @@ impl DragSlot {
     /// Called when a contact admitted after [`on_down`](Self::on_down) ends
     /// before the drag started: another member won the arena, or the contact
     /// was cancelled.
+    #[track_caller]
     pub fn on_cancel<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -254,6 +261,7 @@ impl TransformSlot {
     }
 
     /// Called when a multi-contact or native trackpad scale begins.
+    #[track_caller]
     pub fn on_start<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScaleStartDetails) -> R + 'static,
@@ -264,6 +272,7 @@ impl TransformSlot {
     }
 
     /// Called with the gesture's cumulative scale and incremental focal motion.
+    #[track_caller]
     pub fn on_update<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScaleUpdateDetails) -> R + 'static,
@@ -274,6 +283,7 @@ impl TransformSlot {
     }
 
     /// Called when the scale ends, with its scalar and focal velocities.
+    #[track_caller]
     pub fn on_end<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScaleEndDetails) -> R + 'static,
@@ -284,6 +294,7 @@ impl TransformSlot {
     }
 
     /// Called when an admitted scale is cancelled.
+    #[track_caller]
     pub fn on_cancel<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -378,6 +389,7 @@ impl ForcePressSlot {
     }
 
     /// Called when the press passes the start pressure and wins its arena.
+    #[track_caller]
     pub fn on_start<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ForcePressDetails) -> R + 'static,
@@ -388,6 +400,7 @@ impl ForcePressSlot {
     }
 
     /// Called for each measured sample of a press in progress.
+    #[track_caller]
     pub fn on_update<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ForcePressDetails) -> R + 'static,
@@ -398,6 +411,7 @@ impl ForcePressSlot {
     }
 
     /// Called once when the press first reaches the peak pressure.
+    #[track_caller]
     pub fn on_peak<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ForcePressDetails) -> R + 'static,
@@ -408,6 +422,7 @@ impl ForcePressSlot {
     }
 
     /// Called when a started press ends.
+    #[track_caller]
     pub fn on_end<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ForcePressDetails) -> R + 'static,
@@ -687,9 +702,12 @@ pub struct GestureDetector {
     recognizer_owner: Option<Rc<()>>,
     admission: Option<ContactAdmission>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for GestureDetector {
+    #[track_caller]
     fn default() -> Self {
         Self {
             press: PressCallbacks::default(),
@@ -702,6 +720,7 @@ impl Default for GestureDetector {
             recognizer_owner: None,
             admission: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -733,6 +752,7 @@ impl std::fmt::Debug for GestureDetector {
 impl GestureDetector {
     /// A detector with no slots yet.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }
@@ -755,6 +775,7 @@ impl GestureDetector {
     /// Called when the child is tapped (a primary-button down and up without
     /// moving past the touch slop).
     #[must_use]
+    #[track_caller]
     pub fn on_tap<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -771,6 +792,7 @@ impl GestureDetector {
     /// [`on_tap_up`](Self::on_tap_up) or [`on_tap_cancel`](Self::on_tap_cancel)
     /// of the same press names too.
     #[must_use]
+    #[track_caller]
     pub fn on_tap_down<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, TapDownDetails) -> R + 'static,
@@ -783,6 +805,7 @@ impl GestureDetector {
     /// Called when a primary contact that was shown as pressed lifts as a
     /// tap, just before [`on_tap`](Self::on_tap).
     #[must_use]
+    #[track_caller]
     pub fn on_tap_up<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, TapUpDetails) -> R + 'static,
@@ -802,6 +825,7 @@ impl GestureDetector {
     /// several can end only that one. Contacts are tracked only while a tap
     /// callback is set.
     #[must_use]
+    #[track_caller]
     pub fn on_tap_cancel<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, TapDetails) -> R + 'static,
@@ -813,6 +837,7 @@ impl GestureDetector {
 
     /// Called when the child receives a secondary-button tap.
     #[must_use]
+    #[track_caller]
     pub fn on_secondary_tap<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -825,6 +850,7 @@ impl GestureDetector {
     /// Called when the child is long-pressed (the contact held still past the
     /// long-press deadline, which the presentation binding polls).
     #[must_use]
+    #[track_caller]
     pub fn on_long_press<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -841,6 +867,7 @@ impl GestureDetector {
     /// fail: two quick taps fire this once and never `on_tap`; a lone tap is
     /// held until the window closes, then fires `on_tap` once.
     #[must_use]
+    #[track_caller]
     pub fn on_double_tap<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -860,6 +887,7 @@ impl GestureDetector {
     /// double tap that completes; only this one fires if the second contact
     /// is then dragged or cancelled.
     #[must_use]
+    #[track_caller]
     pub fn on_double_tap_down<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, DoubleTapDetails) -> R + 'static,
@@ -872,6 +900,7 @@ impl GestureDetector {
     /// Called when `pointers` contacts go down together and all release
     /// without moving past the tap slop.
     #[must_use]
+    #[track_caller]
     pub fn on_multi_tap<F, R>(mut self, pointers: MultiTapCount, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, MultiTapDetails) -> R + 'static,
@@ -892,6 +921,7 @@ impl GestureDetector {
     /// saying so. The innermost detector with this callback takes the zoom,
     /// so an image inside a zoomable page answers before the page.
     #[must_use]
+    #[track_caller]
     pub fn on_smart_zoom<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, SmartZoomDetails) -> R + 'static,
@@ -1001,6 +1031,15 @@ fn deliver<T>(
     }
 }
 
+/// Run `callback` inside `ctx`; with none, what was asked for is gone.
+fn run(callback: Option<EventCallback>, ctx: &mut EventContext<'_>) -> ActionOutcome {
+    let Some(callback) = callback else {
+        return ActionOutcome::NotPerformed;
+    };
+    callback(ctx);
+    ActionOutcome::Performed
+}
+
 /// Run the press callback `read` takes from the live slots inside `ctx`, an
 /// assistive-technology request's dispatch, while the detector is mounted.
 /// The slot borrow ends before the callback runs.
@@ -1009,14 +1048,12 @@ fn activate(
     mounted: &Cell<bool>,
     ctx: &mut EventContext<'_>,
     read: impl FnOnce(&PressCallbacks) -> Option<EventCallback>,
-) {
+) -> ActionOutcome {
     if !mounted.get() {
-        return;
+        return ActionOutcome::NotPerformed;
     }
     let callback = read(&live.press.borrow());
-    if let Some(callback) = callback {
-        callback(ctx);
-    }
+    run(callback, ctx)
 }
 
 /// [`deliver`] for a callback without a value.
@@ -1346,6 +1383,39 @@ pub(super) trait PressSource {
     /// The recognizers [`callbacks`](Self::callbacks) would mount, read
     /// without cloning them.
     fn shape(&self) -> PressShape;
+
+    /// The tap that assistive technology or an agent asks for, whose callback runs with the source borrowed by
+    /// nobody. A source with only callbacks takes no arguments and answers that it did what was asked.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] where the tap does not take a value: nothing was done.
+    fn click(
+        &self,
+        ctx: &mut EventContext<'_>,
+        given: &ArgumentValues,
+    ) -> Result<ActionOutcome, WrongArguments> {
+        click_callback(self.callbacks().tap, ctx, given)
+    }
+
+    /// What an agent reads that [`click`](Self::click) takes.
+    fn click_arguments(&self) -> ArgumentForms {
+        ArgumentForms::default()
+    }
+}
+
+/// The click of a control that has a callback alone: it takes no arguments, and did what it was asked for.
+///
+/// # Errors
+///
+/// [`WrongArguments`] where the call gives any: nothing was done.
+pub(super) fn click_callback(
+    tap: Option<EventCallback>,
+    ctx: &mut EventContext<'_>,
+    given: &ArgumentValues,
+) -> Result<ActionOutcome, WrongArguments> {
+    given.none_is_known::<()>()?;
+    Ok(run(tap, ctx))
 }
 
 /// What a control's tap reads at event time. The one cell is the control's
@@ -1442,19 +1512,27 @@ impl TapSlot {
     /// The activation assistive technology invokes: the callback the slot
     /// holds when the request arrives, run inside that request's dispatch.
     /// The slot borrow ends before the callback runs.
-    pub(super) fn click(&self) -> impl Fn(&mut EventContext<'_>) + 'static + use<> {
+    #[track_caller]
+    pub(super) fn click(
+        &self,
+    ) -> impl Fn(&mut EventContext<'_>, &ArgumentValues) -> Result<ActionOutcome, WrongArguments>
+    + 'static
+    + use<> {
         let live = Rc::clone(&self.live);
-        move |ctx| {
-            let callback = live
-                .0
-                .borrow()
-                .tap
-                .as_deref()
-                .and_then(|source| source.callbacks().tap);
-            if let Some(callback) = callback {
-                callback(ctx);
-            }
+        move |ctx, given| {
+            let source = live.0.borrow().tap.clone();
+            source.map_or(Ok(ActionOutcome::NotPerformed), |source| {
+                source.click(ctx, given)
+            })
         }
+    }
+
+    /// What an agent reads that [`click`](Self::click) takes.
+    pub(super) fn click_arguments(&self) -> ArgumentForms {
+        let live = self.live.0.borrow();
+        live.tap
+            .as_deref()
+            .map_or_default(PressSource::click_arguments)
     }
 
     /// Whether the slot's source has a tap handler: assistive technology
@@ -1474,7 +1552,10 @@ impl TapSlot {
 
     /// The long press assistive technology invokes as *show context menu*,
     /// read and run as [`click`](Self::click) is.
-    pub(super) fn show_context_menu(&self) -> impl Fn(&mut EventContext<'_>) + 'static + use<> {
+    #[track_caller]
+    pub(super) fn show_context_menu(
+        &self,
+    ) -> impl Fn(&mut EventContext<'_>) -> ActionOutcome + 'static + use<> {
         let live = Rc::clone(&self.live);
         move |ctx| {
             let callback = live
@@ -1483,9 +1564,7 @@ impl TapSlot {
                 .tap
                 .as_deref()
                 .and_then(|source| source.callbacks().long_press);
-            if let Some(callback) = callback {
-                callback(ctx);
-            }
+            run(callback, ctx)
         }
     }
 
@@ -2031,14 +2110,13 @@ impl GestureDetectorState {
         let mut semantics = Semantics::new();
         if view.press.tap.is_some() {
             let (live, mounted) = (Rc::clone(&self.live), Rc::clone(&self.mounted));
-            semantics = semantics.on_click(move |ctx| {
-                activate(&live, &mounted, ctx, |press| press.tap.clone());
-            });
+            semantics = semantics
+                .on_click(move |ctx| activate(&live, &mounted, ctx, |press| press.tap.clone()));
         }
         if view.press.long_press.is_some() {
             let (live, mounted) = (Rc::clone(&self.live), Rc::clone(&self.mounted));
             semantics = semantics.on_show_context_menu(move |ctx| {
-                activate(&live, &mounted, ctx, |press| press.long_press.clone());
+                activate(&live, &mounted, ctx, |press| press.long_press.clone())
             });
         }
         semantics

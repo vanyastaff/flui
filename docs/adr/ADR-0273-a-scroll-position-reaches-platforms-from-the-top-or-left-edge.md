@@ -11,7 +11,7 @@
 ## Context and problem statement
 
 A `Scrollable` publishes its `ScrollPosition`'s pixels as the node's scroll position, with the
-extents around it (`flui-objects` `RenderSemanticsAnnotations::describe_semantics_configuration`).
+extents around it (`flui-objects` `RenderSemanticsAnnotations`).
 Pixels grow in the scrollable's `AxisDirection`: for a list that grows up (a chat) or a horizontal
 one in a right-to-left locale, pixel 0 is the bottom or right edge. The semantics carried only
 the `Axis`, so nothing downstream could tell which edge the position counts from. A platform that

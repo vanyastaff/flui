@@ -48,7 +48,7 @@ pub(crate) fn device_display(
 
 /// The gamut of a display whose platform reports only whether it shows the
 /// wide gamut, which on Apple and Android is Display P3.
-#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
+#[cfg(any(target_os = "android", apple_host, test))]
 pub(crate) fn p3_or_srgb(wide: bool) -> flui_platform::ColorGamut {
     if wide {
         flui_platform::ColorGamut::DisplayP3
@@ -123,51 +123,37 @@ impl MeasuredPeriod {
 /// One platform instance's display identities and last published snapshot.
 ///
 /// A backend mints ids for the outputs it sampled, hands the resulting
-/// [`DisplayDescription`] list to [`publish`](Self::publish) and returns what that
-/// answers from `Platform::display_snapshot`. An unchanged sample answers the
-/// previous snapshot with its revision, so a consumer that compares revisions
-/// sees no change.
+/// [`DisplayDescription`] list to `snapshot_with` and returns what that answers from
+/// `Platform::display_snapshot`. An unchanged sample answers the previous snapshot
+/// with its revision, so a consumer that compares revisions sees no change.
 ///
-/// `display_snapshot` runs on every owner wake, so a backend that has events to
-/// learn of a change reads the OS through
-/// `snapshot_with` instead: the last snapshot is
-/// answered until `invalidate` marks it stale.
+/// `display_snapshot` runs on every owner wake, so the OS is read only for a change:
+/// the last snapshot is answered until `invalidate` marks it stale.
 pub(crate) struct DisplaySource {
     registry: DisplayRegistry,
-    last: CrossThreadMutex<DisplaySnapshot>,
-    /// Set from any thread when the displays may differ from `last`; cleared
-    /// before a sample reads the OS, so an invalidation that lands during the
-    /// read survives it.
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
-    stale: std::sync::atomic::AtomicBool,
-    #[cfg(any(
-        windows,
-        wayland_host,
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        test
-    ))]
+    last: CrossThreadMutex<Published>,
+    /// How often the displays may have changed, counted from any thread. A
+    /// sample answers for the changes counted before it read the OS, and
+    /// `last` is stale while it answers for fewer than were counted, so a
+    /// change that lands during a read stays owed.
+    #[cfg(any(native_loop, test))]
+    changes: std::sync::atomic::AtomicU64,
+    /// Held from the publishing of a snapshot to the end of its commit. `last`
+    /// is not: a reader holds its own data while it notes a miss.
+    #[cfg(any(native_loop, test))]
+    publishing: CrossThreadMutex<()>,
+    #[cfg(any(misses_displays, test))]
     misses: CrossThreadMutex<MissLedger>,
 }
 
-#[cfg(any(
-    windows,
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+/// The last published snapshot, and the changes its sample answers for.
+struct Published {
+    snapshot: DisplaySnapshot,
+    #[cfg(any(native_loop, test))]
+    answers: u64,
+}
+
+#[cfg(any(native_loop, test))]
 impl crate::owner::notices::StaleOnWake for DisplaySource {
     fn mark_stale(&self) {
         self.invalidate();
@@ -178,31 +164,23 @@ impl DisplaySource {
     /// Whether the next read samples the operating system again.
     #[cfg(test)]
     pub(crate) fn is_stale(&self) -> bool {
-        self.stale.load(std::sync::atomic::Ordering::Acquire)
+        self.last.lock().answers < self.changes.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(crate) fn new() -> Self {
         Self {
             registry: DisplayRegistry::new(),
-            last: CrossThreadMutex::new(DisplaySnapshot::empty()),
-            #[cfg(any(
-                windows,
-                target_os = "linux",
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "android",
-                target_arch = "wasm32",
-                test
-            ))]
-            stale: std::sync::atomic::AtomicBool::new(true),
-            #[cfg(any(
-                windows,
-                wayland_host,
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "android",
-                test
-            ))]
+            last: CrossThreadMutex::new(Published {
+                snapshot: DisplaySnapshot::empty(),
+                #[cfg(any(native_loop, test))]
+                answers: 0,
+            }),
+            // The first sample is owed.
+            #[cfg(any(native_loop, test))]
+            changes: std::sync::atomic::AtomicU64::new(1),
+            #[cfg(any(native_loop, test))]
+            publishing: CrossThreadMutex::new(()),
+            #[cfg(any(misses_displays, test))]
             misses: CrossThreadMutex::new(MissLedger::default()),
         }
     }
@@ -219,55 +197,20 @@ impl DisplaySource {
         }
     }
 
-    /// Publish a fresh sample: the previous snapshot when nothing differs,
-    /// otherwise the next revision.
-    ///
-    /// # Errors
-    /// [`PlatformError::Displays`] when the revision space is used up; the last
-    /// snapshot stays published.
-    pub(crate) fn publish(
-        &self,
-        displays: Vec<DisplayDescription>,
-    ) -> Result<DisplaySnapshot, PlatformError> {
-        let mut last = self.last.lock();
-        let next = last
-            .successor(displays)
-            .map_err(|error| PlatformError::Displays {
-                message: error.to_string(),
-            })?;
-        *last = next.clone();
-        Ok(next)
-    }
-
-    /// Record that the displays may have changed. One atomic store, so a
+    /// Record that the displays may have changed. One atomic addition, so a
     /// window procedure, a notification block or a foreign thread may call it
     /// at any point; the next `snapshot_with` samples
     /// again.
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(native_loop, test))]
     pub(crate) fn invalidate(&self) {
-        self.stale.store(true, std::sync::atomic::Ordering::Release);
+        self.changes
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// The last published snapshot, without reading the OS.
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(windows, apple_host, target_os = "android", test))]
     pub(crate) fn published(&self) -> DisplaySnapshot {
-        self.last.lock().clone()
+        self.last.lock().snapshot.clone()
     }
 
     /// The snapshot: the last published one while nothing has invalidated it,
@@ -275,18 +218,14 @@ impl DisplaySource {
     ///
     /// `sample` runs with no lock held, so it may call the OS and mint ids. A
     /// sample that fails, or whose result cannot be published, leaves the
-    /// source stale and the last snapshot published.
+    /// source stale and the last snapshot published. One that a newer sample
+    /// overtook (taken on another thread, or by a message the OS delivered
+    /// during the read) is dropped, and the newer one's snapshot answered.
     ///
     /// # Errors
     /// What `sample` fails with, or [`PlatformError::Displays`] when the
     /// revision space is used up.
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(apple_host, target_arch = "wasm32", test))]
     pub(crate) fn snapshot_with(
         &self,
         sample: impl FnOnce() -> Result<Vec<DisplayDescription>, PlatformError>,
@@ -298,39 +237,40 @@ impl DisplaySource {
     /// data a reader resolves against the snapshot (Windows' monitor handles).
     /// `commit` receives that data only after the snapshot it belongs to is
     /// published, so a reader on another thread never sees data for displays
-    /// the published snapshot lacks. A sample that fails or cannot be published
-    /// commits nothing.
+    /// the published snapshot lacks, and before any newer sample is published,
+    /// so the data left is the newest snapshot's. A sample that fails, cannot be
+    /// published or was overtaken commits nothing.
     ///
     /// # Errors
     /// As `snapshot_with`.
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(native_loop, test))]
     pub(crate) fn snapshot_with_aux<T>(
         &self,
         sample: impl FnOnce() -> Result<(Vec<DisplayDescription>, T), PlatformError>,
         commit: impl FnOnce(T),
     ) -> Result<DisplaySnapshot, PlatformError> {
-        use std::sync::atomic::Ordering;
-        if !self.stale.load(Ordering::Acquire) {
-            return Ok(self.published());
+        // Read before the OS is: a change counted after this is not answered
+        // by the sample.
+        let answers = self.changes.load(std::sync::atomic::Ordering::Acquire);
+        {
+            let last = self.last.lock();
+            if last.answers >= answers {
+                return Ok(last.snapshot.clone());
+            }
         }
-        self.stale.store(false, Ordering::Release);
-        let published = sample().and_then(|(displays, aux)| {
-            let snapshot = self.publish(displays)?;
-            commit(aux);
-            Ok(snapshot)
-        });
-        if published.is_err() {
-            self.invalidate();
-        }
-        published
+        let (displays, aux) = sample()?;
+        let _publishing = self.publishing.lock();
+        let snapshot = {
+            let mut last = self.last.lock();
+            if last.answers >= answers {
+                return Ok(last.snapshot.clone());
+            }
+            let snapshot = last.succeed(displays)?;
+            last.answers = answers;
+            snapshot
+        };
+        commit(aux);
+        Ok(snapshot)
     }
 
     /// Note that a display the published snapshot lacks was asked for (a window
@@ -338,7 +278,7 @@ impl DisplaySource {
     /// `handle` in a snapshot revision invalidates the snapshot; the same miss
     /// again, however often it repeats, costs nothing until the revision
     /// changes.
-    #[cfg(any(windows, wayland_host, target_os = "macos", target_os = "ios", test))]
+    #[cfg(any(windows, wayland_host, apple_host, test))]
     pub(crate) fn note_miss(&self, handle: u64) {
         self.note_miss_with(handle, || {});
     }
@@ -349,16 +289,9 @@ impl DisplaySource {
     /// it passes the call that asks for an owner turn, so the sample the miss
     /// owes is not left waiting; a backend with OS change notifications that
     /// already wake the owner uses `note_miss`.
-    #[cfg(any(
-        windows,
-        wayland_host,
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        test
-    ))]
+    #[cfg(any(misses_displays, test))]
     pub(crate) fn note_miss_with(&self, handle: u64, wake: impl FnOnce()) {
-        let revision = self.last.lock().revision().get();
+        let revision = self.last.lock().snapshot.revision().get();
         let first = self.misses.lock().first_miss(handle, revision);
         if first {
             self.invalidate();
@@ -367,32 +300,37 @@ impl DisplaySource {
     }
 }
 
+#[cfg(any(native_loop, test))]
+impl Published {
+    /// Publish `displays`: the snapshot held when nothing differs, otherwise
+    /// the next revision.
+    fn succeed(
+        &mut self,
+        displays: Vec<DisplayDescription>,
+    ) -> Result<DisplaySnapshot, PlatformError> {
+        let next = self
+            .snapshot
+            .successor(displays)
+            .map_err(|error| PlatformError::Displays {
+                message: error.to_string(),
+            })?;
+        self.snapshot = next.clone();
+        Ok(next)
+    }
+}
+
 /// Remembers which display handles missed in the current snapshot revision, so
 /// windows on displays the snapshot omits ask for one fresh sample per handle
 /// and revision rather than one per owner wake, however many such displays
 /// there are.
-#[cfg(any(
-    windows,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    test
-))]
+#[cfg(any(misses_displays, test))]
 #[derive(Debug, Default)]
 struct MissLedger {
     revision: u64,
     missed: Vec<u64>,
 }
 
-#[cfg(any(
-    windows,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    test
-))]
+#[cfg(any(misses_displays, test))]
 impl MissLedger {
     /// Whether this miss is the first of `handle` in snapshot `revision`.
     fn first_miss(&mut self, handle: u64, revision: u64) -> bool {
@@ -423,7 +361,9 @@ mod mapping {
     use crate::display::android::sample::RawDisplay;
     use crate::display::apple::link_rate::LinkPeriod;
     use crate::display::apple::screen_cadence::{self, Panel, PowerMode};
-    use crate::display::linux::wayland_model::{OutputEvent, WaylandOutputs};
+    use crate::display::linux::wayland_model::{
+        OutputEvent, PanelStance, PanelStripes, WaylandOutputs,
+    };
     use crate::display::linux::x11_model::{
         RandrCrtc, RandrMode, RandrMonitor, RandrOutput, RandrState,
     };
@@ -567,7 +507,8 @@ mod mapping {
             OutputEvent::Geometry {
                 x: 0,
                 y: 0,
-                swaps_axes: false,
+                stance: PanelStance::default(),
+                stripes: PanelStripes::Untold,
                 make: "Acme".into(),
                 model: "Panel".into(),
             },
@@ -605,16 +546,23 @@ mod mapping {
                 name: "DP-1".into(),
                 edid: None,
             }],
-            crtcs: vec![RandrCrtc { id: 101, mode: 10 }],
+            crtcs: vec![RandrCrtc {
+                id: 101,
+                mode: 10,
+                rotation: 1,
+                size: (100, 100),
+            }],
             modes: vec![RandrMode {
                 id: 10,
                 dot_clock,
                 htotal: 100,
                 vtotal: 100,
+                size: (100, 100),
                 interlace: false,
                 double_scan: false,
             }],
             scale_factor: None,
+            stripes: Err(flui_platform::CapabilityAbsence::NOT_ON_THIS_DEVICE),
             work_area: None,
         };
         let views = state.views();
@@ -792,6 +740,82 @@ mod tests {
         assert_eq!(samples.get(), 2, "the next call reads again");
         counted(&source, &samples);
         assert_eq!(samples.get(), 2, "and then the snapshot is kept");
+    }
+
+    /// A sample read before a change does not replace the one read after it,
+    /// whichever ends first: the older displays would stay published, with
+    /// nothing left to ask for another sample.
+    #[test]
+    fn a_sample_a_newer_one_overtook_is_dropped() {
+        let source = DisplaySource::new();
+        let committed = CrossThreadMutex::new(Vec::new());
+        let sample = |scale: f64, name: &'static str, during: &dyn Fn()| {
+            source
+                .snapshot_with_aux(
+                    || {
+                        let displays = one_display(&source, scale);
+                        during();
+                        Ok((displays, name))
+                    },
+                    |name| committed.lock().push(name),
+                )
+                .expect("a snapshot")
+        };
+        let answered = sample(1.0, "older", &|| {
+            // The displays change once the older sample was read, and another
+            // caller samples before it is published.
+            source.invalidate();
+            sample(2.0, "newer", &|| {});
+        });
+        let scale = |snapshot: flui_platform::DisplaySnapshot| {
+            let displays: Vec<f64> = snapshot
+                .displays()
+                .iter()
+                .map(|display| display.scale_factor.get())
+                .collect();
+            displays
+        };
+        assert_eq!(scale(answered), [2.0], "the overtaken caller's answer");
+        assert_eq!(scale(source.published()), [2.0]);
+        assert_eq!(*committed.lock(), ["newer"], "data of a dropped sample");
+        assert!(!source.is_stale(), "the newer sample answers the change");
+    }
+
+    /// A sample published while an older one still commits its data commits
+    /// after it, and its own stays.
+    ///
+    /// Red-check: publish without waiting for the commit before.
+    #[test]
+    fn the_data_of_the_newest_snapshot_stays() {
+        let source = DisplaySource::new();
+        let committed = CrossThreadMutex::new(Vec::new());
+        let (committing, older_commits) = std::sync::mpsc::channel();
+        let (newer, newer_ends) = std::sync::mpsc::channel();
+        std::thread::scope(|threads| {
+            let (source, committed) = (&source, &committed);
+            threads.spawn(move || {
+                source.snapshot_with_aux(
+                    || Ok((one_display(source, 1.0), ())),
+                    |()| {
+                        source.invalidate();
+                        let _ = committing.send(());
+                        let wait = std::time::Duration::from_millis(50);
+                        let overtaken = newer_ends.recv_timeout(wait).is_ok();
+                        assert!(!overtaken, "published over a commit under way");
+                        committed.lock().push("older");
+                    },
+                )
+            });
+            older_commits.recv().expect("the older sample commits");
+            source
+                .snapshot_with_aux(
+                    || Ok((one_display(source, 2.0), ())),
+                    |()| committed.lock().push("newer"),
+                )
+                .expect("the newer sample publishes");
+            let _ = newer.send(());
+        });
+        assert_eq!(*committed.lock(), ["older", "newer"]);
     }
 
     #[test]

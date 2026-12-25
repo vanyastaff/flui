@@ -13,21 +13,21 @@
 //! full, when the owner's loop has ended, when the owner does not take it
 //! within the hold, or when the application cannot hold it.
 
-#[cfg(any(x11_host, wayland_host))]
+#[cfg(linux_host)]
 pub(crate) use inbox::Delivery;
 #[cfg(all(windows, feature = "single-instance"))]
 pub(crate) use inbox::MAX_WAITING;
-#[cfg(any(x11_host, wayland_host, all(windows, feature = "single-instance")))]
+#[cfg(any(linux_host, all(windows, feature = "single-instance")))]
 pub(crate) use inbox::hand_on_forwarded;
-#[cfg(all(any(x11_host, wayland_host, windows), feature = "single-instance"))]
+#[cfg(all(any(linux_host, windows), feature = "single-instance"))]
 pub(crate) use inbox::{HOLD, Inbox, OwnerWake};
-#[cfg(all(any(x11_host, wayland_host), feature = "single-instance"))]
+#[cfg(all(linux_host, feature = "single-instance"))]
 pub(crate) use inbox::{Posted, Refused};
 
 #[cfg(any(all(windows, feature = "single-instance"), test))]
 pub(crate) mod frame;
 
-#[cfg(any(x11_host, wayland_host, all(windows, feature = "single-instance")))]
+#[cfg(any(linux_host, all(windows, feature = "single-instance")))]
 mod inbox {
     #![cfg_attr(
         not(feature = "single-instance"),

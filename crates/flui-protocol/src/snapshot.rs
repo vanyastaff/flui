@@ -7,6 +7,10 @@
 
 use crate::tree::{ElementRef, Node, Tree, TreeRevision};
 
+mod compare;
+
+pub use compare::{DELTA_NODES, SNAPSHOT_NODES, TreeSnapshot};
+
 vocabulary! {
     /// Which reading an action answers with.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -45,7 +49,7 @@ vocabulary! {
         Description => "description",
         /// Checked, disabled, focused, focusable, expanded or selected, or a heading's level.
         State => "state",
-        /// The actions it offers.
+        /// The actions or commands it offers, or what one of them takes.
         Actions => "actions",
         /// Its bounds; reported only when the delta was asked to include them.
         Bounds => "bounds",

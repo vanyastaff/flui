@@ -31,23 +31,15 @@ The measured cached-route Move fixture without sample history performs no heap
 allocation after setup; the
 counting-allocator test `resolved_route_move_invocation_allocates_no_heap_after_setup`
 (`tests/pointer_route_hot_path.rs`) asserts it.
-The same public counting-allocator matrix covers measured and predicted
-histories at 1, 4 and 16 cached targets. On the Windows x86_64 host it measured:
-
-| Cached targets | Scalar Move, global or translated | Move with both histories, global | Move with both histories, translated |
-|---|---:|---:|---:|
-| 1 | 0 | 0 | 2 |
-| 4 | 0 | 0 | 8 |
-| 16 | 0 | 0 | 32 |
-
-Setup and route resolution are excluded. Each history-bearing packet contains
-two measured historical samples and one predicted sample. The test permits
-at most two allocations per translated target, one for each nonempty owned
-localized history, while asserting every sample field, metadata and unchanged
-global readings. The previous implementation cloned both source histories
-before replacing them with localized histories; its one-target case allocated
-four times. Localization now constructs the required owned histories directly
-from the borrowed source. These counts are allocation costs, not elapsed times.
+The same public counting-allocator matrix covers a Move with two measured
+historical samples and one predicted sample at 1, 4 and 16 cached targets: it
+allocates nothing either, whether a target's coordinates are the global ones or
+translated. A route localizes each event into one it keeps
+(`PointerMove::try_map_positions_into`), whose history buffers grow once, so the
+cost of a target is the arithmetic of its samples. Setup, with the first Move
+of a route, and route resolution are excluded. The test asserts every sample
+field, the metadata and the unchanged global readings beside the counts, which
+are allocation costs, not elapsed times.
 
 The root hit-test path produced by `HitTestResult::add` carries a composed
 identity matrix rather than an absent transform. Exact identity also borrows
@@ -55,7 +47,7 @@ the original pointer event, including both histories, without local sample
 allocation. The allocation matrix covers that producer alongside translated
 paths and a small nonzero translation. Approximate identity is not sufficient:
 even a small authored displacement must localize every reading. Nonidentity
-paths retain checked plane projection and their required owned histories.
+paths retain checked plane projection of every reading.
 Transform classification also borrows its optional matrix until admission.
 Passing that large optional payload by value can materialize a matrix copy
 before checking an absent transform; only an admitted nonidentity route needs

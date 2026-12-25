@@ -15,7 +15,8 @@
 //!
 //! `size`, `device_pixel_ratio`, `text_sizing`, `font_weight_adjustment`, `view_padding`,
 //! `padding`, `view_insets`, `system_gesture_insets`, `platform_brightness`, `high_contrast`,
-//! `preferred_locales`, `regional_formats`, `motion`, `accent_color`, `scroll_bars` —
+//! `preferred_locales`, `application_locales`, `regional_formats`, `motion`, `accent_color`,
+//! `scroll_bars`:
 //! presentation and preference fields for layout and theming.
 //!
 //! ## Deferred (not yet implemented)

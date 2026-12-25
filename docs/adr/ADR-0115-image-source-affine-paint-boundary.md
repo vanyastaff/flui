@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-10-04)
 - **Date:** 2026-10-04
+- **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md) for the colour filter of each texel before it is interpolated, and for how
+  an image draw reads its texels; [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md) for which modes blend an image in place
 - **Related:** ADR-0098 (logical and device geometry)
 
 ## Context
@@ -35,24 +37,22 @@ immediately, using the existing shared budget. Repeat, slices and sprites
 publish their admitted private segment only after the operation is complete.
 
 ColorFilter processes decoded straight channels before source cropping,
-filtering, Paint color/alpha multiplication and premultiplication. Bilinear
-straight texels are premultiplied before interpolation. Source crops retain
-normal image filtering at their boundary; they do not add an artificial
-half-texel UV inset or redefine sampling as nearest. Each instance also carries
-the original image's full UV bounds. Manual linear taps clamp to that image's
-texels, preventing atlas gutters or neighboring entries from changing an edge
-sample compared with a standalone texture. These bounds are not the crop bounds:
-a fractional internal crop still samples its neighboring original-image texels.
-Actual transparent texels retain their alpha. Gutter allocation itself is unchanged.
+filtering, Paint color/alpha multiplication and premultiplication. Straight
+texels are premultiplied before bilinear, bicubic and trilinear mipmap
+interpolation. Each instance carries the texel UV bounds of its source
+sub-rectangle (or of that source sub-rectangle intersected with a tile's
+aproned domain on an oversized tiled image). Nearest, bilinear, bicubic and
+minified mipmap taps clamp strictly to those source bounds so crops, sprite
+sheets, nine-slices and atlas slots never bleed neighboring texels across
+crop boundaries, while hardware-sampled external sub-rectangles inset their
+clamp bounds by half a texel. Actual transparent texels retain their alpha.
+Gutter allocation itself is unchanged.
 
-Ordinary cached draws retain their blend mode. Advanced modes isolate the
-original image operation as one group. Destination-sensitive modes under
-fractional clipping use the existing portable coverage compositor: sampled
-premultiplied image color and geometric clip coverage occupy separate planes.
-Transparent source pixels still replace the covered destination where the
-operator requires it, while uncovered destination survives. Image pipelines
-use this portable path on both dual-source and fallback devices; no additional
-image backend is introduced.
+Ordinary cached draws retain their blend mode. Which modes an image is drawn
+under in place, and which end the pass to mix it with a copy of the target, is
+ADR-0527's §2 and §3. Transparent source pixels still replace the covered
+destination where the operator requires it, while uncovered destination
+survives.
 
 ## Verification
 

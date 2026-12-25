@@ -2,11 +2,13 @@
 
 use std::fmt;
 
+use flui_foundation::CreationSite;
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 
 use crate::IgnorePointer;
 use crate::animated::TickerMode;
+use crate::interaction::hidden_scope::HiddenScope;
 use crate::interaction::{ExcludeFocus, Offstage, VisibilityGate};
 use crate::layout::SizedBox;
 
@@ -56,12 +58,15 @@ pub struct Visibility {
     maintain_interactivity: bool,
     replacement: BoxedView,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Visibility {
     /// A `Visibility` that shows `child` by default.
     ///
     /// Toggle visibility with [`.visible()`](Self::visible).
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             visible: true,
@@ -73,6 +78,7 @@ impl Visibility {
             maintain_interactivity: false,
             replacement: SizedBox::shrink().boxed(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -232,11 +238,13 @@ impl StatelessView for Visibility {
             VisibilityGate::new()
                 .visible(self.visible)
                 .maintain_semantics(self.maintain_semantics)
-                .child(
+                .child(HiddenScope::new(
+                    !self.visible,
                     IgnorePointer::new()
                         .ignoring(!self.visible && !self.maintain_interactivity)
-                        .child(focusable_child()),
-                )
+                        .child(focusable_child())
+                        .boxed(),
+                ))
                 .boxed()
         } else if self.maintain_state {
             let child = if self.maintain_animation {

@@ -1,13 +1,15 @@
 //! `PipelineOwner::presented_placement` answers one node by the walk
 //! `presented_nodes` makes: the same gates, transform and clip.
 
-use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, Size};
+use flui_layer::{MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
 use flui_objects::{
     RenderClipRect, RenderColoredBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
     RenderOffstage, RenderPadding, RenderRepaintBoundary, RenderSizedOverflowBox,
-    RenderSliverToBoxAdapter, RenderViewport,
+    RenderSliverToBoxAdapter, RenderTransform, RenderViewport,
 };
 use flui_painting::paint::Clip;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::{AxisDirection, BoxConstraints},
     pipeline::PipelineOwner,
@@ -54,10 +56,10 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
     let scenes: [(&str, TreeNode, &[&str]); 4] = [
         (
             "a clip cuts its overflowing child",
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row()).child(
                     box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(
-                        box_node(RenderClipRect::new(Clip::HardEdge)).child(
+                        box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
                             box_node(RenderSizedOverflowBox::centered(50.0, 50.0))
                                 .child(box_node(RenderColoredBox::red(120.0, 120.0)).label("cut")),
                         ),
@@ -68,17 +70,17 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         ),
         (
             "a follower placed against its leader",
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row())
                     .child(
-                        box_node(RenderLeaderLayer::new(link))
+                        box_node(Mounted::new(RenderLeaderLayer::new(link)))
                             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
                     )
                     .child(
-                        box_node(RenderRepaintBoundary::new()).child(
-                            box_node(
+                        box_node(Mounted::new(RenderRepaintBoundary)).child(
+                            box_node(Mounted::new(
                                 RenderFollowerLayer::new(link).with_offset(Offset::new(30.0, 10.0)),
-                            )
+                            ))
                             .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("follower")),
                         ),
                     ),
@@ -87,7 +89,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         ),
         (
             "an offstage subtree",
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row())
                     .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("shown"))
                     .child(
@@ -99,7 +101,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         ),
         (
             "a viewport cuts a sliver scrolled partly out",
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderViewport::with_offset(
                     AxisDirection::TopToBottom,
                     AxisDirection::LeftToRight,
@@ -119,7 +121,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
     ];
     for (case, root, shown) in scenes {
         let (owner, registry) = laid_out_and_painted(root);
-        let presented = owner.presented_nodes();
+        let presented = owner.presented_nodes(flui_layer::TrackTime::REST);
         for label in shown {
             let id = registry.get(label).expect("labelled");
             assert!(
@@ -184,26 +186,28 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
 fn a_box_under_a_follower_maps_into_the_root_where_it_is_presented() {
     let link = flui_layer::LayerLink::new();
     let (owner, registry) = laid_out_and_painted(
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(RenderFlex::row())
-                .child(
-                    box_node(RenderLeaderLayer::new(link))
-                        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
-                )
-                .child(
-                    box_node(RenderRepaintBoundary::new()).child(
-                        box_node(
-                            RenderFollowerLayer::new(link).with_offset(Offset::new(30.0, 10.0)),
-                        )
-                        .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("follower")),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
+            .child(
+                box_node(RenderFlex::row())
+                    .child(
+                        box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                            .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+                    )
+                    .child(
+                        box_node(Mounted::new(RenderRepaintBoundary)).child(
+                            box_node(Mounted::new(
+                                RenderFollowerLayer::new(link).with_offset(Offset::new(30.0, 10.0)),
+                            ))
+                            .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("follower")),
+                        ),
                     ),
-                ),
-        ),
+            ),
     );
     let root = registry.get("root").expect("labelled");
     let follower = registry.get("follower").expect("labelled");
     let presented = owner
-        .presented_nodes()
+        .presented_nodes(flui_layer::TrackTime::REST)
         .into_iter()
         .find(|node| node.id == follower)
         .expect("the follower's child is presented")
@@ -223,4 +227,31 @@ fn a_box_under_a_follower_maps_into_the_root_where_it_is_presented() {
         close(mapped, presented),
         "mapped to {mapped:?}, presented at {presented:?}"
     );
+}
+
+/// A node whose transform follows a track is where the track comes to rest, as its child is.
+///
+/// Fails when the node's own transform leaves the track out: its box stays where the track begins
+/// and its child is reported 30 px beside it.
+#[test]
+fn a_tracked_node_is_presented_where_its_child_is() {
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
+    let axis = |to: f64| {
+        MotionTrack::from(SpringTrack::try_new(spring, start, 0.0, to, 0.25).expect("an axis"))
+    };
+    let mut slid = RenderTransform::new(Matrix4::IDENTITY);
+    let _ = slid.set_track(Some(TransformTrack::translation(axis(30.0), axis(0.0))));
+    let (owner, labels) = laid_out_and_painted(
+        box_node(slid)
+            .label("slid")
+            .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
+    );
+    let nodes = owner.presented_nodes(flui_layer::TrackTime::REST);
+    let left = |label: &str| {
+        let id = labels.get(label).expect("a labelled node");
+        let node = nodes.iter().find(|node| node.id == id);
+        node.expect("the window shows it").rect.left()
+    };
+    assert_eq!((left("slid"), left("child")), (30.0, 30.0));
 }

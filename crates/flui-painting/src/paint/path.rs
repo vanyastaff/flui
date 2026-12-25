@@ -12,13 +12,16 @@ use kurbo::{Affine, ParamCurve, ParamCurveArclen, PathEl, Shape};
 
 use crate::display_list::fingerprint::{Fingerprint, Sink};
 use crate::paint::PathFillType;
-use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Rect};
+use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius, Rect};
 
 mod measure;
 mod ops;
+mod svg;
 
 pub use measure::{ContourMeasure, PathMeasure};
 pub use ops::PathOp;
+pub use svg::SvgPathError;
+pub(crate) use svg::read_curves;
 
 /// How close the curves built for an oval or an arc stay to the true ellipse, in logical
 /// pixels. Tight enough that at an 8x device scale the error is still a hundredth of a
@@ -51,7 +54,7 @@ pub enum PathCommand {
 
 /// The shape a path was constructed as, while nothing else has been added to it.
 ///
-/// Analytic fill and shadow routes read it through [`Path::rect_hint`], [`Path::oval_hint`],
+/// Analytic fill, shadow and clip routes read it through [`Path::rect_hint`], [`Path::oval_hint`],
 /// [`Path::rrect_hint`], and [`Path::rsuperellipse_hint`]; any edit after construction clears it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -69,70 +72,94 @@ impl ShapeHint {
             Self::None => Self::None,
             Self::Rect(rect) => Self::Rect(rect.translate_offset(offset)),
             Self::Oval(rect) => Self::Oval(rect.translate_offset(offset)),
-            Self::RRect(rrect) => Self::RRect(rrect.translate_offset(offset)),
-            Self::RSuperellipse(rse) => Self::RSuperellipse(rse.translate_offset(offset)),
+            Self::RRect(rrect) => Self::RRect(rrect.translate_offset(offset)).fitted(),
+            Self::RSuperellipse(rse) => Self::RSuperellipse(rse.translate_offset(offset)).fitted(),
         }
     }
 
-    /// Whether a path of this shape may leave its curves unbuilt: no shape, or a rounded
-    /// rectangle / rounded superellipse the GPU fills and shadows from its hint without
-    /// reading curves.
+    /// The shape with the corners it is drawn with ([`RRect::normalized`]), a rectangle when none
+    /// is curved.
     ///
-    /// That shape runs left to right and top to bottom, and each corner is circular with
-    /// a radius between zero and half its shorter side: the shapes `flui-engine`'s direct
-    /// instanced SDF fill accepts. Any other shape is drawn from its curves, so it builds
-    /// them at once and its clones share them. Every coordinate is within
-    /// `DEFERRED_LIMIT`, so the curves built later are finite, as the path's flag already
-    /// says, and stay inside [`Self::bounds`], whose widening is still above a coordinate's
-    /// rounding there.
+    /// Fitted again after a move, which may round a side an ulp shorter than its radii. The
+    /// curves are built from these corners and every analytic route reads them, so no reader
+    /// fits them for itself. A shape with a value that is not finite has no outline and stays as
+    /// given.
+    fn fitted(self) -> Self {
+        match self {
+            Self::RRect(rrect) if rrect.is_rect() => Self::Rect(rrect.rect),
+            Self::RSuperellipse(rse) if rse.is_rect() => Self::Rect(rse.outer_rect()),
+            Self::RRect(rrect) if rrect.is_finite() => {
+                let rrect = rrect.normalized();
+                if rrect.is_rect() {
+                    Self::Rect(rrect.rect)
+                } else {
+                    Self::RRect(rrect)
+                }
+            }
+            Self::RSuperellipse(rse) if rse.is_finite() => {
+                let rse = rse.normalized();
+                if rse.is_rect() {
+                    Self::Rect(rse.outer_rect())
+                } else {
+                    Self::RSuperellipse(rse)
+                }
+            }
+            Self::None
+            | Self::Rect(_)
+            | Self::Oval(_)
+            | Self::RRect(_)
+            | Self::RSuperellipse(_) => self,
+        }
+    }
+
+    /// Whether a path of this shape, its corners [`Self::fitted`], may leave its curves
+    /// unbuilt: no shape, or a rounded rectangle / rounded superellipse the GPU fills and
+    /// shadows from its hint without reading curves.
+    ///
+    /// That is every rounded rectangle with a side and corners that are finite, and a rounded
+    /// superellipse whose corners are circular, each radius at most half its shorter side:
+    /// shapes `flui-engine`'s direct instanced SDF fill accepts. Any other shape is drawn from
+    /// its curves, so it builds them at once and its clones share them. Every coordinate is
+    /// within `DEFERRED_LIMIT`, so the curves built later are finite, as the path's flag
+    /// already says, and stay inside [`Self::bounds`], whose widening is still above a
+    /// coordinate's rounding there.
     fn may_defer(self) -> bool {
         /// Far beyond any coordinate a frame lays out, and low enough that a coordinate's
         /// rounding (about 1e-7 at this size) stays far below [`CURVE_TOLERANCE`].
         const DEFERRED_LIMIT: f64 = 1e9;
         let small = |value: f64| value.is_finite() && value.abs() <= DEFERRED_LIMIT;
-        let defer_box = |bounds: Rect<f64>, radii: [flui_foundation::geometry::Radius<f64>; 4]| {
+        let extent = |bounds: Rect<f64>| {
             let (width, height) = (
                 bounds.right() - bounds.left(),
                 bounds.bottom() - bounds.top(),
             );
-            let fits = width.min(height) * 0.5;
-            [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+            ([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
                 .into_iter()
                 .all(small)
                 && width >= 0.0
-                && height >= 0.0
-                && radii
-                    .into_iter()
-                    .all(|radius| radius.x == radius.y && radius.x >= 0.0 && radius.x <= fits)
+                && height >= 0.0)
+                .then_some((width, height))
         };
         match self {
             Self::None => true,
             Self::Rect(_) | Self::Oval(_) => false,
-            Self::RRect(rrect) => defer_box(
-                rrect.bounding_rect(),
-                [
-                    rrect.top_left,
-                    rrect.top_right,
-                    rrect.bottom_right,
-                    rrect.bottom_left,
-                ],
-            ),
-            Self::RSuperellipse(rse) => defer_box(
-                rse.outer_rect(),
-                [
-                    rse.tl_radius(),
-                    rse.tr_radius(),
-                    rse.br_radius(),
-                    rse.bl_radius(),
-                ],
-            ),
+            Self::RRect(rrect) => extent(rrect.bounding_rect()).is_some() && rrect.is_finite(),
+            Self::RSuperellipse(rse) => {
+                let Some((width, height)) = extent(rse.outer_rect()) else {
+                    return false;
+                };
+                let fits = width.min(height) * 0.5;
+                rsuperellipse_corners(&rse)
+                    .into_iter()
+                    .all(|radius| radius.x == radius.y && radius.x >= 0.0 && radius.x <= fits)
+            }
         }
     }
 
     /// Bounds that hold the curves built for the shape: the box widened by
     /// [`CURVE_TOLERANCE`], the most its corner curves stray outside the true outline.
-    /// Only a circular-corner rounded rectangle, circular-corner rounded superellipse, or
-    /// empty path leaves its curves unbuilt ([`Self::may_defer`]).
+    /// Only a rounded rectangle, a circular-corner rounded superellipse, or an empty path
+    /// leaves its curves unbuilt ([`Self::may_defer`]).
     fn bounds(self) -> Rect<f64> {
         match self {
             Self::RRect(rrect) => rrect.bounding_rect().expand(CURVE_TOLERANCE),
@@ -151,7 +178,7 @@ impl ShapeHint {
 /// display list or a clip is a pointer-sized handle, not a copy.
 ///
 /// A rounded rectangle or rounded superellipse made by its constructor that the GPU fills
-/// from its hint (circular corners that fit, see `ShapeHint::may_defer`), and an empty path,
+/// from its hint (see `ShapeHint::may_defer`), and an empty path,
 /// leave their curves unbuilt until something reads them ([`Self::commands`],
 /// [`Self::contains`], a stroke or an edit), and a [`Self::translate`] of such a path only
 /// records the move, even once the original has built its curves: the moved copy builds its
@@ -589,48 +616,23 @@ impl Path {
 
     /// Creates a path outlining a rounded rectangle, each corner an elliptical quarter arc.
     ///
+    /// The path is the rounded rectangle as it is drawn, and [`Self::rrect_hint`] answers that
+    /// one: a corner zero or negative on either axis is square, and radii longer than their
+    /// sides are scaled to fit them ([`RRect::normalized`]), so a radius of 9999 makes a pill.
     /// A rounded rectangle with no rounding is a plain rectangle.
     #[must_use]
     pub fn from_rrect(rrect: RRect) -> Self {
-        if rrect.is_rect() {
-            return Self::rectangle(rrect.bounding_rect());
-        }
-        Self::of_shape(ShapeHint::RRect(rrect))
+        Self::of_shape(ShapeHint::RRect(rrect).fitted())
     }
 
-    /// Adds the outline of `rrect` as one contour, each corner an elliptical quarter arc
-    /// joined to the edges around it.
+    /// Adds the outline of `rrect`, whose corners are [`ShapeHint::fitted`], as one contour,
+    /// each corner an elliptical quarter arc joined to the edges around it.
     fn add_rrect_contour(&mut self, rrect: RRect) {
         use std::f64::consts::{FRAC_PI_2, PI};
-        let raw_corners = [
-            rrect.top_left,
-            rrect.top_right,
-            rrect.bottom_right,
-            rrect.bottom_left,
-        ];
-        if !rrect.rect.is_finite()
-            || !raw_corners
-                .into_iter()
-                .all(|rad| rad.x.is_finite() && rad.y.is_finite())
-        {
+        if !rrect.is_finite() {
             self.move_to(Point::new(f64::NAN, f64::NAN));
             return;
         }
-        let clean = |rad: flui_foundation::geometry::Radius<f64>| {
-            if rad.x > 0.0 && rad.y > 0.0 {
-                rad
-            } else {
-                flui_foundation::geometry::Radius::ZERO
-            }
-        };
-        let rrect = RRect::from_rect_and_corners(
-            rrect.rect,
-            clean(raw_corners[0]),
-            clean(raw_corners[1]),
-            clean(raw_corners[2]),
-            clean(raw_corners[3]),
-        )
-        .normalized();
         let rect = rrect.bounding_rect();
         let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
         let (tl, tr, br, bl) = (
@@ -664,48 +666,23 @@ impl Path {
     /// Creates a path outlining a rounded superellipse (`n = 4` squircle), each corner a
     /// fourth-order superellipse quadrant joined smoothly to the straight edges.
     ///
-    /// A rounded superellipse with zero corner radii is a plain rectangle.
+    /// The path is the shape as it is drawn, and [`Self::rsuperellipse_hint`] answers that one,
+    /// its corners fitted as [`Self::from_rrect`] fits them. A rounded superellipse with no
+    /// rounding is a plain rectangle.
     #[must_use]
     pub fn from_rsuperellipse(rsuperellipse: RSuperellipse) -> Self {
-        if rsuperellipse.is_rect() {
-            return Self::rectangle(rsuperellipse.outer_rect());
-        }
-        Self::of_shape(ShapeHint::RSuperellipse(rsuperellipse))
+        Self::of_shape(ShapeHint::RSuperellipse(rsuperellipse).fitted())
     }
 
-    /// Adds the outline of `rsuperellipse` as one clockwise contour, splitting each `n = 4`
-    /// corner quadrant at `X = Y = 2^(-1/4)` into two smooth Hermite cubic halves so neither
-    /// endpoint suffers a tangent singularity and every control point stays inside `outer_rect()`.
-    fn add_rsuperellipse_contour(&mut self, rsuperellipse: RSuperellipse) {
-        let raw_corners = [
-            rsuperellipse.tl_radius(),
-            rsuperellipse.tr_radius(),
-            rsuperellipse.br_radius(),
-            rsuperellipse.bl_radius(),
-        ];
-        if !rsuperellipse.outer_rect().is_finite()
-            || !raw_corners
-                .into_iter()
-                .all(|rad| rad.x.is_finite() && rad.y.is_finite())
-        {
+    /// Adds the outline of `shape`, whose corners are [`ShapeHint::fitted`], as one clockwise
+    /// contour, splitting each `n = 4` corner quadrant at `X = Y = 2^(-1/4)` into two smooth
+    /// Hermite cubic halves so neither endpoint suffers a tangent singularity and every control
+    /// point stays inside `outer_rect()`.
+    fn add_rsuperellipse_contour(&mut self, shape: RSuperellipse) {
+        if !shape.is_finite() {
             self.move_to(Point::new(f64::NAN, f64::NAN));
             return;
         }
-        let clean_corner = |r: flui_foundation::geometry::Radius<f64>| {
-            if r.x > 0.0 && r.y > 0.0 {
-                r
-            } else {
-                flui_foundation::geometry::Radius::ZERO
-            }
-        };
-        let shape = RSuperellipse::from_rect_and_corners(
-            rsuperellipse.outer_rect(),
-            clean_corner(raw_corners[0]),
-            clean_corner(raw_corners[1]),
-            clean_corner(raw_corners[2]),
-            clean_corner(raw_corners[3]),
-        )
-        .normalized();
         let rect = shape.outer_rect();
         let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
         let (tl, tr, br, bl) = (
@@ -777,8 +754,8 @@ impl Path {
         self.close();
     }
 
-    /// The plain rectangle this path was built from by [`Self::rectangle`], while nothing
-    /// else has been added to it.
+    /// The rectangle this path was built from by [`Self::rectangle`], or by a constructor of a
+    /// rounded shape whose corners are all square, while nothing else has been added to it.
     #[must_use]
     pub fn rect_hint(&self) -> Option<Rect<f64>> {
         match self.shape() {
@@ -797,11 +774,11 @@ impl Path {
         }
     }
 
-    /// The rounded rectangle this path was built from by [`Self::from_rrect`], while nothing
-    /// else has been added to it.
+    /// The rounded rectangle this path was built from by [`Self::from_rrect`], with the radii
+    /// it is drawn with ([`RRect::normalized`]), while nothing else has been added to it.
     ///
-    /// A zero-radius rounded rectangle is built as [`Self::rectangle`], so it returns `None`
-    /// here and `Some` from [`Self::rect_hint`].
+    /// A rounded rectangle whose corners are all square, each zero or negative on an axis, is
+    /// a rectangle: it answers `None` here and `Some` from [`Self::rect_hint`].
     #[must_use]
     pub fn rrect_hint(&self) -> Option<RRect> {
         match self.shape() {
@@ -811,10 +788,10 @@ impl Path {
     }
 
     /// The rounded superellipse this path was built from by [`Self::from_rsuperellipse`],
-    /// while nothing else has been added to it.
+    /// with the radii it is drawn with, while nothing else has been added to it.
     ///
-    /// A zero-radius rounded superellipse is built as [`Self::rectangle`], so it returns
-    /// `None` here and `Some` from [`Self::rect_hint`].
+    /// A rounded superellipse whose corners are all square, each zero or negative on an axis,
+    /// is a rectangle: it answers `None` here and `Some` from [`Self::rect_hint`].
     #[must_use]
     pub fn rsuperellipse_hint(&self) -> Option<RSuperellipse> {
         match self.shape() {
@@ -1659,6 +1636,16 @@ fn append_conic(
         kurbo::Point::new(p1.x * w_frac + p2.x * p_frac, p1.y * w_frac + p2.y * p_frac);
     append_conic(path, p0, left_ctrl, mid, sub_weight, depth + 1);
     append_conic(path, mid, right_ctrl, p2, sub_weight, depth + 1);
+}
+
+/// The corners of `shape`, clockwise from the top left.
+fn rsuperellipse_corners(shape: &RSuperellipse) -> [Radius<f64>; 4] {
+    [
+        shape.tl_radius(),
+        shape.tr_radius(),
+        shape.br_radius(),
+        shape.bl_radius(),
+    ]
 }
 
 /// Whether every point of `elements` is finite.

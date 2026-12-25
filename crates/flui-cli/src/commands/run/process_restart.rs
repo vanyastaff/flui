@@ -19,12 +19,13 @@ use flui_protocol::reload::{ReloadTier, Reloaded};
 use super::launch::{self, BuiltExecutable};
 use super::staged::{StagedExecutable, Staging};
 use super::{
-    AppChild, DesktopBuild, Reload, ReloadStrategy, announce_started, env, reap_exited,
-    spawn_child, stop_and_report, timed_build, with_asset_root, with_build, with_registration,
+    AppAsks, AppChild, BuildOf, DesktopBuild, Reload, ReloadStrategy, announce_started, env,
+    reap_exited, spawn_child, stop_and_report, timed_build_of, with_asset_root, with_build,
 };
 use crate::agent::Session;
 use crate::agent::build_report::{self, BuildReporter};
 use crate::error::{CliError, CliResult, ResultExt as _};
+use crate::interrupt::Stop;
 use crate::ui;
 
 /// Rebuild the binary and restart the process on every change that rebuilt it.
@@ -40,9 +41,8 @@ pub(super) struct ProcessRestart {
     /// Shows each rebuild over the running app's windows: the session's
     /// agent, as an observer. `None` with `--no-build-overlay`, or when it could not start.
     pub(super) build_report: Option<BuildReporter>,
-    /// `--register-associations`: the app registers its URL schemes and file
-    /// types with Windows.
-    pub(super) register_associations: bool,
+    /// What each start of the application asks of it.
+    pub(super) asks: AppAsks,
     /// This run's staging directory, opened at its first build.
     pub(super) staging: Option<Staging>,
     /// The staged copy the running child was started from.
@@ -52,11 +52,26 @@ pub(super) struct ProcessRestart {
 }
 
 /// A build that succeeded, with its executable staged.
-struct Built {
+pub(super) struct Built {
     executable: BuiltExecutable,
     staged: StagedExecutable,
     /// The project's platform floors the build compiled against, which the app starts with.
     floors: Vec<(&'static str, String)>,
+}
+
+impl Built {
+    /// The copy a process runs.
+    pub(super) fn program(&self) -> &Path {
+        &self.staged.path
+    }
+
+    /// The command that starts it, with the libraries of `toolchain` and the platform floors it was
+    /// compiled against.
+    pub(super) fn command(&self, toolchain: Option<&Path>) -> Command {
+        let mut cmd = launch::command(&self.staged.path, &self.executable, toolchain);
+        cmd.envs(self.floors.iter().map(|(name, value)| (*name, value)));
+        cmd
+    }
 }
 
 impl ReloadStrategy for ProcessRestart {
@@ -147,22 +162,16 @@ impl ProcessRestart {
     /// why. The floors are read before each build, so an edit of `flui.toml` the run cannot honour
     /// leaves the running app in place.
     fn build(&mut self) -> Result<Built, Diagnostics> {
+        let root = here()?;
         let staging = &mut self.staging;
-        let mut outcome = Err(Diagnostics::new());
-        timed_build(|| {
-            outcome = project_floors().and_then(|floors| {
-                run_cargo_build(
-                    &self.build,
-                    &floors,
-                    self.profile.as_deref(),
-                    self.verbose,
-                    self.agent.as_ref(),
-                )
-                .and_then(|built| stage(staging, built, floors))
-            });
-            outcome.is_ok()
-        });
-        outcome
+        build_staged(
+            &self.build,
+            &root,
+            self.profile.as_deref(),
+            self.verbose,
+            staging,
+            &BuildOf::Run,
+        )
     }
 
     /// Show `state` over the running app's windows, unless `--no-build-overlay`.
@@ -174,23 +183,20 @@ impl ProcessRestart {
 
     /// Start the copy `built` staged into `child`.
     fn spawn(&mut self, built: &Built, child: &mut Option<AppChild>) -> CliResult<()> {
-        if let Some(session) = &self.agent {
-            session.clear_endpoint();
-        }
         let root = std::env::current_dir().context("failed to resolve application directory")?;
         let toolchain = self
             .toolchain_libraries
             .get_or_init(launch::toolchain_libraries)
             .as_deref();
-        let mut cmd = launch::command(&built.staged.path, &built.executable, toolchain);
-        cmd.envs(built.floors.iter().map(|(name, value)| (*name, value)));
+        let mut cmd = built.command(toolchain);
         if let Some(session) = &self.agent {
-            session.apply(&mut cmd);
+            session.next_run().apply(&mut cmd);
         }
-        with_registration(&mut cmd, self.register_associations);
+        self.asks.hand_to(&mut cmd);
         with_asset_root(&mut cmd, &root);
         cmd.env(env::HOT_RELOAD, "1");
-        let spawned = spawn_child(cmd, "Failed to start the application")?;
+        let processes = self.agent.as_ref().and_then(Session::processes);
+        let spawned = spawn_child(cmd, "Failed to start the application", processes)?;
         announce_started(&spawned, "Application started");
         *child = Some(spawned);
         // The app the copies before this one ran has stopped.
@@ -202,29 +208,76 @@ impl ProcessRestart {
     }
 }
 
-/// The host floors of the project in the current directory, as the environment the build and the
-/// app take; a `flui.toml` FLUI cannot honour is reported and answers no diagnostics.
-fn project_floors() -> Result<Vec<(&'static str, String)>, Diagnostics> {
-    std::env::current_dir()
-        .map_err(CliError::from)
-        .and_then(|root| crate::config::project_floors(&root))
-        .map(|floors| floors.host_cargo_env())
-        .map_err(|error| {
-            let _ = ui::error(error.to_string());
-            Diagnostics::new()
-        })
+/// The current directory, a run's project; that it cannot be read is reported and answers no diagnostics.
+fn here() -> Result<PathBuf, Diagnostics> {
+    std::env::current_dir().map_err(|error| reported(&error.into()))
 }
 
-/// Runs `cargo build` of the application against the project's host `floors`.
+fn reported(error: &CliError) -> Diagnostics {
+    let _ = ui::error(error.to_string());
+    Diagnostics::new()
+}
+
+/// What `flui.toml` of the project at `root` says now of a build: its identifier and languages go
+/// into the cargo configuration, and the answer is its host floors, as the environment the build
+/// and the app take. One FLUI cannot honour is reported and answers no diagnostics.
+fn read_project(root: &Path) -> Result<Vec<(&'static str, String)>, Diagnostics> {
+    crate::config::sync_app_env_of_project_at(root)
+        .and_then(|()| crate::config::project_floors(root))
+        .map(|floors| floors.host_cargo_env())
+        .map_err(|error| reported(&error))
+}
+
+/// Builds `build` in `root`, whose cargo configuration and `flui.toml` it follows, and stages what was built,
+/// saying how long that took and whose build it is `of`, whose word ends it.
+///
+/// # Errors
+///
+/// As [`ProcessRestart::build`]; a build that was stopped answers the errors it had met by then.
+pub(super) fn build_staged(
+    build: &DesktopBuild,
+    root: &Path,
+    profile: Option<&str>,
+    verbose: bool,
+    staging: &mut Option<Staging>,
+    of: &BuildOf,
+) -> Result<Built, Diagnostics> {
+    let mut outcome = Err(Diagnostics::new());
+    timed_build_of(of, || {
+        outcome = read_project(root).and_then(|floors| {
+            run_cargo_build(build, root, &floors, profile, verbose, &of.stop())
+                .and_then(|built| stage(staging, built, floors))
+        });
+        outcome.is_ok()
+    });
+    outcome
+}
+
+/// Runs `cargo build` of the application in `root` against the project's host `floors`, until the word `stop`.
 fn run_cargo_build(
     build: &DesktopBuild,
+    root: &Path,
     floors: &[(&'static str, String)],
     profile: Option<&str>,
     verbose: bool,
-    agent: Option<&Session>,
+    stop: &Stop,
 ) -> Result<BuiltExecutable, Diagnostics> {
     let mut cmd = Command::new("cargo");
-    cmd.arg("build");
+    cmd.arg("build").current_dir(root);
+    // Relative to where this command runs, as every other cargo of its caller reads it, not to `root`; one
+    // that begins with a part cargo fills in, `{workspace-root}`, is relative to nothing.
+    for name in [
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
+    ] {
+        if let Some(directory) = std::env::var_os(name)
+            && !directory.as_encoded_bytes().starts_with(b"{")
+            && let Ok(directory) = std::path::absolute(directory)
+        {
+            cmd.env(name, directory);
+        }
+    }
 
     if let Some(prof) = profile {
         cmd.args(["--profile", prof]);
@@ -235,8 +288,8 @@ fn run_cargo_build(
     }
 
     cmd.envs(floors.iter().map(|(name, value)| (*name, value)));
-    with_build(&mut cmd, build, agent);
-    launch::build(cmd, &build.binary)?.ok_or_else(|| {
+    with_build(&mut cmd, build);
+    launch::build(cmd, &build.binary, stop)?.ok_or_else(|| {
         let _ = ui::error("cargo build reported no executable to start");
         Diagnostics::new()
     })
@@ -269,5 +322,31 @@ fn stage(
             floors,
         }),
         Err(error) => Err(refused(&built.path.display().to_string(), error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_project;
+
+    /// A save after an edit of `flui.toml` builds with what it says now, as
+    /// the package made beside it does.
+    #[test]
+    fn a_rebuild_is_compiled_with_the_languages_of_the_moment() {
+        let project = tempfile::tempdir().expect("a temporary directory");
+        for languages in ["[\"en\"]", "[\"en\", \"ar\"]"] {
+            std::fs::write(
+                project.path().join("flui.toml"),
+                format!(
+                    "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\
+                     languages = {languages}\n\n[build]\ntarget_platforms = [\"linux\"]\n"
+                ),
+            )
+            .expect("flui.toml");
+            read_project(project.path()).expect("a project FLUI can honour");
+        }
+        let cargo = std::fs::read_to_string(project.path().join(".cargo/config.toml"))
+            .expect("the cargo configuration");
+        assert!(cargo.contains("FLUI_APP_LANGUAGES = \"en,ar\""), "{cargo}");
     }
 }

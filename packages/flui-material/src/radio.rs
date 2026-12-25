@@ -33,12 +33,13 @@
 use std::any::Any;
 use std::rc::Rc;
 
-use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
 use flui_sdk::geometry::{Point, Size};
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::semantics::{SemanticsRole, Toggled};
+use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
@@ -164,6 +165,8 @@ where
     on_changed: Option<RadioChangeCallback<T>>,
     active_color: Option<Color>,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl<T: PartialEq + Clone + std::fmt::Debug + 'static> std::fmt::Debug for Radio<T> {
@@ -181,6 +184,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
     /// selected when the two compare equal. No change handler (disabled),
     /// no overrides.
     #[must_use]
+    #[track_caller]
     pub fn new(value: T, group_value: Option<T>) -> Self {
         Self {
             value,
@@ -188,6 +192,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
             on_changed: None,
             active_color: None,
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -197,11 +202,12 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
     /// tapped while NOT already selected; a no-op tap on an already-selected
     /// radio (see [`Radio`]'s `toggleable` deferral).
     #[must_use]
+    #[track_caller]
     pub fn on_changed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, T) -> R + 'static,
     ) -> Self {
-        self.on_changed = Some(crate::event_callback::value_callback(callback));
+        self.on_changed = Some(value_callback(callback));
         self
     }
 

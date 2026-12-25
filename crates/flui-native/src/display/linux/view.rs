@@ -14,7 +14,7 @@ use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::geometry::{Bounds, Point, Size};
 use flui_platform::{
     CapabilityAbsence, DesktopOrigin, DisplayBounds, DisplayColor, DisplayDescription, DisplayId,
-    DisplayKey, RefreshPeriod,
+    DisplayKey, RefreshPeriod, SubpixelOrder,
 };
 
 /// How an output is told apart from the others.
@@ -52,6 +52,9 @@ pub(crate) struct OutputView {
     /// The output's colour, or why the protocol gives none; see
     /// [`DisplayDescription::color`].
     pub color: Result<DisplayColor, CapabilityAbsence>,
+    /// The stripes of its pixels as the user sees them; see
+    /// [`DisplayDescription::subpixels`].
+    pub subpixels: Result<Option<SubpixelOrder>, CapabilityAbsence>,
 }
 
 /// The numbers one display answers to, with its id.
@@ -113,7 +116,8 @@ impl FreshIds {
                 view.scale_factor,
             )
             .with_primary(view.is_primary)
-            .with_color(view.color);
+            .with_color(view.color)
+            .with_subpixels(view.subpixels);
             info.refresh_period = view.refresh_period;
             info.persistent_key.clone_from(&view.persistent_key);
             displays.push(info);
@@ -177,6 +181,7 @@ mod tests {
             is_primary: false,
             persistent_key: None,
             color: Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST),
+            subpixels: Err(CapabilityAbsence::NOT_ON_THIS_DEVICE),
         }
     }
 

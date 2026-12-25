@@ -28,12 +28,12 @@ use std::rc::Rc;
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle};
 use flui_app::{
     AppConfig, AppHandle, Application, CloseReason, CloseRequestHandler, CloseResponse, ExitPolicy,
-    WindowPolicy,
 };
 use flui_native::testing::HeadlessPlatform;
 use flui_platform::{Launch, OpenTarget, Opened, OpenedFile, PlatformWindow, WindowId};
+use flui_view::LifecycleContextExt as _;
 use flui_view::navigation::OpenDeclarations;
-use flui_view::{CloseGuard, PendingClose};
+use flui_view::{CloseGuard, NewWindow, PendingClose, View, Windows};
 use flui_widgets::prelude::*;
 use flui_widgets::{Router, SizedBox};
 
@@ -53,6 +53,17 @@ const DECLARES: OpenDeclarations = OpenDeclarations::new().url_schemes(&["myapp"
 
 /// The page each window opens on when no link names another.
 const INITIAL: Page = Page::Note { id: 9 };
+
+/// Opens `root` in a window of its own through the `Windows` a launch
+/// callback received, and hands the window to the loop to stay until the user
+/// closes it.
+fn open_detached(windows: Option<Windows>, root: impl View) {
+    windows
+        .expect("the desktop runner hands its launch callbacks the capability")
+        .open(NewWindow::new(), root)
+        .expect("the runner admits the open")
+        .detach();
+}
 
 /// A Router opening on [`INITIAL`] that records each page it builds as
 /// `window`'s; a page is built again on each rebuild, so a test asks which
@@ -135,14 +146,9 @@ pub(crate) fn a_link_goes_to_the_main_window_whichever_window_is_focused() {
     let application = Application::new()
         .declares(DECLARES)
         .config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed))
-        .on_ready(move |_| {
-            drop(
-                flui_app::open_window(AppConfig::new(), WindowPolicy::Isolated, secondary)
-                    .expect("an isolated window opens on the headless platform"),
-            );
-        });
+        .on_ready(move |_, windows| open_detached(windows, secondary));
     let run = HeadlessRun::start(application, router("main", &built));
-    run.run_owner_turn();
+    turns(&run, 2);
     let windows = run.open_windows();
     assert_eq!(windows.len(), 2, "both windows are open");
 
@@ -188,14 +194,219 @@ pub(crate) fn an_undeclared_scheme_opens_nothing() {
     drop(run);
 }
 
+/// The application's own links, as a service of its own is handed them.
+enum OwnLinks {}
+
+impl flui_platform::capability::Capability for OwnLinks {
+    type Handle = ();
+    const NAME: &'static str = "own-links";
+}
+
+/// Hands the test the links of the run the widget is in.
+#[derive(Clone, Default)]
+struct KeepsLinks(Rc<RefCell<Option<flui_platform::capability::AppLinks>>>);
+
+impl flui_platform::capability::Plugin for KeepsLinks {
+    fn register(&self, registrar: &mut flui_platform::capability::CapabilityRegistrar) {
+        let kept = Rc::clone(&self.0);
+        registrar.provide::<OwnLinks>(
+            move |ctx: &flui_platform::capability::ProviderContext<'_>| {
+                kept.replace(ctx.app_links().ok());
+                Ok(())
+            },
+        );
+    }
+}
+
+#[derive(Clone, StatefulView)]
+struct AcquiresLinks(Router<Page>);
+
+struct Acquired;
+
+impl StatefulView for AcquiresLinks {
+    type State = Acquired;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        ctx.capability::<OwnLinks>()
+            .expect("the plugin provides it");
+        Acquired
+    }
+}
+
+impl ViewState<AcquiresLinks> for Acquired {
+    fn build(&self, view: &AcquiresLinks, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.0.clone()
+    }
+}
+
+/// A link a service of the application opens, from any thread, takes the way
+/// of one the system opens the running application with: into the main window,
+/// or into the one it reopens after the last closed. The application's
+/// declarations admit it before it is shown to a user, and a run that ended
+/// refuses it.
+pub(crate) fn a_service_opens_the_applications_own_links() {
+    let built = Built::default();
+    let kept = KeepsLinks::default();
+    let run = HeadlessRun::start(
+        Application::new()
+            .declares(DECLARES)
+            .plugin(kept.clone())
+            .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit)),
+        AcquiresLinks(router("main", &built)),
+    );
+    turns(&run, 2);
+    let links = kept.0.borrow().clone();
+    if cfg!(all(target_os = "linux", not(feature = "single-instance"))) {
+        assert!(links.is_none(), "a desktop would call a name nobody serves");
+        return;
+    }
+    let links = links.expect("a scheme is declared");
+    assert!(links.admits("myapp:///note/3"));
+    assert!(
+        !links.admits("https://notes.example.com/note/3"),
+        "a desktop opens it in the browser"
+    );
+    assert!(!links.admits("other:///note/3") && !links.admits("note/3"));
+
+    let pressed = links.clone();
+    std::thread::spawn(move || pressed.open("myapp:///note/3"))
+        .join()
+        .expect("no panic")
+        .expect("the run goes on");
+    turns(&run, 2);
+    assert!(built_page(&built, "main", &Page::Note { id: 3 }));
+
+    let window = run.open_windows().pop().expect("the main window");
+    assert!(window.simulate_close(), "the user closes it");
+    turns(&run, 3);
+    assert!(run.open_windows().is_empty());
+    links.open("myapp:///note/4").expect("the run goes on");
+    turns(&run, 3);
+    assert_eq!(run.open_windows().len(), 1, "the main window reopens");
+    assert!(built_page(&built, "main", &Page::Note { id: 4 }));
+
+    drop(run);
+    assert!(links.open("myapp:///note/5").is_err(), "the run ended");
+}
+
+/// A plugin has the application's links from its registration on, before the
+/// run says them: a press Apple hands over as the launch ends finds them with
+/// no widget having acquired anything.
+pub(crate) fn a_plugin_opens_links_no_widget_asked_for() {
+    #[derive(Clone, Default)]
+    struct Listens(Rc<RefCell<flui_platform::capability::RunAppLinks>>);
+
+    impl flui_platform::capability::Plugin for Listens {
+        fn register(&self, registrar: &mut flui_platform::capability::CapabilityRegistrar) {
+            let links = registrar.app_links().clone();
+            let open = links.get().map(|links| links.open("myapp:///note/7"));
+            assert!(!matches!(open, Ok(Ok(()))), "no run yet: {open:?}");
+            self.0.replace(links);
+        }
+    }
+
+    let built = Built::default();
+    let listens = Listens::default();
+    let run = HeadlessRun::start(
+        Application::new()
+            .declares(DECLARES)
+            .plugin(listens.clone()),
+        router("main", &built),
+    );
+    turns(&run, 2);
+    let links = listens.0.borrow().get();
+    if cfg!(all(target_os = "linux", not(feature = "single-instance"))) {
+        assert!(links.is_err(), "a desktop would call a name nobody serves");
+        return;
+    }
+    links
+        .expect("the run said them")
+        .open("myapp:///note/6")
+        .expect("the run goes on");
+    turns(&run, 2);
+    assert!(built_page(&built, "main", &Page::Note { id: 6 }));
+}
+
+/// Without a scheme or a page of its own an application has no link a service
+/// could open; neither has a process the desktop does not reach, because the
+/// application runs several instances on Linux or this one runs beside another.
+pub(crate) fn an_application_no_link_reaches_has_none_of_its_own() {
+    const DOMAIN: OpenDeclarations =
+        OpenDeclarations::new().associated_domains(&["notes.example.com"]);
+    let alone = HeadlessPlatform::new;
+    let beside = || HeadlessPlatform::new().beside_another_instance();
+    for (application, platform, on_linux_alone) in [
+        (Application::new(), alone(), false),
+        (Application::new().declares(DOMAIN), alone(), false),
+        (
+            Application::new().declares(DECLARES).single_instance(false),
+            alone(),
+            true,
+        ),
+        (Application::new().declares(DECLARES), beside(), false),
+    ] {
+        let built = Built::default();
+        let kept = KeepsLinks::default();
+        let run = HeadlessRun::start_on(
+            application.plugin(kept.clone()),
+            AcquiresLinks(router("main", &built)),
+            platform,
+        );
+        turns(&run, 2);
+        assert!(!built.borrow().is_empty(), "the window opened");
+        assert_eq!(
+            kept.0.borrow().is_none(),
+            !on_linux_alone || cfg!(target_os = "linux")
+        );
+        drop(run);
+    }
+}
+
+/// More links than a user presses at once are refused, not lost in silence.
+pub(crate) fn a_link_past_the_bound_is_refused() {
+    let built = Built::default();
+    let kept = KeepsLinks::default();
+    let run = HeadlessRun::start(
+        Application::new().declares(DECLARES).plugin(kept.clone()),
+        AcquiresLinks(router("main", &built)),
+    );
+    turns(&run, 2);
+    let Some(links) = kept.0.borrow().clone() else {
+        return;
+    };
+    let open = |note: usize| links.open(format!("myapp:///note/{note}"));
+    assert!((0..16).all(|note| open(note).is_ok()));
+    assert_eq!(
+        open(16),
+        Err(flui_platform::capability::AppLinkRefused::Full)
+    );
+    turns(&run, 2);
+    let last = built.borrow().last().cloned();
+    assert_eq!(last, Some(("main", Page::Note { id: 15 })), "in order");
+    assert_eq!(open(17), Ok(()), "the owner's turn made room");
+    drop(run);
+}
+
+/// Opened files reach `on_open_files` in order, beside the loop's `Windows`,
+/// which opens a window for a document.
 pub(crate) fn opened_files_reach_on_open_files() {
     let built = Built::default();
     let heard = Rc::new(RefCell::new(Vec::new()));
     let files = Rc::clone(&heard);
-    let application = Application::new().on_open_files(move |opened: &[OpenedFile]| {
+    let document: Rc<RefCell<Option<flui_view::OpenWindow>>> = Rc::default();
+    let opened_for = Rc::clone(&document);
+    let application = Application::new().on_open_files(move |opened: &[OpenedFile], windows| {
         files
             .borrow_mut()
             .extend(opened.iter().map(|file| file.path.clone()));
+        let windows = windows.expect("the desktop runner hands on_open_files the capability");
+        let window = windows
+            .open(
+                flui_view::NewWindow::new().title("Document"),
+                SizedBox::new(10.0, 10.0),
+            )
+            .expect("the runner admits the open");
+        opened_for.replace(Some(window));
     });
     let run = HeadlessRun::start(application, router("main", &built));
     run.run_owner_turn();
@@ -212,6 +423,20 @@ pub(crate) fn opened_files_reach_on_open_files() {
             std::path::PathBuf::from("/a.note"),
             std::path::PathBuf::from("/b.note")
         ]
+    );
+    for _ in 0..4 {
+        run.run_owner_turn();
+    }
+    let state = document
+        .borrow()
+        .as_ref()
+        .map(flui_view::OpenWindow::state)
+        .expect("the callback opened a window");
+    assert!(state.is_open(), "the document's window opens: {state:?}");
+    assert_eq!(
+        run.open_windows().len(),
+        2,
+        "the main window and the document's"
     );
     drop(run);
 }
@@ -258,16 +483,12 @@ pub(crate) fn the_entry_functions_manifest_declares_what_a_run_opens() {
     // What `#[flui::main]` writes at the top of the function it marks for a
     // manifest declaring `url-schemes = ["myapp"]`, a `file-types` entry, and
     // a scheme under each of two features: this test crate is compiled with
-    // `unstable-windows` and without `driver`.
+    // `http` and without `driver`.
     const URL_SCHEME_PARTS: &[&[&str]] = &[
         &["myapp"],
         {
-            const PART: &[&str] = &["myapp-windows"];
-            if cfg!(feature = "unstable-windows") {
-                PART
-            } else {
-                &[]
-            }
+            const PART: &[&str] = &["myapp-http"];
+            if cfg!(feature = "http") { PART } else { &[] }
         },
         {
             const PART: &[&str] = &["myapp-driver"];
@@ -296,10 +517,10 @@ pub(crate) fn the_entry_functions_manifest_declares_what_a_run_opens() {
     );
     assert_eq!(
         (
-            opens(Application::new(), "myapp-windows:///note/3"),
+            opens(Application::new(), "myapp-http:///note/3"),
             opens(Application::new(), "myapp-driver:///note/3"),
         ),
-        (cfg!(feature = "unstable-windows"), cfg!(feature = "driver")),
+        (cfg!(feature = "http"), cfg!(feature = "driver")),
         "a feature's scheme counts only when the crate is compiled with the feature"
     );
     let own = OpenDeclarations::new().url_schemes(&["other"]);
@@ -461,7 +682,7 @@ pub(crate) fn a_link_for_a_window_nobody_opens_is_refused_and_leaves_the_applica
     let ready = Rc::clone(&handle);
     let run = resident(
         &built,
-        Application::new().on_ready(move |app: &AppHandle| {
+        Application::new().on_ready(move |app: &AppHandle, _| {
             *ready.borrow_mut() = Some(app.clone());
         }),
     );
@@ -511,12 +732,7 @@ pub(crate) fn a_link_for_a_closed_window_is_refused_as_it_arrives() {
     let application = Application::new()
         .declares(DECLARES)
         .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit))
-        .on_ready(move |_| {
-            drop(
-                flui_app::open_window(AppConfig::new(), WindowPolicy::Isolated, secondary)
-                    .expect("an isolated window opens on the headless platform"),
-            );
-        });
+        .on_ready(move |_, windows| open_detached(windows, secondary));
     let run = HeadlessRun::start(application, router("main", &built));
     turns(&run, 2);
     let windows = run.open_windows();
@@ -560,7 +776,7 @@ pub(crate) fn a_link_after_the_quit_opens_no_window_and_is_refused_at_the_end() 
     let ready = Rc::clone(&handle);
     let run = resident(
         &built,
-        Application::new().on_ready(move |app: &AppHandle| {
+        Application::new().on_ready(move |app: &AppHandle, _| {
             *ready.borrow_mut() = Some(app.clone());
         }),
     );
@@ -589,7 +805,7 @@ pub(crate) fn a_panic_in_on_open_files_ends_the_run_and_refuses_the_link() {
     let built = Built::default();
     let run = resident(
         &built,
-        Application::new().on_open_files(|_: &[OpenedFile]| panic!("the files callback panics")),
+        Application::new().on_open_files(|_: &[OpenedFile], _| panic!("the files callback panics")),
     );
     turns(&run, 2);
     let ((), log) = flui_testing::log_capture::capture(|| {
@@ -678,17 +894,10 @@ pub(crate) fn a_link_goes_to_the_main_window_not_a_window_its_files_open() {
     let document_built = Rc::clone(&built);
     let run = resident(
         &built,
-        Application::new().on_open_files(move |_: &[OpenedFile]| {
+        Application::new().on_open_files(move |_: &[OpenedFile], windows| {
             // The application opens a document window for the file in the
             // batch the link came in.
-            drop(
-                flui_app::open_window(
-                    AppConfig::new(),
-                    WindowPolicy::Isolated,
-                    router("document", &document_built),
-                )
-                .expect("an isolated window opens on the headless platform"),
-            );
+            open_detached(windows, router("document", &document_built));
         }),
     );
     turns(&run, 2);
@@ -753,27 +962,23 @@ pub(crate) fn a_link_goes_to_the_main_window_never_a_hidden_helper() {
     let helper_built = Rc::clone(&built);
     let run = resident(
         &built,
-        Application::new().on_ready(move |_| {
+        Application::new().on_ready(move |_, windows| {
             *ready.borrow_mut() = Some(
-                flui_app::open_window(
-                    AppConfig::new(),
-                    WindowPolicy::Isolated,
-                    router("helper", &helper_built),
-                )
-                .expect("an isolated window opens on the headless platform"),
+                windows
+                    .expect("the desktop runner hands on_ready the capability")
+                    .open(NewWindow::new(), router("helper", &helper_built))
+                    .expect("the runner admits the open"),
             );
         }),
     );
     turns(&run, 3);
-    let address = opening
-        .borrow_mut()
-        .as_mut()
-        .expect("on_ready opened the helper")
-        .try_result()
-        .expect("the helper's opening is answered")
-        .expect("the helper opened");
     // The helper is the window opened first, and the application hides it.
-    let helper = flui_app::window_handle(address).expect("the helper's handle");
+    let helper = opening
+        .borrow()
+        .as_ref()
+        .expect("on_ready opened the helper")
+        .handle()
+        .expect("the helper opened");
     helper.hide().expect("the helper takes the hide");
     turns(&run, 3);
 
@@ -807,7 +1012,7 @@ pub(crate) fn a_link_restores_the_minimized_window_it_opens_in() {
     let ready = Rc::clone(&handle);
     let run = resident(
         &built,
-        Application::new().on_ready(move |app: &AppHandle| {
+        Application::new().on_ready(move |app: &AppHandle, _| {
             *ready.borrow_mut() = Some(app.clone());
         }),
     );
@@ -853,7 +1058,7 @@ pub(crate) fn a_link_shows_the_hidden_window_it_opens_in() {
     let ready = Rc::clone(&handle);
     let run = resident(
         &built,
-        Application::new().on_ready(move |app: &AppHandle| {
+        Application::new().on_ready(move |app: &AppHandle, _| {
             *ready.borrow_mut() = Some(app.clone());
         }),
     );
@@ -943,27 +1148,30 @@ fn reopen_during_a_deferred_quit(resolve: impl FnOnce(PendingClose)) -> (Headles
     let platform = HeadlessPlatform::new();
     let events = platform.host_events();
     let factory_built = Rc::clone(&built);
+    // A window opened through `Windows` takes the application's handler: the
+    // guarded window keeps itself open for the first quit, the only window
+    // open then, and every later close goes ahead.
+    let kept_once = std::sync::atomic::AtomicBool::new(false);
+    let keeps_open_for_a_quit = CloseRequestHandler::new(move |request| {
+        if request.reason() == CloseReason::Program
+            && !kept_once.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            CloseResponse::KeepOpen
+        } else {
+            CloseResponse::Close
+        }
+    });
     let run = HeadlessRun::start_resident_on(
         Application::new()
             .declares(DECLARES)
-            .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit))
-            .on_ready(move |app: &AppHandle| {
+            .config(
+                AppConfig::new()
+                    .exit_policy(ExitPolicy::ExplicitQuit)
+                    .close_request_handler(keeps_open_for_a_quit),
+            )
+            .on_ready(move |app: &AppHandle, windows| {
                 *ready.borrow_mut() = Some(app.clone());
-                let keeps_open_for_a_quit = CloseRequestHandler::new(|request| {
-                    if request.reason() == CloseReason::Program {
-                        CloseResponse::KeepOpen
-                    } else {
-                        CloseResponse::Close
-                    }
-                });
-                drop(
-                    flui_app::open_window(
-                        AppConfig::new().close_request_handler(keeps_open_for_a_quit),
-                        WindowPolicy::Isolated,
-                        root,
-                    )
-                    .expect("an isolated window opens on the headless platform"),
-                );
+                open_detached(windows, root);
             }),
         move |_: &AppHandle| router("main", &factory_built),
         platform,
@@ -1032,7 +1240,7 @@ pub(crate) fn a_link_that_finds_the_main_window_opening_is_refused_when_that_ope
         Application::new()
             .declares(DECLARES)
             .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit))
-            .on_ready(move |app: &AppHandle| {
+            .on_ready(move |app: &AppHandle, _| {
                 *ready.borrow_mut() = Some(app.clone());
             }),
         move |_: &AppHandle| {

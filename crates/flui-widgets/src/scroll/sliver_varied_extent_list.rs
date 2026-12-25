@@ -4,6 +4,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_view::element::ItemCount;
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView};
@@ -35,6 +36,8 @@ pub struct SliverVariedExtentList {
     semantics_label: Option<std::sync::Arc<str>>,
     /// The headers of the list's sections, when their rows stick.
     sticky_rows: Option<Rc<StickyRows>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SliverVariedExtentList {
@@ -42,6 +45,7 @@ impl SliverVariedExtentList {
     /// the end of the data, each laid out at the extent `delegate` gives it. An
     /// [`ItemCount::Unknown`] (or `usize::MAX`) is a count only the builder knows, probed when
     /// the list mounts.
+    #[track_caller]
     pub fn builder<F>(
         item_count: impl Into<ItemCount>,
         delegate: impl ItemExtentDelegate,
@@ -56,6 +60,7 @@ impl SliverVariedExtentList {
             builder: Rc::new(builder),
             semantics_label: None,
             sticky_rows: None,
+            site: CreationSite::here(),
         }
     }
 

@@ -1,93 +1,70 @@
-//! `RenderAnnotatedRegion` — attaches a value to its box in the composited
+//! [`RenderAnnotatedRegion`]: attaches a value to its box in the composited
 //! scene, for readers such as the presentation's overlay-style probe.
 
-use std::{any::Any, fmt, sync::Arc};
-
-use flui_foundation::Single;
+use flui_foundation::inspect::{Fields, Inspect};
 use flui_layer::AnnotationValue;
-use flui_rendering::{context::PaintContext, parent_data::BoxParentData, traits::RenderBox};
+use flui_rendering::{
+    RenderUpdateImpact,
+    context::PaintContext,
+    layout::{Hooks, Render, RenderConfig, Through},
+};
 
-/// A pass-through proxy whose box carries a type-erased annotation.
+/// A wrapper whose box carries a type-erased annotation.
 ///
 /// It paints an annotated region around its child, sized to its own box;
 /// [`SceneVersion::find_annotation`](flui_layer::SceneVersion::find_annotation)
 /// finds the value at points inside it. Layout and hit testing are the
 /// child's. Without a child it annotates nothing.
-#[derive(Clone)]
+#[derive(Debug, RenderConfig)]
 pub struct RenderAnnotatedRegion {
+    #[affects(by = value_change)]
     value: AnnotationValue,
-    has_child: bool,
+}
+
+/// A value shared with the shown one is no change; any other repaints the region. The values
+/// themselves are the application's and are not compared here.
+fn value_change(shown: &AnnotationValue, next: &AnnotationValue) -> RenderUpdateImpact {
+    if shown.ptr_eq(next) {
+        RenderUpdateImpact::NONE
+    } else {
+        RenderUpdateImpact::PAINT
+    }
 }
 
 impl RenderAnnotatedRegion {
-    /// Annotates this box with `value`.
-    pub fn new<T: Any + Send + Sync + fmt::Debug>(value: Arc<T>) -> Self {
+    /// Annotates this box with `value`: an `Arc` of it, or the annotation of a region already
+    /// shown.
+    #[must_use]
+    pub fn new(value: impl Into<AnnotationValue>) -> Self {
         Self {
-            value: AnnotationValue::new(value),
-            has_child: false,
+            value: value.into(),
         }
     }
 
     /// The annotation, type-erased.
-    #[inline]
-    pub fn value(&self) -> &AnnotationValue {
+    #[must_use]
+    pub const fn value(&self) -> &AnnotationValue {
         &self.value
     }
-
-    /// Replaces the annotation. A value shared with the current one (the same
-    /// `Arc`) is no change; anything else repaints the region.
-    pub fn set_value<T: Any + Send + Sync + fmt::Debug>(
-        &mut self,
-        value: Arc<T>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let value = AnnotationValue::new(value);
-        if self.value.ptr_eq(&value) {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.value = value;
-        flui_rendering::RenderUpdateImpact::PAINT
-    }
 }
 
-impl fmt::Debug for RenderAnnotatedRegion {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RenderAnnotatedRegion")
-            .field("value", &self.value)
-            .field("has_child", &self.has_child)
-            .finish()
-    }
-}
-
-impl flui_foundation::inspect::Inspect for RenderAnnotatedRegion {
+impl Inspect for RenderAnnotatedRegion {
     fn kind(&self) -> &'static str {
         "RenderAnnotatedRegion"
     }
 
-    fn inspect(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+    fn inspect(&self, _out: &mut Fields<'_>) {}
 }
 
-impl RenderBox for RenderAnnotatedRegion {
-    type Arity = Single;
-    type ParentData = BoxParentData;
+impl Render for RenderAnnotatedRegion {
+    type Children = Through;
 
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    flui_rendering::forward_single_child_box_hit_test!();
-
-    // The region is a layer, so it needs compositing whenever it has a child
-    // to annotate.
-    fn always_needs_compositing(&self) -> bool {
-        self.has_child
-    }
-
-    fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        if ctx.child_count() == 0 {
-            return;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.paint(|shown, ctx| {
+        if ctx.child_count() > 0 {
+            ctx.with_annotated_region(
+                shown.node.value.clone(),
+                PaintContext::paint_children_in_order,
+            );
         }
-        ctx.with_annotated_region(self.value.clone(), |ctx| {
-            ctx.paint_child();
-        });
-    }
+    });
 }

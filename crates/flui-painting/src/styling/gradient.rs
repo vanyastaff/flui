@@ -1,5 +1,6 @@
-//! Gradient types for styling
+//! The gradients a style names: where a [`ColorRamp`] runs in the box it is painted over.
 
+use super::color_ramp::ColorRamp;
 use crate::paint::TileMode;
 use crate::{Alignment, styling::Color};
 
@@ -21,33 +22,57 @@ pub enum Gradient {
     Sweep(SweepGradient),
 }
 
+impl From<LinearGradient> for Gradient {
+    fn from(gradient: LinearGradient) -> Self {
+        Self::Linear(gradient)
+    }
+}
+
+impl From<RadialGradient> for Gradient {
+    fn from(gradient: RadialGradient) -> Self {
+        Self::Radial(gradient)
+    }
+}
+
+impl From<SweepGradient> for Gradient {
+    fn from(gradient: SweepGradient) -> Self {
+        Self::Sweep(gradient)
+    }
+}
+
 impl Gradient {
-    /// Returns the colors in this gradient.
+    /// The colours along this gradient.
     #[inline]
     #[must_use]
-    pub fn colors(&self) -> &[Color] {
+    pub fn ramp(&self) -> &ColorRamp {
         match self {
-            Gradient::Linear(g) => &g.colors,
-            Gradient::Radial(g) => &g.colors,
-            Gradient::Sweep(g) => &g.colors,
+            Gradient::Linear(LinearGradient { ramp, .. })
+            | Gradient::Radial(RadialGradient { ramp, .. })
+            | Gradient::Sweep(SweepGradient { ramp, .. }) => ramp,
         }
     }
 
-    /// Returns the color stops in this gradient, if any.
-    #[inline]
-    #[must_use]
-    pub fn stops(&self) -> Option<&[f64]> {
+    /// The colours along this gradient, to change them in place.
+    pub(crate) fn ramp_mut(&mut self) -> &mut ColorRamp {
         match self {
-            Gradient::Linear(g) => g.stops.as_deref(),
-            Gradient::Radial(g) => g.stops.as_deref(),
-            Gradient::Sweep(g) => g.stops.as_deref(),
+            Gradient::Linear(LinearGradient { ramp, .. })
+            | Gradient::Radial(RadialGradient { ramp, .. })
+            | Gradient::Sweep(SweepGradient { ramp, .. }) => ramp,
         }
+    }
+
+    /// This gradient with every stop in `color`.
+    pub(crate) fn in_one_color(&self, color: Color) -> Self {
+        let mut gradient = self.clone();
+        let ramp = gradient.ramp_mut();
+        *ramp = ramp.map_colors(|_| color);
+        gradient
     }
 
     /// Linearly interpolate between two gradients.
     ///
-    /// Returns `None` if the gradients are of different kinds, or either
-    /// side cannot be sampled (see [`LinearGradient::lerp`]).
+    /// Returns `None` if the gradients are of different kinds, or their geometry does not
+    /// interpolate (see [`LinearGradient::lerp`]).
     #[inline]
     pub fn lerp(a: &Self, b: &Self, t: f64) -> Option<Self> {
         match (a, b) {
@@ -67,6 +92,21 @@ impl Gradient {
 
 /// A gradient that transitions colors along a line between two alignment
 /// points.
+///
+/// ```
+/// use flui_painting::{
+///     paint::TileMode,
+///     styling::{Color, ColorRamp, GradientColorSpace, LinearGradient},
+/// };
+///
+/// // Red to blue, left to right.
+/// let fade = LinearGradient::horizontal([Color::RED, Color::BLUE]);
+/// // A band of white a tenth of the way down, blended as a design tool does, again and again.
+/// let ramp = ColorRamp::from([(0.0, Color::RED), (0.1, Color::WHITE), (1.0, Color::BLUE)]);
+/// let bands = LinearGradient::vertical(ramp.in_color_space(GradientColorSpace::Srgb))
+///     .tile_mode(TileMode::Repeat);
+/// # let _ = (fade, bands);
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinearGradient {
@@ -76,14 +116,8 @@ pub struct LinearGradient {
     /// The offset at which the gradient ends.
     pub end: Alignment,
 
-    /// The colors the gradient should obtain at each of the stops.
-    pub colors: Vec<Color>,
-
-    /// A list of values from 0.0 to 1.0 that denote fractions along the
-    /// gradient.
-    ///
-    /// If None, the colors are evenly spaced.
-    pub stops: Option<Vec<f64>>,
+    /// The colours from [`Self::begin`] to [`Self::end`].
+    pub ramp: ColorRamp,
 
     /// How this gradient should tile the plane beyond the region defined by
     /// begin and end.
@@ -91,112 +125,53 @@ pub struct LinearGradient {
 }
 
 impl LinearGradient {
-    /// Creates a linear gradient.
+    /// Creates a linear gradient from `begin` to `end`, whose end colours go on beyond them.
     #[inline]
     #[must_use]
-    pub fn new(
-        begin: Alignment,
-        end: Alignment,
-        colors: Vec<Color>,
-        stops: Option<Vec<f64>>,
-        tile_mode: TileMode,
-    ) -> Self {
+    pub fn new(begin: Alignment, end: Alignment, ramp: impl Into<ColorRamp>) -> Self {
         Self {
             begin,
             end,
-            colors,
-            stops,
-            tile_mode,
+            ramp: ramp.into(),
+            tile_mode: TileMode::Clamp,
         }
     }
 
-    /// Creates a simple linear gradient from left to right.
+    /// Creates a linear gradient from left to right.
     #[inline]
     #[must_use]
-    pub fn horizontal(colors: Vec<Color>) -> Self {
-        Self::new(
-            Alignment::CENTER_LEFT,
-            Alignment::CENTER_RIGHT,
-            colors,
-            None,
-            TileMode::Clamp,
-        )
+    pub fn horizontal(ramp: impl Into<ColorRamp>) -> Self {
+        Self::new(Alignment::CENTER_LEFT, Alignment::CENTER_RIGHT, ramp)
     }
 
-    /// Creates a simple linear gradient from top to bottom.
+    /// Creates a linear gradient from top to bottom.
     #[inline]
     #[must_use]
-    pub fn vertical(colors: Vec<Color>) -> Self {
-        Self::new(
-            Alignment::TOP_CENTER,
-            Alignment::BOTTOM_CENTER,
-            colors,
-            None,
-            TileMode::Clamp,
-        )
+    pub fn vertical(ramp: impl Into<ColorRamp>) -> Self {
+        Self::new(Alignment::TOP_CENTER, Alignment::BOTTOM_CENTER, ramp)
     }
 
-    /// Creates a simple two-color linear gradient.
-    ///
-    /// A common pattern for basic gradients. Transitions from `start_color` to
-    /// `end_color` along the specified alignment axis.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use flui_painting::Alignment;
-    /// use flui_painting::styling::{Color, LinearGradient};
-    ///
-    /// // Simple fade from red to blue, left to right
-    /// let gradient = LinearGradient::simple(
-    ///     Color::RED,
-    ///     Color::BLUE,
-    ///     Alignment::CENTER_LEFT,
-    ///     Alignment::CENTER_RIGHT,
-    /// );
-    /// ```
+    /// Creates a linear gradient from top-left to bottom-right.
     #[inline]
     #[must_use]
-    pub fn simple(start_color: Color, end_color: Color, begin: Alignment, end: Alignment) -> Self {
-        Self::new(
-            begin,
-            end,
-            vec![start_color, end_color],
-            None,
-            TileMode::Clamp,
-        )
+    pub fn diagonal(ramp: impl Into<ColorRamp>) -> Self {
+        Self::new(Alignment::TOP_LEFT, Alignment::BOTTOM_RIGHT, ramp)
     }
 
-    /// Creates a diagonal linear gradient from top-left to bottom-right.
-    ///
-    /// Common pattern for modern UI designs.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use flui_painting::styling::{Color, LinearGradient};
-    ///
-    /// let gradient = LinearGradient::diagonal(vec![Color::RED, Color::YELLOW, Color::BLUE]);
-    /// ```
+    /// This gradient tiled by `tile_mode` beyond its ends.
     #[inline]
     #[must_use]
-    pub fn diagonal(colors: Vec<Color>) -> Self {
-        Self::new(
-            Alignment::TOP_LEFT,
-            Alignment::BOTTOM_RIGHT,
-            colors,
-            None,
-            TileMode::Clamp,
-        )
+    pub fn tile_mode(mut self, tile_mode: TileMode) -> Self {
+        self.tile_mode = tile_mode;
+        self
     }
 
     /// Linearly interpolate between two linear gradients: the result has a
     /// stop wherever either side has one, each coloured by lerping the two
     /// gradients sampled there, so gradients with different colour counts or stops interpolate.
+    /// It blends and tiles as `a` does up to the middle and as `b` does from there.
     ///
-    /// Returns `None` if either side has no colours, explicit stops do not
-    /// match its colours one for one, stops are outside `0..=1` or descending, or
-    /// geometry or `t` is non-finite, or extrapolated geometry overflows.
+    /// Returns `None` if geometry or `t` is non-finite, or extrapolated geometry overflows.
     /// Geometry extrapolates outside `0..=1`; colors saturate at the endpoints.
     /// Repeated stops preserve a hard transition.
     #[inline]
@@ -207,8 +182,6 @@ impl LinearGradient {
             || !valid_alignment(a.end)
             || !valid_alignment(b.begin)
             || !valid_alignment(b.end)
-            || !valid_stops(&a.colors, a.stops.as_deref())
-            || !valid_stops(&b.colors, b.stops.as_deref())
         {
             return None;
         }
@@ -221,26 +194,24 @@ impl LinearGradient {
         {
             return None;
         }
-        // Preserve the representation of valid equal gradients.
-        if a == b {
-            return Some(a.clone());
-        }
-        let (colors, stops) = interpolate_colors_and_stops(
-            (&a.colors, a.stops.as_deref()),
-            (&b.colors, b.stops.as_deref()),
-            t,
-        )?;
         Some(Self {
             begin,
             end,
-            colors,
-            stops: Some(stops),
+            ramp: ColorRamp::lerp(&a.ramp, &b.ramp, t),
             tile_mode: if t < 0.5 { a.tile_mode } else { b.tile_mode },
         })
     }
 }
 
 /// A gradient that radiates outward from a center point.
+///
+/// ```
+/// use flui_painting::styling::{Color, RadialGradient};
+///
+/// // White in the middle to black at the nearest edges.
+/// let vignette = RadialGradient::centered(0.5, [Color::WHITE, Color::BLACK]);
+/// # let _ = vignette;
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RadialGradient {
@@ -251,12 +222,8 @@ pub struct RadialGradient {
     /// paint box.
     pub radius: f64,
 
-    /// The colors the gradient should obtain at each of the stops.
-    pub colors: Vec<Color>,
-
-    /// A list of values from 0.0 to 1.0 that denote fractions along the
-    /// gradient.
-    pub stops: Option<Vec<f64>>,
+    /// The colours from the focal circle, or the center, out to [`Self::radius`].
+    pub ramp: ColorRamp,
 
     /// How this gradient should tile the plane beyond the region defined by
     /// center and radius.
@@ -274,71 +241,53 @@ pub struct RadialGradient {
 }
 
 impl RadialGradient {
-    /// Creates a radial gradient.
+    /// Creates a radial gradient around `center`, whose last colour goes on beyond `radius`.
     #[inline]
     #[must_use]
-    pub fn new(
-        center: Alignment,
-        radius: f64,
-        colors: Vec<Color>,
-        stops: Option<Vec<f64>>,
-        tile_mode: TileMode,
-        focal: Option<Alignment>,
-        focal_radius: Option<f64>,
-    ) -> Self {
+    pub fn new(center: Alignment, radius: f64, ramp: impl Into<ColorRamp>) -> Self {
         Self {
             center,
             radius,
-            colors,
-            stops,
-            tile_mode,
-            focal,
-            focal_radius,
+            ramp: ramp.into(),
+            tile_mode: TileMode::Clamp,
+            focal: None,
+            focal_radius: None,
         }
     }
 
-    /// Creates a simple radial gradient centered in the box.
+    /// Creates a radial gradient around the middle of the box. A radius of 0.5 reaches the
+    /// nearest edges.
     #[inline]
     #[must_use]
-    pub fn centered(radius: f64, colors: Vec<Color>) -> Self {
-        Self::new(
-            Alignment::CENTER,
-            radius,
-            colors,
-            None,
-            TileMode::Clamp,
-            None,
-            None,
-        )
+    pub fn centered(radius: f64, ramp: impl Into<ColorRamp>) -> Self {
+        Self::new(Alignment::CENTER, radius, ramp)
     }
 
-    /// Creates a circular radial gradient that fills the entire box.
-    ///
-    /// Uses radius of 0.5, which ensures the gradient reaches from center to
-    /// edges. Common pattern for spotlight effects, vignettes, and circular
-    /// buttons.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use flui_painting::styling::{Color, RadialGradient};
-    ///
-    /// // White center fading to black edges
-    /// let gradient = RadialGradient::circular(vec![Color::WHITE, Color::BLACK]);
-    /// ```
+    /// This gradient tiled by `tile_mode` beyond its circles.
     #[inline]
     #[must_use]
-    pub fn circular(colors: Vec<Color>) -> Self {
-        Self::new(
-            Alignment::CENTER,
-            0.5,
-            colors,
-            None,
-            TileMode::Clamp,
-            None,
-            None,
-        )
+    pub fn tile_mode(mut self, tile_mode: TileMode) -> Self {
+        self.tile_mode = tile_mode;
+        self
     }
+
+    /// This gradient running out from `focal` in place of its center.
+    #[inline]
+    #[must_use]
+    pub fn focal(mut self, focal: Alignment) -> Self {
+        self.focal = Some(focal);
+        self
+    }
+
+    /// This gradient running out from a circle of `radius`, a fraction of the box's shortest
+    /// side, in place of a point.
+    #[inline]
+    #[must_use]
+    pub fn focal_radius(mut self, radius: f64) -> Self {
+        self.focal_radius = Some(radius);
+        self
+    }
+
     /// Linearly interpolate between two radial gradients. Colours and stops
     /// combine as in [`LinearGradient::lerp`], the radii never go below
     /// zero, and a missing focal radius counts as `0.0`.
@@ -362,8 +311,6 @@ impl RadialGradient {
             || b.focal.is_some_and(|focal| !valid_alignment(focal))
             || a.focal_radius.is_some_and(|radius| !valid_radius(radius))
             || b.focal_radius.is_some_and(|radius| !valid_radius(radius))
-            || !valid_stops(&a.colors, a.stops.as_deref())
-            || !valid_stops(&b.colors, b.stops.as_deref())
         {
             return None;
         }
@@ -407,20 +354,10 @@ impl RadialGradient {
         {
             return None;
         }
-        // Equal gradients preserve their representation after validating geometry.
-        if a == b {
-            return Some(a.clone());
-        }
-        let (colors, stops) = interpolate_colors_and_stops(
-            (&a.colors, a.stops.as_deref()),
-            (&b.colors, b.stops.as_deref()),
-            t,
-        )?;
         Some(Self {
             center,
             radius,
-            colors,
-            stops: Some(stops),
+            ramp: ColorRamp::lerp(&a.ramp, &b.ramp, t),
             tile_mode: if t < 0.5 { a.tile_mode } else { b.tile_mode },
             focal,
             focal_radius,
@@ -435,12 +372,8 @@ pub struct SweepGradient {
     /// The center of the gradient.
     pub center: Alignment,
 
-    /// The colors the gradient should obtain at each of the stops.
-    pub colors: Vec<Color>,
-
-    /// A list of values from 0.0 to 1.0 that denote fractions along the
-    /// gradient.
-    pub stops: Option<Vec<f64>>,
+    /// The colours from [`Self::start_angle`] to [`Self::end_angle`].
+    pub ramp: ColorRamp,
 
     /// How this gradient should tile the plane beyond the region.
     pub tile_mode: TileMode,
@@ -453,40 +386,41 @@ pub struct SweepGradient {
 }
 
 impl SweepGradient {
-    /// Creates a sweep gradient.
+    /// Creates a sweep gradient of one turn around `center`, clockwise from its right.
     #[inline]
     #[must_use]
-    pub fn new(
-        center: Alignment,
-        colors: Vec<Color>,
-        stops: Option<Vec<f64>>,
-        tile_mode: TileMode,
-        start_angle: f64,
-        end_angle: f64,
-    ) -> Self {
+    pub fn new(center: Alignment, ramp: impl Into<ColorRamp>) -> Self {
         Self {
             center,
-            colors,
-            stops,
-            tile_mode,
-            start_angle,
-            end_angle,
+            ramp: ramp.into(),
+            tile_mode: TileMode::Clamp,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU,
         }
     }
 
-    /// Creates a simple sweep gradient centered in the box that goes full
-    /// circle.
+    /// Creates a sweep gradient of one turn around the middle of the box.
     #[inline]
     #[must_use]
-    pub fn centered(colors: Vec<Color>) -> Self {
-        Self::new(
-            Alignment::CENTER,
-            colors,
-            None,
-            TileMode::Clamp,
-            0.0,
-            std::f64::consts::TAU,
-        )
+    pub fn centered(ramp: impl Into<ColorRamp>) -> Self {
+        Self::new(Alignment::CENTER, ramp)
+    }
+
+    /// This gradient from `start` to `end`, in radians clockwise from the right.
+    #[inline]
+    #[must_use]
+    pub fn angles(mut self, start: f64, end: f64) -> Self {
+        self.start_angle = start;
+        self.end_angle = end;
+        self
+    }
+
+    /// This gradient tiled by `tile_mode` beyond its angles.
+    #[inline]
+    #[must_use]
+    pub fn tile_mode(mut self, tile_mode: TileMode) -> Self {
+        self.tile_mode = tile_mode;
+        self
     }
 
     /// Linearly interpolate between two sweep gradients. Colours and stops
@@ -507,20 +441,14 @@ impl SweepGradient {
             || !b.start_angle.is_finite()
             || !a.end_angle.is_finite()
             || !b.end_angle.is_finite()
-            || !valid_stops(&a.colors, a.stops.as_deref())
-            || !valid_stops(&b.colors, b.stops.as_deref())
         {
             return None;
         }
         let center = lerp_alignment(a.center, b.center, t)?;
         let start_angle = lerp_finite(a.start_angle, b.start_angle, t)?;
         let end_angle = lerp_finite(a.end_angle, b.end_angle, t)?;
-        // The renderer reduces the phase before narrowing; absolute angles
-        // can exceed f32 while their signed span remains representable.
         let span = end_angle - start_angle;
-        let phase = start_angle.rem_euclid(std::f64::consts::TAU);
-        let packed_end = (phase + span) as f32;
-        let packed_span = packed_end - phase as f32;
+        let packed_span = packed_sweep_span(start_angle, end_angle)?;
         // A box dimension can round up from just above half the smallest f32
         // subnormal. Refuse centers impossible even at that scale; smaller
         // boxes can otherwise represent centers beyond the unit-box f32 range.
@@ -528,21 +456,16 @@ impl SweepGradient {
         // Extrapolation must not amplify packing error into a changed angular
         // scale. Bounded interpolation and unchanged gradients retain the
         // renderer's existing small-span representation.
-        if !span.is_finite()
-            || distorted_span(
-                a.start_angle,
-                a.end_angle,
-                b.start_angle,
-                b.end_angle,
-                span,
-                t,
-            )
-            || !packed_end.is_finite()
-            || !packed_span.is_finite()
-            || ![center.x, center.y]
-                .into_iter()
-                .all(|value| ((value * 0.5 * minimum_dimension) as f32).is_finite())
-            || (span != 0.0 && packed_span == 0.0)
+        if distorted_span(
+            a.start_angle,
+            a.end_angle,
+            b.start_angle,
+            b.end_angle,
+            span,
+            t,
+        ) || ![center.x, center.y]
+            .into_iter()
+            .all(|value| ((value * 0.5 * minimum_dimension) as f32).is_finite())
             || (!(0.0..=1.0).contains(&t)
                 && (a.start_angle != b.start_angle || a.end_angle != b.end_angle)
                 && (f64::from(packed_span) - span).abs()
@@ -550,19 +473,9 @@ impl SweepGradient {
         {
             return None;
         }
-        // Preserve the representation of valid equal gradients.
-        if a == b {
-            return Some(a.clone());
-        }
-        let (colors, stops) = interpolate_colors_and_stops(
-            (&a.colors, a.stops.as_deref()),
-            (&b.colors, b.stops.as_deref()),
-            t,
-        )?;
         Some(Self {
             center,
-            colors,
-            stops: Some(stops),
+            ramp: ColorRamp::lerp(&a.ramp, &b.ramp, t),
             tile_mode: if t < 0.5 { a.tile_mode } else { b.tile_mode },
             start_angle,
             end_angle,
@@ -693,6 +606,24 @@ fn valid_circles(positions: [f64; 4], radius: f64, focal_radius: f64, bounds: [f
     })
 }
 
+/// The signed span of a sweep from `start` to `end` as the renderer packs it. It takes the
+/// whole turns out of the start before narrowing: absolute angles can exceed `f32` while
+/// their span remains representable. `None` for angles it refuses: one that is not finite,
+/// and a span `f32` cannot hold or loses to rounding.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "narrowing checks the renderer's angle representation"
+)]
+fn packed_sweep_span(start: f64, end: f64) -> Option<f32> {
+    let span = end - start;
+    let phase = start.rem_euclid(std::f64::consts::TAU);
+    let packed_end = (phase + span) as f32;
+    let packed_span = packed_end - phase as f32;
+    let representable =
+        span.is_finite() && packed_span.is_finite() && (span == 0.0 || packed_span != 0.0);
+    (start.is_finite() && end.is_finite() && representable).then_some(packed_span)
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "validate bounds-local renderer packing"
@@ -722,9 +653,14 @@ pub(crate) fn valid_bounds(
                 [bounds.width(), bounds.height()],
             )
         }
-        Gradient::Sweep(sweep) => local(sweep.center).into_iter().all(|value| {
-            value.is_finite() && (value as f32).is_finite() && (value == 0.0 || value as f32 != 0.0)
-        }),
+        Gradient::Sweep(sweep) => {
+            packed_sweep_span(sweep.start_angle, sweep.end_angle).is_some()
+                && local(sweep.center).into_iter().all(|value| {
+                    value.is_finite()
+                        && (value as f32).is_finite()
+                        && (value == 0.0 || value as f32 != 0.0)
+                })
+        }
     }
 }
 
@@ -812,126 +748,4 @@ fn lerp_finite(a: f64, b: f64, t: f64) -> Option<f64> {
         }
     };
     value.is_finite().then_some(value)
-}
-
-fn valid_stops(colors: &[Color], stops: Option<&[f64]>) -> bool {
-    !colors.is_empty()
-        && stops.is_none_or(|stops| {
-            stops.len() == colors.len()
-                && stops.iter().all(|stop| (0.0..=1.0).contains(stop))
-                && stops.windows(2).all(|pair| pair[0] <= pair[1])
-        })
-}
-
-/// The explicit stops, or the colours
-/// spread evenly from 0 to 1. `None` for stops that do not pair one for
-/// one with the colours, or no colours at all.
-fn implied_stops(colors: &[Color], stops: Option<&[f64]>) -> Option<Vec<f64>> {
-    if !valid_stops(colors, stops) {
-        return None;
-    }
-    match stops {
-        Some(stops) => Some(stops.to_vec()),
-        None if colors.len() == 1 => Some(vec![0.0]),
-        None => {
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "a colour count is far below 2^53"
-            )]
-            let separation = 1.0 / (colors.len() - 1) as f64;
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "an index below the colour count is far below 2^53"
-            )]
-            Some((0..colors.len()).map(|i| i as f64 * separation).collect())
-        }
-    }
-}
-
-/// The colour at `t` along `colors` placed at
-/// `stops`, holding the end colours beyond the first and last stop.
-fn sample(colors: &[Color], stops: &[f64], t: f64, before: bool) -> Color {
-    let index = stops.partition_point(|&stop| if before { stop < t } else { stop <= t });
-    if index == 0 {
-        return colors[0];
-    }
-    if index == stops.len() {
-        return colors[colors.len() - 1];
-    }
-    Color::lerp(
-        colors[index - 1],
-        colors[index],
-        (t - stops[index - 1]) / (stops[index] - stops[index - 1]),
-    )
-}
-
-/// A stop wherever either gradient
-/// has one, coloured by lerping both gradients sampled there.
-fn interpolate_colors_and_stops(
-    (a_colors, a_stops): (&[Color], Option<&[f64]>),
-    (b_colors, b_stops): (&[Color], Option<&[f64]>),
-    t: f64,
-) -> Option<(Vec<Color>, Vec<f64>)> {
-    let a_stops = implied_stops(a_colors, a_stops)?;
-    let b_stops = implied_stops(b_colors, b_stops)?;
-    let mut stops: Vec<f64> = a_stops.iter().chain(&b_stops).copied().collect();
-    stops.sort_by(f64::total_cmp);
-    stops.dedup();
-    let mut colors = Vec::with_capacity(stops.len());
-    let mut merged_stops = Vec::with_capacity(stops.len());
-    for stop in stops {
-        let repeated = |stops: &[f64]| {
-            stops.partition_point(|&s| s <= stop) - stops.partition_point(|&s| s < stop) > 1
-        };
-        if repeated(&a_stops) || repeated(&b_stops) {
-            merged_stops.push(stop);
-            colors.push(Color::lerp(
-                sample(a_colors, &a_stops, stop, true),
-                sample(b_colors, &b_stops, stop, true),
-                t,
-            ));
-        }
-        merged_stops.push(stop);
-        colors.push(Color::lerp(
-            sample(a_colors, &a_stops, stop, false),
-            sample(b_colors, &b_stops, stop, false),
-            t,
-        ));
-    }
-    Some((colors, merged_stops))
-}
-
-/// Base trait for gradient transformations.
-pub trait GradientTransform: std::fmt::Debug {
-    /// Transform the gradient according to this transformation.
-    ///
-    /// Returns a transformation matrix that should be applied to the gradient.
-    fn transform(&self) -> [[f64; 3]; 3];
-}
-
-/// A gradient transform that rotates the gradient by a fixed angle.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct GradientRotation {
-    /// The angle in radians to rotate the gradient.
-    pub radians: f64,
-}
-
-impl GradientRotation {
-    /// Creates a new gradient rotation.
-    #[inline]
-    #[must_use]
-    pub const fn new(radians: f64) -> Self {
-        Self { radians }
-    }
-}
-
-impl GradientTransform for GradientRotation {
-    #[inline]
-    fn transform(&self) -> [[f64; 3]; 3] {
-        let cos = self.radians.cos();
-        let sin = self.radians.sin();
-
-        [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]]
-    }
 }

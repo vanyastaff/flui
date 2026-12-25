@@ -174,9 +174,15 @@ mod epoch;
 // The frame-identity group (address/epoch/surface_generation) bundled for
 // the raster boundary — see the module doc for why it exists as its own
 // builder-constructed type instead of positional constructor arguments.
+mod debug_overlays;
+// Syncing files and names to the disk, with Apple's refusal on network shares handled once.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod durable;
 mod frame_stamp;
+mod gpu_fault;
 mod gpu_frame_time;
 mod raster_counters;
+mod raster_phases;
 // A slot's typed generation, and the one generation bookkeeping (`GenSlots`)
 // under every packed generational key: fresh and recycled mints, the
 // release's peek (before user code) and commit (after the release's own
@@ -184,9 +190,12 @@ mod raster_counters;
 pub mod generation;
 // Geometry values: points, offsets, sizes, rectangles, insets, radii, matrices (ADR-0098).
 pub mod geometry;
+pub mod half_float;
 mod id;
 mod key;
 pub mod memory;
+// What an application asks of a window's presentation and what it was granted (ADR-0462).
+mod present;
 mod text;
 // Input sequence identity and its owner-local mint (ADR-0207 §4)
 mod sequence;
@@ -225,6 +234,9 @@ pub mod read_scope;
 // The lock for state two threads share (ADR-0323 §5).
 pub mod sync;
 
+// The code of an application that ran, in order, for the development agent (ADR-0496).
+pub mod trail;
+
 // Typed self-description of the trees (ADR-0242); replaces `debug`'s string properties.
 pub mod inspect;
 
@@ -246,8 +258,10 @@ pub use child_slot::IndexedSlot;
 pub use claim::{ClaimHandle, ClaimOutcome, ClaimSlot, claim_slot};
 pub use clock::{ManualClock, MonotonicClock, SystemClock, event_epoch};
 pub use creation_site::CreationSite;
+pub use debug_overlays::DebugOverlays;
 pub use epoch::{FrameEpoch, SurfaceGeneration};
 pub use frame_stamp::FrameStamp;
+pub use gpu_fault::GpuFault;
 pub use gpu_frame_time::GpuFrameTime;
 pub use id::{
     DataTransferId, ElementId, GenId, Id, Identifier, LayerId, Marker, PresentationAddress,
@@ -258,7 +272,11 @@ pub use notifier::{
     ChangeNotifier, Hosted, Listenable, ListenerCallback, ListenerObserver, NotificationCallback,
     Notifier, NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
 };
-pub use raster_counters::{GpuWork, RasterCounters};
+pub use present::{FrameLatency, PresentGrant, PresentedMode, SwapMode};
+pub use raster_counters::{
+    EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,
+};
+pub use raster_phases::{PhaseTime, RasterPhases};
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId,
@@ -266,7 +284,8 @@ pub use sequence::{
 };
 pub use slot_table::{SlotIndex, SlotKey, SlotSet};
 pub use text::{
-    TextDirection, TextScaleProfile, TextSize, TextSizeError, TextSizeRequest, TextSizingIntent,
+    TextDirection, TextEdit, TextScaleProfile, TextSize, TextSizeError, TextSizeRequest,
+    TextSizingIntent,
 };
 pub use ticket::{Ticket, TicketSource};
 pub use tree_error::{PathEntry, TREE_CONTEXT_DEPTH, TreeContext, TreeError};

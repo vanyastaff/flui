@@ -24,6 +24,7 @@ mod cli_agent;
 mod cli_analyze;
 #[path = "cli_build.rs"]
 mod cli_build;
+mod cli_build_pgo;
 #[path = "cli_completions.rs"]
 mod cli_completions;
 #[path = "cli_create.rs"]
@@ -32,10 +33,23 @@ mod cli_create;
 mod cli_devices;
 #[path = "cli_doctor.rs"]
 mod cli_doctor;
+#[path = "cli_drive.rs"]
+mod cli_drive;
+mod cli_drive_explore;
+mod cli_drive_session;
+mod cli_drive_trace;
+mod cli_drive_trace_show;
 #[path = "cli_errors.rs"]
 mod cli_errors;
+mod cli_inspect;
 #[path = "cli_live_agent.rs"]
 mod cli_live_agent;
+#[path = "cli_live_device.rs"]
+mod cli_live_device;
+#[path = "cli_live_package.rs"]
+mod cli_live_package;
+#[path = "cli_live_talkback.rs"]
+mod cli_live_talkback;
 #[path = "cli_perf.rs"]
 mod cli_perf;
 #[path = "cli_platform.rs"]
@@ -48,6 +62,13 @@ mod cli_run;
 mod cli_skills;
 #[path = "cli_test.rs"]
 mod cli_test;
+#[path = "cli_test_coverage.rs"]
+mod cli_test_coverage;
+#[path = "cli_test_processes.rs"]
+mod cli_test_processes;
+#[path = "cli_test_watch.rs"]
+mod cli_test_watch;
+mod peer;
 mod platform_floor;
 
 #[path = "../src/test_cases.rs"]

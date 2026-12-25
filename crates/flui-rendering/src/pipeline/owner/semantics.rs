@@ -1,50 +1,37 @@
 //! Semantics phase implementation: the body of `FramePass<Semantics>::run_semantics`.
 //!
-//! # Assembly is mark-scoped, with a full rebuild as the fallback
+//! # One walk from the root, around what it can keep
 //!
-//! A pass re-assembles only the subtrees that can observe the frame's
-//! semantics marks, grafting each re-assembled subtree into the persistent
-//! semantics arena under its **anchor** — the nearest unmarked ancestor
-//! that formed a semantics node last pass. Anything the graft preconditions
-//! cannot prove falls back to the classic whole-tree rebuild (flui-semantics ARCHITECTURE.md, semantics assembly),
-//! so the fallback path IS the previous behavior and correctness never
-//! depends on the graft being possible.
+//! A pass assembles the semantics tree by a walk from the root render object. Under a node with
+//! several children it asks [`KeptSubtrees`] for each child first: where nothing inside the child
+//! was marked and everything its semantics take from above is as it was, but for where it stands,
+//! its semantics nodes stay in the arena and the walk does not enter it (ADR-0483). So a pass
+//! describes the marked render nodes, all above them, and the subtrees a clip now cuts otherwise.
 //!
-//! ## Why the anchor is the re-assembly unit
+//! ## Merging decides what can be kept
 //!
-//! A marked render object's semantics cannot be re-assembled in isolation:
-//! merge/exclude folding means its configuration may be absorbed into an
-//! ancestor's formed node, and a pending fragment can flip a *sibling*
-//! into forming a node of its own (`mark_configuration_conflicts`). But
-//! that influence travels exactly as far as the nearest ancestor that
-//! FORMS a node — a formed node absorbs every pending fragment below it,
-//! and its own forming decision depends only on its config and inherited
-//! context, not on its descendants. So re-assembling the anchor's whole
-//! render subtree reproduces everything the mark could have influenced,
-//! and nothing above the anchor can change — provided the anchor itself
-//! and every ancestor above it are unmarked, which the anchor selection
-//! and the containment dedupe guarantee together (a marked ancestor's own
-//! anchor sits above it and covers this one).
+//! A render object's semantics may be absorbed by a node above it, and a fragment that has no node
+//! of its own can make a *sibling* form one (`mark_configuration_conflicts`). That influence ends
+//! at the nearest ancestor that forms a node, which absorbs every pending fragment below it. So a
+//! subtree is kept only when everything it hands up has formed.
 //!
-//! ## What "fresh" means under mark-scoping
+//! ## A node's coordinates
 //!
-//! Geometry and configuration outside the grafted subtrees keep their
-//! last-published values. This makes semantics freshness strictly
-//! mark-driven, where a full rebuild would refresh every node's geometry
-//! as a side effect of ANY mark, an accident no contract promises.
+//! The walk computes window coordinates. Committing puts each node into a space of its own
+//! ([`placing`]), so that content which moved whole changes one node above it and not itself.
 
-use flui_foundation::arena::{FrameArena, FrameVec};
+use flui_foundation::arena::{FrameArena, FrameBox, FrameVec};
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::{RenderId, TextDirection};
-use flui_semantics::{
-    SemanticsConfiguration, SemanticsNode, SemanticsOwner, SemanticsRegions, SemanticsTree,
-};
-use rustc_hash::{FxHashMap, FxHashSet};
+use flui_semantics::{SemanticsConfiguration, SemanticsRegions, SemanticsTree};
+use rustc_hash::FxHashMap;
+use std::rc::Rc;
 
 use crate::{
     error::SemanticsError,
     pipeline::scheduler::PhaseKind,
     storage::{RenderNode, RenderTree},
+    traits::SemanticsClip,
 };
 
 use super::{PipelineOwner, subtree_arena::ensure_stack};
@@ -53,41 +40,28 @@ use super::{PipelineOwner, subtree_arena::ensure_stack};
 mod assembly_record;
 mod clips;
 mod collections;
-mod graft;
+#[cfg(any(test, feature = "testing"))]
+mod full_walk_check;
+mod kept;
+mod marks;
+mod placing;
 mod regions;
+mod text_runs;
 
 #[cfg(any(test, feature = "testing"))]
-pub use assembly_record::{SemanticsAssembly, SemanticsAssemblyKind};
-use clips::{ClippedRect, SemanticsClips, child_clips_of, visits_child_for_semantics};
+pub use assembly_record::SemanticsAssembly;
+use clips::{
+    ClippedRect, Reach, SemanticsClips, child_clips_of, is_inside, is_nothing,
+    visits_child_for_semantics,
+};
 use collections::reconcile_collections;
 #[cfg(any(test, feature = "testing"))]
-use graft::check_placement_against_rebuild;
-use graft::{
-    apply_graft, clear_graft_anchors, placement_anchors, placement_keeps_order, plan_graft_pass,
-};
+use full_walk_check::check_against_a_full_walk;
+use kept::{ChildPlace, KeptNode, KeptSubtrees, SubtreeRecord, Surroundings};
+use marks::{InPlace, MarkedChildren, MarkedPaths, walk_marked_children};
+use placing::{Placement, place, replace_tree};
 pub(super) use regions::RegionIdentities;
 use regions::{AssemblyCallbacks, AssemblyRegions, RegionPlacement, RegionSource, SemanticsSource};
-
-// Render nodes visited by fragment assembly since the last reset — the
-// oracle for "a local change re-assembles only the affected subtree".
-#[cfg(test)]
-thread_local! {
-    #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
-    static ASSEMBLY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Render nodes visited by fragment assembly since the last
-/// [`reset_assembly_visits`].
-#[cfg(test)]
-pub(crate) fn assembly_visits() -> usize {
-    ASSEMBLY_VISITS.with(std::cell::Cell::get)
-}
-
-/// Resets the assembly visit counter.
-#[cfg(test)]
-pub(crate) fn reset_assembly_visits() {
-    ASSEMBLY_VISITS.with(|counter| counter.set(0));
-}
 
 // ============================================================================
 // Semantics phase: run_semantics
@@ -99,10 +73,6 @@ impl PipelineOwner {
     /// This is phase 4 of the rendering pipeline. During semantics:
     /// - Accessibility information is gathered
     /// - Semantics tree is updated
-    ///
-    /// Nodes are sorted by depth (shallow first) for top-down traversal.
-    /// The geometries of children depend on ancestors' transforms and clips,
-    /// so parents must be processed first.
     pub(super) fn flush_semantics(&mut self) -> crate::error::RenderResult<()> {
         if !self.semantics_enabled() {
             return Ok(());
@@ -128,6 +98,7 @@ impl PipelineOwner {
         })) {
             Ok(result) => result,
             Err(payload) => {
+                self.semantics_regions.kept.clear();
                 let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
                 std::panic::resume_unwind(payload)
             }
@@ -146,32 +117,22 @@ impl PipelineOwner {
             self.last_semantics_assembly = None;
         }
         let mut callbacks = AssemblyCallbacks::default();
-        // The rebuild check's own retained handlers, retired with the pass's.
+        // The full-walk check's own retained handlers, retired with the pass's.
         #[cfg_attr(
             not(any(test, feature = "testing")),
-            expect(unused_mut, reason = "only the testing build runs the rebuild check")
+            expect(unused_mut, reason = "only the testing build runs the full-walk check")
         )]
         let mut check_callbacks: Option<AssemblyCallbacks> = None;
 
-        // Sort shallow-first. Roots dispatch before their descendants so a parent's config is
-        // assembled before children fold into it.
-        self.scheduler.sort_semantics_shallow_first();
-
-        // The pass's id lists live between passes, so a frame reuses them.
-        let mut marked = std::mem::take(&mut self.semantics_regions.marked);
-        marked.clear();
-        marked.extend(
+        let render_tree = &self.render_tree;
+        let marked = || {
             self.scheduler
                 .nodes_needing_semantics()
                 .iter()
-                .map(|d| d.id)
-                .filter(|&id| self.render_tree.contains(id)),
-        );
-        let mut placed = std::mem::take(&mut self.semantics_regions.placed);
-        placed.clear();
-        let mut graft_scratch = std::mem::take(&mut self.semantics_regions.graft_scratch);
-        let pending_count = marked.len();
-        let moved_count = self.scheduler.nodes_needing_semantics_geometry().len();
+                .map(|dirty| dirty.id)
+                .filter(|&id| render_tree.contains(id))
+        };
+        let pending_count = marked().count();
 
         let tree_is_empty = self
             .semantics_owner
@@ -179,185 +140,106 @@ impl PipelineOwner {
             .is_some_and(|owner| owner.tree().is_empty());
         // A tree whose root render object left assembles afresh, which empties it.
         // The flag is cleared once the pass completes; a failed pass leaves it for the next.
-        let root_vacated = self.semantics_root_vacated;
-        let assemble_afresh = tree_is_empty || root_vacated;
-        let should_build = pending_count > 0 || moved_count > 0 || assemble_afresh;
+        let assemble_afresh = tree_is_empty || self.semantics_root_vacated;
 
-        if should_build {
+        if pending_count > 0 || assemble_afresh {
             if let Some(owner) = self.semantics_owner.as_mut() {
-                // Stage every anchor and all authored key scopes before reserving
-                // identities or touching the current arena. A failed later anchor
-                // cannot partially commit an earlier subtree.
+                // The walk, all authored key scopes and the collections are done before
+                // identities are reserved or the current arena is touched, so a failure
+                // among them leaves the published tree whole.
                 let mut regions = AssemblyRegions::reusing(
                     &self.frame_arena,
                     &self.built_arena,
                     std::mem::take(&mut self.semantics_regions.visited),
+                    &self.paint_poison,
                 );
-                if !assemble_afresh {
-                    // A moved subtree re-assembles the semantics nodes inside it,
-                    // each in its own slot. One the walk cannot place that way is
-                    // an ordinary mark: its anchor above re-assembles it.
-                    for moved in self.scheduler.nodes_needing_semantics_geometry() {
-                        if !self.render_tree.contains(moved.id) {
-                            continue;
-                        }
-                        let first = placed.len();
-                        let placeable = placement_anchors(
-                            &self.render_tree,
-                            self.root_id,
-                            owner.tree(),
-                            moved.id,
-                            &mut graft_scratch,
-                            &mut placed,
-                            &mut regions,
-                        ) && placed[first..]
-                            .iter()
-                            .all(|&anchor| placement_keeps_order(owner.tree(), anchor));
-                        if !placeable {
-                            placed.truncate(first);
-                            marked.push(moved.id);
-                        }
-                    }
-                }
-                let nothing_moved = !assemble_afresh && marked.is_empty() && placed.is_empty();
-                let grafts = (!assemble_afresh && !nothing_moved)
-                    .then(|| {
-                        plan_graft_pass(
-                            &self.render_tree,
-                            self.root_id,
-                            owner,
-                            self.semantics_regions
-                                .containment_known
-                                .then_some(&self.semantics_regions.uncontained),
-                            &marked,
-                            &placed,
-                            &mut graft_scratch,
-                            &mut regions,
-                        )
-                    })
-                    .flatten();
-                if nothing_moved {
-                    // Every mark was a move whose subtree holds no semantics:
-                    // the published tree is already what a rebuild would give.
-                    if owner.needs_flush() {
-                        let published = owner.flush();
-                        self.counters.semantics_nodes_updated += published as u64;
-                    }
-                    // A flush records what it found wrong; report it this
-                    // frame, as the assembling branch does.
-                    let diagnostics = owner.take_diagnostics();
-                    #[cfg(any(test, feature = "testing"))]
-                    self.unchecked_semantics_diagnostics
-                        .extend(diagnostics.iter().cloned());
-                    self.semantics_diagnostics.extend(diagnostics);
-                    callbacks = std::mem::take(&mut regions.callbacks);
-                    self.semantics_regions.visited = std::mem::take(&mut regions.visited);
+                let mut marks = std::mem::take(&mut self.semantics_regions.marks);
+                if assemble_afresh {
+                    self.semantics_regions.kept.clear();
                 } else {
-                    let planned = if let Some(grafts) = grafts {
-                        Ok(SemanticsPlan::Graft(grafts))
-                    } else {
-                        // A failed graft proposal can discard configurations, but
-                        // their handlers remain owned until the whole pass verdict.
-                        regions.visited.clear();
-                        regions.authored.clear();
-                        regions.duplicate = None;
-                        regions.invalid_sort_key = None;
-                        regions.hit_rects.clear();
-                        assemble_semantics_root(&self.render_tree, self.root_id, &mut regions).map(
-                            |root| {
-                                SemanticsPlan::Rebuild(
-                                    root.map(|root| Box::new_in(root, &self.built_arena)),
-                                )
-                            },
-                        )
-                    };
-                    let mut planned = match planned {
-                        Ok(plan) => plan,
-                        Err(error) => {
-                            regions.callbacks.rejected = true;
-                            let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
-                            return Err(crate::error::RenderError::Semantics(error));
-                        }
-                    };
-                    if let SemanticsPlan::Rebuild(Some(root)) = &mut planned {
-                        reconcile_collections(root);
-                    }
-                    // Exit the phase before rejected configurations retire their
-                    // callback captures. Their destruction is authored code too.
-                    if let Err(error) = self.semantics_regions.prepare(&regions, &self.render_tree)
-                    {
+                    marks.find(render_tree, marked());
+                }
+                let kept = &self.semantics_regions.kept;
+                let last = kept.describe_the_tree().then(|| LastPass {
+                    subtrees: kept,
+                    arena: owner.tree(),
+                    marks: &marks,
+                });
+                let mut memberships = FxHashMap::default();
+                let assembled = assemble_and_reconcile(
+                    Walk {
+                        tree: render_tree,
+                        last,
+                    },
+                    self.root_id,
+                    &mut regions,
+                    &mut memberships,
+                );
+                self.semantics_regions.marks = marks;
+                let mut assembled = match assembled {
+                    Ok(assembled) => assembled,
+                    Err(error) => {
                         regions.callbacks.rejected = true;
                         let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
-                        retire_rejected_plan(planned);
                         return Err(crate::error::RenderError::Semantics(error));
                     }
-                    self.semantics_regions.assign_text_runs(
-                        &mut planned,
-                        &self.render_tree,
-                        &self.frame_arena,
-                    );
-                    let mut uncontained = std::mem::take(&mut self.semantics_regions.uncontained);
-                    // Removing replaced nodes drops their handlers' captures, which is
-                    // authored code: a panic there leaves the table unknown, so the
-                    // next pass assembles afresh. A graft is planned only over a
-                    // known table, so both plans leave it known.
-                    self.semantics_regions.containment_known = false;
-                    #[cfg(any(test, feature = "testing"))]
-                    let assembled = assembly_record::SemanticsAssembly::of(
-                        &planned,
-                        &placed,
-                        &marked,
-                        &self.frame_arena,
-                    );
-                    match planned {
-                        SemanticsPlan::Rebuild(built) => {
-                            rebuild_semantics_owner(
-                                owner,
-                                built.map(|node| *node),
-                                &self.semantics_regions,
-                                &mut regions.hit_rects,
-                                &mut uncontained,
-                            );
-                        }
-                        SemanticsPlan::Graft(grafts) => {
-                            clear_graft_anchors(owner, &grafts, &mut uncontained);
-                            for (anchor, built) in grafts {
-                                apply_graft(
-                                    owner,
-                                    anchor,
-                                    built,
-                                    &self.semantics_regions,
-                                    &mut regions.hit_rects,
-                                    &mut uncontained,
-                                );
-                            }
-                        }
-                    }
-                    self.semantics_regions.uncontained = uncontained;
-                    self.semantics_regions.containment_known = true;
-                    #[cfg(any(test, feature = "testing"))]
-                    {
-                        self.last_semantics_assembly = Some(assembled);
-                    }
-                    let published = owner.flush();
-                    let diagnostics = owner.take_diagnostics();
-                    #[cfg(any(test, feature = "testing"))]
-                    self.unchecked_semantics_diagnostics
-                        .extend(diagnostics.iter().cloned());
-                    self.semantics_diagnostics.extend(diagnostics);
-                    self.counters.semantics_nodes_updated += published as u64;
-                    callbacks = std::mem::take(&mut regions.callbacks);
-                    self.semantics_regions.visited = std::mem::take(&mut regions.visited);
+                };
+                // Exit the phase before rejected configurations retire their
+                // callback captures. Their destruction is authored code too.
+                if let Err(error) = self.semantics_regions.prepare(&regions, render_tree) {
+                    regions.callbacks.rejected = true;
+                    let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
+                    retire_rejected_tree(assembled);
+                    return Err(crate::error::RenderError::Semantics(error));
                 }
+                self.semantics_regions.assign_text_runs(
+                    assembled.roots_mut(),
+                    render_tree,
+                    &self.frame_arena,
+                );
                 #[cfg(any(test, feature = "testing"))]
-                if moved_count > 0 && self.semantics_regions.checks_placement() {
-                    check_callbacks = Some(check_placement_against_rebuild(
-                        &self.render_tree,
+                let assembly = assembly_record::SemanticsAssembly::of(&assembled, &regions);
+                let placed = place(&mut assembled, owner.tree(), &self.semantics_regions);
+                // Nothing authored runs while the arena changes: the nodes that leave it
+                // are handed on to be dropped with the pass's own handlers.
+                let mut kept = std::mem::take(&mut self.semantics_regions.kept);
+                regions.callbacks.replaced = replace_tree(
+                    owner,
+                    assembled,
+                    placed,
+                    &self.semantics_regions,
+                    &mut regions.hit_rects,
+                );
+                kept.commit(
+                    &mut regions,
+                    &self.semantics_regions.marks,
+                    &memberships,
+                    owner.tree(),
+                );
+                self.semantics_regions.kept = kept;
+                #[cfg(any(test, feature = "testing"))]
+                {
+                    self.last_semantics_assembly = Some(assembly);
+                }
+                let published = owner.flush();
+                let diagnostics = owner.take_diagnostics();
+                #[cfg(any(test, feature = "testing"))]
+                self.unchecked_semantics_diagnostics
+                    .extend(diagnostics.iter().cloned());
+                self.semantics_diagnostics.extend(diagnostics);
+                self.counters.semantics_nodes_updated += published as u64;
+                #[cfg(any(test, feature = "testing"))]
+                if assembly.passed_over && self.semantics_regions.checks_full_walk() {
+                    check_callbacks = Some(check_against_a_full_walk(
+                        render_tree,
                         self.root_id,
                         owner,
                         &mut self.semantics_regions,
+                        &self.paint_poison,
                     ));
                 }
+                callbacks = std::mem::take(&mut regions.callbacks);
+                self.semantics_regions.visited = std::mem::take(&mut regions.visited);
             } else if pending_count > 0 {
                 // With no owner installed the pass returns early. Keep the
                 // warning so enabled-without-owner wiring
@@ -385,16 +267,7 @@ impl PipelineOwner {
             self.unchecked_semantics_diagnostics
                 .extend(diagnostics.iter().cloned());
             self.semantics_diagnostics.extend(diagnostics);
-        } else if pending_count > 0 {
-            tracing::warn!(
-                count = pending_count,
-                "run_semantics: semantics update requested but no rebuild was required"
-            );
         }
-
-        self.semantics_regions.marked = marked;
-        self.semantics_regions.placed = placed;
-        self.semantics_regions.graft_scratch = graft_scratch;
 
         // `clear()` retains the Vec's allocated capacity; next frame's
         // pushes amortise into the existing buffer.
@@ -416,6 +289,10 @@ impl PipelineOwner {
     }
 }
 
+// ============================================================================
+// Semantics fragment assembly
+// ============================================================================
+
 struct BuiltSemanticsNode<'f> {
     source: SemanticsSource,
     config: SemanticsConfiguration,
@@ -426,27 +303,86 @@ struct BuiltSemanticsNode<'f> {
     /// Everything below the node, merged content included, lies inside the
     /// rect of the node above it: see [`PendingSemanticsNode::form`].
     contained: bool,
+    /// A child, at any depth but not under a set of its own, declares its
+    /// place in a set: see [`Self::declares_position`].
+    child_declares_position: bool,
+    /// Where the node goes; decided when the tree is committed.
+    placement: Placement,
     /// From the owner's built-node arena: the pass moves the nodes into the semantics owner and
     /// drops the list.
-    children: FrameVec<'f, BuiltSemanticsNode<'f>>,
+    children: FrameVec<'f, SemanticsChild<'f>>,
 }
 
-enum SemanticsPlan<'f> {
-    Rebuild(Option<Box<BuiltSemanticsNode<'f>, &'f FrameArena>>),
-    Graft(FrameVec<'f, (flui_foundation::SemanticsId, BuiltSemanticsNode<'f>)>),
+impl BuiltSemanticsNode<'_> {
+    /// Whether the node declares its place among the members of a set above it,
+    /// itself or through a node below: see [`item_declares_position`].
+    fn declares_position(&self) -> bool {
+        item_declares_position(&self.config, self.child_declares_position)
+    }
+}
+
+/// A node under an assembled one.
+enum SemanticsChild<'f> {
+    /// Assembled in this pass.
+    Built(FrameBox<'f, BuiltSemanticsNode<'f>>),
+    /// Left in the arena by it, with all below.
+    Kept(KeptNode),
+}
+
+impl SemanticsChild<'_> {
+    fn rect(&self) -> &Rect<f64> {
+        match self {
+            Self::Built(built) => &built.rect,
+            Self::Kept(kept) => &kept.rect,
+        }
+    }
+
+    fn reveal_rect(&self) -> &Rect<f64> {
+        match self {
+            Self::Built(built) => &built.reveal_rect,
+            Self::Kept(kept) => &kept.reveal_rect,
+        }
+    }
+
+    fn contained(&self) -> bool {
+        match self {
+            Self::Built(built) => built.contained,
+            Self::Kept(kept) => kept.facts.contained,
+        }
+    }
+
+    fn declares_position(&self) -> bool {
+        match self {
+            Self::Built(built) => built.declares_position(),
+            Self::Kept(kept) => kept.facts.declares_position,
+        }
+    }
+
+    /// The key a parent orders it by; a kept node has none
+    /// ([`SubtreeRecord::of`]).
+    fn sort_key(&self) -> Option<&flui_semantics::SemanticsSortKey> {
+        match self {
+            Self::Built(built) => built.config.sort_key(),
+            Self::Kept(_) => None,
+        }
+    }
 }
 
 /// Release draft metadata while the validation error retains first-failure
 /// authority. Configuration callbacks are opaque ownership (ADR-0127).
-fn retire_rejected_plan(plan: SemanticsPlan<'_>) {
-    let mut nodes: Vec<BuiltSemanticsNode<'_>> = match plan {
-        SemanticsPlan::Rebuild(root) => root.into_iter().map(|node| *node).collect(),
-        SemanticsPlan::Graft(grafts) => grafts.into_iter().map(|(_, node)| node).collect(),
+fn retire_rejected_tree(assembled: Assembled<'_>) {
+    let mut nodes: Vec<BuiltSemanticsNode<'_>> = match assembled.tree {
+        AssembledTree::New(root) => root.into_iter().map(|root| *root).collect(),
+        AssembledTree::Stands => Vec::new(),
     };
+    nodes.extend(assembled.in_place.into_iter().map(|placed| *placed.node));
     let mut recovery = flui_foundation::panic::PanicRecovery::new();
     recovery.inherit_failure();
     while let Some(node) = nodes.pop() {
-        nodes.extend(node.children);
+        nodes.extend(node.children.into_iter().filter_map(|child| match child {
+            SemanticsChild::Built(built) => Some(*built),
+            SemanticsChild::Kept(_) => None,
+        }));
         node.config.retire(&mut recovery.scope());
     }
     recovery.finish();
@@ -460,7 +396,7 @@ struct PendingSemanticsNode<'f> {
     /// Each child of the node, and so everything below it, lies under a paint
     /// clip inside its rect.
     clip_inside: bool,
-    children: FrameVec<'f, BuiltSemanticsNode<'f>>,
+    children: FrameVec<'f, SemanticsChild<'f>>,
     /// The content merged into the node, which has no node of its own, lies
     /// inside its rect.
     absorbed_inside: bool,
@@ -497,87 +433,48 @@ impl<'f> PendingSemanticsNode<'f> {
     /// A child with an empty or non-finite rect keeps the flag off: AccessKit
     /// counts a child with no area as outside its clipping parent and drops
     /// it unless a sibling next to it lies inside.
-    fn form(mut self) -> BuiltSemanticsNode<'f> {
+    fn form(mut self) -> SemanticsChild<'f> {
         if self.hidden_by_clip {
             self.config.set_hidden(true);
         }
         let contained = self.absorbed_inside
             && self.children.iter().all(|child| {
-                has_area(&child.rect) && inside(&child.rect, &self.rect) && child.contained
+                !is_nothing(child.rect())
+                    && is_inside(child.rect(), &self.rect)
+                    && child.contained()
             });
         let clips_children = self.clip_inside
             && !self.children.is_empty()
             && self
                 .children
                 .iter()
-                .all(|child| has_area(&child.rect) && child.contained);
-        BuiltSemanticsNode {
+                .all(|child| !is_nothing(child.rect()) && child.contained());
+        let arena = *self.children.allocator();
+        let node = BuiltSemanticsNode {
             source: self.source,
             config: self.config,
             rect: self.rect,
             reveal_rect: self.reveal_rect,
             clips_children,
             contained,
+            child_declares_position: self.children.iter().any(SemanticsChild::declares_position),
+            placement: Placement::default(),
             children: self.children,
-        }
+        };
+        SemanticsChild::Built(Box::new_in(node, arena))
     }
 }
 
-/// What the flags above a formed node read of it: its area, whether it lies
-/// inside its parent's rect, and whether it is contained.
-fn place_in_parent(rect: &Rect<f64>, contained: bool, parent: &Rect<f64>) -> (bool, bool, bool) {
-    (has_area(rect), inside(rect, parent), contained)
-}
-
-/// Whether applying `grafts` leaves every published `clips_children` flag
-/// as a full assembly would set it. A graft re-forms its anchor and the
-/// nodes below it, not the nodes above, and the flag and containment of
-/// each node above read only the anchor's place in its parent
-/// ([`place_in_parent`]), besides its own rect and clip, which a graft
-/// below it does not move. `uncontained` holds the published nodes that are
-/// not contained; `None` when the published tree was not assembled here,
-/// which leaves the grafts nothing to compare with.
-fn grafts_keep_clipping(
-    arena: &SemanticsTree,
-    uncontained: Option<&FxHashSet<flui_foundation::SemanticsId>>,
-    grafts: &[(flui_foundation::SemanticsId, BuiltSemanticsNode<'_>)],
-) -> bool {
-    let Some(uncontained) = uncontained else {
-        return false;
-    };
-    grafts.iter().all(|(anchor, built)| {
-        let Some(old) = arena.get(*anchor) else {
-            return false;
-        };
-        let Some(parent) = old.parent().and_then(|parent| arena.get(parent)) else {
-            return true;
-        };
-        place_in_parent(&old.rect(), !uncontained.contains(anchor), &parent.rect())
-            == place_in_parent(&built.rect, built.contained, &parent.rect())
-    })
-}
-
-/// Whether `rect` is finite and has an area.
-fn has_area(rect: &Rect<f64>) -> bool {
-    let [left, top, right, bottom] = [rect.left(), rect.top(), rect.right(), rect.bottom()];
-    [left, top, right, bottom]
-        .iter()
-        .all(|edge| edge.is_finite())
-        && right > left
-        && bottom > top
-}
-
-/// Whether `outer` holds all of `inner`.
-fn inside(inner: &Rect<f64>, outer: &Rect<f64>) -> bool {
-    outer.left() <= inner.left()
-        && outer.top() <= inner.top()
-        && outer.right() >= inner.right()
-        && outer.bottom() >= inner.bottom()
-}
-
 enum SemanticsFragment<'f> {
-    Pending(PendingSemanticsNode<'f>),
-    Formed(BuiltSemanticsNode<'f>),
+    Pending(FrameBox<'f, PendingSemanticsNode<'f>>),
+    Formed(SemanticsChild<'f>),
+}
+
+/// What a walked subtree has to do with the node above it.
+enum Contribution<'f> {
+    /// What it had in the last tree: nothing changed but below nodes that stand.
+    AsBefore,
+    Fragments(SemanticsFragments<'f>),
 }
 
 /// A subtree's contribution and its still-unconsumed sibling barrier.
@@ -586,6 +483,8 @@ enum SemanticsFragment<'f> {
 struct SemanticsFragments<'f> {
     nodes: FrameVec<'f, SemanticsFragment<'f>>,
     blocks_previous_siblings: bool,
+    /// What of the subtree meets the clips above it.
+    reach: Reach,
 }
 
 impl<'f> SemanticsFragments<'f> {
@@ -594,11 +493,12 @@ impl<'f> SemanticsFragments<'f> {
         Self {
             nodes: Vec::new_in(arena),
             blocks_previous_siblings: false,
+            reach: Reach::NOTHING,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SemanticsAssemblyContext {
     is_root: bool,
     parent_requires_explicit_node: bool,
@@ -608,41 +508,159 @@ struct SemanticsAssemblyContext {
     /// (ADR-0332): `SemanticsConfiguration::names_a_control` of the
     /// configuration above.
     names_a_control: bool,
+    /// Whether a node formed here may take the place of a transparent lazy item above it, which
+    /// forms none. Such a node is neither recorded nor kept, since the place is written into it
+    /// after it is formed.
+    may_be_completed_above: bool,
+    /// Whether an annotation above gives its name to a control formed here, when the control is all
+    /// it holds and it can ([`sole_control_it_names`]).
+    may_be_named_above: bool,
 }
 
-fn assemble_semantics_root<'f>(
-    tree: &RenderTree,
+/// What a node takes from the walk above it.
+#[derive(Clone, Copy)]
+struct Inherited {
+    /// To the window.
+    transform: Matrix4,
+    clips: SemanticsClips,
+    context: SemanticsAssemblyContext,
+    blocks_user_actions: bool,
+}
+
+impl Inherited {
+    /// What `child` takes, where its parent hands these down.
+    fn for_child(&self, child: &PresentedChild<'_>) -> Self {
+        Self {
+            transform: child.transform,
+            clips: child.clips,
+            ..*self
+        }
+    }
+}
+
+/// What a walk reads: the render tree, and what the last pass left, unless the walk is to go
+/// over the whole tree.
+#[derive(Clone, Copy)]
+struct Walk<'a> {
+    tree: &'a RenderTree,
+    last: Option<LastPass<'a>>,
+}
+
+/// The semantics tree of the last pass, what is known of its subtrees, and what was marked since.
+#[derive(Clone, Copy)]
+struct LastPass<'a> {
+    subtrees: &'a KeptSubtrees,
+    arena: &'a SemanticsTree,
+    marks: &'a MarkedPaths,
+}
+
+/// What a walk formed.
+struct Assembled<'f> {
+    tree: AssembledTree<'f>,
+    /// The nodes that take the places of others in a part of the tree that stands.
+    in_place: FrameVec<'f, InPlace<'f>>,
+}
+
+enum AssembledTree<'f> {
+    /// The last tree stands, but for the nodes in place.
+    Stands,
+    /// Another tree, which holds what it kept of the last; `None` without a root.
+    New(Option<FrameBox<'f, BuiltSemanticsNode<'f>>>),
+}
+
+impl<'f> Assembled<'f> {
+    /// The nodes assembled under no other.
+    #[cfg(any(test, feature = "testing"))]
+    fn roots(&self) -> impl Iterator<Item = &BuiltSemanticsNode<'f>> {
+        let root = match &self.tree {
+            AssembledTree::New(root) => root.as_deref(),
+            AssembledTree::Stands => None,
+        };
+        self.in_place.iter().map(|placed| &*placed.node).chain(root)
+    }
+
+    fn roots_mut(&mut self) -> impl Iterator<Item = &mut BuiltSemanticsNode<'f>> {
+        let root = match &mut self.tree {
+            AssembledTree::New(root) => root.as_deref_mut(),
+            AssembledTree::Stands => None,
+        };
+        self.in_place
+            .iter_mut()
+            .map(|placed| &mut *placed.node)
+            .chain(root)
+    }
+}
+
+/// Assembles the tree under `root` and holds the places it declares to their
+/// collections; what those have to do with each node goes to `memberships`.
+///
+/// The walk runs a second time and keeps nothing where a kept subtree turns out
+/// to stand under other collections than it was held to, or to be a control an
+/// annotation above it names.
+fn assemble_and_reconcile<'f>(
+    walk: Walk<'_>,
     root: Option<RenderId>,
     regions: &mut AssemblyRegions<'f>,
-) -> Result<Option<BuiltSemanticsNode<'f>>, SemanticsError> {
-    let Some(root) = root else {
-        return Ok(None);
+    memberships: &mut FxHashMap<flui_semantics::AccessibilityNodeId, collections::Membership>,
+) -> Result<Assembled<'f>, SemanticsError> {
+    let mut assembled = assemble_semantics_tree(walk, root, regions)?;
+    if regions.kept_too_much || reconcile_collections(&mut assembled, memberships).is_err() {
+        memberships.clear();
+        regions.start_over();
+        assembled = assemble_semantics_tree(Walk { last: None, ..walk }, root, regions)?;
+        reconcile_collections(&mut assembled, memberships)
+            .expect("BUG: a walk that kept nothing has no collections to compare");
+    }
+    Ok(assembled)
+}
+
+fn assemble_semantics_tree<'f>(
+    walk: Walk<'_>,
+    root: Option<RenderId>,
+    regions: &mut AssemblyRegions<'f>,
+) -> Result<Assembled<'f>, SemanticsError> {
+    let tree = match root {
+        None => AssembledTree::New(None),
+        Some(root) => {
+            let contribution = build_semantics_fragments(
+                walk,
+                root,
+                &Inherited {
+                    transform: Matrix4::IDENTITY,
+                    clips: SemanticsClips::default(),
+                    context: SemanticsAssemblyContext {
+                        is_root: true,
+                        parent_requires_explicit_node: false,
+                        merge_into_ancestor: false,
+                        has_reveal_ancestor: false,
+                        names_a_control: false,
+                        may_be_completed_above: false,
+                        may_be_named_above: false,
+                    },
+                    blocks_user_actions: false,
+                },
+                walk.last.is_some(),
+                regions,
+            )
+            .ok_or(SemanticsError::MissingRootRenderObject { root })?;
+            match contribution {
+                Contribution::AsBefore => AssembledTree::Stands,
+                Contribution::Fragments(fragments) => {
+                    AssembledTree::New(Some(extract_formed_root(root, fragments.nodes)?))
+                }
+            }
+        }
     };
-
-    let fragments = build_semantics_fragments(
+    Ok(Assembled {
         tree,
-        root,
-        Matrix4::IDENTITY,
-        SemanticsClips::default(),
-        SemanticsAssemblyContext {
-            is_root: true,
-            parent_requires_explicit_node: false,
-            merge_into_ancestor: false,
-            has_reveal_ancestor: false,
-            names_a_control: false,
-        },
-        false,
-        regions,
-    )
-    .ok_or(SemanticsError::MissingRootRenderObject { root })?;
-
-    extract_formed_root(root, fragments.nodes).map(Some)
+        in_place: std::mem::replace(&mut regions.standing.in_place, Vec::new_in(regions.built)),
+    })
 }
 
 fn extract_formed_root<'f>(
     root: RenderId,
     fragments: FrameVec<'f, SemanticsFragment<'f>>,
-) -> Result<BuiltSemanticsNode<'f>, SemanticsError> {
+) -> Result<FrameBox<'f, BuiltSemanticsNode<'f>>, SemanticsError> {
     if fragments.len() != 1 {
         return Err(SemanticsError::InvalidRootFragmentCount {
             actual: fragments.len(),
@@ -650,39 +668,27 @@ fn extract_formed_root<'f>(
     }
 
     match fragments.into_iter().next() {
-        Some(SemanticsFragment::Formed(root_node)) => Ok(root_node),
-        Some(SemanticsFragment::Pending(_)) => Err(SemanticsError::PendingRoot { root }),
+        Some(SemanticsFragment::Formed(SemanticsChild::Built(root_node))) => Ok(root_node),
+        // The root is a child of no node, so nothing of the last pass stands for it.
+        Some(
+            SemanticsFragment::Formed(SemanticsChild::Kept(_)) | SemanticsFragment::Pending(_),
+        ) => Err(SemanticsError::PendingRoot { root }),
         None => Err(SemanticsError::InvalidRootFragmentCount { actual: 0 }),
     }
 }
 
 fn build_semantics_fragments<'f>(
-    tree: &RenderTree,
+    walk: Walk<'_>,
     id: RenderId,
-    transform: Matrix4,
-    clips: SemanticsClips,
-    context: SemanticsAssemblyContext,
-    ancestor_blocks_user_actions: bool,
+    above: &Inherited,
+    is_where_it_was: bool,
     regions: &mut AssemblyRegions<'f>,
-) -> Option<SemanticsFragments<'f>> {
-    ensure_stack(|| {
-        build_semantics_fragments_impl(
-            tree,
-            id,
-            transform,
-            clips,
-            context,
-            ancestor_blocks_user_actions,
-            regions,
-        )
-    })
+) -> Option<Contribution<'f>> {
+    ensure_stack(|| build_semantics_fragments_impl(walk, id, above, is_where_it_was, regions))
 }
 
 /// Everything the assembly walk decides about one node from its config and
-/// inherited context. Factored out so the graft's ancestor-chain context
-/// recomputation (`graft::assembly_inputs_into`, private to that module) folds the EXACT rules the walk
-/// applies — a divergence between the two would graft subtrees under a
-/// context the full rebuild would never have produced.
+/// inherited context.
 struct NodeAssemblyDecisions {
     /// Whether this node contributes semantic content at all.
     contributes: bool,
@@ -690,19 +696,23 @@ struct NodeAssemblyDecisions {
     forms_node: bool,
     /// Whether pending child fragments absorb without conflict marking.
     children_merge_into_ancestor: bool,
+    /// Whether the node may hand its configuration to the only control under it
+    /// ([`sole_control_it_names`]).
+    may_name_its_sole_control: bool,
     /// The context this node's children assemble under.
     child_context: SemanticsAssemblyContext,
 }
 
 fn assembly_decisions(
     config: &SemanticsConfiguration,
-    hidden_by_clip: bool,
+    clipped: &ClippedRect,
+    stamped_index: Option<usize>,
     context: SemanticsAssemblyContext,
 ) -> NodeAssemblyDecisions {
     let boundary = config.is_semantics_boundary() || config.is_merge_boundary();
     // A node the clips hide contributes: as its own node it carries the
     // hidden flag (see `PendingSemanticsNode::hidden_by_clip`).
-    let contributes = context.is_root || boundary || config.has_been_annotated() || hidden_by_clip;
+    let contributes = context.is_root || boundary || config.has_been_annotated() || clipped.hidden;
     // A node that merges its own descendants is a unit a screen reader stops
     // on, even inside an outer merge: the outer one takes it as a child rather
     // than absorbing it (ADR-0206, decision 4). A merge boundary stops the
@@ -720,15 +730,32 @@ fn assembly_decisions(
     let children_merge_into_ancestor = (context.merge_into_ancestor && !config.is_merge_boundary())
         || config.is_merging_semantics_of_descendants();
 
+    let may_name_its_sole_control = config.has_been_annotated()
+        && !boundary
+        && !config.explicit_child_nodes()
+        && !children_merge_into_ancestor
+        && !clipped.hidden;
+    // One the semantics clip leaves nothing of forms no node.
+    let forms_none = !forms_node || clipped.dropped;
+
     NodeAssemblyDecisions {
         contributes,
         forms_node,
         children_merge_into_ancestor,
+        may_name_its_sole_control,
         child_context: SemanticsAssemblyContext {
             is_root: false,
             names_a_control: config.names_a_control(forms_node, context.names_a_control),
             parent_requires_explicit_node: children_require_explicit_node,
             merge_into_ancestor: children_merge_into_ancestor,
+            may_be_completed_above: forms_none
+                && (context.may_be_completed_above || (!contributes && stamped_index.is_some())),
+            // Asked of a node that stands above the control; another lets it through to the next.
+            may_be_named_above: if contributes && !clipped.dropped {
+                may_name_its_sole_control
+            } else {
+                context.may_be_named_above
+            },
             has_reveal_ancestor: context.has_reveal_ancestor
                 || (config.effective_actions_as_bits()
                     & flui_semantics::SemanticsAction::ScrollIntoView.value()
@@ -740,39 +767,111 @@ fn assembly_decisions(
     }
 }
 
-/// Body of [`build_semantics_fragments`].
-fn build_semantics_fragments_impl<'f>(
-    tree: &RenderTree,
-    id: RenderId,
+/// Whether `node`, which is `id`'s, lets the walk at its children. One whose paint panicked keeps its
+/// own semantics node, and the frame drew none of its children: the accessibility tree leaves them out
+/// with it (ADR-0478 §4).
+fn presents_children(id: RenderId, node: &RenderNode, regions: &AssemblyRegions<'_>) -> bool {
+    !node.excludes_semantics_subtree() && !regions.paint_poison.contains(id)
+}
+
+/// How many nodes of its own an only child may contribute and still be recorded for them.
+const FEW_NODES: usize = 8;
+
+/// A child a node presents to the walk, and how.
+struct PresentedChild<'a> {
+    node: &'a RenderNode,
+    /// To the window.
     transform: Matrix4,
     clips: SemanticsClips,
-    context: SemanticsAssemblyContext,
-    ancestor_blocks_user_actions: bool,
-    regions: &mut AssemblyRegions<'f>,
-) -> Option<SemanticsFragments<'f>> {
-    #[cfg(test)]
-    ASSEMBLY_VISITS.with(|counter| counter.set(counter.get() + 1));
+    /// The clips of the child's slot alone.
+    slot_paint: Option<Rect<f64>>,
+    slot_semantics: Option<SemanticsClip>,
+}
 
+/// How `node`, which is `id`'s, presents the child in `child_slot`; `None` when it does not.
+fn present_child<'a>(
+    tree: &'a RenderTree,
+    id: RenderId,
+    node: &RenderNode,
+    child_slot: usize,
+    child_id: RenderId,
+    transform: Matrix4,
+    clips: SemanticsClips,
+) -> Option<PresentedChild<'a>> {
+    // Skip a child this pass did not lay out, as paint and hit-test
+    // do. Its rect describes a pass that no longer holds, and a screen
+    // reader sent to it lands somewhere with nothing on it, worse
+    // than not announcing the row at all.
+    //
+    // Announcing it would also make the accessibility tree disagree
+    // with the two walks that already skip it.
+    //
+    // A child the parent structurally does not present (`RenderTheater`'s
+    // entries beneath the topmost opaque one) is dropped regardless of
+    // layout history. The stamp cannot do this: it excludes a
+    // child a parent STOPPED laying out, so a child skipped from its
+    // very first pass was never stamped and reads as placed.
+    let child = tree.get(child_id)?;
+    if !child.was_placed_by(id, node.layout_generation())
+        || !visits_child_for_semantics(node, child_slot)
+    {
+        return None;
+    }
+    let child_transform = child_transform(node, child, child_slot, transform)?;
+    let (slot_paint, slot_semantics) = child_clips_of(node, transform, child_slot);
+    Some(PresentedChild {
+        node: child,
+        transform: child_transform,
+        clips: clips.descend(slot_paint, slot_semantics),
+        slot_paint,
+        slot_semantics,
+    })
+}
+
+/// Body of [`build_semantics_fragments`].
+fn build_semantics_fragments_impl<'f>(
+    walk: Walk<'_>,
+    id: RenderId,
+    above: &Inherited,
+    is_where_it_was: bool,
+    regions: &mut AssemblyRegions<'f>,
+) -> Option<Contribution<'f>> {
+    let Inherited {
+        transform,
+        clips,
+        context,
+        blocks_user_actions: ancestor_blocks_user_actions,
+    } = *above;
+    let tree = walk.tree;
     let node = tree.get(id)?;
+    let staged_before = regions.staged.len();
     if node.layout_unsettled() {
         if !context.is_root {
             return None;
         }
         let mut nodes = Vec::with_capacity_in(1, regions.arena);
-        nodes.push(SemanticsFragment::Formed(BuiltSemanticsNode {
-            source: SemanticsSource::Render(id),
-            config: SemanticsConfiguration::default(),
-            rect: Rect::ZERO,
-            reveal_rect: Rect::ZERO,
-            clips_children: false,
-            contained: true,
-            children: Vec::new_in(regions.built),
-        }));
-        return Some(SemanticsFragments {
+        nodes.push(SemanticsFragment::Formed(SemanticsChild::Built(
+            Box::new_in(
+                BuiltSemanticsNode {
+                    source: SemanticsSource::Render(id),
+                    config: SemanticsConfiguration::default(),
+                    rect: Rect::ZERO,
+                    reveal_rect: Rect::ZERO,
+                    clips_children: false,
+                    contained: true,
+                    child_declares_position: false,
+                    placement: Placement::default(),
+                    children: Vec::new_in(regions.built),
+                },
+                regions.built,
+            ),
+        )));
+        return Some(Contribution::Fragments(SemanticsFragments {
             nodes,
-            blocks_previous_siblings: false,
-        });
+            ..SemanticsFragments::none(regions.arena)
+        }));
     }
+    regions.described += 1;
     let mut config = describe_semantics_configuration(id, node, regions);
     // The runs regions may hold are the authored ones, transformed or not.
     let authored_runs = config.text_content().map(|content| content.runs().len());
@@ -787,8 +886,12 @@ fn build_semantics_fragments_impl<'f>(
     let blocks_user_actions = ancestor_blocks_user_actions || config.blocks_user_actions();
     config.set_blocks_user_actions(blocks_user_actions);
     config.set_has_reveal_ancestor(context.has_reveal_ancestor);
+    let mut reach = Reach::NOTHING;
     let (reveal_rect, clipped) = match node_semantics_rect(node, transform) {
-        Some(rect) => (rect, clips.apply(rect, context.has_reveal_ancestor)),
+        Some(rect) => {
+            reach.add_rect(&rect);
+            (rect, clips.apply(rect, context.has_reveal_ancestor))
+        }
         // Refuse this node's unrepresentable bound but still visit its
         // children: a smaller child can have representable projected geometry.
         None => (
@@ -801,7 +904,26 @@ fn build_semantics_fragments_impl<'f>(
         ),
     };
     let rect = clipped.rect;
-    let decisions = assembly_decisions(&config, clipped.hidden, context);
+    let decisions = assembly_decisions(&config, &clipped, stamped_semantic_index(node), context);
+
+    let handed_down = Inherited {
+        transform,
+        clips,
+        context: decisions.child_context,
+        blocks_user_actions,
+    };
+
+    // Where nothing changed about the node but below it, only that is walked.
+    let mut walked_ahead = Vec::new_in(regions.arena);
+    if let Some(last) = walk
+        .last
+        .filter(|last| is_where_it_was && !last.marks.is_marked(id))
+    {
+        match walk_marked_children(walk, last, id, node, &handed_down, regions) {
+            MarkedChildren::Stand => return Some(Contribution::AsBefore),
+            MarkedChildren::Changed(children) => walked_ahead = children,
+        }
+    }
 
     regions.visited.insert(id);
     let authored = match node {
@@ -829,7 +951,7 @@ fn build_semantics_fragments_impl<'f>(
     // paint clip inside the node's rect: the clips only narrow on the way
     // down, so the clip of the slot a descendant sits under holds it. A
     // region lies under the node's own clip.
-    let inside_rect = |clip: Option<Rect<f64>>| clip.is_some_and(|clip| inside(&clip, &rect));
+    let inside_rect = |clip: Option<Rect<f64>>| clip.is_some_and(|clip| lies_in(&clip, &rect));
     let mut clip_inside = (authored.before_children.is_empty()
         && authored.after_children.is_empty())
         || inside_rect(clips.paint);
@@ -842,50 +964,98 @@ fn build_semantics_fragments_impl<'f>(
         clips,
         decisions.child_context,
         blocks_user_actions,
+        &mut reach,
         regions,
     );
-    if !node.excludes_semantics_subtree() {
-        // The generation this node's last layout stamped onto the children it
-        // laid out; anything else was not part of that pass.
-        let parent_generation = node.layout_generation();
+    if presents_children(id, node, regions) {
+        // An only child is walked with its parent, and its subtrees are kept below, where the tree
+        // branches, unless there was a mark at one of the two: another is likely to follow, as in an
+        // animation, and then either what it moves is kept whole or the change stops there. One with
+        // many nodes would cost as much to keep as each of its subtrees does.
+        let may_keep = !decisions.child_context.may_be_completed_above;
+        let branches = node.children().len() > 1;
+        let keeps_each = branches || walk.last.is_some_and(|last| last.marks.is_marked(id));
+        let mut siblings_surroundings: Option<Rc<Surroundings>> = None;
         for (child_slot, &child_id) in node.children().iter().enumerate() {
-            let Some(child) = tree.get(child_id) else {
+            let Some(child) = present_child(tree, id, node, child_slot, child_id, transform, clips)
+            else {
                 continue;
             };
-            // Skip a child this pass did not lay out, as paint and hit-test
-            // do. Its rect describes a pass that no longer holds, and a screen
-            // reader sent to it lands somewhere with nothing on it — worse
-            // than not announcing the row at all.
-            //
-            // Announcing it would also make the accessibility tree disagree
-            // with the two walks that already skip it.
-            if !child.was_placed_by(id, parent_generation) {
-                continue;
-            }
-            // A child the parent structurally does not present — `RenderTheater`'s
-            // entries beneath the topmost opaque one — is dropped regardless of
-            // layout history. The stamp above cannot do this: it excludes a
-            // child a parent STOPPED laying out, so a child skipped from its
-            // very first pass was never stamped and reads as placed.
-            if !visits_child_for_semantics(node, child_slot) {
-                continue;
-            }
-            let Some(child_transform) = child_transform(node, child, child_slot, transform) else {
-                continue;
+            clip_inside &= inside_rect(child.clips.paint);
+            let above = handed_down.for_child(&child);
+            let (surroundings, at) = Surroundings::split(&above);
+            let keeps_this = may_keep
+                && (keeps_each
+                    || walk.last.is_some_and(|last| {
+                        last.marks.is_marked(child_id) || last.subtrees.knows(child_id)
+                    }));
+            // The surroundings as a record before has them, a sibling's or the child's own.
+            let recorded = siblings_surroundings
+                .take()
+                .filter(|recorded| keeps_this && **recorded == surroundings)
+                .or_else(|| {
+                    let last = walk.last.filter(|_| keeps_this)?;
+                    last.subtrees.recorded(child_id, &surroundings)
+                });
+            let place = keeps_this.then(|| ChildPlace {
+                id: child_id,
+                node: child.node,
+                parent: id,
+                surroundings: recorded.as_deref().unwrap_or(&surroundings),
+                at,
+            });
+            let last = place.zip(walk.last);
+            let kept = last.and_then(|(place, last)| last.subtrees.take(place, last, arena));
+            let fragments = if let Some(kept) = kept {
+                regions.kept_subtrees += 1;
+                kept
+            } else {
+                let ahead = walked_ahead.iter().position(|(id, _)| *id == child_id);
+                let contribution = match ahead {
+                    Some(ahead) => walked_ahead.swap_remove(ahead).1,
+                    None => build_semantics_fragments(
+                        walk,
+                        child_id,
+                        &above,
+                        last.is_some_and(|(place, last)| {
+                            last.subtrees.is_where_it_was(place, last.arena)
+                        }),
+                        regions,
+                    ),
+                };
+                match contribution {
+                    Some(Contribution::AsBefore) => {
+                        let kept = last
+                            .and_then(|(place, last)| last.subtrees.read(place, last.arena, arena));
+                        match kept {
+                            Some(_) => regions.kept_subtrees += 1,
+                            None => regions.kept_too_much = true,
+                        }
+                        kept.unwrap_or_else(|| SemanticsFragments::none(arena))
+                    }
+                    Some(Contribution::Fragments(fragments)) => {
+                        let record = place
+                            .filter(|_| branches || fragments.nodes.len() <= FEW_NODES)
+                            .and_then(|place| {
+                                SubtreeRecord::of(place, &fragments, recorded.as_ref())
+                            });
+                        siblings_surroundings = record
+                            .as_ref()
+                            .map(|record| Rc::clone(record.surroundings()));
+                        regions
+                            .staged
+                            .extend(record.map(|record| (child_id, record)));
+                        fragments
+                    }
+                    None => SemanticsFragments::none(arena),
+                }
             };
-            let (local_paint, local_semantics) = child_clips_of(node, transform, child_slot);
-            let child_clips = clips.descend(local_paint, local_semantics);
-            clip_inside &= inside_rect(child_clips.paint);
-            let fragments = build_semantics_fragments(
-                tree,
-                child_id,
-                child_transform,
-                child_clips,
-                decisions.child_context,
-                blocks_user_actions,
-                regions,
-            )
-            .unwrap_or_else(|| SemanticsFragments::none(arena));
+            siblings_surroundings = siblings_surroundings.or(recorded);
+            reach.add_child(
+                &fragments.reach,
+                child.slot_paint.as_ref(),
+                child.slot_semantics.as_ref(),
+            );
             if fragments.blocks_previous_siblings {
                 // Every handler in discarded drafts is pinned by AssemblyCallbacks
                 // until phase completion, outside the pipeline borrow.
@@ -920,6 +1090,7 @@ fn build_semantics_fragments_impl<'f>(
         clips,
         decisions.child_context,
         blocks_user_actions,
+        &mut reach,
         regions,
     );
 
@@ -940,29 +1111,31 @@ fn build_semantics_fragments_impl<'f>(
         if !clipped.dropped {
             offer_semantic_index_to_fragments(node, tree.parent(id), &mut child_fragments);
         }
-        return Some(SemanticsFragments {
+        return Some(Contribution::Fragments(SemanticsFragments {
             nodes: child_fragments,
             blocks_previous_siblings,
-        });
+            reach,
+        }));
     }
 
     if let Some(mut control) =
-        sole_control_it_names(&config, &decisions, clipped.hidden, &mut child_fragments)
+        sole_control_it_names(walk, &config, &decisions, &mut child_fragments, regions)
     {
+        // It is recorded only where it has the name: below, it is another node.
+        regions.forget_records_of(control.source, staged_before);
         // The annotation was the item's root: the position stamped on it is
         // the control's now.
-        apply_lazy_child_semantic_index(
-            node,
-            tree.parent(id),
-            &mut control.config,
-            &control.children,
-        );
+        let child_declares_position = control.child_declares_position;
+        apply_lazy_child_semantic_index(node, tree.parent(id), &mut control.config, || {
+            child_declares_position
+        });
         let mut nodes = Vec::with_capacity_in(1, arena);
-        nodes.push(SemanticsFragment::Formed(control));
-        return Some(SemanticsFragments {
+        nodes.push(SemanticsFragment::Formed(SemanticsChild::Built(control)));
+        return Some(Contribution::Fragments(SemanticsFragments {
             nodes,
             blocks_previous_siblings,
-        });
+            reach,
+        }));
     }
 
     let (children, absorbed_inside) = merge_child_fragments(
@@ -979,7 +1152,9 @@ fn build_semantics_fragments_impl<'f>(
     // stamped index before that ran would make the stamp win, since `absorb`
     // does not overwrite a value the parent already holds, and hand-indexed
     // content inside a lazy list would become impossible.
-    apply_lazy_child_semantic_index(node, tree.parent(id), &mut config, &children);
+    apply_lazy_child_semantic_index(node, tree.parent(id), &mut config, || {
+        children.iter().any(SemanticsChild::declares_position)
+    });
     let pending = PendingSemanticsNode {
         source: SemanticsSource::Render(id),
         config,
@@ -995,12 +1170,19 @@ fn build_semantics_fragments_impl<'f>(
     nodes.push(if decisions.forms_node {
         SemanticsFragment::Formed(pending.form())
     } else {
-        SemanticsFragment::Pending(pending)
+        SemanticsFragment::Pending(Box::new_in(pending, arena))
     });
-    Some(SemanticsFragments {
+    Some(Contribution::Fragments(SemanticsFragments {
         nodes,
         blocks_previous_siblings,
-    })
+        reach,
+    }))
+}
+
+/// Whether the paint clip `clip` lies in `rect`; one nothing is painted under
+/// lies in any.
+fn lies_in(clip: &Rect<f64>, rect: &Rect<f64>) -> bool {
+    is_nothing(clip) || is_inside(clip, rect)
 }
 
 /// The control node an annotation names when the control is all it holds: a
@@ -1012,41 +1194,43 @@ fn build_semantics_fragments_impl<'f>(
 /// The annotation is none of a boundary, a merge or a part of one, its only
 /// child fragment is a formed node whose role its content names, and the two
 /// can share a node (`can_absorb`). Anything else is assembled as before.
+///
+/// A kept control cannot be given the name, so one that is to have it has the
+/// whole tree walked again. It is seldom kept: named, it is recorded nowhere
+/// below the annotation, so it is met when what stood beside it left.
 fn sole_control_it_names<'f>(
+    walk: Walk<'_>,
     config: &SemanticsConfiguration,
     decisions: &NodeAssemblyDecisions,
-    hidden_by_clip: bool,
     fragments: &mut FrameVec<'f, SemanticsFragment<'f>>,
-) -> Option<BuiltSemanticsNode<'f>> {
-    if !may_name_its_sole_control(config, decisions) || hidden_by_clip {
+    regions: &mut AssemblyRegions<'f>,
+) -> Option<FrameBox<'f, BuiltSemanticsNode<'f>>> {
+    if !decisions.may_name_its_sole_control {
         return None;
     }
-    let [SemanticsFragment::Formed(control)] = fragments.as_mut_slice() else {
+    let [SemanticsFragment::Formed(child)] = fragments.as_mut_slice() else {
         return None;
     };
-    if !control.config.names_a_control(true, false) || !config.can_absorb(&control.config, true) {
-        return None;
+    let is_named = |control: &SemanticsConfiguration| {
+        control.names_a_control(true, false) && config.can_absorb(control, true)
+    };
+    match child {
+        SemanticsChild::Built(control) if is_named(&control.config) => {
+            control.config.absorb_enclosing(config);
+        }
+        SemanticsChild::Built(_) => return None,
+        SemanticsChild::Kept(kept) => {
+            regions.kept_too_much |= walk
+                .last
+                .and_then(|last| last.arena.get(kept.id))
+                .is_some_and(|control| is_named(control.config()));
+            return None;
+        }
     }
-    control.config.absorb_enclosing(config);
     match fragments.pop() {
-        Some(SemanticsFragment::Formed(control)) => Some(control),
+        Some(SemanticsFragment::Formed(SemanticsChild::Built(control))) => Some(control),
         _ => None,
     }
-}
-
-/// Whether an annotation may hand its configuration to the control it holds
-/// ([`sole_control_it_names`]): it is none of a boundary, a merge or a part of
-/// one. The graft reads the same rule, since a control re-assembled alone
-/// would leave out the annotation it took (`graft::assembly_inputs_into`).
-fn may_name_its_sole_control(
-    config: &SemanticsConfiguration,
-    decisions: &NodeAssemblyDecisions,
-) -> bool {
-    config.has_been_annotated()
-        && !config.is_semantics_boundary()
-        && !config.is_merge_boundary()
-        && !config.explicit_child_nodes()
-        && !decisions.children_merge_into_ancestor
 }
 
 /// Checks that the regions holding a text's runs (ADR-0214 §2 as amended)
@@ -1094,6 +1278,7 @@ fn append_region_fragments<'f>(
     clips: SemanticsClips,
     context: SemanticsAssemblyContext,
     blocks_user_actions: bool,
+    reach: &mut Reach,
     regions: &mut AssemblyRegions<'f>,
 ) -> bool {
     let mut blocks_previous = false;
@@ -1117,6 +1302,7 @@ fn append_region_fragments<'f>(
         let Some(reveal_rect) = transformed_rect(to_root, region.rect) else {
             continue;
         };
+        reach.add_rect(&reveal_rect);
         let clipped = clips.apply(reveal_rect, context.has_reveal_ancestor);
         if clipped.dropped {
             continue;
@@ -1142,13 +1328,15 @@ fn append_region_fragments<'f>(
         config.set_semantics_boundary(true);
         config.set_blocks_user_actions(blocks_user_actions || config.blocks_user_actions());
         config.set_has_reveal_ancestor(context.has_reveal_ancestor);
-        let decisions = assembly_decisions(&config, clipped.hidden, context);
+        let decisions = assembly_decisions(&config, &clipped, None, context);
         let pending = PendingSemanticsNode {
             source: SemanticsSource::Region(source),
             config,
             rect: clipped.rect,
             reveal_rect,
-            clip_inside: clips.paint.is_some_and(|clip| inside(&clip, &clipped.rect)),
+            clip_inside: clips
+                .paint
+                .is_some_and(|clip| lies_in(&clip, &clipped.rect)),
             children: Vec::new_in(regions.built),
             absorbed_inside: true,
             hidden_by_clip: clipped.hidden,
@@ -1156,7 +1344,7 @@ fn append_region_fragments<'f>(
         fragments.push(if decisions.forms_node {
             SemanticsFragment::Formed(pending.form())
         } else {
-            SemanticsFragment::Pending(pending)
+            SemanticsFragment::Pending(Box::new_in(pending, regions.arena))
         });
     }
     blocks_previous
@@ -1169,7 +1357,7 @@ fn merge_child_fragments<'f>(
     built: &'f FrameArena,
     suppress_conflicts: bool,
     names_a_control: bool,
-) -> (FrameVec<'f, BuiltSemanticsNode<'f>>, bool) {
+) -> (FrameVec<'f, SemanticsChild<'f>>, bool) {
     // Stable sorting preserves declarative order for equal keys and unkeyed
     // siblings. Sort before folding, so merged labels follow reading order too.
     fragments.sort_by(|a, b| {
@@ -1177,7 +1365,7 @@ fn merge_child_fragments<'f>(
             fragment: &'a SemanticsFragment<'_>,
         ) -> Option<&'a flui_semantics::SemanticsSortKey> {
             match fragment {
-                SemanticsFragment::Formed(node) => node.config.sort_key(),
+                SemanticsFragment::Formed(node) => node.sort_key(),
                 SemanticsFragment::Pending(node) => node.config.sort_key(),
             }
         }
@@ -1199,7 +1387,7 @@ fn merge_child_fragments<'f>(
     // Allocated on the first child that needs a list of its own: an absorbed pending node's
     // list is taken over instead, so a chain of absorbed nodes over many descendants moves one
     // list up the chain rather than copying it at each level.
-    let mut children: FrameVec<'f, BuiltSemanticsNode<'f>> = Vec::new_in(built);
+    let mut children: FrameVec<'f, SemanticsChild<'f>> = Vec::new_in(built);
     let mut absorbed_inside = true;
 
     // The iterator holds the fragments' buffer, below the conflict marks: it is dropped after
@@ -1223,11 +1411,11 @@ fn merge_child_fragments<'f>(
                     || keeps_its_own_text(&mut has_text, &pending.config) =>
             {
                 make_room(&mut children, 1 + rest);
-                children.push(pending.form());
+                children.push((*pending).form());
             }
             SemanticsFragment::Pending(pending) => {
                 fold.absorb(&pending.config);
-                absorbed_inside &= pending.absorbed_inside && inside(&pending.rect, host);
+                absorbed_inside &= pending.absorbed_inside && is_inside(&pending.rect, host);
                 if children.capacity() == 0 {
                     // Nothing is listed yet, so `children` holds no memory: take this list over
                     // with room for the fragments still to come.
@@ -1357,20 +1545,20 @@ fn by_sort_key(
 /// The children stay in their own list; the reordering lists into `scratch`, freed in the
 /// reverse order it allocates.
 fn in_reading_order(
-    children: &mut FrameVec<'_, BuiltSemanticsNode<'_>>,
+    children: &mut FrameVec<'_, SemanticsChild<'_>>,
     direction: TextDirection,
     scratch: &FrameArena,
 ) {
-    children.sort_by(|a, b| by_sort_key(a.config.sort_key(), b.config.sort_key()));
+    children.sort_by(|a, b| by_sort_key(a.sort_key(), b.sort_key()));
     let keyed = children
         .iter()
-        .take_while(|child| child.config.sort_key().is_some())
+        .take_while(|child| child.sort_key().is_some())
         .count();
     let unkeyed = children.len() - keyed;
     let mut boxes: FrameVec<'_, Rect<f64>> = Vec::with_capacity_in(unkeyed, scratch);
-    boxes.extend(children[keyed..].iter().map(|child| child.reveal_rect));
+    boxes.extend(children[keyed..].iter().map(|child| *child.reveal_rect()));
     let order = flui_semantics::reading_order(&boxes, direction);
-    let mut slots: FrameVec<'_, Option<BuiltSemanticsNode<'_>>> =
+    let mut slots: FrameVec<'_, Option<SemanticsChild<'_>>> =
         Vec::with_capacity_in(unkeyed, scratch);
     while children.len() > keyed {
         slots.push(children.pop());
@@ -1452,71 +1640,6 @@ fn mark_configuration_conflicts<'f>(
     places
 }
 
-/// Replaces the published tree with `root`, and `uncontained` with its
-/// nodes that are not contained.
-fn rebuild_semantics_owner(
-    owner: &mut SemanticsOwner,
-    root: Option<BuiltSemanticsNode<'_>>,
-    regions: &RegionIdentities,
-    hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
-    uncontained: &mut FxHashSet<flui_foundation::SemanticsId>,
-) {
-    owner.clear();
-    uncontained.clear();
-
-    let Some(root) = root else {
-        return;
-    };
-
-    let root_id = insert_built_semantics_node(owner, root, regions, hit_rects, uncontained);
-    owner.set_root(Some(root_id));
-}
-
-/// Splits an assembled node into its arena representation and its children;
-/// a region's node takes its hit rects from `hit_rects`.
-fn semantics_node_parts<'f>(
-    built: BuiltSemanticsNode<'f>,
-    regions: &RegionIdentities,
-    hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
-) -> (SemanticsNode, FrameVec<'f, BuiltSemanticsNode<'f>>) {
-    let mut node = match built.source {
-        SemanticsSource::Render(id) => SemanticsNode::new().with_source_render_id(id),
-        SemanticsSource::Region(source) => SemanticsNode::new().with_region(
-            *regions
-                .retained
-                .get(&source)
-                .expect("BUG: region identities are reserved before tree mutation"),
-            source.host,
-            hit_rects.remove(&source),
-        ),
-    }
-    .with_config(built.config);
-    node.set_rect(built.rect);
-    node.set_reveal_rect(built.reveal_rect);
-    node.set_clips_children(built.clips_children);
-    (node, built.children)
-}
-
-fn insert_built_semantics_node(
-    owner: &mut SemanticsOwner,
-    built: BuiltSemanticsNode<'_>,
-    regions: &RegionIdentities,
-    hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
-    uncontained: &mut FxHashSet<flui_foundation::SemanticsId>,
-) -> flui_foundation::SemanticsId {
-    let contained = built.contained;
-    let (node, children) = semantics_node_parts(built, regions, hit_rects);
-    let id = owner.insert(node);
-    if !contained {
-        uncontained.insert(id);
-    }
-    for child in children {
-        let child_id = insert_built_semantics_node(owner, child, regions, hit_rects, uncontained);
-        owner.add_child(id, child_id);
-    }
-    id
-}
-
 fn describe_semantics_configuration(
     id: RenderId,
     node: &RenderNode,
@@ -1549,25 +1672,22 @@ fn describe_semantics_configuration(
 fn fragment_config<'a>(fragment: &'a mut SemanticsFragment<'_>) -> &'a mut SemanticsConfiguration {
     match fragment {
         SemanticsFragment::Pending(pending) => &mut pending.config,
-        SemanticsFragment::Formed(formed) => &mut formed.config,
+        SemanticsFragment::Formed(SemanticsChild::Built(formed)) => &mut formed.config,
+        SemanticsFragment::Formed(SemanticsChild::Kept(_)) => unreachable!(
+            "BUG: a subtree below a transparent lazy item is walked, never kept \
+             (SemanticsAssemblyContext::may_be_completed_above)"
+        ),
     }
 }
 
 /// Whether one logical item already declares its place among the members of
 /// its set, at any depth: an explicit `IndexedSemantics` absorbed into a
 /// descendant boundary is that item's member as much as one folded into its
-/// root. A nested set's members belong to that set, so the search stops at a
-/// node that declares a set of its own.
-fn item_declares_position(
-    config: &SemanticsConfiguration,
-    children: &[BuiltSemanticsNode<'_>],
-) -> bool {
-    fn within(node: &BuiltSemanticsNode<'_>) -> bool {
-        node.config.position_in_set().is_some()
-            || (node.config.size_of_set().is_none() && node.children.iter().any(within))
-    }
+/// root. A nested set's members belong to that set, so what the nodes below
+/// declare counts only where `config` declares no set of its own.
+fn item_declares_position(config: &SemanticsConfiguration, child_declares_position: bool) -> bool {
     config.position_in_set().is_some()
-        || (config.size_of_set().is_none() && children.iter().any(within))
+        || (config.size_of_set().is_none() && child_declares_position)
 }
 
 /// Record the position `node`'s host stamped, as that host's member.
@@ -1592,16 +1712,18 @@ fn offer_semantic_index_to_fragments(
     host: Option<RenderId>,
     fragments: &mut [SemanticsFragment<'_>],
 ) {
-    let Some(index) = stamped_sliver_parent_data(node).and_then(|pd| pd.semantic_index) else {
+    let Some(index) = stamped_semantic_index(node) else {
         return;
     };
     let declared = fragments.iter().any(|fragment| match fragment {
         SemanticsFragment::Pending(pending) => {
-            item_declares_position(&pending.config, &pending.children)
+            let below = pending
+                .children
+                .iter()
+                .any(SemanticsChild::declares_position);
+            item_declares_position(&pending.config, below)
         }
-        SemanticsFragment::Formed(formed) => {
-            item_declares_position(&formed.config, &formed.children)
-        }
+        SemanticsFragment::Formed(formed) => formed.declares_position(),
     });
     if declared {
         return;
@@ -1611,12 +1733,12 @@ fn offer_semantic_index_to_fragments(
     }
 }
 
-/// The lazy-sliver slot a host stamped into this node's parent data.
-fn stamped_sliver_parent_data(
-    node: &RenderNode,
-) -> Option<&crate::parent_data::SliverMultiBoxAdaptorParentData> {
-    node.parent_data()
-        .and_then(|pd| pd.downcast_ref::<crate::parent_data::SliverMultiBoxAdaptorParentData>())
+/// The place among the members of its set that a lazy host stamped into this
+/// node's parent data.
+fn stamped_semantic_index(node: &RenderNode) -> Option<usize> {
+    node.parent_data()?
+        .downcast_ref::<crate::parent_data::SliverMultiBoxAdaptorParentData>()?
+        .semantic_index
 }
 
 /// Publish a lazy sliver child's position in the set, from the index its host
@@ -1643,12 +1765,12 @@ fn apply_lazy_child_semantic_index(
     node: &RenderNode,
     host: Option<RenderId>,
     config: &mut SemanticsConfiguration,
-    children: &[BuiltSemanticsNode<'_>],
+    child_declares_position: impl FnOnce() -> bool,
 ) {
-    let Some(index) = stamped_sliver_parent_data(node).and_then(|pd| pd.semantic_index) else {
+    let Some(index) = stamped_semantic_index(node) else {
         return;
     };
-    if !item_declares_position(config, children) {
+    if !item_declares_position(config, child_declares_position()) {
         stamp_position(host, config, index);
     }
 }
@@ -1662,7 +1784,6 @@ fn node_semantics_rect(node: &RenderNode, transform: Matrix4) -> Option<Rect<f64
 }
 
 /// Compose the same committed mapping used by paint and coordinate queries.
-/// Full assembly and graft reconstruction both use this edge operation.
 fn child_transform(
     parent: &RenderNode,
     child: &RenderNode,

@@ -92,12 +92,16 @@ impl PipelineOwner {
         self.root_id
     }
 
-    /// Sets the root render object ID.
+    /// Sets the root render object ID. A node never laid out is queued, as
+    /// [`insert`](Self::insert) queues one: it has no parent whose layout reaches it.
     pub fn set_root_id(&mut self, id: Option<RenderId>) {
         if id != self.root_id {
             self.scheduler.invalidate_layout_premise();
         }
         self.replace_root_id(id);
+        if let Some(id) = id {
+            self.queue_new_root(id);
+        }
     }
 
     /// Points the root slot at `id`. A root that leaves the slot leaves no mark on the

@@ -5,8 +5,8 @@ use flui_view::LifecycleContext;
 use std::rc::Rc;
 
 use flui_animation::Animation;
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::AlignMotion;
 use flui_painting::AlignmentDirectional;
 use flui_view::prelude::{BuildContext, StatefulView};
@@ -44,10 +44,13 @@ pub struct SizeTransition {
     axis_alignment: f64,
     fixed_cross_axis_size_factor: Option<f64>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SizeTransition {
     /// A vertical size transition driven by `size_factor`, with no child yet.
+    #[track_caller]
     pub fn new(size_factor: Rc<dyn Animation<f64>>) -> Self {
         Self {
             size_factor,
@@ -55,6 +58,7 @@ impl SizeTransition {
             axis_alignment: 0.0,
             fixed_cross_axis_size_factor: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

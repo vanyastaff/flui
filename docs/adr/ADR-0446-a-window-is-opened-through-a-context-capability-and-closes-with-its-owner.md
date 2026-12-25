@@ -120,7 +120,8 @@ Chosen option: 2, because it is the only one that holds every driver.
   to the loop to stay until the user closes it, which a launch callback does with a window it does
   not keep. `Windows::open` is `#[must_use]`. `WindowHandle::request_close` asks with
   `CloseReason::Owner` too (`crates/flui-app/src/app/window_control.rs`), so its refusal is
-  recorded as the window's close and never settles as a quit's consent.
+  recorded as the window's close and never settles as a quit's consent. `WindowHandle::request_user_close`
+  asks as `CloseReason::User` for a control the user pressed (the drawn caption close button).
 - **Removed.** `WindowPolicy`, `open_window`, `open_secondary_window` and the open variants of
   `AppWindowError` (`NoOwnerLoop`, `UnsupportedPolicy` and the causes `OpenError` now carries) go.
   `Shared` refuses content and has no caller: state shared by windows is ADR-0266 §5's app-scope
@@ -135,10 +136,12 @@ Chosen option: 2, because it is the only one that holds every driver.
   `AppHandle::request_show_main_window` hands out an address, which only they turn into a window.
   A declarative `Window` view is not part of it: replacing another runtime's root from the
   opener's rebuild is an operation no record defines yet.
-- **Order of the changes.** ADR-0091's Verification lands first. `Windows` and its table land
-  next in `flui-view`, with no host. The change that gives the runner and the headless host the
-  table deletes `unstable-windows` and rewrites the `docs/gaps.md` bullet that ties stabilizing
-  to ADR-0091, since the three names it would stabilize are removed instead.
+- **Order of the changes.** `Windows` and its table land in `flui-view` with no host. The runner
+  and the headless host install the table next, with the launch callbacks' `Option<Windows>` and
+  `CloseReason::Owner`. The last change deletes `unstable-windows` and the records that teach
+  `WindowPolicy`, and rewrites the `docs/gaps.md` bullet that ties stabilizing to ADR-0091, since
+  the three names it would stabilize are removed instead; ADR-0091's Verification does not wait
+  on it.
 
 ### Consequences
 
@@ -158,25 +161,39 @@ Chosen option: 2, because it is the only one that holds every driver.
 
 ### Confirmation
 
+Held now:
+
 - `flui-view` tests of the window table over a scripted host that creates no native window
-  (`crates/flui-view/tests/windows.rs`), which the change that adds the table holds: an open
-  reaches `Open` with a handle; a failure reaches `Failed` with its cause; a guard dropped before
-  installation leaves no window and releases its reservation; one dropped while the root mounts
-  asks the window to close once it is open; one dropped while `Open` asks the window to close;
-  `close_now` closes without asking; a detached window stays; the 65th open is `TooMany`;
-  `LifecycleContext::windows` returns `None` for a bare owner.
-- With the hosts, over the headless host: a root that panics reaches `Failed` with its cause; a
-  quit cancels a pending open as `Failed(Quitting)`; a window whose content holds its close guard
-  stays open and owned by the loop, and closes when its `PendingClose` is discarded; a drop's
-  record and a quit's record stay apart, and keeping the window after a drop does not cancel a
-  quit; `close_now` closes past the guard. A `flui-app` test opens a window from a widget and one
-  from `on_ready`, and finds each open; `LifecycleContext::windows` returns `None` on the web
-  host.
-- `static_assertions` in `crates/flui-view/src/windows.rs`, with the table: `Windows`,
-  `OpenWindow` and `OpenChanged` are neither `Send` nor `Sync`. With the hosts, trybuild:
-  `BuildContext` has no `windows`.
-- With the hosts, `rg` finds no `unstable-windows`, `WindowPolicy`, `open_window` or `open_secondary_window`
-  outside `docs/plans`, its trybuild cases and `compile_fail` doctest included.
+  (`crates/flui-view/tests/windows.rs`): an open reaches `Open` with a handle; a failure reaches
+  `Failed` with its cause; a guard dropped before installation leaves no window and releases its
+  reservation; one dropped while the root mounts asks the window to close once it is open; one
+  dropped while `Open` asks the window to close; `close_now` closes without asking; a detached
+  window stays; the 65th open is `TooMany`; `LifecycleContext::windows` returns `None` for a bare
+  owner.
+- `static_assertions` in `crates/flui-view/src/windows.rs`: `Windows`, `OpenWindow` and
+  `OpenChanged` are neither `Send` nor `Sync`.
+- Over the headless host (`crates/flui-testing/tests/opened_windows.rs`): a root that panics
+  reaches `Failed(Panicked)`; a quit fails a pending open as `Failed(Quitting)` and closes an
+  open one; an open pending when the last window closes fails as `LoopGone`; a window whose
+  content holds its close guard stays open and owned by the loop, and closes when its
+  `PendingClose` is discarded; a drop's record and a quit's record stay apart, and keeping the
+  window after a drop does not cancel a quit; `close_now` closes past the guard.
+- Over the desktop runner (`crates/flui-app/tests/runner_windows.rs`, `runner_restart.rs`,
+  `runner_open.rs`): a window opens from a widget, from `on_ready` and from `on_open_files`; a
+  root that panics reaches `Failed(Panicked)` and its window closes; a guard dropped while the
+  window opens leaves no window; a held window refuses its owner and `close_now` passes the hold;
+  a quit and a user's close read `Closed`; a development restart fails the earlier application's
+  pending open as `Failed(Quitting)`. An admitted open holds a window reservation until it is
+  cancelled or installed (`window_host_tests`).
+- `crates/flui-view/tests/ui/build_context_has_no_windows.rs` (trybuild): `BuildContext` has no
+  `windows`.
+- `a_runtime_built_without_a_desktop_loop_lends_no_windows` (`window_host_tests`): a UI runtime
+  built where no desktop loop runs, as the web, Android and iOS hosts build theirs, lends its
+  widgets no `Windows`; on those targets `loop_windows` is `None` alone.
+- `git grep -w` finds no `unstable-windows` or `open_secondary_window` outside `docs/plans`, this
+  record and the changelog; `WindowPolicy` only in the sentences this record supersedes (ADR-0211
+  §4, ADR-0266 §5) and in ADR-0266's context and options; and `open_window` only as
+  `flui-native`'s platform call and `flui-testing`'s headless host and capture site.
 
 ## Pros and cons of the options
 

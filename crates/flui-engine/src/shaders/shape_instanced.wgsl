@@ -1,0 +1,62 @@
+// Instanced vertex shader for GPU-resident cached path meshes (ADR-0466 §2).
+//
+// Vertex slot 0 holds untransformed local positions (`[f32; 2]`, 8 bytes);
+// vertex slot 1 holds 40-byte `ResidentMeshDraw` instances stepped per
+// instance (`[m00, m01, m10, m11, tx, ty]` affine + straight RGBA colour, or the
+// place in a gradient that `path_fill_gradient.wgsl` reads).
+// Fragment shading and per-batch SDF clip evaluation match `shape.wgsl`.
+
+struct Viewport {
+    size: vec2<f32>,
+    root_origin: vec2<f32>,
+}
+
+@group(0) @binding(0)
+var<uniform> viewport: Viewport;
+
+@group(1) @binding(0)
+var<uniform> clip: ClipShape;
+
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+}
+
+struct InstanceInput {
+    @location(1) affine_xy: vec4<f32>,
+    @location(2) affine_t: vec2<f32>,
+    @location(3) color: vec4<f32>,
+}
+
+fn vertexStage(input: VertexInput, instance: InstanceInput) -> VertexOutput {
+    var output: VertexOutput;
+
+    let world = vec2<f32>(
+        instance.affine_xy.x * input.position.x
+            + instance.affine_xy.z * input.position.y
+            + instance.affine_t.x,
+        instance.affine_xy.y * input.position.x
+            + instance.affine_xy.w * input.position.y
+            + instance.affine_t.y,
+    );
+
+    let clip_x = ((world.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
+    let clip_y = 1.0 - ((world.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
+
+    output.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    fillVertex(&output, input.position, instance.color);
+    output.world_pos = world;
+
+    return output;
+}
+
+fn shadeFragment(input: VertexOutput) -> ShadedFragment {
+    var shaded: ShadedFragment;
+    shaded.color = fillColor(input);
+    shaded.coverage = clipAlpha(input.clip_position.xy, input.world_pos, clip);
+    return shaded;
+}
+
+@vertex
+fn vs_main(input: VertexInput, instance: InstanceInput) -> VertexOutput {
+    return vertexStage(input, instance);
+}

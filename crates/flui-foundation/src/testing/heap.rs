@@ -37,6 +37,10 @@ thread_local! {
     static LIVE_BYTES: Cell<u64> = const { Cell::new(0) };
     /// The largest block asked for since the innermost [`largest_allocation_during`] began.
     static LARGEST: Cell<u64> = const { Cell::new(0) };
+    /// `LIVE_BYTES` when the innermost [`peak_live_bytes_during`] began.
+    static PEAK_BASE: Cell<u64> = const { Cell::new(0) };
+    /// The most bytes live above `PEAK_BASE` since that window began.
+    static PEAK_ABOVE: Cell<u64> = const { Cell::new(0) };
     /// Set while this thread is inside `INNER`. DHAT's allocator allocates for its own
     /// records (the stack it captures, its tables) through the global allocator, so those
     /// requests come back here nested; they are DHAT's, not the program's, and are not
@@ -113,6 +117,48 @@ pub fn largest_allocation_during<R>(work: impl FnOnce() -> R) -> (u64, R) {
     (largest, result)
 }
 
+/// The most bytes this thread held live at once while `work` ran, above what it held when
+/// `work` began, with what `work` returned; zero when it never held more or the allocator
+/// is not installed. A `realloc` holds its old and new blocks at once.
+///
+/// A call inside another reports the peak above its own start, and the outer call still
+/// sees it.
+pub fn peak_live_bytes_during<R>(work: impl FnOnce() -> R) -> (u64, R) {
+    /// Puts back the enclosing window's base and peak, raised by this one's, on every exit.
+    struct Window {
+        base: u64,
+        enclosing_base: u64,
+        enclosing_peak: u64,
+    }
+    impl Drop for Window {
+        fn drop(&mut self) {
+            let inner_peak = PEAK_ABOVE.try_with(Cell::get).unwrap_or(0);
+            let seen = above(self.base.wrapping_add(inner_peak), self.enclosing_base).unwrap_or(0);
+            let _ = PEAK_BASE.try_with(|base| base.set(self.enclosing_base));
+            let _ = PEAK_ABOVE.try_with(|peak| peak.set(self.enclosing_peak.max(seen)));
+        }
+    }
+    let base = read(&LIVE_BYTES);
+    let window = Window {
+        base,
+        enclosing_base: PEAK_BASE
+            .try_with(|enclosing| enclosing.replace(base))
+            .unwrap_or(0),
+        enclosing_peak: PEAK_ABOVE.try_with(Cell::take).unwrap_or(0),
+    };
+    let result = work();
+    let peak = read(&PEAK_ABOVE);
+    drop(window);
+    (peak, result)
+}
+
+/// `live` less `base` when `live` is the larger: the live counter wraps, so a difference
+/// past half its range is a fall below `base`, which frees of earlier blocks make.
+fn above(live: u64, base: u64) -> Option<u64> {
+    let difference = live.wrapping_sub(base);
+    (difference < 1 << 63).then_some(difference)
+}
+
 fn read(counter: &'static std::thread::LocalKey<Cell<u64>>) -> u64 {
     counter.try_with(Cell::get).unwrap_or(0)
 }
@@ -125,8 +171,16 @@ fn bump(counter: &'static std::thread::LocalKey<Cell<u64>>, by: u64) {
 fn count_block(size: u64) {
     bump(&ALLOCATIONS, 1);
     bump(&ALLOCATED_BYTES, size);
-    let _ = LIVE_BYTES.try_with(|live| live.set(live.get().wrapping_add(size)));
+    let live = LIVE_BYTES
+        .try_with(|live| {
+            live.set(live.get().wrapping_add(size));
+            live.get()
+        })
+        .unwrap_or(0);
     let _ = LARGEST.try_with(|largest| largest.set(largest.get().max(size)));
+    if let Some(held) = above(live, read(&PEAK_BASE)) {
+        let _ = PEAK_ABOVE.try_with(|peak| peak.set(peak.get().max(held)));
+    }
 }
 
 fn count_free(size: u64) {

@@ -12,13 +12,15 @@ use std::rc::Rc;
 
 use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::Size;
-use flui_objects::{RenderPadding, RenderParagraph};
+use flui_objects::{RenderPadding, RenderParagraph, RenderSizedBox};
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::protocol::BoxProtocol;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_view::element::ElementKind;
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
-use flui_view::{BoxedView, ProxyView, View};
+use flui_view::{BoxedView, ProxyView, RenderObjectContext, RenderView, View, impl_render_view};
 use flui_widgets::{Column, SizedBox};
 
 type Count = Rc<Cell<u32>>;
@@ -77,6 +79,44 @@ impl StatelessView for NonDependent {
         SizedBox::square(1.0)
     }
 }
+
+/// Reads the text sizing while it configures its render object.
+#[derive(Clone)]
+struct ConfiguredByTextScale {
+    configured: Count,
+}
+
+impl ConfiguredByTextScale {
+    fn read(&self, ctx: &RenderObjectContext<'_>) {
+        self.configured.set(self.configured.get() + 1);
+        let _ = ctx
+            .depend_on_field::<MediaQuery, _>(MediaQueryData::FIELD_TEXT_SIZING, |media| {
+                media.data().text_sizing.clone()
+            })
+            .expect("MediaQuery ancestor");
+    }
+}
+
+impl RenderView for ConfiguredByTextScale {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+        self.read(ctx);
+        RenderSizedBox::square(1.0)
+    }
+
+    fn update_render_object(
+        &self,
+        ctx: &RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        self.read(ctx);
+        RenderUpdateImpact::NONE
+    }
+}
+
+impl_render_view!(ConfiguredByTextScale);
 
 /// Reads `size`, but panics before reading it while `fail` is set.
 #[derive(Clone, StatelessView)]
@@ -143,6 +183,7 @@ struct Counters {
     scale: Count,
     whole: Count,
     none: Count,
+    configured: Count,
 }
 
 fn subtree(c: &Counters) -> StaticChild {
@@ -165,6 +206,10 @@ fn subtree(c: &Counters) -> StaticChild {
                 builds: Rc::clone(&c.none),
             }
             .boxed(),
+            ConfiguredByTextScale {
+                configured: Rc::clone(&c.configured),
+            }
+            .boxed(),
         ])
         .boxed(),
     }
@@ -178,8 +223,8 @@ fn data(width: f64, scale: f64) -> MediaQueryData {
     }
 }
 
-fn snapshot(c: &Counters) -> [u32; 4] {
-    [c.size.get(), c.scale.get(), c.whole.get(), c.none.get()]
+fn snapshot(c: &Counters) -> [u32; 5] {
+    [&c.size, &c.scale, &c.whole, &c.none, &c.configured].map(|count| count.get())
 }
 
 /// `view` under loose constraints far larger than any of these views.
@@ -202,11 +247,12 @@ pub(crate) fn a_size_only_change_rebuilds_size_and_whole_readers_only() {
         scale: count(),
         whole: count(),
         none: count(),
+        configured: count(),
     };
     let mut t = Tester::mount(in_space(MediaQuery::new(data(800.0, 1.0), subtree(&c))));
     assert_eq!(
         snapshot(&c),
-        [1, 1, 1, 1],
+        [1, 1, 1, 1, 1],
         "every leaf builds once on mount"
     );
 
@@ -214,9 +260,17 @@ pub(crate) fn a_size_only_change_rebuilds_size_and_whole_readers_only() {
 
     assert_eq!(
         snapshot(&c),
-        [2, 1, 2, 1],
+        [2, 1, 2, 1, 1],
         "size changed: the size reader and the whole-of reader rebuild; \
-         the text-scale reader and the non-dependent do not"
+         the text-scale readers and the non-dependent do not"
+    );
+
+    t.replace_root(in_space(MediaQuery::new(data(1000.0, 2.0), subtree(&c))));
+
+    assert_eq!(
+        snapshot(&c),
+        [2, 2, 3, 1, 2],
+        "the text scale changed: it reaches a render object configured by it too"
     );
     t.finish();
 }

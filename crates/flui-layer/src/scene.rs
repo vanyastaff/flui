@@ -1,25 +1,39 @@
 //! The scene: the [`Scene`] the raster side draws, a persistent
 //! [`SceneVersion`] its [`SceneOwner`] changes by typed patches (ADR-0304).
 
+mod background;
+mod bounds;
 mod content;
+mod cull;
 mod footprint;
 mod from_tree;
 mod geometry;
 mod id;
 mod inspect;
+mod marks;
 mod owner;
 mod pending;
+mod siblings;
 mod table;
 mod version;
+mod watched;
 
+pub use background::SceneBackground;
 pub use content::{BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark, Entry, EntryIndex};
-pub use footprint::TextureDamageScratch;
+pub use cull::{SubtreeCull, SubtreeCullScratch};
+pub use footprint::RedrawScratch;
+// Its one reader outside `geometry` is the reference differ, which is test support.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use geometry::ToSurface;
 pub use id::{ContentVersion, Lineage, SceneNodeId, SceneNodeMarker, SceneVersionId};
 pub use owner::{
     Applied, Placement, Reclaimed, ReleasedContents, SceneError, SceneOp, SceneOwner,
     ScenePublication, SceneWriter, SurfaceKey,
 };
-pub use version::{AnnotationScratch, EntryAddress, SceneNode, SceneVersion, SubtreeCull};
+#[cfg(feature = "testing")]
+pub use version::SubtreeBounds;
+pub use version::{AnnotationScratch, EntryAddress, LeaderPlacement, SceneNode, SceneVersion};
+pub use watched::WatchedLeaders;
 
 use crate::tree::LayerTree;
 

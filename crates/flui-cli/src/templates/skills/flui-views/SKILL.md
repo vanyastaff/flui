@@ -59,7 +59,7 @@ impl ViewState<Counter> for CounterState {
 - **A view that derives `PartialEq` compares everything its `build` reads.** A shared cell
   (`Rc<RefCell<_>>`) in a view shows stale content; read such a value through a signal.
 - **Text.** `Text::new` and `Text::rich` take the ambient text style, the text scale and
-  selection. Do not build a `RichText` yourself.
+  selection. A `RichText` takes none of them: do not build one yourself.
 - **Navigation.** Screens are a `#[derive(Routable)]` enum, and a `Router` over it is handed to
   `WidgetsApp::router` (or `MaterialApp::router`). A page resolves `Router::<R>::of(ctx)` or `PageHandle::of(ctx)`
   in `build` and moves the handle into the callback. A dialog or a menu is a `PopupRoute`

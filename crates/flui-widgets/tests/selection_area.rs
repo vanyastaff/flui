@@ -231,16 +231,16 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
             SelectionArea::new(Text::new("Other")),
         ))
     };
-    let mut laid = mounted(view("Alpha"));
+    let mut laid = mounted(view("Alpha\nBeta"));
     let (mine, foreign) = {
         let tree = consumer(&laid);
         let state = tree.state();
         (
-            runs_of(&paragraph(state, "Alpha")),
+            runs_of(&paragraph(state, "Alpha\nBeta")),
             runs_of(&paragraph(state, "Other")),
         )
     };
-    let refused = |result: Result<(), InvokeActionError>| {
+    let refused = |result: Result<flui_widgets::ActionOutcome, InvokeActionError>| {
         matches!(
             result,
             Err(InvokeActionError::Decode(
@@ -259,12 +259,12 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
 
     laid.pump_widget(view("Alpine"));
     let current = runs_of(&paragraph(consumer(&laid).state(), "Alpine"));
-    assert_ne!(current, mine, "the edited text has new runs");
+    assert_eq!(current, mine[..1], "the edit took the second line away");
     assert!(
         refused(laid.invoke_semantics_action(selection_request(
             current[0],
             at(current[0], 0),
-            at(mine[0], 1)
+            at(mine[1], 1)
         ))),
         "a current end with a stale one is refused"
     );
@@ -777,6 +777,40 @@ pub(crate) fn a_line_limit_bounds_what_a_paragraph_reports() {
     );
 }
 
+/// A text cut by its overflow publishes the runs of all of it, those an ellipsis stands for
+/// among them, and a selection from the first to the last reports the whole text.
+pub(crate) fn a_cut_text_is_read_and_reported_whole() {
+    use flui_painting::typography::TextOverflow;
+    use flui_widgets::SizedBox;
+
+    const NAME: &str = "Quarterly report for the board.pdf";
+    for overflow in [
+        TextOverflow::Visible,
+        TextOverflow::Clip,
+        TextOverflow::Ellipsis,
+        TextOverflow::StartEllipsis,
+        TextOverflow::MiddleEllipsis,
+    ] {
+        let text = Text::new(NAME).wrap(false).overflow(overflow);
+        let (area, seen) = recorded_area(SizedBox::width(200.0).child(text));
+        let mut laid = mounted(area);
+        let (runs, end) = {
+            let tree = consumer(&laid);
+            let state = tree.state();
+            let document = find_all(state, Role::Document)[0];
+            assert_eq!(document.document_range().text(), NAME, "{overflow:?}");
+            let label = paragraph(state, NAME);
+            let last = label.children().last().expect("a run");
+            (runs_of(&label), last.data().character_lengths().len())
+        };
+        let last = runs[runs.len() - 1];
+        laid.invoke_semantics_action(selection_request(runs[0], at(runs[0], 0), at(last, end)))
+            .expect("a selection of the whole text is accepted");
+        laid.tick();
+        assert_eq!(*seen.borrow(), [Some(NAME.to_owned())], "{overflow:?}");
+    }
+}
+
 /// Text under a subtree that blocks user actions takes no assistive
 /// selection, through its own runs or as an end of a selection sent to the
 /// document (ADR-0216 §1).
@@ -1258,9 +1292,46 @@ pub(crate) fn a_wrapped_link_holds_a_run_on_each_line() {
     );
 }
 
+/// Text that moved takes the runs its links hold along: each lies on its link, which is a node
+/// between the text the run is laid out in and the run.
+///
+/// Red-check: give the node of a region an origin of its own (its runs move off it).
+pub(crate) fn the_runs_a_link_holds_lie_on_it_wherever_the_text_moved() {
+    use flui_painting::typography::TextSpan;
+    use flui_widgets::Transform;
+
+    let moved = |dy: f64| {
+        SelectionArea::new(
+            Transform::translate(0.0, dy).child(
+                Text::rich(TextSpan::with_children(vec![
+                    TextSpan::new("Read the "),
+                    TextSpan::new("terms").with_link("app://terms"),
+                ]))
+                .on_link(|_ctx, _link| {}),
+            ),
+        )
+    };
+    let mut laid = mounted(moved(0.0));
+    let mut top = None;
+    for dy in [0.0, 30.0, 70.0] {
+        laid.pump_widget(moved(dy));
+        laid.tick();
+        let tree = consumer(&laid);
+        let link = find_all(tree.state(), Role::Link)[0];
+        let run = link.children().next().expect("the link holds its run");
+        let [link, run] = [link, run].map(|node| node.bounding_box().expect("it has an area"));
+        assert!(
+            (link.x0 - run.x0).abs() < 1.0 && (link.y0 - run.y0).abs() < 1.0,
+            "moved by {dy}: the link lies at {link:?}, its run at {run:?}"
+        );
+        let first = *top.get_or_insert(run.y0);
+        assert!((run.y0 - first - dy).abs() < 0.01, "moved by {dy}: {run:?}");
+    }
+}
+
 /// The text of `linked_area`, its links routed to a handler that does
 /// nothing.
-fn linked_text() -> flui_widgets::Text {
+fn linked_text() -> flui_widgets::LinkedText {
     use flui_painting::typography::TextSpan;
 
     flui_widgets::Text::rich(TextSpan::with_children(vec![

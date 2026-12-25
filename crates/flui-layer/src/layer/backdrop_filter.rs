@@ -1,10 +1,13 @@
 //! `BackdropFilterLayer` — filters what is already painted behind it: frosted glass.
 
-use std::{fmt, hash, sync::Arc};
+use std::{borrow::Cow, fmt, hash, sync::Arc};
 
 use flui_foundation::geometry::Rect;
 use flui_foundation::inspect::Shared;
 use flui_painting::paint::{BlendMode, ImageFilter};
+
+use super::LayerFilter;
+use crate::track::{BlurTrack, TrackTime};
 
 #[derive(Debug)]
 struct BackdropGroupMarker;
@@ -87,11 +90,11 @@ impl hash::Hash for BackdropGroupKey {
 /// ```rust
 /// use flui_layer::BackdropFilterLayer;
 /// use flui_foundation::geometry::Rect;
-/// use flui_painting::paint::{BlendMode, ImageFilter};
+/// use flui_painting::paint::{BlendMode, FilterLength, ImageFilter};
 ///
 /// // Create frosted glass effect
 /// let frosted_glass = BackdropFilterLayer::new(
-///     ImageFilter::blur(10.0), // 10px gaussian blur
+///     ImageFilter::blur(FilterLength::new(10.0)),
 ///     BlendMode::SrcOver,
 ///     Rect::from_xywh(0.0, 0.0, 400.0, 300.0),
 /// );
@@ -99,7 +102,7 @@ impl hash::Hash for BackdropGroupKey {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BackdropFilterLayer {
     /// Image filter to apply to backdrop
-    filter: ImageFilter,
+    filter: LayerFilter,
 
     /// Blend mode for compositing
     blend_mode: BlendMode,
@@ -112,11 +115,12 @@ pub struct BackdropFilterLayer {
 }
 
 impl BackdropFilterLayer {
-    /// Filters what is already painted behind `bounds` with `filter`, compositing with `blend_mode`.
+    /// Filters what is already painted behind `bounds` with `filter`, still or moving,
+    /// compositing with `blend_mode`.
     #[must_use]
-    pub fn new(filter: ImageFilter, blend_mode: BlendMode, bounds: Rect<f64>) -> Self {
+    pub fn new(filter: impl Into<LayerFilter>, blend_mode: BlendMode, bounds: Rect<f64>) -> Self {
         Self {
-            filter,
+            filter: filter.into(),
             blend_mode,
             bounds,
             group: None,
@@ -136,10 +140,23 @@ impl BackdropFilterLayer {
         self.group.as_ref()
     }
 
-    /// The filter applied to the backdrop.
+    /// The filter applied to the backdrop, for one that moves the
+    /// [strongest](LayerFilter::widest) of its motion.
     #[must_use]
     pub fn filter(&self) -> &ImageFilter {
-        &self.filter
+        self.filter.widest()
+    }
+
+    /// The filter applied to the backdrop at `at` ([`LayerFilter::at`]).
+    #[must_use]
+    pub fn filter_at(&self, at: TrackTime) -> Cow<'_, ImageFilter> {
+        self.filter.at(at)
+    }
+
+    /// The track the filter follows, `None` for one that does not move.
+    #[must_use]
+    pub const fn track(&self) -> Option<&BlurTrack> {
+        self.filter.track()
     }
 
     /// How the filtered backdrop composites.

@@ -3,13 +3,13 @@
 - **The iOS Simulator lane reads the app's accessibility tree** (`flui-driver`): on macOS it
   reads the iOS app's elements through the Mac's accessibility API on the Simulator's window
   (Simulator.app, or DeviceHub from Xcode 27), matches them to the app's own tree by role,
-  label, state and bounds, and presses an element through `AXPress`
+  label, state, identifier and bounds, and presses an element through `AXPress`
   (`lane::ios_simulator::accessibility`, `tree`, `roles`; `IosSimulatorLane::read_through`). The
   lane reports `AccessibilityApi::SimulatorAx`, and the `roles` and `accessibility` scenarios run
-  through it. Apple documents none of the Simulator's bridge: the roles it gives each UIKit trait
-  are inferred, whether it carries the app's identifier is unconfirmed, and no run on a Mac has
-  pinned either yet, so the read stands for VoiceOver on iOS only as far as those runs confirm
-  it. `testing::ScriptedSimulatorScreen` scripts the Simulator's window.
+  through it. Apple documents none of the Simulator's bridge: DeviceHub's roles and its
+  `AXIdentifier`, which carries the app's identifier, are recorded (Xcode 27.1), and
+  Simulator.app's are not, so the read stands for VoiceOver on iOS only as far as those
+  recordings confirm it. `testing::ScriptedSimulatorScreen` scripts the Simulator's window.
 - **How the iOS Simulator lane takes its window, its screen and its element** (`flui-driver`).
   A window is taken by an allow-list that every host goes through (`tree::choose_window`): the
   one window naming the device's UDID, whatever the others name, else the one naming no UUID

@@ -24,10 +24,13 @@
     reason = "the few objc2 sends marked `unsafe` (an initializer, `setReleasedWhenClosed:`) and the raw pointers handed to other features have no safe form"
 )]
 
+mod attention;
 pub(crate) mod backdrop;
 pub(crate) mod cursor;
 pub(crate) mod delegate;
 pub(crate) mod ext;
+mod redraw;
+mod screen;
 
 pub use backdrop::{
     GlassStyle, GlassTint, LiquidGlass, MacOSBackdrop, MacOSBackdropError, MacOSMaterial,
@@ -39,11 +42,12 @@ pub use ext::{
     MacOSWindowLevel, TabJoinError,
 };
 
+use std::any::Any;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::{
-    Arc, OnceLock,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -53,7 +57,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSColor, NSEvent, NSScreen, NSUserInterfaceLayoutDirection,
     NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWindowSharingType, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
@@ -63,11 +67,14 @@ use flui_platform::{
     WindowGeometry, WindowMode, WindowPosition, WindowState,
 };
 
+use self::redraw::{MacOSRedraw, schedule_timed_frame};
+use crate::version::gate::apple::{AppleVersion, MacOSVersion};
+use crate::window::apple::activation::{PendingAttention, cooperative};
 use crate::window::apple::geometry::{
     frame::{
-        ScreenSafeArea, cocoa_frame, cocoa_frame_keeping_top, cocoa_top_left_point,
-        constraints_of_content_limits, content_limits_of_constraints, desktop_point, position_on,
-        safe_area_on_screen, top_left_of_frame,
+        ScreenSafeArea, cocoa_top_left_point, constraints_of_content_limits,
+        content_limits_of_constraints, desktop_point, position_on, safe_area_on_screen,
+        top_left_of_frame,
     },
     mode::{
         ANIMATION_LIMIT, FixedSize, ModeSequence, ModeStep, WaitEndRead, WindowFlags,
@@ -76,8 +83,10 @@ use crate::window::apple::geometry::{
     title_bar::{ControlsLayout, FrameStyle},
 };
 use crate::window::capabilities::{
-    appkit_presentation, appkit_window_capabilities, frame_rate_absence,
+    AppKitFacts, appkit_presentation, appkit_window_capabilities, capture_absence,
+    frame_rate_absence,
 };
+use crate::window::screen_on::ScreenOn;
 use raw_window_handle::{
     AppKitDisplayHandle, AppKitWindowHandle, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle,
@@ -86,15 +95,11 @@ use raw_window_handle::{
 use crate::host::{self, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
 use crate::owner::apple::MacOSLoop;
+use crate::owner::apple::layer_frames::{LayerFrames, LayerRefresh};
 use crate::owner::apple::macos::content_view::{self, ViewHooks};
-use crate::owner::apple::macos::display_pass;
-use crate::owner::apple::macos::{
-    ContentViewRef, HostDisplays, WeakWakePump, WindowRegistry, exec_async_on_owner,
-    on_owner_thread,
-};
-use crate::owner::apple::metal_layer::{LayerRefresh, NewRefresh};
+use crate::owner::apple::macos::{ContentViewRef, HostDisplays, WeakWakePump, WindowRegistry};
 use crate::owner::apple::pump_delivery::FollowedDelivery;
-use crate::owner::apple::timed_frame::{ArmedTick, TimedFrame, TimedTick};
+use crate::owner::apple::timed_frame::TimedFrame;
 
 use crate::{
     owner::OpenWindowError,
@@ -105,9 +110,9 @@ use crate::{
     },
 };
 use flui_platform::{
-    AspectRatio, Cursor, CursorError, CursorGrab, DisplayId, PlatformWindow, RedrawRequester,
-    SurfaceTarget, WindowExtent, WindowHandler, WindowId, WindowIdMint, WindowLevel, WindowOptions,
-    WindowReveal,
+    AspectRatio, Cursor, CursorError, CursorGrab, DisplayId, NormalGeometry, PlatformWindow,
+    RedrawRequester, SurfaceTarget, WindowExtent, WindowHandler, WindowId, WindowIdMint,
+    WindowLevel, WindowOptions, WindowReveal,
 };
 
 /// macOS window wrapper around NSWindow.
@@ -150,8 +155,8 @@ pub struct MacOSWindow {
     /// method AppKit sends from inside one finds it free.
     state: RefCell<MacOSWindowState>,
 
-    /// Reference to all windows
-    windows_map: WindowRegistry,
+    /// The windows the loop holds, which this one leaves as it closes.
+    registry: WindowRegistry,
 
     /// Per-window callbacks (input, resize, close, ...)
     delivery: Rc<WindowDelivery>,
@@ -178,9 +183,19 @@ pub struct MacOSWindow {
     /// delegate method on the stack outlives the drop it caused.
     delegate: OnceCell<Retained<delegate::WindowDelegate>>,
 
-    /// Why the machine's display tells this window nothing of its frames
-    /// reaching the screen; the platform's, copied at open.
-    presentation: Option<flui_platform::CapabilityAbsence>,
+    /// What the system said that the window's capabilities rest on; the
+    /// platform's, copied at open.
+    facts: AppKitFacts,
+
+    /// The request for attention the application owes after an `Activate`
+    /// from behind, one for all its windows (`window::apple::activation`).
+    attention: Rc<RefCell<PendingAttention>>,
+
+    /// The bounce of the Dock icon the window asked for itself.
+    dock: attention::DockRequest,
+
+    /// The display it keeps lit.
+    screen_on: ScreenOn<screen::LitDisplay>,
 
     /// What the table's positions made for this window once its content view
     /// was installed: the accessibility bridge, subclassed onto that view;
@@ -298,11 +313,12 @@ struct MacOSWindowState {
     resize_increments: Option<WindowExtent>,
     aspect_ratio: Option<AspectRatio>,
 
-    /// The outer rectangle the window returns to from a maximized, minimized
-    /// or full-screen mode. AppKit does not keep one a caller can read, so it
-    /// is recorded just before the window leaves normal mode (`record_normal`)
-    /// and when the window opens in another mode; `None` until then.
-    normal: Option<WindowGeometry>,
+    /// The outer rectangle and the content size the window returns to from a
+    /// maximized, minimized or full-screen mode. AppKit does not keep them
+    /// where a caller can read them, so they are recorded just before the
+    /// window leaves normal mode (`record_normal`) and when the window opens
+    /// in another mode; `None` until then.
+    normal: Option<NormalGeometry>,
 
     /// The order in which mode commands reach AppKit, and the mode a hidden
     /// window enters when first shown.
@@ -389,9 +405,6 @@ pub(crate) struct Opening {
     /// AppKit's flipped desktop: their position on its screen; `None` for no
     /// position, or one on a screen the snapshot no longer holds.
     at: Option<Point<f64>>,
-    /// Where the rectangle a maximized or full-screen opening returns to
-    /// starts, as the same kind of point.
-    returns_to: Option<Point<f64>>,
 }
 
 /// Whether a window opened with `options` is ordered front at alpha 0 and
@@ -410,7 +423,13 @@ impl MacOSWindow {
         objc_address(&self.view)
     }
 
-    /// The native window's address, which keys it in the loop's registry.
+    /// `window` as the AppKit window it is, where one of this host opened it.
+    fn among(window: &dyn HostWindow) -> Option<&Self> {
+        let window: &dyn Any = window;
+        window.downcast_ref::<Self>()
+    }
+
+    /// The native window's address.
     fn native_key(&self) -> u64 {
         Retained::as_ptr(&self.ns_window).addr() as u64
     }
@@ -435,11 +454,10 @@ impl MacOSWindow {
 
     /// Create a new macOS window, on the main thread `mtm` proves this is.
     ///
-    /// The options' position and the position of their `normal_geometry` are
-    /// read from `opening` as points of AppKit's flipped desktop, which the
-    /// window position's `open` turned them into through their screens
-    /// before the window is built. `delivery` holds the handler the window
-    /// opens with and reports its frames to the wake pump
+    /// The options' position is read from `opening` as a point of AppKit's
+    /// flipped desktop, which the window position's `open` turned it into
+    /// through its screen before the window is built. `delivery` holds the
+    /// handler the window opens with and reports its frames to the wake pump
     /// (`WakePump::window_delivery`): a delivery that does not cannot be
     /// passed.
     ///
@@ -451,11 +469,11 @@ impl MacOSWindow {
         id: WindowId,
         opening: Opening,
         delivery: FollowedDelivery,
-        windows_map: WindowRegistry,
+        registry: WindowRegistry,
         windows: &MacOSWindows,
         view_hooks: ViewHooks,
     ) -> Result<UnshownWindow, OpenWindowError> {
-        Self::new_inner(mtm, id, opening, delivery, windows_map, windows, view_hooks)
+        Self::new_inner(mtm, id, opening, delivery, registry, windows, view_hooks)
     }
 
     /// Hand this window the platform's display registry, and read which display
@@ -516,8 +534,8 @@ impl MacOSWindow {
             let display = state.display;
             state.layer_refresh.update(&snapshot, display)
         };
-        if let Some(NewRefresh(refresh)) = push {
-            content_view::set_layer_refresh(&self.view, refresh);
+        if let Some(refresh) = push {
+            content_view::frames(&self.view).set_refresh(refresh);
         }
     }
 
@@ -526,9 +544,7 @@ impl MacOSWindow {
     /// Called once, by [`UnshownWindow::show`], before the window is shown or
     /// handed to anyone who could redraw it.
     fn install_wake_pump(&self, pump: WeakWakePump) {
-        // The slot is read on every redraw, from any thread, so a window never
-        // changes pumps: a second install is ignored.
-        let _ = self.redraw().wake_pump.set(pump);
+        self.redraw().install_wake_pump(pump);
     }
 
     /// The window's redraw requester.
@@ -543,7 +559,7 @@ impl MacOSWindow {
         id: WindowId,
         opening: Opening,
         delivery: FollowedDelivery,
-        windows_map: WindowRegistry,
+        registry: WindowRegistry,
         windows: &MacOSWindows,
         view_hooks: ViewHooks,
     ) -> Result<UnshownWindow, OpenWindowError> {
@@ -553,7 +569,7 @@ impl MacOSWindow {
             constraints,
             ..
         } = opening.geometry;
-        let (placed_at, returns_to) = (opening.at, opening.returns_to);
+        let placed_at = opening.at;
         let mut options = opening.options;
         // A window's owner lane is the AppKit main queue — the one lane all
         // other process AppKit traffic already serializes on (see
@@ -563,7 +579,7 @@ impl MacOSWindow {
         let owner_is_main = true;
         options.frame = options
             .frame
-            .at_open(&appkit_window_capabilities(windows.presentation));
+            .at_open(&appkit_window_capabilities(windows.facts));
         let style = FrameStyle::of(options.frame);
         // Convert logical size to NSRect
         let frame = NSRect::new(
@@ -667,45 +683,18 @@ impl MacOSWindow {
 
         // Where the window opens. Placed before it is ordered front, so
         // it never shows at the system's choice first.
-        let primary_height = primary_screen_height(main);
         let placed_at = placed_at
-            .zip(primary_height)
+            .zip(primary_screen_height(main))
             .map(|(at, height)| cocoa_top_left_point(at, height));
-        let mut placed = placed_at.is_some();
         if let Some(point) = placed_at {
             ns_window.setFrameTopLeftPoint(NSPoint::new(point.x, point.y));
-        }
-        // A window that opens maximized or full screen returns to
-        // `normal_geometry`: put it there first, then change the mode.
-        if options.mode != WindowMode::Normal
-            && let Some(normal) = options.normal_geometry
-        {
-            let current = ns_window.frame();
-            let size = normal.size();
-            let frame = match (returns_to, primary_height) {
-                (Some(at), Some(height)) => {
-                    placed = true;
-                    cocoa_frame(at, size, height)
-                }
-                // Without a position the top-left corner stays where it is.
-                _ => cocoa_frame_keeping_top(crate::owner::apple::macos::bounds_of(current), size),
-            };
-            ns_window.setFrame_display(
-                NSRect::new(
-                    NSPoint::new(frame.origin.x, frame.origin.y),
-                    NSSize::new(frame.size.width, frame.size.height),
-                ),
-                false,
-            );
-        }
-
-        // Without a position of its own, the window opens centred.
-        if !placed {
+        } else {
+            // Without a position of its own, the window opens centred.
             ns_window.center();
         }
 
-        // The content size now: `normal_geometry` may have given the frame
-        // a size of its own, and no delegate exists yet to report it.
+        // The content size AppKit gave the window; no delegate exists yet to
+        // report it.
         let content_size = {
             let content = ns_window.contentRectForFrameRect(ns_window.frame());
             Size::new(content.size.width, content.size.height)
@@ -739,9 +728,19 @@ impl MacOSWindow {
             ns_window.setAlphaValue(0.0);
         }
 
-        // Create content view for input events. `frame` is
-        // objc2-foundation's `NSRect`, the type `create_content_view` takes.
-        let content_view = content_view::create(frame, Rc::downgrade(&delivery), view_hooks, main);
+        let snapshot = Arc::new(WindowStateCell::new(
+            WindowState::new(WindowGeometry::unplaced(content), content)
+                .with_title(Some(options.title.clone()))
+                .with_constraints(constraints)
+                .with_resizable(options.resizable)
+                .with_frame(options.frame),
+        ));
+        let seen = {
+            let snapshot = Arc::clone(&snapshot);
+            move || snapshot.presents_frames()
+        };
+        let content_view =
+            content_view::create(frame, Rc::downgrade(&delivery), seen, view_hooks, main);
 
         // What the features beside the window make their part of it from.
         let closed = Arc::new(AtomicBool::new(false));
@@ -789,32 +788,29 @@ impl MacOSWindow {
                 frame: options.frame,
                 system_controls: None,
             }),
-            windows_map: Rc::clone(&windows_map),
+            registry: Rc::clone(&registry),
             delivery,
             closed,
             loop_control: OnceCell::new(),
             delegate: OnceCell::new(),
-            presentation: windows.presentation,
+            facts: windows.facts,
+            attention: Rc::clone(&windows.attention),
+            dock: attention::DockRequest::default(),
+            screen_on: ScreenOn::default(),
             facets,
             redraw: OnceCell::new(),
             timed_frame: RefCell::new(TimedFrame::default()),
             displays: OnceCell::new(),
-            snapshot: Arc::new(WindowStateCell::new(
-                WindowState::new(WindowGeometry::unplaced(content), content)
-                    .with_title(Some(options.title.clone()))
-                    .with_constraints(constraints)
-                    .with_resizable(options.resizable)
-                    .with_frame(options.frame),
-            )),
+            snapshot,
             wait_end_read: Cell::new(WaitEndRead::default()),
         });
 
-        let redraw = Arc::new(MacOSRedraw {
-            window: Arc::new(MainWeakWindow::new(&window, main)),
+        let redraw = Arc::new(MacOSRedraw::new(
+            MainWeakWindow::new(&window, main),
             owner,
             owner_is_main,
-            wake_pump: OnceLock::new(),
-        });
+            Arc::clone(content_view::frames(&window.view)),
+        ));
         assert!(
             window.redraw.set(redraw).is_ok(),
             "BUG: a window's redraw requester is set once, as the window is made"
@@ -823,6 +819,12 @@ impl MacOSWindow {
         window
             .delivery
             .publish_through_owner(&window, Self::read_state);
+
+        // Before the window is first seen, so no capture has a frame of it;
+        // also where the capability is absent, as some captures still heed it.
+        if options.excluded_from_capture {
+            window.exclude_from_capture(true);
+        }
 
         // The traffic lights over a title bar of the application's, hidden
         // or moved as it asked.
@@ -888,7 +890,7 @@ impl UnshownWindow {
     /// and the delegate's `windowDidBecomeKey:` publishes its first snapshot
     /// and runs the application's handler, which by then reaches a window
     /// that names its display, wakes its loop and is in the window map.
-    fn show(self, owner: &MacOSLoop, shared: &MacOSWindows) -> Rc<MacOSWindow> {
+    fn show(self, owner: &MacOSLoop) -> Rc<MacOSWindow> {
         let Self {
             window,
             visible,
@@ -905,28 +907,20 @@ impl UnshownWindow {
         window.install_wake_pump(owner.wake_pump.downgrade_ticks());
         window.bind_displays(Arc::clone(&owner.displays));
 
-        // The map is the owner thread's, where the window is made.
+        // The registry is the owner thread's, where the window is made.
         let tracked: Rc<dyn HostWindow> = Rc::clone(&window) as _;
-        let inserted = window
-            .windows_map
-            .borrow_mut()
-            .insert(window.native_key(), tracked);
-        assert!(
-            inserted.is_none(),
-            "BUG: a new window's key is held by no open window (a window leaves the map before \
-             AppKit can reuse its address)"
-        );
-        shared
-            .by_id
-            .borrow_mut()
-            .insert(window.id, Rc::downgrade(&window));
-        let parent_window = owner_id.and_then(|id| shared.window_of(id));
+        owner
+            .windows
+            .add(window.id, tracked)
+            .map_err(drop)
+            .expect("BUG: a window's id is minted once");
+        let parent_window = owner_id.and_then(|id| owner.windows.get(id));
 
         // The rectangle the window returns to is what it has now, placed as
         // asked; then it is shown and enters the mode it opens in. A hidden
         // window enters it when it is first shown.
-        window.state.borrow_mut().normal = window.outer_geometry();
-        if let Some(parent) = parent_window {
+        window.state.borrow_mut().normal = window.geometry_in_normal_mode();
+        if let Some(parent) = parent_window.as_deref().and_then(MacOSWindow::among) {
             #[expect(
                 unsafe_code,
                 reason = "NSWindow::addChildWindow_ordered is unsafe in objc2-app-kit; called on the main thread with two live windows"
@@ -953,266 +947,6 @@ impl UnshownWindow {
     }
 }
 
-/// Choose which arm a redraw request takes on the owner thread — the
-/// display-pass deferral, or the inline send — and start it.
-///
-/// Free-standing so an always-run test can pin the *choice* without an
-/// NSWindow, which a bare test process cannot construct. Both arms arrive as
-/// closures, so what a test observes is exactly which one started; what the
-/// window's own `request_redraw` supplies for them is pinned by the bundled
-/// frame-pump probe, which reads frames rather than closures.
-///
-/// AppKit discards a `setNeedsDisplay:` issued while it is displaying the view,
-/// and the frame a display pass runs asks for its next frame from exactly there
-/// (`updateLayer` → frame request → scheduler wake): that one request is dropped
-/// and the pump stops for good — no frame, no wake, no frame. See
-/// `display_pass` for the measurement behind that. The same call one turn
-/// of the owner lane later is honoured instead, because the pass has unwound by
-/// then; this is ADR-0039 §4(c) realised on AppKit — a wake that arrives while
-/// the drain gate is closed defers rather than draining.
-///
-/// A request from any other moment is already outside the pass (a request from
-/// another thread reaches the owner on a lane turn of its own), so it stays
-/// inline rather than paying a turn. The marker's grain is the thread, not this
-/// window's pass, so a request for another window issued while any view on this
-/// thread is displaying also defers: conservative, and one lane turn late at
-/// worst, never dropped.
-fn dispatch_redraw_request(defer: impl FnOnce(), send_inline: impl FnOnce()) {
-    if display_pass::in_display_pass() {
-        defer();
-        return;
-    }
-    send_inline();
-}
-
-impl MacOSWindow {
-    /// Ask AppKit to display this window's content view.
-    ///
-    /// The one place `setNeedsDisplay:` is sent: a request outside a display
-    /// pass sends it at once, and a deferred one a turn of the owner lane
-    /// later. `deferred` records which of the two sent it, because the two are
-    /// only distinguishable in a log by their timing otherwise, and telling
-    /// "the frame re-armed itself and the pump continued" from "the frame
-    /// re-armed itself and was discarded" is what this whole path exists to
-    /// make observable.
-    ///
-    /// Main thread only, which the window being neither `Send` nor `Sync` proves.
-    fn set_needs_display(&self, deferred: bool) {
-        // The frame this asks for carries the display's current refresh: a
-        // rate change since the last frame is a new snapshot revision.
-        self.sync_layer_refresh();
-        self.view.setNeedsDisplay(true);
-        // AppKit owns the display pass that turns this into a
-        // call of `updateLayer` — nothing in this backend can observe it, so the
-        // two ends of the pump are instrumented separately: this line
-        // (the request went out) and the content view's `update_layer` (AppKit
-        // asked for content). A request with no matching `updateLayer` is
-        // otherwise invisible from here, so when a trace subscriber is
-        // attached, report the AppKit state the display pass is gated
-        // on. The reads are messages, so they are behind the level
-        // check rather than unconditional fields.
-        if tracing::enabled!(tracing::Level::TRACE) {
-            let app = NSApplication::sharedApplication(self.main);
-            let view_frame = self.view.frame();
-            tracing::trace!(
-                window_visible = self.ns_window.isVisible(),
-                occlusion = self.ns_window.occlusionState().0,
-                needs_display = self.view.needsDisplay(),
-                view_in_window = self.view.window().is_some(),
-                is_key = self.ns_window.isKeyWindow(),
-                app_active = app.isActive(),
-                policy = app.activationPolicy().0,
-                window_number = self.ns_window.windowNumber(),
-                on_active_space = self.ns_window.isOnActiveSpace(),
-                has_screen = self.ns_window.screen().is_some(),
-                alpha = self.ns_window.alphaValue(),
-                level = self.ns_window.level(),
-                view_hidden = self.view.isHiddenOrHasHiddenAncestor(),
-                vx = view_frame.origin.x,
-                vy = view_frame.origin.y,
-                vw = view_frame.size.width,
-                vh = view_frame.size.height,
-                backing_scale = self.ns_window.backingScaleFactor(),
-                deferred,
-                "request_redraw: setNeedsDisplay sent to content view"
-            );
-        }
-    }
-
-    /// Ask AppKit for a frame of this window now, on its owner thread: inline,
-    /// or a lane turn later from inside a display pass
-    /// ([`dispatch_redraw_request`]). `handle` is this window's weak handle,
-    /// which the deferred turn finds it through.
-    fn redraw_on_owner(&self, handle: &Arc<MainWeakWindow>) {
-        dispatch_redraw_request(
-            // The deferral runs a lane turn later, after this call has
-            // returned, so it carries the window's weak handle rather than a
-            // borrow of it.
-            || {
-                defer_redraw(
-                    crate::owner::apple::macos::owner_queue(),
-                    Arc::clone(handle),
-                    0,
-                );
-            },
-            || self.set_needs_display(false),
-        );
-    }
-}
-
-/// Defer a redraw request to the next turn of the owner lane, delivering it
-/// there if that turn lands outside AppKit's display pass.
-///
-/// The caller is inside AppKit's display pass of this window's view, where
-/// `setNeedsDisplay:` is discarded; this hands the same call to the lane so
-/// it lands after the pass has unwound instead of during it. This is
-/// ADR-0039 §4(c) realised on AppKit: the frame transaction is a region the
-/// drain gate is closed for, and a wake arriving while it is closed defers
-/// rather than draining. Hence asynchronous, and never blocking: a display
-/// pass runs on the owner thread, so a synchronous hop would run the body
-/// inline, during the pass — the exact call AppKit discards.
-///
-/// The turn reaches the window through its weak handle, which upgrades on the
-/// owner thread alone and keeps no window alive: a window dropped before the
-/// turn runs is not found, and one that closed meanwhile is found but not
-/// messaged — the request has nothing left to redraw.
-///
-/// `hop` counts the turns this request has already taken; see the re-check
-/// below for why it exists and [`MAX_DEFER_HOPS`] for why it is bounded.
-fn defer_redraw(owner: &'static dispatch2::DispatchQueue, window: Arc<MainWeakWindow>, hop: u8) {
-    exec_async_on_owner(owner, move || {
-        // This turn is supposed to run after the pass has unwound, and that is
-        // what a lane turn normally is: the run loop services the lane at its
-        // top level, after AppKit's display pass has returned. The premise is
-        // only as strong as the drain, though. A display pass that opens a
-        // nested run loop — a modal panel, a drag session, a menu track —
-        // services this same lane from *inside* itself, so a turn can land in
-        // a pass after all, and messaging AppKit from there would discard the
-        // request again, silently: a discarded deferral leaves the same trace
-        // as a working one. So the turn re-checks and re-defers rather than
-        // trusting the timing.
-        if display_pass::in_display_pass() {
-            if hop < MAX_DEFER_HOPS {
-                tracing::trace!(
-                    hop,
-                    "request_redraw: the deferred turn landed inside another display \
-                     pass (a nested run loop is draining the owner lane); deferring again"
-                );
-                defer_redraw(owner, window, hop + 1);
-            } else {
-                // Dropped rather than sent: a `setNeedsDisplay:` issued here is
-                // the call AppKit throws away, so sending it would only produce
-                // a misleading "sent" trace. The pump stays stalled until the
-                // nested loop returns and something requests a redraw again,
-                // which is the residual this backend has anyway — the warning
-                // names the situation instead of leaving it to look like a
-                // healthy request.
-                tracing::warn!(
-                    hop = MAX_DEFER_HOPS,
-                    "request_redraw: a redraw re-arm is still inside a display pass \
-                     after the deferral budget; dropping it. A nested run loop is \
-                     draining the owner lane from inside a display pass, so no turn of \
-                     that lane can land outside one; frames stay stalled until that \
-                     loop returns and something requests a redraw again."
-                );
-            }
-            return;
-        }
-        match window.upgrade() {
-            // The handle upgraded, so this turn runs on the window's owner
-            // thread (the only one it upgrades on), under the lane guard
-            // `exec_async_on_owner` installed.
-            Some(window) if !window.closed.load(Ordering::SeqCst) => {
-                window.set_needs_display(true);
-            }
-            _ => tracing::trace!(
-                "request_redraw: window closed before the deferred request ran; request dropped"
-            ),
-        }
-    });
-}
-
-/// Run `window`'s armed `tick` for the timed frame it was asked for, on its
-/// owner lane after `delay`: the live tick, served, asks the window for a
-/// frame, and early, runs again for the rest; a superseded one does nothing
-/// ([`TimedFrame::tick`]). A window closed or gone by then has nothing to
-/// draw.
-fn schedule_timed_frame(
-    owner: &'static dispatch2::DispatchQueue,
-    window: Arc<MainWeakWindow>,
-    tick: ArmedTick,
-    delay: std::time::Duration,
-) {
-    crate::owner::apple::macos::exec_after_on_owner(owner, delay, move || {
-        let Some(owned) = window.upgrade() else {
-            return;
-        };
-        if owned.closed.load(Ordering::SeqCst) {
-            return;
-        }
-        let ran = owned
-            .timed_frame
-            .borrow_mut()
-            .tick(tick, flui_platform::EventTime::now());
-        match ran {
-            TimedTick::Serve => PlatformWindow::request_redraw(&*owned),
-            TimedTick::Wait(rest) => schedule_timed_frame(owner, window, tick, rest),
-            TimedTick::Stale => {}
-        }
-    });
-}
-
-/// A macOS window's redraw requester (ADR-0254 §5): what asks the window for a
-/// frame from any thread.
-///
-/// It holds the window's weak handle, which upgrades on the owner thread
-/// alone, so it keeps no window alive and reaches nothing once the window is
-/// gone. A request first arms the platform's wake pump, from whichever thread
-/// asks: a frame arms its fallback deadline while it runs, and the pump is what
-/// looks back at that deadline once the frame has gone (see
-/// `owner::apple::macos::wake_pump`). Then, on the owner thread, it asks AppKit
-/// for the frame at once; from any other thread it queues that on the owner
-/// lane and returns without waiting, since AppKit's views are the main
-/// thread's alone.
-struct MacOSRedraw {
-    /// The window, on its owner thread while it lives.
-    window: Arc<MainWeakWindow>,
-    /// The window's owner lane.
-    owner: &'static dispatch2::DispatchQueue,
-    /// Whether `owner` is the main queue.
-    owner_is_main: bool,
-    /// The platform's wake pump. `Weak`, and a `OnceLock`: the pump is
-    /// platform-owned and outlives every window, so a requester must not keep
-    /// it alive — and the slot is filled once, by the window position's
-    /// `open` right after construction. A window constructed without a
-    /// platform leaves it empty and never arms one.
-    wake_pump: OnceLock<WeakWakePump>,
-}
-
-impl RedrawRequester for MacOSRedraw {
-    fn request_redraw(&self) {
-        // A frame is coming, so the wake pump should look at the deadline that
-        // frame is about to arm. Before the frame is asked for, not after: a
-        // deferred request is a lane turn away, and the pump needs to be
-        // scheduled no later than the frame itself.
-        if let Some(pump) = self.wake_pump.get().and_then(std::sync::Weak::upgrade) {
-            pump.arm();
-        }
-        if on_owner_thread(self.owner, self.owner_is_main) {
-            if let Some(window) = self.window.upgrade() {
-                window.redraw_on_owner(&self.window);
-            }
-            return;
-        }
-        let window = Arc::clone(&self.window);
-        exec_async_on_owner(self.owner, move || {
-            if let Some(owned) = window.upgrade() {
-                owned.redraw_on_owner(&window);
-            }
-        });
-    }
-}
-
 /// A macOS window's surface target (ADR-0254 §5): the window's content view,
 /// as an `AppKitWindowHandle`, on the main thread, until the window closes.
 ///
@@ -1230,6 +964,8 @@ struct MacOSSurface {
     closed: Arc<AtomicBool>,
     /// Whether the window's native retirement has started.
     retirement: Retirement,
+    /// The window's frames, which the renderer presents.
+    frames: Arc<LayerFrames>,
 }
 
 impl MacOSSurface {
@@ -1279,31 +1015,31 @@ impl HasDisplayHandle for MacOSSurface {
 }
 
 impl SurfaceTarget for MacOSSurface {
-    /// AppKit has no frame callback to arm before a present: the display pass
-    /// paces this window's frames. The frame goes to the slot of the drawable
-    /// the view's layer handed out last, which this present presents, so the
-    /// drawable's presented handler reports that frame; the frames render on
-    /// the main thread (the raster lane is inline on macOS), and a present
-    /// made off it, or after the window is gone, names no frame and is not
-    /// reported. It returns at once.
+    /// AppKit has no frame callback to arm before a present, and this returns
+    /// at once. The frame goes to the slot of the drawable the view's layer
+    /// handed out last, which this present presents, so the drawable's
+    /// presented handler reports that frame; the frames render on the main
+    /// thread (the raster lane is inline on macOS), and a present made off it,
+    /// or after the window is gone, names no frame and is not reported.
     fn pre_present_notify(
         &self,
         frame: Option<flui_foundation::FrameStamp>,
         _: flui_platform::SwapChainStatistics,
     ) {
-        let Some(main) = MainThreadMarker::new() else {
-            return;
-        };
-        if self.is_gone() {
-            return;
+        if MainThreadMarker::new().is_some() && !self.is_gone() {
+            self.frames.presenting(frame);
         }
-        if let Some(view) = self
-            .view
-            .object(main)
-            .and_then(|view| view.downcast_ref::<content_view::FluiContentView>())
-        {
-            content_view::layer_presenting(view, frame);
-        }
+    }
+
+    /// The window's next frame starts once Metal showed enough of what the layer holds
+    /// ([`LayerFrames`]).
+    fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
+        self.frames.configured(chain.map(|chain| chain.latency));
+    }
+
+    /// What the window's next frame needs is guessed by what this one took.
+    fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {
+        self.frames.gpu(time);
     }
 
     /// Records the keep and changes nothing else: a window still open keeps
@@ -1317,18 +1053,6 @@ impl SurfaceTarget for MacOSSurface {
         let _first = self.retirement.keep_past_close();
     }
 }
-
-/// How many owner-lane turns a deferred redraw request may take before it is
-/// dropped ([`defer_redraw`]).
-///
-/// One turn is the point of the deferral, so a value above 1 only exists for
-/// the nested-run-loop case: each retry re-queues onto a lane that is being
-/// drained from inside a display pass, and a lane drained that way hands every
-/// retry straight back into a pass. The budget therefore has to be small — it
-/// trades a bounded number of discarded turns for the log line that says the
-/// nest exists, where an unbounded retry would spin at the lane's full rate for
-/// as long as the nested loop runs.
-const MAX_DEFER_HOPS: u8 = 4;
 
 impl crate::host_window::CoreHostWindow for MacOSWindow {
     fn window_delivery(&self) -> &WindowDelivery {
@@ -1378,13 +1102,12 @@ pub struct MacOSWindows {
     /// Issues the id of every window the platform opens, on the main thread
     /// that built the platform, never one twice: AppKit reuses the address
     /// of a released `NSWindow`, so an address is never an id.
-    ids: RefCell<WindowIdMint>,
-    /// Live windows by `WindowId` (weak so closed windows release cleanly),
-    /// used by `WindowOptions::owner` to attach child windows via AppKit.
-    by_id: RefCell<rustc_hash::FxHashMap<WindowId, std::rc::Weak<MacOSWindow>>>,
-    /// Why the machine's display tells no window when its frames reached the
-    /// screen, read once with the platform; `None` where it tells.
-    presentation: Option<flui_platform::CapabilityAbsence>,
+    ids: WindowIdMint,
+    /// What the system said that the windows' capabilities rest on.
+    facts: AppKitFacts,
+    /// The request for attention the application owes, which every window
+    /// it opens shares.
+    attention: Rc<RefCell<PendingAttention>>,
 }
 
 impl MacOSWindows {
@@ -1393,22 +1116,13 @@ impl MacOSWindows {
     pub(crate) fn new(positions: WindowPositions<ContentViewRef>) -> Self {
         Self {
             positions,
-            ids: RefCell::new(WindowIdMint::new()),
-            by_id: RefCell::new(rustc_hash::FxHashMap::default()),
-            presentation: appkit_presentation(hypervisor_guest()),
+            ids: WindowIdMint::new(),
+            facts: AppKitFacts {
+                presentation: appkit_presentation(hypervisor_guest()),
+                capture: capture_absence(MacOSVersion::from_reported(AppleVersion::read())),
+            },
+            attention: Rc::default(),
         }
-    }
-
-    fn window_of(&self, id: WindowId) -> Option<Rc<MacOSWindow>> {
-        let found = self
-            .by_id
-            .borrow()
-            .get(&id)
-            .and_then(std::rc::Weak::upgrade);
-        if found.is_none() {
-            self.by_id.borrow_mut().remove(&id);
-        }
-        found
     }
 }
 
@@ -1433,24 +1147,14 @@ fn hypervisor_guest() -> bool {
     read == 0 && present == 1
 }
 
-/// The options' position and the position of their normal rectangle as
-/// points of AppKit's flipped desktop, each through its own screen in the
-/// published snapshot, which is all a window knows how to place. A position on
-/// a screen the snapshot no longer holds is no place: the system places the
-/// window, as the options document.
-fn desktop_placement(
-    displays: &dyn HostDisplays,
-    options: &WindowOptions,
-) -> (Option<Point<f64>>, Option<Point<f64>>) {
+/// The options' position as a point of AppKit's flipped desktop, through its
+/// screen in the published snapshot, which is all a window knows how to
+/// place. A position on a screen the snapshot no longer holds is no place: the
+/// system places the window, as the options document.
+fn desktop_placement(displays: &dyn HostDisplays, options: &WindowOptions) -> Option<Point<f64>> {
     let snapshot = displays.published();
-    let place = |at: WindowPosition| desktop_point(at, snapshot.get(at.display())?);
-    (
-        options.position.and_then(place),
-        options
-            .normal_geometry
-            .and_then(flui_platform::WindowGeometry::position)
-            .and_then(place),
-    )
+    let at = options.position?;
+    desktop_point(at, snapshot.get(at.display())?)
 }
 
 impl host::Window<MacOSLoop> for MacOSWindow {
@@ -1472,8 +1176,8 @@ impl host::Window<MacOSLoop> for MacOSWindow {
         // and checked as the application wrote it, before the position is
         // turned into a point of the desktop.
         let opening = options.geometry()?;
-        let (at, returns_to) = desktop_placement(owner.displays.as_ref(), &options);
-        let id = windows.ids.borrow_mut().next()?;
+        let at = desktop_placement(owner.displays.as_ref(), &options);
+        let id = windows.ids.next()?;
         let window = MacOSWindow::try_new(
             owner.main,
             id,
@@ -1481,7 +1185,6 @@ impl host::Window<MacOSLoop> for MacOSWindow {
                 options,
                 geometry: opening,
                 at,
-                returns_to,
             },
             // Each frame the handler runs counts into the pump's count, which
             // arms a delivered wake deadline again only after a frame ran,
@@ -1493,13 +1196,13 @@ impl host::Window<MacOSLoop> for MacOSWindow {
             windows,
             owner.view_hooks,
         )?;
-        Ok(window.show(owner, windows))
+        Ok(window.show(owner))
     }
 
     fn capabilities(_: &MacOSLoop, windows: &MacOSWindows) -> WindowCapabilities {
         // Every window the platform opens routes through the AppKit main lane
         // (`MacOSWindow::try_new`).
-        appkit_window_capabilities(windows.presentation)
+        appkit_window_capabilities(windows.facts)
     }
 
     fn frame_inset(
@@ -1674,7 +1377,7 @@ impl PlatformWindow for MacOSWindow {
             .request(at, flui_platform::EventTime::now());
         if let Some((tick, delay)) = armed {
             let redraw = self.redraw();
-            schedule_timed_frame(redraw.owner, Arc::clone(&redraw.window), tick, delay);
+            schedule_timed_frame(redraw.owner(), redraw.window(), tick, delay);
         }
     }
 
@@ -1689,6 +1392,7 @@ impl PlatformWindow for MacOSWindow {
             view: unsafe { super::MainRetainedView::retain(self.view_ptr()) },
             closed: Arc::clone(&self.closed),
             retirement: self.delivery.retirement(),
+            frames: Arc::clone(content_view::frames(&self.view)),
         })
     }
 
@@ -1716,9 +1420,11 @@ impl PlatformWindow for MacOSWindow {
             WindowCommand::SetFrame(frame) => self.reframe(|| self.set_frame(frame))?,
             WindowCommand::SetMode(mode) => self.change_mode(mode)?,
             WindowCommand::Show => self.show_window()?,
-            // A hidden window holds no pointer.
+            // A hidden window holds no pointer, and owes no attention.
             WindowCommand::Hide => {
                 self.hide()?;
+                attention::put_away(&self.attention, self.main, self.id);
+                self.dock.ask(self.main, None);
                 self.let_pointer_go();
             }
             WindowCommand::Activate => self.activate_window(),
@@ -1727,7 +1433,8 @@ impl PlatformWindow for MacOSWindow {
                 self.close_window();
                 return Ok(());
             }
-            // The material is no fact of the snapshot: nothing to publish.
+            // The backdrop's own writes publish the snapshot, which reads
+            // the content view they left (`backdrop::draws_backdrop`).
             WindowCommand::SetMaterial(material) => return self.apply_material(material),
             // The snapshot says what is held whatever the answer: a refused
             // lock commits nothing and is published as no grab.
@@ -1751,6 +1458,21 @@ impl PlatformWindow for MacOSWindow {
                 self.state.borrow_mut().aspect_ratio = ratio;
                 self.apply_resize_rules();
                 return Ok(());
+            }
+            // Neither is a fact of the snapshot.
+            WindowCommand::RequestAttention(attention) => {
+                if attention.is_none() {
+                    attention::put_away(&self.attention, self.main, self.id);
+                }
+                self.dock.ask(self.main, attention);
+                return Ok(());
+            }
+            WindowCommand::ExcludeFromCapture(excluded) => {
+                self.exclude_from_capture(excluded);
+                return Ok(());
+            }
+            WindowCommand::KeepScreenOn(on) => {
+                return self.screen_on.keep(on, || Ok(screen::LitDisplay::begin()));
             }
             // A command added to the contract that this backend has not met
             // is refused, not ignored.
@@ -1880,10 +1602,34 @@ impl MacOSWindow {
         }
     }
 
+    /// Keep the window out of what other programs read of the screen, or let
+    /// them have it again ([`capture_absence`]).
+    fn exclude_from_capture(&self, excluded: bool) {
+        self.ns_window.setSharingType(if excluded {
+            NSWindowSharingType::None
+        } else {
+            NSWindowSharingType::ReadOnly
+        });
+    }
+
+    /// Bring the window to the front with the keyboard: an application not in
+    /// front asks AppKit to bring it forward and, when the system refuses,
+    /// asks for the user's attention instead (`attention`). The window is
+    /// ordered front within the application either way.
     fn activate_window(&self) {
         let reveal = self.take_pending_first_reveal();
         if let Some(alpha) = reveal {
             self.ns_window.setAlphaValue(alpha.get());
+        }
+        let app = NSApplication::sharedApplication(self.main);
+        if !app.isActive() {
+            let version = self.displays.get().map(|displays| displays.version());
+            attention::request(&app, cooperative(version));
+            // Owed before any code the window does not own runs below.
+            let ticket = self.attention.borrow_mut().owe(self.id);
+            if let Some(ticket) = ticket {
+                attention::ask_when_due(&self.attention, self.main, ticket);
+            }
         }
         self.ns_window.makeKeyAndOrderFront(None);
         self.enter_mode_when_shown();
@@ -2240,7 +1986,7 @@ impl MacOSWindow {
         let (Some(end), Some(delay)) = (end, delay) else {
             return;
         };
-        let window = Arc::clone(&self.redraw().window);
+        let window = self.redraw().window();
         crate::owner::apple::macos::exec_after_on_owner(
             crate::owner::apple::macos::owner_queue(),
             delay,
@@ -2294,7 +2040,7 @@ impl MacOSWindow {
                     .and_then(|outer| {
                         Ok(SampledGeometry {
                             outer,
-                            content: flui_platform::WindowExtent::try_new(Size::new(
+                            content: WindowExtent::try_new(Size::new(
                                 content.size.width,
                                 content.size.height,
                             ))?,
@@ -2307,11 +2053,8 @@ impl MacOSWindow {
                     });
             // The window's appearance, not NSApp's: a window may override it.
             let appearance = content_view::effective_appearance(&**self.ns_window);
-            let capabilities = capabilities_of(
-                flags,
-                heading,
-                appkit_window_capabilities(self.presentation),
-            );
+            let capabilities =
+                capabilities_of(flags, heading, appkit_window_capabilities(self.facts));
             let insets = self.insets_of_content(content);
             Sample::read(geometry, |state| {
                 let state = state
@@ -2355,6 +2098,7 @@ impl MacOSWindow {
                     },
                     cursor_grab: grab,
                     level: level_of(level),
+                    backdrop: backdrop::draws_backdrop(self),
                 }
                 .onto(state)
             })
@@ -2422,19 +2166,27 @@ impl MacOSWindow {
         position_on(desktop, screen)
     }
 
-    /// The window's outer rectangle now, its position on the screen it is
-    /// on; `None` for a frame that describes no window.
-    fn outer_geometry(&self) -> Option<WindowGeometry> {
+    /// The window's outer rectangle now, its position on the screen it is on,
+    /// and the content area normal mode leaves of it; `None` for a frame that
+    /// describes no window. The full-screen style bit is left out of the
+    /// measure: AppKit may set it while the frame is still the normal one.
+    fn geometry_in_normal_mode(&self) -> Option<NormalGeometry> {
         let display = self.state.borrow().display;
         let frame = self.ns_window.frame();
-        WindowGeometry::try_new(
+        let content = NSWindow::contentRectForFrameRect_styleMask(
+            frame,
+            self.ns_window.styleMask() - NSWindowStyleMask::FullScreen,
+            self.main,
+        );
+        let outer = WindowGeometry::try_new(
             self.position_of_frame(frame, display),
             Size::new(frame.size.width, frame.size.height),
-        )
-        .ok()
+        );
+        let content = WindowExtent::try_new(Size::new(content.size.width, content.size.height));
+        Some(NormalGeometry::new(outer.ok()?, content.ok()?))
     }
 
-    /// Remember the outer rectangle if the window is in normal mode: the
+    /// Remember the geometry if the window is in normal mode: the
     /// window is about to leave it, and AppKit keeps no record of where it
     /// returns to.
     fn record_normal(&self) {
@@ -2451,9 +2203,9 @@ impl MacOSWindow {
 
     fn record_normal_if(&self, is_normal: impl FnOnce(WindowFlags) -> bool) {
         if is_normal(self.read_flags())
-            && let Some(outer) = self.outer_geometry()
+            && let Some(normal) = self.geometry_in_normal_mode()
         {
-            self.state.borrow_mut().normal = Some(outer);
+            self.state.borrow_mut().normal = Some(normal);
         }
     }
 
@@ -2711,7 +2463,7 @@ impl MacOSWindow {
     /// capability that depended on it moves with the published revision and
     /// a command admitted under the old one is superseded, not failed.
     fn read_again_when_the_step_gives_up(&self) {
-        let window = Arc::clone(&self.redraw().window);
+        let window = self.redraw().window();
         crate::owner::apple::macos::exec_after_on_owner(
             crate::owner::apple::macos::owner_queue(),
             ANIMATION_LIMIT,
@@ -2751,12 +2503,16 @@ impl MacOSWindow {
     /// another mode than it found it ends the wait of a mode request before
     /// it, since the window is where this command put it and nothing more is
     /// to come.
+    ///
+    /// A miniaturized window takes its new frame in the Dock and comes back to
+    /// it, with no other command to remember it by.
     fn reframe<T>(&self, command: impl FnOnce() -> T) -> T {
         let found_in = mode_of(self.read_flags().mode_flags());
         let outcome = command();
         if mode_of(self.read_flags().mode_flags()) != found_in {
             self.snapshot.end_mode_wait();
         }
+        self.record_normal_if(|flags| !(flags.fullscreen || flags.is_maximized()));
         outcome
     }
 
@@ -2825,41 +2581,5 @@ mod tests {
         ] {
             assert_eq!(level_of(level), expected, "{level}");
         }
-    }
-
-    /// Always-run, AppKit-free pin on the display-pass decision: a redraw
-    /// request issued while this thread is inside a display pass must take the
-    /// deferral arm and must NOT send inline. The inline `setNeedsDisplay:` is
-    /// precisely the call AppKit discards mid-pass, and the reason the pump used
-    /// to stop after one frame — so this is the branch that carries the fix, and
-    /// deleting it must fail here.
-    ///
-    /// Both arms arrive as closures, so both are observable without an NSWindow
-    /// (a bare test process cannot construct one). The `DisplayPassGuard` is the
-    /// real marker the production decision reads, entered on this thread the way
-    /// `view.rs`'s `draw_rect` enters it around a dispatched frame.
-    #[test]
-    fn a_redraw_request_inside_a_display_pass_defers_and_never_sends_inline() {
-        let deferred = Arc::new(AtomicBool::new(false));
-        let inline = Arc::new(AtomicBool::new(false));
-        let (deferred_flag, inline_flag) = (Arc::clone(&deferred), Arc::clone(&inline));
-
-        {
-            let _pass = display_pass::DisplayPassGuard::enter();
-            dispatch_redraw_request(
-                || deferred_flag.store(true, Ordering::SeqCst),
-                move || inline_flag.store(true, Ordering::SeqCst),
-            );
-        }
-
-        assert!(
-            deferred.load(Ordering::SeqCst),
-            "a request from inside a display pass must defer: the inline call is the one AppKit \
-             discards during the pass, and the frame it belonged to has already gone"
-        );
-        assert!(
-            !inline.load(Ordering::SeqCst),
-            "the inline arm must not run inside a display pass — it is the stalled-pump bug"
-        );
     }
 }

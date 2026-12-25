@@ -102,7 +102,7 @@ struct Win {
     fail_redraw: Arc<AtomicBool>,
 }
 
-fn open_window(rig: &Rig, display: Option<usize>) -> Win {
+fn open_test_window(rig: &Rig, display: Option<usize>) -> Win {
     install_window(rig, display, None).0
 }
 
@@ -219,7 +219,7 @@ fn seed_holds_every_display_before_the_first_window() {
 fn refresh_switch_publishes_a_new_snapshot() {
     let rig = boot();
     let before = Rig::accepted().expect("seed").revision();
-    let win = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
     assert_eq!(
         win.period_ms(),
         Some(16),
@@ -240,7 +240,7 @@ fn refresh_switch_publishes_a_new_snapshot() {
 
 fn a_change_racing_the_sample_still_reaches_the_window() {
     let rig = boot();
-    let win = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
     assert_eq!(win.period_ms(), Some(16));
 
     // The mode switches while the host is sampling: the sample it commits is the
@@ -270,7 +270,7 @@ fn a_change_racing_the_sample_still_reaches_the_window() {
 
 fn snapshot_is_committed_before_observers_run() {
     let rig = boot();
-    let win = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let log = std::rc::Rc::clone(&seen);
     crate::app::runner::window_routes::WindowRoutes::of(&win.native).route_frame_requested(
@@ -298,8 +298,8 @@ fn snapshot_is_committed_before_observers_run() {
 
 fn panicking_window_observer_keeps_the_snapshot_and_the_tail() {
     let rig = boot();
-    let failing = open_window(&rig, None);
-    let healthy = open_window(&rig, None);
+    let failing = open_test_window(&rig, None);
+    let healthy = open_test_window(&rig, None);
     failing.fail_redraw.store(true, Ordering::SeqCst);
     let before = Rig::accepted().expect("seed").revision().get();
 
@@ -324,7 +324,7 @@ fn panicking_window_observer_keeps_the_snapshot_and_the_tail() {
 /// change is delivered as usual.
 fn a_failed_frame_keeps_the_applied_display() {
     let rig = boot();
-    let win = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
     win.fail_redraw.store(true, Ordering::SeqCst);
 
     rig.period(LEFT, 8);
@@ -345,7 +345,7 @@ fn a_failed_frame_keeps_the_applied_display() {
 
 fn foreign_thread_invalidation_wakes_the_owner() {
     let rig = boot();
-    let win = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
     let owner_thread = std::thread::current().id();
     let ran_on = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&ran_on);
@@ -384,7 +384,7 @@ fn foreign_thread_invalidation_wakes_the_owner() {
 
 fn moving_to_another_display_notifies_once() {
     let rig = boot();
-    let win = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
     let before = win.redraws();
 
     win.native.simulate_move_to(rig.ids[RIGHT]).expect("move");
@@ -400,7 +400,7 @@ fn moving_to_another_display_notifies_once() {
 
 fn refresh_change_of_own_display_notifies() {
     let rig = boot();
-    let win = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
     let before = win.redraws();
 
     rig.period(LEFT, 8);
@@ -411,7 +411,7 @@ fn refresh_change_of_own_display_notifies() {
 
 fn other_displays_change_is_silent() {
     let rig = boot();
-    let win = open_window(&rig, Some(LEFT));
+    let win = open_test_window(&rig, Some(LEFT));
     let before = win.redraws();
 
     rig.period(RIGHT, 8);
@@ -427,7 +427,7 @@ fn other_displays_change_is_silent() {
 
 fn unread_field_change_is_silent() {
     let rig = boot();
-    let win = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
     let before = win.redraws();
 
     rig.controls
@@ -453,7 +453,7 @@ fn unread_field_change_is_silent() {
 
 fn several_changes_before_the_turn_deliver_the_last() {
     let rig = boot();
-    let win = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
     let before = win.redraws();
 
     rig.period(LEFT, 12);
@@ -467,8 +467,8 @@ fn several_changes_before_the_turn_deliver_the_last() {
 
 fn new_secondary_window_starts_on_its_display() {
     let rig = boot();
-    let _first = open_window(&rig, None);
-    let second = open_window(&rig, Some(RIGHT));
+    let _first = open_test_window(&rig, None);
+    let second = open_test_window(&rig, Some(RIGHT));
 
     assert_eq!(
         second.display().map(|display| display.id),
@@ -482,7 +482,7 @@ fn window_opened_after_a_change_starts_with_the_new_period() {
     rig.period(LEFT, 8);
     rig.turns.drive();
 
-    let win = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
 
     assert_eq!(
         win.period_ms(),
@@ -493,8 +493,8 @@ fn window_opened_after_a_change_starts_with_the_new_period() {
 
 fn closed_window_receives_nothing() {
     let rig = boot();
-    let win = open_window(&rig, None);
-    let _other = open_window(&rig, None);
+    let win = open_test_window(&rig, None);
+    let _other = open_test_window(&rig, None);
     let before = win.redraws();
     super::close_this_window(win.dispatcher);
 
@@ -510,8 +510,8 @@ fn a_surface_is_set_up_for_the_colour_of_its_window_s_display() {
     use flui_platform::{CapabilityAbsence, ColorGamut, DisplayColor, Headroom};
 
     let rig = boot();
-    let left = open_window(&rig, Some(LEFT));
-    let right = open_window(&rig, Some(RIGHT));
+    let left = open_test_window(&rig, Some(LEFT));
+    let right = open_test_window(&rig, Some(RIGHT));
     let colour_of = |win: &Win| super::super::host::display_color_of(win.window.as_ref());
     assert_eq!(
         colour_of(&left),
@@ -812,6 +812,31 @@ fn a_deadline_unanswered_for_ten_ms_is_abandoned_after_a_move_to_an_8_ms_display
     );
 }
 
+/// A window that is to be shown without its first picture is asked for the
+/// frame that shows it once, as that is due: while its frames do not come, the
+/// wakes that follow are other windows', each of which would ask for it again.
+///
+/// Red-check: answer a driver's deadline with no word of its runtime's.
+fn a_reveal_whose_frame_does_not_come_is_asked_for_once() {
+    let rig = boot();
+    let deadlines = wake_deadlines();
+    let (win, _frame) = open_paced_window(&rig, None, &deadlines);
+    let first_frame = web_time::Instant::now()
+        .checked_sub(super::super::first_reveal::FirstReveal::FALLBACK)
+        .expect("the clock is past a second");
+    assert!(!deadlines.first_reveal.after_frame(false, first_frame));
+    dispatch_platform_ui_runtime(
+        win.dispatcher,
+        RuntimeTask::TestCallback(Box::new(|runtime| {
+            runtime.scheduler().withhold_frames();
+        })),
+    )
+    .expect("an idle installed runtime");
+    let due = frame_deadline().expect("the reveal is due");
+    assert!(due <= web_time::Instant::now());
+    assert_eq!(frame_deadline(), None);
+}
+
 #[test]
 fn display_pacing_contract() {
     crate::table_test::run_table(
@@ -824,6 +849,10 @@ fn display_pacing_contract() {
             (
                 "fallback_wake_returns_to_60_hz_when_the_period_becomes_unknown",
                 fallback_wake_returns_to_60_hz_when_the_period_becomes_unknown as fn(),
+            ),
+            (
+                "a_reveal_whose_frame_does_not_come_is_asked_for_once",
+                a_reveal_whose_frame_does_not_come_is_asked_for_once as fn(),
             ),
             (
                 "secondary_window_paces_by_its_own_display",
@@ -846,7 +875,7 @@ fn hint_is_reapplied_when_the_native_window_is_replaced_after_resume() {
     use flui_runtime::frame_rate_demand::FrameRateDemand;
 
     let rig = boot();
-    let win = open_window(&rig, Some(LEFT));
+    let win = open_test_window(&rig, Some(LEFT));
     let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
     assert_eq!(win.native.frame_rate_hints(), [], "nothing asked yet");
 
@@ -858,7 +887,7 @@ fn hint_is_reapplied_when_the_native_window_is_replaced_after_resume() {
     // is gone, and the host sends the current one again.
     let _ = dispatch_platform_ui_runtime(
         win.dispatcher,
-        RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
+        RuntimeTask::Event(RuntimeEvent::SurfaceRestored),
     );
     assert_eq!(win.native.frame_rate_hints(), [High, High]);
 
@@ -866,7 +895,7 @@ fn hint_is_reapplied_when_the_native_window_is_replaced_after_resume() {
         .frame_rate_demand_changed(win.dispatcher.address, FrameRateDemand::Idle);
     let _ = dispatch_platform_ui_runtime(
         win.dispatcher,
-        RuntimeTask::Event(RuntimeEvent::PrimarySurfaceRestored),
+        RuntimeTask::Event(RuntimeEvent::SurfaceRestored),
     );
     assert_eq!(
         win.native.frame_rate_hints(),

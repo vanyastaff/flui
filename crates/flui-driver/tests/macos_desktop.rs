@@ -5,9 +5,9 @@
 //! The lane needs three privacy permissions for the process running the tests (the terminal, or
 //! the test binary itself): Accessibility, Input Monitoring and Screen Recording. Without one, a
 //! run that needs it reports `CANNOT_VERIFY` naming it, as a host that cannot run the lane;
-//! `FLUI_REQUIRE_MACOS_PERMISSIONS=1` makes such a run fail instead. No automated run grants them
-//! (CI type-checks this file on its macOS runner), so these runs are owed
-//! (`crates/flui-native/platform-parity.toml`).
+//! `FLUI_REQUIRE_MACOS_PERMISSIONS=1` makes such a run fail instead. The nightly `desktop` job
+//! (`.github/workflows/nightly-platforms.yml`) runs them on a hosted Mac, whose image grants all
+//! three.
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -16,16 +16,20 @@ use flui_driver::lane::macos::safety::Permission;
 use flui_driver::lane::macos::{MacosGuard, MacosLane, granted};
 use flui_driver::lane::{ActivityGuard, Lane};
 use flui_driver::os_input::OsDevice;
-use flui_driver::protocol::input::InputKind;
+use flui_driver::protocol::geometry::LogicalPoint;
+use flui_driver::protocol::input::{
+    ActionSequence, InputKind, InputSource, KeyAction, PointerAction, PointerButton, PointerDevice,
+};
 use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
-use flui_driver::{
-    Driver, Error, InputPath, InputPolicy, Launch, Locator, Scenario, WindowSpec, expect,
-};
+use flui_driver::{Driver, Error, InputPath, InputPolicy, Launch, Locator, Scenario, WindowSpec};
 
 use crate::scenarios;
+use crate::trees::find;
+use crate::waits::{shows, started};
+use flui_testing::scenario::matcher::name;
 
 /// The scenario app `app`, built from this crate's example in its debug profile, which carries
 /// the agent.
@@ -36,21 +40,11 @@ fn scenario_app(app: &str) -> Launch {
         .connect_wait(Duration::from_secs(120))
 }
 
-/// How long a launched app may take to put up its window with content.
-const WINDOW_WITHIN: Duration = Duration::from_secs(60);
-
 /// A session of the scenario app `app` with the macOS lane attached, its OS-input lock in `dir`,
 /// once the app shows its window.
 fn session(app: &str, dir: &tempfile::TempDir) -> Driver {
     let mut driver = Driver::launch(scenario_app(app)).expect("the scenario app starts");
-    let deadline = Instant::now() + WINDOW_WITHIN;
-    while driver.windows().expect("the app answers").is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the app showed no window with content within {WINDOW_WITHIN:?}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    driver.main_window().expect("the app shows its window");
     let pid = driver.app_pid().expect("a launched app has a process");
     driver
         .with_os_input_lock(dir.path().join("os-input.lock"))
@@ -59,15 +53,6 @@ fn session(app: &str, dir: &tempfile::TempDir) -> Driver {
                 .expect("the lane runs on the shared desktop"),
         )
         .expect("the lane starts")
-}
-
-/// Waits for the app's window to show its controls.
-fn shown(driver: &mut Driver) {
-    let mut window = driver.main_window().expect("the app shows a window");
-    expect(window.locate(Locator::identifier("like")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the gallery shows its like button");
 }
 
 /// Whether the process holds `permissions`, which `what` needs; without them the run reports
@@ -89,24 +74,11 @@ fn permitted_for(what: &str, permissions: &[Permission]) -> bool {
     false
 }
 
-fn find<'a>(
-    nodes: &'a [flui_driver::protocol::tree::Node],
-    identifier: &str,
-) -> Option<&'a flui_driver::protocol::tree::Node> {
-    nodes.iter().find_map(|node| {
-        if node.automation_id.as_deref() == Some(identifier) {
-            Some(node)
-        } else {
-            find(&node.children, identifier)
-        }
-    })
-}
-
 #[test]
 fn the_accessibility_api_reads_and_presses_the_app_as_voiceover_does() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session("controls", &dir);
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let tree = window.os_tree();
     if !permitted_for(
@@ -121,7 +93,7 @@ fn the_accessibility_api_reads_and_presses_the_app_as_voiceover_does() {
         return;
     }
     let tree = tree.expect("the accessibility API reads the window");
-    let like = find(&tree.roots, "like").expect("the accessibility API shows like");
+    let like = find(&tree, "like").expect("the accessibility API shows like");
     assert_eq!(like.role, Role::Button, "{like:?}");
     assert_eq!(like.name.as_deref(), Some("Like"));
     assert_eq!(like.native_role, "AXButton");
@@ -138,11 +110,12 @@ fn the_accessibility_api_reads_and_presses_the_app_as_voiceover_does() {
         projection.os
     );
     window.os_invoke("like").expect("AXPress presses like");
-    expect(window.locate(Locator::identifier("likes")))
-        .to_have_name("Likes: 1")
-        .expect("the press reached the app");
+    shows(&mut driver, Locator::identifier("likes"), name("Likes: 1"));
     assert!(matches!(
-        window.os_invoke("nothing-here"),
+        driver
+            .main_window()
+            .expect("a window")
+            .os_invoke("nothing-here"),
         Err(Error::NotFound { .. })
     ));
 }
@@ -157,11 +130,7 @@ fn every_role_reads_back_as_its_ax_role_through_the_accessibility_api() {
     }
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session("roles", &dir);
-    let mut window = driver.main_window().expect("a window");
-    expect(window.locate(Locator::named("button fixture")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the roles page shows");
+    started(&mut driver, Locator::named("button fixture"));
     let mut report = Report::new();
     driver.run_scenario(&mut report, "macos-roles", scenarios::roles);
     assert_eq!(
@@ -180,7 +149,7 @@ fn every_role_reads_back_as_its_ax_role_through_the_accessibility_api() {
 fn the_window_server_captures_the_apps_window_alone() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session("controls", &dir);
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let placement = window.placement().expect("a placement");
     let captured = window
@@ -272,7 +241,7 @@ fn the_lanes_check_refuses_typed_text_that_completes_a_system_shortcut() {
     }
 }
 
-/// A launched app leads a process group of its own, and ends with its session.
+/// A launched app is in a process group beside the test's, and ends with its session.
 #[test]
 fn a_launched_app_ends_with_its_session() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -286,14 +255,17 @@ fn a_launched_app_ends_with_its_session() {
         group.status.success(),
         "ps lists the running app: {group:?}"
     );
-    assert_eq!(
-        String::from_utf8_lossy(&group.stdout).trim(),
-        pid.to_string(),
-        "the app leads its own process group"
+    let of_test = Command::new("ps")
+        .args(["-o", "pgid=", "-p", &std::process::id().to_string()])
+        .output()
+        .expect("ps runs");
+    assert_ne!(
+        group.stdout, of_test.stdout,
+        "the app would end with a signal to the group of the test"
     );
     drop(driver);
     // `ps -p` fails when no process has the id: the app is gone (its group's grandchildren are
-    // `launch::a_launched_apps_process_group_ends_with_its_session`'s).
+    // `launch::what_a_launched_app_started_ends_with_its_session`'s).
     let gone = Command::new("ps")
         .args(["-o", "pid=", "-p", &pid.to_string()])
         .output()
@@ -378,7 +350,7 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
     type ScenarioFn = fn(&mut Driver, &mut Report) -> flui_driver::Result<()>;
     // A row: the scenario, its app, what it takes, and whether it sends OS input at all (the
     // accessibility scenario acts through the accessibility API and the agent alone).
-    let rows: [(&str, &str, ScenarioFn, &[OsDevice], bool); 4] = [
+    let rows: [(&str, &str, ScenarioFn, &[OsDevice], bool); 5] = [
         (
             "macos-gallery",
             "controls",
@@ -407,6 +379,13 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
             &[OsDevice::Keyboard, OsDevice::Mouse],
             true,
         ),
+        (
+            "macos-keyboard",
+            "keys",
+            scenarios::keyboard,
+            &[OsDevice::Keyboard],
+            true,
+        ),
     ];
     for (name, app, scenario, devices, sends_input) in rows {
         certify(name, app, scenario, devices, sends_input);
@@ -427,33 +406,162 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver =
         session("controls", &dir).with_input_policy(InputPolicy::require(InputPath::Os));
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
+    let mut window = driver.main_window().expect("a window");
+    let pad = window
+        .locate(Locator::identifier("pad"))
+        .resolve()
+        .and_then(|mut pad| pad.actionability())
+        .expect("the pad is shown");
+    // The app is brought to the front by an act of its own, so that the press comes at once.
+    let tapped = window.locate(Locator::identifier("pad")).tap();
+    tapped.expect("the pad takes a press");
+    let before = window.journal().expect("the journal").last;
+    // Well after the press, and well before the lane would release it.
     let intruder = std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_secs(2));
         foreign_mouse_move();
     });
-    let mut window = driver.main_window().expect("a window");
-    let held = window
-        .locate(Locator::identifier("pad"))
-        .long_press(Some(Duration::from_secs(2)));
+    let held = window.perform(mouse_held_at(pad.point.expect("in plain view")));
     intruder.join().expect("the intruder moved the mouse");
     assert!(
         matches!(&held, Err(Error::PartlySent { first, .. }) if matches!(**first, Error::InterruptedByUser { .. })),
         "the run ended on the foreign move: {held:?}"
     );
-    // The press the lane made was released: the app's journal ends it.
-    let journal = window.journal().expect("the journal");
-    let kinds: Vec<InputKind> = journal.entries.iter().map(|entry| entry.kind).collect();
-    let pressed = kinds
-        .iter()
-        .rposition(|kind| *kind == InputKind::PointerDown)
-        .expect("the lane pressed the pad before the move came");
-    assert!(
-        kinds[pressed..]
+    // The press the lane made was released: the app's journal ends it, once the app has taken the
+    // release, which the interrupted run did not wait for.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (kinds, released) = loop {
+        let journal = window.journal().expect("the journal");
+        let kinds: Vec<InputKind> = journal
+            .entries
             .iter()
-            .any(|kind| matches!(kind, InputKind::PointerUp | InputKind::PointerCancel)),
-        "the press was released: {kinds:?}"
-    );
+            .filter(|entry| entry.seq > before)
+            .map(|entry| entry.kind)
+            .collect();
+        let pressed = kinds
+            .iter()
+            .rposition(|kind| *kind == InputKind::PointerDown)
+            .expect("the lane pressed the pad before the move came");
+        let released = kinds[pressed..]
+            .iter()
+            .any(|kind| matches!(kind, InputKind::PointerUp | InputKind::PointerCancel));
+        if released || Instant::now() > deadline {
+            break (kinds, released);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(released, "the press was released: {kinds:?}");
+}
+
+/// A press of the mouse at `at`, held for five seconds. A long press is a touch, which Quartz has none of.
+fn mouse_held_at(at: LogicalPoint) -> ActionSequence {
+    ActionSequence::new(vec![InputSource::Pointer {
+        id: "mouse".into(),
+        device: PointerDevice::Mouse,
+        actions: vec![
+            PointerAction::Move {
+                to: at,
+                duration_ms: 0,
+                pressure: None,
+            },
+            PointerAction::Down {
+                button: PointerButton::Primary,
+                pressure: None,
+            },
+            PointerAction::Pause { duration_ms: 5000 },
+            PointerAction::Up {
+                button: PointerButton::Primary,
+            },
+        ],
+    }])
+}
+
+/// A key held and repeated, a press of the mouse at once after it, the key's release, and another key:
+/// they go to the app by two ways, its process and the session, and it gets each one in the order sent. The
+/// press is beside the text field: a key typed into a field reaches it as text, which the journal does not name.
+#[test]
+fn keys_and_presses_sent_back_to_back_all_arrive_in_order() {
+    if !permitted_for(
+        "keys_and_presses_sent_back_to_back_all_arrive_in_order",
+        &[Permission::Accessibility, Permission::InputMonitoring],
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let mut driver =
+        session("controls", &dir).with_input_policy(InputPolicy::require(InputPath::Os));
+    started(&mut driver, Locator::identifier("like"));
+    let mut window = driver.main_window().expect("a window");
+    let pad = window
+        .locate(Locator::identifier("pad"))
+        .resolve()
+        .and_then(|mut pad| pad.actionability())
+        .expect("the pad is shown");
+    let pad = pad.point.expect("in plain view");
+    for round in 0..20 {
+        let before = window.journal().expect("the journal").last;
+        let performed = window.perform(repeat_then_press(pad));
+        performed.unwrap_or_else(|error| panic!("round {round}: {error}"));
+        let kinds: Vec<InputKind> = window
+            .journal()
+            .expect("the journal")
+            .entries
+            .iter()
+            .filter(|entry| entry.seq > before)
+            .map(|entry| entry.kind)
+            .filter(|kind| *kind != InputKind::PointerMove)
+            .collect();
+        let sent = [
+            InputKind::KeyDown,
+            InputKind::KeyDown,
+            InputKind::PointerDown,
+            InputKind::PointerUp,
+            InputKind::KeyUp,
+            InputKind::KeyDown,
+            InputKind::KeyUp,
+        ];
+        assert_eq!(kinds, sent, "round {round}");
+    }
+}
+
+/// `x` pressed and repeated, a click at `at` straight after the repeat, `x` let up, and `y` typed.
+fn repeat_then_press(at: LogicalPoint) -> ActionSequence {
+    let down = |key: &str| KeyAction::Down { key: key.into() };
+    let up = |key: &str| KeyAction::Up { key: key.into() };
+    ActionSequence::new(vec![
+        InputSource::Keys {
+            id: "keyboard".into(),
+            actions: vec![
+                down("x"),
+                down("x"),
+                KeyAction::Pause { duration_ms: 0 },
+                KeyAction::Pause { duration_ms: 0 },
+                up("x"),
+                down("y"),
+                up("y"),
+            ],
+        },
+        InputSource::Pointer {
+            id: "mouse".into(),
+            device: PointerDevice::Mouse,
+            actions: vec![
+                PointerAction::Move {
+                    to: at,
+                    duration_ms: 0,
+                    pressure: None,
+                },
+                PointerAction::Pause { duration_ms: 0 },
+                PointerAction::Down {
+                    button: PointerButton::Primary,
+                    pressure: None,
+                },
+                PointerAction::Up {
+                    button: PointerButton::Primary,
+                },
+            ],
+        },
+    ])
 }
 
 /// One mouse move posted at the HID level from no event source of the lane's.

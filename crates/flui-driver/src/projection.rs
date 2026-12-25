@@ -38,8 +38,8 @@ impl Projection {
     #[must_use]
     pub fn of(app: &Tree, os: &Tree) -> Self {
         Self {
-            app: normalized_outline(&app.roots),
-            os: normalized_outline(&os.roots),
+            app: normalized_outline(&app.nodes),
+            os: normalized_outline(&os.nodes),
         }
     }
 

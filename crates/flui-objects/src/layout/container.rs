@@ -65,6 +65,7 @@ use flui_rendering::{
     traits::{Motion, PaintEffects, RenderBox, TextBaseline},
 };
 
+use crate::decoration_paint::paint_decoration;
 use crate::layout::align::positioned_box_size;
 use crate::layout::transform::{
     matrix_collapses, offset_of_unlayered, paint_transform, transform_owns_layer,
@@ -325,7 +326,7 @@ impl RenderContainer {
         } else {
             RenderUpdateImpact::PAINT
         };
-        paint_or_layer | RenderUpdateImpact::SEMANTICS_GEOMETRY
+        paint_or_layer | RenderUpdateImpact::SEMANTICS
     }
 
     /// States whether a run or a gesture is changing the container's transform; `AtRest` when
@@ -766,11 +767,10 @@ impl RenderBox for RenderContainer {
         );
 
         if let Some(decoration) = &self.decoration {
-            let ratio = ctx.device_pixel_ratio();
-            decoration.paint(ctx.canvas(), rect, ratio, DecorationPaintOptions::default());
+            paint_decoration(ctx, decoration, rect, DecorationPaintOptions::default());
         }
         if let Some(color) = self.color {
-            ctx.canvas().draw_rect(rect, &Paint::fill(color));
+            ctx.draw_within(rect, |canvas| canvas.draw_rect(rect, &Paint::fill(color)));
         }
         if self.has_child {
             ctx.paint_child_at(self.child_offset + shift);

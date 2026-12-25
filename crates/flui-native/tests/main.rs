@@ -70,13 +70,17 @@ mod kept_past_close;
 mod launch_values;
 #[path = "native_recording/mod.rs"]
 mod native_recording;
+// A window carried from one run to the next.
+#[path = "support/placement.rs"]
+#[cfg(any(target_os = "windows", all(target_os = "linux", feature = "wayland")))]
+mod placement;
 #[path = "preferences.rs"]
 mod preferences;
 #[path = "proxy_open_window.rs"]
 #[cfg(not(target_arch = "wasm32"))]
 mod proxy_open_window;
 #[path = "wayland_window.rs"]
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 mod wayland_window;
 #[path = "window_callback_unwind.rs"]
 #[cfg(not(target_arch = "wasm32"))]

@@ -63,6 +63,7 @@ use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
 use flui_platform::{MemoryPressureLevel, SessionEndPhase, SystemNotice};
 
 use crate::host;
+use crate::owner::android::captures::CaptureExclusion;
 use crate::owner::android::{
     ActivityInput, ActivityPreferences, ActivityWindowId, ActivityWindowIds, AndroidHost,
     HostDisplays,
@@ -155,6 +156,9 @@ pub struct ActivityRef {
     pub(crate) signal: std::sync::Weak<OwnerSignal>,
     /// The owner's turn slot, where window wakes register.
     pub(crate) turn: Rc<crate::owner::signal::OwnerTurnSlot>,
+    /// What the Activity's windows asked of the flag that keeps them out of
+    /// captures.
+    pub(crate) captures: Arc<CaptureExclusion>,
 }
 
 impl std::fmt::Debug for ActivityRef {
@@ -196,6 +200,10 @@ pub(crate) trait ActivityWindow: crate::host_window::HostWindow {
 
     /// Delivers the insets the Java view answered with.
     fn settle_insets(&self);
+
+    /// Publishes what the window's captures are at `now`, once the system
+    /// answered, or let its time pass.
+    fn settle_captures(&self, now: web_time::Instant);
 
     /// The keyboard began to move, or its motion was reported again.
     fn keyboard_motion(&self, report: java_view::KeyboardReport);
@@ -262,7 +270,7 @@ pub struct AndroidLoop {
     pub(crate) clipboard: Rc<dyn crate::NativeClipboard>,
     /// The input of the Activity's queue, as the table made it
     /// ([`AndroidHost::input`]).
-    pub(crate) input: Box<dyn ActivityInput>,
+    pub(crate) input: Rc<dyn ActivityInput>,
     pub(crate) owner_signal: Arc<OwnerSignal>,
     /// The application's wake callback between owner turns.
     pub(crate) turn: Rc<crate::owner::signal::OwnerTurnSlot>,
@@ -291,6 +299,9 @@ pub struct AndroidLoop {
     library: Arc<dyn SymbolSource>,
     /// The identities of the windows it opens.
     pub(crate) window_ids: ActivityWindowIds,
+    /// What its windows asked of the Activity's flag that keeps them out of
+    /// captures, which outlasts a window.
+    pub(crate) captures: Arc<CaptureExclusion>,
     /// The frames its windows' handlers ran, which tell the wake deadline a
     /// frame left due again from one nothing serviced.
     pub(crate) frames: FrameCount,
@@ -397,6 +408,7 @@ impl AndroidLoop {
             api,
             library,
             window_ids: ActivityWindowIds::default(),
+            captures: Arc::default(),
             frames: FrameCount::default(),
             _owner_local: std::marker::PhantomData,
         }
@@ -453,7 +465,7 @@ impl AndroidLoop {
 
     /// Deliver the cancellations of the contacts the input ended to the
     /// window, if there is one.
-    fn end_input_contacts(&self, events: Vec<flui_platform::PlatformInput>) {
+    fn end_input_contacts(&self, events: super::EventInputs) {
         let window = self.window.borrow().clone();
         if let Some(window) = window {
             for event in events {
@@ -527,7 +539,8 @@ impl AndroidLoop {
                     }
                     None => {
                         if let flui_platform::DragDropEvent::Dropped { id, .. } = event {
-                            self.java_view.transfer().conclude_drop(id);
+                            let failed = flui_platform::transfer::data::DropConclusion::Failed;
+                            self.java_view.transfer().conclude_drop(id, failed);
                         }
                     }
                 },
@@ -862,6 +875,7 @@ impl host::Loop for AndroidLoop {
             let window = self.window.borrow().clone();
             if let Some(window) = window.as_ref() {
                 window.settle_insets();
+                window.settle_captures(now);
             }
             let mut loop_reads = self.loop_reads.get();
             let read_due = self.activity.standing().gate().frames
@@ -960,7 +974,13 @@ impl host::Loop for AndroidLoop {
                                 self.preferences.retry_deadline(),
                                 web_time::Instant::now(),
                             ),
-                            hand_off_deadline: self.results.next_deadline(),
+                            hand_off_deadline: [
+                                self.results.next_deadline(),
+                                self.captures.deadline(),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .min(),
                             open_deadline: self.documents.borrow().next_deadline(),
                         },
                         web_time::Instant::now(),
@@ -1078,7 +1098,7 @@ impl host::Loop for AndroidLoop {
                                 w.request_insets();
                                 // The request rode on the window that is gone. The
                                 // host sends its demand again on
-                                // `PrimarySurfaceRestored` as well: this one covers
+                                // `SurfaceRestored` as well: this one covers
                                 // a window that is replaced without the host
                                 // noticing, that one covers hosts whose windows
                                 // do not remember. Sending twice is idempotent.
@@ -1357,6 +1377,10 @@ impl host::Launch for AndroidLoop {
         None
     }
 
+    fn answers_the_desktop(&self) -> bool {
+        true
+    }
+
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         super::launch::string_extra(&self.app, key)
     }
@@ -1417,8 +1441,12 @@ impl flui_platform::transfer::data::DragTransport for SharedDragTransport {
         self.0.update_drop_feedback(id, feedback);
     }
 
-    fn conclude_drop(&self, id: flui_foundation::DataTransferId) {
-        self.0.conclude_drop(id);
+    fn conclude_drop(
+        &self,
+        id: flui_foundation::DataTransferId,
+        conclusion: flui_platform::transfer::data::DropConclusion,
+    ) {
+        self.0.conclude_drop(id, conclusion);
     }
 }
 

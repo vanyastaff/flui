@@ -3,9 +3,11 @@
 //! This module provides types for blur effects and color filters,
 //! similar to CSS filter and backdrop-filter properties.
 
-use std::{num::NonZeroU64, sync::Arc};
+use std::{borrow::Cow, num::NonZeroU64, sync::Arc};
 
 use flui_foundation::AtomicIdMint;
+
+use super::{FilterAmount, FilterLength, NonFiniteParameter, UnitAmount};
 
 static COLOR_LUT_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
@@ -206,34 +208,34 @@ impl ColorLut {
 #[non_exhaustive]
 pub enum ColorAdjustment {
     /// Adjust brightness (-1.0 to 1.0, 0.0 = no change)
-    Brightness(f32),
+    Brightness(FilterAmount),
 
     /// Adjust contrast (0.0 to 2.0, 1.0 = no change)
-    Contrast(f32),
+    Contrast(FilterAmount),
 
     /// Adjust saturation (0.0 to 2.0, 1.0 = no change, 0.0 = grayscale)
-    Saturation(f32),
+    Saturation(FilterAmount),
 
     /// Rotate hue (0.0 to 360.0 degrees)
-    HueRotate(f32),
+    HueRotate(FilterAmount),
 
     /// Convert to grayscale (0.0 = no effect, 1.0 = full grayscale)
-    Grayscale(f32),
+    Grayscale(UnitAmount),
 
     /// Apply sepia tone (0.0 = no effect, 1.0 = full sepia)
-    Sepia(f32),
+    Sepia(UnitAmount),
 
     /// Invert colors (0.0 = no effect, 1.0 = full inversion)
-    Invert(f32),
+    Invert(UnitAmount),
 
     /// Adjust opacity (0.0 = transparent, 1.0 = opaque)
-    Opacity(f32),
+    Opacity(UnitAmount),
 
     /// Custom 5×4 color matrix transformation
     Matrix(ColorMatrix),
 }
 
-/// A 5×4 color transformation matrix.
+/// A 5×4 color transformation matrix of finite cells.
 ///
 /// Similar to SVG feColorMatrix. The matrix is applied as:
 /// ```text
@@ -246,36 +248,86 @@ pub enum ColorAdjustment {
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use flui_painting::paint::ColorMatrix;
+/// ```
+/// use flui_painting::paint::{ColorMatrix, FilterAmount};
 ///
-/// // Identity matrix (no change)
-/// let identity = ColorMatrix::identity();
-///
-/// // Grayscale
-/// let grayscale = ColorMatrix::grayscale();
-///
-/// // Custom matrix
-/// let custom = ColorMatrix::new([
-///     1.0, 0.0, 0.0, 0.0, 0.0,  // R
-///     0.0, 1.0, 0.0, 0.0, 0.0,  // G
-///     0.0, 0.0, 1.0, 0.0, 0.0,  // B
-///     0.0, 0.0, 0.0, 1.0, 0.0,  // A
+/// // The red and the blue of every pixel change places.
+/// const SWAPPED: ColorMatrix = ColorMatrix::new([
+///     0.0, 0.0, 1.0, 0.0, 0.0, // R
+///     0.0, 1.0, 0.0, 0.0, 0.0, // G
+///     1.0, 0.0, 0.0, 0.0, 0.0, // B
+///     0.0, 0.0, 0.0, 1.0, 0.0, // A
 /// ]);
+/// assert_eq!(SWAPPED.apply([1.0, 0.5, 0.0, 1.0]), [0.0, 0.5, 1.0, 1.0]);
+///
+/// let lighter = ColorMatrix::brightness(FilterAmount::new(0.25));
+/// assert_eq!(lighter.apply([0.5, 0.5, 0.5, 1.0]), [0.75, 0.75, 0.75, 1.0]);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ColorMatrix {
-    /// Matrix values in row-major order: [r0-r4, g0-g4, b0-b4, a0-a4]
-    pub values: [f32; 20],
+    values: [f32; 20],
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ColorMatrix {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "ColorMatrix")]
+        struct ColorMatrixRepr {
+            values: [f32; 20],
+        }
+
+        let repr = <ColorMatrixRepr as serde::Deserialize>::deserialize(deserializer)?;
+        Self::try_new(repr.values).map_err(serde::de::Error::custom)
+    }
 }
 
 impl ColorMatrix {
-    /// Create a new color matrix from values.
+    /// The matrix of `values`, row by row: `[r0-r4, g0-g4, b0-b4, a0-a4]`. For literals; use
+    /// [`Self::try_new`] for computed values.
+    ///
+    /// # Panics
+    ///
+    /// If a cell is NaN or infinite. In a const context the panic is a compile error.
     #[inline]
     #[must_use]
+    #[track_caller]
+    #[expect(
+        clippy::panic,
+        reason = "documented precondition: `try_new` takes a computed value"
+    )]
     pub const fn new(values: [f32; 20]) -> Self {
-        Self { values }
+        match Self::try_new(values) {
+            Ok(matrix) => matrix,
+            Err(_) => panic!(
+                "ColorMatrix::new takes finite literals: build a computed matrix with \
+                 ColorMatrix::try_new"
+            ),
+        }
+    }
+
+    /// The matrix of `values`, row by row.
+    ///
+    /// # Errors
+    ///
+    /// [`NonFiniteParameter`] for a cell that is NaN or infinite.
+    pub const fn try_new(values: [f32; 20]) -> Result<Self, NonFiniteParameter> {
+        let mut at = 0;
+        while at < values.len() {
+            if !values[at].is_finite() {
+                return Err(NonFiniteParameter);
+            }
+            at += 1;
+        }
+        Ok(Self { values })
+    }
+
+    /// Its cells, row by row: `[r0-r4, g0-g4, b0-b4, a0-a4]`, each finite.
+    #[inline]
+    #[must_use]
+    pub const fn values(&self) -> &[f32; 20] {
+        &self.values
     }
 
     /// Whether the matrix turns a transparent black pixel into a visible one:
@@ -342,7 +394,8 @@ impl ColorMatrix {
     /// * `amount` - Brightness adjustment (-1.0 to 1.0, 0.0 = no change)
     #[inline]
     #[must_use]
-    pub fn brightness(amount: f32) -> Self {
+    pub fn brightness(amount: FilterAmount) -> Self {
+        let amount = amount.get();
         Self::new([
             1.0, 0.0, 0.0, 0.0, amount, // R
             0.0, 1.0, 0.0, 0.0, amount, // G
@@ -358,7 +411,8 @@ impl ColorMatrix {
     /// * `amount` - Contrast multiplier (0.0 to 2.0, 1.0 = no change)
     #[inline]
     #[must_use]
-    pub fn contrast(amount: f32) -> Self {
+    pub fn contrast(amount: FilterAmount) -> Self {
+        let amount = amount.get();
         let offset = 0.5 * (1.0 - amount);
 
         Self::new([
@@ -377,7 +431,8 @@ impl ColorMatrix {
     ///   grayscale)
     #[inline]
     #[must_use]
-    pub fn saturation(amount: f32) -> Self {
+    pub fn saturation(amount: FilterAmount) -> Self {
+        let amount = amount.get();
         let r = 0.2126 * (1.0 - amount);
         let g = 0.7152 * (1.0 - amount);
         let b = 0.0722 * (1.0 - amount);
@@ -413,8 +468,9 @@ impl ColorMatrix {
     /// * `degrees` - Hue rotation in degrees (0.0 to 360.0)
     #[inline]
     #[must_use]
-    pub fn hue_rotate(degrees: f32) -> Self {
-        let radians = degrees * std::f32::consts::PI / 180.0;
+    pub fn hue_rotate(degrees: FilterAmount) -> Self {
+        // A turn is the same after any number of whole ones, whose product would overflow.
+        let radians = (degrees.get() % 360.0) * std::f32::consts::PI / 180.0;
         let cos = radians.cos();
         let sin = radians.sin();
 
@@ -466,7 +522,8 @@ impl ColorMatrix {
     /// without touching hue or saturation.
     #[inline]
     #[must_use]
-    pub fn opacity(opacity: f32) -> Self {
+    pub fn opacity(opacity: UnitAmount) -> Self {
+        let opacity = opacity.get();
         Self::new([
             1.0, 0.0, 0.0, 0.0, 0.0, // R
             0.0, 1.0, 0.0, 0.0, 0.0, // G
@@ -475,16 +532,15 @@ impl ColorMatrix {
         ])
     }
 
-    /// Linearly interpolate between the identity matrix and `other` by `t ∈ [0, 1]`.
-    ///
-    /// `t = 0` → identity; `t = 1` → `other`.  Values are not clamped;
-    /// callers supplying a `t` outside `[0, 1]` get extrapolation.
+    /// Linearly interpolate between the identity matrix and `other`: the identity at a `t` of zero
+    /// and `other` at one.
     ///
     /// Used by `ColorAdjustment::to_color_matrix` for the strength-parameterised
     /// Grayscale/Sepia/Invert variants.
     #[inline]
     #[must_use]
-    pub fn lerp_from_identity(other: &ColorMatrix, t: f32) -> Self {
+    pub fn lerp_from_identity(other: &ColorMatrix, t: UnitAmount) -> Self {
+        let t = t.get();
         let identity = ColorMatrix::identity();
         let mut values = [0.0_f32; 20];
         for (i, v) in values.iter_mut().enumerate() {
@@ -519,28 +575,26 @@ impl ColorMatrix {
         })
     }
 
-    /// Multiply this matrix with another matrix.
+    /// The matrix that applies `other` and then this one.
     ///
-    /// This allows composing multiple color transformations.
-    #[inline]
-    #[must_use]
-    pub fn multiply(&self, other: &ColorMatrix) -> Self {
-        let mut result = [0.0; 20];
-
-        for row in 0..4 {
-            for col in 0..5 {
-                let mut sum = 0.0;
-                for i in 0..4 {
-                    sum += self.values[row * 5 + i] * other.values[i * 5 + col];
-                }
-                if col == 4 {
-                    sum += self.values[row * 5 + 4];
-                }
-                result[row * 5 + col] = sum;
-            }
-        }
-
-        Self::new(result)
+    /// # Errors
+    ///
+    /// [`NonFiniteParameter`] for a product whose cell overflows.
+    pub fn try_multiply(&self, other: &ColorMatrix) -> Result<Self, NonFiniteParameter> {
+        let cell = |row: usize, col: usize| {
+            // Every finite f32 product and sum of five fits in f64, so terms that
+            // cancel do not overflow before they meet.
+            let sum: f64 = (0..4)
+                .map(|i| f64::from(self.values[row * 5 + i]) * f64::from(other.values[i * 5 + col]))
+                .sum();
+            let own_offset = if col == 4 {
+                f64::from(self.values[row * 5 + 4])
+            } else {
+                0.0
+            };
+            (sum + own_offset) as f32
+        };
+        Self::try_new(std::array::from_fn(|at| cell(at / 5, at % 5)))
     }
 }
 
@@ -589,6 +643,20 @@ impl ColorAdjustment {
             ColorAdjustment::Matrix(matrix) => *matrix,
         }
     }
+
+    /// Whether it is the amount of its kind that changes no colour.
+    fn is_neutral(&self) -> bool {
+        match self {
+            Self::Brightness(amount) => amount.get() == 0.0,
+            Self::Contrast(amount) | Self::Saturation(amount) => amount.get() == 1.0,
+            Self::HueRotate(degrees) => degrees.get() % 360.0 == 0.0,
+            Self::Grayscale(amount) | Self::Sepia(amount) | Self::Invert(amount) => {
+                amount.get() == 0.0
+            }
+            Self::Opacity(opacity) => opacity.get() == 1.0,
+            Self::Matrix(matrix) => *matrix == ColorMatrix::identity(),
+        }
+    }
 }
 
 #[cfg(feature = "serde")]
@@ -596,35 +664,37 @@ const fn default_blur_tile_mode() -> super::TileMode {
     super::TileMode::Decal
 }
 
+/// The largest dilate or erode radius the renderer draws, in device pixels.
+/// The renderer, the input the filter's plan reads and the damage it closes
+/// over all take a larger radius as this one.
+pub const MAX_MORPHOLOGY_RADIUS: f64 = 512.0;
+
 /// Image filter for backdrop and content effects.
 ///
 /// Combines blur and color filters into a single enum for use with
 /// backdrop-filter and filter effects. Similar to CSS filter functions.
 ///
+/// The lengths of a filter are its layer's, a backdrop's as a subtree's, and [`ImageFilter::device_sigma`]
+/// and [`ImageFilter::device_radius`] map them to the surface, so what scales the content under the filter
+/// scales its blur.
+/// No length, amount, matrix or map in it is NaN or infinite; a program's uniforms are its author's.
+///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use flui_painting::paint::{ColorAdjustment, ImageFilter, TileMode};
-///
-/// // Blur filter
-/// let blur = ImageFilter::Blur {
-///     sigma_x: 5.0,
-///     sigma_y: 5.0,
-///     tile_mode: TileMode::Decal,
+/// ```
+/// use flui_painting::paint::{
+///     ColorAdjustment, FilterAmount, FilterLength, ImageFilter, UnitAmount,
 /// };
 ///
-/// // Color adjustment
-/// let grayscale = ImageFilter::ColorAdjust(ColorAdjustment::Grayscale(1.0));
+/// let blur = ImageFilter::blur(FilterLength::new(5.0));
+/// let grayscale = ImageFilter::ColorAdjust(ColorAdjustment::Grayscale(UnitAmount::ONE));
 ///
-/// // Combined filters
-/// let filters = vec![
-///     ImageFilter::Blur {
-///         sigma_x: 3.0,
-///         sigma_y: 3.0,
-///         tile_mode: TileMode::Decal,
-///     },
-///     ImageFilter::ColorAdjust(ColorAdjustment::Brightness(0.1)),
-/// ];
+/// // Blurred, then made lighter.
+/// let frosted = ImageFilter::Compose(vec![
+///     blur,
+///     ImageFilter::ColorAdjust(ColorAdjustment::Brightness(FilterAmount::new(0.1))),
+/// ]);
+/// # assert_ne!(frosted, grayscale);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -637,10 +707,11 @@ pub enum ImageFilter {
     ///
     /// Similar to CSS `blur()` function.
     Blur {
-        /// Horizontal blur radius (sigma)
-        sigma_x: f64,
-        /// Vertical blur radius (sigma)
-        sigma_y: f64,
+        /// The standard deviation along x. The renderer draws at most
+        /// [`BlurAxis::MAX_SIGMA`](super::BlurAxis::MAX_SIGMA) device pixels of it.
+        sigma_x: FilterLength,
+        /// The standard deviation along y, as `sigma_x`.
+        sigma_y: FilterLength,
         /// How samples past the source bounds are addressed.
         #[cfg_attr(feature = "serde", serde(default = "default_blur_tile_mode"))]
         tile_mode: super::TileMode,
@@ -650,16 +721,16 @@ pub enum ImageFilter {
     ///
     /// Morphological dilation operation - grows bright regions.
     Dilate {
-        /// Dilation radius in pixels
-        radius: f64,
+        /// How far the bright grows, as a blur's `sigma_x` is a length.
+        radius: FilterLength,
     },
 
     /// Erode (expand dark areas) with specified radius.
     ///
     /// Morphological erosion operation - shrinks bright regions.
     Erode {
-        /// Erosion radius in pixels
-        radius: f64,
+        /// How far the dark grows, as a blur's `sigma_x` is a length.
+        radius: FilterLength,
     },
 
     /// 5x4 color matrix transformation.
@@ -692,29 +763,34 @@ pub enum ImageFilter {
         sampling: ImageSampling,
     },
 
-    /// Overflow indicator with diagonal stripes (debug mode only).
+    /// Custom WGSL fragment program filtering the node's content (ADR-0467 §2).
     ///
-    /// Displays a warning tape pattern (red/yellow diagonal stripes) on the
-    /// overflow region. This filter is only active in debug builds and has
-    /// zero cost in release builds.
-    ///
-    /// # Parameters
-    ///
-    /// * `overflow_h` - Horizontal overflow in pixels (0.0 if none)
-    /// * `overflow_v` - Vertical overflow in pixels (0.0 if none)
-    /// * `container_size` - Size of the container for positioning
-    #[cfg(debug_assertions)]
-    OverflowIndicator {
-        /// Horizontal overflow in pixels
-        overflow_h: f64,
-        /// Vertical overflow in pixels
-        overflow_v: f64,
-        /// Container size
-        container_size: flui_foundation::geometry::Size<f64>,
+    /// Samples its input via `flui_input(offset)` with `offset` clamped to
+    /// `reach` mapped into device pixels, and restricts output to the input's
+    /// content bounds.
+    Program {
+        /// Bound fragment program, uniforms and up to four image slots.
+        shader: super::FragmentShader,
+        /// Per-axis sampling reach in node space (`0.0..=256.0`).
+        reach: Reach,
     },
 }
 
 impl ImageFilter {
+    /// Builds an [`ImageFilter::Program`] with per-axis sampling reach in node space (`0.0..=256.0`).
+    ///
+    /// # Errors
+    /// Returns [`super::FragmentShaderError::InvalidReach`] if `reach_x` or `reach_y` is
+    /// non-finite, negative, or exceeds [`MAX_PROGRAM_FILTER_REACH`].
+    pub fn try_program(
+        shader: super::FragmentShader,
+        reach_x: f64,
+        reach_y: f64,
+    ) -> Result<Self, super::FragmentShaderError> {
+        let reach = Reach::try_new(reach_x, reach_y)?;
+        Ok(Self::Program { shader, reach })
+    }
+
     /// The source magnified `scale` times about `focal`, in the filter's
     /// local space, read with linear sampling: a magnifier when used as a
     /// backdrop filter.
@@ -733,10 +809,52 @@ impl ImageFilter {
         })
     }
 
+    /// Whether the filter leaves every pixel as it was, so that a renderer draws the content it
+    /// filters with no group.
+    ///
+    /// A blur of [`TileMode::Decal`](super::TileMode::Decal), a dilation and an erosion do at zero,
+    /// a matrix, an adjustment and a transform at their neutral values, and a composition when each
+    /// of its filters does. A [`ColorLut`] is not compared with a neutral ramp, and what a program
+    /// draws is not known without running it.
+    ///
+    /// ```
+    /// use flui_painting::paint::{FilterLength, ImageFilter};
+    ///
+    /// assert!(ImageFilter::blur(FilterLength::ZERO).is_identity());
+    /// assert!(!ImageFilter::blur(FilterLength::new(4.0)).is_identity());
+    /// ```
+    #[must_use]
+    pub fn is_identity(&self) -> bool {
+        match self {
+            // With any other mode a blur extends its input past the edges at a sigma of zero too.
+            Self::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => {
+                *sigma_x == FilterLength::ZERO
+                    && *sigma_y == FilterLength::ZERO
+                    && *tile_mode == super::TileMode::Decal
+            }
+            Self::Dilate { radius } | Self::Erode { radius } => *radius == FilterLength::ZERO,
+            Self::Matrix(matrix) => *matrix == ColorMatrix::identity(),
+            Self::ColorAdjust(adjustment) => adjustment.is_neutral(),
+            Self::ColorLut(_) | Self::Program { .. } => false,
+            Self::Transform {
+                transform,
+                sampling,
+            } => {
+                // A bicubic read weighs the pixels around one it lands on, whatever the map.
+                transform.is_identity() && !matches!(sampling, ImageSampling::Cubic(_))
+            }
+            Self::Compose(filters) => filters.iter().all(Self::is_identity),
+        }
+    }
+
     /// The filter as seen from a space in which its local origin sits at
     /// `offset`: what a layer drawn at `offset` needs to apply it where the
     /// filter's own space put it. Only [`ImageFilter::Transform`] depends on
-    /// where it is applied; the other filters come back unchanged.
+    /// where it is applied: a filter with no such stage comes back borrowed.
     ///
     /// # Errors
     ///
@@ -745,8 +863,11 @@ impl ImageFilter {
     pub fn try_translated(
         &self,
         offset: flui_foundation::geometry::Offset<f64>,
-    ) -> Result<Self, InvalidImageTransform> {
-        Ok(match self {
+    ) -> Result<Cow<'_, Self>, InvalidImageTransform> {
+        if offset.is_zero() || !self.holds_a_transform() {
+            return Ok(Cow::Borrowed(self));
+        }
+        Ok(Cow::Owned(match self {
             Self::Transform {
                 transform,
                 sampling,
@@ -754,20 +875,27 @@ impl ImageFilter {
                 transform: transform.try_translated(offset)?,
                 sampling: *sampling,
             },
-            Self::Compose(filters) => Self::Compose(
-                filters
-                    .iter()
-                    .map(|filter| filter.try_translated(offset))
-                    .collect::<Result<Vec<Self>, InvalidImageTransform>>()?,
-            ),
+            Self::Compose(filters) => {
+                let moved = |filter: &Self| filter.try_translated(offset).map(Cow::into_owned);
+                let stages = filters.iter().map(moved);
+                Self::Compose(stages.collect::<Result<Vec<Self>, InvalidImageTransform>>()?)
+            }
             other => other.clone(),
-        })
+        }))
+    }
+
+    fn holds_a_transform(&self) -> bool {
+        match self {
+            Self::Transform { .. } => true,
+            Self::Compose(filters) => filters.iter().any(Self::holds_a_transform),
+            _ => false,
+        }
     }
 
     /// Create a blur filter with the same sigma for both axes and decal edges.
     #[inline]
     #[must_use]
-    pub fn blur(sigma: f64) -> Self {
+    pub fn blur(sigma: FilterLength) -> Self {
         Self::Blur {
             sigma_x: sigma,
             sigma_y: sigma,
@@ -778,7 +906,7 @@ impl ImageFilter {
     /// Create a blur filter with different horizontal and vertical sigma and decal edges.
     #[inline]
     #[must_use]
-    pub fn blur_directional(sigma_x: f64, sigma_y: f64) -> Self {
+    pub fn blur_directional(sigma_x: FilterLength, sigma_y: FilterLength) -> Self {
         Self::Blur {
             sigma_x,
             sigma_y,
@@ -789,7 +917,11 @@ impl ImageFilter {
     /// Create a blur filter with per-axis sigma and an explicit boundary [`super::TileMode`].
     #[inline]
     #[must_use]
-    pub fn blur_with_tile_mode(sigma_x: f64, sigma_y: f64, tile_mode: super::TileMode) -> Self {
+    pub fn blur_with_tile_mode(
+        sigma_x: FilterLength,
+        sigma_y: FilterLength,
+        tile_mode: super::TileMode,
+    ) -> Self {
         Self::Blur {
             sigma_x,
             sigma_y,
@@ -800,14 +932,14 @@ impl ImageFilter {
     /// Create a dilate filter with specified radius.
     #[inline]
     #[must_use]
-    pub fn dilate(radius: f64) -> Self {
+    pub fn dilate(radius: FilterLength) -> Self {
         Self::Dilate { radius }
     }
 
     /// Create an erode filter with specified radius.
     #[inline]
     #[must_use]
-    pub fn erode(radius: f64) -> Self {
+    pub fn erode(radius: FilterLength) -> Self {
         Self::Erode { radius }
     }
 
@@ -830,9 +962,8 @@ impl ImageFilter {
             Self::Blur { .. }
             | Self::Dilate { .. }
             | Self::Erode { .. }
-            | Self::Transform { .. } => false,
-            #[cfg(debug_assertions)]
-            Self::OverflowIndicator { .. } => false,
+            | Self::Transform { .. }
+            | Self::Program { .. } => false,
         }
     }
 
@@ -855,94 +986,6 @@ impl ImageFilter {
     #[must_use]
     pub fn color_lut(lut: ColorLut) -> Self {
         Self::ColorLut(lut)
-    }
-
-    /// Desired Dual Kawase pyramid depth (`3..=5`) for `(sigma_x, sigma_y, tile_mode)`,
-    /// or `None` when the renderer executes two-pass separable Gaussian convolution.
-    ///
-    /// Shared by `flui-layer`'s damage closure and `flui-engine`'s blur planner so
-    /// kernel support and damage growth cannot drift.
-    #[must_use]
-    pub fn desired_kawase_levels(
-        sigma_x: f32,
-        sigma_y: f32,
-        tile_mode: super::TileMode,
-    ) -> Option<u32> {
-        const DUAL_KAWASE_MIN_SIGMA: f32 = 12.0;
-        if !sigma_x.is_finite()
-            || !sigma_y.is_finite()
-            || sigma_x <= DUAL_KAWASE_MIN_SIGMA
-            || sigma_y <= DUAL_KAWASE_MIN_SIGMA
-            || sigma_x.max(sigma_y) > 1.5 * sigma_x.min(sigma_y)
-            || !matches!(tile_mode, super::TileMode::Decal | super::TileMode::Clamp)
-        {
-            return None;
-        }
-        let max_sigma = sigma_x.max(sigma_y);
-        let levels = if max_sigma <= 17.0 {
-            3
-        } else if max_sigma <= 35.0 {
-            4
-        } else {
-            5
-        };
-        let variance_scale = ((1_u32 << (2 * levels)) - 1) as f32 / 3.0;
-        let solve_offset =
-            |s: f32| -> f32 { (((s * s / variance_scale) - 1.0).max(0.0) / (25.0 / 12.0)).sqrt() };
-        if solve_offset(sigma_x) > 2.6 || solve_offset(sigma_y) > 2.6 {
-            return None;
-        }
-        Some(levels)
-    }
-
-    /// Conservative per-axis GPU blur halo reach `(reach_x, reach_y)` in device pixels
-    /// for `(sigma_x, sigma_y, tile_mode)`, covering both the separable Gaussian
-    /// (`ceil(sqrt(3) * sigma)`) and every valid Dual Kawase pyramid depth (`1..=L`)
-    /// plus its mip-grid alignment.
-    #[must_use]
-    pub fn blur_renderer_reach(
-        sigma_x: f64,
-        sigma_y: f64,
-        tile_mode: super::TileMode,
-    ) -> (f64, f64) {
-        const KERNEL_RADIUS_PER_SIGMA: f64 = 1.732_050_807_568_877_2;
-        let sx = sigma_x.abs();
-        let sy = sigma_y.abs();
-        if !sx.is_finite() || !sy.is_finite() {
-            return (f64::INFINITY, f64::INFINITY);
-        }
-        let mut rx = if sx > 0.0 {
-            (sx * KERNEL_RADIUS_PER_SIGMA).ceil()
-        } else {
-            0.0
-        };
-        let mut ry = if sy > 0.0 {
-            (sy * KERNEL_RADIUS_PER_SIGMA).ceil()
-        } else {
-            0.0
-        };
-
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "Kawase eligibility only triggers in finite f32 range"
-        )]
-        if let Some(desired) = Self::desired_kawase_levels(sx as f32, sy as f32, tile_mode) {
-            let align = f64::from(1_u32 << desired);
-            for levels in 1..=desired {
-                let variance_scale = f64::from((1_u32 << (2 * levels)) - 1) / 3.0;
-                let solve_offset = |s: f64| -> f64 {
-                    (((s * s / variance_scale) - 1.0).max(0.0) / (25.0 / 12.0)).sqrt()
-                };
-                let ox = solve_offset(sx);
-                let oy = solve_offset(sy);
-                if ox <= 2.6 && oy <= 2.6 {
-                    let span = f64::from((1_u32 << levels) - 1);
-                    rx = rx.max((span * (5.0 + 2.5 * ox.max(0.35)) + align).ceil());
-                    ry = ry.max((span * (5.0 + 2.5 * oy.max(0.35)) + align).ceil());
-                }
-            }
-        }
-        (rx, ry)
     }
 }
 
@@ -1035,6 +1078,11 @@ impl ImageTransform {
             return Err(InvalidImageTransform::Singular);
         }
         Ok(transform)
+    }
+
+    /// Whether it maps every point to itself.
+    fn is_identity(&self) -> bool {
+        [self.xx, self.yx, self.xy, self.yy, self.x0, self.y0] == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     }
 
     /// Scales by `sx` and `sy` about `focal`, which stays where it is.
@@ -1252,5 +1300,83 @@ impl ImageSampling {
             Self::Linear => 0.5,
             Self::Cubic(_) => 2.0,
         }
+    }
+}
+
+/// Largest per-axis reach a program image filter may declare, in node units
+/// (ADR-0467 §2).
+pub const MAX_PROGRAM_FILTER_REACH: f64 = 256.0;
+
+/// Per-axis sampling reach of [`ImageFilter::Program`], in node units (`0.0..=256.0`).
+///
+/// Fields stay private so literals and deserialisation cannot bypass the
+/// `0.0..=256.0` bound. `flui-layer`'s damage closure, `flui-engine`'s input
+/// region, and `flui_input`'s shader clamp all map it through
+/// [`Self::mapped_device_reach`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Reach {
+    x: f64,
+    y: f64,
+}
+
+impl Reach {
+    /// Zero reach on both axes.
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+
+    /// Validates per-axis reach `(x, y)` in `0.0..=256.0`.
+    ///
+    /// # Errors
+    /// Returns [`super::FragmentShaderError::InvalidReach`] if either axis is
+    /// non-finite, negative, or exceeds [`MAX_PROGRAM_FILTER_REACH`].
+    pub fn try_new(x: f64, y: f64) -> Result<Self, super::FragmentShaderError> {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !(0.0..=MAX_PROGRAM_FILTER_REACH).contains(&x)
+            || !(0.0..=MAX_PROGRAM_FILTER_REACH).contains(&y)
+        {
+            return Err(super::FragmentShaderError::InvalidReach { x, y });
+        }
+        Ok(Self { x, y })
+    }
+
+    /// Horizontal reach in node units (`0.0..=256.0`).
+    #[inline]
+    #[must_use]
+    pub const fn x(self) -> f64 {
+        self.x
+    }
+
+    /// Vertical reach in node units (`0.0..=256.0`).
+    #[inline]
+    #[must_use]
+    pub const fn y(self) -> f64 {
+        self.y
+    }
+
+    /// Maps `(self.x, self.y)` to device-pixel half-extents under the 2×2
+    /// linear part `(col_x = (m00, m10), col_y = (m01, m11))` of the node's
+    /// transform (ADR-0447 §5, ADR-0467 §2).
+    ///
+    /// Returns `None` when the mapped extents are not finite.
+    #[inline]
+    #[must_use]
+    pub fn mapped_device_reach(self, m00: f64, m10: f64, m01: f64, m11: f64) -> Option<(f64, f64)> {
+        let across = m00.abs() * self.x + m01.abs() * self.y;
+        let down = m10.abs() * self.x + m11.abs() * self.y;
+        (across.is_finite() && down.is_finite()).then_some((across, down))
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Reach {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Repr {
+            x: f64,
+            y: f64,
+        }
+        let repr = Repr::deserialize(deserializer)?;
+        Self::try_new(repr.x, repr.y).map_err(serde::de::Error::custom)
     }
 }

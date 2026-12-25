@@ -4,8 +4,9 @@
 
 use std::rc::Rc;
 use std::sync::atomic::AtomicU32;
+use std::time::Duration;
 
-use flui_foundation::RenderId;
+use flui_foundation::{ManualClock, RenderId};
 use flui_protocol::method;
 use flui_protocol::{
     act::ActOutcome, act::EffectKind, input::InputPath, snapshot::ChangedField, snapshot::Snapshot,
@@ -13,18 +14,20 @@ use flui_protocol::{
 };
 use flui_semantics::{SemanticsAction, SemanticsNode, SemanticsOwner, SemanticsRole};
 
-use flui_view::dev_agent::{AgentAnswer, AgentWindow};
+use super::LeasedWindow;
+use flui_view::dev_agent::AgentAnswer;
 
 use super::agent_semantics::{act_params, counter, find, frame, read};
+use super::pump_transaction::manual_clock_ui_runtime;
 use super::*;
 
 static_assertions::assert_impl_all!(AgentAnswer<ActOutcome>: Send);
 
-fn shown() -> (UiRuntime, Arc<AtomicU32>, AgentWindow, ScriptedSink) {
+fn shown() -> (UiRuntime, Arc<AtomicU32>, LeasedWindow, ScriptedSink) {
     let ui_runtime = UiRuntime::for_test();
     let presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -33,7 +36,7 @@ fn shown() -> (UiRuntime, Arc<AtomicU32>, AgentWindow, ScriptedSink) {
 
 fn tap_and_read(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     snapshot: Snapshot,
 ) -> AgentAnswer<ActOutcome> {
     let button = find(&read(ui_runtime, window), "Increment").id;
@@ -116,8 +119,10 @@ fn an_action_that_dirtied_nothing_still_reads_back_after_a_frame() {
     let mut node = SemanticsNode::new().with_source_render_id(render_id);
     node.config_mut().set_role(SemanticsRole::Button);
     node.config_mut().set_label("Press");
-    node.config_mut()
-        .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    node.config_mut().add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let mut owner = SemanticsOwner::new(Rc::new(|_| {}));
     let root = owner.insert(node);
     owner.set_root(Some(root));
@@ -125,7 +130,7 @@ fn an_action_that_dirtied_nothing_still_reads_back_after_a_frame() {
         .pipeline_for_test()
         .with_mut(|pipeline| pipeline.set_semantics_owner(Some(owner)));
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let element = flui_semantics::element_id_of(render_id);
 
@@ -167,8 +172,10 @@ fn a_window_that_closes_first_leaves_an_outcome_that_ran_without_a_reading() {
     let mut node = SemanticsNode::new().with_source_render_id(render_id);
     node.config_mut().set_role(SemanticsRole::Button);
     node.config_mut().set_label("Press");
-    node.config_mut()
-        .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    node.config_mut().add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let mut owner = SemanticsOwner::new(Rc::new(|_| {}));
     let root = owner.insert(node);
     owner.set_root(Some(root));
@@ -179,7 +186,7 @@ fn a_window_that_closes_first_leaves_an_outcome_that_ran_without_a_reading() {
         .pipeline()
         .with_mut(|pipeline| pipeline.set_semantics_owner(Some(owner)));
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let element = flui_semantics::element_id_of(render_id);
     let mut reply = window
@@ -198,4 +205,67 @@ fn a_window_that_closes_first_leaves_an_outcome_that_ran_without_a_reading() {
     assert_eq!(outcome.effect.kind, EffectKind::Ran);
     assert!(outcome.readback_failed, "the tree could not be read back");
     assert_eq!(outcome.snapshot, None);
+}
+
+/// A lease's end answers the reading an action asked through it still owes, without the
+/// reading: the action ran, and the window owes no reading of the lease any more.
+///
+/// Fails if the end leaves the reading owed, so it is answered at a later frame, after its lease
+/// ended.
+#[test]
+fn a_lease_end_answers_the_reading_its_action_owes_without_it() {
+    let (ui_runtime, presses, window, _sink) = shown();
+    let mut reply = tap_and_read(&ui_runtime, &window, Snapshot::Delta);
+    let _report = ui_runtime.drain_commands();
+    assert_eq!(presses.load(Ordering::Relaxed), 1, "the action ran");
+    assert!(reply.try_take().is_none(), "the reading waits for a frame");
+
+    let (lease, _window) = window.into_parts();
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    let outcome = reply
+        .try_take()
+        .expect("the lease's end answers the reading")
+        .expect("the action ran");
+    assert!(outcome.readback_failed, "{outcome:?}");
+    assert_eq!(outcome.snapshot, None, "{outcome:?}");
+    assert!(
+        ui_runtime
+            .presentations
+            .primary()
+            .agent_reads
+            .borrow()
+            .is_empty(),
+        "no reading stays owed"
+    );
+}
+
+/// A window hidden before the frame that takes an action's reading draws none: the action is
+/// answered without it a second after it ran, not at once, since the window drew as it ran, and
+/// not only at the end of the caller's own timeout.
+#[test]
+fn a_window_hidden_before_the_reading_answers_the_action_without_it_in_a_second() {
+    let clock = ManualClock::new();
+    let ui_runtime = manual_clock_ui_runtime(&clock);
+    let presses = counter(&ui_runtime, None);
+    let id = ui_runtime.presentation_id();
+    let window = ui_runtime
+        .leased_window(id)
+        .expect("the ui_runtime hosts its primary presentation");
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
+    let mut reply = tap_and_read(&ui_runtime, &window, Snapshot::Delta);
+    let _report = ui_runtime.drain_commands();
+    assert_eq!(presses.load(Ordering::Relaxed), 1, "the action ran");
+    ui_runtime.set_presentation_hidden(id, true);
+
+    clock.advance(Duration::from_millis(900));
+    let _ = ui_runtime.drain_owner_inbox();
+    assert!(reply.try_take().is_none(), "the window may be shown again");
+    clock.advance(Duration::from_millis(200));
+    let _ = ui_runtime.drain_owner_inbox();
+    let outcome = reply
+        .try_take()
+        .expect("a second is up")
+        .expect("the action ran");
+    assert!(outcome.readback_failed, "{outcome:?}");
 }

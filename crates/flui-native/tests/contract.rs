@@ -355,6 +355,10 @@ mod native_windows {
             cross_thread_sent_keydown_takes_no_queued_character,
         ),
         (
+            "a_character_typed_as_two_packets_is_one_character",
+            a_character_typed_as_two_packets_is_one_character,
+        ),
+        (
             "a_key_the_input_method_took_is_not_delivered",
             a_key_the_input_method_took_is_not_delivered,
         ),
@@ -1812,6 +1816,35 @@ mod native_windows {
         window.close_now();
     }
 
+    // `SendInput` types a character outside the BMP as two packets, one for each
+    // half of its surrogate pair. The second types the character; a half whose
+    // other half never comes types nothing and spoils no key after it.
+    fn a_character_typed_as_two_packets_is_one_character() {
+        let a = key_lparam(0x1e);
+        let packet = |unit: usize| {
+            [
+                (WM_KEYDOWN, VK_PACKET, 1),
+                (WM_CHAR, unit, 1),
+                (WM_KEYUP, VK_PACKET, 1 | KEY_RELEASE),
+            ]
+        };
+        let letter = [
+            (WM_KEYDOWN, 0x41, a),
+            (WM_CHAR, usize::from(b'a'), a),
+            (WM_KEYUP, 0x41, a | KEY_RELEASE),
+        ];
+        let (high, low) = (packet(0xD83D), packet(0xDE00));
+        let mut typed = keystrokes_delivered(&[&high, &low, &high, &letter, &low]);
+        typed.retain(|key| key.starts_with("Down") && key.contains("Character"));
+        assert_eq!(
+            typed,
+            [
+                r#"Down(First) Character(KeyText("😀")) Unidentified"#,
+                r#"Down(First) Character(KeyText("a")) KeyA"#
+            ]
+        );
+    }
+
     // A key the input method took arrives as `VK_PROCESSKEY`: its result
     // reaches the field through the input method, so the key itself is no
     // key, and neither is its release, whether that comes under
@@ -1886,6 +1919,8 @@ mod native_windows {
     }
 
     const VK_PROCESSKEY: usize = 0xE5;
+    /// The virtual key of a UTF-16 unit a program typed.
+    const VK_PACKET: usize = 0xE7;
     /// A key message's `LPARAM` bits for a release: the previous state and
     /// the transition state.
     const KEY_RELEASE: isize = (1 << 30) | (1 << 31);
@@ -1900,8 +1935,15 @@ mod native_windows {
     /// The key events a window delivers for `queued` key messages,
     /// dispatched without `TranslateMessage`, so the characters are the ones
     /// queued, whatever the machine's layout.
-    #[expect(unsafe_code, reason = "owned Win32 keyboard dispatch")]
     fn keys_delivered(queued: &[(u32, usize, isize)]) -> Vec<String> {
+        keystrokes_delivered(&[queued])
+    }
+
+    // The same for keystrokes one after another: the messages of each are queued
+    // once those of the one before are dispatched, as `TranslateMessage` queues a
+    // character after its keydown is retrieved.
+    #[expect(unsafe_code, reason = "owned Win32 keyboard dispatch")]
+    fn keystrokes_delivered(keystrokes: &[&[(u32, usize, isize)]]) -> Vec<String> {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let window = open(&platform, true);
         let hwnd = hwnd_of(&window);
@@ -1921,29 +1963,31 @@ mod native_windows {
             (VK_CONTROL, false),
             (VK_MENU, false),
         ]);
-        for &(message, wparam, lparam) in queued {
-            // SAFETY: integer key data for the fixture's own HWND on this
-            // thread's queue.
-            unsafe { PostMessageW(Some(hwnd), message, WPARAM(wparam), LPARAM(lparam)) }
-                .expect("queue a key message");
-        }
-        for _ in 0..64 {
-            let mut message = MSG::default();
-            // SAFETY: only the fixture's owner-thread HWND is selected.
-            if !unsafe { PeekMessageW(&raw mut message, Some(hwnd), 0, 0, PM_REMOVE) }.as_bool() {
-                break;
+        for queued in keystrokes {
+            for &(message, wparam, lparam) in *queued {
+                // SAFETY: integer key data for the fixture's own HWND on this
+                // thread's queue.
+                unsafe { PostMessageW(Some(hwnd), message, WPARAM(wparam), LPARAM(lparam)) }
+                    .expect("queue a key message");
             }
-            // SAFETY: dispatch the message this thread's queue returned.
-            unsafe { DispatchMessageW(&raw const message) };
+            for _ in 0..64 {
+                let mut message = MSG::default();
+                // SAFETY: only the fixture's owner-thread HWND is selected.
+                if !unsafe { PeekMessageW(&raw mut message, Some(hwnd), 0, 0, PM_REMOVE) }.as_bool()
+                {
+                    break;
+                }
+                // SAFETY: dispatch the message this thread's queue returned.
+                unsafe { DispatchMessageW(&raw const message) };
+            }
         }
         let delivered = keys.lock().clone();
         window.close_now();
         delivered
     }
 
-    // `Key::Dead` with its accent, not as its unshifted character, so a shortcut bound
-    // `NamedKey::Dead`, not as its unshifted character, so a shortcut bound
-    // to that character does not fire mid-composition.
+    // `Key::Dead` with its accent, not its unshifted character, so a shortcut bound to that
+    // character does not fire mid-composition.
     fn dead_key_is_reported_as_dead() {
         dead_key_reports_dead(DeadKeyCase::UsInternationalAcute);
     }

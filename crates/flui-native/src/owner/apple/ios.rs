@@ -55,7 +55,7 @@ use std::sync::Arc;
 
 use crate::owner::background::BackgroundWindow;
 use crate::owner::signal::{OwnerSignal, OwnerTurnSlot};
-use crate::owner::wake_deadline::{FrameCount, TurnDeadline, WakeDeadline};
+use crate::owner::wake_deadline::{FrameCount, ScheduledTurn, TimedTurn, TurnTimer, WakeDeadline};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{ClassType, DefinedClass, MainThreadOnly, define_class};
@@ -275,12 +275,9 @@ pub(crate) trait HostDisplays: Send + Sync {
     /// that screen had a period from it.
     fn forget_link(&self, marker: MainThreadMarker, window: WindowId, number: Option<ScreenNumber>);
 
-    /// Ask `link` for the rate `hint` names: the best rate `screen` sustains on
-    /// the version the platform runs on, or no preference.
+    /// Ask `link` for the rate `hint` names: the best rate `screen` sustains,
+    /// or no preference.
     fn request_frame_rate(&self, link: &CADisplayLink, screen: &UIScreen, hint: FrameRateHint);
-
-    /// The iOS version the process runs on, read once (ADR-0244).
-    fn version(&self) -> crate::version::gate::apple::AppleVersion;
 
     /// Whether the device shows a pointer for a trackpad or mouse: an iPad.
     fn shows_a_pointer(&self) -> bool;
@@ -375,7 +372,7 @@ pub(crate) struct SceneDelivery {
     pub(crate) handler: Rc<dyn flui_platform::WindowHandler>,
     /// The loop's frame count, raised once per frame the handler ran
     /// (produced, failed or unwound); a declined frame leaves it.
-    pub(crate) frames: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) frames: FrameCount,
 }
 
 /// An iOS window as the features beside it reach it (ADR-0151 §3), on the
@@ -458,6 +455,7 @@ enum SceneAction {
     Open(SceneOrigin, Vec<String>, flui_platform::Launch),
 }
 struct SceneState {
+    /// The sessions the application closed itself: a scene of one is refused.
     terminal_sessions: FxHashSet<IOSSceneSessionId>,
     session: Option<SessionRecord>,
     handler: Option<Box<dyn SceneConsumer>>,
@@ -493,11 +491,9 @@ pub struct IOSLoop {
     /// delivered as a frame request to the scene's window, and the same
     /// instant is armed again only once a frame ran ([`WakeDeadline`]).
     wake: RefCell<WakeDeadline>,
-    /// The timer of the armed turn deadline, named by its ticket.
-    turn_timer: RefCell<Option<(Arc<()>, web_time::Instant)>>,
-    /// The turn deadline armed and the time its last turn served
-    /// ([`TurnDeadline`]).
-    turn_deadline: RefCell<TurnDeadline>,
+    /// The timer of the main queue that asks for the application's turn
+    /// deadline.
+    turn_timer: RefCell<TurnTimer>,
     /// The frames the scenes' windows' handlers produced.
     frames: FrameCount,
     /// A re-arm after a window's run is posted and has not run yet.
@@ -602,8 +598,7 @@ impl IOSLoop {
             identity,
             deadline: RefCell::new(None),
             wake: RefCell::default(),
-            turn_timer: RefCell::new(None),
-            turn_deadline: RefCell::default(),
+            turn_timer: RefCell::default(),
             frames: FrameCount::default(),
             rearm_posted: Cell::new(false),
             background: RefCell::new(BackgroundWindow::Foreground),
@@ -848,31 +843,31 @@ impl IOSLoop {
     /// Ask the handler for its turn deadline and schedule the owner turn it
     /// asks for on the main queue: at that instant the owner gets a turn
     /// whether or not a scene shows a window, and no window is asked for a
-    /// frame. A new answer supersedes the timer an earlier one scheduled.
+    /// frame.
     fn arm_turn_deadline(&self) {
-        let answer = if self.signal.accepting() {
+        let answer = self.turn_answer();
+        let timer = self.turn_timer.borrow_mut().arm(answer);
+        if let Some(timer) = timer {
+            self.schedule_turn_timer(timer);
+        }
+    }
+
+    /// The handler's turn deadline, `None` once it takes no turns.
+    fn turn_answer(&self) -> Option<web_time::Instant> {
+        if self.signal.accepting() {
             self.app.turn_deadline().or_resume(None)
         } else {
             None
-        };
-        let next = self.turn_deadline.borrow_mut().arm(answer);
-        let ticket = {
-            let mut current = self.turn_timer.borrow_mut();
-            if current.as_ref().map(|(_, at)| *at) == next {
-                return;
-            }
-            let Some(at) = next else {
-                current.take();
-                return;
-            };
-            let ticket = Arc::new(());
-            *current = Some((Arc::clone(&ticket), at));
-            ticket
-        };
-        let at = next.expect("BUG: an armed ticket retains its instant");
-        let delay = at.saturating_duration_since(web_time::Instant::now());
+        }
+    }
+
+    /// Schedule `timer` on the main queue. As it fires it asks the handler
+    /// again, and gives the owner the turn that is due or schedules the rest of
+    /// the wait ([`TurnTimer`]).
+    fn schedule_turn_timer(&self, timer: ScheduledTurn) {
+        let delay = (timer.at).saturating_duration_since(web_time::Instant::now());
         let Ok(when) = dispatch2::DispatchTime::try_from(delay) else {
-            self.turn_timer.borrow_mut().take();
+            self.turn_timer.borrow_mut().cancel();
             tracing::warn!("UIKit turn deadline exceeds dispatch time range");
             return;
         };
@@ -884,33 +879,28 @@ impl IOSLoop {
                 AfterPanic::Answer(|()| ()),
                 move || {
                     FluiAppDelegate::with_platform(|platform| {
-                        if !Arc::ptr_eq(&platform.identity, &identity) {
-                            return;
-                        }
-                        let admitted = {
-                            let mut current = platform.turn_timer.borrow_mut();
-                            if current
-                                .as_ref()
-                                .is_some_and(|(active, _)| Arc::ptr_eq(active, &ticket))
-                            {
-                                current.take();
-                                true
-                            } else {
-                                false
-                            }
-                        };
-                        let due = admitted
-                            && platform
-                                .turn_deadline
-                                .borrow_mut()
-                                .take_due(web_time::Instant::now());
-                        if due {
-                            let _ = platform.signal.wake();
+                        if Arc::ptr_eq(&platform.identity, &identity) {
+                            platform.turn_timer_fired(timer);
                         }
                     });
                 },
             );
         });
+    }
+
+    fn turn_timer_fired(&self, timer: ScheduledTurn) {
+        if !self.turn_timer.borrow_mut().fired(timer) {
+            return;
+        }
+        let answer = self.turn_answer();
+        let turn = (self.turn_timer.borrow_mut()).asked(answer, web_time::Instant::now());
+        match turn {
+            TimedTurn::Due => {
+                let _ = self.signal.wake();
+            }
+            TimedTurn::Later(timer) => self.schedule_turn_timer(timer),
+            TimedTurn::Unasked => {}
+        }
     }
 
     fn arm_deadline(&self) {
@@ -1021,6 +1011,10 @@ impl host::Loop for IOSLoop {
         }
         tracing::info!("Starting iOS platform event loop (UIApplicationMain)");
 
+        // Before any window: the renderer opens its device with the first one.
+        #[cfg(target_abi = "sim")]
+        crate::window::apple::ios::simulator_metal::decline_indirect_command_buffers();
+
         self.running.set(true);
 
         DELEGATE_STATE.with(|state| {
@@ -1036,6 +1030,9 @@ impl host::Loop for IOSLoop {
         // runtime name — so without this the delegate would not be found and
         // the app would launch with no delegate at all.
         let delegate_class = FluiAppDelegate::class();
+        // The scene delegate too: UIKit looks the name of the bundle's scene manifest up before the app
+        // delegate is asked for a configuration, and logs an error for a class it does not find.
+        let _ = FluiSceneDelegate::class();
         let delegate_name = NSString::from_class(delegate_class);
 
         // `UIApplicationMain` never returns: it runs the run loop until the
@@ -1058,6 +1055,10 @@ impl host::Launch for IOSLoop {
     /// Only a page has an origin.
     fn page_origin(&self) -> Option<String> {
         None
+    }
+
+    fn answers_the_desktop(&self) -> bool {
+        true
     }
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
@@ -1212,7 +1213,12 @@ define_class!(
         fn discarded(&self, _application: &UIApplication, sessions: &NSSet<UISceneSession>) {
             os_entry("application:didDiscardSceneSessions:", (), AfterPanic::Answer(|()| ()), || {
                 Self::with_platform(|platform| {
-                    for session in sessions { platform.enqueue(SceneAction::Discard(IOSSceneSessionId(session.persistentIdentifier().to_string()), false)); }
+                    for session in sessions {
+                        platform.discard_closed(
+                            IOSSceneSessionId(session.persistentIdentifier().to_string()),
+                            session.scene().is_some(),
+                        );
+                    }
                 });
             });
         }
@@ -1346,7 +1352,7 @@ impl IOSLoop {
                 (self.view_touches)(),
                 SceneDelivery {
                     handler,
-                    frames: self.frames.counter(),
+                    frames: self.frames.clone(),
                 },
             );
             let admitted = {
@@ -1395,6 +1401,30 @@ impl IOSLoop {
             .map(|record| (Rc::clone(&record.window), record.installed))
     }
 
+    /// UIKit discarded `session`, whose scene is connected or not. It also names a session closed in an
+    /// earlier launch, by the identifier this launch's scene holds, so a connected scene keeps its window
+    /// unless its disconnection was told already.
+    fn discard_closed(&self, session: IOSSceneSessionId, connected: bool) {
+        let held = {
+            let state = self.state().borrow();
+            state.session.as_ref().is_some_and(|record| {
+                record.origin.session == session && (!connected || record.retiring)
+            }) || state
+                .reservation
+                .as_ref()
+                .is_some_and(|origin| origin.session == session && !connected)
+        };
+        if held {
+            self.enqueue(SceneAction::Discard(session, false));
+        } else {
+            tracing::debug!(
+                session = session.as_str(),
+                connected,
+                "UIKit discarded a session that has no window to close"
+            );
+        }
+    }
+
     fn enqueue(&self, action: SceneAction) {
         // The ownership drain encloses the outer lifecycle observation. Nested
         // observations still reach the window pump immediately so its resource
@@ -1426,8 +1456,11 @@ impl IOSLoop {
         );
         let (pause, drive) = {
             let mut state = self.state().borrow_mut();
-            if let SceneAction::Discard(session, _) = &action {
-                state.terminal_sessions.insert(session.clone());
+            if let SceneAction::Discard(session, ours) = &action {
+                // UIKit may connect a scene to an identifier it discarded, as a new session.
+                if *ours {
+                    state.terminal_sessions.insert(session.clone());
+                }
                 if state
                     .reservation
                     .as_ref()
@@ -1769,12 +1802,11 @@ impl IOSLoop {
             SceneAction::Rollback(origin) => {
                 let record = {
                     let mut state = self.state().borrow_mut();
-                    if !state.terminal_sessions.contains(&origin.session)
-                        && state.session.as_ref().is_some_and(|record| {
-                            record.origin.session == origin.session
-                                && record.origin.attachment == origin.attachment
-                        })
-                    {
+                    if state.session.as_ref().is_some_and(|record| {
+                        !record.closing
+                            && record.origin.session == origin.session
+                            && record.origin.attachment == origin.attachment
+                    }) {
                         state.session.take()
                     } else {
                         None
@@ -1836,9 +1868,10 @@ impl IOSLoop {
 }
 
 /// A run of a scene window's deliveries ended (a display-link frame, a touch
-/// batch, a delivery inside an owner turn), perhaps by unwinding. The run may
-/// have served the deadline last delivered or left a new one, and no owner
-/// turn need follow it, so the loop asks the handler for its next deadline
+/// batch, a delivery inside an owner turn), perhaps by unwinding, or a window
+/// asked for a frame. The run may have served the deadline last delivered or
+/// left a new one, the frame may not come (ADR-0507 §1), and no owner turn need
+/// follow either, so the loop asks the handler for its next deadline
 /// once the native callback returns: one main-queue task, however many runs
 /// end before it. Runs no user code, so it may run while a panic unwinds.
 pub(crate) fn after_delivery() {
@@ -1961,13 +1994,23 @@ define_class!(
 /// scheme, a document handed over) and its web browsing activities (a
 /// universal link), bounded as [`absolute_strings`] bounds them.
 ///
+/// UIKit declares both sets nonnull, and answers nil for the contexts of a scene
+/// that no link opened, where the generated getter panics.
+///
 /// [`absolute_strings`]: super::opened_urls::absolute_strings
 fn connection_urls(options: &UISceneConnectionOptions) -> Vec<String> {
-    let mut urls = context_urls(&options.URLContexts());
-    let activities = options.userActivities();
+    // SAFETY: a getter of `UISceneConnectionOptions` that takes nothing and
+    // answers an autoreleased set of these elements, or nil.
+    let contexts: Option<Retained<NSSet<UIOpenURLContext>>> =
+        unsafe { objc2::msg_send![options, URLContexts] };
+    // SAFETY: as above.
+    let activities: Option<Retained<NSSet<NSUserActivity>>> =
+        unsafe { objc2::msg_send![options, userActivities] };
+    let mut urls = contexts.map_or_else(Vec::new, |contexts| context_urls(&contexts));
     urls.extend(
         activities
             .iter()
+            .flat_map(|activities| activities.iter())
             .filter_map(|activity| activity_url(&activity))
             .take(flui_platform::MAX_OPENED_ITEMS.saturating_sub(urls.len())),
     );

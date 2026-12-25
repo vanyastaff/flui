@@ -15,6 +15,7 @@
 use flui_foundation::inspect::{Fields, Inspect, Level, Shared, Unit, Untyped, Value};
 
 use crate::Layer;
+use crate::track::TrackTime;
 
 impl Inspect for Layer {
     fn kind(&self) -> &'static str {
@@ -31,7 +32,8 @@ impl Inspect for Layer {
             }
             Layer::Opacity(layer) => {
                 out.field("alpha", &layer.alpha()).unit(Unit::Fraction);
-                out.field("blend", &layer.blend());
+                out.field("blend", &layer.composite().blend());
+                out.field("isolated", &layer.composite().is_isolated());
                 out.field("offset", &layer.offset()).unit(Unit::LogicalPx);
             }
             Layer::ClipRect(layer) => {
@@ -71,7 +73,10 @@ impl Inspect for Layer {
             }
             Layer::ImageFilter(layer) => {
                 #[expect(deprecated, reason = "ImageFilter is a composite with no typed value")]
-                out.value("filter", Value::Debug(Untyped::new(layer.filter())));
+                out.value(
+                    "filter",
+                    Value::Debug(Untyped::new(&layer.filter_at(TrackTime::REST))),
+                );
                 out.field("offset", &layer.offset()).unit(Unit::LogicalPx);
             }
             Layer::ShaderMask(layer) => {
@@ -81,7 +86,10 @@ impl Inspect for Layer {
             }
             Layer::BackdropFilter(layer) => {
                 #[expect(deprecated, reason = "ImageFilter is a composite with no typed value")]
-                out.value("filter", Value::Debug(Untyped::new(layer.filter())));
+                out.value(
+                    "filter",
+                    Value::Debug(Untyped::new(&layer.filter_at(TrackTime::REST))),
+                );
                 out.field("blend_mode", &layer.blend_mode());
                 out.value(
                     "group",

@@ -2,7 +2,8 @@
 //!
 //! The question: how long a captured layer tree takes from recording to the last readback byte
 //! (nested opacity masks of depth 0, 1, 4 and 8 and two overlapping backdrop filters, each at
-//! 128 and 512 pixels square), and how long a clip takes on its first use through submission
+//! 128 and 512 pixels square, and one effect group of each kind and one nested in another, in
+//! `effect_groups`), and how long a clip takes on its first use through submission
 //! completion (rect, antialiased rect, curve, path and mixed), to compare a change to the engine's
 //! layer effects before and after it.
 //!
@@ -19,7 +20,9 @@ use flui_layer::{
     BackdropFilterLayer, Layer, LayerTree, OffsetLayer, PictureLayer, ShaderMaskLayer,
 };
 use flui_painting::{
-    Canvas, paint::BlendMode, paint::ImageFilter, paint::Paint, paint::Shader, styling::Color,
+    Canvas,
+    paint::{BlendMode, FilterLength, ImageFilter, Paint, Shader},
+    styling::Color,
 };
 use std::hint::black_box;
 
@@ -60,7 +63,10 @@ fn backdrops(side: u32, anisotropic: bool) -> LayerTree {
         tree.push_child(
             tree.root(),
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur_directional(3.0, if anisotropic { 0.0 } else { 3.0 }),
+                ImageFilter::blur_directional(
+                    FilterLength::new(3.0),
+                    FilterLength::new(if anisotropic { 0.0 } else { 3.0 }),
+                ),
                 BlendMode::Src,
                 Rect::from_xywh(
                     inset,
@@ -179,5 +185,7 @@ fn captures(c: &mut Criterion) {
 }
 #[path = "offscreen_resource_cache/clip_startup.rs"]
 mod clip_startup;
-criterion_group!(benches, captures, clip_startup::bench);
+#[path = "offscreen_resource_cache/effect_groups.rs"]
+mod effect_groups;
+criterion_group!(benches, captures, clip_startup::bench, effect_groups::bench);
 criterion_main!(benches);

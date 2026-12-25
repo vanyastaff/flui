@@ -21,7 +21,7 @@ type Answer = Result<SnapshotNode, SnapshotError>;
 enum Reach {
     /// Asks its binding for a snapshot and keeps the answer.
     Snapshot,
-    /// Snapshots its binding's tree directly, through a shared borrow.
+    /// Borrows its binding's tree for reading.
     Read,
     /// Borrows its binding's tree for writing.
     Write,
@@ -69,12 +69,7 @@ impl View for Reentrant {
                 *self.0.from_inspect.borrow_mut() = Some(answer);
             }
             Reach::Read => {
-                self.0.binding().with_element_tree(|tree| {
-                    drop(flui_foundation::inspect::snapshot(
-                        tree,
-                        SnapshotQuery::default(),
-                    ));
-                });
+                self.0.binding().with_element_tree(|_| ());
             }
             Reach::Write => self.0.binding().with_element_tree_mut(|_| ()),
         }
@@ -171,9 +166,8 @@ fn a_snapshot_asked_for_from_build_or_inspect_answers_busy() {
 /// refused at once, and the refusal is recorded on that view's node while the rest of the
 /// snapshot is taken.
 ///
-/// Fails without the phase check on reads: the direct snapshot from `inspect` walks the tree
-/// again from inside its own walk, without end; and without the containment the refusal escapes
-/// and no snapshot is taken.
+/// Fails without the phase check on reads: the read goes ahead and no refusal is recorded. Without
+/// the containment the refusal escapes and no snapshot is taken.
 #[test]
 fn an_inspect_that_reaches_for_the_tree_is_recorded_on_its_node() {
     for reach in [Reach::Read, Reach::Write] {

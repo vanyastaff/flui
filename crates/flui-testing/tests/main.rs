@@ -29,6 +29,8 @@
 static ALLOCATOR: flui_testing::heap::CountingAllocator = flui_testing::heap::CountingAllocator;
 #[path = "a11y_query.rs"]
 mod a11y_query;
+#[path = "agent_service.rs"]
+mod agent_service;
 #[path = "async_driver.rs"]
 mod async_driver;
 #[path = "background_work.rs"]
@@ -294,6 +296,55 @@ mod mount_bootstrap;
 mod multi_presentation_clock;
 #[path = "occluded_window.rs"]
 mod occluded_window;
+#[path = "opened_windows.rs"]
+mod opened_windows;
+
+#[test]
+fn opened_windows() {
+    run_table(
+        "opened_windows",
+        &[
+            (
+                "opened_windows::a_widget_opens_a_window_that_reaches_open_with_a_handle",
+                opened_windows::a_widget_opens_a_window_that_reaches_open_with_a_handle as fn(),
+            ),
+            (
+                "opened_windows::dropping_the_open_window_asks_it_through_its_guard",
+                opened_windows::dropping_the_open_window_asks_it_through_its_guard as fn(),
+            ),
+            (
+                "opened_windows::close_now_closes_past_the_guard",
+                opened_windows::close_now_closes_past_the_guard as fn(),
+            ),
+            (
+                "opened_windows::a_quit_fails_a_pending_open_and_closes_an_open_one",
+                opened_windows::a_quit_fails_a_pending_open_and_closes_an_open_one as fn(),
+            ),
+            (
+                "opened_windows::a_root_that_panics_while_mounting_fails_as_panicked",
+                opened_windows::a_root_that_panics_while_mounting_fails_as_panicked as fn(),
+            ),
+            (
+                "opened_windows::a_window_whose_first_frame_paint_panics_fails_its_open",
+                opened_windows::a_window_whose_first_frame_paint_panics_fails_its_open as fn(),
+            ),
+            (
+                "opened_windows::dropping_an_opening_window_cancels_it",
+                opened_windows::dropping_an_opening_window_cancels_it as fn(),
+            ),
+            (
+                "opened_windows::a_drop_and_a_quit_stay_apart",
+                opened_windows::a_drop_and_a_quit_stay_apart as fn(),
+            ),
+            (
+                "opened_windows::an_open_pending_as_the_last_window_closes_fails_as_loop_gone",
+                opened_windows::an_open_pending_as_the_last_window_closes_fails_as_loop_gone
+                    as fn(),
+            ),
+        ],
+    );
+}
+
 #[path = "owner_local_write_paths.rs"]
 mod owner_local_write_paths;
 #[path = "recompute.rs"]
@@ -328,6 +379,8 @@ fn owner_local_write_paths() {
     );
 }
 mod ownership_table;
+#[path = "paint_panic.rs"]
+mod paint_panic;
 #[path = "pointer_script_replay.rs"]
 mod pointer_script_replay;
 #[path = "recording.rs"]
@@ -348,6 +401,8 @@ mod runtime_input_lifecycle;
 mod scenario;
 #[path = "scenario_frame.rs"]
 mod scenario_frame;
+#[path = "scenario_inspect.rs"]
+mod scenario_inspect;
 #[path = "scenario_macro.rs"]
 mod scenario_macro;
 #[path = "scenario_tree.rs"]
@@ -376,6 +431,7 @@ mod tester_verbs;
 mod text_store_kit;
 #[path = "timer.rs"]
 mod timer;
+mod trail;
 #[path = "window_commands.rs"]
 mod window_commands;
 #[path = "window_conformance.rs"]
@@ -417,8 +473,8 @@ fn headless_frame_driver_matrix() {
             ("controller_restart::second_run_ticks_from_its_own_start_not_a_stale_anchor", controller_restart::second_run_ticks_from_its_own_start_not_a_stale_anchor as fn()),
             ("pointer_script_replay::a_long_press_script_held_past_the_deadline_fires_it", pointer_script_replay::a_long_press_script_held_past_the_deadline_fires_it as fn()),
             ("pointer_script_replay::the_same_script_released_before_the_deadline_does_not", pointer_script_replay::the_same_script_released_before_the_deadline_does_not as fn()),
-            ("headless_host::a_repeating_paint_panic_backs_off_but_keeps_retrying", headless_host::a_repeating_paint_panic_backs_off_but_keeps_retrying as fn()),
-            ("headless_host::a_single_paint_panic_redraws_without_input", headless_host::a_single_paint_panic_redraws_without_input as fn()),
+            ("headless_host::a_repeating_frame_failure_backs_off_but_keeps_retrying", headless_host::a_repeating_frame_failure_backs_off_but_keeps_retrying as fn()),
+            ("headless_host::a_single_frame_failure_redraws_without_input", headless_host::a_single_frame_failure_redraws_without_input as fn()),
             ("headless_host::a_pointer_move_does_not_bypass_the_backoff", headless_host::a_pointer_move_does_not_bypass_the_backoff as fn()),
             ("headless_host::a_failure_streak_past_thirty_three_keeps_the_one_second_cap", headless_host::a_failure_streak_past_thirty_three_keeps_the_one_second_cap as fn()),
         ],
@@ -562,6 +618,10 @@ fn motion_gate_rules() {
             (
                 "motion_gate::a_drag_step_moves_on_its_direct_frame",
                 motion_gate::a_drag_step_moves_on_its_direct_frame as fn(),
+            ),
+            (
+                "motion_gate::a_motion_track_is_recorded_where_it_is_shown",
+                motion_gate::a_motion_track_is_recorded_where_it_is_shown as fn(),
             ),
             (
                 "motion_gate::a_finding_names_the_node_where_it_was",

@@ -15,12 +15,9 @@
 //! Like its parts, it stores only data-plane identities (ADR-0027): the
 //! handlers live with the element that owns it.
 
+use flui_foundation::Single;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
-use flui_foundation::{RenderId, Single};
-use flui_interaction::pointer::{
-    CursorRequest, HitTestBehavior, MouseTrackerAnnotation, PanZoomTarget, PointerTarget,
-    ScrollTarget, SmartZoomTarget,
-};
+use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -29,9 +26,11 @@ use flui_rendering::{
         PaintContext,
     },
     input_regions::InputRegionSink,
+    layout::{Mounted, RenderConfig as _, Targets},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{RenderBox, TextBaseline},
+    protocol::BoxProtocol,
+    traits::{RenderBox, RenderObject, TextBaseline},
 };
 use flui_semantics::SemanticsConfiguration;
 
@@ -42,13 +41,13 @@ use crate::{RenderSemanticsAnnotations, SubtreeAnchor};
 /// says, carries the targets of its pointer and mouse parts on one hit
 /// entry, describes its semantics part and paints its focus ring over the
 /// child.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct RenderInteractive {
     pointer: RenderListener,
     mouse: Option<RenderMouseRegion>,
     /// Out of line: a control mounted while its window collects no
     /// semantics has no part, and holds no room for one.
-    semantics: Option<Box<RenderSemanticsAnnotations>>,
+    semantics: Option<Box<Mounted<RenderSemanticsAnnotations>>>,
     focus_ring: Option<Box<FocusRingStyle>>,
     /// Where the object publishes its identity while mounted.
     anchor: Option<SubtreeAnchor>,
@@ -81,9 +80,9 @@ impl RenderInteractive {
         &self.pointer
     }
 
-    /// The pointer part, to configure as a [`RenderListener`] is.
-    pub fn pointer_mut(&mut self) -> &mut RenderListener {
-        &mut self.pointer
+    /// Takes the pointer part `next`, as an update of a mounted [`RenderListener`] does.
+    pub fn set_pointer(&mut self, mut next: RenderListener) -> RenderUpdateImpact {
+        self.pointer.update(&mut next)
     }
 
     /// The mouse part: the target of enter, hover and exit, and the cursor.
@@ -94,51 +93,39 @@ impl RenderInteractive {
         self.mouse.as_ref()
     }
 
-    /// The mouse part, to configure as a [`RenderMouseRegion`] is.
-    pub fn mouse_mut(&mut self) -> Option<&mut RenderMouseRegion> {
-        self.mouse.as_mut()
-    }
-
-    /// Sets or removes the mouse part, returning the previous one so its
-    /// target can be released.
-    pub fn set_mouse(&mut self, mouse: Option<RenderMouseRegion>) -> Option<RenderMouseRegion> {
-        std::mem::replace(&mut self.mouse, mouse)
+    /// Sets or removes the mouse part. It marks nothing: the next hit reads it.
+    pub fn set_mouse(&mut self, mouse: Option<RenderMouseRegion>) {
+        self.mouse = mouse;
     }
 
     /// The semantics part.
     #[must_use]
-    pub const fn semantics(&self) -> Option<&RenderSemanticsAnnotations> {
-        match &self.semantics {
-            Some(part) => Some(&**part),
-            None => None,
-        }
+    pub fn semantics(&self) -> Option<&RenderSemanticsAnnotations> {
+        self.semantics.as_deref().map(Mounted::configuration)
     }
 
-    /// The semantics part, to configure as a [`RenderSemanticsAnnotations`]
-    /// is. The impact its setters return is the object's.
-    pub fn semantics_mut(&mut self) -> Option<&mut RenderSemanticsAnnotations> {
-        self.semantics.as_deref_mut()
-    }
-
-    /// Sets or removes the semantics part, returning the previous one so its
-    /// action route can be released. The object describes itself again.
+    /// Takes the semantics part `next`, as an update of a mounted [`RenderSemanticsAnnotations`]
+    /// does, or removes it. A part that appears or goes marks the semantics.
     pub fn set_semantics(
         &mut self,
-        semantics: Option<RenderSemanticsAnnotations>,
-    ) -> (Option<RenderSemanticsAnnotations>, RenderUpdateImpact) {
-        let mut previous = std::mem::replace(&mut self.semantics, semantics.map(Box::new));
-        if let Some(previous) = &mut previous {
-            RenderBox::detach(&mut **previous);
+        next: Option<RenderSemanticsAnnotations>,
+    ) -> RenderUpdateImpact {
+        match (&mut self.semantics, next) {
+            (Some(part), Some(mut next)) => part.update(&mut next),
+            (shown @ None, Some(next)) => {
+                let part = shown.insert(Box::new(Mounted::new(next)));
+                if let Some(handle) = &self.invalidation {
+                    RenderObject::<BoxProtocol>::attach(&mut **part, handle.clone());
+                }
+                RenderUpdateImpact::SEMANTICS
+            }
+            (shown @ Some(_), None) => {
+                // The part ends its subscriptions with itself.
+                *shown = None;
+                RenderUpdateImpact::SEMANTICS
+            }
+            (None, None) => RenderUpdateImpact::NONE,
         }
-        if let (Some(part), Some(handle)) = (&mut self.semantics, &self.invalidation) {
-            RenderBox::attach(&mut **part, handle.clone());
-        }
-        let impact = if previous.is_none() && self.semantics.is_none() {
-            RenderUpdateImpact::NONE
-        } else {
-            RenderUpdateImpact::SEMANTICS
-        };
-        (previous.map(|previous| *previous), impact)
     }
 
     /// The focus ring painted over the child, while one is shown.
@@ -163,15 +150,12 @@ impl RenderInteractive {
     /// so its owner can measure it; `None` publishes nowhere. The previous
     /// anchor stops naming this object.
     pub fn set_anchor(&mut self, anchor: Option<SubtreeAnchor>) {
-        let id = self
+        let mounted = self
             .invalidation
             .as_ref()
             .map(LocalRenderInvalidationHandle::id);
-        if let (Some(previous), Some(id)) = (&self.anchor, id) {
-            previous.clear(id);
-        }
-        if let (Some(anchor), Some(id)) = (&anchor, id) {
-            anchor.publish(id);
+        if let Some(id) = mounted {
+            SubtreeAnchor::hand_over(self.anchor.as_ref(), anchor.as_ref(), id);
         }
         self.anchor = anchor;
     }
@@ -184,8 +168,11 @@ impl flui_foundation::inspect::Inspect for RenderInteractive {
 
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("behavior", &self.pointer.behavior());
-        out.field("has_pointer_target", &self.pointer.target().is_some())
-            .default(&false);
+        out.field(
+            "has_pointer_target",
+            &self.pointer.targets().pointer.is_some(),
+        )
+        .default(&false);
         out.field("has_mouse_part", &self.mouse.is_some())
             .default(&false);
         out.field("has_semantics_part", &self.semantics.is_some())
@@ -203,6 +190,10 @@ impl flui_foundation::inspect::Inspect for RenderInteractive {
 impl RenderBox for RenderInteractive {
     type Arity = Single;
     type ParentData = BoxParentData;
+
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn forwards_baseline_to_only_child(&self) -> bool {
         true
@@ -260,8 +251,10 @@ impl RenderBox for RenderInteractive {
         }
     }
 
-    fn describe_input_regions(&self, size: Size, regions: &mut InputRegionSink) {
-        RenderBox::describe_input_regions(&self.pointer, size, regions);
+    fn describe_input_regions(&self, _size: Size, regions: &mut InputRegionSink) {
+        if self.pointer.claims_presses() {
+            regions.claim_presses();
+        }
     }
 
     /// The rule of [`RenderListener`], on this object's own child.
@@ -282,49 +275,31 @@ impl RenderBox for RenderInteractive {
         hit_target
     }
 
-    fn pointer_target(&self) -> Option<PointerTarget> {
-        RenderBox::pointer_target(&self.pointer)
-    }
-
-    fn scroll_target(&self) -> Option<ScrollTarget> {
-        RenderBox::scroll_target(&self.pointer)
-    }
-
-    fn pan_zoom_target(&self) -> Option<PanZoomTarget> {
-        RenderBox::pan_zoom_target(&self.pointer)
-    }
-
-    fn smart_zoom_target(&self) -> Option<SmartZoomTarget> {
-        RenderBox::smart_zoom_target(&self.pointer)
-    }
-
-    fn mouse_cursor(&self) -> CursorRequest {
-        self.mouse
-            .as_ref()
-            .map_or(CursorRequest::Defer, RenderBox::mouse_cursor)
-    }
-
-    fn mouse_tracker_annotation(&self, id: RenderId) -> Option<MouseTrackerAnnotation> {
-        self.mouse
-            .as_ref()
-            .and_then(|mouse| RenderBox::mouse_tracker_annotation(mouse, id))
+    fn targets(&self) -> Targets {
+        let targets = self.pointer.targets().clone();
+        match &self.mouse {
+            Some(mouse) => targets
+                .with_mouse(mouse.target().cloned())
+                .with_cursor(mouse.cursor().clone()),
+            None => targets,
+        }
     }
 
     fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
         if let Some(semantics) = &self.semantics {
-            RenderBox::describe_semantics_configuration(&**semantics, config);
+            RenderObject::<BoxProtocol>::describe_semantics_configuration(&**semantics, config);
         }
     }
 
     fn excludes_semantics_subtree(&self) -> bool {
         self.semantics
             .as_deref()
-            .is_some_and(RenderBox::excludes_semantics_subtree)
+            .is_some_and(RenderObject::<BoxProtocol>::excludes_semantics_subtree)
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
         if let Some(semantics) = &mut self.semantics {
-            RenderBox::attach(&mut **semantics, handle.clone());
+            RenderObject::<BoxProtocol>::attach(&mut **semantics, handle.clone());
         }
         if let Some(anchor) = &self.anchor {
             anchor.publish(handle.id());
@@ -334,11 +309,11 @@ impl RenderBox for RenderInteractive {
 
     fn detach(&mut self) {
         if let (Some(anchor), Some(handle)) = (&self.anchor, self.invalidation.take()) {
-            anchor.clear(handle.id());
+            anchor.withdraw(handle.id());
         }
         self.invalidation = None;
         if let Some(semantics) = &mut self.semantics {
-            RenderBox::detach(&mut **semantics);
+            RenderObject::<BoxProtocol>::detach(&mut **semantics);
         }
     }
 }

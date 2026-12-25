@@ -5,14 +5,18 @@
         reason = "test code catches a panic to assert on it (ADR-0303 §5)"
     )
 )]
-// No hand-written production `unsafe` in this crate but three: surfaces come from wgpu's safe
+// No hand-written production `unsafe` in this crate but seven: surfaces come from wgpu's safe
 // `create_surface` over an owned `WindowTarget` (ADR-0063), and every GPU
-// handle is a wgpu value type. The exceptions are the read of DXGI frame
-// statistics (`surface::present::dxgi_frame_statistics`), whose swap chain wgpu hands
-// out only through its hal escape, the creation of the pipeline cache
+// handle is a wgpu value type. The exceptions are a surface on a layer of a Win32
+// window (`surface::layers::surface_on`, ADR-0500), which wgpu makes from a raw
+// handle alone, the read of DXGI frame statistics and of the swap chain's waitable object
+// (`surface::swap_chain::{dxgi_frame_statistics, dxgi_room}`), whose swap chain wgpu
+// hands out only through its hal escape, the creation of the pipeline cache
 // from stored data (`pipelines::store::create_cache`), which wgpu offers only as
 // an `unsafe fn`, and whose contract only the storage's writer can keep, so
 // `GpuContext::load_pipeline_cache` passes it on as an `unsafe fn` of its own,
+// the call of Windows' shader compiler (`device::bytecode::fxc`) and the modules
+// made from its bytecode (`device::bytecode::Stages::modules`, ADR-0519),
 // and the import of a producer's memory as a texture
 // (`resources::external_textures::import`, ADR-0444), which wgpu offers only
 // through its hal; each carries its own `expect`. `deny` rather than `forbid` because
@@ -165,12 +169,18 @@ mod layers;
 mod painter;
 mod pipelines;
 mod pixel_space;
+#[cfg(not(target_arch = "wasm32"))]
+mod pulse;
 mod record;
 mod replay;
 mod resources;
-mod scene3d;
 mod shaders;
 pub mod surface;
+/// The web's executor turns inline, so nobody waits for its thread.
+#[cfg(target_arch = "wasm32")]
+mod pulse {
+    pub(crate) fn beat() {}
+}
 
 mod gpu_context;
 mod headless;
@@ -189,12 +199,21 @@ mod tests;
 // Protocol, device, and surface detail types live in `device`, `executor`,
 // and `surface`.
 pub use device::{GpuBackend, GpuInit};
-pub use error::{Error, ExternalTextureError, GeometryError, Recoverability, Result};
+pub use error::{Error, ExternalTextureError, GeometryError, Result};
 #[cfg(not(target_arch = "wasm32"))]
 pub use executor::ExecutorHandle;
-pub use executor::{RasterExecutor, RasterPlacement, RasterSender};
+pub use executor::{RasterPlacement, RasterSender};
 pub use gpu_context::GpuContext;
+/// The raster executor over one backend, defaulting to [`GpuContext`]
+/// (ADR-0305, ADR-0458 §3 M16).
+pub type RasterExecutor<B = GpuContext> = executor::RasterExecutor<B>;
 pub use headless::HeadlessRenderer;
+pub use pipelines::fragment_program::{ProgramUse, validate_program as validate_fragment_program};
+pub use pipelines::registered::{MAX_REGISTERED_PROGRAMS, ProgramDraws};
 #[cfg(not(target_arch = "wasm32"))]
 pub use pipelines::store::PIPELINE_CACHE;
 pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};
+// What a window slot's surface is asked to present with and what it granted
+// (ADR-0462), and the post-composition debug overlays (ADR-0459 §4); the types
+// are foundation's, below the platform's frame request.
+pub use flui_foundation::{DebugOverlays, PresentGrant, PresentedMode, SwapMode};

@@ -7,8 +7,8 @@
 //! through the UI runtime's text context, lent by the layout, intrinsics and dry
 //! contexts as `ctx.text()` (ADR-0416 §3). It covers
 //! the renderable core of a paragraph: layout, dry layout, the four
-//! intrinsics, baseline, and paint — with soft wrap, `max_lines`, and
-//! ellipsis truncation.
+//! intrinsics, baseline, and paint. What it does with a text its box cannot
+//! show is its [`TextOverflow`] (ADR-0503).
 //!
 //! Its spans' links and cursors are answered from the same committed layout
 //! that paints the text, so they follow the text scale (ADR-0183): a hit on
@@ -16,25 +16,29 @@
 //! and a paragraph with routed links publishes one accessible node per link
 //! and per stretch of text between them (`links` module).
 //!
-//! Out of scope for this object (separable): inline `WidgetSpan` children, text selection, and the
-//! clip/fade `TextOverflow` policies (only `ellipsis` is wired here).
+//! Out of scope for this object (separable): inline `WidgetSpan` children.
 
+mod interaction;
 mod links;
 
 pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 
-use flui_foundation::Leaf;
-use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::inspect::{FieldValue, Fields, Inspect, Payload, Seq, Untyped, Value};
+use flui_foundation::{Leaf, RenderId, TextDirection};
 use flui_interaction::events::CursorIcon;
+use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
-    InlineSpan, LineMetrics, TextAffinity, TextAlign, TextPosition, TextSpan,
+    InlineSpan, LineMetrics, TextAffinity, TextAlign, TextOverflow, TextPosition, TextSpan,
 };
 use flui_painting::{
-    Invalidation, TextPainter, paint::Paint, typography::TextBaseline as PainterBaseline,
+    Invalidation, TextConstraints, TextPainter, paint::Paint,
+    typography::TextBaseline as PainterBaseline,
 };
 
 use flui_interaction::{events::Cursor, pointer::CursorRequest};
@@ -47,92 +51,93 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
+    pipeline::LocalRenderInvalidationHandle,
     traits::{PaintTransform, RenderBox, TextBaseline},
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
 
-use links::SpanRuns;
+use crate::SubtreeAnchor;
+use crate::text::runs::{LaidLines, text_runs};
+use interaction::Interaction;
+use links::{ShownGlyphs, SpanRuns};
 
 /// Render object that lays out and paints a styled text span.
 #[derive(Debug)]
 pub struct RenderParagraph {
     /// The shaping + metrics authority. Owns the text, alignment, scale,
-    /// max-lines/ellipsis, and the cached layout.
+    /// what is done with what does not fit, and the cached layout.
     painter: TextPainter,
-    /// Whether the text wraps at the box's max width. When `false` the text
-    /// lays out at unbounded width (single logical line per hard break) and
-    /// can overflow.
-    soft_wrap: bool,
-    /// The text cut where its link or cursor changes.
-    runs: SpanRuns,
-    /// How the owner reaches each link, in [`InlineSpan::links`] order;
-    /// empty while nothing handles them.
-    link_routes: Vec<TextLinkRoute>,
-    /// The link holding the primary keyboard focus.
-    link_focus: Option<TextLinkFocus>,
-    /// Told which links have glyphs after a layout that changed it.
-    shown_links_listener: Option<ShownLinksListener>,
-    /// What the listener was last told.
-    shown_links: Vec<bool>,
-    /// The anchor a selection area registered this text under, while it is
-    /// selectable: it then publishes its runs (ADR-0214).
-    selectable: Option<SemanticsAnchor>,
-    /// The bytes of the text to highlight as selected, if any.
-    selection: Option<std::ops::Range<usize>>,
-    /// The highlight behind the selected glyphs.
-    selection_color: Color,
-    /// Where the selection's start is published for a handle, if anywhere.
-    start_handle: Option<LayerLink>,
-    /// Where the selection's end is published for a handle, if anywhere.
-    end_handle: Option<LayerLink>,
-    /// Lazily flattened plain text of `self.painter.text()`, invalidated in
-    /// `set_text` so selection, handle-leader, and semantics passes borrow
-    /// `&str` without re-allocating per frame or holding a `RefCell` borrow.
-    plain_text: std::cell::RefCell<Option<std::rc::Rc<str>>>,
+    /// What answers its links and shows a selection; `None` until the text first has either.
+    interaction: Option<Box<Interaction>>,
+    /// Where the paragraph publishes its own id while it is mounted, for
+    /// whoever measures its glyphs.
+    anchor: Option<SubtreeAnchor>,
+    /// The paragraph's id while it is mounted.
+    mounted: Option<RenderId>,
+    /// What [`plain_text`](Self::plain_text) answers, once asked since the
+    /// text last changed.
+    plain_text: RefCell<Option<Rc<str>>>,
 }
+
+// A page holds one for every text on it.
+const _: () = assert!(size_of::<RenderParagraph>() <= 392);
 
 impl RenderParagraph {
     /// Creates a paragraph for `text` laid out in `direction`.
     pub fn new(text: impl Into<InlineSpan>, direction: TextDirection) -> Self {
         let text = text.into();
         Self {
-            runs: SpanRuns::of(&text),
+            interaction: Interaction::of(SpanRuns::of(&text)),
             painter: TextPainter::new()
                 .with_text(text)
                 .with_text_direction(direction),
-            soft_wrap: true,
-            link_routes: Vec::new(),
-            link_focus: None,
-            shown_links_listener: None,
-            shown_links: Vec::new(),
-            selectable: None,
-            selection: None,
-            selection_color: Color::TRANSPARENT,
-            start_handle: None,
-            end_handle: None,
-            plain_text: std::cell::RefCell::new(None),
+            anchor: None,
+            mounted: None,
+            plain_text: RefCell::new(None),
         }
     }
 
-    fn with_plain_text<R>(&self, f: impl FnOnce(&str) -> R) -> R {
-        let text = {
-            let mut cached = self.plain_text.borrow_mut();
-            std::rc::Rc::clone(cached.get_or_insert_with(|| {
-                std::rc::Rc::<str>::from(
-                    self.painter
-                        .text()
-                        .map_or_default(InlineSpan::to_plain_text),
-                )
-            }))
-        };
-        f(&text)
+    fn interaction(&self) -> &Interaction {
+        self.interaction.as_deref().unwrap_or(Interaction::NONE)
+    }
+
+    /// The interaction to set a field of. A setter asks for it once it knows that the field
+    /// changes: a paragraph that sets none holds none.
+    fn interaction_mut(&mut self) -> &mut Interaction {
+        self.interaction
+            .get_or_insert_with(|| Box::new(Interaction::none()))
+    }
+
+    /// Publishes this paragraph's identity into `anchor` while it is mounted,
+    /// so its owner can measure its glyphs; `None` publishes nowhere. The
+    /// previous anchor stops naming this paragraph.
+    pub fn set_anchor(&mut self, anchor: Option<SubtreeAnchor>) {
+        if let Some(id) = self.mounted {
+            SubtreeAnchor::hand_over(self.anchor.as_ref(), anchor.as_ref(), id);
+        }
+        self.anchor = anchor;
+    }
+
+    /// The text of its spans in order, which every byte offset into this
+    /// paragraph counts in. Built at the first read after the text changed
+    /// and shared from then on.
+    #[must_use]
+    pub fn plain_text(&self) -> Rc<str> {
+        let mut cached = self.plain_text.borrow_mut();
+        Rc::clone(cached.get_or_insert_with(|| {
+            Rc::from(
+                self.painter
+                    .text()
+                    .map_or_default(InlineSpan::to_plain_text),
+            )
+        }))
     }
 
     /// Routes the text's links (builder form): one route per link, in
     /// [`InlineSpan::links`] order.
     #[must_use]
     pub fn with_link_routes(mut self, routes: Vec<TextLinkRoute>) -> Self {
-        self.link_routes = routes;
+        let _: flui_rendering::RenderUpdateImpact = self.set_link_routes(routes);
         self
     }
 
@@ -143,12 +148,14 @@ impl RenderParagraph {
         &mut self,
         routes: Vec<TextLinkRoute>,
     ) -> flui_rendering::RenderUpdateImpact {
-        let unchanged = routes.len() == self.link_routes.len()
+        let unchanged = routes.len() == self.interaction().link_routes.len()
             && routes
                 .iter()
-                .zip(&self.link_routes)
+                .zip(&self.interaction().link_routes)
                 .all(|(new, old)| new.same_registration(old));
-        self.link_routes = routes;
+        if !(unchanged && routes.is_empty()) {
+            self.interaction_mut().link_routes = routes;
+        }
         if unchanged {
             flui_rendering::RenderUpdateImpact::NONE
         } else {
@@ -159,7 +166,7 @@ impl RenderParagraph {
 
     /// The routes the text's links are reached through.
     pub fn link_routes(&self) -> &[TextLinkRoute] {
-        &self.link_routes
+        &self.interaction().link_routes
     }
 
     /// Makes the text selectable under `anchor`, the identity a selection
@@ -173,16 +180,16 @@ impl RenderParagraph {
         &mut self,
         anchor: Option<SemanticsAnchor>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.selectable == anchor {
+        if self.interaction().selectable == anchor {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.selectable = anchor;
+        self.interaction_mut().selectable = anchor;
         flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// The anchor the text is selectable under, if it is.
     pub fn selectable(&self) -> Option<&SemanticsAnchor> {
-        self.selectable.as_ref()
+        self.interaction().selectable.as_ref()
     }
 
     /// Highlights `selection`, bytes of the text, behind its glyphs, or no
@@ -193,26 +200,27 @@ impl RenderParagraph {
         &mut self,
         selection: Option<std::ops::Range<usize>>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.selection == selection {
+        if self.interaction().selection == selection {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.selection = selection;
+        self.interaction_mut().selection = selection;
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
     /// The highlighted bytes, if any.
     pub fn selection(&self) -> Option<std::ops::Range<usize>> {
-        self.selection.clone()
+        self.interaction().selection.clone()
     }
 
     /// Sets the colour of the selection highlight; a transparent colour
     /// paints none.
     pub fn set_selection_color(&mut self, color: Color) -> flui_rendering::RenderUpdateImpact {
-        if self.selection_color == color {
+        if self.interaction().selection_color == color {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.selection_color = color;
+        self.interaction_mut().selection_color = color;
         if self
+            .interaction()
             .selection
             .as_ref()
             .is_some_and(|range| !range.is_empty())
@@ -225,7 +233,7 @@ impl RenderParagraph {
 
     /// The colour of the selection highlight.
     pub fn selection_color(&self) -> Color {
-        self.selection_color
+        self.interaction().selection_color
     }
 
     /// Publishes where the selection's ends sit, for handles that follow
@@ -239,53 +247,53 @@ impl RenderParagraph {
         start: Option<LayerLink>,
         end: Option<LayerLink>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.start_handle == start && self.end_handle == end {
+        if self.interaction().start_handle == start && self.interaction().end_handle == end {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        let was_compositing = self.publishes_handles();
-        self.start_handle = start;
-        self.end_handle = end;
-        if was_compositing == self.publishes_handles() {
-            flui_rendering::RenderUpdateImpact::PAINT
-        } else {
-            flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
-        }
+        self.interaction_mut().start_handle = start;
+        self.interaction_mut().end_handle = end;
+        flui_rendering::RenderUpdateImpact::PAINT
     }
 
     fn publishes_handles(&self) -> bool {
-        self.start_handle.is_some() || self.end_handle.is_some()
+        self.interaction().start_handle.is_some() || self.interaction().end_handle.is_some()
     }
 
     /// Pushes a leader at each selection end that has a link. The start
     /// sits on the line after it (downstream) and the end on the line it
     /// ends (upstream), so an end at a soft wrap stays with its glyphs.
+    ///
+    /// Each stands where [`shown_caret`](Self::shown_caret) has it; the clip around the leaders of a
+    /// paragraph that clips its text hides the handle of one the box does not show.
     fn paint_handle_leaders(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        let Some(range) = self.selection.as_ref() else {
+        let Some(range) = self.interaction().selection.as_ref() else {
             return;
         };
         // The ends sit where the highlight ends: on the grapheme boundaries
         // of the current text.
-        let ends = self.with_plain_text(|text| {
-            let floor = |byte: usize| text_boundaries::grapheme_floor(text, byte);
-            [
-                (
-                    self.start_handle,
-                    TextPosition::downstream(floor(range.start)),
-                ),
-                (self.end_handle, TextPosition::upstream(floor(range.end))),
-            ]
-        });
+        let text = self.plain_text();
+        let floor = |byte: usize| text_boundaries::grapheme_floor(&text, byte);
+        let ends = [
+            (
+                self.interaction().start_handle,
+                TextPosition::downstream(floor(range.start)),
+            ),
+            (
+                self.interaction().end_handle,
+                TextPosition::upstream(floor(range.end)),
+            ),
+        ];
         let lines = self.painter.line_metrics();
+        let within = self.keeps_within(ctx.size());
         for (link, position) in ends {
             let Some(link) = link else {
                 continue;
             };
-            let caret = self.painter.offset_for_caret(position);
-            let height = line_of(&lines, position).map_or(0.0, |line| line.height);
+            let caret = self.caret_on(&lines, position, within);
             ctx.with_transform(
-                PaintTransform::at_rest(Matrix4::translation(caret.dx, caret.dy, 0.0)),
+                PaintTransform::at_rest(Matrix4::translation(caret.left(), caret.top(), 0.0)),
                 |ctx| {
-                    ctx.with_leader(link, Size::new(0.0, height), |_| {});
+                    ctx.with_leader(link, caret.size(), |_| {});
                 },
             );
         }
@@ -294,32 +302,34 @@ impl RenderParagraph {
     /// Paints the selection's boxes behind the glyphs, each once: with a
     /// translucent colour an overlap would read darker.
     fn paint_selection(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        let Some(range) = self.selection.as_ref() else {
+        let Some(range) = self.interaction().selection.as_ref() else {
             return;
         };
-        if range.is_empty() || self.selection_color.is_transparent() {
+        if range.is_empty() || self.interaction().selection_color.is_transparent() {
             return;
         }
         if self.painter.text().is_none() {
             return;
         }
-        let (start, end) = self.with_plain_text(|text| {
-            (
-                text_boundaries::grapheme_floor(text, range.start),
-                text_boundaries::grapheme_floor(text, range.end),
-            )
-        });
+        let text = self.plain_text();
+        let start = text_boundaries::grapheme_floor(&text, range.start);
+        let end = text_boundaries::grapheme_floor(&text, range.end);
         if start >= end {
             return;
         }
-        let paint = Paint::fill(self.selection_color);
+        let paint = Paint::fill(self.interaction().selection_color);
         let mut drawn: smallvec::SmallVec<[Rect; 8]> = smallvec::SmallVec::new();
+        // The blanks a line ends with stand past it.
+        let within = self.keeps_within(ctx.size());
         for text_box in self.painter.boxes_for_selection(start, end) {
-            if text_box.rect.is_empty() || drawn.contains(&text_box.rect) {
+            let rect = within.map_or(Some(text_box.rect), |within| {
+                text_box.rect.intersect(&within)
+            });
+            let Some(rect) = rect.filter(|rect| !rect.is_empty() && !drawn.contains(rect)) else {
                 continue;
-            }
-            drawn.push(text_box.rect);
-            ctx.canvas().draw_rect(text_box.rect, &paint);
+            };
+            drawn.push(rect);
+            ctx.canvas().draw_rect(rect, &paint);
         }
     }
 
@@ -331,11 +341,18 @@ impl RenderParagraph {
         if !self.painter.has_layout() {
             return None;
         }
-        let runs = crate::text::runs::text_runs(
+        let laid = LaidLines {
             text,
-            self.painter.line_layouts(),
+            lines: self.painter.line_layouts(),
+            start: 0,
+            first_line: 0,
+        };
+        let mut runs = Vec::new();
+        let described = text_runs(
+            &mut runs,
+            laid,
             self.painter.text_direction().unwrap_or(TextDirection::Ltr),
-            0.0,
+            Offset::ZERO,
             |start, line| {
                 let caret = self
                     .painter
@@ -349,7 +366,7 @@ impl RenderParagraph {
             },
             cuts,
         );
-        match runs.and_then(TextContent::try_new) {
+        match described.and_then(|()| TextContent::try_new(runs)) {
             Ok(content) => Some(content),
             Err(error) => {
                 tracing::error!(%error, "BUG: a paragraph's layout described a run the semantics model refuses");
@@ -363,17 +380,17 @@ impl RenderParagraph {
     /// so each region holds its own. `None` for text that is not selectable,
     /// not laid out, or silenced whole: such text publishes nothing.
     fn selectable_runs(&self) -> Option<TextContent> {
-        self.selectable.as_ref()?;
+        self.interaction().selectable.as_ref()?;
         let span = self.painter.text()?;
         if span.semantics_text_is_empty() {
             return None;
         }
         let cuts = if self.reads_by_regions() {
-            self.runs.region_edges()
+            self.interaction().runs.region_edges()
         } else {
             Vec::new()
         };
-        self.with_plain_text(|plain| self.semantics_text_content(plain, &cuts))
+        self.semantics_text_content(&self.plain_text(), &cuts)
     }
 
     /// Whether the text is read through regions of its own instead of one
@@ -381,7 +398,9 @@ impl RenderParagraph {
     /// accessibility override reads part of it differently from its glyphs
     /// (ADR-0282, and its amendment for overrides).
     fn reads_by_regions(&self) -> bool {
-        self.routes_links() || (self.selectable.is_some() && self.runs.override_count() > 0)
+        self.routes_links()
+            || (self.interaction().selectable.is_some()
+                && self.interaction().runs.override_count() > 0)
     }
 
     /// Names the link that holds the primary keyboard focus and the ring it
@@ -390,7 +409,10 @@ impl RenderParagraph {
         &mut self,
         focus: Option<TextLinkFocus>,
     ) -> flui_rendering::RenderUpdateImpact {
-        let previous = std::mem::replace(&mut self.link_focus, focus);
+        let previous = self.interaction().link_focus;
+        if previous != focus {
+            self.interaction_mut().link_focus = focus;
+        }
         if previous.map(|focus| focus.link) != focus.map(|focus| focus.link) {
             flui_rendering::RenderUpdateImpact::PAINT
                 | flui_rendering::RenderUpdateImpact::SEMANTICS
@@ -405,54 +427,58 @@ impl RenderParagraph {
     /// glyphs (builder form).
     #[must_use]
     pub fn with_shown_links_listener(mut self, listener: ShownLinksListener) -> Self {
-        self.shown_links_listener = Some(listener);
+        self.interaction_mut().shown_links_listener = Some(listener);
         self
     }
 
     /// Replaces the shown-links listener. A new listener is told at the next
     /// layout, whatever an earlier one was told.
     pub fn set_shown_links_listener(&mut self, listener: Option<ShownLinksListener>) {
-        let same = match (&self.shown_links_listener, &listener) {
+        let same = match (&self.interaction().shown_links_listener, &listener) {
             (Some(current), Some(new)) => current.same(new),
             (None, None) => true,
             _ => false,
         };
         if !same {
-            self.shown_links_listener = listener;
-            self.shown_links.clear();
+            self.interaction_mut().shown_links_listener = listener;
+            self.interaction_mut().shown_links.clear();
         }
     }
 
-    /// Tells the listener which links the committed layout shows, when that
-    /// changed. Only a layout that truncated the text can hide a link.
-    fn publish_shown_links(&mut self) {
-        let Some(listener) = &self.shown_links_listener else {
+    /// Tells the listener which links the committed layout shows at `size`, when that
+    /// changed or the text's links did.
+    fn publish_shown_links(&mut self, size: Size) {
+        let Some(listener) = &self.interaction().shown_links_listener else {
             return;
         };
-        let truncated = self.painter.did_exceed_max_lines() || self.painter.ellipsis().is_some();
-        let shown = self.runs.shown_links(&self.painter, truncated);
-        if shown != self.shown_links {
+        let shown = self
+            .interaction()
+            .runs
+            .shown_links(&self.shown_glyphs(size));
+        if shown != self.interaction().shown_links {
             listener.notify(&shown);
-            self.shown_links = shown;
+            self.interaction_mut().shown_links = shown;
         }
     }
 
-    /// The bounds of link `link`'s glyphs, in this paragraph's coordinates,
+    /// The bounds of link `link`'s glyphs that a box of `size` shows, in this paragraph's coordinates,
     /// from the layout it committed: what keyboard focus orders and reveals
     /// the link by. `None` before layout, for an index past the text's links,
-    /// or for a link `max_lines` or an ellipsis cut.
+    /// or for a link none of whose glyphs is shown.
     #[must_use]
-    pub fn link_bounds(&self, link: usize) -> Option<flui_foundation::geometry::Rect<f64>> {
+    pub fn link_bounds(&self, link: usize, size: Size) -> Option<Rect> {
         if !self.painter.has_layout() {
             return None;
         }
-        self.runs.link_bounds(&self.painter, link)
+        self.interaction()
+            .runs
+            .link_bounds(&self.shown_glyphs(size), link)
     }
 
     /// Whether the paragraph publishes its links as accessible nodes of
     /// their own: some link has a route.
     fn routes_links(&self) -> bool {
-        self.runs.link_count() > 0 && !self.link_routes.is_empty()
+        self.interaction().runs.link_count() > 0 && !self.interaction().link_routes.is_empty()
     }
 
     /// Sets the text alignment (builder form).
@@ -469,10 +495,18 @@ impl RenderParagraph {
         self
     }
 
-    /// Sets the ellipsis string shown when text is truncated (builder form).
+    /// Sets what the text does with what its box cannot show (builder form).
     #[must_use]
-    pub fn with_ellipsis(mut self, ellipsis: Option<String>) -> Self {
-        self.painter.set_ellipsis(ellipsis);
+    pub fn with_overflow(mut self, overflow: TextOverflow) -> Self {
+        self.painter.set_overflow(overflow);
+        self
+    }
+
+    /// Sets whether lines break where the box is too narrow for them, and not
+    /// at hard breaks alone (builder form).
+    #[must_use]
+    pub fn with_wrap(mut self, wrap: bool) -> Self {
+        self.painter.set_wrap(wrap);
         self
     }
 
@@ -539,45 +573,52 @@ impl RenderParagraph {
         }
     }
 
-    /// Disables line wrapping (builder form) — the text lays out at unbounded
-    /// width and may overflow the box.
-    #[must_use]
-    pub fn without_soft_wrap(mut self) -> Self {
-        self.soft_wrap = false;
-        self
-    }
-
     /// Replaces the text span and returns what the change invalidates.
     ///
     /// - [`RenderUpdateImpact::LAYOUT`](flui_rendering::RenderUpdateImpact::LAYOUT)
     ///   with `SEMANTICS`: the glyph geometry changed (text content, font
-    ///   selection, sizes, spacing), or a span's colour did, which its shaped
-    ///   runs carry.
+    ///   selection, sizes, spacing).
     /// - [`RenderUpdateImpact::PAINT`](flui_rendering::RenderUpdateImpact::PAINT):
-    ///   only the root colour, or a field shaping does not read, changed.
+    ///   only colours, of the root or of any span, or a field shaping does not
+    ///   read, changed.
     /// - [`RenderUpdateImpact::NONE`](flui_rendering::RenderUpdateImpact::NONE):
     ///   no observable change.
     ///
     /// A change to the span runs or the semantics text adds
     /// [`RenderUpdateImpact::SEMANTICS`](flui_rendering::RenderUpdateImpact::SEMANTICS)
-    /// to any of them.
+    /// to any of them, and a change to the span runs or to what a link links
+    /// to adds `LAYOUT` while a [`ShownLinksListener`] is set, since layout is
+    /// what tells it which links have glyphs.
     pub fn set_text(&mut self, text: impl Into<InlineSpan>) -> flui_rendering::RenderUpdateImpact {
         let text = text.into();
         let runs = SpanRuns::of(&text);
         // The runs decide the link nodes' boundaries and labels.
-        let semantics_changed = runs != self.runs
+        let semantics_changed = runs != self.interaction().runs
             || !self
                 .painter
                 .text()
                 .is_some_and(|old| old.semantics_text_eq(&text));
-        self.runs = runs;
-        *self.plain_text.borrow_mut() = None;
-        let impact = text_invalidation_impact(self.painter.set_text(Some(text)), true);
-        if semantics_changed {
-            impact | flui_rendering::RenderUpdateImpact::SEMANTICS
-        } else {
-            impact
+        // The listener was told by place in the text, so what it heard says
+        // nothing of other links; layout is what tells it.
+        let links_changed = self.interaction().shown_links_listener.is_some()
+            && (runs != self.interaction().runs
+                || !self
+                    .painter
+                    .text()
+                    .is_some_and(|old| old.links() == text.links()));
+        if runs != self.interaction().runs {
+            self.interaction_mut().runs = runs;
         }
+        *self.plain_text.borrow_mut() = None;
+        let mut impact = text_invalidation_impact(self.painter.set_text(Some(text)), true);
+        if semantics_changed {
+            impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
+        }
+        if links_changed {
+            self.interaction_mut().shown_links.clear();
+            impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
+        }
+        impact
     }
 
     /// Sets the text alignment. The caller is responsible for marking the node
@@ -598,13 +639,36 @@ impl RenderParagraph {
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
-    /// Updates the maximum line count.
+    /// Updates the maximum line count. `Some(0)` is no limit, as `None` is.
     pub fn set_max_lines(&mut self, max_lines: Option<u32>) -> flui_rendering::RenderUpdateImpact {
-        if self.painter.max_lines() == max_lines {
+        let previous = self.painter.max_lines();
+        self.painter.set_max_lines(max_lines);
+        if self.painter.max_lines() == previous {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.painter.set_max_lines(max_lines);
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
+    }
+
+    /// Sets what the text does with what its box cannot show.
+    ///
+    /// Between `Visible` and `Clip` the text keeps its layout. The links the box
+    /// then shows may be others: layout is what tells a [`ShownLinksListener`].
+    pub fn set_overflow(&mut self, overflow: TextOverflow) -> flui_rendering::RenderUpdateImpact {
+        let invalidation = self.painter.set_overflow(overflow);
+        let mut impact = text_invalidation_impact(invalidation, true);
+        if invalidation != Invalidation::None && self.interaction().runs.link_count() > 0 {
+            impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
+            if self.interaction().shown_links_listener.is_some() {
+                impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
+            }
+        }
+        impact
+    }
+
+    /// Sets whether lines break where the box is too narrow for them, and not
+    /// at hard breaks alone.
+    pub fn set_wrap(&mut self, wrap: bool) -> flui_rendering::RenderUpdateImpact {
+        text_invalidation_impact(self.painter.set_wrap(wrap), true)
     }
 
     /// Read access to the underlying painter (cursor / selection geometry).
@@ -612,19 +676,156 @@ impl RenderParagraph {
         &self.painter
     }
 
-    /// The width to lay out at for the given constraints. The box width
-    /// matters — and the finite max is used — when the text wraps OR an
-    /// ellipsis is configured. A no-wrap label
-    /// still needs the finite width so its ellipsis truncation can trigger;
-    /// only a no-wrap, no-ellipsis paragraph lays out at unbounded width.
-    fn layout_max_width(&self, constraints: &BoxConstraints) -> f64 {
-        let width_matters = self.soft_wrap || self.painter.ellipsis().is_some();
-        let max = constraints.max_width;
-        if width_matters && max.is_finite() {
-            max
-        } else {
-            f64::INFINITY
+    /// Where a paragraph laid out at `size` shows its text, in its own coordinates: the box its
+    /// lines take together, as far as the paragraph does not clip them.
+    ///
+    /// # Panics
+    ///
+    /// Before layout, as [`TextPainter::size`].
+    #[must_use]
+    pub fn shown_bounds(&self, size: Size) -> Rect {
+        let lines = Rect::from_origin_size(Point::ZERO, self.painter.size());
+        self.clip(size)
+            .map_or(lines, |clip| lines.intersect(&clip).unwrap_or(Rect::ZERO))
+    }
+
+    /// The caret of `position` as a paragraph laid out at `size` shows it, in its own
+    /// coordinates: a rectangle of no width, as high as its line.
+    ///
+    /// With an overflow other than `Visible` the caret is as high as what the box shows of the line.
+    /// Past a side of the box it stands at that side while the box shows some of the character it
+    /// is beside: the one before it where it is upstream, the one after it where it is downstream
+    /// or starts the line. Behind white space that ends the line that is the last character before
+    /// it, and on a line of nothing else a caret always stands at the side. An ellipsis is one
+    /// character. Any other caret stays where the text has it, outside: its character is not
+    /// shown, or the box cuts text of the other direction that lies between the two.
+    ///
+    /// # Panics
+    ///
+    /// Before layout, as [`TextPainter::offset_for_caret`].
+    #[must_use]
+    pub fn shown_caret(&self, position: TextPosition, size: Size) -> Rect {
+        self.caret_on(
+            &self.painter.line_metrics(),
+            position,
+            self.keeps_within(size),
+        )
+    }
+
+    /// The caret of `position`, on one of `lines`, as [`shown_caret`](Self::shown_caret) answers
+    /// it in a paragraph that keeps `within` a box.
+    fn caret_on(&self, lines: &[LineMetrics], position: TextPosition, clip: Option<Rect>) -> Rect {
+        let caret = self.painter.offset_for_caret(position);
+        let Some(line) = line_of(lines, position) else {
+            return Rect::from_ltwh(caret.dx, caret.dy, 0.0, 0.0);
+        };
+        let whole = Rect::from_ltwh(caret.dx, caret.dy, 0.0, line.height);
+        let Some(clip) = clip else {
+            return whole;
+        };
+        let (top, bottom) = (
+            whole.top().max(clip.top()),
+            whole.bottom().min(clip.bottom()),
+        );
+        let x = caret.dx.clamp(clip.left(), clip.right());
+        if bottom - top <= ROUNDING
+            || (x != caret.dx && !self.shows_beside(line, position, x, caret.dx, &clip))
+        {
+            return whole;
         }
+        Rect::from_ltrb(x, top, x, bottom)
+    }
+
+    /// Whether some of the character `position` is beside on `line` lies in `clip`, the one
+    /// [`shown_caret`](Self::shown_caret) names, and no other lies between the `side` of
+    /// the box and the `caret` past it: text of the other direction can put one there.
+    fn shows_beside(
+        &self,
+        line: &LineMetrics,
+        position: TextPosition,
+        side: f64,
+        caret: f64,
+        clip: &Rect,
+    ) -> bool {
+        let text = self.plain_text();
+        let (byte, ink_end) = (position.offset, line.end_excluding_whitespace);
+        if ink_end <= line.start_index {
+            return true;
+        }
+        let behind = position.affinity == TextAffinity::Upstream || byte >= ink_end;
+        let beside = if behind && byte > line.start_index {
+            let end = byte.min(ink_end);
+            text_boundaries::previous_grapheme_boundary(&text, end)..end
+        } else {
+            byte..text_boundaries::next_grapheme_boundary(&text, byte)
+        };
+        // An ellipsis is one character, whichever of those it hides is asked for.
+        let beside = self
+            .painter
+            .hidden_text()
+            .find(|hidden| hidden.start < beside.end && beside.start < hidden.end)
+            .unwrap_or(beside);
+        let any_across = |range: std::ops::Range<usize>, left: f64, right: f64| {
+            let boxes = self.painter.boxes_for_selection(range.start, range.end);
+            boxes.iter().any(|text_box| {
+                text_box.rect.right().min(right) - text_box.rect.left().max(left) > ROUNDING
+            })
+        };
+        let (left, right) = (side.min(caret), side.max(caret));
+        any_across(beside.start..beside.end, clip.left(), clip.right())
+            && !any_across(line.start_index..beside.start, left, right)
+    }
+
+    /// The position in the text nearest to `at`, a point in the paragraph's coordinates, as far as
+    /// a paragraph laid out at `size` shows it: one it clips has none past its box.
+    ///
+    /// # Panics
+    ///
+    /// Before layout, as [`TextPainter::position_for_offset`].
+    #[must_use]
+    pub fn shown_position(&self, at: Offset<f64>, size: Size) -> TextPosition {
+        let at = if self.clip(size).is_some() {
+            let shown = self.shown_bounds(size);
+            let bottom = (shown.bottom() - ROUNDING).max(shown.top());
+            Offset::new(
+                at.dx.clamp(shown.left(), shown.right()),
+                at.dy.clamp(shown.top(), bottom),
+            )
+        } else {
+            at
+        };
+        self.painter.position_for_offset(at)
+    }
+
+    /// The box of `size` this paragraph is laid out in, where it is to show nothing past it: the
+    /// marks of a selection stay inside, and what overflows it is clipped ([`clip`](Self::clip)).
+    fn keeps_within(&self, size: Size) -> Option<Rect> {
+        (self.painter.overflow() != TextOverflow::Visible)
+            .then(|| Rect::from_origin_size(Point::ZERO, size))
+    }
+
+    /// The box of `size` this paragraph is laid out in, where it clips the text:
+    /// some of it stands outside and is not to be seen there.
+    fn clip(&self, size: Size) -> Option<Rect> {
+        self.keeps_within(size)
+            .filter(|_| self.painter.overflows(size))
+    }
+
+    /// The glyphs a paragraph laid out at `size` shows.
+    fn shown_glyphs(&self, size: Size) -> ShownGlyphs<'_> {
+        ShownGlyphs {
+            painter: &self.painter,
+            clip: self.clip(size),
+        }
+    }
+}
+
+/// The box `constraints` give a text.
+fn text_constraints(constraints: &BoxConstraints) -> TextConstraints {
+    TextConstraints {
+        min_width: constraints.min_width,
+        max_width: constraints.max_width,
+        max_height: constraints.max_height,
     }
 }
 
@@ -645,6 +846,10 @@ fn text_invalidation_impact(
         }
     }
 }
+
+/// How far apart two lengths are at most that differ by a rounding alone: the `f32` lines of a
+/// text can end a hair past a box made of the same lines.
+const ROUNDING: f64 = 0.01;
 
 /// The line `position` caret sits on: with upstream affinity, the line a
 /// soft wrap at it ends.
@@ -675,20 +880,24 @@ impl Inspect for RenderParagraph {
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("text_align", &self.painter.text_align());
         out.field("text_direction", &self.painter.text_direction());
-        out.field("soft_wrap", &self.soft_wrap);
+        out.field("wrap", &self.painter.wrap());
         out.field(
             "selection_start",
-            &self.selection.as_ref().map(|range| range.start),
+            &self
+                .interaction()
+                .selection
+                .as_ref()
+                .map(|range| range.start),
         );
         out.field(
             "selection_end",
-            &self.selection.as_ref().map(|range| range.end),
+            &self.interaction().selection.as_ref().map(|range| range.end),
         );
-        out.field("selection_color", &self.selection_color);
-        out.field("start_handle", &self.start_handle);
-        out.field("end_handle", &self.end_handle);
+        out.field("selection_color", &self.interaction().selection_color);
+        out.field("start_handle", &self.interaction().start_handle);
+        out.field("end_handle", &self.interaction().end_handle);
         out.field("max_lines", &self.painter.max_lines());
-        out.field("ellipsis", &self.painter.ellipsis());
+        out.field("overflow", &self.painter.overflow());
         // The plain text lets a test find a paragraph by its content without walking the
         // `InlineSpan` tree, and the style lets it read a resolved text color back out. The text
         // is borrowed from the span: one run is the `text` field, several are the `text_runs`
@@ -745,9 +954,19 @@ impl RenderBox for RenderParagraph {
     /// has no hit-test transform or expanded hit area (ADR-0440).
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
-    /// A paragraph that publishes its selection's ends pushes leader layers.
-    fn always_needs_compositing(&self) -> bool {
-        self.publishes_handles()
+    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
+        self.mounted = Some(handle.id());
+        if let Some(anchor) = &self.anchor {
+            anchor.publish(handle.id());
+        }
+    }
+
+    fn detach(&mut self) {
+        if let Some(id) = self.mounted.take()
+            && let Some(anchor) = &self.anchor
+        {
+            anchor.withdraw(id);
+        }
     }
 
     fn perform_layout(
@@ -755,13 +974,13 @@ impl RenderBox for RenderParagraph {
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
     ) -> RenderResult<Size> {
         let constraints = *ctx.constraints();
-        let max_width = self.layout_max_width(&constraints);
         ctx.text()?
             .measurement()
-            .layout(&mut self.painter, constraints.min_width, max_width)?;
-        self.publish_shown_links();
+            .layout(&mut self.painter, text_constraints(&constraints))?;
         // The text's own size, then clamped into the box constraints.
-        Ok(constraints.constrain(self.painter.size()))
+        let size = constraints.constrain(self.painter.size());
+        self.publish_shown_links(size);
+        Ok(size)
     }
 
     fn compute_dry_layout(
@@ -769,11 +988,10 @@ impl RenderBox for RenderParagraph {
         constraints: BoxConstraints,
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> RenderResult<Size> {
-        let max_width = self.layout_max_width(&constraints);
-        let text_size =
-            ctx.text()?
-                .measurement()
-                .dry_size(&self.painter, constraints.min_width, max_width)?;
+        let text_size = ctx
+            .text()?
+            .measurement()
+            .dry_size(&self.painter, text_constraints(&constraints))?;
         Ok(constraints.constrain(text_size))
     }
 
@@ -783,15 +1001,13 @@ impl RenderBox for RenderParagraph {
         baseline: TextBaseline,
         ctx: &mut BoxDryBaselineContext<'_>,
     ) -> RenderResult<Option<f64>> {
-        let max_width = self.layout_max_width(&constraints);
         let painter_baseline = match baseline {
             TextBaseline::Alphabetic => PainterBaseline::Alphabetic,
             TextBaseline::Ideographic => PainterBaseline::Ideographic,
         };
         Ok(ctx.text()?.measurement().dry_baseline(
             &self.painter,
-            constraints.min_width,
-            max_width,
+            text_constraints(&constraints),
             painter_baseline,
         )?)
     }
@@ -868,17 +1084,40 @@ impl RenderBox for RenderParagraph {
         if !self.painter.has_layout() {
             return;
         }
+        let clip = self.clip(ctx.size());
+        if let Some(clip) = clip {
+            ctx.canvas().save();
+            ctx.canvas().clip_rect(clip);
+        }
         self.paint_selection(ctx);
-        self.painter.paint(ctx.canvas(), Offset::ZERO);
-        self.paint_handle_leaders(ctx);
+        match self.painter.ink_bounds() {
+            // Inside a clip the canvas is lent already.
+            Some(ink) if clip.is_none() => {
+                ctx.draw_within(ink, |canvas| self.painter.paint(canvas, Offset::ZERO));
+            }
+            _ => self.painter.paint(ctx.canvas(), Offset::ZERO),
+        }
+        if clip.is_some() {
+            ctx.canvas().restore();
+        }
+        match clip.filter(|_| self.publishes_handles()) {
+            Some(rect) => ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {
+                self.paint_handle_leaders(ctx);
+            }),
+            None => self.paint_handle_leaders(ctx),
+        }
         // The ring follows each line of the focused link, just outside its
         // glyphs, so it covers none of them.
         if let Some(TextLinkFocus {
             link,
             ring: Some(style),
-        }) = self.link_focus
+        }) = self.interaction().link_focus
         {
-            for text_box in self.runs.link_boxes(&self.painter, link) {
+            for text_box in self
+                .interaction()
+                .runs
+                .link_boxes(&self.shown_glyphs(ctx.size()), link)
+            {
                 style.paint_around(ctx.canvas(), text_box.rect);
             }
         }
@@ -893,13 +1132,18 @@ impl RenderBox for RenderParagraph {
         if !ctx.is_within_own_size() {
             return false;
         }
-        if (self.link_routes.is_empty() && !self.runs.has_cursor()) || !self.painter.has_layout() {
+        if (self.interaction().link_routes.is_empty() && !self.interaction().runs.has_cursor())
+            || !self.painter.has_layout()
+        {
             return true;
         }
-        let Some(run) = self.runs.run_at(&self.painter, ctx.offset()) else {
+        let shown = self.shown_glyphs(ctx.own_size());
+        let Some(run) = self.interaction().runs.run_at(&shown, ctx.offset()) else {
             return true;
         };
-        let route = run.link.and_then(|link| self.link_routes.get(link));
+        let route = run
+            .link
+            .and_then(|link| self.interaction().link_routes.get(link));
         if let Some(route) = route {
             ctx.set_self_hit_pointer_target(route.pointer_target());
         }
@@ -913,14 +1157,20 @@ impl RenderBox for RenderParagraph {
     /// application's title bar the link is pressed and the rest of the text moves the window.
     fn describe_input_regions(
         &self,
-        _size: Size,
+        size: Size,
         regions: &mut flui_rendering::input_regions::InputRegionSink,
     ) {
         if !self.routes_links() || !self.painter.has_layout() {
             return;
         }
-        for link in 0..self.runs.link_count().min(self.link_routes.len()) {
-            for text_box in self.runs.link_boxes(&self.painter, link) {
+        let shown = self.shown_glyphs(size);
+        for link in 0..self
+            .interaction()
+            .runs
+            .link_count()
+            .min(self.interaction().link_routes.len())
+        {
+            for text_box in self.interaction().runs.link_boxes(&shown, link) {
                 regions.claim_presses_over(text_box.rect);
             }
         }
@@ -943,10 +1193,10 @@ impl RenderBox for RenderParagraph {
                     .collect()
             });
         SemanticsRegions {
-            before_children: self.runs.semantics_regions(
-                &self.painter,
-                &self.link_routes,
-                self.link_focus.map(|focus| focus.link),
+            before_children: self.interaction().runs.semantics_regions(
+                &self.shown_glyphs(size),
+                &self.interaction().link_routes,
+                self.interaction().link_focus.map(|focus| focus.link),
                 self.painter.text_direction(),
                 flui_foundation::geometry::Rect::from_ltwh(0.0, 0.0, size.width, size.height),
                 &run_ranges,
@@ -993,7 +1243,7 @@ impl RenderBox for RenderParagraph {
         // span's accessibility override), it is a merge boundary instead, so
         // each region keeps its own node and reading and holds the runs in
         // its bytes (`semantics_regions`). Either way it names its anchor.
-        if let Some(anchor) = &self.selectable {
+        if let Some(anchor) = &self.interaction().selectable {
             config.add_anchor(anchor.clone());
             config.set_semantics_boundary(true);
             if let Some(content) = self.selectable_runs() {

@@ -10,6 +10,7 @@ use std::rc::{Rc, Weak};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_foundation::panic::FirstPanic;
+use flui_painting::typography::TextPosition;
 use flui_scheduler::{FrameTiming, PostFrameHandle};
 use flui_view::prelude::*;
 
@@ -76,7 +77,7 @@ pub(crate) struct MenuHost {
     platform: Cell<Option<flui_platform::TargetPlatform>>,
     /// Where a secondary press went down, and the source offset there, until
     /// its tap wins the arena (or the next press replaces it).
-    secondary: Cell<Option<(Offset<f64>, Option<usize>)>>,
+    secondary: Cell<Option<(Offset<f64>, Option<TextPosition>)>>,
     /// Set while the toolbar shows.
     toolbar: Cell<bool>,
     /// The toolbar's subscriptions to its items' enablement.
@@ -199,12 +200,12 @@ impl MenuHost {
 
     /// A secondary press went down at `position`, over source offset `at`;
     /// the popup opens if its tap wins the arena.
-    pub(crate) fn secondary_down(&self, position: Offset<f64>, at: Option<usize>) {
+    pub(crate) fn secondary_down(&self, position: Offset<f64>, at: Option<TextPosition>) {
         self.secondary.set(Some((position, at)));
     }
 
     /// The secondary press whose tap just won, once.
-    pub(crate) fn take_secondary(&self) -> Option<(Offset<f64>, Option<usize>)> {
+    pub(crate) fn take_secondary(&self) -> Option<(Offset<f64>, Option<TextPosition>)> {
         self.secondary.take()
     }
 
@@ -251,7 +252,7 @@ impl MenuHost {
         if items.is_empty() {
             return false;
         }
-        presenter(ctx, MenuRequest::new(items, cause, position));
+        presenter.present(ctx, MenuRequest::new(items, cause, position));
         true
     }
 
@@ -320,6 +321,7 @@ fn same_menu(a: &Rc<dyn SelectionMenu>, b: &Rc<dyn SelectionMenu>) -> bool {
 /// popup, while the owner shows one. `focus` runs first: paste and the
 /// edits the menu offers act on the focused owner, and the popup gives the
 /// focus back to it.
+#[track_caller]
 pub(crate) fn show_menu_action(
     semantics: Semantics,
     host: &Rc<MenuHost>,
@@ -331,9 +333,10 @@ pub(crate) fn show_menu_action(
     let host = Rc::downgrade(host);
     semantics.on_show_context_menu(move |ctx| {
         focus(ctx);
-        if let Some(host) = host.upgrade() {
-            host.open(ctx, MenuCause::Assistive, None);
-        }
+        let opened = host
+            .upgrade()
+            .is_some_and(|host| host.open(ctx, MenuCause::Assistive, None));
+        ActionOutcome::performed_if(opened)
     })
 }
 
@@ -375,11 +378,7 @@ impl Action<ShowContextMenuIntent> for ShowSelectionMenu {
 
     fn invoke(&self, ctx: &mut EventContext<'_>, intent: &ShowContextMenuIntent) -> ActionOutcome {
         if let Some(host) = self.owner_opens() {
-            return if host.open(ctx, MenuCause::Key, None) {
-                ActionOutcome::Performed
-            } else {
-                ActionOutcome::NotPerformed
-            };
+            return ActionOutcome::performed_if(host.open(ctx, MenuCause::Key, None));
         }
         match &self.enclosing {
             Some(enclosing) if enclosing.is_enabled(intent) => enclosing.invoke(ctx, intent),

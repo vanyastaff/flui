@@ -1,0 +1,204 @@
+### Added
+
+- **`flui-foundation`**: `Matrix4::quarter_turns`, a rotation by quarter turns whose entries are
+  exactly zero and one.
+- **`flui-rendering`**: `flui_rendering::layout`, a render object written as the struct it is
+  configured with (ADR-0521). `#[derive(RenderConfig)]` makes each field say with `#[affects(..)]`
+  what a change of it marks, so no setter forgets one; `Render` names the kind of children, `Through`
+  for a wrapper of one child, and the `Hooks` it adds; `Mounted` is the node, in a box tree and in a
+  sliver tree alike. `flui::rendering::layout` and `flui_sdk::rendering::layout` lead to it.
+- **`flui-rendering`**: the hooks a wrapper needs for the pointer, the window and assistive
+  technology: `hit` with `Hit`, `hit_shape` and `hit_area` for a box, `targets` with `Targets`,
+  `adds_regions`, `passes_presses`, `boundary` with `Boundary`, `semantics` and `excludes_semantics`.
+  A type with `hit_shape` or `hit_area` does not compile in a sliver tree.
+- **`flui-rendering`**: the hooks of a wrapper that draws or is hit beyond its child: `paint`, which
+  paints the node and its child; `hit_self`, the part of a box it is hit in itself;
+  `asks_child_outside_size`, for a box whose child is shown elsewhere; and `line` with `Line`, which
+  hides the baseline of the child. `RenderObject::draws_itself` answers whether a node paints more
+  than its child: one that does not shows neither its opacity nor its filter while it has no child.
+- **`flui-rendering`**: the hook `clip`, one `PaintClip` that cuts the picture, the hits and the
+  semantics of a box wrapper alike. `PaintClip::contains` and `PaintClip::approximate_bounds` answer
+  a hit and the bounds for assistive technology, and `traits::read_path_clip` the path the last paint
+  asked for.
+- **`flui-rendering`**: the hooks `fills_without_child`, for a wrapper that is an area before it has
+  a child, and `claims_presses`; and `Hit::letting_through`, for a node that hides nothing below it.
+- **`flui-rendering`**: `layout::SubtreeAnchor` and the hook `identity`: a node of a configuration
+  that names an anchor is named there while it is mounted. The hook `bounds_no_hits` is for a wrapper
+  that sets no bound on the hits of its child.
+- **`flui-rendering`**: `layout::Watched`, an object a configuration listens to while its node is
+  mounted, alone in a field, in an `Option` or in a `Vec`: a change it tells of marks what
+  `#[affects(..)]` of the field names, and an update keeps the subscription of a source that stays.
+  `layout::Source` is what can be watched.
+- **`flui-foundation`**: `ChangeNotifier::is_same`, whether two notifiers are clones of one.
+- **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to
+  an application's own shape.
+- **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
+  with, in place of a function that creates it and one that updates it. `unmounted` releases what
+  `configure` registered, and the targets registered by an update that panics are withdrawn.
+
+### Changed
+
+- **`flui-objects`**: `RenderPhysicalModel` takes its outline as one value, a `SurfaceOutline` (a
+  rectangle with corner radii, a stadium or an oval), with `with_outline` and `set_outline` in place
+  of a shape and a radius set apart; its inspected field `shape` is `outline`. `PathClipConfiguration`
+  and `RectangleClip` are gone.
+- **`flui-material`**: a `Material` draws and clips by its shape as a rounded rectangle and registers
+  no path function, so moving the pointer over it computes no path. Its render object is a
+  `RenderPhysicalModel`, and `MaterialShape::to_path` is gone: `to_rrect` gives the shape.
+- **`flui-sdk`**: `flui_sdk::rendering::objects` holds `RenderPhysicalModel` and `SurfaceOutline`, what
+  a `Material` is made of now, in place of `RenderPhysicalShape` and `PathClipConfiguration`.
+- **`flui-objects`**: the path of a `ClipPath` or a `PhysicalShape` is asked for at each paint and at
+  most once between two paints, not at every pointer event over it.
+- **`flui-interaction`**: a `HitTestResult` made through `GestureBinding::hit_paths` returns its
+  memory for the next hit test when it is dropped.
+- **`flui-objects`**: a button, a label, a text field or an image in a long row, column, list body,
+  table, wrap or grid no longer makes a hit test try its children one by one.
+
+- **`flui-rendering`**: a parent asks `BoxLayoutContext::settled_sliver_child` once for the last
+  layout of a sliver child, in place of `cached_sliver_child_layout`, `sliver_child_needs_layout` and
+  `sliver_child_geometry_degraded`: it answers only a layout the parent may use as it stands.
+- **`flui-rendering`**: laying out a parent of thousands of children frame after frame, as a resize
+  does, reuses one list instead of asking for it each time, of 72 bytes a box child in place of 250. A
+  page of thousands of nodes that leaves no longer keeps the buffer it was taken out through.
+- **`flui-material`**: painting a linear progress indicator allocates no list of its track's pieces.
+- **`flui-objects`**: `RenderOpacity` is a configuration, built with `new` and
+  `with_always_include_semantics`, and serves a sliver tree too. It is mounted as
+  `Mounted::new(RenderOpacity::new(0.5))` and changes by `Mounted::update`. The opacity of a sliver
+  tree is inspected as a `RenderOpacity`.
+- **`flui-objects`**: more wrappers of one child are configurations, mounted as
+  `Mounted::new(RenderIgnorePointer::new(true))` and changed by `Mounted::update`, in a box tree and in
+  a sliver tree alike: `RenderAbsorbPointer`, `RenderIgnorePointer`, `RenderPressPassThrough`,
+  `RenderInputRegion`, `RenderMetadata`, `RenderTapRegionScope`, `RenderVisibility`,
+  `RenderRepaintBoundary`, `RenderPaintAnchor`, `RenderIndexedSemantics`, `RenderMergeSemantics`,
+  `RenderExcludeSemantics` and `RenderSliverSemanticsAnnotations`; `RenderContentShape` and
+  `RenderHitSlop` in a box tree. `RenderPressPassThrough::new` takes whether it is enabled,
+  `RenderMetadata::new` the metadata and the behaviour, and `RenderInputRegion::with_enabled`,
+  `RenderVisibility::with_maintain_semantics`, `RenderMergeSemantics::with_identifier` and
+  `RenderSliverSemanticsAnnotations::with_exclude_descendants` set the rest. The three without a
+  configuration are unit structs.
+- **`flui-objects`**: `RenderAnnotatedRegion`, `RenderLeaderLayer`, `RenderFollowerLayer`,
+  `RenderBackdropFilter`, `RenderColorFiltered`, `RenderImageFiltered`, `RenderDecoratedBox` and
+  `RenderIgnoreBaseline`, and `RenderBlendGroup`, are configurations too, mounted as
+  `Mounted::new(RenderDecoratedBox::new(decoration))`. `RenderColorFiltered::updating` and
+  `RenderImageFiltered::updating` keep the filter shown while the next one is equal.
+  `RenderBackdropFilter::with_group` takes an `Option` as well, and `RenderIgnoreBaseline` is a unit
+  struct.
+- **`flui-objects`**: `RenderClipRect`, `RenderClipRRect`, `RenderClipRSuperellipse`, `RenderClipOval`,
+  `RenderClipPath` and `RenderShaderMask` are configurations too. A clip is built with `new` for its
+  default shape or `of(shape, behavior)` for one of `RectClip`, `OvalClip`, `RRectClip`,
+  `RSuperellipseClip` and `PathClip`.
+- **`flui-rendering`**: a render object answers what its entry of a hit path carries in one value,
+  `RenderObject::targets` with `layout::Targets`, in place of `pointer_target`, `scroll_target`,
+  `pan_zoom_target`, `smart_zoom_target`, `mouse_cursor`, `mouse_tracker_annotation` and `metadata`.
+  `RenderBox` and `RenderSliver` have it alike, so a sliver can listen for the pointer.
+- **`flui-objects`**: `RenderListener` and `RenderMouseRegion` are configurations.
+  `RenderListener::new` takes the behaviour, and `with_targets` and `with_claims_presses` set the
+  rest; `RenderMouseRegion` is built by `with_target`, `with_cursor`, `with_opaque` and
+  `with_behavior`. `RenderInteractive` takes its parts by `set_pointer` and `set_mouse`, in place of
+  `pointer_mut` and `mouse_mut`.
+- **`flui-objects`**: `RenderSubtreeAnchor` is a configuration and serves a sliver tree as well: its
+  setter and its `Default` are gone.
+- **`flui-objects`**: `RenderSemanticsAnnotations` is a configuration: `with_custom_actions`,
+  `with_refresh_sources`, `with_scroll_source` and `with_action_route` stand in place of its setters,
+  and `RenderInteractive::set_semantics` takes the next part whole, in place of `semantics_mut`, and
+  answers the impact alone. A new refresh source describes the node again.
+  The getters of its four switches are gone, and so is the `Clone` of `RenderInteractive`.
+- **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
+  `Oval`.
+- **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and
+  `set_path_clip`, and reads it back by `path_clip`, in place of a target and a source token set apart
+  (`with_path_clip_target`, `with_path_clip_source_token`, their setters, `path_clip_target` and
+  `has_custom_clipper`).
+- **`flui-objects`**: what ignores the pointer in a sliver tree is inspected as a
+  `RenderIgnorePointer`.
+- **`flui-rendering`**: a sliver that answers `joins_hits_below` joins the path of a hit below it, as a
+  box does.
+
+### Fixed
+
+- **`flui-objects`**: a floating header whose layout is refused below it, as while its text is still
+  being prepared, reveals by the scroll once when the layout is run again, not once per attempt.
+- **`flui-objects`**: a pinned row of a fixed-extent list or a pinned tile of a grid stays laid out
+  at its own place once the sliver is scrolled fully past.
+- **`flui-objects`**: `RenderSliverFillRemaining` and its scrollable form report the extent they can
+  paint, so a clip or a decoration around one no longer cuts what is scrolled into view.
+- **`flui-objects`**: a stretching persistent header behind a pinned sliver no longer stretches or
+  runs its stretch trigger without an over-scroll.
+- **`flui-objects`**: a `RenderFractionallySizedBox` with a factor of zero answers its intrinsic
+  sizes with zero, not an infinity or a NaN.
+- **`flui-objects`**: a rotated box paints through an exact quarter turn, so its rectangles stay
+  rectangles.
+- **`flui-objects`**: a new border or row decoration of a table repaints it and lays nothing out, and
+  setting a paragraph's line limit from none to zero, which means the same, does nothing.
+- **`flui-rendering`**: a child moved to another parent starts at that parent's origin, not at the
+  offset the former parent gave it.
+- **`flui-rendering`**: a `SliverGridLayout` of no columns is read as one column, not divided by zero.
+- **`flui-objects`**: the boxes and the sliver that ignore or absorb pointers withhold the
+  accessibility actions of what they hold, so a screen reader cannot press what a finger cannot.
+- **`flui-objects`**: a floating header brought back by a scroll stands below a pinned sliver before
+  it, not under it, and a pinned header whose child is shorter than its room reports what it paints.
+- **`flui-objects`**: a `RenderLimitedBox` predicts the baseline it lays out.
+- **`flui-objects`**: the toolbar pages report the clip they paint, and hit and publish nothing
+  outside it.
+- **`flui-objects`**: a list that has measured its rows keeps its own estimate of the rest, and a new
+  default estimate moves nothing.
+- **`flui-rendering`**: a parent that hands a child constraints no size satisfies is told so by its
+  own name in the error, and the child is not laid out under them.
+- **`flui-rendering`**: an intrinsic size, dry layout or dry baseline asked over a child whose layout
+  failed is computed again once the child is repaired.
+- **`flui-rendering`**: a viewport is not laid out a second time by the extents it has just reported.
+- **`flui-rendering`**: the place of a widget below a render object whose paint panicked is not
+  asked of that object again: `PipelineOwner::transform_to` answers `None` through it.
+- **`flui-rendering`**: a child whose layout failed under new constraints is laid out again when the
+  former ones come back, not served the layout from before the failure.
+- **`flui-widgets`**: a `Listener` whose captured value panics when it is dropped still releases the
+  rest of its claims.
+
+### Removed
+
+- **`flui-objects`**: `RenderSliverOpacity`, in place of which `RenderOpacity` serves both trees; the
+  setters `set_opacity` and `set_always_include_semantics` of `RenderOpacity`, and its `Clone`.
+- **`flui-objects`**: `RenderSliverIgnorePointer`, in place of which `RenderIgnorePointer` serves both
+  trees; the setters of the wrappers that are configurations now, most of their getters, their
+  `Clone`, and `Default` but for `RenderMergeSemantics` and `RenderSliverSemanticsAnnotations`;
+  `paint_count` and `increment_paint_count` of `RenderRepaintBoundary`, which nothing in the
+  pipeline counted.
+- **`flui-objects`**: the setters of `RenderAnnotatedRegion`, `RenderLeaderLayer`,
+  `RenderFollowerLayer`, `RenderBackdropFilter`, `RenderColorFiltered`, `RenderImageFiltered` and
+  `RenderDecoratedBox`, those of `RenderBlendGroup`, the getters nothing read, their `Clone`, and `RenderIgnoreBaseline::new`.
+- **`flui-objects`**: `ClipGeometry`, `RoundedClipGeometry` and `Oval`, in place of which a clip holds
+  a `ClipShape`; the setters of the clips and of `RenderShaderMask`, and `RenderClip::hard_edge` and
+  `RenderClip::anti_alias`: `new` takes the `Clip`.
+- **`flui-objects`**: the setters of `RenderListener` and of `RenderMouseRegion`, the switch
+  `valid_for_mouse_tracker`, which nothing turned off, and the type `MouseRegionCallback`, which
+  nothing took.
+- **`flui-testing`**: `sliver_opacity_paint_alpha` and `sliver_opacity_skip_paint` of a widget test,
+  which `opacity_paint_alpha` and `opacity_skip_paint` answer for both trees.
+- **`flui-rendering`**: the compositing phase of a frame (ADR-0529): `FramePass::into_compositing`,
+  `run_compositing` and the `Compositing` marker, so `into_paint` follows layout;
+  `RenderUpdateImpact::COMPOSITING_BITS`, in place of which a setter returns `PAINT`; the hook
+  `always_needs_compositing` of a render object, which is deleted from an implementation with nothing
+  in its place; `mark_needs_compositing_bits_update` and `DirtyKind::Compositing`.
+- **`flui-objects`**: the switches that forced a layer: `set_always_needs_compositing` of
+  `RenderOpacity`, its `needs_compositing` and
+  `RenderTransform::set_needs_compositing`. No widget set them.
+- **`flui-devtools`**: `Phase::Compositing`, which no span reports now.
+- **`flui-rendering`**: the layer of contexts below `LayoutContext` and `HitTestContext`:
+  `RawBoxLayoutContext`, `RawSliverLayoutContext`, `RawBoxHitTestContext`, `RawSliverHitTestContext`,
+  `ChildState`, `SliverChildState`, `LayoutContextApi`, `HitTestContextApi` and `IntoRenderObject`,
+  with the hit results and cache keys of a protocol, `UsageByParent` and
+  `Protocol::{CacheKey, LayoutContext, HitResult, HitEntry, HitTestContext, DefaultParentData}`. A
+  render object's `ctx` keeps its type; `new`, `inner` and `inner_mut` of both contexts are gone,
+  since the pipeline alone builds them. A parent of a changing child count names it
+  `LayoutContext<'_, P, A, PD>`.
+- **`flui-rendering`**: `push_transform`, `push_offset` and `pop_transform` of a hit-test context. A
+  transform holds for a closure: `BoxHitTestContext::{with_transform, with_offset}`. A sliver's context
+  had them without effect and has none now. `is_hit` is `is_within_bounds` on both contexts, and the
+  sliver's `is_within_main_axis_range` is gone: compare `ctx.position().main_axis`.
+- **`flui-rendering`**: hooks of a render object that nothing asked, or that answered the same
+  everywhere. An implementation deletes its override: `RenderObject::{is_relayout_boundary, child_count}`,
+  `RenderBox::{hit_test_behavior, create_default_parent_data}` and `RenderSliver::{child_main_axis_position,
+  child_cross_axis_position, child_scroll_offset, absolute_size, absolute_size_relative_to_origin,
+  create_default_parent_data}`. `RenderObject::sized_by_parent` goes too: an object that answered `true`
+  was a relayout boundary under loose constraints, and now only tight constraints or the root make one.
+- **`flui-rendering`**: `RenderAbstractViewport`, `RevealedOffset` and further items without a caller.

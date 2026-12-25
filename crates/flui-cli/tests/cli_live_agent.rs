@@ -1,14 +1,12 @@
 //! The counter scenario on a live device: `flui create` a counter app, run it
-//! with `flui run --agent`, and through `flui mcp` read its semantics tree,
-//! press Increment and read the count go from 0 to 1.
+//! with `flui run --agent`, read its semantics tree with `flui drive`, press
+//! Increment through `flui mcp` and read the count go from 0 to 1.
 //!
 //! One scenario for every device `flui run --device` takes: the desktop it
 //! runs on, an Android device or emulator, a browser, an iOS Simulator. It is
 //! gated behind `FLUI_CLI_LIVE_DEVICE` (`desktop` or a device id from
 //! `flui devices`) because it builds and launches a real application; the
-//! nightly platform workflow sets it on each runner. Where FLUI cannot yet
-//! drive the device, the scenario fails as that device's entry of
-//! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes.
+//! nightly platform workflow sets it on each runner.
 //!
 //! On Linux, macOS and Windows a second scenario saves two edits of the counter while it runs and
 //! reads the count kept across both reloads.
@@ -17,7 +15,7 @@
 //! (`tests/fixtures/acceptance_app/`) the same way: from its home page to
 //! Settings and back, through `flui mcp` alone.
 use std::ffi::OsStr;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -26,12 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-/// The `docs/gaps.md` entry the scenario fails as on a device platform (as
-/// `flui devices --json` names it) where FLUI cannot drive an app yet.
-const KNOWN_GAPS: &[(&str, &str)] = &[(
-    "ios",
-    "the-driver-agent-cannot-reach-an-app-in-the-ios-simulator",
-)];
+use crate::cli_agent::Mcp;
 
 /// How long the app may take to build and answer the agent: `run.app.start`
 /// comes before the build on the desktop, and a cold build of the counter
@@ -42,13 +35,13 @@ const LAUNCH: Duration = Duration::from_mins(45);
 /// and the count to change after the press.
 const SETTLE: Duration = Duration::from_secs(120);
 
-fn flui() -> Command {
+pub(crate) fn flui() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_flui"));
     command.env("NO_COLOR", "1");
     command
 }
 
-fn repo_root() -> PathBuf {
+pub(crate) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -56,25 +49,9 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The platform `flui devices --json` names `device` on, `desktop` for this
-/// machine.
-fn platform_of(device: &str) -> String {
-    let output = flui()
-        .args(["--json", "devices"])
-        .output()
-        .expect("run flui devices");
-    let listing = String::from_utf8_lossy(&output.stdout);
-    listing
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|event| event["event"] == "device" && event["id"] == device)
-        .and_then(|event| event["platform"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| panic!("`flui devices` lists no device {device:?}:\n{listing}"))
-}
-
 /// The counter project `name` generated against this checkout, with the workspace's
 /// lockfile so it builds offline.
-fn counter_project(workdir: &Path, name: &str) -> PathBuf {
+pub(crate) fn counter_project(workdir: &Path, name: &str) -> PathBuf {
     let repo_root = repo_root();
     let status = flui()
         .current_dir(&repo_root)
@@ -93,69 +70,11 @@ fn counter_project(workdir: &Path, name: &str) -> PathBuf {
     project
 }
 
-/// `flui mcp` in `project`, one JSON-RPC request and its reply at a time.
-struct Mcp {
-    child: Child,
-    stdin: std::process::ChildStdin,
-    replies: std::io::Lines<BufReader<std::process::ChildStdout>>,
-    next_id: u64,
-}
-
 impl Mcp {
-    /// `flui mcp` in `project`, finding the session file in `target_dir`
-    /// when the app builds into one of its own.
-    fn start(project: &Path, target_dir: Option<&Path>) -> Self {
-        let mut command = flui();
-        command
-            .current_dir(project)
-            .env_remove("FLUI_AGENT_ENDPOINT")
-            .env_remove("FLUI_AGENT_TOKEN");
-        if let Some(dir) = target_dir {
-            command.env("CARGO_TARGET_DIR", dir);
-        }
-        let mut child = command
-            .arg("mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("start flui mcp");
-        let stdin = child.stdin.take().expect("BUG: stdin is piped");
-        let replies = BufReader::new(child.stdout.take().expect("BUG: stdout is piped")).lines();
-        Self {
-            child,
-            stdin,
-            replies,
-            next_id: 1,
-        }
-    }
-
-    /// The text of the tool's result, or the error it reported.
-    fn call(&mut self, name: &str, arguments: Value) -> Result<String, String> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let request = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
-                              "params": { "name": name, "arguments": arguments } });
-        writeln!(self.stdin, "{request}").expect("write to flui mcp");
-        let line = self
-            .replies
-            .next()
-            .expect("flui mcp replied")
-            .expect("read from flui mcp");
-        let reply: Value = serde_json::from_str(&line).expect("flui mcp replies in JSON");
-        let text = reply["result"]["content"][0]["text"]
-            .as_str()
-            .map_or_else(|| reply.to_string(), str::to_owned);
-        if reply["result"]["isError"] == false {
-            Ok(text)
-        } else {
-            Err(text)
-        }
-    }
-
     /// The window's semantics tree, retried until `found` picks something
     /// out of it or [`SETTLE`] passes, failing at once when `flui run`
     /// reports the app ended.
-    fn read_until<T>(
+    pub(crate) fn read_until<T>(
         &mut self,
         run: &mpsc::Receiver<Value>,
         what: &str,
@@ -164,13 +83,12 @@ impl Mcp {
         let deadline = Instant::now() + SETTLE;
         loop {
             assert_running(run, what);
-            let last = match self.call("flui_read", json!({})) {
-                Ok(text) => {
-                    let tree: Value = serde_json::from_str(&text).expect("the tree is JSON");
+            let last = match self.tree() {
+                Ok(tree) => {
                     if let Some(found) = found(&tree) {
                         return found;
                     }
-                    text
+                    tree
                 }
                 Err(error) => error,
             };
@@ -180,13 +98,6 @@ impl Mcp {
             );
             std::thread::sleep(Duration::from_millis(500));
         }
-    }
-}
-
-impl Drop for Mcp {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -217,7 +128,7 @@ impl Drop for Recorder {
 /// the whole tree: Ctrl-C first, so `flui run` stops the app the way a
 /// developer's Ctrl-C does (an Android session force-stops its package),
 /// then a kill of whatever is left.
-struct Session {
+pub(crate) struct Session {
     child: Child,
 }
 
@@ -272,12 +183,24 @@ impl Drop for Session {
 }
 
 /// Fails the scenario if `flui run` reported, since the last look, that the
-/// app ended or the run failed: waiting longer for `what` cannot help.
+/// app ended, panicked, drew what its GPU refuses or never ran: waiting longer
+/// for `what` cannot help. A panic at an entry of the operating system is
+/// contained and the app goes on, and so it does without a pipeline its GPU
+/// refused, so its log is the one place that shows either.
 fn assert_running(run: &mpsc::Receiver<Value>, what: &str) {
     while let Ok(event) = run.try_recv() {
         if matches!(event["event"].as_str(), Some("run.app.exit" | "error")) {
             panic!("the app ended before the {what}: {event}");
         }
+        let line = event["line"].as_str().unwrap_or_default();
+        assert!(
+            !(event["event"] == "run.app.log" && line.contains(" panicked at ")),
+            "the app panicked before the {what}: {line}"
+        );
+        assert!(
+            !(event["event"] == "run.app.log" && line.contains("wgpu uncaptured error")),
+            "the GPU refused a call of the app before the {what}: {line}"
+        );
         // A failed build leaves `flui run` watching for an edit no scenario makes.
         assert!(
             !(event["event"] == "run.build.done" && event["ok"] == false),
@@ -286,35 +209,28 @@ fn assert_running(run: &mpsc::Receiver<Value>, what: &str) {
     }
 }
 
-/// Every node of `tree`, depth first.
-fn nodes(tree: &Value) -> Vec<&Value> {
-    fn walk<'a>(node: &'a Value, into: &mut Vec<&'a Value>) {
-        into.push(node);
-        for child in node["children"].as_array().into_iter().flatten() {
-            walk(child, into);
-        }
-    }
-    let mut all = Vec::new();
-    for root in tree["roots"].as_array().into_iter().flatten() {
-        walk(root, &mut all);
-    }
-    all
+/// Every node of `tree`, a node before what is below it.
+pub(crate) fn nodes(tree: &Value) -> &[Value] {
+    tree["nodes"].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// Whether `node` or a node under it is named `name`.
-fn names(node: &Value, name: &str) -> bool {
-    node["name"] == name
-        || node["value"] == name
-        || node["children"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|child| names(child, name))
+/// Whether the first of `nodes`, or a node under it, is named `name`: what is under it follows it,
+/// each deeper than it is.
+fn names(nodes: &[Value], name: &str) -> bool {
+    let Some((first, rest)) = nodes.split_first() else {
+        return false;
+    };
+    let below = rest
+        .iter()
+        .take_while(|node| node["depth"].as_u64() > first["depth"].as_u64());
+    std::iter::once(first)
+        .chain(below)
+        .any(|node| node["name"] == name || node["value"] == name)
 }
 
 /// The count the counter shows: the one node named with a number alone.
-fn count(tree: &Value) -> Option<u64> {
-    nodes(tree).into_iter().find_map(|node| {
+pub(crate) fn count(tree: &Value) -> Option<u64> {
+    nodes(tree).iter().find_map(|node| {
         let label = node["name"].as_str().or(node["value"].as_str())?;
         label.parse::<u64>().ok()
     })
@@ -322,7 +238,7 @@ fn count(tree: &Value) -> Option<u64> {
 
 /// How `flui run` treats the project's edits.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Edits {
+pub(crate) enum Edits {
     /// `--no-hot-reload`: an edit does nothing to the running app.
     Ignored,
     /// The default: each saved edit reloads the app.
@@ -336,7 +252,7 @@ enum Edits {
 /// named with none. The channel comes first, so bound in this order it drops
 /// after the run on every exit and still takes the run's last events while
 /// the run stops (locals drop in reverse order).
-fn launch(
+pub(crate) fn launch(
     project: &Path,
     device: &str,
     edits: Edits,
@@ -396,11 +312,15 @@ fn launch(
 
 /// `flui mcp` in `project`, once the app it runs answers through its agent.
 /// `target_dir` is the one the app was launched to build into, if any.
-fn connect(project: &Path, target_dir: Option<&Path>, run: &mpsc::Receiver<Value>) -> Mcp {
-    let mut mcp = Mcp::start(project, target_dir);
+pub(crate) fn connect(
+    project: &Path,
+    target_dir: Option<&Path>,
+    run: &mpsc::Receiver<Value>,
+) -> Mcp {
+    let mut mcp = Mcp::start(project, target_dir, &["--caps", "control"]);
     // The app builds and starts; it answers once it serves its agent.
     let deadline = Instant::now() + LAUNCH;
-    while let Err(error) = mcp.call("flui_windows", json!({})) {
+    while let Err(error) = mcp.call("window_list", json!({})) {
         assert_running(run, "answer from the app's agent");
         assert!(
             Instant::now() < deadline,
@@ -412,17 +332,16 @@ fn connect(project: &Path, target_dir: Option<&Path>, run: &mpsc::Receiver<Value
 }
 
 /// The handle of the button named `name` that accepts `invoke`.
-fn button(tree: &Value, name: &str) -> Option<String> {
-    nodes(tree)
-        .into_iter()
-        .find(|node| {
-            node["role"] == "button"
-                && node["actions"]
-                    .as_array()
-                    .is_some_and(|actions| actions.iter().any(|action| action == "invoke"))
-                && names(node, name)
-        })
-        .and_then(|node| node["id"].as_str().map(str::to_owned))
+pub(crate) fn button(tree: &Value, name: &str) -> Option<String> {
+    let nodes = nodes(tree);
+    let place = nodes.iter().enumerate().position(|(place, node)| {
+        node["role"] == "button"
+            && node["actions"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|action| action == "invoke"))
+            && names(&nodes[place..], name)
+    })?;
+    nodes[place]["id"].as_str().map(str::to_owned)
 }
 
 #[test]
@@ -434,30 +353,11 @@ fn an_agent_presses_the_counter_on_a_live_device() {
         );
         return;
     };
-    let platform = platform_of(&device);
-    let known_gap = KNOWN_GAPS
-        .iter()
-        .find(|(on, _)| *on == platform)
-        .map(|&(_, gap)| gap);
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), "flui_live_agent");
 
     // Dropped last, after `mcp`: on every exit, a failed assertion included.
     let (received, _run, started) = launch(&project, &device, Edits::Ignored, &[]);
-
-    if let Some(gap) = known_gap {
-        match started {
-            Err(message) if message.contains(&format!("docs/gaps.md#{gap}")) => {
-                eprintln!("expected failure: docs/gaps.md#{gap} is open on {platform}");
-                return;
-            }
-            Err(message) => panic!("the scenario failed as {message}, expected docs/gaps.md#{gap}"),
-            Ok(_) => panic!(
-                "docs/gaps.md#{gap} is closed on {platform}: remove it from KNOWN_GAPS and \
-                 update the entry"
-            ),
-        }
-    }
     started.unwrap_or_else(|message| panic!("{message}"));
 
     let mut mcp = connect(&project, None, &received);
@@ -465,8 +365,8 @@ fn an_agent_presses_the_counter_on_a_live_device() {
         (count(tree) == Some(0)).then(|| button(tree, "Increment"))?
     });
     mcp.call(
-        "flui_act",
-        json!({ "element": increment, "action": "invoke" }),
+        "element_perform_action",
+        json!({ "target": { "element": increment }, "action": "invoke" }),
     )
     .unwrap_or_else(|error| panic!("pressing Increment failed: {error}"));
     mcp.read_until(&received, "count of 1", |tree| {
@@ -511,7 +411,7 @@ fn next_reload_after(run: &mpsc::Receiver<Value>, what: &str) -> (Vec<Value>, Va
 /// Whether some node of `tree` is named `label`.
 fn shows(tree: &Value, label: &str) -> bool {
     nodes(tree)
-        .into_iter()
+        .iter()
         .any(|node| node["name"] == label || node["value"] == label)
 }
 
@@ -623,10 +523,7 @@ pub fn padded() -> BoxedView {
 
 /// The width of the node named `Swatch`, in the surface's pixels.
 fn swatch_width(tree: &Value) -> Option<f64> {
-    nodes(tree)
-        .into_iter()
-        .find(|node| node["name"] == "Swatch")?["surface_rect"]["width"]
-        .as_f64()
+    nodes(tree).iter().find(|node| node["name"] == "Swatch")?["surface_rect"]["width"].as_f64()
 }
 
 /// A `flui create` counter keeps its count across two edits on the desktops: each saved edit
@@ -678,8 +575,8 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
         (count(tree) == Some(0)).then(|| button(tree, "Increment"))?
     });
     mcp.call(
-        "flui_act",
-        json!({ "element": increment, "action": "invoke" }),
+        "element_perform_action",
+        json!({ "target": { "element": increment }, "action": "invoke" }),
     )
     .unwrap_or_else(|error| panic!("pressing Increment failed: {error}"));
     mcp.read_until(&received, "count of 1", |tree| {
@@ -974,7 +871,7 @@ fn an_image_reload_is_timed_against_the_static_build() {
         return;
     }
     let workdir = TempDir::new().expect("scaffold workdir");
-    let project = counter_project(workdir.path(), "flui_reload_timing");
+    let project = counter_project(workdir.path(), "reload_timing");
     let mut label = "You have pushed the button this many times:".to_owned();
     // The builds an application's author gets: the CI job's own build settings (no incremental
     // compilation, line tables only) leave the run, and the development profile's incremental
@@ -1065,7 +962,7 @@ fn timed_edits(
 
 /// Whether `FLUI_CLI_LIVE_DEVICE` asks for the desktop scenarios; `test`
 /// says it skips otherwise.
-fn on_the_desktop(test: &str) -> bool {
+pub(crate) fn on_the_desktop(test: &str) -> bool {
     let desktop = std::env::var("FLUI_CLI_LIVE_DEVICE").as_deref() == Ok("desktop");
     if !desktop {
         eprintln!("skipping {test}: set FLUI_CLI_LIVE_DEVICE=desktop to run it on this machine");
@@ -1242,12 +1139,12 @@ fn an_agent_drives_the_acceptance_app_on_the_desktop() {
     }
     let mut app = AcceptanceRun::start("flui_acceptance_drive");
     let mcp = &mut app.mcp;
-    mcp.call("flui_motion", json!({}))
+    mcp.call("clock_set", json!({}))
         .unwrap_or_else(|error| panic!("reading the animation clock failed: {error}"));
     let settings = mcp.locate_button("Settings");
     mcp.call(
-        "flui_act",
-        json!({ "element": settings, "action": "invoke" }),
+        "element_perform_action",
+        json!({ "target": { "element": settings }, "action": "invoke" }),
     )
     .unwrap_or_else(|error| panic!("pressing Settings failed: {error}"));
     // From here on the agent waits for the app instead of reading in a loop.
@@ -1259,8 +1156,11 @@ fn an_agent_drives_the_acceptance_app_on_the_desktop() {
         ] }),
     );
     let back = mcp.locate_button("Back");
-    mcp.call("flui_act", json!({ "element": back, "action": "invoke" }))
-        .unwrap_or_else(|error| panic!("pressing Back failed: {error}"));
+    mcp.call(
+        "element_perform_action",
+        json!({ "target": { "element": back }, "action": "invoke" }),
+    )
+    .unwrap_or_else(|error| panic!("pressing Back failed: {error}"));
     mcp.wait_for(
         "the home page again",
         json!({ "all": [
@@ -1296,8 +1196,8 @@ fn the_acceptance_app_records_its_frame_times() {
     let settings = app.mcp.locate_button("Settings");
     app.measure(&records, "app_settings_open", |mcp| {
         mcp.call(
-            "flui_act",
-            json!({ "element": settings, "action": "invoke" }),
+            "element_perform_action",
+            json!({ "target": { "element": settings }, "action": "invoke" }),
         )
         .unwrap_or_else(|error| panic!("pressing Settings failed: {error}"));
         mcp.wait_for(
@@ -1311,8 +1211,11 @@ fn the_acceptance_app_records_its_frame_times() {
     });
     let back = app.mcp.locate_button("Back");
     app.measure(&records, "app_settings_close", |mcp| {
-        mcp.call("flui_act", json!({ "element": back, "action": "invoke" }))
-            .unwrap_or_else(|error| panic!("pressing Back failed: {error}"));
+        mcp.call(
+            "element_perform_action",
+            json!({ "target": { "element": back }, "action": "invoke" }),
+        )
+        .unwrap_or_else(|error| panic!("pressing Back failed: {error}"));
         mcp.wait_for(
             "the home page again",
             json!({ "all": [
@@ -1358,39 +1261,39 @@ fn button_named(name: &str) -> Value {
 
 impl Mcp {
     /// The element reference of the one button named `name`, found with
-    /// `flui_locate`.
+    /// `element_locate`.
     fn locate_button(&mut self, name: &str) -> String {
-        let text = self
+        let found = self
             .call(
-                "flui_locate",
+                "element_locate",
                 json!({ "locator": button_named(name), "max_matches": 2 }),
             )
             .unwrap_or_else(|error| panic!("locating the {name} button failed: {error}"));
-        let found: Value = serde_json::from_str(&text).expect("the matches are JSON");
-        let matches = found["matches"]
-            .as_array()
-            .expect("the reply lists matches");
-        assert_eq!(matches.len(), 1, "one {name} button: {text}");
-        matches[0]["element"]
-            .as_str()
-            .unwrap_or_else(|| panic!("the match names its element: {text}"))
+        let lines = found.as_str().expect("the matches are read as lines");
+        assert_eq!(lines.lines().count(), 1, "one {name} button: {lines}");
+        lines
+            .split_once("[ref=")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .unwrap_or_else(|| panic!("the line names its element: {lines}"))
+            .0
             .to_owned()
     }
 
-    /// Holds out with `flui_wait` until `condition` holds, for at most
+    /// Holds out with `wait_until` until `condition` holds, for at most
     /// [`SETTLE`]; an unsatisfied wait fails with what the app last saw.
     fn wait_for(&mut self, what: &str, condition: Value) {
         let timeout_ms = u64::try_from(SETTLE.as_millis()).expect("BUG: SETTLE fits in u64 ms");
-        let text = self
+        let outcome = self
             .call(
-                "flui_wait",
+                "wait_until",
                 json!({ "condition": condition, "timeout_ms": timeout_ms }),
             )
             .unwrap_or_else(|error| panic!("waiting for {what} failed: {error}"));
-        let outcome: Value = serde_json::from_str(&text).expect("the outcome is JSON");
-        assert_eq!(
-            outcome["end"], "satisfied",
-            "no {what} within {SETTLE:?}: {text}"
+        let said = outcome.as_str().expect("a wait's answer is read as lines");
+        let end = said.lines().next().map(serde_json::from_str::<Value>);
+        assert!(
+            matches!(&end, Some(Ok(end)) if end["end"] == "satisfied"),
+            "no {what} within {SETTLE:?}: {said}"
         );
     }
 }

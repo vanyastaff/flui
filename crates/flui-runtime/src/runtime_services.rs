@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use flui_foundation::generation::Generation;
 use flui_foundation::{PresentationAddress, PresentationId, UiRuntimeId};
+use flui_layer::TrackTicks;
 use flui_painting::{FontCollection, TextContext};
 use flui_platform::transfer::data::{DragTransport, NullDragTransport};
 use flui_platform::transfer::drag::ProcessNonce;
@@ -26,6 +27,7 @@ use flui_view::CloseReason;
 /// what a host may lack.
 pub struct RuntimeHostServices<'a> {
     pub(crate) wake: Arc<dyn Fn() + Send + Sync>,
+    pub(crate) owner_turn: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) needs_redraw: Arc<AtomicBool>,
     pub(crate) capabilities: crate::capability::CapabilityRegistry,
     pub(crate) fonts: &'a FontCollection,
@@ -37,6 +39,8 @@ pub struct RuntimeHostServices<'a> {
     pub(crate) close_vetoes: Vec<CloseReason>,
     pub(crate) composes_host_half: bool,
     pub(crate) floor_owed: Option<Rc<dyn Fn(PresentationAddress) -> bool>>,
+    pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
+    pub(crate) track_ticks: Option<TrackTicksSource>,
 }
 
 impl fmt::Debug for RuntimeHostServices<'_> {
@@ -71,6 +75,7 @@ impl<'a> RuntimeHostServices<'a> {
     ) -> Self {
         Self {
             wake,
+            owner_turn: None,
             needs_redraw,
             capabilities: crate::capability::CapabilityRegistry::empty(),
             fonts,
@@ -82,7 +87,23 @@ impl<'a> RuntimeHostServices<'a> {
             close_vetoes: Vec::new(),
             composes_host_half: false,
             floor_owed: None,
+            window_snapshot: None,
+            track_ticks: None,
         }
+    }
+
+    /// How any thread asks the host for a turn of the owner that carries no
+    /// frame. A window system gives a window nobody sees no frame, so while the
+    /// runtime runs none its wake asks for this turn too, and the host answers
+    /// it with
+    /// [`RuntimeOperation::Background`](crate::owner::RuntimeOperation::Background)
+    /// (ADR-0507). The runtime also asks for it whenever its frames go off or
+    /// come back. Without it only the frame `wake` asks for is asked for: a
+    /// host whose test pumps the runtime itself.
+    #[must_use]
+    pub fn with_owner_turn(mut self, owner_turn: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.owner_turn = Some(owner_turn);
+        self
     }
 
     /// The providers every presentation of the UI runtime acquires platform
@@ -163,6 +184,35 @@ impl<'a> RuntimeHostServices<'a> {
         self
     }
 
+    /// Installs the host's count of the ticks the raster side drew a window's motion tracks at,
+    /// by its presentation's address, for `perf.stop` ([`TrackTicks`]). It is read as a span
+    /// begins and as it ends, on the owner thread. Without it a report has no
+    /// ticks.
+    #[must_use]
+    pub fn with_track_ticks(
+        mut self,
+        ticks: impl Fn(PresentationAddress) -> Option<TrackTicks> + 'static,
+    ) -> Self {
+        self.track_ticks = Some(Rc::new(ticks));
+        self
+    }
+
+    /// Installs the host's live window snapshot handler for `window.screenshot`
+    /// (ADR-0472 §4). Without it (for example on the headless host),
+    /// `window.screenshot` answers `not_supported`.
+    #[must_use]
+    pub fn with_window_snapshot(
+        mut self,
+        handler: impl Fn(
+            PresentationAddress,
+            Option<flui_foundation::geometry::DeviceRect>,
+            crate::snapshot::WindowSnapshotCallback,
+        ) + 'static,
+    ) -> Self {
+        self.window_snapshot = Some(Rc::new(handler));
+        self
+    }
+
     /// Seed this runtime from the same host's latest accepted observation.
     /// First root construction observes this revision; queued older revisions
     /// cannot replace it after the runtime is installed.
@@ -187,8 +237,11 @@ pub(crate) struct RuntimeServices {
     pub(crate) owner_frame: OwnerFrame,
     pub(crate) scheduler: UpdateScheduler,
     /// The platform wake the UI runtime's scheduler, presentations and command
-    /// sender fire.
+    /// sender fire: the host's own, and its owner turn while no frame runs
+    /// ([`wake_with_turn`]).
     pub(crate) wake: Arc<dyn Fn() + Send + Sync>,
+    /// The host's owner turn ([`RuntimeHostServices::with_owner_turn`]).
+    pub(crate) owner_turn: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The host's redraw flag, which `wake` also sets.
     pub(crate) needs_redraw: Arc<AtomicBool>,
     /// The providers every presentation of this UI runtime acquires platform
@@ -212,7 +265,14 @@ pub(crate) struct RuntimeServices {
     pub(crate) composes_host_half: bool,
     /// Which in-flight floors the host owes ([`RuntimeHostServices::with_floor_owed`]).
     pub(crate) floor_owed: Option<Rc<dyn Fn(PresentationAddress) -> bool>>,
+    /// Live window snapshot handler ([`RuntimeHostServices::with_window_snapshot`]).
+    pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
+    /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
+    pub(crate) track_ticks: Option<TrackTicksSource>,
 }
+
+/// The count [`RuntimeHostServices::with_track_ticks`] installs.
+pub(crate) type TrackTicksSource = Rc<dyn Fn(PresentationAddress) -> Option<TrackTicks>>;
 
 impl RuntimeServices {
     /// Builds a brand-new `UpdateScheduler` for a UI runtime about to be
@@ -225,6 +285,7 @@ impl RuntimeServices {
     pub(crate) fn construct(host: RuntimeHostServices<'_>) -> Self {
         let RuntimeHostServices {
             wake,
+            owner_turn,
             needs_redraw,
             capabilities,
             fonts,
@@ -236,17 +297,24 @@ impl RuntimeServices {
             close_vetoes,
             composes_host_half,
             floor_owed,
+            window_snapshot,
+            track_ticks,
         } = host;
-        let close = CloseServices::new(flush_registry, &close_vetoes, Arc::clone(&wake));
         // Frame times come from `clock`, so the scheduler measures frames on it.
         let scheduler = flui_scheduler::SchedulerBuilder::new()
             .clock(clock.clone())
             .build();
+        let wake = match &owner_turn {
+            Some(owner_turn) => wake_with_turn(wake, Arc::clone(owner_turn), &scheduler),
+            None => wake,
+        };
+        let close = CloseServices::new(flush_registry, &close_vetoes, Arc::clone(&wake));
         Self {
             owner_frame: OwnerFrame::try_new(&scheduler)
                 .expect("BUG: a fresh scheduler has no owner frame"),
             scheduler,
             wake,
+            owner_turn,
             needs_redraw,
             capabilities,
             clock,
@@ -257,8 +325,30 @@ impl RuntimeServices {
             close,
             composes_host_half,
             floor_owed,
+            window_snapshot,
+            track_ticks,
         }
     }
+}
+
+/// The wake of a UI runtime whose host gives its owner turns: the frame `wake`
+/// asks for and, while `scheduler`'s frames do not run, a turn of the owner,
+/// since the window system may hold that frame until the window is seen again.
+///
+/// The work a wake is for was queued before it, so it asks after `wake` and
+/// reads the frames last ([`FrameWaker::frames_run`](flui_scheduler::FrameWaker::frames_run)).
+fn wake_with_turn(
+    wake: Arc<dyn Fn() + Send + Sync>,
+    owner_turn: Arc<dyn Fn() + Send + Sync>,
+    scheduler: &UpdateScheduler,
+) -> Arc<dyn Fn() + Send + Sync> {
+    let frames = scheduler.frame_waker();
+    Arc::new(move || {
+        wake();
+        if !frames.frames_run() {
+            owner_turn();
+        }
+    })
 }
 
 /// Monotonic incarnation counter: every successfully constructed UI runtime gets

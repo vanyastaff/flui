@@ -16,6 +16,7 @@ mod focus_ring;
 mod focus_traversal_group;
 mod gesture_alternatives;
 mod gesture_detector;
+pub(crate) mod hidden_scope;
 mod hit_slop;
 mod listener;
 mod metadata;
@@ -23,7 +24,9 @@ mod mouse_region;
 #[doc(hidden)]
 pub mod node;
 mod offstage;
+mod operation;
 mod pan_claim_region;
+mod press;
 mod raw_button;
 pub(crate) mod raw_gesture_detector;
 pub(crate) mod recognizer_attachment;
@@ -41,7 +44,7 @@ pub use actions::{
     BackIntent, ButtonActivateIntent, CallbackAction, CopySelectionTextIntent,
     DirectionalFocusAction, DirectionalFocusIntent, DismissIntent, Intent, NextFocusAction,
     NextFocusIntent, PasteTextIntent, PreviousFocusAction, PreviousFocusIntent,
-    SelectAllTextIntent, ShowContextMenuIntent,
+    SelectAllTextIntent, ShowContextMenuIntent, TextHistoryIntent,
 };
 pub use animated_cross_fade::{AnimatedCrossFade, AnimatedCrossFadeState, CrossFadeState};
 pub use companion::{CompanionGap, CompanionLink, CompanionRegistration};
@@ -50,6 +53,7 @@ pub use draggable::{DragAnchor, DragCommands, Draggable, DraggableState};
 pub use drop_target::{DropCommands, DropHover, DropTarget, DropTargetState};
 pub use first_click::FirstClick;
 pub use focus::{ExcludeFocus, Focus, FocusChangeHandler, FocusScope, FocusScopeState, FocusState};
+pub(crate) use focus_host::focus_as_asked;
 pub use focus_ring::{DefaultFocusRingStyle, FocusRing};
 pub use focus_traversal_group::{FocusTraversalGroup, FocusTraversalGroupState};
 pub use gesture_alternatives::{
@@ -67,6 +71,7 @@ pub use metadata::Metadata;
 pub use mouse_region::MouseRegion;
 pub use offstage::Offstage;
 pub use pan_claim_region::PanClaimRegion;
+pub use press::{BoundPress, Press};
 pub use raw_button::RawButton;
 pub use raw_gesture_detector::{
     ContactAdmission, GestureRecognizerFactory, RawGestureDetector, RawGestureDetectorState,

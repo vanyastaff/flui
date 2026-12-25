@@ -207,19 +207,6 @@ impl BoxConstraints {
         }
     }
 
-    /// Checks if constraints are already rounded for caching.
-    ///
-    /// More efficient than comparing with `round_for_cache()` as it checks
-    /// each field individually.
-    #[inline]
-    #[must_use]
-    pub fn is_rounded_for_cache(&self) -> bool {
-        is_pixels_normalized(self.min_width)
-            && is_pixels_normalized(self.max_width)
-            && is_pixels_normalized(self.min_height)
-            && is_pixels_normalized(self.max_height)
-    }
-
     // ============================================================================
     // CONSTRAINT QUERIES
     // ============================================================================
@@ -746,16 +733,6 @@ fn round_pixels_to_hundredths(value: f64) -> f64 {
         (value * 100.0).round() / 100.0
     } else {
         value
-    }
-}
-
-/// Checks if a logical length is already normalized.
-#[inline]
-fn is_pixels_normalized(value: f64) -> bool {
-    if value.is_finite() {
-        value == round_pixels_to_hundredths(value)
-    } else {
-        true
     }
 }
 

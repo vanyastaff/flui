@@ -460,14 +460,17 @@ impl_render_view!(Table, site = site);
 pub struct TableCell {
     vertical_alignment: TableCellVerticalAlignment,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl TableCell {
     /// Wraps `child`, overriding its vertical alignment to `vertical_alignment`.
+    #[track_caller]
     pub fn new(vertical_alignment: TableCellVerticalAlignment, child: impl IntoView) -> Self {
         Self {
             vertical_alignment,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -504,4 +507,4 @@ impl ParentDataView for TableCell {
     }
 }
 
-impl_parent_data_view!(TableCell);
+impl_parent_data_view!(TableCell, site = site);

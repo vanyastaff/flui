@@ -21,8 +21,8 @@ fn line(width: f64) -> BorderSide {
 }
 
 /// The two colors a gradient runs between.
-fn ramp() -> Vec<Color> {
-    vec![swatch::SUBJECT, swatch::OTHER]
+fn ramp() -> [Color; 2] {
+    [swatch::SUBJECT, swatch::OTHER]
 }
 
 /// `decoration` on a box 96 by 64, with room around it for a shadow.
@@ -72,8 +72,8 @@ const GRADIENTS: [(&str, Decoration); 3] = [
     ("Gradient::Linear(horizontal)", || {
         BoxDecoration::with_gradient(Gradient::Linear(LinearGradient::horizontal(ramp())))
     }),
-    ("Gradient::Radial(circular)", || {
-        BoxDecoration::with_gradient(Gradient::Radial(RadialGradient::circular(ramp())))
+    ("Gradient::Radial(centered)", || {
+        BoxDecoration::with_gradient(Gradient::Radial(RadialGradient::centered(0.5, ramp())))
     }),
     ("Gradient::Sweep(centered)", || {
         BoxDecoration::with_gradient(Gradient::Sweep(SweepGradient::centered(ramp())))

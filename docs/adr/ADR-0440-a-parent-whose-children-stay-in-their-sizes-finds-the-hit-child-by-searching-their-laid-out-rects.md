@@ -1,6 +1,8 @@
 # ADR-0440: A parent whose children stay in their sizes finds the hit child by searching their laid-out rects
 
 - **Status:** Implemented (2026-12-12)
+- **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
+  for the form of the declaration only (an associated constant)
 - **Date:** 2026-12-12
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (the placement stamp a
   lent rect is read under), [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md)
@@ -91,13 +93,14 @@ tests every child from the last. Both paths enter children through
 `compute_child_offsets` clamps the free space, so alignment only adds space between children, and
 negative spacing overlaps them. With negative spacing it scans as before. `RenderListBody` calls §4
 along its main axis, placing reversed directions forward from zero so offsets stay non-decreasing.
-`RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`,
-`RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`,
-`RenderParagraph`, `RenderRepaintBoundary` and `RenderOpacity` declare §1: each one's `hit_test`
-misses outside its size before anything else (`ColoredBox`, `SizedBox` and `ConstrainedBox` through
-the default `hit_test`), and none has a hit-test transform or an expanded hit area. `RenderWrap`,
-`RenderGrid`, `RenderTable` and the slivers do not search yet; each is a follow-up that needs its
-own ordering argument.
+Every box of `flui-objects` whose `hit_test` misses outside its size before anything else, and that
+has no hit-test transform and no expanded hit area, declares §1; the shared single-child `hit_test`
+(`forward_single_child_box_hit_test!`) declares it with the body that keeps it. The few that are hit
+outside their size are a list in the test
+`flex_hit::each_box_says_whether_it_is_hit_outside_its_size`, which walks the catalog of all render
+objects, so a new box is on one side or the other.
+`RenderWrap`, `RenderGrid` and `RenderTable` search by intervals of their own; the slivers do not
+search yet.
 
 ### Consequences
 

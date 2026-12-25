@@ -7,7 +7,7 @@ use std::sync::Arc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_painting::typography::{
-    FontFeature, FontVariation, OpenTypeTag, TextPosition, TextSpan, TextStyle,
+    FontFeature, FontVariation, OpenTypeTag, TextOverflow, TextPosition, TextSpan, TextStyle,
 };
 use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
 
@@ -76,12 +76,10 @@ fn feature_probe(features: Vec<FontFeature>) {
         .register_font(include_bytes!("../assets/fonts/probe-arabic-ligature.ttf"))
         .expect("the generated Arabic face loads");
     let text = "\u{0627}\u{0644}\u{0627}\u{0633}\u{0645}";
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Arabic".into()),
-        font_size: Some(32.0),
-        font_features: features.into(),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Arabic")
+        .with_font_size(32.0)
+        .with_font_features(features);
     let painter = styled_probe(&fonts, text, style);
     let paragraph = painted_style_paragraph(&painter);
     let glyphs: Vec<_> = paragraph
@@ -133,12 +131,10 @@ fn weighted_variation_coords(
     let painter = styled_probe(
         &fonts,
         "AA",
-        TextStyle {
-            font_family: Some("FLUI Probe Variable".into()),
-            font_weight: weight,
-            font_variations: variations.into(),
-            ..TextStyle::default()
-        },
+        TextStyle::new()
+            .with_font_family("FLUI Probe Variable")
+            .with_font_weight(weight)
+            .with_font_variations(variations),
     );
     let paragraph = painted_style_paragraph(&painter);
     assert_eq!(paragraph.size(), painter.size());
@@ -311,12 +307,14 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
             line_height: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: TextOverflow::Visible,
+            max_height: None,
         })
         .expect("valid fixture shapes");
     assert_eq!(
         inherited
-            .to_shaped(None)
+            .to_shaped()
             .runs()
             .next()
             .expect("default-style run")
@@ -324,31 +322,27 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
         variation_coords(vec![FontVariation::new(OpenTypeTag::new(*b"wght"), 337.0)]),
         "a color-only span resolves the default authored axis before adjustment"
     );
-    let ellipsis_style = TextStyle::default()
+    let regular = TextStyle::default()
         .with_font_family("FLUI Probe Variable")
         .with_font_weight(FontWeight::W400);
     let mut truncated = TextPainter::new()
-        .with_text(TextSpan::styled("AA\nAA", ellipsis_style.clone()))
+        .with_text(TextSpan::styled("AA\nAA", regular.clone()))
         .with_text_direction(TextDirection::Ltr)
-        .with_max_lines(Some(1))
-        .with_ellipsis(Some("A".to_owned()));
+        .with_max_lines(Some(1));
     truncated.set_font_weight_adjustment(237);
     let mut reference = TextPainter::new()
         .with_text(TextSpan::styled(
             "AA\nAA",
-            ellipsis_style
-                .with_font_variation(FontVariation::new(OpenTypeTag::new(*b"wght"), 637.0)),
+            regular.with_font_variation(FontVariation::new(OpenTypeTag::new(*b"wght"), 637.0)),
         ))
         .with_text_direction(TextDirection::Ltr)
-        .with_max_lines(Some(1))
-        .with_ellipsis(Some("A".to_owned()));
+        .with_max_lines(Some(1));
     truncated
         .layout(&mut TextContext::new(&fonts), 0.0, 100.0)
         .expect("valid fixture lays out");
     reference
         .layout(&mut TextContext::new(&fonts), 0.0, 100.0)
         .expect("valid fixture lays out");
-    assert_eq!(painted_style_paragraph(&truncated).text(), "AAA");
     assert_eq!(coords(&truncated), coords(&reference));
     assert_eq!(truncated.size(), reference.size());
     let boxes = |painter: &TextPainter| {
@@ -396,12 +390,10 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
         let mut painter = styled_probe(
             &fonts,
             "AA",
-            TextStyle {
-                font_family: Some("FLUI Probe Variable".into()),
-                font_weight: Some(weight),
-                font_variations: axes.into(),
-                ..TextStyle::default()
-            },
+            TextStyle::new()
+                .with_font_family("FLUI Probe Variable")
+                .with_font_weight(weight)
+                .with_font_variations(axes),
         );
         let authored = coords(&painter);
         let mut resolved = variation_coords(vec![FontVariation::new(
@@ -594,95 +586,6 @@ pub(crate) fn a_truncated_layout_caches_the_authored_intrinsic_widths() {
         "laid out at {min} under one line, the cached widths are {cached:?}, not ({min}, {max})"
     );
 }
-/// When the ellipsis is wider than the text's narrowest run, skipping
-/// truncation must not under-report min intrinsic below the ellipsis
-/// (Codex review on #1089).
-pub(crate) fn wide_ellipsis_floors_min_intrinsic_width() {
-    let ellipsis = "………";
-    let text_only = TextPainter::new()
-        .with_text(TextSpan::new("i i"))
-        .with_text_direction(TextDirection::Ltr);
-    let ellipsis_only = TextPainter::new()
-        .with_text(TextSpan::new(ellipsis))
-        .with_text_direction(TextDirection::Ltr);
-    let truncated = TextPainter::new()
-        .with_text(TextSpan::new("i i"))
-        .with_text_direction(TextDirection::Ltr)
-        .with_max_lines(Some(1))
-        .with_ellipsis(Some(ellipsis.to_string()));
-
-    let text_min = text_only
-        .min_intrinsic_width(&mut text_ctx())
-        .expect("valid fixture measures");
-    let ellipsis_width = ellipsis_only
-        .max_intrinsic_width(&mut text_ctx())
-        .expect("valid fixture measures");
-    let floored = truncated
-        .min_intrinsic_width(&mut text_ctx())
-        .expect("valid fixture measures");
-
-    assert!(
-        ellipsis_width > text_min + 0.01,
-        "precondition: ellipsis {ellipsis_width} must exceed text min {text_min}"
-    );
-    assert!(
-        floored + 0.01 >= ellipsis_width,
-        "min intrinsic {floored} must not under-report below ellipsis {ellipsis_width}"
-    );
-
-    // Cached path after layout must keep the same floor.
-    let mut laid_out = TextPainter::new()
-        .with_text(TextSpan::new("i i"))
-        .with_text_direction(TextDirection::Ltr)
-        .with_max_lines(Some(1))
-        .with_ellipsis(Some(ellipsis.to_string()));
-    laid_out
-        .layout(&mut text_ctx(), 0.0, 200.0)
-        .expect("valid fixture lays out");
-    assert!(
-        (laid_out
-            .min_intrinsic_width(&mut text_ctx())
-            .expect("valid fixture measures")
-            - floored)
-            .abs()
-            < 0.01,
-        "cached min must keep the ellipsis floor"
-    );
-}
-
-/// The ellipsis floor is shaped in the style truncation paints the ellipsis
-/// in, the first run's, not the root's: a 10 px empty root holding a 100 px
-/// `"i i"` under one line lays out, at its own min intrinsic width, no wider
-/// than that width. Fails if the floor is shaped in the root's 10 px, which
-/// leaves a 100 px ellipsis-only line overflowing it.
-pub(crate) fn a_rich_span_ellipsis_floors_min_intrinsic_width() {
-    use flui_painting::typography::TextStyle;
-
-    let size = |size: f64| TextStyle {
-        font_size: Some(size),
-        ..TextStyle::default()
-    };
-    let mut painter = TextPainter::new()
-        .with_text(
-            TextSpan::styled("", size(10.0)).with_child(TextSpan::styled("i i", size(100.0))),
-        )
-        .with_text_direction(TextDirection::Ltr)
-        .with_max_lines(Some(1))
-        .with_ellipsis(Some("…".to_owned()));
-
-    let min = painter
-        .min_intrinsic_width(&mut text_ctx())
-        .expect("valid fixture measures");
-    painter
-        .layout(&mut text_ctx(), 0.0, min)
-        .expect("valid fixture lays out");
-    let painted = painter.width();
-    assert!(
-        painted <= min + 0.01,
-        "laid out at its min intrinsic width {min}, the paragraph is {painted} wide"
-    );
-}
-
 /// An empty paragraph measures the line box and baseline a line of text in
 /// the same style measures, so an empty `Text` in a baseline-aligned row
 /// sits on its neighbours' baseline (painting mapping decision 15). Every
@@ -699,31 +602,18 @@ pub(crate) fn an_empty_paragraph_measures_a_line_of_its_style() {
     fonts
         .register_font(PROBE_MONO)
         .expect("the probe face loads");
-    let probe = |size: f64| TextStyle {
-        font_family: Some("FLUI Probe Mono".into()),
-        font_weight: Some(FontWeight::W100),
-        font_size: Some(size),
-        ..TextStyle::default()
+    let probe = |size: f64| {
+        TextStyle::new()
+            .with_font_family("FLUI Probe Mono")
+            .with_font_weight(FontWeight::W100)
+            .with_font_size(size)
     };
     let rows = [
-        TextStyle {
-            font_size: Some(14.0),
-            ..TextStyle::default()
-        },
-        TextStyle {
-            font_size: Some(32.0),
-            ..TextStyle::default()
-        },
-        TextStyle {
-            font_size: Some(14.0),
-            height: Some(2.0),
-            ..TextStyle::default()
-        },
+        TextStyle::new().with_font_size(14.0),
+        TextStyle::new().with_font_size(32.0),
+        TextStyle::new().with_font_size(14.0).with_height(2.0),
         probe(20.0),
-        TextStyle {
-            height: Some(2.0),
-            ..probe(20.0)
-        },
+        probe(20.0).with_height(2.0),
     ];
     let mut failures = Vec::new();
     for style in rows {
@@ -772,12 +662,10 @@ pub(crate) mod parley_measurement {
     /// four em where it is registered; elsewhere the family falls back to
     /// Roboto, whose `A` is narrower.
     fn probe_style() -> TextStyle {
-        TextStyle {
-            font_family: Some("FLUI Probe Mono".into()),
-            font_weight: Some(FontWeight::W100),
-            font_size: Some(SIZE),
-            ..TextStyle::default()
-        }
+        TextStyle::new()
+            .with_font_family("FLUI Probe Mono")
+            .with_font_weight(FontWeight::W100)
+            .with_font_size(SIZE)
     }
 
     fn probe_painter() -> TextPainter {
@@ -839,7 +727,9 @@ pub(crate) mod parley_measurement {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("valid fixture shapes")
             .metrics();
@@ -870,11 +760,9 @@ pub(crate) mod parley_measurement {
             ("AAAA".to_owned(), Some(probe_style())),
             ("AA".to_owned(), Some(probe_style())),
         ];
-        let unused_root = TextStyle {
-            font_family: Some("FLUI Absent Serif".into()),
-            font_size: Some(SIZE * 3.0),
-            ..TextStyle::default()
-        };
+        let unused_root = TextStyle::new()
+            .with_font_family("FLUI Absent Serif")
+            .with_font_size(SIZE * 3.0);
         for (root, label) in [
             (None, "no root style"),
             (Some(&unused_root), "a root no span uses"),
@@ -896,7 +784,9 @@ pub(crate) mod parley_measurement {
                     line_height: None,
                     direction: TextDirection::Ltr,
                     max_lines: None,
-                    ellipsis: None,
+                    wrap: true,
+                    overflow: flui_painting::typography::TextOverflow::Visible,
+                    max_height: None,
                 })
                 .expect("valid fixture shapes")
                 .metrics();
@@ -1001,56 +891,20 @@ pub(crate) mod parley_measurement {
     }
 }
 
-/// A painter holds room for one layout: an invalidation keeps the dropped
-/// layout's buffers in the same slot, so a render object, which holds a
-/// painter for every paragraph of a tree, pays for one layout per paragraph.
+/// A painter holds its shaping, and the buffers of one an invalidation dropped, behind one
+/// pointer: a render object, which holds a painter for every paragraph of a tree, pays for
+/// its layout once it is laid out.
 #[test]
-fn a_painter_holds_room_for_one_layout() {
+fn a_painter_holds_its_shaping_behind_a_pointer() {
     let size = std::mem::size_of::<TextPainter>();
-    assert!(size <= 1024, "a TextPainter takes {size} bytes");
+    assert!(size <= 384, "a TextPainter takes {size} bytes");
 }
 
-/// A painter whose text changes reshapes into the buffers of the layout it
-/// dropped: its relayout allocates less than its first layout of text of the
-/// same shape, each in a context that holds no buffers of its own.
-#[test]
-fn a_relayout_reshapes_into_the_layout_it_dropped() {
-    use flui_foundation::testing::heap::HeapCounts;
-
-    let fonts = FontCollection::new();
-    let lay_out = |painter: &mut TextPainter| {
-        painter
-            .layout(&mut TextContext::new(&fonts), 0.0, 400.0)
-            .expect("valid fixture lays out");
-    };
-    // The first shaping on a collection loads its fonts; neither measured
-    // layout pays for that.
-    let mut warm = TextPainter::new()
-        .with_text(TextSpan::new("warm"))
-        .with_text_direction(TextDirection::Ltr);
-    lay_out(&mut warm);
-
-    let mut painter = TextPainter::new()
-        .with_text(TextSpan::new("aaaa bbbb cccc"))
-        .with_text_direction(TextDirection::Ltr);
-    let (first, ()) = HeapCounts::during(|| lay_out(&mut painter));
-    painter.set_text(Some(TextSpan::new("dddd eeee ffff").into()));
-    painter.mark_needs_layout();
-    let (relayout, ()) = HeapCounts::during(|| lay_out(&mut painter));
-    assert!(
-        relayout.allocations < first.allocations,
-        "the relayout allocates {} times, the first layout {}",
-        relayout.allocations,
-        first.allocations
-    );
-}
-
-/// A recolour keeps the layout and asks the heap for the run colours it
-/// records, plus the decor of a paragraph that paints more than its glyphs.
-/// A plain paragraph builds no decor, and while its spans fit the painter's
-/// inline room (one style, two colours) the spans and colours it compares
-/// stay off the heap; a second span spills the styles of the old text and
-/// of the new.
+/// A recolour keeps the layout, and a plain paragraph of one colour asks the heap for
+/// nothing: it builds no decor, its span takes the paragraph's colour, and while its
+/// spans fit the painter's inline room (one style) the ones it compares stay off the
+/// heap. A paragraph that paints more than its glyphs builds its decor, and the styles of
+/// a second span spill.
 #[test]
 fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
     use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
@@ -1063,18 +917,15 @@ fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
         "the painting contracts count allocations"
     );
     let fonts = FontCollection::new();
-    let filled_style = TextStyle {
-        background_color: Some(Color::BLACK),
-        ..TextStyle::default()
-    };
+    let filled_style = TextStyle::new().with_background_color(Color::BLACK);
     let plain = |color| TextSpan::styled("aaaa bbbb", TextStyle::default().with_color(color));
     let filled = |color| TextSpan::styled("aaaa bbbb", filled_style.clone().with_color(color));
     let two_spans = |color| plain(color).with_child(TextSpan::new(" cccc"));
     type Fixture<'a> = &'a dyn Fn(Color) -> TextSpan;
     let rows: [(&str, Fixture<'_>, u64); 3] = [
-        ("plain", &plain, 1),
-        ("filled", &filled, 3),
-        ("two spans", &two_spans, 3),
+        ("plain", &plain, 0),
+        ("filled", &filled, 2),
+        ("two spans", &two_spans, 1),
     ];
     for (name, in_color, allocations) in rows {
         let mut painter = TextPainter::new()
@@ -1131,7 +982,7 @@ fn an_exact_dry_measure_finds_its_answers_without_a_heap_list() {
     use flui_foundation::testing::heap::HeapCounts;
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
     use flui_painting::typography::TextStyle;
-    use flui_painting::{TextMeasurement, TextSizing};
+    use flui_painting::{TextConstraints, TextMeasurement, TextSizing};
 
     let request = TextSizeRequest {
         size: TextSize::try_new(14.0).expect("authored size"),
@@ -1152,7 +1003,7 @@ fn an_exact_dry_measure_finds_its_answers_without_a_heap_list() {
         let mut context = TextContext::new(&fonts);
         let mut measure = || {
             TextMeasurement::new(&mut context, &sizing)
-                .dry_size(&painter, 0.0, 400.0)
+                .dry_size(&painter, TextConstraints::of_width(0.0, 400.0))
                 .expect("answered paragraph measures")
         };
         // The first measure shapes; the second keeps the shape warm.

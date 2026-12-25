@@ -1,10 +1,12 @@
 # ADR-0442: A paint leaves out a hidden repaint boundary past a cache extent
 
-- **Status:** Implemented (2026-12-13)
+- **Status:** Superseded (2026-12-23)
 - **Date:** 2026-12-13
 - **Supersedes:** [ADR-0411](ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) §1's
   "A repaint boundary child ... `Pinned`", §3's "that is not a repaint boundary", and the
   Consequences bullet on a child that holds a repaint boundary of its own.
+- **Superseded-by:** [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
+  whole: §1 and §2 are its §6, §3 its §7.
 - **Related:** [ADR-0441](ADR-0441-a-viewport-is-a-repaint-boundary.md) (a viewport is a repaint
   boundary), [ADR-0253](ADR-0253-retained-paint-captures-hold-slots-for-nested-boundaries.md) (a
   repaint boundary keeps its slot),

@@ -13,8 +13,9 @@
   cosmic-text path for the same face, glyph, size and bin
   ([`parley_oracle.rs`](/crates/flui-painting/tests/parley_oracle.rs)), refuses a key it cannot
   draw (unregistered face, unknown variation, a size that is not finite and positive, a skew past
-  `Synthesis::MAX_SKEW_DEGREES`), and emboldens by an interpolated stroke width (mapping decision 10 in
-  [`flui-painting`'s ARCHITECTURE.md](/crates/flui-painting/ARCHITECTURE.md#10-synthetic-bold-uses-an-interpolated-stroke-width)).
+  `Synthesis::MAX_SKEW_DEGREES`, more weight than `Synthesis::MAX_EMBOLDEN_WEIGHT`), and emboldens by
+  an interpolated stroke width scaled by the weight a face lacks (mapping decision 10 in
+  [`flui-painting`'s ARCHITECTURE.md](/crates/flui-painting/ARCHITECTURE.md#10-synthetic-bold-adds-the-weight-a-face-lacks)).
   No production caller yet: the migration series in
   [ADR-0092](/docs/adr/ADR-0092-per-realm-text-over-parley.md) wires it.
 - **`flui-painting`**: `text_layout::font_system_initialized()`, test support only.
@@ -24,6 +25,6 @@
 - **`flui-engine`**: the crate-private glyph atlas is generic over its rasterizer
   (`GlyphAtlas<R: GlyphRasterizer = SharedFontSystem>`); the default keeps the cosmic-text path,
   and every production site names it. The atlas no longer uploads a bitmap wgpu would reject: an
-  image whose data does not match its size is not placed, and a grow skips a re-rasterized glyph
-  whose size or content changed and drops it from the cache, so its next use asks again (both
-  warned). The cosmic-text path never produces either, so its output is unchanged.
+  image whose data does not match its size is not placed, and a page that grows copies the texels
+  it holds, so it rasterizes no glyph again. The cosmic-text path never produces such an image, so
+  its output is unchanged.

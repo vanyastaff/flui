@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-07-17)
 - **Date:** 2026-07-18
-- **Related:** ADR-0027 (UI runtime ownership), ADR-0353 (pacing; the backgrounded pump)
+- **Related:** ADR-0027 (UI runtime ownership), ADR-0353 (pacing), ADR-0507 (who serves a runtime
+  whose frames are off, and at what pace)
 - **Superseded-by:**
   [ADR-0258](ADR-0258-owner-turn-panic-boundary-and-terminal-exit.md) §1–§2, for §5's sentence
   "the first panic resumes after restoration and notification" only: a quit observer's panic is
@@ -12,6 +13,10 @@
   [ADR-0366](ADR-0366-an-android-activity-runs-while-it-is-on-screen-and-a-process-runs-one.md)
   for §4's Android sentence in particular: `onStart`/`onStop` give the execution state and
   `onResume`/`onPause` the foreground, which refines the focus.
+- **Superseded-by:**
+  [ADR-0449](ADR-0449-a-restored-presentation-repaints-nothing-unless-its-tree-changed.md) for
+  §2's re-dirty sentence and the "No retained scene" divergence: a restored presentation asks for
+  a frame only when it has frame work, since the scene is retained (ADR-0304).
 - **Superseded-by:** [ADR-0368](ADR-0368-a-frame-polls-its-tasks-runs-its-pipeline-then-its-post-frame-callbacks.md) for §1 the `should_schedule_frame()` alias only: the lifecycle alone writes `frames_enabled`, with no public setter or alias.
 
 ## Context
@@ -56,8 +61,8 @@ The per-wake gate is `wake_action(frames_enabled, dirty, frame_scheduled) -> Ren
 `UpdateScheduler::finish_async_pump()` and then runs `OwnerFrame::poll_ready()` — no begin/draw frame, no
 tickers, no pipeline, no present. The clear comes **first**, mirroring `handle_begin_frame`:
 without it a later independent `Waker::wake()` finds the latch already set and never wakes the
-loop; clearing *after* instead would erase a task's synchronous self-wake during the pump. How
-the backgrounded pump is paced is ADR-0353's decision.
+loop; clearing *after* instead would erase a task's synchronous self-wake during the pump. Which
+turn runs this arm, and at what pace, is ADR-0507's decision.
 
 [ADR-0199](ADR-0199-presentation-sampling-recovery.md) adds due input-deadline
 service after the admitted background transaction. It preserves this demand

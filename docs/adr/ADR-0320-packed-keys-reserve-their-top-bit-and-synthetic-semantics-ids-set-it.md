@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-10)
 - **Date:** 2026-11-10
+- **Revised:** 2026-12-22 (which run is the same run is ADR-0487's to say)
 - **Supersedes:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §1 only (a
   generation's range, `u32` up to `u32::MAX`, and "minted only by the ledger": a generation is
   31 bits and a raw value enters through one checked conversion);
@@ -11,7 +12,7 @@
 - **Related:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2–§3 (the
   `GenSlots` ledger and its adoption map, in force),
   [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (checked values, the rule the packed keys
-  inherit), the **ID offset** row of `AGENTS.md` ("What the compiler and gates enforce")
+  inherit), the **ID offset** rule of [rust.md](../agents/rust.md)
 
 ## Context and problem statement
 
@@ -25,7 +26,7 @@ value: a released id was spent, ordinary region and text-run churn consumed a fi
 exhaustion was permanent. Three counters minted generations outside the ledger, each up to
 `u32::MAX` (the UI runtime's incarnation, the native data-transfer offer table, the render slab
 header), and the raw decoders (`from_u64`, `ElementId`'s `Deserialize`, the recording wire, the
-drag-session key, the inspector's `NodeRef` parser) admitted any. How do synthetic ids recycle slots without
+drag-session key, the inspector's `Link` parser) admitted any. How do synthetic ids recycle slots without
 aliasing a render id, and where is a generation's range checked?
 
 ## Decision drivers
@@ -80,7 +81,7 @@ impl<T: Marker> GenId<T> {
   wraps: the refusal is the typed outcome of the one raw entry, `Generation::try_from`, which
   answers `ReservedGenerationBit` above `LAST`.
 - Every raw decoder goes through it: `from_u64`, `ElementId`'s `Deserialize`, the recording
-  wire's `DataTransferId`, the drag-session wire key and the inspector's `NodeRef` parser.
+  wire's `DataTransferId`, the drag-session wire key and the inspector's `Link` parser.
 - A counter that mints a generation outside a `GenSlots` (the UI runtime's incarnation, the native
   offer table) steps through `Generation::next` and stops at `LAST`.
 
@@ -110,7 +111,8 @@ impl SemanticsIdentitySource {
   `LAST` closes.
 - The pipeline releases a region's or a text run's identity when its key leaves the retained map.
   Mounted identities survive owner replacement and accessibility disable/enable; the announcers'
-  live as long as the presentation. A text run keeps the identity keyed by its text (ADR-0204 §1).
+  live as long as the presentation. A text run keeps its identity through an edit
+  ([ADR-0487](ADR-0487-a-text-run-keeps-its-identity-through-an-edit.md)).
 
 ### Consequences
 

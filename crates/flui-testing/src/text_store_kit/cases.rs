@@ -77,6 +77,7 @@ pub(super) const CASES: &[Case] = &[
     case!(publication_finishes_with_its_captured_observer, since 4),
     case!(publication_respects_the_queue_bound_and_a_closed_commit_gate, since 4),
     case!(publication_reports_app_edits_from_failed_queued_work, since 4),
+    case!(waiting_grants_are_counted, since 5),
 ];
 
 // ============================================================================
@@ -1309,6 +1310,34 @@ fn publication_respects_the_queue_bound_and_a_closed_commit_gate(
         )?;
     }
     Ok(())
+}
+
+/// The owner asks a store how many grants wait in it, to know whether it is owed a run: each accepted grant counts
+/// from the request to its run, one that failed no more.
+fn waiting_grants_are_counted(fixture: &mut dyn TextStoreFixture) -> Outcome {
+    let store = fresh(fixture, "abc");
+    ensure_eq(store.pending_grants(), 0, "grants waiting in a new store")?;
+    let gate = CommitGate::new();
+    store.set_commit_gate(gate.clone());
+    gate.set_open(false);
+    let failing = LockGrant::read(|_| panic!("a grant of the kit"));
+    let accepted = [
+        store.request_lock(failing, LockTiming::Async),
+        store.request_lock(LockGrant::read(|_| ()), LockTiming::Async),
+    ];
+    ensure_eq(
+        accepted,
+        [const { Ok(LockOutcome::Deferred) }; 2],
+        "async requests inside a transaction",
+    )?;
+    ensure_eq(store.pending_grants(), 2, "grants waiting for the anchor")?;
+    gate.set_open(true);
+    let mut left = Vec::new();
+    for _ in 0..2 {
+        let _ = catch(|| store.run_deferred_grants());
+        left.push(store.pending_grants());
+    }
+    ensure_eq(left, vec![1, 0], "grants waiting after each run")
 }
 
 fn publication_reports_app_edits_from_failed_queued_work(

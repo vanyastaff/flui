@@ -1041,6 +1041,9 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::AtomicUsize;
 
+    // It reaches the owner's task store, whose futures may hold `Rc` state.
+    static_assertions::assert_not_impl_any!(AsyncDriver: Send, Sync);
+
     /// A future that reports `Pending` until `ready` flips, recording polls.
     struct Controlled {
         polls: Arc<AtomicUsize>,

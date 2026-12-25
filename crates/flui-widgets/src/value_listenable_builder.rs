@@ -32,7 +32,7 @@
 
 use std::rc::Rc;
 
-use flui_foundation::ValueListenable;
+use flui_foundation::{CreationSite, ValueListenable};
 use flui_view::element::ElementKind;
 use flui_view::{BoxedView, IntoView, RebuildHandle, StatefulView, View, ViewExt, ViewState};
 use flui_view::{BuildContext, LifecycleContext};
@@ -72,6 +72,7 @@ pub struct ValueListenableBuilder<T> {
     value_listenable: Rc<dyn ValueListenable<T>>, // erases the concrete notifier type, which lives on the owner thread
     builder: ValueViewFn<T>,
     child: Option<BoxedView>,
+    site: CreationSite,
 }
 
 impl<T> ValueListenableBuilder<T> {
@@ -84,6 +85,7 @@ impl<T> ValueListenableBuilder<T> {
     /// the subtree once, outside the closure, and incorporate it there rather
     /// than reconstructing it on every notification.
     #[must_use]
+    #[track_caller]
     pub fn new(
         value_listenable: Rc<dyn ValueListenable<T>>, // erases the concrete notifier type, which lives on the owner thread
         builder: impl Fn(&dyn BuildContext, &T, Option<BoxedView>) -> BoxedView + 'static,
@@ -92,6 +94,7 @@ impl<T> ValueListenableBuilder<T> {
             value_listenable,
             builder: Rc::new(builder),
             child: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -110,6 +113,7 @@ impl<T> Clone for ValueListenableBuilder<T> {
             value_listenable: Rc::clone(&self.value_listenable),
             builder: Rc::clone(&self.builder),
             child: self.child.clone(),
+            site: self.site,
         }
     }
 }
@@ -141,6 +145,10 @@ impl<T: 'static> View for ValueListenableBuilder<T> {
 
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

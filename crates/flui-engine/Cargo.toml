@@ -47,11 +47,25 @@ webgl2 = ["wgpu/webgl"]
 # `testing::noop_surface_factory` asks for: surfaces without a GPU or a window,
 # and `HeadlessRenderer` implements `flui_layer::testing::Rasterize`, the seam
 # a golden of the test kit draws through (ADR-0400 §6).
-testing = ["wgpu/noop", "flui-layer/testing"]
+testing = ["wgpu/noop", "wgpu/counters", "flui-layer/testing"]
 
 # CPU decode of BC7, ETC2 and ASTC 4x4 KTX2 blocks, for an adapter without the
 # matching block compression (flui-painting, ADR-0431).
 ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
+
+# Tracy GPU zones from each slot's timestamp ring, and a frame mark per
+# presented frame (ADR-0459 §3). `tracy-client` is a dependency of every target
+# but wasm32, and each use of it is under
+# `cfg(all(feature = "tracy", not(target_arch = "wasm32")))`: the feature
+# turned on for a wasm32 build (`--all-features`) compiles none of the C++
+# client. CPU zones come from the `flui.raster` spans through the
+# application's own `tracing_tracy::TracyLayer`.
+tracy = ["dep:tracy-client"]
+
+# Debug groups around a frame's passes in a release build, for a capture in
+# RenderDoc, PIX or Xcode; a build with debug assertions has them without it.
+# Off, a release build encodes none (`frame::debug_group`).
+debug-groups = []
 
 [dependencies]
 flui-painting = { workspace = true }
@@ -68,9 +82,8 @@ wgpu = { workspace = true, default-features = false }
 # box a `HandleError` directly into `flui_engine::Error::SurfaceCreation` via the typed
 # `#[source] Box<dyn Error + Send + Sync + 'static>` ctor instead of stringifying.
 raw-window-handle = { version = "0.6", features = ["std"] }
-# Glyph atlas packer (`crate::resources::glyph_atlas`): the bucketed shelf allocator
-# glyphon used, now driven directly. The engine rasterises through
-# `flui_painting::glyphs::FontRasterizer` and owns the atlas (ADR-0067).
+# Image atlas packer (`crate::resources::atlas`): images come and go one by one, which
+# its bucketed shelves take back. Glyph pages pack with their own skyline (ADR-0511).
 etagere = "0.3"
 # Glyph-key hashing in the atlas: a `GlyphKey` is five small integers, where
 # SipHash costs more than the lookup it guards (measured: ~20% of a
@@ -83,12 +96,14 @@ bytemuck = { workspace = true }
 
 # Vector graphics tessellation (`crate::wgpu::tessellator`).
 lyon = { version = "1.0.16" }
+# Named beside `lyon` for its floor: 1.0.23 joins the inner side of a join between edges
+# shorter than the stroke width without a spike past the stroke (lyon#891, lyon#974).
+lyon_tessellation = { version = "1.0.23" }
 
 # Math for GPU rendering — GPU uploads and serialization need the optional integrations here.
 glam = { workspace = true, features = ["bytemuck", "serde"] }
 
 # === Utilities ===
-parking_lot = { workspace = true }
 smallvec = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -113,6 +128,8 @@ static_assertions = { workspace = true }
 # `dx12`, `webgpu`, `gles`) remain available to enable additional backends.
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, default-features = false, features = ["dx12"] }
+# The key bytecode is kept under: a hash of its HLSL (ADR-0519). `svgtypes` has it in the graph.
+siphasher = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 wgpu = { workspace = true, default-features = false, features = ["metal"] }
@@ -126,15 +143,26 @@ wgpu = { workspace = true, default-features = false, features = ["vulkan", "gles
 # waits for wgpu's adapter and device requests there (ADR-0305 §8); on the web
 # the rebuild is a future the owner spawns.
 pollster = { workspace = true }
+# The `tracy` feature's GPU zones (ADR-0459 §3): `enable` alone, so whether the
+# process streams on demand is the application's choice of the client's
+# features. 0.19 is the client `tracing-tracy` 0.12 depends on, so Cargo
+# resolves one client.
+tracy-client = { version = "0.19.1", default-features = false, features = [
+    "enable",
+], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# Drives the browser WebGPU error-scope futures whose late answers correct a
+# settled frame (ADR-0460 §1).
+wasm-bindgen-futures = { workspace = true }
 # fragile-send-sync-non-atomic-wasm: wgpu types are Rc/RefCell-based on the
 # WebGPU backend and therefore !Send; this feature marks them Send+Sync, which
 # is sound only while the wasm build has no threads (no atomics target
 # features). Still required where the engine hands a wgpu value to a
 # Send-bounded position (the device domain's submitted-work callbacks, the
-# `GpuContext` its `Arc` shares); docs/gaps.md tracks its removal. The
-# WebGL2 fallback is the `webgl2` feature above.
+# pipelines a `PipelineTable` keeps, the `GpuContext` its `Arc` shares);
+# docs/gaps.md tracks its removal. The WebGL2 fallback is the `webgl2` feature
+# above.
 wgpu = { workspace = true, default-features = false, features = [
     "webgpu",
     "fragile-send-sync-non-atomic-wasm",
@@ -150,11 +178,14 @@ regex = { workspace = true }
 wesl = { workspace = true }
 
 [dev-dependencies]
+# HLSL and its keys are tested on every system; naga is the one wgpu re-exports.
+naga = { workspace = true, features = ["hlsl-out"] }
+siphasher = { workspace = true }
 flui-objects = { workspace = true }
 # `testing::heap::CountingAllocator`, the global allocator of the allocation tests.
 flui-foundation = { workspace = true, features = ["testing"] }
 flui-rendering = { workspace = true, features = ["testing"] }
-flui-painting = { workspace = true, features = ["testing", "material-icons", "pixels"] }
+flui-painting = { workspace = true, features = ["testing", "material-icons", "pixels", "decode"] }
 # `SurfaceMemory::Unbacked`, an external surface whose planes a test supplies.
 flui-layer = { workspace = true, features = ["testing"] }
 pollster = { workspace = true }
@@ -169,6 +200,10 @@ tempfile = { workspace = true }
 # crate/version flui-painting uses for its compile-fail suite
 # (`crates/flui-painting/tests/compile_fail.rs`).
 trybuild = { workspace = true }
+# `tests/module_hierarchy.rs` walks the crate's source files to hold ADR-0458's
+# downward import order.
+syn = { workspace = true, features = ["full", "parsing", "visit"] }
+proc-macro2 = { workspace = true }
 
 # The in-memory `Storage` the pipeline cache's tests save to and load from
 # (ADR-0243): a dev-only edge up the tiers to the kit, as flui-scheduler's.
@@ -176,12 +211,20 @@ trybuild = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 flui-testing = { path = "../flui-testing" }
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+# `gpu_context/bytecode_tests.rs` hears the HLSL wgpu compiles, which it logs.
+log = "0.4"
+
 # Executes the device-rebuild backoff test in the wasm VM, where its clock is
 # `performance.now()` (`executor::device_health`). Pinned
 # exactly like flui-foundation / flui-app: 0.3.77 pairs with the locked
 # wasm-bindgen 0.2.127; an unpinned `"0.3"` would bump the workspace lock.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "=0.3.77"
+
+[[test]]
+name = "module_hierarchy"
+path = "tests/module_hierarchy.rs"
 
 [[test]]
 name = "compile_fail"
@@ -197,8 +240,20 @@ path = "tests/warm_frame_allocations.rs"
 required-features = ["testing"]
 
 [[test]]
+name = "ktx2_upload_memory"
+path = "tests/ktx2_upload_memory.rs"
+required-features = ["testing"]
+
+[[test]]
 name = "scaling_and_complexity"
 path = "tests/scaling_and_complexity.rs"
+required-features = ["testing"]
+
+# The perf scenarios' GPU work, held by `flui_testing::perf::Baselines` in
+# `perf/baseline/` (ADR-0396).
+[[test]]
+name = "perf"
+path = "tests/perf.rs"
 required-features = ["testing"]
 
 [[test]]
@@ -240,6 +295,16 @@ harness = false
 
 [[bench]]
 name = "engine_subsystems"
+harness = false
+required-features = ["testing"]
+
+[[bench]]
+name = "edge_rects"
+harness = false
+required-features = ["testing"]
+
+[[bench]]
+name = "region_cost"
 harness = false
 required-features = ["testing"]
 

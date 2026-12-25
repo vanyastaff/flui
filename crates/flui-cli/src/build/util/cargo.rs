@@ -1,5 +1,5 @@
 //! Cargo owns package discovery and artifact locations; this module consumes its protocol.
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -10,10 +10,21 @@ use tokio::process::{Child, Command};
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::framework::FrameworkDependency;
 use crate::build::platform::{BuildUnit, BuiltPackage};
+use crate::build::util::not_started;
+
+/// The arguments of the file `argument` names (`@file`), one per line, for a compiler cargo starts
+/// in `directory`; `None` where it names none. Cargo hands a compiler its arguments so where the
+/// system takes no command line that long, as Windows does not for an app with many dependencies.
+pub(crate) fn argument_file(argument: &str, directory: &Path) -> Option<io::Result<Vec<String>>> {
+    let file = directory.join(argument.strip_prefix('@')?);
+    let text = std::fs::read_to_string(file);
+    Some(text.map(|text| text.lines().map(str::to_owned).collect()))
+}
 
 pub(crate) struct CargoTarget {
     package: PackageId,
     package_name: String,
+    directory: PathBuf,
     name: String,
     kind: TargetKind,
     crate_type: CrateType,
@@ -42,6 +53,11 @@ impl CargoTarget {
     /// writes for it.
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The directory of that member, where its manifest is.
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
     }
 
     /// The package id of the workspace member the build compiles.
@@ -84,6 +100,19 @@ fn command_error(command: &str, error: impl std::fmt::Display) -> BuildError {
     }
 }
 
+/// Why a [`cargo_metadata::MetadataCommand`] failed, which runs the `cargo`
+/// that `CARGO` names or the one on `PATH`.
+pub(crate) fn metadata_failed(error: cargo_metadata::Error) -> BuildError {
+    const COMMAND: &str = "cargo metadata";
+    match error {
+        cargo_metadata::Error::Io(error) => {
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            not_started(cargo, COMMAND, error)
+        }
+        error => command_error(COMMAND, error),
+    }
+}
+
 /// What `cargo metadata` says about the project at `dir`.
 pub(crate) struct CargoProject {
     /// The directory cargo builds the project into: whichever of
@@ -114,7 +143,7 @@ pub(crate) fn cargo_project(dir: &Path) -> BuildResult<CargoProject> {
         .current_dir(dir)
         .no_deps()
         .exec()
-        .map_err(|error| command_error("cargo metadata", error))?;
+        .map_err(metadata_failed)?;
     let here = std::fs::canonicalize(dir).ok();
     let package = metadata.packages.iter().find(|package| {
         here.is_some()
@@ -173,7 +202,7 @@ async fn cargo_output(dir: &Path, args: &[&str]) -> BuildResult<Vec<u8>> {
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(|error| command_error("cargo metadata", error))?;
+        .map_err(|error| not_started("cargo", format!("cargo {}", args.join(" ")), error))?;
     if !output.status.success() {
         return Err(BuildError::CommandFailed {
             command: format!("cargo {}", args.join(" ")),
@@ -306,6 +335,10 @@ async fn select_target_for(
             candidates.push(CargoTarget {
                 package: package.id.clone(),
                 package_name: package.name.to_string(),
+                directory: package
+                    .manifest_path
+                    .parent()
+                    .map_or_default(|directory| directory.as_std_path().to_path_buf()),
                 version: package.version.to_string(),
                 framework: FrameworkDependency::of(
                     &package.dependencies,
@@ -449,15 +482,15 @@ async fn collect_artifacts(child: &mut Child, target: &CargoTarget) -> BuildResu
 
 /// Runs `cargo` with `args` and `env` in `dir` and answers the artifact of
 /// `target` it reports.
-pub(crate) async fn build_artifact(
+pub(crate) async fn build_artifact<V: AsRef<std::ffi::OsStr>>(
     dir: &Path,
     args: &[String],
     target: &CargoTarget,
-    env: &[(&str, String)],
+    env: &[(&str, V)],
 ) -> BuildResult<PathBuf> {
     let mut child = Command::new("cargo")
         .args(args)
-        .envs(env.iter().map(|(name, value)| (*name, value.as_str())))
+        .envs(env.iter().map(|(name, value)| (*name, value)))
         .arg("--message-format=json-render-diagnostics")
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -465,7 +498,7 @@ pub(crate) async fn build_artifact(
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| command_error("cargo build", error))?;
+        .map_err(|error| not_started("cargo", "cargo build", error))?;
     finish_child(&mut child, target).await
 }
 

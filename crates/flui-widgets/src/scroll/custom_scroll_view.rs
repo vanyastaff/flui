@@ -4,6 +4,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_painting::paint::Clip;
 use flui_rendering::view::{ScrollPosition, SliverPaintOrder};
 use flui_view::ViewSeq;
@@ -48,10 +49,13 @@ pub struct CustomScrollView {
     paint_order: SliverPaintOrder,
     clip_behavior: Clip,
     slivers: Vec<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl CustomScrollView {
     /// A vertical custom scroll view over `slivers`.
+    #[track_caller]
     pub fn new(slivers: impl ViewSeq) -> Self {
         Self {
             config: ScrollViewConfig::default(),
@@ -61,6 +65,7 @@ impl CustomScrollView {
             paint_order: SliverPaintOrder::FirstIsTop,
             clip_behavior: Clip::HardEdge,
             slivers: slivers.into_boxed_vec(),
+            site: CreationSite::here(),
         }
     }
 
@@ -133,7 +138,7 @@ impl fmt::Debug for CustomScrollView {
             .field("clip_behavior", &self.clip_behavior)
             .field("paint_order", &self.paint_order)
             .field("sliver_count", &self.slivers.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

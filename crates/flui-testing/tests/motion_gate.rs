@@ -6,11 +6,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{SpringDescription, Vsync};
+use flui_animation::{Curve, SpringDescription, Vsync};
 use flui_foundation::ValueKey;
-use flui_foundation::geometry::{EdgeInsets, Matrix4, Rect, Size};
+use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Rect, Size};
 use flui_interaction::events::PointerEvent;
 use flui_interaction::pointer::HitTestBehavior;
+use flui_objects::TranslationFraction;
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
@@ -25,13 +26,24 @@ use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{IntoView, View, ViewExt};
 use flui_widgets::{
-    Align, AnimatedLerp, AnimatedOpacity, AnimatedPadding, ClipRect, ColoredBox, Column, Container,
-    Flow, Listener, MotionBuilder, Opacity, Padding, SizedBox, UnconstrainedBox, WidgetsApp,
+    Align, AnimatedLerp, AnimatedOpacity, AnimatedPadding, AnimatedRotation, AnimatedScale,
+    AnimatedSlide, ClipRect, ColoredBox, Column, Container, Flow, Listener, MotionBuilder, Opacity,
+    Padding, SizedBox, UnconstrainedBox, WidgetsApp,
 };
 use flui_widgets::{PageHandle, PopupRoute};
 
 const FRAME: Duration = Duration::from_millis(16);
 const RUN: Duration = Duration::from_millis(200);
+
+/// A straight run no motion track states: it asks for a frame of the tree at each refresh.
+#[derive(Debug)]
+struct Untold;
+
+impl Curve for Untold {
+    fn transform(&self, t: f64) -> f64 {
+        t
+    }
+}
 
 fn square() -> impl IntoView {
     ColoredBox::new(Color::rgb(200, 40, 40)).child(SizedBox::new(40.0, 40.0))
@@ -168,6 +180,61 @@ pub(crate) fn an_opacity_change_snaps_unless_it_fades() {
         animated.is_empty(),
         "an animated fade is smooth: {animated:?}"
     );
+}
+
+/// A motion the raster side draws from a track is recorded where the window shows it at each
+/// frame, not where it comes to rest: each widget that states one is smooth, and is seen on its
+/// way.
+///
+/// Red-check: read the tracks at rest in `PipelineOwner::presented_nodes`.
+pub(crate) fn a_motion_track_is_recorded_where_it_is_shown() {
+    type Tree = fn(f64) -> BoxedView;
+    let trees: [(&str, Tree); 4] = [
+        ("slide", |value| {
+            AnimatedSlide::new(TranslationFraction::new(2.0 * value, 0.0))
+                .duration(RUN)
+                .child(square())
+                .boxed()
+        }),
+        ("scale", |value| {
+            AnimatedScale::new(1.0 - 0.5 * value)
+                .duration(RUN)
+                .child(square())
+                .boxed()
+        }),
+        ("rotation", |value| {
+            AnimatedRotation::new(Angle::from_turns(0.25 * value))
+                .duration(RUN)
+                .child(square())
+                .boxed()
+        }),
+        ("fade", |value| {
+            AnimatedOpacity::new(1.0 - value)
+                .duration(RUN)
+                .child(square())
+                .boxed()
+        }),
+    ];
+    for (name, tree) in trees {
+        let vsync = Vsync::new();
+        let recording = record(
+            &vsync,
+            |value| VsyncScope::new(vsync.clone(), tree(value)),
+            0.0,
+            1.0,
+        );
+        let found = rules(&recording);
+        assert!(found.is_empty(), "{name}: {found:?}");
+        // What the square is drawn as in each frame that shows it: its box and its alpha.
+        let mut shown: Vec<(Rect, f64)> = recording
+            .frames()
+            .iter()
+            .filter_map(|frame| frame.samples.last())
+            .map(|sample| (sample.rect, sample.opacity))
+            .collect();
+        shown.dedup();
+        assert!(shown.len() > 5, "{name}: seen on its way, {shown:?}");
+    }
 }
 
 /// A square shown (`opacity` = its entry opacity) or not, at the root of the tree.
@@ -450,7 +517,8 @@ pub(crate) fn frames_asked_for_after_the_motion_ends_wake_after_end() {
             Opacity::new(0.0).child(
                 AnimatedOpacity::new(value)
                     .child(square())
-                    .duration(Duration::from_secs(10)),
+                    .duration(Duration::from_secs(10))
+                    .curve(Untold),
             ),
         )
     };

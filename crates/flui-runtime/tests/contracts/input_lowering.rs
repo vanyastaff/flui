@@ -1,6 +1,6 @@
 //! A sequence lowered into the host input a host with no agent delivers (ADR-0400 §2): each
 //! planned input as a platform row at its instant, a frame row at the end of each tick, the
-//! agent's pointers, and a refusal of what only an input lease could let go of later.
+//! agent's pointers, and a refusal of what only a driver lease could let go of later.
 
 use std::time::Duration;
 
@@ -77,6 +77,7 @@ fn shape(row: &TimedHostInput) -> (Duration, &'static str, EventTime, Option<(f6
         HostInput::Frame {
             vsync,
             target_present: None,
+            interval: None,
             presented: None,
         } => (row.at, "frame", *vsync, None),
         other => panic!("a row this test does not expect: {other:?}"),
@@ -163,7 +164,7 @@ fn a_two_frame_drag_moves_a_step_a_frame_between_its_press_and_release() {
 }
 
 /// A sequence that ends holding a key or a pointer's press is refused, naming what it holds: a
-/// host with no agent has no input lease to keep it for a later release. One that lets go of
+/// host with no agent has no driver lease to keep it for a later release. One that lets go of
 /// what it pressed lowers.
 ///
 /// Fails if a lowering plays a held key or contact and leaves nothing to release it.
@@ -208,7 +209,7 @@ fn a_sequence_that_ends_holding_input_is_refused() {
         "a key pressed and let go"
     );
     let refused = host_input(&pressed, START).expect_err("a press left down");
-    let window = WindowId::from_u64(1).expect("a window id");
+    let window = WindowId::nth(1).expect("a window id");
     assert_eq!(
         refused.into_error(window).code,
         ErrorCode::InvalidArgument,
@@ -1120,7 +1121,7 @@ fn input_a_window_does_not_take_is_refused_as_not_supported() {
     let refused = LoweringError::NotSupported {
         reason: "this app's windows do not know that kind of input",
     };
-    let error = refused.into_error(WindowId::from_u64(1).expect("a window id"));
+    let error = refused.into_error(WindowId::nth(1).expect("a window id"));
     assert_eq!(error.code, ErrorCode::NotSupported);
     assert_eq!(error.capability.as_deref(), Some("input.inject"));
 }

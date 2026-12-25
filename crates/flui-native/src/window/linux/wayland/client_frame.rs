@@ -1519,7 +1519,7 @@ pub(crate) mod title {
     use flui_foundation::TextDirection;
     use flui_painting::glyphs::FontRasterizer;
     use flui_painting::parley_text::ParagraphSpec;
-    use flui_painting::typography::{FontWeight, TextAlign, TextStyle};
+    use flui_painting::typography::{FontWeight, TextAlign, TextOverflow, TextStyle};
     use flui_painting::{FontCollection, TextContext};
     use flui_painting::{glyphs::GlyphContent, glyphs::GlyphRasterizer};
 
@@ -1587,7 +1587,9 @@ pub(crate) mod title {
                     line_height: None,
                     direction: TextDirection::Ltr,
                     max_lines: Some(1),
-                    ellipsis: Some("\u{2026}"),
+                    wrap: false,
+                    overflow: TextOverflow::Ellipsis,
+                    max_height: None,
                 })
                 .ok()?;
             let metrics = layout.metrics();
@@ -1595,7 +1597,7 @@ pub(crate) mod title {
             let height = device_extent(metrics.height, ratio)?;
             let bytes = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
             let mut coverage = vec![0_u8; bytes];
-            let shaped = layout.to_shaped(None);
+            let shaped = layout.to_shaped();
             for run in shaped.runs() {
                 let Ok(key) = self.rasterizer.fonts_mut().prepare_run(&run) else {
                     continue;
@@ -1616,11 +1618,12 @@ pub(crate) mod title {
                             let index = (u64::from(row) * u64::from(image.width())
                                 + u64::from(column))
                                 * u64::from(texel);
-                            // Coverage is the mask's byte, or a colour
-                            // glyph's alpha: the bar draws the title in one
-                            // colour.
+                            // Coverage is the mask's byte, the middle of its
+                            // stripes, or a colour glyph's alpha: the bar
+                            // draws the title in one colour.
                             let offset = match image.content() {
                                 GlyphContent::Mask => 0,
+                                GlyphContent::Subpixel => 1,
                                 GlyphContent::Color | GlyphContent::Msdf => 3,
                             };
                             let Some(&value) = usize::try_from(index + offset)
@@ -1653,7 +1656,7 @@ pub(crate) mod title {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 pub(crate) mod surfaces {
     //! The frame on the compositor: a subsurface of the content's surface
     //! for each piece, drawn into shared memory on the owner thread, and the

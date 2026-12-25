@@ -314,7 +314,7 @@ fn terminal_keyed_subtree_soft_removal_needs_no_generation_advance() {
         &mut owner.element_owner_mut(),
     );
     let keyed = terminal_generation(&mut tree, keyed);
-    owner.element_owner_mut().unregister_global_key(&key);
+    owner.unregister_global_key(&key);
     owner.element_owner_mut().register_global_key(&key, keyed);
     let leaf = tree.insert(&view.boxed(), keyed, 0, &mut owner.element_owner_mut());
     let leaf = terminal_generation(&mut tree, leaf);

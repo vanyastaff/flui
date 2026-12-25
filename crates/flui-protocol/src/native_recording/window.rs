@@ -194,6 +194,46 @@ pub struct Capabilities {
         )
     )]
     pub sets_aspect_ratio: Capability,
+    /// Showing an icon of the application's; read as
+    /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub sets_icon: Capability,
+    /// Pointing the user at a window that is not in front; read as
+    /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub requests_attention: Capability,
+    /// Keeping the window out of captures of the screen; read as
+    /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub excludes_from_capture: Capability,
+    /// Keeping the display lit without input; read as
+    /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub keeps_screen_on: Capability,
     /// Reporting that its frames reached the screen.
     pub reports_presentation: Capability,
     /// Reporting where the soft keyboard covers it; a recording made before
@@ -379,6 +419,13 @@ pub struct WindowState {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub normal_geometry: Option<WindowGeometry>,
+    /// The content area's size in that rectangle: width and height. A recording from before
+    /// protocol 0.59 names none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub normal_content_size: Option<[f64; 2]>,
     /// Whether it is shown.
     pub visible: bool,
     /// Whether the window system says nothing of it reaches the screen.
@@ -463,6 +510,13 @@ pub struct WindowState {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub level: Option<WindowLevel>,
+    /// Whether the window system draws a backdrop behind its content; absent
+    /// while it draws none, and in recordings older than the fact.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub backdrop: bool,
     /// Which commands it honours.
     pub capabilities: Capabilities,
 }

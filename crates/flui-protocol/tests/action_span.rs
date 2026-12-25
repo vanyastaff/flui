@@ -93,7 +93,7 @@ fn a_sequence_lasts_the_sum_of_its_ticks_longest_pause_or_move() {
         // span, a tick that names no duration included.
         let plays = span.saturating_add(STEP.saturating_mul(u32::try_from(ticks).expect("few")));
         assert_eq!(sequence.plays_within(), plays, "{case}");
-        let params = InputParams::new(WindowId::from_u64(1).expect("non-zero"), sequence);
+        let params = InputParams::new(WindowId::nth(1).expect("non-zero"), sequence);
         assert_eq!(
             params.holds_for(),
             plays,

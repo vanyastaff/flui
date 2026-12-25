@@ -1,7 +1,7 @@
 //! Application configuration.
 
 pub use flui_animation::MotionOverride;
-use flui_engine::FrameLatency;
+use flui_engine::{DebugOverlays, FrameLatency, SwapMode};
 use flui_foundation::AppId;
 use flui_foundation::geometry::{Point, Size};
 use flui_log::identity::AppIdentity;
@@ -49,8 +49,11 @@ impl Default for DiagnosticsProfile {
 ///
 /// A frame-configuration field here is wired end to end or does not exist:
 /// there is no `vsync` or `target_fps`. Frames follow the refresh of the
-/// display the window is on (ADR-0353), and the one pacing choice an
-/// application makes is the swapchain's [`frame_latency`](Self::frame_latency).
+/// display the window is on (ADR-0353). An application chooses how deep the
+/// swapchain is, [`frame_latency`](Self::frame_latency), and how its frames
+/// reach the screen, [`swap_mode`](Self::swap_mode): the engine grants the
+/// closest mode each window's surface offers, and each frame request reports
+/// what it granted (ADR-0462).
 ///
 /// # Example
 ///
@@ -81,6 +84,12 @@ pub struct AppConfig {
 
     /// Window title.
     pub(crate) title: String,
+
+    /// The picture of the window; see [`Self::icon`].
+    pub(crate) icon: Option<flui_platform::WindowIcon>,
+
+    /// Whether every window is kept out of captures; see [`Self::excluded_from_capture`].
+    pub(crate) excluded_from_capture: bool,
 
     /// Initial content size, in logical pixels.
     pub(crate) size: flui_platform::WindowExtent,
@@ -119,8 +128,14 @@ pub struct AppConfig {
     /// Whether to draw the performance overlay; see [`Self::performance_overlay`].
     pub(crate) show_performance_overlay: bool,
 
+    /// Post-composition debug overlays drawn on every window; see [`Self::debug_overlays`].
+    pub(crate) debug_overlays: DebugOverlays,
+
     /// Swapchain depth of every window; see [`Self::frame_latency`].
     pub(crate) frame_latency: FrameLatency,
+
+    /// How every window's frames reach the screen; see [`Self::swap_mode`].
+    pub(crate) swap_mode: SwapMode,
 
     /// How early pointer samples reach every window; see [`Self::input_latency`].
     pub(crate) input_latency: flui_platform::InputLatency,
@@ -165,6 +180,8 @@ pub struct AppConfig {
     /// back toward `Srgb8` for the rest and logs a `surface_color_downgraded`
     /// warning on the `flui.gpu` target when it does.
     pub(crate) surface_color: flui_engine::SurfaceColor,
+    /// The colour each window clears to under its content; see [`Self::background`].
+    pub(crate) background: flui_painting::styling::OpaqueColor,
 
     /// The per-window close-request veto; see [`Self::close_request_handler`].
     pub(crate) close_request_handler: Option<CloseRequestHandler>,
@@ -183,6 +200,13 @@ pub struct AppConfig {
 
     /// The receivers registered with [`Self::memory_reclaim`].
     pub(crate) memory_reclaimers: MemoryReceivers,
+
+    /// Fragment programs pre-registered with [`Self::fragment_program`].
+    pub(crate) fragment_programs: Vec<flui_engine::ProgramDraws>,
+
+    /// Explicit byte ceiling for the GPU engine's cache and transient memory,
+    /// set with [`Self::memory_budget`] (ADR-0461 §3).
+    pub(crate) memory_budget: Option<u64>,
 }
 
 /// The memory receivers an application registered, cloned with the
@@ -222,6 +246,8 @@ impl Default for AppConfig {
             diagnostics_profile: DiagnosticsProfile::default(),
             motion_override: MotionOverride::FollowSystem,
             title: "FLUI App".to_string(),
+            icon: None,
+            excluded_from_capture: false,
             size: window_extent(800, 600),
             min_size: None,
             max_size: None,
@@ -231,7 +257,9 @@ impl Default for AppConfig {
             frame: flui_platform::WindowFrame::System,
             os_options: flui_platform::window::os_options::OsWindowOptions::default(),
             show_performance_overlay: false,
+            debug_overlays: DebugOverlays::NONE,
             frame_latency: FrameLatency::Balanced,
+            swap_mode: SwapMode::Paced,
             input_latency: flui_platform::InputLatency::Balanced,
             dev_reload: None,
             dev_agent: None,
@@ -244,12 +272,15 @@ impl Default for AppConfig {
             frame_failure_detail: FrameFailureDetail::default(),
             pointer_resampling: PointerResampling::Disabled,
             surface_color: flui_engine::SurfaceColor::Srgb8,
+            background: flui_painting::styling::OpaqueColor::WHITE,
             close_request_handler: None,
             #[cfg(not(target_arch = "wasm32"))]
             services: Vec::new(),
             storage_dir: None,
             placement: None,
             memory_reclaimers: MemoryReceivers::default(),
+            fragment_programs: Vec::new(),
+            memory_budget: None,
         }
     }
 }
@@ -276,6 +307,26 @@ impl AppConfig {
     ) {
         if let Some(factory) = &self.frame_failure_handler {
             factory.install_on(runtime);
+        }
+    }
+
+    /// [`Self::install_frame_failure_handler`], with each report handed to
+    /// `watch` before the application's handler hears it.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn install_frame_failure_handler_beside(
+        &self,
+        runtime: &flui_runtime::ui_runtime::UiRuntime,
+        watch: impl Fn(&flui_runtime::frame_failure::FrameFailureReport) + 'static,
+    ) {
+        match &self.frame_failure_handler {
+            Some(factory) => factory.install_beside(runtime, watch),
+            None => runtime.set_frame_failure_handler(Some(
+                flui_runtime::frame_failure::FrameFailureHandler::new(watch),
+            )),
         }
     }
 
@@ -313,6 +364,18 @@ impl AppConfig {
         self
     }
 
+    /// Set the colour each window clears to under its content from its open,
+    /// white by default (ADR-0469 §1). Where the window draws a material
+    /// behind its content, its frames clear to transparent instead, and to
+    /// this colour where the surface cannot show the material. A widget
+    /// changes it later through `WindowHandle::set_background`, as
+    /// `MaterialApp` and `CupertinoApp` do with their theme's background.
+    #[must_use]
+    pub fn background(mut self, color: flui_painting::styling::OpaqueColor) -> Self {
+        self.background = color;
+        self
+    }
+
     /// Create a new default configuration.
     pub fn new() -> Self {
         Self::default()
@@ -322,6 +385,35 @@ impl AppConfig {
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
+        self
+    }
+
+    /// Set the picture the window system shows for every window of the
+    /// application: in its title bar, the taskbar and the window switcher.
+    ///
+    /// One large picture is enough: a host draws the sizes its window system
+    /// asks for from it. [`decode_window_icon`](crate::decode_window_icon)
+    /// makes an icon of an image or an `.ico` file. Without one a window shows
+    /// the application's own: the executable's on Windows, the desktop entry's
+    /// on Linux, the bundle's on macOS, which has no other
+    /// (`WindowCapabilities::sets_icon`).
+    /// A window that needs another sets it through its `WindowHandle`.
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn icon(mut self, icon: impl Into<flui_platform::WindowIcon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// Keep every window of the application out of screenshots, recordings and shared screens from
+    /// before it is first seen, where the window system can
+    /// (`WindowCapabilities::excludes_from_capture`): a password manager, a bank. On Android the
+    /// first frame may be in a capture of that very moment
+    /// (`WindowCommand::ExcludeFromCapture`).
+    ///
+    /// One window is kept out through its `WindowHandle`.
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub const fn excluded_from_capture(mut self, excluded: bool) -> Self {
+        self.excluded_from_capture = excluded;
         self
     }
 
@@ -429,6 +521,8 @@ impl AppConfig {
         });
         flui_platform::WindowOptions::default()
             .title(self.title.clone())
+            .icon(self.icon.clone())
+            .excluded_from_capture(self.excluded_from_capture)
             .size(self.size)
             .position(position)
             .resizable(self.resizable)
@@ -442,10 +536,11 @@ impl AppConfig {
 
     /// Set the mode the window opens in.
     ///
-    /// Applied where the backend opens a window in a mode (Win32 and AppKit
-    /// do). A backend that does not read it opens a window in
-    /// [`WindowMode::Normal`] and the application sets the mode through its
-    /// `WindowHandle` once it is up.
+    /// Win32, AppKit, X11 and Wayland show the window in it from the first
+    /// frame, over the size and the position it returns to in normal mode. A
+    /// mode the window system does not have (its capability in
+    /// [`WindowState::capabilities`](flui_platform::WindowState::capabilities)
+    /// is not available) leaves the window in the one the system opens it in.
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn mode(mut self, mode: WindowMode) -> Self {
         self.mode = mode;
@@ -467,14 +562,38 @@ impl AppConfig {
     }
 
     /// Set how many frames each window's swapchain holds ahead of the display
-    /// (ADR-0347).
+    /// at the most (ADR-0347).
     ///
-    /// [`FrameLatency::Balanced`] by default; [`FrameLatency::Low`] trades
-    /// throughput for the newest frame on screen, for drawing and games. Every
-    /// window the application opens starts with it.
+    /// [`FrameLatency::Balanced`] by default: a window has the second one only
+    /// while its frames take longer than a refresh. With [`FrameLatency::Low`] it
+    /// never has, which keeps the newest frame on screen, for drawing and games,
+    /// and shows frames that long at half the rate. Every window the application
+    /// opens starts with it.
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn frame_latency(mut self, latency: FrameLatency) -> Self {
         self.frame_latency = latency;
+        self
+    }
+
+    /// Set how every window's frames reach the screen (ADR-0462).
+    ///
+    /// [`SwapMode::Paced`] by default: each frame waits for the display's
+    /// refresh. A window's surface grants the closest mode it offers, down to
+    /// `Paced`, and a window paced by its compositor (Wayland) presents as
+    /// that compositor allows whatever is asked. What a window's last presented
+    /// frame was granted reaches the application through the window's handle
+    /// ([`WindowHandle::present_grant`](flui_view::WindowHandle::present_grant)).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use flui_app::{AppConfig, SwapMode};
+    ///
+    /// let _config = AppConfig::new().swap_mode(SwapMode::Newest);
+    /// ```
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn swap_mode(mut self, mode: SwapMode) -> Self {
+        self.swap_mode = mode;
         self
     }
 
@@ -529,6 +648,24 @@ impl AppConfig {
         self
     }
 
+    /// Draw post-composition debug overlays (`DAMAGE`, `RECORDED`,
+    /// `LAYER_BOUNDS`) on every window's presented image without altering
+    /// `RetainedTarget`, `GpuWork` or GPU frame time (ADR-0459 §4).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use flui_app::{AppConfig, DebugOverlays};
+    ///
+    /// let _config = AppConfig::new()
+    ///     .debug_overlays(DebugOverlays::DAMAGE | DebugOverlays::RECORDED);
+    /// ```
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn debug_overlays(mut self, overlays: DebugOverlays) -> Self {
+        self.debug_overlays = overlays;
+        self
+    }
+
     /// Set the policy governing when the platform loop exits once every
     /// hosted window has closed. See [`ExitPolicy`]'s own doc.
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
@@ -546,7 +683,9 @@ impl AppConfig {
     /// application's graph. With one, the desktop and iOS runners attach the
     /// hook once per event loop and poll it at every UI runtime's frame
     /// boundary, and every native runner (the desktop, iOS and Android) lets
-    /// its scene plugin own a window's frame (ADR-0391). Every window opened
+    /// its scene plugin own a window's frame (ADR-0391). A hook that draws
+    /// scenes puts every window of the application on the thread that runs its
+    /// loop, where a raster thread draws them otherwise. Every window opened
     /// with a clone of this configuration shares the one hook, so a secondary
     /// window reloads only when opened with the application's configuration.
     /// The web runner drives no hook.
@@ -586,14 +725,13 @@ impl AppConfig {
     /// before.
     ///
     /// For every UI runtime a runner builds for a window (the desktop, iOS,
-    /// Android and web runners, and a secondary window's isolated runtime),
+    /// Android and web runners, and each window opened through `Windows`),
     /// the runner calls `factory` once with the runtime's id on its owner
     /// thread, before its first root is mounted, and installs the observer it
     /// returns through the seeded install, which replays what is already
     /// mounted. The observer sees the tree of the runtime's primary
-    /// presentation; a presentation opened into an existing runtime with
-    /// `WindowPolicy::Shared`, which holds no content, gets none. When the
-    /// runtime retires, the observer's stream ends with `detached()`.
+    /// presentation. When the runtime retires, the observer's stream ends
+    /// with `detached()`.
     ///
     /// `factory` is called with no lock held. One that panics is logged, its
     /// panic is destroyed, and that runtime runs without an observer. The
@@ -757,8 +895,8 @@ impl AppConfig {
     /// has no data root, widgets get no storage.
     ///
     /// The host has one storage, read from the configuration the run starts
-    /// with: every window shares it, and a `storage_dir` in a configuration
-    /// passed to `open_window` is ignored with a warning.
+    /// with: every window shares it, a window opened through `Windows`
+    /// included.
     ///
     /// Outside an app sandbox the desktop roots are shared by every
     /// application of the user, so pick a name only this application uses
@@ -800,12 +938,13 @@ impl AppConfig {
     /// window a name of its own. Desktop only: Android, iOS and the Web size
     /// the window themselves.
     ///
-    /// Where it is applied: Win32 opens the window at the remembered position,
-    /// size and mode, and matches the display it was on. A backend that does
-    /// not place a window at open (it reports so through
+    /// Where it is applied: Windows, macOS and X11 open the window at the
+    /// remembered size and position and in the remembered mode, on the display
+    /// it was on. A backend that does not place a window at open (it reports so
+    /// through
     /// [`WindowCapabilities::places_at_open`](flui_platform::WindowCapabilities::places_at_open)),
-    /// so there only the size is restored and the position is left to the
-    /// system; see `docs/platform-parity.md`.
+    /// Wayland among them, restores the size and the mode and leaves the
+    /// position to the system; see `docs/platform-parity.md`.
     ///
     /// [`WindowPlacement::resolve`]: flui_platform::WindowPlacement::resolve
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
@@ -832,6 +971,40 @@ impl AppConfig {
         receiver: impl flui_foundation::memory::ReclaimMemory + 'static,
     ) -> Self {
         self.memory_reclaimers.0.push(std::rc::Rc::new(receiver));
+        self
+    }
+
+    /// Pre-register `draws`' fragment program with the application's GPU
+    /// context so its pipelines are compiled ahead of the frames that draw it
+    /// and retained across critical memory trims and device rebuilds
+    /// (ADR-0456 §1).
+    ///
+    /// Registering the same [`FragmentProgram`](flui_painting::paint::FragmentProgram)
+    /// again replaces its earlier [`ProgramDraws`](flui_engine::ProgramDraws).
+    /// A context retains at most [`MAX_REGISTERED_PROGRAMS`](flui_engine::MAX_REGISTERED_PROGRAMS)
+    /// programs; any entry rejected by shader validation or that bound is
+    /// logged at placement and built on demand if drawn.
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn fragment_program(mut self, draws: flui_engine::ProgramDraws) -> Self {
+        let id = draws.program().id();
+        self.fragment_programs
+            .retain(|held| held.program().id() != id);
+        self.fragment_programs.push(draws);
+        self
+    }
+    /// Bound the GPU engine's cache and transient memory at `bytes` (ADR-0461
+    /// §3).
+    ///
+    /// Without an explicit bound, the engine derives its ceiling from the
+    /// shown windows and what the device can spare whatever they show: 512 MiB
+    /// on a card with memory of its own, 128 MiB in an Android or iOS
+    /// application and 256 MiB elsewhere. The bound holds across every window on
+    /// the application's GPU context and across device rebuilds; a window's
+    /// retained target and what the open frame holds are counted toward it and
+    /// never evicted while live.
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn memory_budget(mut self, bytes: u64) -> Self {
+        self.memory_budget = Some(bytes);
         self
     }
 }

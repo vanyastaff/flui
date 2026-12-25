@@ -1,6 +1,6 @@
 ### Added
 
-- `flui_native::http::UreqClient`: the built-in HTTP client of Linux and the BSDs, `ureq` over rustls with the platform's verifier, each request on a thread of its own (`flui-native`'s `http` feature, which `flui-app`'s turns on).
+- `flui_native::http::UreqClient`: the built-in HTTP client of Linux and the BSDs, `ureq` over rustls with the platform's verifier (`flui-native`'s `http` feature, which `flui-app`'s turns on).
 
 ### Changed
 

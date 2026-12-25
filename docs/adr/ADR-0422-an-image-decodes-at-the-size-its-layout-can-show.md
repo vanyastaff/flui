@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-23 (§7: an Exif orientation turns the image at decode)
 - **Related:** [ADR-0387](ADR-0387-each-ui-runtime-keeps-one-image-cache.md) (the cache that keeps
   the decode; its one entry per source holds, §4),
   [ADR-0272](ADR-0272-widgets-run-background-work-through-a-capability.md) (the lane the decode
@@ -160,6 +161,14 @@ Option 3, with downscale b in premultiplied alpha.
    most the source's size (the premultiplied copy and one filter pass). The transient full
    decode is the cost option d or 4 would remove; it stays bounded by `MAX_DECODED_IMAGE_BYTES`,
    and one upgrade in flight per source bounds how many a growing image holds.
+   A photo stored as its sensor read it, with an Exif orientation (a JPEG's, or a PNG's `eXIf`
+   chunk before its pixels), is turned the way it is to be shown, so every size of §4 to §6 is the
+   shown one. The pixels reduce as they are stored and turn after, so a turn moves only the pixels
+   kept: in place for the four orientations that keep the axes, through one buffer of the kept size
+   for the four that trade them. A turn at the draw would copy nothing, but nine-slices, repeats,
+   the image atlas, a raster read-out and a gain map would each have to know of it. A model's texture
+   is not turned: its texture coordinates address the pixels where the file stores them
+   (`Image::decode_as_stored`).
 8. **Custom providers.** `ImageProvider::resolve_async`, `cached` and `decode_job` take the
    `ImageRequest` and answer `DecodedImage`, a `DecodeJob`'s steps included. A provider that cannot
    choose a size answers its full decode with `source_size` equal to its pixels, and stays
@@ -199,7 +208,9 @@ Option 3, with downscale b in premultiplied alpha.
   minimum on an unbounded axis, each against the rectangle `ImagePlacement::paint` draws; a
   colour beside a transparent one keeps its colour in a reduction in premultiplied alpha; a
   reduction to 0.84 on either axis keeps a one-pixel stripe pattern's mean; a block of more than
-  16.8 million source pixels keeps its colour.
+  16.8 million source pixels keeps its colour; each of the eight Exif orientations, whole and
+  reduced, at 8 and 16 bits and with a gain map, against the stored image turned apart; a model's
+  texture stays as it is stored.
 - `flui-widgets`: an `Image::memory` of a large source in a 50×50 box lays out and answers
   intrinsics as the full decode does, and its runtime's cache holds the step's bytes; growing the
   box past a step loads once and keeps showing the old pixels; shrinking loads nothing; a late

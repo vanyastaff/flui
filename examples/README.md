@@ -8,11 +8,11 @@ or WASM targets with their own build step.
 
 | Example | Run |
 |---|---|
-| **counter** — the minimal FLUI app: one `Signal` and a `RawButton` whose press writes it (start here — this is the README's own "Hello World" code sample, and the exact shape `flui create`'s `counter` template generates) | `cargo run --example counter` |
-| **native_window** — the escape hatch from a widget: the view acquires its window as `flui::native::NativeWindowCapability` in `create_state`, and its buttons set the title bar colour and the backdrop through `win32()` on Windows, the level and the alpha through `appkit()` on macOS | `cargo run --example native_window --features native` |
-| **two_windows** — a second window beside the first, each with its own UI runtime, both drawn by the one raster executor (ADR-0305); on Wayland the raster thread draws every window | `cargo run --example two_windows --features unstable-windows` |
-| **navigation** — one typed `Router` under `MaterialApp::router`: a push, a page popped with a result, and a confirmation dialog, each reached from `build` through `Router::of(ctx)` and `PageHandle::of(ctx)` | `cargo run --example navigation --features material` |
-| **notes** — the book's tutorial (`book/src/tutorial/`) list, pages and theme in one window: a `TextField` that adds a note, a keyed `ListView` of notes, a page per note that deletes it after an `AlertDialog` confirms, and a Material theme that follows the platform's brightness | `cargo run --example notes --features material` |
+| **counter**: the minimal FLUI app: one `Signal` and a `RawButton` whose press writes it (start here: this is the README's own "Hello World" code sample, and the exact shape `flui create`'s `counter` template generates) | `cargo run --example counter` |
+| **native_window**: the escape hatch from a widget: the view acquires its window as `flui::native::NativeWindowCapability` in `create_state`, and its buttons set the title bar colour and the backdrop through `win32()` on Windows, the level and the alpha through `appkit()` on macOS | `cargo run --example native_window --features native,images` |
+| **two_windows**: a second window opened through `Windows` beside the first, each with its own UI runtime, both drawn by the one raster executor (ADR-0305); on Linux and Windows the raster thread draws every window | `cargo run --example two_windows --features images` |
+| **navigation**: one typed `Router` under `MaterialApp::router`: a push, a page popped with a result, and a confirmation dialog, each reached from `build` through `Router::of(ctx)` and `PageHandle::of(ctx)` | `cargo run --example navigation --features material,images` |
+| **notes**: the book's tutorial (`book/src/tutorial/`) list, pages and theme in one window: a `TextField` that adds a note, a keyed `ListView` of notes, a page per note that deletes it after an `AlertDialog` confirms, and a Material theme that follows the platform's brightness | `cargo run --example notes --features material,images` |
 
 ## Gallery
 
@@ -27,6 +27,7 @@ or WASM targets with their own build step.
 |---|---|
 | **acceptance_app** — the notes application the headless acceptance rows run (`tests/fixtures/acceptance_app/`, through `tests/facade_consumer.rs`), in a window for native runs | `cargo run --example acceptance_app --features material` |
 | **acceptance_app_faults** — the same application with one injected panic, named by its argument (a `Fault` name, listed when the argument is missing) | `cargo run --example acceptance_app_faults --features material -- <fault>` |
+| **scenario_page**: the gallery the driver's input scenarios act on (`crates/flui-driver/tests/apps/controls.rs`), as an application `flui build web` takes; the nightly web lane plays the `web-input` scenario on its page | `flui build web --example scenario_page --output <directory>` |
 
 ## Rendering / engine internals
 

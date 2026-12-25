@@ -5,15 +5,16 @@ use std::{cell::Cell, rc::Rc};
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::panic::FirstPanic;
-use flui_interaction::events::PointerButton;
-use flui_interaction::events::PointerEventExt;
-use flui_interaction::pointer::HitTestBehavior;
-use flui_interaction::pointer::PointerDispatch;
+use flui_interaction::events::{PointerButton, PointerEventExt};
+use flui_interaction::gesture::GestureSettingsProvider;
+use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
+use flui_painting::typography::TextPosition;
+use flui_platform::input::pointer::PointerKind;
 use flui_platform::text::store::OwnerCalls;
 use flui_view::prelude::*;
 
-use super::obscuring::{source_offset_at_global, source_word_range_at_global};
-use super::{EditableText, EditableTextState, KeyboardRequest, SelectionDrag};
+use super::obscuring::{source_position_at_global, source_word_range_at_global};
+use super::{ContactMotion, EditableText, EditableTextState, KeyboardRequest, SelectionDrag};
 
 impl EditableTextState {
     /// Attach the pointer handlers that turn a tap into a caret and a drag
@@ -36,33 +37,31 @@ impl EditableTextState {
         &self,
         field: crate::interaction::Listener,
         view: &EditableText,
+        settings: GestureSettingsProvider,
         drag_anchor: Rc<Cell<Option<SelectionDrag>>>,
     ) -> crate::interaction::Listener {
         let enabled = view.enabled;
+        let scrolls = !view.shown_lines().is_one();
         let obscuring = view.obscure_text.then_some(view.obscuring_character);
         let owner = self.pipeline_owner.clone();
         let anchor = self.inner_anchor.clone();
         let controller = Rc::clone(&self.controller);
-        let focus_node = Rc::clone(&self.focus_node);
-        // The first active contact owns `drag_anchor`, in SOURCE byte
-        // space, shared with `wrap_double_tap_word_select` (this method's
-        // caller passes the SAME cell to both). `None` means no drag of
-        // ours is in flight, which is what makes a move that started
-        // outside this field — or one that arrived after a cancel, OR one
-        // silenced by a double-tap widening this same contact into a word
-        // selection (see `wrap_double_tap_word_select`'s doc) — a no-op
-        // rather than a selection anchored at whatever was last there.
+        // The first active contact owns `drag_anchor`, in SOURCE byte space,
+        // the one cell `wrap_double_tap_word_select` holds too. `None` means
+        // no contact of ours is down, so a move does nothing where it started
+        // outside this field, arrived after a cancel, or belongs to a contact
+        // a double-tap has turned into a word selection.
 
         let resolve = {
             let controller = Rc::clone(&controller);
-            move |global: Offset<f64>| -> Option<usize> {
+            move |global: Offset<f64>| -> Option<TextPosition> {
                 // Owned, not borrowed across the call: `source_text` must be
                 // the CONTROLLER's source string, not `RenderEditable::
                 // plain_text()` (masked on an obscured field) — see
-                // `source_offset_at_global`'s doc for why passing the wrong
+                // `source_position_at_global`'s doc for why passing the wrong
                 // one silently corrupts every obscured-field tap.
-                let source_text = obscuring.map(|_| controller.borrow().text());
-                source_offset_at_global(
+                let source_text = obscuring.map(|_| controller.borrow().shared_text());
+                source_position_at_global(
                     owner.as_ref()?,
                     &anchor,
                     global,
@@ -72,14 +71,60 @@ impl EditableTextState {
             }
         };
 
-        let down = {
+        // Places the caret under a press or a tap of the contact recorded as
+        // `admitted`. The contact is recorded before any owner code runs (the
+        // commit's `on_changed`, focus observers): a press they dispatch
+        // finds this one and is refused, and a reentrant disablement,
+        // controller replacement or cancel retires it, which the identity
+        // checks here see. The place is resolved once the commit has laid the
+        // text out as committed.
+        let place = {
             let resolve = resolve.clone();
             let controller = Rc::clone(&controller);
-            let focus_node = Rc::clone(&focus_node);
+            let focus_node = Rc::clone(&self.focus_node);
             let drag_anchor = Rc::clone(&drag_anchor);
             let commit = self.composition_commit();
+            move |admitted: SelectionDrag, position: Offset<f64>, calls: &mut OwnerCalls| {
+                // A composition in this field is committed before the caret
+                // moves (ADR-0142 item 4); the press is still handled when
+                // the commit's owner code fails, and that failure is resumed
+                // after it.
+                commit.run(calls);
+                calls.run(|| {
+                    if drag_anchor.get() != Some(admitted) {
+                        return;
+                    }
+                    let Some(to) = resolve(position) else {
+                        drag_anchor.set(None);
+                        return;
+                    };
+                    let placed = SelectionDrag {
+                        motion: match admitted.motion {
+                            ContactMotion::Selects { .. } => ContactMotion::Selects {
+                                source_anchor: to.offset,
+                            },
+                            scrolls @ ContactMotion::Scrolls { .. } => scrolls,
+                        },
+                        ..admitted
+                    };
+                    drag_anchor.set(Some(placed));
+                    let _ = focus_node.request_focus();
+                    if drag_anchor.get() == Some(placed) {
+                        let ctrl = controller.borrow().clone();
+                        ctrl.move_caret_to(to, false);
+                    }
+                });
+            }
+        };
+
+        let down = {
+            let resolve = resolve.clone();
+            let place = place.clone();
+            let focus_node = Rc::clone(&self.focus_node);
+            let drag_anchor = Rc::clone(&drag_anchor);
             let paste = self.clipboard_action();
             let handles = Rc::clone(&self.touch_handles);
+            let scroll = self.scroll.clone();
             move |_ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
                 let flui_interaction::events::PointerEvent::Down(press) = dispatch.global else {
                     return;
@@ -87,10 +132,9 @@ impl EditableTextState {
                 let Some(position) = dispatch.global.position() else {
                     return;
                 };
+                let touch = dispatch.global.pointer_kind() == Some(PointerKind::Touch);
                 // A mouse, pen or trackpad press ends a touch's handles.
-                if dispatch.global.pointer_kind()
-                    != Some(flui_platform::input::pointer::PointerKind::Touch)
-                {
+                if !touch {
                     let mut failure = FirstPanic::new();
                     handles.hide(&mut failure);
                     failure.resume();
@@ -119,108 +163,126 @@ impl EditableTextState {
                     calls.run(|| {
                         let _ = focus_node.request_focus();
                     });
-                    paste.paste_primary(&mut calls, at);
+                    paste.paste_primary(&mut calls, at.offset);
                     calls.resume();
                     return;
                 }
-                // Admit the contact before any owner code runs (the commit's
-                // `on_changed`, focus observers): a press they dispatch finds
-                // this one recorded and is refused, and a reentrant
-                // disablement, controller replacement or cancel retires it,
-                // which the identity check below sees. The anchor is resolved
-                // again once the commit has laid the text out as committed.
                 let Some(provisional) = resolve(position) else {
                     return;
                 };
                 let admitted = SelectionDrag {
                     contact: press.pointer.id,
-                    source_anchor: provisional,
-                    touch: dispatch.global.pointer_kind()
-                        == Some(flui_platform::input::pointer::PointerKind::Touch),
+                    touch,
+                    motion: if touch && scrolls {
+                        // A finger that catches a field still scrolling only
+                        // stops it.
+                        ContactMotion::Scrolls {
+                            tap: (!scroll.position().is_scrolling()).then_some(position),
+                        }
+                    } else {
+                        ContactMotion::Selects {
+                            source_anchor: provisional.offset,
+                        }
+                    },
                 };
                 drag_anchor.set(Some(admitted));
-                // A composition in this field is committed before the caret
-                // moves (ADR-0142 item 4); the press is still handled when
-                // the commit's owner code fails, and that failure is resumed
-                // after it.
-                let mut calls = OwnerCalls::new();
-                commit.run(&mut calls);
-                calls.run(|| {
-                    if drag_anchor.get() != Some(admitted) {
-                        return;
-                    }
-                    let Some(offset) = resolve(position) else {
-                        drag_anchor.set(None);
-                        return;
-                    };
-                    let drag = SelectionDrag {
-                        source_anchor: offset,
-                        ..admitted
-                    };
-                    drag_anchor.set(Some(drag));
-                    let _ = focus_node.request_focus();
-                    if drag_anchor.get() == Some(drag) {
-                        let ctrl = controller.borrow().clone();
-                        ctrl.set_caret_byte_offset(offset);
-                    }
-                });
-                calls.resume();
+                if matches!(admitted.motion, ContactMotion::Selects { .. }) {
+                    let mut calls = OwnerCalls::new();
+                    place(admitted, position, &mut calls);
+                    calls.resume();
+                }
             }
+        };
+
+        // Whether a finger that went down at `from` and is at `to` moved too
+        // far to be a tap.
+        let left_tap = move |from: Offset<f64>, to: Offset<f64>| {
+            settings
+                .snapshot_for(PointerKind::Touch)
+                .exceeds_hit_slop(PointerKind::Touch, to - from)
         };
 
         let moved = {
             let controller = Rc::clone(&controller);
             let drag_anchor = Rc::clone(&drag_anchor);
+            let left_tap = left_tap.clone();
             move |_ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
                 let Some(drag) = drag_anchor.get() else {
                     return;
                 };
-                if flui_interaction::events::PointerEventExt::pointer_id(dispatch.global)
-                    != Some(drag.contact)
-                {
+                if PointerEventExt::pointer_id(dispatch.global) != Some(drag.contact) {
                     return;
                 }
-                let Some(to) = dispatch.global.position().and_then(&resolve) else {
+                let Some(position) = dispatch.global.position() else {
+                    return;
+                };
+                let source_anchor = match drag.motion {
+                    ContactMotion::Selects { source_anchor } => source_anchor,
+                    ContactMotion::Scrolls { tap } => {
+                        if tap.is_some_and(|from| left_tap(from, position)) {
+                            drag_anchor.set(Some(SelectionDrag {
+                                motion: ContactMotion::Scrolls { tap: None },
+                                ..drag
+                            }));
+                        }
+                        return;
+                    }
+                };
+                let Some(to) = resolve(position) else {
                     return;
                 };
                 // The anchor stays where the drag began; the caret follows the
-                // pointer, including backwards. `set_selection` is a no-op
-                // when neither moved, which a move stream reports constantly.
+                // pointer, including backwards. `select_to` is a no-op when
+                // neither moved, which a move stream reports constantly.
                 let ctrl = controller.borrow().clone();
-                ctrl.set_selection(drag.source_anchor, to);
+                ctrl.select_to(source_anchor, to);
             }
         };
 
-        // Up and cancel do the same thing, and cancel is not optional: it is
-        // documented as "abandon any in-flight tracking", and a drag anchor
-        // left set after one makes the NEXT move — which may belong to another
-        // gesture entirely — extend a selection the user abandoned.
+        // Up and cancel both end the contact. A contact left recorded after a
+        // cancel makes the NEXT move, which may belong to another gesture,
+        // extend a selection the user abandoned.
         let release = {
             let drag_anchor = Rc::clone(&drag_anchor);
             let handles = Rc::clone(&self.touch_handles);
             move |_: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
                 let Some(drag) = drag_anchor.get().filter(|drag| {
-                    Some(drag.contact)
-                        == flui_interaction::events::PointerEventExt::pointer_id(dispatch.global)
+                    Some(drag.contact) == PointerEventExt::pointer_id(dispatch.global)
                 }) else {
                     return;
+                };
+                let mut calls = OwnerCalls::new();
+                let placed = match drag.motion {
+                    ContactMotion::Selects { .. } => true,
+                    ContactMotion::Scrolls { tap } => {
+                        let tapped = tap.zip(dispatch.global.position());
+                        match tapped.filter(|&(from, to)| !left_tap(from, to)) {
+                            Some((_, to)) => {
+                                place(drag, to, &mut calls);
+                                drag_anchor.get() == Some(drag)
+                            }
+                            None => false,
+                        }
+                    }
                 };
                 drag_anchor.set(None);
                 // A touch that tapped or dragged in the field leaves the
                 // handles of what it placed: the caret's or the selection's.
-                if drag.touch {
-                    let mut failure = FirstPanic::new();
-                    handles.show_for_touch(false, &mut failure);
-                    failure.resume();
+                if drag.touch && placed {
+                    calls.run(|| {
+                        let mut failure = FirstPanic::new();
+                        handles.show_for_touch(false, &mut failure);
+                        failure.resume();
+                    });
                 }
+                calls.resume();
             }
         };
         let cancel = {
             let drag_anchor = Rc::clone(&drag_anchor);
             move |_: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
                 if drag_anchor.get().is_some_and(|drag| {
-                    Some(drag.contact)
-                        == flui_interaction::events::PointerEventExt::pointer_id(dispatch.global)
+                    Some(drag.contact) == PointerEventExt::pointer_id(dispatch.global)
                 }) {
                     drag_anchor.set(None);
                 }
@@ -278,7 +340,7 @@ impl EditableTextState {
         view: &EditableText,
         gestures: bool,
         drag_anchor: Rc<Cell<Option<SelectionDrag>>>,
-    ) -> impl IntoView {
+    ) -> BoxedView {
         let obscuring = view.obscure_text.then_some(view.obscuring_character);
         let owner = self.pipeline_owner.clone();
         let anchor = self.inner_anchor.clone();
@@ -302,7 +364,7 @@ impl EditableTextState {
                 let Some(owner) = owner.as_ref() else {
                     return;
                 };
-                let source_text = obscuring.map(|_| controller.borrow().text());
+                let source_text = obscuring.map(|_| controller.borrow().shared_text());
                 let Some(range) = source_word_range_at_global(
                     owner,
                     &anchor,
@@ -340,6 +402,6 @@ impl EditableTextState {
             detector =
                 super::menu::with_secondary_tap(detector, menu, field, self.composition_commit());
         }
-        detector.child(child)
+        detector.child(child).boxed()
     }
 }

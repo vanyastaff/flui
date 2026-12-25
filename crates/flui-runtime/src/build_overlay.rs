@@ -119,6 +119,18 @@ impl BuildBanner {
         Ok(true)
     }
 
+    /// Clears the shown report, as the end of the lease whose report it is does; whether one
+    /// was shown.
+    pub(crate) fn clear(&self) -> bool {
+        drop(self.laid.take());
+        self.shown.take().is_some()
+    }
+
+    /// Whether a report is shown.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown.borrow().is_some()
+    }
+
     /// The banner of the shown report on a surface of `surface` logical pixels, kept clear of
     /// `avoid` (the bounds of the performance overlay's readout while the scene shows it); `None`
     /// when nothing is shown or nothing of it fits. A frame for the surface the last one laid out
@@ -392,7 +404,8 @@ fn is_bidi_format(character: char) -> bool {
 }
 
 /// The characters Unicode makes a mandatory line break (UAX #14's `BK`, `CR`, `LF` and `NL`):
-/// the shaper breaks a line at each, so a banner line holds none.
+/// what follows one is a line of its own to whoever wrote the message, those the painted text goes
+/// on past included, so a banner line holds none.
 const LINE_BREAKS: [char; 7] = [
     '\n', '\r', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}',
 ];

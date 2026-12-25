@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/brand/flui-icon.svg" width="112" height="112" alt="FLUI icon: four stacked layers, from a dashed outline to a finished interface">
+</p>
+
 <h1 align="center">FLUI</h1>
 
 <p align="center">
@@ -6,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vanyastaff/flui/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/vanyastaff/flui/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule"></a>
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-bf8700.svg">
   <a href="#minimum-supported-rust-version"><img alt="MSRV 1.100" src="https://img.shields.io/badge/MSRV-1.100-e16f24.svg"></a>
   <a href="#license"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-0969da.svg"></a>
@@ -145,7 +149,7 @@ every core row implemented and run on the environment.
 | Headless | a test double for tests and CI | the same renderer on a software adapter for goldens |
 
 The lowest OS version of each is in the [version map](docs/version-map.md). What each
-environment has and how far it has run is scored row by row in
+environment has and how far it has run is marked row by row in
 [`docs/platform-parity.md`](docs/platform-parity.md#summary), and the open holes, ranked, are in
 [`docs/gaps.md`](docs/gaps.md). Windows, macOS, the iOS Simulator and an Android emulator run
 every night on hosted runners ([`nightly-platforms.yml`](.github/workflows/nightly-platforms.yml)).

@@ -30,6 +30,7 @@ use std::fmt;
 use flui_foundation::panic::{is_internal_invariant, payload_text};
 use flui_foundation::{PresentationAddress, TreeContext};
 use flui_rendering::RenderError;
+pub use flui_rendering::pipeline::PaintPanicSite;
 use flui_view::__runtime::RecoveredPanic as ViewRecoveredPanic;
 use flui_view::__runtime::{LifecycleHook, RecoveredAt};
 
@@ -189,6 +190,38 @@ impl FrameFailureDetail {
         }
     }
 
+    /// Convert the paint panics one take of the pipeline holds, oldest first;
+    /// the count past the take's bound rides on the last (ADR-0478 §5).
+    pub(crate) fn paint_panic_kinds(
+        self,
+        taken: flui_rendering::pipeline::TakenPaintPanics,
+    ) -> impl Iterator<Item = FrameFailureKind> {
+        let flui_rendering::pipeline::TakenPaintPanics {
+            panics, unreported, ..
+        } = taken;
+        let last = panics.len().saturating_sub(1);
+        panics.into_iter().enumerate().map(move |(index, panic)| {
+            let flui_rendering::pipeline::PaintPanic {
+                render_id,
+                render_object,
+                site,
+                payload_text,
+                internal_invariant,
+                context,
+                ..
+            } = panic;
+            FrameFailureKind::PaintPanic {
+                render_object,
+                render_id,
+                site,
+                message: self.recovered_text(payload_text),
+                internal_invariant,
+                context,
+                unreported: if index == last { unreported } else { 0 },
+            }
+        })
+    }
+
     /// Apply the retention policy to a recovered panic's tree context, as
     /// [`Self::pipeline_text`] does to the context inside a pipeline error.
     pub(crate) fn context_text(self, context: &TreeContext) -> PanicText {
@@ -263,7 +296,7 @@ pub enum SegmentPhase {
     Build,
     /// Inactive-element finalization immediately after the build drain.
     Finalize,
-    /// Layout, compositing, paint, and semantics pipeline orchestration.
+    /// Layout, paint and semantics pipeline orchestration.
     Pipeline,
     /// Post-pipeline link extraction and lazy-child service work.
     Tail,
@@ -357,7 +390,8 @@ pub enum FrameFailureKind {
     /// Build/Finalize/Pipeline/Tail/Scene segment and was caught at the
     /// UI runtime's frame-transaction boundary — the last-resort seam, reached
     /// only when every narrower containment layer (build-phase `ErrorView`
-    /// substitution, the pipeline's `RenderError::Poisoned` wrapper) did not
+    /// substitution, the pipeline's containment of a render object's layout
+    /// and paint panics) did not
     /// apply, such as framework bookkeeping outside bounded child windows or
     /// scene construction.
     #[non_exhaustive]
@@ -419,6 +453,32 @@ pub enum FrameFailureKind {
         /// every [`FrameFailureDetail`]; only its `tracing` text follows it.
         context: TreeContext,
     },
+    /// A render object's paint panicked; the frame was presented with its box
+    /// filled and without its subtree (ADR-0478). One report per streak: a
+    /// paint that panics again before it succeeds reports nothing.
+    #[non_exhaustive]
+    PaintPanic {
+        /// `Inspect::kind` of the render object.
+        render_object: &'static str,
+        /// The render object, as its pipeline names it.
+        render_id: flui_foundation::RenderId,
+        /// Where in the paint pass the panic happened.
+        site: PaintPanicSite,
+        /// The payload's text after applying the UI runtime policy. A
+        /// non-string payload is [`PanicText::Redacted`] under every policy.
+        message: PanicText,
+        /// Classification computed from the raw payload at the catch.
+        internal_invariant: bool,
+        /// The render object and its ancestors by kind, outermost last. Like
+        /// [`Self::RecoveredPanic`]'s context, the typed value is retained
+        /// under every [`FrameFailureDetail`]; only its `tracing` text follows
+        /// it.
+        context: TreeContext,
+        /// Paint panics of the same take past its bound
+        /// ([`flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND`]), kept by
+        /// count only; nonzero only on the take's last report.
+        unreported: u32,
+    },
     /// The presentation's frame reached the raster backend and could not be
     /// shown because the GPU device is lost. The frame is retried after the
     /// same backoff as any dropped frame, while the renderer's owner rebuilds
@@ -427,6 +487,20 @@ pub enum FrameFailureKind {
     DeviceLost {
         /// Where the device rebuild stands when this frame was dropped.
         recovery: DeviceRecovery,
+    },
+    /// The GPU refused the work of the presentation's frame: an allocation
+    /// out of memory, a call that failed validation, an internal error
+    /// (ADR-0460). The frame was not shown. The raster side resets what it
+    /// holds; the first refused frame of a run is retried at once, the second
+    /// after the dropped-frame backoff, and the third ends in a device rebuild,
+    /// each step reported by this kind beside the verdict's own report. A run
+    /// that two rebuilds did not end fails each frame after the backoff. The
+    /// report counts its frame into `consecutive_failures` once, with the
+    /// verdict's report where the verdict has one.
+    #[non_exhaustive]
+    GpuFault {
+        /// What the GPU refused, the first error of the frame's work.
+        fault: flui_foundation::GpuFault,
     },
     /// An application callback run on the UI runtime's owner turn panicked
     /// outside any frame: an input or gesture handler, a post-frame
@@ -505,10 +579,11 @@ impl FrameFailureKind {
                     FailureDisposition::Contained
                 }
             }
-            Self::SegmentPanic { .. } | Self::Pipeline { .. } | Self::DeviceLost { .. } => {
-                FailureDisposition::FrameDropped
-            }
-            Self::RecoveredPanic { .. } | Self::CallbackPanic { .. } => {
+            Self::SegmentPanic { .. }
+            | Self::Pipeline { .. }
+            | Self::DeviceLost { .. }
+            | Self::GpuFault { .. } => FailureDisposition::FrameDropped,
+            Self::RecoveredPanic { .. } | Self::PaintPanic { .. } | Self::CallbackPanic { .. } => {
                 FailureDisposition::Contained
             }
         }
@@ -534,7 +609,10 @@ pub struct FrameFailureReport {
     pub disposition: FailureDisposition,
     /// Consecutive dropped frames for this presentation: each
     /// [`FailureDisposition::FrameDropped`] report, and each submit that settles
-    /// `SubmitVerdict::Failed` and is retried, without a report (ADR-0334).
+    /// `SubmitVerdict::Failed` and is retried, without a report (ADR-0334). A
+    /// frame reported twice, by its verdict and as a
+    /// [`FrameFailureKind::GpuFault`], counts once, and both reports carry the
+    /// same count.
     /// A [`FailureDisposition::Contained`] report exposes the
     /// current count but neither increments nor resets it. A clean attempt that
     /// paints nothing, or whose scene reaches no sink, resets the streak after
@@ -626,9 +704,40 @@ impl FrameFailureHandlerFactory {
         Self(std::sync::Arc::new(make))
     }
 
+    /// A factory whose handlers hand each report to `watch`, then to the handler this one makes:
+    /// how a test hears every runtime of an application beside the application's own handler.
+    #[must_use]
+    pub fn heard_by(
+        self,
+        watch: impl Fn(&FrameFailureReport) + Clone + Send + Sync + 'static,
+    ) -> Self {
+        Self::new(move || {
+            let (watch, handler) = (watch.clone(), (self.0)());
+            FrameFailureHandler::new(move |report| {
+                watch(report);
+                handler.call(report);
+            })
+        })
+    }
+
     /// Register a fresh handler on `runtime` in place of the one it had.
     pub fn install_on(&self, runtime: &crate::ui_runtime::UiRuntime) {
         runtime.set_frame_failure_handler(Some((self.0)()));
+    }
+
+    /// Register a fresh handler on `runtime` that hands each report to
+    /// `watch`, then to the handler this factory makes: how a host reads a
+    /// runtime's reports beside the embedder's handler.
+    pub fn install_beside(
+        &self,
+        runtime: &crate::ui_runtime::UiRuntime,
+        watch: impl Fn(&FrameFailureReport) + 'static,
+    ) {
+        let handler = (self.0)();
+        runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+            watch(report);
+            handler.call(report);
+        })));
     }
 }
 

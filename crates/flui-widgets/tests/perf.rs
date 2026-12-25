@@ -66,18 +66,26 @@ use flui_testing::heap::{CountingAllocator, HeapCounts, assert_rounds_plateau};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::{Cost, Held, measure};
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel};
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
+use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
 use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, Column, Expanded, GeometryObserver, MouseRegion, RawButton, RepaintBoundary,
-    ScrollController, ScrollListener, ScrollView, SingleChildScrollView, SizedBox, SliverList,
-    Text, Texture, Viewport,
+    ColoredBox, Column, Expanded, GeometryObserver, MotionBuilder, MouseRegion, RawButton,
+    RepaintBoundary, ScrollController, ScrollListener, ScrollView, SingleChildScrollView, SizedBox,
+    SliverList, Text, Texture, Viewport,
 };
+
+#[path = "perf/gradient_text.rs"]
+mod gradient_text;
+#[path = "perf/long_field.rs"]
+mod long_field;
 
 #[path = "perf/baseline.rs"]
 mod baseline;
+
+#[path = "../benches/support/scrolled_pages.rs"]
+mod scrolled_pages;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -194,6 +202,9 @@ fn mount() -> Mounted {
     let app = PerfApp { label, position };
     let mut laid = lay_out(app, tight(WIDTH, HEIGHT));
     laid.enable_semantics();
+    // The scenario counts the frame, not the debug build's check of what it kept.
+    laid.pipeline_owner()
+        .with_mut(|owner| owner.set_semantics_full_walk_check(false));
     Mounted { laid, writer }
 }
 
@@ -221,9 +232,11 @@ fn counter(report: &FrameReport, name: &str) -> u64 {
 /// was on screen and its chunks are kept (the full one moves only on a frame
 /// with no base on screen), the depth one, which only a reparented boundary
 /// moves, the mount and creation ones, since a reassemble keeps every element
-/// and render object, the hit-test one, since it delivers no input, and the
-/// shaping one, since every paragraph is laid out again from the shape cache.
-/// Removing any other increment site fails here.
+/// and render object, the measuring one, since each row of the list is a repaint
+/// boundary, which a paint serves out of view too (ADR-0490 §6), the hit-test
+/// one, since it delivers no input, and the shaping one, since every paragraph is
+/// laid out again from the shape cache. Removing any other increment site fails
+/// here.
 #[test]
 fn perf_counters_are_live_on_a_full_reassemble() {
     let mut app = mount();
@@ -241,6 +254,7 @@ fn perf_counters_are_live_on_a_full_reassemble() {
                 | "elements_mounted"
                 | "elements_unmounted"
                 | "render_objects_created"
+                | "nodes_measured"
                 | "hit_test_nodes_visited"
                 | "paragraphs_shaped"
         ) {
@@ -290,6 +304,89 @@ fn perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band() {
     assert!(report.pipeline.frames_produced >= 1, "{report:#?}");
 }
 
+/// Frames that scroll a page by less than a row describe the way to the rows and the rows that an
+/// edge of the window or of the cache cuts, and deliver the scrollable and those rows: a row that
+/// only moved is kept, neither walked nor sent, and a pane beside the list costs nothing (ADR-0483).
+#[test]
+fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
+    // Four rows are cut: of ten render nodes each where a row is three texts, of fifty where it is a
+    // shelf of cards, five of them in the window.
+    const MOST: [(usize, u64); 4] = [(60, 12), (60, 12), (60, 12), (220, 20)];
+    const COUNTS: [[&str; 2]; 4] = [
+        ["column_described", "column_delivered"],
+        ["list_described", "list_delivered"],
+        [
+            "list_beside_a_pane_described",
+            "list_beside_a_pane_delivered",
+        ],
+        ["feed_described", "feed_delivered"],
+    ];
+    let pages = scrolled_pages::PAGES.map(|(name, build)| {
+        let controller = ScrollController::new();
+        let mut t = Tester::mount_in(
+            build(controller.clone()),
+            TestWindow::new(WindowSpec::new(
+                scrolled_pages::WIDTH,
+                scrolled_pages::HEIGHT,
+            )),
+        );
+        let mut scroll_to = |to: f64| {
+            controller.jump_to(to).expect("no build is running");
+            t.pump();
+            let frame = t.frame();
+            let assembly = frame
+                .semantics_assembly()
+                .expect("a scrolled page is assembled");
+            (assembly, frame.report().pipeline.semantics_nodes_updated)
+        };
+        // The jump leaves the rows of the mount; from there two steps bring no row in.
+        scroll_to(644.0);
+        let steps =
+            [scrolled_pages::STEP, 1.5 * scrolled_pages::STEP].map(|step| scroll_to(644.0 + step));
+        t.finish();
+        (name, steps)
+    });
+    let counts: Vec<(&str, u64)> = std::iter::zip(COUNTS, &pages)
+        .flat_map(|([described, delivered], (_, steps))| {
+            [
+                (
+                    described,
+                    steps
+                        .iter()
+                        .map(|(assembly, _)| assembly.described as u64)
+                        .sum(),
+                ),
+                (
+                    delivered,
+                    steps.iter().map(|&(_, delivered)| delivered).sum(),
+                ),
+            ]
+        })
+        .collect();
+    let _baseline = baseline::baselines().hold("scrolled_page_steps", &counts);
+
+    for ((name, steps), (most_described, most_delivered)) in std::iter::zip(&pages, MOST) {
+        for (assembly, delivered) in steps {
+            assert!(
+                (1..=most_delivered).contains(delivered),
+                "{name}: a step that brings no row in delivers {delivered} nodes"
+            );
+            assert!(
+                assembly.described <= most_described && assembly.kept > 20,
+                "{name}: a step describes {assembly:?}"
+            );
+        }
+    }
+    let [_, (_, list), (_, beside_a_pane), _] = &pages;
+    for ((list, _), (beside_a_pane, _)) in std::iter::zip(list, beside_a_pane) {
+        assert_eq!(
+            beside_a_pane.described,
+            list.described + 1,
+            "the row that holds the list and the pane is all a pane of 200 rows adds"
+        );
+    }
+}
+
 /// One-screen scrolls a scenario pumps before it measures a steady one: enough
 /// for the scene owner's spare contents to take the sizes of the band's
 /// contents (ADR-0304 §7), which takes about nine. The scenario asserts that
@@ -316,6 +413,7 @@ fn perf_a_warm_scroll_reuses_what_the_earlier_ones_kept() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
     host.attach(&app).expect("a fresh host takes a root");
     host.enable_semantics();
+    host.set_semantics_full_walk_check(false);
     let visible_rows = ((HEIGHT - LABEL_HEIGHT) / ROW_HEIGHT) as u64;
     // One frame a screen: the runtime's frame transaction lands the lazy band
     // in the frame that shows it. The frame after must cost what a later, idle
@@ -438,10 +536,9 @@ fn perf_a_slide_transition_tick_moves_a_layer_without_rebuilding() {
         .child(RepaintBoundary::new().child(SlideTransition::new(position).child(panel)));
     let mut laid = lay_out(app, tight(WIDTH, HEIGHT));
     laid.enable_semantics();
-    // The scenario counts the tick itself, not the debug check that measures
-    // a re-placement against a rebuild.
+    // The scenario counts the frame, not the debug build's check of what it kept.
     laid.pipeline_owner()
-        .with_mut(|owner| owner.set_semantics_placement_check(false));
+        .with_mut(|owner| owner.set_semantics_full_walk_check(false));
     // The first frame assembles the semantics tree; the first tick after it
     // grows the buffers a moved subtree's pass keeps. The measured tick is
     // the steady one every later frame of the slide repeats.
@@ -532,6 +629,10 @@ fn label_change_cost(buttons: usize, warm: bool) -> (FrameReport, Cost) {
     for _ in 0..3 {
         t.pump();
     }
+    // The first small layout after the mount grows the buffers every later one reuses. It goes to a
+    // string of its own, whose layouts the measured changes do not share.
+    label.set(String::from("label 0 again"));
+    t.pump();
     let texts: Vec<String> = (0..SCALING_FRAMES)
         .map(|frame| format!("label {}", frame % 2 + 1))
         .collect();
@@ -703,9 +804,10 @@ impl StatelessView for FilterRow {
     }
 }
 
-/// The same row as a type that does not compare, as a row holding a callback
-/// is: a parent that makes it again has it built again.
+/// The same row as a type that declines the comparison, as a row holding a
+/// callback does: a parent that makes it again has it built again.
 #[derive(Clone, StatelessView)]
+#[view(always_rebuild)]
 struct UncomparedRow {
     #[view(key)]
     key: flui_foundation::ValueKey<u32>,
@@ -809,9 +911,9 @@ fn edit_frame(rows: Rows, edit: Edit) -> (FrameReport, Cost) {
 /// search field makes. The column drops the odd rows and keeps the even ones
 /// by key, and a kept row's size does not change, so layout stops at the
 /// column. The rows are of a type that does not compare, so each kept row is
-/// handed a new view by the rebuilt parent and rebuilds with everything below
-/// it, as a Flutter widget that is not `const` does; the file holds that
-/// work.
+/// handed a new view by the rebuilt parent and rebuilds with the box it returns,
+/// as a Flutter widget that is not `const` does; the text in the box is equal to
+/// the one before and is not built. The file holds that work.
 #[test]
 fn perf_filtering_3000_keyed_rows_keeps_the_rows_that_stay() {
     let (report, cost) = edit_frame(Rows::Uncompared, Edit::KeepEven);
@@ -824,8 +926,12 @@ fn perf_filtering_3000_keyed_rows_keeps_the_rows_that_stay() {
         "a kept row keeps its size, so its layout is not redone: {report:#?}"
     );
     assert!(
-        report.build.elements_built as u64 >= kept,
-        "a kept row that does not compare is built again: {report:#?}"
+        report.build.elements_built as u64 >= 2 * kept,
+        "a kept row that does not compare is built again with its box: {report:#?}"
+    );
+    assert!(
+        (report.build.elements_built as u64) < 3 * kept,
+        "the text in it is equal, so it is not: {report:#?}"
     );
     assert_eq!(
         report.build.builds_run, report.build.elements_built,
@@ -875,7 +981,7 @@ fn perf_filtering_3000_memo_rows_rebuilds_none_of_the_rows_that_stay() {
 /// header makes. Every row keeps its element by key and is offered an equal
 /// view, so none is built again (ADR-0412); the column lays its rows out in
 /// their new order, and the paint walks the rows the viewport shows
-/// (ADR-0411).
+/// (ADR-0490).
 #[test]
 fn perf_sorting_3000_equal_rows_builds_none_and_paints_the_ones_in_view() {
     let (report, cost) = edit_frame(Rows::Equal, Edit::Reverse);
@@ -1282,7 +1388,8 @@ fn frames_taken(laid: &LaidOut, feeds: &Feeds) -> Vec<(usize, u8)> {
                 .iter()
                 .position(|registration| registration.id() == *id)
                 .expect("a frame of a registered texture");
-            (index, image.data()[0])
+            let pixels = image.content().pixel_bytes().expect("a frame is pixels");
+            (index, pixels[0])
         })
         .collect();
     frames.sort_unstable();
@@ -1571,8 +1678,19 @@ fn round_of_a_transition_stepped_by_hand() {
     }
 }
 
+/// The default easing as a curve no motion track states.
+#[derive(Debug)]
+struct Untold;
+
+impl flui_animation::Curve for Untold {
+    fn transform(&self, t: f64) -> f64 {
+        flui_animation::curves::EASE_IN_OUT.transform(t)
+    }
+}
+
 /// A panel that fades out when `shown` turns false. `AnimatedOpacity` owns an implicit motion
-/// bound to the presentation's vsync, so the host's frames run the fade.
+/// bound to the presentation's vsync, and no track states its curve, so the host's frames run the
+/// fade.
 #[derive(Clone, StatefulView)]
 struct Fade {
     shown: SharedSignal<bool>,
@@ -1594,9 +1712,12 @@ impl StatefulView for Fade {
 impl ViewState<Fade> for FadeState {
     fn build(&self, _view: &Fade, ctx: &dyn BuildContext) -> impl IntoView {
         let opacity = if self.shown.get(ctx) { 1.0 } else { 0.0 };
-        flui_widgets::AnimatedOpacity::new(opacity).child(
-            SizedBox::new(WIDTH / 2.0, ROW_HEIGHT).child(ColoredBox::new(Color::rgb(40, 80, 120))),
-        )
+        flui_widgets::AnimatedOpacity::new(opacity)
+            .curve(Untold)
+            .child(
+                SizedBox::new(WIDTH / 2.0, ROW_HEIGHT)
+                    .child(ColoredBox::new(Color::rgb(40, 80, 120))),
+            )
     }
 }
 
@@ -2028,14 +2149,10 @@ const OBSERVED_ROWS: [usize; 2] = [100, 300];
 /// moves, so no observer reports. The observers reported once each, after the
 /// first frame, and never in the measured frames.
 ///
-/// Each observer's leader is a layer of the content the spinner's tick
-/// patches, so the patch copies and indexes every leader and the damage pass
-/// and the overlay-style walk visit each: a steady frame asks the heap for
-/// nothing, as over plain rows, but its instructions grow with the
-/// observers. Each count is held in its file, and the entry "A
-/// composited-layer update copies every observer's leader in its boundary" of
-/// `docs/gaps.md` records it. Once that patch costs nothing per leader, both
-/// windows are held by `hold_scaling`.
+/// Each observer watches its leader, and an applied scene reads the watches under what it
+/// changed, so the spinner reads none. A steady frame asks the heap for nothing, as over plain
+/// rows; its instructions still grow with the rows, whose leaders are effects of the boundary the
+/// spinner turns in (`docs/gaps.md`, "An update of one effect reads the effects beside it").
 #[test]
 fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
     let [small_rows, large_rows] = OBSERVED_ROWS;
@@ -2052,6 +2169,11 @@ fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
         (small_heard.get(), large_heard.get()),
         (small_rows, large_rows),
         "each observer reported its first frame alone"
+    );
+    assert_eq!(
+        (small.probes.leaders_read, large.probes.leaders_read),
+        (0, 0),
+        "no leader stands under the spinner's transform"
     );
     for name in [
         "elements_rebuilt",

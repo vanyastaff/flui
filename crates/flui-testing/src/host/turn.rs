@@ -37,10 +37,12 @@ impl HeadlessHost {
         first.resume();
     }
 
-    /// Close every window, then write what the documents published without
-    /// waiting for a held write; a panic goes to `first`.
+    /// Fail every open still pending and refuse later ones, close every
+    /// window, then write what the documents published without waiting for a
+    /// held write; a panic goes to `first`.
     fn quit_into(&mut self, first: &mut FirstPanic) {
         self.quit.clear();
+        self.quit_windows(first);
         self.close_every_window(first);
         first.contain(|| self.write_published());
     }
@@ -151,8 +153,8 @@ impl HeadlessHost {
     pub(super) fn settle_lifecycle(&mut self) {
         let mut first = FirstPanic::new();
         let asked = std::mem::take(&mut *self.close_asks.borrow_mut());
-        for id in asked {
-            first.contain(|| self.close_asked(id));
+        for (id, asker) in asked {
+            first.contain(|| self.close_asked(id, asker));
         }
         let settled = self
             .ui_runtime
@@ -187,6 +189,9 @@ impl HeadlessHost {
         if std::mem::take(&mut self.quit_owed) {
             self.quit_into(&mut first);
         }
+        // The windows the table asked for come after the quit, which fails an
+        // open still pending instead of installing it.
+        self.serve_window_requests(&mut first);
         first.contain(|| self.run_flush_writes());
         if let Some(flush) = &self.flush {
             for waker in flush.settle() {
@@ -202,16 +207,17 @@ impl HeadlessHost {
     }
 
     /// Carry out the close a widget of window `id` asked for, as a runner's
-    /// window queue does: asked as for its owner's close ([`CloseReason::Owner`],
+    /// window queue does: consulted with the asker's reason ([`CloseReason::User`] for a
+    /// control the user pressed, [`CloseReason::Owner`] for code;
     /// [`CloseRequestRouter::consult`]), whose refusal is recorded on the
     /// window's guard; otherwise the window commits its composition and
     /// closes. A window already gone closes nothing.
-    fn close_asked(&mut self, id: PresentationId) {
+    fn close_asked(&mut self, id: PresentationId, asker: flui_platform::CloseAsker) {
         if !self.is_open(HeadlessWindowId(id)) {
             return;
         }
         let router = Rc::clone(&self.close_requests);
-        if router.consult(self.address(id), CloseReason::Owner) != CloseResponse::Close {
+        if router.consult(self.address(id), CloseReason::from(asker)) != CloseResponse::Close {
             return;
         }
         self.ui_runtime().commit_composition_for_close(id);

@@ -6,12 +6,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use flui_app::testing::{HeadlessRun, RunExit, TeardownStep};
-use flui_app::{
-    AppConfig, AppHandle, Application, ExitPolicy, ServiceDefinition, ServiceLifetime,
-    WindowPolicy, open_secondary_window,
-};
+use flui_app::testing::{HeadlessRun, HeadlessRunHandle, RunExit, TeardownStep};
+use flui_app::{AppConfig, AppHandle, Application, ExitPolicy, ServiceDefinition, ServiceLifetime};
 use flui_platform::{SessionEndAnswer, SessionEndPhase};
+use flui_view::NewWindow;
 
 /// The order every loop's teardown runs in.
 const TEARDOWN_ORDER: [TeardownStep; 6] = [
@@ -39,18 +37,34 @@ fn no_main_window(_: &AppHandle) -> flui_widgets::Text {
 fn one_window_app_with(config: AppConfig, ready: Rc<RefCell<Option<AppHandle>>>) -> Application {
     Application::new()
         .config(config.exit_policy(ExitPolicy::OnLastWindowClosed))
-        .on_ready(move |handle| {
-            open_secondary_window(AppConfig::new(), WindowPolicy::Isolated)
-                .expect("an isolated window opens on the headless platform");
+        .on_ready(move |handle, windows| {
+            windows
+                .expect("the desktop runner hands on_ready the capability")
+                .open(NewWindow::new(), flui_widgets::SizedBox::square(10.0))
+                .expect("the runner admits the open")
+                .detach();
             ready.replace(Some(handle.clone()));
         })
+}
+
+/// `application`, a [`one_window_app`], run resident until the window it
+/// opened is open, at most a few owner turns.
+fn start_one_window(application: Application) -> HeadlessRunHandle {
+    let run = HeadlessRun::start_resident(application, no_main_window);
+    for _ in 0..8 {
+        if !run.open_windows().is_empty() {
+            break;
+        }
+        run.run_owner_turn();
+    }
+    run
 }
 
 /// Closing the last window, as the user does, ends the loop: the run returns
 /// `Ok`, exits with code 0 and tears down every step in order.
 pub(crate) fn closing_the_last_window_returns_ok() {
     let handle = Rc::new(RefCell::new(None));
-    let run = HeadlessRun::start_resident(one_window_app(Rc::clone(&handle)), no_main_window);
+    let run = start_one_window(one_window_app(Rc::clone(&handle)));
     let windows = run.open_windows();
     assert_eq!(windows.len(), 1, "the ready callback opened one window");
     assert!(windows[0].simulate_close(), "the application lets it close");
@@ -70,7 +84,7 @@ pub(crate) fn closing_the_last_window_returns_ok() {
 /// closed last window does.
 pub(crate) fn a_program_quit_returns_ok() {
     let handle = Rc::new(RefCell::new(None));
-    let run = HeadlessRun::start_resident(one_window_app(Rc::clone(&handle)), no_main_window);
+    let run = start_one_window(one_window_app(Rc::clone(&handle)));
     let handle = handle.take().expect("on_ready ran during start");
     handle.request_quit().expect("the loop accepts a quit");
     // The application's turn asks the windows, which refuse nothing; the
@@ -87,7 +101,7 @@ pub(crate) fn a_program_quit_returns_ok() {
 /// A run joined while its loop still runs is torn down all the same.
 pub(crate) fn joining_a_running_loop_tears_it_down() {
     let handle = Rc::new(RefCell::new(None));
-    let run = HeadlessRun::start_resident(one_window_app(Rc::clone(&handle)), no_main_window);
+    let run = start_one_window(one_window_app(Rc::clone(&handle)));
     assert!(run.is_running());
 
     let report = run.join().expect("teardown of a running loop returns Ok");
@@ -100,7 +114,7 @@ pub(crate) fn joining_a_running_loop_tears_it_down() {
 /// end.
 pub(crate) fn a_session_end_with_nothing_to_save_proceeds() {
     let handle = Rc::new(RefCell::new(None));
-    let run = HeadlessRun::start_resident(one_window_app(Rc::clone(&handle)), no_main_window);
+    let run = start_one_window(one_window_app(Rc::clone(&handle)));
     assert_eq!(
         run.end_session(SessionEndPhase::Query),
         SessionEndAnswer::Proceed
@@ -134,10 +148,10 @@ pub(crate) fn a_hung_service_and_compute_job_end_within_the_exit_budget() {
         })
     });
     let handle = Rc::new(RefCell::new(None));
-    let run = HeadlessRun::start_resident(
-        one_window_app_with(AppConfig::new().service(hung), Rc::clone(&handle)),
-        no_main_window,
-    );
+    let run = start_one_window(one_window_app_with(
+        AppConfig::new().service(hung),
+        Rc::clone(&handle),
+    ));
     // The service and its job reach their workers before the exit starts.
     std::thread::sleep(Duration::from_millis(100));
 
@@ -423,7 +437,7 @@ fn a_blocking_destructor_ends_the_process_with_the_hung_code() {
     let blocker = BlocksForever;
     let ready = Rc::new(RefCell::new(None));
     let installed = Rc::clone(&ready);
-    let application = Application::new().on_ready(move |handle| {
+    let application = Application::new().on_ready(move |handle, _| {
         installed.replace(Some(handle.clone()));
     });
     let run = HeadlessRun::start_resident(application, move |_| -> flui_widgets::Text {
@@ -1237,13 +1251,15 @@ pub(crate) fn a_slow_observer_stops_the_session_end_delivery() {
         let (first, second) = (root(&windows[0]), root(&windows[1]));
         let application = Application::new()
             .config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed))
-            .on_ready(move |_| {
-                drop(
-                    flui_app::open_window(AppConfig::new(), WindowPolicy::Isolated, second)
-                        .expect("an isolated window opens on the headless platform"),
-                );
+            .on_ready(move |_, windows| {
+                windows
+                    .expect("the desktop runner hands on_ready the capability")
+                    .open(NewWindow::new(), second)
+                    .expect("the runner admits the open")
+                    .detach();
             });
         let run = HeadlessRun::start_on(application, first, platform);
+        run.run_owner_turn();
         run.run_owner_turn();
         assert_eq!(run.open_windows().len(), 2, "both windows are open");
 
@@ -1341,23 +1357,21 @@ pub(crate) fn a_window_closed_during_the_query_does_not_hold_the_session() {
             }
         }
     });
-    let config = || {
-        AppConfig::new()
-            .close_request_handler(handler.clone())
-            .exit_policy(ExitPolicy::OnLastWindowClosed)
-    };
-    let second = config();
-    let application = Application::new().config(config()).on_ready(move |_| {
-        drop(
-            flui_app::open_window(
-                second,
-                WindowPolicy::Isolated,
-                flui_widgets::SizedBox::square(10.0),
-            )
-            .expect("an isolated window opens on the headless platform"),
-        );
-    });
+    let config = AppConfig::new()
+        .close_request_handler(handler)
+        .exit_policy(ExitPolicy::OnLastWindowClosed);
+    // The window `on_ready` opens takes the application's handler too.
+    let application = Application::new()
+        .config(config)
+        .on_ready(move |_, windows| {
+            windows
+                .expect("the desktop runner hands on_ready the capability")
+                .open(NewWindow::new(), flui_widgets::SizedBox::square(10.0))
+                .expect("the runner admits the open")
+                .detach();
+        });
     let run = HeadlessRun::start(application, flui_widgets::SizedBox::square(10.0));
+    run.run_owner_turn();
     run.run_owner_turn();
     assert_eq!(run.open_windows().len(), 2, "both windows are open");
 
@@ -2043,7 +2057,7 @@ fn exit_code_after_a_destructor_panic_at_loop_exit() {
     let capture = PanicsOnDrop("the capture failed to drop");
     let application = Application::new()
         .config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed))
-        .on_ready(|handle| {
+        .on_ready(|handle, _| {
             drop(
                 handle
                     .request_show_main_window()

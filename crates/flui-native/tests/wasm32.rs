@@ -45,6 +45,8 @@ let windowEvents;
 let windowListeners;
 let registrationFails = false;
 let removalFails = false;
+// How many times the browser was asked for an observation.
+let questions = 0;
 
 function matchesQuery(query) {
     switch (query) {
@@ -58,19 +60,20 @@ function matchesQuery(query) {
         default: throw new Error(`unexpected media query ${query}`);
     }
 }
-// Count the listeners a target really holds for `observed`; refuse on demand.
-function guard(target, listeners, observed) {
+// Count the listeners a target really holds for the `observed` events; refuse
+// on demand.
+function guard(target, listeners, ...observed) {
     const add = target.addEventListener.bind(target);
     const remove = target.removeEventListener.bind(target);
     target.addEventListener = (name, callback) => {
-        if (name === observed) {
+        if (observed.includes(name)) {
             if (registrationFails) throw new Error('registration refused');
             listeners.add(callback);
         }
         add(name, callback);
     };
     target.removeEventListener = (name, callback) => {
-        if (name === observed) {
+        if (observed.includes(name)) {
             if (removalFails) throw new Error('removal refused');
             listeners.delete(callback);
         }
@@ -84,7 +87,7 @@ export function installPreferenceProbe() {
     class ProbeWindow {}
     windowEvents = new EventTarget();
     windowListeners = new Set();
-    guard(windowEvents, windowListeners, 'languagechange');
+    guard(windowEvents, windowListeners, 'languagechange', 'focus');
     ProbeWindow.prototype.addEventListener = (name, callback) => windowEvents.addEventListener(name, callback);
     ProbeWindow.prototype.removeEventListener = (name, callback) => windowEvents.removeEventListener(name, callback);
     globalThis.Window = ProbeWindow;
@@ -100,14 +103,16 @@ export function installPreferenceProbe() {
     removalFails = false;
     Object.defineProperty(globalThis, 'navigator', {
         configurable: true,
-        get: () => ({ languages, language }),
+        get: () => { questions += 1; return { languages, language }; },
     });
     globalThis.matchMedia = query => {
         matchesQuery(query);
         const target = new EventTarget();
         const listeners = new Set();
         guard(target, listeners, 'change');
-        Object.defineProperty(target, 'matches', { get: () => matchesQuery(query) });
+        Object.defineProperty(target, 'matches', {
+            get: () => { questions += 1; return matchesQuery(query); },
+        });
         target.listenerCount = () => listeners.size;
         queries.push(target);
         return target;
@@ -131,6 +136,8 @@ export function setLanguages(list, fallback) {
     language = fallback;
     windowEvents.dispatchEvent(new Event('languagechange'));
 }
+export function focusWindow() { windowEvents.dispatchEvent(new Event('focus')); }
+export function preferenceQuestions() { return questions; }
 export function preferenceListenerCount() {
     return queries.reduce((sum, query) => sum + query.listenerCount(), 0) + windowListeners.size;
 }
@@ -151,6 +158,10 @@ extern "C" {
     fn set_languages(list: Vec<String>, fallback: JsValue);
     #[wasm_bindgen(js_name = preferenceListenerCount)]
     fn listener_count() -> usize;
+    #[wasm_bindgen(js_name = focusWindow)]
+    fn focus_window();
+    #[wasm_bindgen(js_name = preferenceQuestions)]
+    fn questions() -> usize;
     #[wasm_bindgen(js_name = restorePreferenceProbe)]
     fn restore_probe();
     #[wasm_bindgen(js_name = nextOwnerTask)]
@@ -163,8 +174,9 @@ extern "C" {
     fn support_motion(value: bool);
 }
 
-/// Every query and the window's `languagechange` hold one listener each.
-const LISTENERS: usize = 8;
+/// Every query and the window's `languagechange` and `focus` hold one listener
+/// each.
+const LISTENERS: usize = 9;
 
 struct Probe;
 impl Drop for Probe {
@@ -223,18 +235,20 @@ async fn browser_motion_observations_wake_replace_and_retire_their_owner() {
         }))
         .expect("browser loop");
     assert_eq!(listener_count(), LISTENERS);
-    set_reduced(true);
-    assert_eq!(
-        wakes.load(Ordering::SeqCst),
-        0,
-        "DOM invalidation cannot run owner code inline"
-    );
-    next_task().await.expect("owner tasks");
+    next_task().await.expect("the turn a new owner has");
     assert_eq!(
         wakes.load(Ordering::SeqCst),
         2,
         "reentry is delivered on another turn"
     );
+    set_reduced(true);
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        2,
+        "DOM invalidation cannot run owner code inline"
+    );
+    next_task().await.expect("owner task");
+    assert_eq!(wakes.load(Ordering::SeqCst), 3, "the change is a turn");
     assert_eq!(
         owner
             .borrow()
@@ -259,7 +273,7 @@ async fn browser_motion_observations_wake_replace_and_retire_their_owner() {
     assert_eq!(replacement.load(Ordering::SeqCst), 1);
     assert_eq!(
         wakes.load(Ordering::SeqCst),
-        2,
+        3,
         "outgoing hook stays retired"
     );
     owner
@@ -310,9 +324,11 @@ async fn browser_motion_observations_wake_replace_and_retire_their_owner() {
     assert!(retiring.preferences().is_err());
     refuse_removal(false);
     let (successor, successor_wakes) = counter_owner();
+    next_task().await.expect("the turn a new owner has");
+    assert_eq!(successor_wakes.load(Ordering::SeqCst), 1);
     set_reduced(false);
     next_task().await.expect("successor task");
-    assert_eq!(successor_wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(successor_wakes.load(Ordering::SeqCst), 2);
     assert_eq!(
         retiring_wakes.load(Ordering::SeqCst),
         0,
@@ -327,7 +343,73 @@ async fn browser_motion_observations_wake_replace_and_retire_their_owner() {
     );
 }
 
-/// Contrast and the preferred languages are sampled again on every wake, from
+/// An owner whose turn reads the preferences, as an application's does, asks
+/// the browser only after one of its events: turns for other work ask nothing,
+/// and one event asks each question once. The reader's return to the page is
+/// such an event, since a change of the regional formats sends none.
+#[wasm_bindgen_test]
+async fn a_turn_asks_the_browser_only_after_an_event() {
+    install_probe();
+    let _probe = Probe;
+    let owner = Rc::new(RefCell::new(None::<flui_native::OwnerPlatform>));
+    let installed = Rc::clone(&owner);
+    let turns = Rc::new(RefCell::new(Vec::new()));
+    let turn = Rc::clone(&turns);
+
+    Box::new(WebPlatform::try_new().expect("browser source"))
+        .run(crate::app::on_ready(move |capability| {
+            let reader = Rc::clone(&installed);
+            capability.on_wake(Box::new(move || {
+                let reader = reader.borrow();
+                let reader = reader.as_ref().expect("the owner is installed");
+                let values = reader.preferences().expect("observation");
+                reader.preferences_delivered(&values);
+                turn.borrow_mut().push(values.motion());
+            }));
+            let first = capability.preferences().expect("first observation");
+            capability.preferences_delivered(&first);
+            installed.replace(Some(capability));
+            Ok(())
+        }))
+        .expect("browser loop");
+    next_task().await.expect("the start's turns");
+
+    let proxy = owner.borrow().as_ref().expect("owner").proxy();
+
+    turns.borrow_mut().clear();
+    let asked = questions();
+    // Each media query, and the navigator for its languages.
+    let one_read = 7 + 1;
+    for _ in 0..10 {
+        proxy.wake().expect("a turn for other work");
+        next_task().await.expect("owner task");
+    }
+    assert_eq!(turns.borrow().len(), 10, "the turns ran and read");
+    assert_eq!(questions(), asked, "a turn with nothing said asked");
+
+    set_reduced(true);
+    next_task().await.expect("owner task");
+    assert_eq!(
+        turns.borrow().last(),
+        Some(&Some(MotionPreference::Reduce)),
+        "the change reached the turn"
+    );
+    assert_eq!(turns.borrow().len(), 11, "one turn for the change");
+    assert_eq!(questions() - asked, one_read, "one read for seven events");
+
+    focus_window();
+    next_task().await.expect("owner task");
+    assert_eq!(
+        questions() - asked,
+        2 * one_read,
+        "the reader came back: one read"
+    );
+
+    proxy.request_quit().expect("quit");
+    next_task().await.expect("quit task");
+}
+
+/// Contrast and the preferred languages are read again when they change, from
 /// the media queries and `navigator.languages`; a feature the browser lacks
 /// stays unobserved, and retirement removes the window's listener too.
 #[wasm_bindgen_test]
@@ -390,6 +472,7 @@ async fn browser_contrast_and_languages_reach_their_owner() {
             .preferences()
             .expect("observation")
     };
+    next_task().await.expect("the turn a new owner has");
     assert_eq!(sample().high_contrast(), Some(false));
     for (contrast, forced, expected) in [
         ("more", Some(false), Some(true)),
@@ -497,11 +580,16 @@ async fn a_quit_posted_before_a_second_loop_runs_reaches_the_first() {
     next_task().await.expect("first quit task");
     assert!(first.preferences().is_err(), "the first loop quit");
     assert_eq!(listener_count(), LISTENERS, "the first loop let go");
+    assert_eq!(
+        second_wakes.load(Ordering::SeqCst),
+        1,
+        "the turn a new owner has"
+    );
     set_reduced(true);
     next_task().await.expect("second wake task");
     assert_eq!(
         second_wakes.load(Ordering::SeqCst),
-        1,
+        2,
         "the second loop runs"
     );
     second.proxy().request_quit().expect("second quit");

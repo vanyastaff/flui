@@ -17,6 +17,7 @@
 //! unrelated rebuild).
 
 use flui_animation::{MotionSpec, SpringDescription};
+use flui_foundation::CreationSite;
 use flui_objects::{RenderAnimatedSize, SizeMotion, SizeMotionHandle};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
@@ -32,6 +33,7 @@ type EndCallback = Rc<dyn Fn(&mut EventContext<'_>)>;
 
 use crate::animated::implicitly_animated::MotionBuilder;
 use flui_view::environment::VsyncScope;
+use flui_view::handler::event_callback;
 
 /// Animates its size toward its child's natural size whenever that size
 /// changes, clipping overflow while the resize animation is in flight.
@@ -48,6 +50,8 @@ pub struct AnimatedSize {
     clip_behavior: Clip,
     on_end: Option<EndCallback>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedSize {
@@ -56,6 +60,7 @@ impl AnimatedSize {
     /// `Alignment::CENTER` and `Clip::HardEdge`. The child is optional: a
     /// childless `AnimatedSize` exercises the tight/no-child fast path, a
     /// real configuration.
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             alignment: Alignment::CENTER,
@@ -66,6 +71,7 @@ impl AnimatedSize {
             clip_behavior: Clip::HardEdge,
             on_end: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -95,16 +101,18 @@ impl AnimatedSize {
 
     /// Sets a callback fired each time a resize run completes.
     #[must_use]
+    #[track_caller]
     pub fn on_end<R: EventOutcome>(
         mut self,
         on_end: impl Fn(&mut EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_end = Some(Rc::new(move |ctx| on_end(ctx).report()));
+        self.on_end = Some(event_callback(on_end));
         self
     }
 }
 
 impl Default for AnimatedSize {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }

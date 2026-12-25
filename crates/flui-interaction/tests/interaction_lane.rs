@@ -349,6 +349,281 @@ fn withdrawing_a_dispatch_owner_in_its_lane_hands_back_its_captures() {
     assert!(closed.get(), "closing through the lane drops the capture");
 }
 
+/// Registers one target of every kind, and the axis of the scroll target, each
+/// with a clone of `captured` in what it holds. Answers how many hold one.
+fn register_every_kind(
+    owner: &InteractionDispatchHandle,
+    captured: &std::rc::Rc<()>,
+) -> Result<usize, InteractionDispatchError> {
+    let before = std::rc::Rc::strong_count(captured);
+    register_each_kind(owner, || std::rc::Rc::<()>::clone(captured))?;
+    Ok(std::rc::Rc::strong_count(captured) - before)
+}
+
+/// Registers one target of every kind, and the axis of the scroll target, each
+/// with an answer of `capture` in what it holds. An owner that closes destroys
+/// them in this order.
+fn register_each_kind(
+    owner: &InteractionDispatchHandle,
+    mut capture: impl FnMut() -> std::rc::Rc<dyn std::any::Any>,
+) -> Result<(), InteractionDispatchError> {
+    use flui_foundation::geometry::Axis;
+    use flui_interaction::pointer::{EventPropagation, MouseRegionCallbacks};
+    use std::rc::Rc;
+
+    let held = capture();
+    owner.register_pointer(move |_| {
+        let _ = &held;
+    })?;
+    let held = capture();
+    let callbacks = MouseRegionCallbacks {
+        on_enter: Some(Rc::new(move |_, _| {
+            let _ = &held;
+        })),
+        ..MouseRegionCallbacks::default()
+    };
+    owner.register_mouse_region(callbacks)?;
+    let held = capture();
+    let scroll = owner.register_scroll(move |_| {
+        let _ = &held;
+        EventPropagation::Continue
+    })?;
+    let held = capture();
+    owner.declare_scroll_target_axis(scroll, Axis::Vertical, move || {
+        let _ = &held;
+        true
+    })?;
+    let held = capture();
+    owner.register_pan_zoom(move |_| {
+        let _ = &held;
+        EventPropagation::Continue
+    })?;
+    let held = capture();
+    owner.register_smart_zoom(move |_| {
+        let _ = &held;
+        EventPropagation::Continue
+    })?;
+    let held = capture();
+    owner.register_path_clipper(move |_| {
+        let _ = &held;
+        flui_painting::paint::Path::new()
+    })?;
+    let held = capture();
+    owner.register_shader_mask(move |_| {
+        let _ = &held;
+        unreachable!("no mask is resolved")
+    })?;
+    owner.register_local_payload(capture())?;
+    Ok(())
+}
+
+/// Tells which capture was destroyed, and then panics if it is told to.
+struct TellsOnDrop {
+    name: usize,
+    panics: bool,
+    destroyed: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+}
+
+impl Drop for TellsOnDrop {
+    fn drop(&mut self) {
+        self.destroyed.borrow_mut().push(self.name);
+        assert!(!self.panics, "capture {} cannot be dropped", self.name);
+    }
+}
+
+/// Whichever captures panic when they are dropped, each of what an owner
+/// registered is destroyed, once and in order, and the first panic goes on.
+#[test]
+fn captures_are_destroyed_in_order_whichever_of_them_panics() {
+    use flui_interaction::__runtime::presentation_dispatch;
+    use std::rc::Rc;
+
+    const KINDS: usize = 9;
+    // The last round has them all panic.
+    for round in 0..=KINDS {
+        let lane = InteractionLane::try_new().expect("lane");
+        let owner = presentation_dispatch(&lane.dispatch_handle());
+        let destroyed = Rc::default();
+        lane.enter(|| {
+            let mark = owner.target_mark().expect("the lane lives");
+            let mut names = 0..;
+            register_each_kind(&owner, || {
+                let name = names.next().expect("there are more names");
+                Rc::new(TellsOnDrop {
+                    name,
+                    panics: round == KINDS || round == name,
+                    destroyed: Rc::clone(&destroyed),
+                })
+            })
+            .expect("the lane is entered");
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner.withdraw_targets_since(mark);
+            }))
+            .expect_err("the panic goes on");
+            assert_eq!(
+                flui_foundation::panic::payload_text(payload.as_ref()),
+                Some(format!("capture {} cannot be dropped", round % KINDS).as_str())
+            );
+            assert_eq!(*destroyed.borrow(), Vec::from_iter(0..KINDS), "{round}");
+        });
+    }
+}
+
+/// An owner that closes destroys what its handlers captured in the order they
+/// were registered in, however many there are.
+#[test]
+fn a_closing_owner_destroys_its_captures_in_registration_order() {
+    use flui_interaction::__runtime::{CloseMode, close_dispatch_in, presentation_dispatch};
+    use std::rc::Rc;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    let destroyed = Rc::default();
+    lane.enter(|| {
+        for name in 0..64 {
+            let captured = TellsOnDrop {
+                name,
+                panics: false,
+                destroyed: Rc::clone(&destroyed),
+            };
+            owner
+                .register_pointer(move |_| {
+                    let _ = &captured;
+                })
+                .expect("target");
+        }
+    });
+    close_dispatch_in(&lane, &owner, CloseMode::Ordinary);
+    assert_eq!(*destroyed.borrow(), Vec::from_iter(0..64));
+}
+
+/// The close of an owner whose lane is gone lasts until its custody retires, as any close does: a
+/// handler offered meanwhile is destroyed behind the failure the close preserves.
+#[test]
+fn a_close_without_a_lane_lasts_until_its_custody_retires() {
+    use flui_interaction::__runtime::{
+        CloseMode, presentation_dispatch, retire_dispatch, withdraw_dispatch,
+    };
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    drop(lane);
+    let offer = || {
+        let captured = TellsOnDrop {
+            name: 0,
+            panics: true,
+            destroyed: std::rc::Rc::default(),
+        };
+        catch_unwind(AssertUnwindSafe(|| {
+            owner
+                .register_pointer(move |_| {
+                    let _ = &captured;
+                })
+                .map(|_| ())
+        }))
+    };
+    let custody = withdraw_dispatch(&owner, CloseMode::PreservingFailure)
+        .expect("a close without a lane has a custody");
+    assert_eq!(
+        offer().expect("the failure of the close stands before that of the handler"),
+        Err(InteractionDispatchError::OwnerGone)
+    );
+    retire_dispatch(custody, CloseMode::PreservingFailure);
+    offer().expect_err("after the close, the panic of a refused handler goes on");
+}
+
+/// What tells the axis of a scroll target goes when the target takes it back,
+/// and nothing is declared for a target that was withdrawn.
+#[test]
+fn a_withdrawn_declaration_is_destroyed_and_a_withdrawn_target_takes_none() {
+    use flui_foundation::geometry::Axis;
+    use flui_interaction::__runtime::presentation_dispatch;
+    use flui_interaction::pointer::EventPropagation;
+    use std::rc::Rc;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    let captured = Rc::new(());
+    lane.enter(|| {
+        let mark = owner.target_mark().expect("the lane lives");
+        let pointer = owner.register_pointer(|_| {}).expect("target");
+        let scroll = owner
+            .register_scroll(|_| EventPropagation::Continue)
+            .expect("target");
+        let declare = || {
+            let held = Rc::clone(&captured);
+            let told = move || Rc::strong_count(&held) > 0;
+            owner.declare_scroll_target_axis(scroll.clone(), Axis::Vertical, told)
+        };
+        assert_eq!(declare(), Ok(()));
+        assert_eq!(Rc::strong_count(&captured), 2);
+        assert_eq!(owner.withdraw_scroll_target_axis(scroll.clone()), Ok(()));
+        assert_eq!(Rc::strong_count(&captured), 1);
+
+        owner.withdraw_targets_since(mark);
+        assert_eq!(declare(), Err(InteractionDispatchError::TargetGone));
+        assert_eq!(
+            owner.declare_scroll_contact_feed(pointer),
+            Err(InteractionDispatchError::TargetGone)
+        );
+    });
+}
+
+/// What an owner registered since a mark leaves the lane, whatever a destructor
+/// among it does: every kind of target, and what tells a scroll target's axis.
+/// What it registered before, and what another presentation's owner registered
+/// meanwhile, stays.
+#[test]
+fn a_mark_withdraws_what_its_owner_registered_since() {
+    use flui_interaction::__runtime::presentation_dispatch;
+    use std::rc::Rc;
+
+    struct PanicsWhenDropped;
+    impl Drop for PanicsWhenDropped {
+        fn drop(&mut self) {
+            panic!("the capture cannot be dropped");
+        }
+    }
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    let other = presentation_dispatch(&lane.dispatch_handle());
+    let [before, since, beside]: [Rc<()>; 3] = std::array::from_fn(|_| Rc::default());
+    lane.enter(|| {
+        let kinds = register_every_kind(&owner, &before).expect("the lane is entered");
+        assert_eq!(kinds, 9);
+        let mark = owner.target_mark().expect("the lane lives");
+        let capture = PanicsWhenDropped;
+        owner
+            .register_pointer(move |_| {
+                let _ = &capture;
+            })
+            .expect("target");
+        for (owner, captured) in [(&other, &beside), (&owner, &since)] {
+            let registered = register_every_kind(owner, captured);
+            assert_eq!(registered, Ok(kinds));
+        }
+
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.withdraw_targets_since(mark);
+        }))
+        .expect_err("the panic goes on");
+        assert_eq!(
+            flui_foundation::panic::payload_text(payload.as_ref()),
+            Some("the capture cannot be dropped")
+        );
+
+        assert_eq!(Rc::strong_count(&since) - 1, 0);
+        assert_eq!(Rc::strong_count(&before) - 1, kinds);
+        assert_eq!(Rc::strong_count(&beside) - 1, kinds);
+        owner.withdraw_targets_since(mark);
+        assert_eq!(Rc::strong_count(&beside) - 1, kinds);
+    });
+    drop(lane);
+    assert!(owner.target_mark().is_none(), "nothing registers there");
+}
+
 /// Asks its probe about its target from its `Drop`, which runs while the
 /// lane that holds it is being dropped, and records the answer.
 struct AsksOnDrop {
@@ -1655,7 +1930,7 @@ fn assert_queued_hover_retirement(mismatch: bool, failing_metadata: usize) {
         };
         if changed {
             // Synthetic motion is already Primary; Additional is a genuine
-            // full-PointerSource boundary for try_coalesce.
+            // full-PointerSource boundary for try_coalesce_from.
             motion.pointer.role = PointerRole::Additional;
         }
         PointerEvent::Move(PointerMove::new(
@@ -6720,5 +6995,93 @@ fn scoped_handle_cannot_mutate_a_sibling_owners_targets() {
         assert_eq!(owner.unregister_pointer(pointer), Ok(()));
         assert_eq!(owner.unregister_scroll(scroll), Ok(()));
         assert!(owner.detach_mouse_region(region).is_ok());
+    });
+}
+
+/// The path a clipper gave a paint is the one a hit test reads: at that size, until the paint asks
+/// again or another function takes its place, also while the first one runs.
+#[test]
+fn a_path_clip_is_read_as_the_last_paint_drew_it() {
+    use flui_foundation::geometry::{Point, Rect, Size};
+    use flui_interaction::pointer::{
+        PathClipTarget, read_path_clip_target, resolve_path_clip_target,
+    };
+    use flui_painting::paint::Path;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    fn wide(width: f64) -> Path {
+        Path::rectangle(Rect::from_origin_size(Point::ZERO, Size::new(width, 1.0)))
+    }
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = lane.dispatch_handle();
+    lane.enter(|| {
+        let (width, asked) = (Rc::new(Cell::new(1.0)), Rc::new(Cell::new(0)));
+        let target = owner
+            .register_path_clipper({
+                let (width, asked) = (Rc::clone(&width), Rc::clone(&asked));
+                move |_| {
+                    asked.set(asked.get() + 1);
+                    wide(width.get())
+                }
+            })
+            .expect("the lane is entered");
+        let (small, large) = (Size::new(1.0, 1.0), Size::new(2.0, 1.0));
+        let read = |size| read_path_clip_target(target.clone(), size);
+        let paint = |size| resolve_path_clip_target(target.clone(), size);
+
+        assert_eq!(read(small), Ok(wide(1.0)), "nothing was painted yet");
+        assert_eq!(asked.get(), 1);
+        width.set(2.0);
+        assert_eq!(read(small), Ok(wide(1.0)));
+        assert_eq!(asked.get(), 1, "a read runs nothing twice");
+        assert_eq!(paint(small), Ok(wide(2.0)), "a paint asks anew");
+        assert_eq!(read(small), Ok(wide(2.0)));
+        assert_eq!(asked.get(), 2);
+        assert_eq!(read(large), Ok(wide(2.0)));
+        assert_eq!(asked.get(), 3, "another size is another question");
+
+        owner
+            .replace_path_clipper(target.clone(), |_| wide(3.0))
+            .expect("the target is registered");
+        assert_eq!(read(large), Ok(wide(3.0)), "the new function answers");
+
+        // A function that is replaced while it runs answers this question and no later one.
+        let itself: Rc<RefCell<Option<PathClipTarget>>> = Rc::default();
+        let replacing = {
+            let (owner, itself) = (owner.clone(), Rc::clone(&itself));
+            move |_| {
+                let target = itself.borrow().clone().expect("known by now");
+                owner
+                    .replace_path_clipper(target, |_| wide(5.0))
+                    .expect("the target is registered");
+                wide(4.0)
+            }
+        };
+        *itself.borrow_mut() = Some(target.clone());
+        owner
+            .replace_path_clipper(target.clone(), replacing)
+            .expect("the target is registered");
+        assert_eq!(paint(large), Ok(wide(4.0)));
+        assert_eq!(read(large), Ok(wide(5.0)));
+
+        // A paint whose question panics drew nothing, so the path of the paint before it is gone.
+        let failing = Rc::new(Cell::new(false));
+        owner
+            .replace_path_clipper(target.clone(), {
+                let (width, failing) = (Rc::clone(&width), Rc::clone(&failing));
+                move |_| {
+                    assert!(!failing.get(), "the function fails");
+                    wide(width.get())
+                }
+            })
+            .expect("the target is registered");
+        assert_eq!(paint(large), Ok(wide(2.0)));
+        failing.set(true);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paint(large)))
+            .expect_err("the function's panic goes on to the caller");
+        failing.set(false);
+        width.set(6.0);
+        assert_eq!(read(large), Ok(wide(6.0)));
     });
 }

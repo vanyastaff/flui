@@ -1,4 +1,5 @@
 //! Closed cross-thread application commands. UI factories never enter this state.
+use flui_engine::device::DeviceReport;
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use flui_foundation::{ClaimHandle, ClaimOutcome, ClaimSlot, PresentationAddress, claim_slot};
 use flui_native::PlatformProxy;
@@ -16,7 +17,7 @@ use std::{
 };
 
 /// Failure to admit an application command.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AppControlError {
     /// The application has committed to shutdown.
@@ -33,6 +34,31 @@ pub enum AppControlError {
     WakeFailed {
         /// Operating-system notification diagnostic.
         message: String,
+    },
+}
+
+/// Failure to register a fragment program through
+/// [`AppHandle::register_fragment_program`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FragmentProgramError {
+    /// The application owner is closed or could not be woken.
+    #[error(transparent)]
+    Control(#[from] AppControlError),
+    /// `naga` rejected the fragment program's WGSL module.
+    #[error("invalid fragment program `{label}`: {reason}")]
+    InvalidShader {
+        /// The program's label.
+        label: String,
+        /// Validation diagnostic.
+        reason: String,
+    },
+    /// [`MAX_REGISTERED_PROGRAMS`](flui_engine::MAX_REGISTERED_PROGRAMS) other
+    /// programs are already registered.
+    #[error("registered fragment program limit ({limit}) reached")]
+    LimitReached {
+        /// Maximum concurrently registered programs.
+        limit: usize,
     },
 }
 
@@ -83,24 +109,6 @@ pub enum AppWindowError {
     /// Shutdown cancelled an admitted intent before installation completed.
     #[error("application shutdown cancelled the window request")]
     Cancelled,
-    /// The request was refused at admission because the application is
-    /// quitting, or because the loop it was made against has stopped or
-    /// been replaced. Unlike [`Self::Cancelled`], nothing was admitted.
-    #[error("window admission is closed: the application loop is quitting or gone")]
-    AdmissionClosed,
-    /// Called from a thread that hosts no running platform loop. Window
-    /// entry points must run on the owner thread, from inside or after a
-    /// running `Platform::run`'s `on_ready`.
-    #[error("no application loop runs on this thread; call from the owner thread")]
-    NoOwnerLoop,
-    /// The requested `WindowPolicy` (under `unstable-windows`) is not
-    /// supported by this entry point in the application's current state;
-    /// `reason` says which precondition failed.
-    #[error("window policy not supported here: {reason}")]
-    UnsupportedPolicy {
-        /// Why this policy was refused, in one sentence.
-        reason: &'static str,
-    },
 }
 
 pub(crate) type Reply = ClaimSlot<Result<PresentationAddress, AppWindowError>>;
@@ -206,9 +214,86 @@ impl AppHandle {
         self.ingress.device_retry.request();
         Ok(())
     }
+
+    /// The GPU device the application's windows draw on: the backend the
+    /// probe chose, the adapter under it, whether that adapter is software
+    /// (WARP, llvmpipe, lavapipe, SwiftShader) and each limit it lowered from
+    /// what the engine asks for. A host reads it to say why rendering is
+    /// slow or to turn effects down on a software adapter.
+    ///
+    /// `None` before the first window placed the renderer, while the device
+    /// is lost (until a rebuild or a retried device is installed, when the
+    /// report names the adapter that answered), once the application shut
+    /// down, and on a renderer that draws on no GPU adapter a probe chose.
+    /// Callable from any thread.
+    #[must_use]
+    pub fn device_report(&self) -> Option<DeviceReport> {
+        self.ingress.device_reports.current()
+    }
+
+    /// Register `draws`' fragment program so the GPU context compiles its
+    /// pipelines ahead of the frames that draw it and retains them across
+    /// critical memory trims and device rebuilds (ADR-0456 §1).
+    ///
+    /// Registering a program already registered replaces its earlier
+    /// [`ProgramDraws`](flui_engine::ProgramDraws). Callable from any thread,
+    /// before the first window opens (such as from
+    /// [`Application::on_ready`](crate::Application::on_ready)) or while
+    /// windows are open.
+    ///
+    /// # Errors
+    /// [`FragmentProgramError::Control`] once the application has shut down or
+    /// when waking the owner fails, [`FragmentProgramError::InvalidShader`]
+    /// when `naga` rejects the program, and
+    /// [`FragmentProgramError::LimitReached`] when
+    /// [`MAX_REGISTERED_PROGRAMS`](flui_engine::MAX_REGISTERED_PROGRAMS) other
+    /// programs are already registered.
+    pub fn register_fragment_program(
+        &self,
+        draws: flui_engine::ProgramDraws,
+    ) -> Result<(), FragmentProgramError> {
+        crate::app::runner::raster_host::HostPrograms::validate(&draws)?;
+        let state = self.ingress.state.lock();
+        if state.phase == Phase::Closed {
+            return Err(AppControlError::OwnerGone.into());
+        }
+        let staged = self.ingress.programs.stage_register(draws)?;
+        if let Err(error) = self.ingress.proxy.wake() {
+            self.ingress.programs.rollback_register(staged);
+            drop(state);
+            return Err(control_error(error).into());
+        }
+        drop(state);
+        crate::app::runner::raster_host::HostPrograms::commit_register(staged);
+        Ok(())
+    }
+
+    /// Drop `program`'s registration and the pipelines it kept (ADR-0456 §1).
+    ///
+    /// # Errors
+    /// [`AppControlError::OwnerGone`] once the application has shut down, and
+    /// [`AppControlError::WakeFailed`] when waking the owner fails.
+    pub fn unregister_fragment_program(
+        &self,
+        program: &flui_painting::paint::FragmentProgram,
+    ) -> Result<(), AppControlError> {
+        let state = self.ingress.state.lock();
+        if state.phase == Phase::Closed {
+            return Err(AppControlError::OwnerGone);
+        }
+        let staged = self.ingress.programs.stage_unregister(program);
+        if let Err(error) = self.ingress.proxy.wake() {
+            self.ingress.programs.rollback_unregister(staged);
+            drop(state);
+            return Err(control_error(error));
+        }
+        drop(state);
+        crate::app::runner::raster_host::HostPrograms::commit_unregister(staged);
+        Ok(())
+    }
 }
 
-/// Receipt for opening or showing a window. Success means mounted/wired and redraw requested,
+/// Receipt for showing the main window. Success means mounted/wired and redraw requested,
 /// not that the compositor presented a frame or the OS granted focus.
 /// Dropping the receipt abandons observation, without cancelling admitted work.
 #[derive(Debug)]
@@ -217,10 +302,6 @@ pub struct WindowRequest {
     reply: ClaimHandle<Result<PresentationAddress, AppWindowError>>,
 }
 impl WindowRequest {
-    pub(crate) fn new() -> (Arc<Reply>, Self) {
-        let (reply, receiver) = claim_slot(Arc::new(|| {}));
-        (Arc::new(reply), Self { reply: receiver })
-    }
     /// Take a completed result without blocking the owner thread.
     pub fn try_result(&mut self) -> Option<Result<PresentationAddress, AppWindowError>> {
         let mut ctx = Context::from_waker(std::task::Waker::noop());
@@ -295,11 +376,22 @@ pub(crate) struct Ingress {
     state: CrossThreadMutex<State>,
     proxy: PlatformProxy,
     device_retry: Arc<DeviceRetry>,
+    /// The device the loop's executor draws on.
+    device_reports: crate::app::runner::raster_host::DeviceReports,
+    /// Fragment programs registered with the loop's raster host.
+    programs: crate::app::runner::raster_host::HostPrograms,
 }
 impl Ingress {
-    pub(crate) fn new(proxy: PlatformProxy, startup_open: bool) -> Arc<Self> {
+    pub(crate) fn new(
+        proxy: PlatformProxy,
+        startup_open: bool,
+        device_reports: crate::app::runner::raster_host::DeviceReports,
+        programs: crate::app::runner::raster_host::HostPrograms,
+    ) -> Arc<Self> {
         Arc::new(Self {
             device_retry: Arc::default(),
+            device_reports,
+            programs,
             proxy,
             state: CrossThreadMutex::new(State {
                 phase: Phase::Accepting,
@@ -731,7 +823,15 @@ mod tests {
             }))
             .expect("headless owner");
         let owner = saved.take().expect("owner was delivered");
-        (Ingress::new(owner.proxy(), false), owner)
+        (
+            Ingress::new(
+                owner.proxy(),
+                false,
+                crate::app::runner::raster_host::DeviceReports::default(),
+                crate::app::runner::raster_host::HostPrograms::default(),
+            ),
+            owner,
+        )
     }
     fn main_window_exit_and_admission_linearize_on_same_ingress() {
         let (ingress, _owner) = ingress();

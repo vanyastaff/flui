@@ -4,10 +4,8 @@
 //!
 //! - **`HitTestResult`** - Base result with transform stack
 //! - **`HitTestEntry`** - Single hit entry with transform
-//!
-//! Protocol-specific types (`BoxHitTestResult`, `SliverHitTestResult`) are
-//! defined in the `flui_rendering` crate, next to the render protocols they
-//! serve.
+
+use smallvec::SmallVec;
 
 use crate::containment::keep_first;
 pub use flui_foundation::RenderId;
@@ -452,9 +450,10 @@ impl HitTestEntry {
 // HIT TEST RESULT (Base)
 // ============================================================================
 
-/// Result of hit testing (base result type).
+/// The hit targets under one position, leaf first, and the transform stack of the walk that
+/// collects them.
 ///
-/// Contains the path of hit targets and manages the transform stack.
+/// [`HitPaths::path`] gives one whose storage is used again by the next.
 #[derive(Debug, Clone, Default)]
 pub struct HitTestResult {
     /// Path of hit entries (most specific first).
@@ -465,6 +464,75 @@ pub struct HitTestResult {
 
     /// Local transform parts (optimization - not globalized yet).
     local_transforms: Vec<TransformPart>,
+
+    /// Where the storage goes when this result is dropped; `None` frees it.
+    home: Option<HitPaths>,
+}
+
+/// The storage of finished hit paths, kept for the walks that follow.
+///
+/// A pointer over a deep tree makes a path or two for each event and each painted frame. A
+/// presentation keeps one of these ([`GestureBinding::hit_paths`]), so a walk after the first few
+/// allocates nothing. A path that is dropped gives its storage back, wherever it was queued or
+/// delivered. Clones share the storage.
+///
+/// [`GestureBinding::hit_paths`]: crate::binding::GestureBinding::hit_paths
+#[derive(Clone, Default)]
+pub struct HitPaths {
+    spare: std::rc::Rc<std::cell::RefCell<SmallVec<[HitPathStorage; HitPaths::KEPT]>>>,
+}
+
+/// The empty buffers of a [`HitTestResult`].
+#[derive(Default)]
+struct HitPathStorage {
+    path: Vec<HitTestEntry>,
+    transforms: Vec<Matrix4>,
+    local_transforms: Vec<TransformPart>,
+}
+
+impl HitPaths {
+    /// Paths alive at once in a frame: a queued hover move, the refresh of a resting pointer, and
+    /// the wider walk of its hit slop.
+    const KEPT: usize = 3;
+
+    /// Most entries or transforms of a storage that is kept. One walk through a deeper tree does not hold its
+    /// memory for the life of the presentation.
+    const KEPT_ENTRIES: usize = 256;
+
+    /// An empty path over kept storage, or over none yet.
+    #[must_use]
+    pub fn path(&self) -> HitTestResult {
+        let HitPathStorage {
+            path,
+            transforms,
+            local_transforms,
+        } = self.spare.borrow_mut().pop().unwrap_or_default();
+        HitTestResult {
+            path,
+            transforms,
+            local_transforms,
+            home: Some(self.clone()),
+        }
+    }
+
+    /// Keeps `storage`, already emptied, if there is room for it.
+    fn keep(&self, storage: HitPathStorage) {
+        let deepest = (storage.path.capacity())
+            .max(storage.transforms.capacity())
+            .max(storage.local_transforms.capacity());
+        let mut spare = self.spare.borrow_mut();
+        if spare.len() < Self::KEPT && (1..=Self::KEPT_ENTRIES).contains(&deepest) {
+            spare.push(storage);
+        }
+    }
+}
+
+impl std::fmt::Debug for HitPaths {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HitPaths")
+            .field("spare", &self.spare.borrow().len())
+            .finish()
+    }
 }
 
 /// Transform part for lazy globalization.
@@ -505,6 +573,15 @@ impl Drop for HitTestResult {
     fn drop(&mut self) {
         let mut first = FirstPanic::new();
         self.retire_entries(&mut first);
+        if let Some(home) = self.home.take() {
+            // The entries go before the store is borrowed: dropping one runs code of its own.
+            self.clear();
+            home.keep(HitPathStorage {
+                path: std::mem::take(&mut self.path),
+                transforms: std::mem::take(&mut self.transforms),
+                local_transforms: std::mem::take(&mut self.local_transforms),
+            });
+        }
         first.resume();
     }
 }
@@ -535,7 +612,14 @@ impl HitTestResult {
             path: Vec::new(),
             transforms: Vec::new(),
             local_transforms: Vec::new(),
+            home: None,
         }
+    }
+
+    /// An empty path beside this one, over the same [`HitPaths`] if this one came from one.
+    #[must_use]
+    pub fn sibling(&self) -> Self {
+        self.home.as_ref().map_or_else(Self::new, HitPaths::path)
     }
 
     /// Wraps another result (shares the same path).
@@ -1125,6 +1209,35 @@ fn transform_move_event(event: &PointerMove, transform: &Matrix4) -> Option<Poin
     event
         .try_map_positions(|position| transform_position(position, transform).ok_or(()))
         .ok()
+}
+
+/// An event in the space of the route entry that hears it. One is kept for all
+/// the entries of a route, and for the route's next event: a move's histories
+/// are localized into the buffers of the one before, so only the first
+/// allocates them.
+#[derive(Default)]
+pub(crate) struct LocalEvent(Option<PointerEvent>);
+
+impl LocalEvent {
+    /// `event` through `transform`, a composed global-to-local transform.
+    /// `None` when a position of it cannot be localized.
+    pub(crate) fn localize(
+        &mut self,
+        event: &PointerEvent,
+        transform: &Matrix4,
+    ) -> Option<&PointerEvent> {
+        if let (PointerEvent::Move(source), Some(PointerEvent::Move(local))) = (event, &mut self.0)
+        {
+            source
+                .try_map_positions_into(local, |position| {
+                    transform_position(position, transform).ok_or(())
+                })
+                .ok()?;
+        } else {
+            self.0 = Some(transform_pointer_event(event, transform)?);
+        }
+        self.0.as_ref()
+    }
 }
 
 /// Refuse a local coordinate that cannot be represented by the checked vocabulary.

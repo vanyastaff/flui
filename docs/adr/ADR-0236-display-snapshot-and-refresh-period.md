@@ -15,6 +15,8 @@
 - **Superseded-by:** [ADR-0364](ADR-0364-a-window-position-names-its-display-and-commands-carry-checked-geometry.md), decision 1's
   bounds only: a display carries its extent and usable area in its own logical pixels and its
   place in the window system's desktop as an opaque origin.
+- **Superseded-by:** [ADR-0518](ADR-0518-on-a-machine-that-saves-energy-a-frame-is-shown-for-several-refreshes-and-the-host-tells-their-interval.md), decision 6's value only: the consumers read the time between two frames of the
+  window, which is the refresh period where the host tells no other.
 - **Amends:** [ADR-0058](ADR-0058-the-platform-paces-production-not-a-sleep.md) decision 2 only: where
   the fallback period comes from. The fallback deadline, its 0.95 factor and the rest of the
   decision are unchanged.

@@ -7,6 +7,27 @@
 //! future [`Http::send`] returns is polled on any thread without an async
 //! runtime of the caller's: the host's provider runs the request where its
 //! network stack lives and wakes the waiter.
+//!
+//! What a request means is the contract's, not each network stack's, so one
+//! application behaves alike on every host (ADR-0498):
+//!
+//! - its address is an [`HttpUrl`], checked and written one way;
+//! - redirects follow [`HttpRequest::follow`];
+//! - a response's body arrives decoded. The client offers the codings its
+//!   host decodes, whatever `accept-encoding` the request names, and a head
+//!   whose body was decoded has no `content-encoding` and no
+//!   `content-length`, which would describe other bytes. A request with a
+//!   `range` is asked for uncoded, since a range counts the bytes as sent;
+//! - a request's body with no `content-type` goes out as
+//!   `application/octet-stream`; in a browser it names none, which a server
+//!   takes for the same;
+//! - a request ends at its [`deadline`](HttpRequest::deadline), and before it
+//!   once the server is silent past the [`idle_limit`](HttpRequest::idle_limit);
+//! - no cookie is kept, and nothing is answered from a cache of the client's.
+//!
+//! In a browser the page's own rules come first, as for any script: it
+//! follows redirects by the Fetch standard, keeps the page's cookies and
+//! cache, and asks a server of another origin for its consent.
 
 use std::any::Any;
 use std::fmt;
@@ -18,6 +39,11 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::capability::Capability;
+
+mod redirect;
+mod url;
+
+pub use url::{HttpUrl, InvalidUrl};
 
 /// What an [`HttpClient`] request resolves to: a `Send` future of `T` or an
 /// [`HttpError`].
@@ -94,6 +120,21 @@ impl Capability for HttpCapability {
     const NAME: &'static str = "http";
 }
 
+/// The headers a client writes itself: they say how a message is framed, what
+/// becomes of its connection and which server it is for. A second opinion on
+/// any of them breaks the message or splits it in two (RFC 9112 §11.2).
+const OF_THE_CONNECTION: [&str; 9] = [
+    "connection",
+    "content-length",
+    "expect",
+    "host",
+    "keep-alive",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
 /// A widget's or a service's way to the host's HTTP client.
 ///
 /// Cheap to clone; clones share the client and its connections.
@@ -116,7 +157,25 @@ impl Http {
     }
 
     /// Send `request`; see [`HttpClient::send`].
-    pub fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {
+    ///
+    /// The headers that frame a message or name its server (`content-length`,
+    /// `connection`, `host` and their like) are the client's to write, from
+    /// the body and the address: those the application added are left out, as
+    /// in a browser.
+    ///
+    /// The future answers [`HttpError::BodyNotAllowed`] for a `GET` or a
+    /// `HEAD` with a body, and the client is not asked: some hosts would send
+    /// another method in its place, and others would send no body.
+    pub fn send(&self, mut request: HttpRequest) -> HttpFuture<HttpResponse> {
+        if matches!(request.method, Method::Get | Method::Head) && !request.body.is_empty() {
+            let method = request.method;
+            return Box::pin(std::future::ready(Err(HttpError::BodyNotAllowed {
+                method,
+            })));
+        }
+        request
+            .headers
+            .retain(|name| !OF_THE_CONNECTION.contains(&name.as_str()));
         self.client.send(request)
     }
 }
@@ -267,6 +326,9 @@ const fn is_token_byte(b: u8) -> bool {
 }
 
 /// Headers in the order they were added; a name may repeat.
+///
+/// A host whose network stack joins a response's repeated headers answers one,
+/// its values separated by commas (RFC 9110 §5.3).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Headers(Vec<(HeaderName, HeaderValue)>);
 
@@ -296,6 +358,16 @@ impl Headers {
         self.0.iter().map(|(name, value)| (name, value))
     }
 
+    /// Keep the headers whose name `kept` answers `true` for.
+    pub fn retain(&mut self, mut kept: impl FnMut(&HeaderName) -> bool) {
+        self.0.retain(|(name, _)| kept(name));
+    }
+
+    /// Remove every header under `name`, compared without case.
+    pub fn remove(&mut self, name: &str) {
+        self.retain(|own| !own.as_str().eq_ignore_ascii_case(name));
+    }
+
     /// How many headers there are.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -309,6 +381,31 @@ impl Headers {
     }
 }
 
+/// A request's body, shared by its clones: sending it again after a redirect
+/// copies nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RequestBody(Arc<Vec<u8>>);
+
+impl RequestBody {
+    /// The bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Whether there are none: the request has no body.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<Vec<u8>> for RequestBody {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(bytes))
+    }
+}
+
 /// An HTTP request: its method, URL, headers, body and limits.
 ///
 /// A description the client reads: its fields are public, it is built with
@@ -319,18 +416,23 @@ impl Headers {
 pub struct HttpRequest {
     /// The method.
     pub method: Method,
-    /// The URL, as given; the client checks it when it sends.
-    pub url: String,
+    /// The address.
+    pub url: HttpUrl,
     /// The headers, in the order they were added.
     pub headers: Headers,
     /// The body.
-    pub body: Vec<u8>,
+    pub body: RequestBody,
     /// The largest response body accepted; a longer one fails with
     /// [`HttpError::TooLarge`] without being read whole.
     pub body_limit: u64,
     /// How long the request may take, response body included, before it
     /// fails with [`HttpError::Timeout`].
     pub deadline: Duration,
+    /// How long the server may stay silent before the request fails with
+    /// [`HttpError::Timeout`]; see [`Self::idle_limit`].
+    pub idle_limit: Duration,
+    /// The redirects followed so far.
+    redirects: u8,
 }
 
 impl HttpRequest {
@@ -342,23 +444,29 @@ impl HttpRequest {
     /// otherwise: two minutes.
     pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(120);
 
+    /// How long the server may stay silent unless the request says otherwise:
+    /// thirty seconds.
+    pub const DEFAULT_IDLE_LIMIT: Duration = Duration::from_secs(30);
+
     /// A `method` request for `url`, with no headers, no body and the
-    /// default limits. The client checks the URL when it sends.
+    /// default limits.
     #[must_use]
-    pub fn new(method: Method, url: impl Into<String>) -> Self {
+    pub fn new(method: Method, url: HttpUrl) -> Self {
         Self {
             method,
-            url: url.into(),
+            url,
             headers: Headers::new(),
-            body: Vec::new(),
+            body: RequestBody::default(),
             body_limit: Self::DEFAULT_BODY_LIMIT,
             deadline: Self::DEFAULT_DEADLINE,
+            idle_limit: Self::DEFAULT_IDLE_LIMIT,
+            redirects: 0,
         }
     }
 
     /// A `GET` for `url`; see [`Self::new`].
     #[must_use]
-    pub fn get(url: impl Into<String>) -> Self {
+    pub fn get(url: HttpUrl) -> Self {
         Self::new(Method::Get, url)
     }
 
@@ -372,6 +480,7 @@ impl HttpRequest {
     /// Send `body` with the request.
     #[must_use = "the builder returns the updated request"]
     pub fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
+        let body: Vec<u8> = body.into();
         self.body = body.into();
         self
     }
@@ -390,6 +499,57 @@ impl HttpRequest {
     pub fn deadline(mut self, deadline: Duration) -> Self {
         self.deadline = deadline;
         self
+    }
+
+    /// Give up with [`HttpError::Timeout`] when the server stays silent for
+    /// `limit`: before it takes the connection, before the response's head, or
+    /// between two pieces of its body.
+    ///
+    /// Only the server's silence counts. The time a request waits for a
+    /// connection's place, sends its own body, or waits for its reader does
+    /// not; the [`deadline`](Self::deadline) counts them all. In a browser the
+    /// silence before the head does not either: a page cannot tell it from a
+    /// wait in the browser's own queue.
+    #[must_use = "the builder returns the updated request"]
+    pub fn idle_limit(mut self, limit: Duration) -> Self {
+        self.idle_limit = limit;
+        self
+    }
+
+    /// Whether a body follows a head of `status` that answers this request.
+    ///
+    /// None follows the head that answers a `HEAD`, nor a 204 or a 304. Such a
+    /// head may still describe one: a `HEAD`'s and a 304's `Content-Length` is
+    /// that of the body a `GET` would answer (RFC 9110 §8.6, §15.3.5).
+    #[must_use]
+    pub fn has_body(&self, status: StatusCode) -> bool {
+        self.method != Method::Head && !matches!(status.as_u16(), 204 | 304)
+    }
+
+    /// Refuse the response whose head is `status` and `headers` when that
+    /// head already declares a body past [`body_limit`](Self::body_limit):
+    /// a client asks as the head arrives, before it reads any of the body.
+    ///
+    /// Only a response that [has a body](Self::has_body) is held to its
+    /// `Content-Length`.
+    ///
+    /// # Errors
+    ///
+    /// [`HttpError::TooLarge`] when the declared body is past the limit.
+    pub fn admit_head(&self, status: StatusCode, headers: &Headers) -> Result<(), HttpError> {
+        if !self.has_body(status) {
+            return Ok(());
+        }
+        let declared = headers
+            .get("content-length")
+            .and_then(HeaderValue::to_str)
+            .and_then(|length| length.trim().parse::<u64>().ok());
+        if declared.is_some_and(|length| length > self.body_limit) {
+            return Err(HttpError::TooLarge {
+                limit: self.body_limit,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -596,12 +756,19 @@ impl fmt::Debug for ResponseBody {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum HttpError {
-    /// The URL cannot be requested: it does not parse, or its scheme is not
-    /// `http` or `https`.
-    #[error("{url:?} is not an HTTP URL")]
+    /// The URL is not one a client can request.
+    #[error("{url:?} is not an HTTP URL: {reason}")]
     InvalidUrl {
-        /// The URL as given.
+        /// The URL as given, with `..` for a user, a password, a query and a fragment.
         url: String,
+        /// The rule it breaks.
+        reason: InvalidUrl,
+    },
+    /// The request has a body, and its method sends none.
+    #[error("a {method} request carries no body")]
+    BodyNotAllowed {
+        /// The request's method.
+        method: Method,
     },
     /// No connection to the server: its name did not resolve, or it
     /// refused or dropped the connection.
@@ -616,8 +783,8 @@ pub enum HttpError {
         /// What the network stack reported.
         detail: String,
     },
-    /// The request passed its deadline.
-    #[error("the request passed its deadline")]
+    /// The request passed its deadline, or the server its idle limit.
+    #[error("the request timed out")]
     Timeout,
     /// The response body passed the request's limit.
     #[error("the response body is over the {limit}-byte limit")]

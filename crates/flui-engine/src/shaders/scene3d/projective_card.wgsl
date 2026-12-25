@@ -5,6 +5,8 @@ struct ProjectiveCardUniforms {
     mvp: mat4x4<f32>,
     // x = half_width, y = half_height, z = opacity, w = source_is_premul (1.0 or 0.0)
     card_params: vec4<f32>,
+    // x = window headroom over SDR white (`1.0` with no presentation blit), read by `image_sample`.
+    headroom: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -13,15 +15,19 @@ var<uniform> card_u: ProjectiveCardUniforms;
 var card_sampler: sampler;
 @group(0) @binding(2)
 var card_tex: texture_2d<f32>;
+// `@group(0) @binding(3)` and `@binding(4)` are `image_gain_map` and `image_range_params`
+// (`include/image_sample.wgsl`).
 
 struct CardVertexOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
 }
 
+// Both targets blend alike: `rgb` adds, `a` multiplies by what the source leaves
+// uncovered (`WBOIT_ACCUM_FORMAT`, `WBOIT_WEIGHT_FORMAT`).
 struct WboitOut {
     @location(0) accum: vec4<f32>,
-    @location(1) reveal: f32,
+    @location(1) weight: f32,
 }
 
 @vertex
@@ -49,7 +55,8 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> CardVertexOut {
 }
 
 fn evalCardPremul(uv: vec2<f32>) -> vec4<f32> {
-    let raw = textureSample(card_tex, card_sampler, uv);
+    let sampled = textureSample(card_tex, card_sampler, uv);
+    let raw = image_sample(sampled, uv, card_sampler, card_u.headroom.x);
     let opacity = card_u.card_params.z;
     if (card_u.card_params.w > 0.5) {
         return raw * opacity;
@@ -80,7 +87,7 @@ fn fs_wboit(in: CardVertexOut) -> WboitOut {
     let weight = clamp(max(pm.a, 0.01) * 40.0 * z_factor, 1e-2, 3e2);
 
     var out: WboitOut;
-    out.accum = vec4<f32>(pm.rgb * weight, pm.a * weight);
-    out.reveal = pm.a;
+    out.accum = vec4<f32>(pm.rgb * weight, clamp(pm.a, 0.0, 1.0));
+    out.weight = pm.a * weight;
     return out;
 }

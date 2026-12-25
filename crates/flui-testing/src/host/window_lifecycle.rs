@@ -164,7 +164,21 @@ impl HeadlessHost {
     }
 
     /// Install `window` beside the open ones.
-    fn install_window(&mut self, mut window: HeadlessWindow) -> HeadlessWindowId {
+    fn install_window(&mut self, window: HeadlessWindow) -> HeadlessWindowId {
+        let mut first = FirstPanic::new();
+        let (id, _handle) = self.install_window_into(window, &mut first);
+        first.resume();
+        HeadlessWindowId(id)
+    }
+
+    /// Install `window` beside the open ones and return its presentation and
+    /// the handle its widgets reach; the panic of an observer the window's
+    /// opening report reaches goes to `first`, with the window open.
+    pub(super) fn install_window_into(
+        &mut self,
+        mut window: HeadlessWindow,
+        first: &mut FirstPanic,
+    ) -> (PresentationId, flui_view::WindowHandle) {
         window.id = self
             .window_ids
             .next()
@@ -192,7 +206,12 @@ impl HeadlessHost {
             .with_platform(platform),
         );
         let id = self.ui_runtime_mut().install_presentation(presentation);
-        install_window_control(self.ui_runtime(), id, &window, &self.close_asks);
+        let handle = install_window_control(self.ui_runtime(), id, &window, &self.close_asks);
+        // Every window's widgets reach the host's window table, as on a
+        // runner, whoever opened the window.
+        self.ui_runtime()
+            .presentation_widgets_for_test(id)
+            .set_windows(self.windows());
         register_close_requests(
             &self.close_requests,
             &self.close_vetoes,
@@ -211,15 +230,17 @@ impl HeadlessHost {
         // The window reports itself as it opened, as a native host does once
         // it is installed: the change it makes to the application's lifecycle
         // is delivered in the owner's turn.
-        self.observe(
-            id,
-            flui_runtime::owner::WindowObservation::Snapshot {
-                execution: seed.execution,
-                focused: seed.focus.is_focused(),
-                visible: seed.is_seen(),
-            },
-        );
-        HeadlessWindowId(id)
+        first.contain(|| {
+            self.observe(
+                id,
+                flui_runtime::owner::WindowObservation::Snapshot {
+                    execution: seed.execution,
+                    focused: seed.focus.is_focused(),
+                    visible: seed.is_seen(),
+                },
+            );
+        });
+        (id, handle)
     }
 
     /// Attach `view` as the root widget of `window`, wrapped as
@@ -334,8 +355,29 @@ impl HeadlessHost {
 
     /// Set the URL schemes and associated domains the application declares,
     /// which [`open_url`](Self::open_url) admits; a fresh host declares none.
+    /// Before a widget acquires a service that opens the application's links,
+    /// such as its notifications.
     pub fn set_open_declarations(&self, declarations: flui_view::navigation::OpenDeclarations) {
         self.ui_runtime().set_open_declarations(declarations);
+        self.app_links
+            .declare(declarations, &self.primary.window.host_bridge);
+    }
+
+    /// Every link of the application one of its services opened (a pressed
+    /// notification), in order. Each opens in the primary window at the next
+    /// [`pump`](Self::pump).
+    #[must_use]
+    pub fn opened_app_links(&self) -> Vec<String> {
+        self.app_links.opened()
+    }
+
+    /// Open what the application's services opened since the last turn.
+    pub(super) fn open_app_links(&self) {
+        for link in self.app_links.take_waiting() {
+            if let Err(refused) = self.open_url(self.primary_window(), &link) {
+                tracing::warn!(%refused, "a link of the application opened nothing");
+            }
+        }
     }
 
     /// Run as a page of `origin` (`https://app.example.com`), as the web
@@ -349,7 +391,10 @@ impl HeadlessHost {
         &self,
         origin: &str,
     ) -> Result<(), flui_view::navigation::OpenUrlRefused> {
-        self.ui_runtime().set_page_origin(origin)
+        self.ui_runtime().set_page_origin(origin)?;
+        self.app_links
+            .set_page_origin(origin, &self.primary.window.host_bridge);
+        Ok(())
     }
 
     /// Attach assistive technology to `window`; see
@@ -724,6 +769,21 @@ impl HeadlessHost {
     /// With the first panic of the code the close runs (observers,
     /// disposers, destructors), once the close is done.
     pub(super) fn close_presentation(&mut self, id: PresentationId) -> bool {
+        let address = self.address(id);
+        let mut first = FirstPanic::new();
+        let closed = first.contain(|| self.remove_presentation(id));
+        // A close that panicked has removed the window already: the table
+        // hears of it either way, and ignores a window it does not keep.
+        if closed != Some(false) {
+            first.contain(|| self.window_closed(address));
+        }
+        first.resume();
+        closed.unwrap_or(true)
+    }
+
+    /// [`close_presentation`](Self::close_presentation)'s close of the window,
+    /// before the window table hears of it.
+    fn remove_presentation(&mut self, id: PresentationId) -> bool {
         let Some(position) = self.open.iter().position(|window| window.id == id) else {
             return false;
         };

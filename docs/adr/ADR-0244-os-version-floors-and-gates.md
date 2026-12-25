@@ -58,7 +58,7 @@ Apple `OsVersion::since`, Android `NdkFn`, Web `WebFeature`), bare comparisons
    |---|---|---|
    | Windows | 10 1507 (build 10240) | rustc target and D3D12; per-monitor DPI v2 (1703) and later APIs are gates |
    | macOS | 10.13 on x86_64, 11.0 on arm64 | wgpu Metal on x86_64; 11.0 is the first arm64 release |
-   | iOS | 13.0 | `UIScene`/`UIWindowScene`, through which the backend gets its window |
+   | iOS | 15.0 | decision 9: no release below it can be run for decision 8 (`platform-support.toml` records why); `UIScene`/`UIWindowScene` (13.0), through which the backend gets its window, is below it |
    | Android | API 23 | the backend's own NDK use (`__system_property_get`, `AndroidApi::detect`); Vulkan or GLES 3.0 |
    | Linux | glibc 2.17, a Vulkan 1.0 or GLES 3.0 driver, Wayland `xdg_wm_base` 1 or X11 with RandR 1.5 | rustc target, wgpu, the window and display protocols the backend binds |
    | Web | a browser with WebGPU, or WebGL2 where the application names `webgl2` (ADR-0404) | detected, never a browser version |
@@ -171,9 +171,9 @@ Apple `OsVersion::since`, Android `NdkFn`, Web `WebFeature`), bare comparisons
      the version map agree, and a planted drift in each is reported;
    - `packaged_artifacts_carry_the_floor` (flui-cli): the generated `Info.plist`, Windows manifest,
      APK manifest and Gradle property carry the floor, and an application `min` below it is rejected;
-   - `os_version_gate_table` (flui-native), with `ndk_gate_table`, `frame_rate_range_gate_table`
-     and `virtual_mode_gate_table` for the markers declared beside the NDK lookup, the display link
-     and the Windows display query: one row per marker, at
+   - `os_version_gate_table` (flui-native), with `ndk_gate_table` and `virtual_mode_gate_table`
+     for the markers declared beside the NDK lookup and the Windows display query: one row per
+     marker, at
      `SINCE` minus one (no proof) and at `SINCE` (proof), plus an unknown version that unlocks
      nothing;
    - `floor_refusal_contract` (flui-native, headless with an injected version and probe): a version
@@ -236,7 +236,7 @@ Apple `OsVersion::since`, Android `NdkFn`, Web `WebFeature`), bare comparisons
   `minSdk = 23` in the Gradle template); both become readers of the one value.
 - The macOS bundle the CLI writes gains `LSMinimumSystemVersion`, which it does not carry today, and
   the iOS bundle stops copying its minimum from whatever deployment target the build environment set.
-- iOS builds target 13.0 and macOS builds 10.13 / 11.0 explicitly instead of inheriting the build
+- iOS and macOS builds target their floors explicitly instead of inheriting the build
   environment's deployment target.
 - Windows' DPI-awareness call moves behind a 1703 gate with per-monitor v1 below it, and every other
   import newer than 10240 is resolved at run time.

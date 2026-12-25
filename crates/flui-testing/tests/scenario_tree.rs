@@ -1,8 +1,6 @@
 //! The reads of a whole semantics tree a snapshot returned: a node's children and every node
 //! below the window, in tree order.
 
-use std::num::NonZeroU64;
-
 use flui_protocol::tree::ElementId;
 use flui_semantics::SemanticsRole;
 use flui_testing::scenario::tree::{children_of, nodes_below_window};
@@ -65,12 +63,15 @@ fn the_tree_reads_name_a_nodes_children_and_every_node_below_the_window_in_order
 
     let leaf_a = t.read(&find::text("a"));
     assert_eq!(
-        children_of(&tree, leaf_a.id).map(<[_]>::len),
+        children_of(&tree, leaf_a.id).map(|below| below.len()),
         Some(0),
         "a node of the tree with no children has an empty list, not none"
     );
     assert_eq!(
-        children_of(&tree, ElementId::new(NonZeroU64::MAX)),
+        children_of(
+            &tree,
+            ElementId::from_u64(u64::MAX).expect("an element that never was")
+        ),
         None,
         "an id no node of the tree has"
     );

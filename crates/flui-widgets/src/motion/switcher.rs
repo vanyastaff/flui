@@ -30,6 +30,7 @@ use flui_animation::{
     VsyncUpdate, curves,
 };
 use flui_animation::{Curve, SharedCurve};
+use flui_foundation::CreationSite;
 use flui_painting::Alignment;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, RebuildHandle, ValueKey, View, ViewExt, ViewState};
@@ -102,6 +103,8 @@ pub struct AnimatedSwitcher {
     switch_out_curve: SharedCurve,
     transition: EntryTransition,
     layout_builder: AnimatedSwitcherLayoutBuilder,
+    #[view(site)]
+    site: CreationSite,
 }
 
 /// How [`AnimatedSwitcher`] wraps each entry.
@@ -160,6 +163,7 @@ impl AnimatedSwitcher {
     /// NOT the `EaseInOut` default of the sibling implicit-animation
     /// widgets), the default fade transition, and the default centered-stack
     /// layout.
+    #[track_caller]
     pub fn new(duration: Duration) -> Self {
         Self {
             child: None,
@@ -169,6 +173,7 @@ impl AnimatedSwitcher {
             switch_out_curve: SharedCurve::new(curves::LINEAR),
             transition: EntryTransition::Builder(DEFAULT_TRANSITION_BUILDER.with(Clone::clone)),
             layout_builder: DEFAULT_LAYOUT_BUILDER.with(Clone::clone),
+            site: CreationSite::here(),
         }
     }
 

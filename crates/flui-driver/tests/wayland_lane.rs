@@ -312,16 +312,18 @@ mod libei {
                 device: PointerDevice::Mouse,
                 to: DevicePoint::new(100, 50),
             },
+            OsEvent::Scroll {
+                at: DevicePoint::new(300, 200),
+                delta_x: 0,
+                delta_y: 40,
+            },
+            // The scroll took the compositor's one pointer along: the press takes it back.
             pointer(|pointer, device, button| OsEvent::PointerDown {
                 pointer,
                 device,
                 button,
-            }),
-            OsEvent::Scroll {
                 at: DevicePoint::new(100, 50),
-                delta_x: 0,
-                delta_y: 40,
-            },
+            }),
             OsEvent::KeyDown("a".to_owned()),
             OsEvent::KeyUp("a".to_owned()),
             OsEvent::KeyDown("Shift".to_owned()),
@@ -338,9 +340,10 @@ mod libei {
             heard,
             vec![
                 Heard::Motion(100.0, 50.0),
-                Heard::Button(0x110, true),
-                Heard::Motion(100.0, 50.0),
+                Heard::Motion(300.0, 200.0),
                 Heard::Scroll(0.0, 40.0),
+                Heard::Motion(100.0, 50.0),
+                Heard::Button(0x110, true),
                 Heard::Keysym(0x61, true),
                 Heard::Keysym(0x61, false),
                 Heard::Keysym(0xFFE1, true),
@@ -411,5 +414,41 @@ mod libei {
         let refused = lane::send_guarded(&mut wayland, &[OsEvent::Text("x".into())])
             .expect_err("no compositor");
         assert!(refused.is_cannot_verify(), "{refused:?}");
+    }
+
+    /// A second press of a held key is refused before the lane connects: a compositor may drop it.
+    #[test]
+    fn a_second_press_of_a_held_key_is_refused() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let mut wayland = WaylandLane::try_new(
+            std::process::id(),
+            EisSource::Socket(dir.path().join("nobody")),
+            Isolation::Seat,
+        )
+        .expect("a compositor of the run's own");
+        let [down, up] = [OsEvent::KeyDown, OsEvent::KeyUp].map(|event| event("a".to_owned()));
+        let capital = |event: fn(String) -> OsEvent| event("A".to_owned());
+        let cased = [capital(OsEvent::KeyDown), down.clone()];
+        let refused = lane::send_guarded(&mut wayland, &cased).expect_err("the same key");
+        assert!(
+            refused.to_string().contains("a second press"),
+            "{refused:?}"
+        );
+        // Shift was let go before the letter.
+        let released = [capital(OsEvent::KeyDown), up.clone(), down.clone()];
+        let passed = lane::send_guarded(&mut wayland, &released).expect_err("no compositor");
+        assert!(!passed.to_string().contains("a second press"), "{passed:?}");
+        let refused = lane::send_guarded(&mut wayland, &[down.clone(), down.clone()])
+            .expect_err("the second press");
+        assert!(
+            refused.to_string().contains("a second press of a"),
+            "{refused:?}"
+        );
+        let released =
+            lane::send_guarded(&mut wayland, &[down.clone(), up, down]).expect_err("no compositor");
+        assert!(
+            !released.to_string().contains("a second press"),
+            "{released:?}"
+        );
     }
 }

@@ -1494,7 +1494,9 @@ pub(crate) mod source {
                 )
                 .map_or_default(|info| {
                     vec![with_period(
-                        info.with_primary(true).with_color(self.page_color(window)),
+                        info.with_primary(true)
+                            .with_color(self.page_color(window))
+                            .with_subpixels(Err(CapabilityAbsence::NOT_ON_THIS_PLATFORM)),
                         period,
                     )]
                 })
@@ -1575,14 +1577,16 @@ pub(crate) mod source {
                                 screen_info(screen, *id, own_ratio, Some(window_scale))?,
                                 period,
                             )
-                            .with_color(self.page_color(window)),
+                            .with_color(self.page_color(window))
+                            .with_subpixels(Err(CapabilityAbsence::NOT_ON_THIS_PLATFORM)),
                         )
                     } else {
                         // A page's media queries describe the screen it is on;
                         // the browser says nothing of the others' colour.
                         Some(
                             screen_info(screen, *id, own_ratio, None)?
-                                .with_color(Err(CapabilityAbsence::NOT_ON_THIS_PLATFORM)),
+                                .with_color(Err(CapabilityAbsence::NOT_ON_THIS_PLATFORM))
+                                .with_subpixels(Err(CapabilityAbsence::NOT_ON_THIS_PLATFORM)),
                         )
                     }
                 })

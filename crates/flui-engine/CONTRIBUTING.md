@@ -39,9 +39,8 @@ pixel oracles live:
 cargo nextest run -p flui-engine --features testing --lib
 ```
 
-The `testing` feature gates an entire body of code — the readback
-suite — that the default workspace pass
-never compiles. This is the single most common way to ship a broken change
+The `testing` feature gates an entire body of code, the readback suite, which a run with default
+features never compiles. This is the single most common way to ship a broken change
 here: you edit a GPU path, the default suite stays green because it never
 compiled that file, and CI goes red. **Always run the second command for any
 change touching render, layout, paint, or the command IR.**
@@ -50,11 +49,11 @@ Both clippy passes have the same shape and the same trap:
 
 ```bash
 cargo clippy -p flui-engine --all-targets --locked -- -D warnings
-cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings
+cargo clippy -p flui-engine --all-targets --locked --features testing,tracy -- -D warnings
 ```
 
-CI's `clippy` job runs the workspace pass and then the `testing` one; run both
-for a change here.
+CI's `clippy` job lints the crate once, in the workspace pass with `testing` and `tracy` on, and on
+main also as an application builds it, with neither; run both for a change here.
 
 **A single test, with its output.** Without `--features testing` a filter only
 reaches the default suite — for a GPU test, pass the feature:
@@ -114,7 +113,7 @@ For a change confined to this crate, the parts that matter most:
 
 | Gate | Command | Why it catches *this* crate |
 |---|---|---|
-| clippy, both feature sets | both `cargo clippy -p flui-engine --all-targets` lines above | The GPU-gated code is invisible to the workspace pass |
+| clippy, both feature sets | both `cargo clippy -p flui-engine --all-targets` lines above | Default features compile none of the GPU-gated code, and a pull request does not lint the crate without it |
 | engine tests | `cargo nextest run -p flui-engine --features testing` | The readback oracles |
 | docs | `RUSTDOCFLAGS="-D warnings" cargo doc -p flui-engine --no-deps` | Broken intra-doc links; the crate renamed a lot of public surface recently |
 | doc examples | `cargo test -p flui-engine --doc` | Every `///` example in this crate is compile-checked |

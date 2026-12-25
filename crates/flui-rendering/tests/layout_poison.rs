@@ -23,16 +23,25 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Size};
-use flui_objects::{RenderConstrainedBox, RenderFlex, RenderPadding, RenderStack, StackFit};
+use flui_foundation::{Leaf, RenderId, Single, Variable};
+use flui_objects::{
+    RenderConstrainedBox, RenderFlex, RenderPadding, RenderStack, RenderViewport, StackFit,
+};
 use flui_rendering::{
-    constraints::BoxConstraints,
+    RenderResult,
+    constraints::{AxisDirection, BoxConstraints, SliverGeometry},
+    context::{
+        BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
+        SliverLayoutContext,
+    },
     error::RenderError,
+    parent_data::{BoxParentData, SliverPhysicalParentData},
     protocol::BoxProtocol,
     storage::RenderNode,
-    testing::{FrameRun, Probe, RenderTester, box_node},
-    traits::{HitTestOutcome, RenderObject},
+    testing::{BoxQueryRun, FrameRun, Probe, RenderTester, box_node, sliver_node},
+    traits::{HitTestOutcome, RenderBox, RenderObject, RenderSliver, TextBaseline},
+    view::ScrollPosition,
 };
 
 // ============================================================================
@@ -272,6 +281,30 @@ pub(crate) fn a_reassemble_lifts_poison_and_layout_recovers() {
     );
 
     run.pump_idle_frames(2);
+}
+
+/// A child that enters under a poisoned node changes what that node lays out, so the insertion
+/// lifts the poison and the next frame tries the node again.
+pub(crate) fn a_child_inserted_under_a_poisoned_node_lifts_its_poison() {
+    let (mut run, root, leaf, attempts) = mount_failing(FailMode::Structural);
+    run.owner_mut().mark_needs_layout(root);
+    run.pump();
+    assert_eq!(
+        attempts.load(Ordering::Relaxed),
+        1,
+        "precondition: the node is poisoned, a relayout of its parent does not try it",
+    );
+
+    let child = run
+        .owner_mut()
+        .insert_child_render_object::<BoxProtocol>(leaf, Box::new(RenderPadding::all(1.0)));
+    assert!(child.is_some(), "the poisoned node is live");
+    run.pump();
+    assert_eq!(
+        attempts.load(Ordering::Relaxed),
+        2,
+        "the insertion lifted the poison, so the frame tried the node",
+    );
 }
 
 /// What a reassemble runs that the owner does not own is contained, so the reload reaches every
@@ -1074,7 +1107,7 @@ pub(crate) fn an_unsettled_parent_is_neither_hit_nor_published_until_it_settles(
     );
     assert!(
         !run.owner()
-            .presented_nodes()
+            .presented_nodes(flui_layer::TrackTime::REST)
             .iter()
             .any(|n| n.id == healthy),
         "precondition: paint skipped the unsettled parent"
@@ -1112,4 +1145,414 @@ pub(crate) fn an_unsettled_parent_is_neither_hit_nor_published_until_it_settles(
             && has_semantics_label(&run, "healthy"),
         "once settled and painted, healthy is hit and published again"
     );
+}
+
+/// A 40×40 leaf with its first line 8 px down, whose layout fails while `fail` is set and whose
+/// answers to queries never do.
+#[derive(Debug)]
+struct MeasuredLeaf {
+    layouts: Arc<AtomicUsize>,
+    fail: bool,
+}
+
+impl MeasuredLeaf {
+    const SIZE: Size = Size::new(40.0, 40.0);
+}
+
+impl flui_foundation::inspect::Inspect for MeasuredLeaf {
+    fn kind(&self) -> &'static str {
+        "MeasuredLeaf"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for MeasuredLeaf {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> RenderResult<Size> {
+        self.layouts.fetch_add(1, Ordering::Relaxed);
+        if self.fail {
+            return Err(RenderError::contract_violation("MeasuredLeaf", "fails"));
+        }
+        Ok(ctx.constraints().constrain(Self::SIZE))
+    }
+
+    fn compute_min_intrinsic_width(
+        &self,
+        _height: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        Ok(Self::SIZE.width)
+    }
+
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        _ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> RenderResult<Size> {
+        Ok(constraints.constrain(Self::SIZE))
+    }
+
+    fn compute_dry_baseline(
+        &self,
+        _constraints: BoxConstraints,
+        _baseline: TextBaseline,
+        _ctx: &mut BoxDryBaselineContext<'_>,
+    ) -> RenderResult<Option<f64>> {
+        Ok(Some(8.0))
+    }
+}
+
+/// Lays its child out at its own size and answers every query from the child's least width alone.
+#[derive(Debug)]
+struct AsksForWidth;
+
+impl flui_foundation::inspect::Inspect for AsksForWidth {
+    fn kind(&self) -> &'static str {
+        "AsksForWidth"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for AsksForWidth {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> RenderResult<Size> {
+        let size = ctx.constraints().biggest();
+        ctx.layout_child(0, BoxConstraints::tight(size))
+    }
+
+    fn compute_min_intrinsic_width(
+        &self,
+        height: f64,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        ctx.child_min_intrinsic_width(0, height)
+    }
+
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> RenderResult<Size> {
+        let width = ctx.child_min_intrinsic_width(0, f64::INFINITY)?;
+        Ok(constraints.constrain(Size::new(width, 10.0)))
+    }
+
+    fn compute_dry_baseline(
+        &self,
+        _constraints: BoxConstraints,
+        _baseline: TextBaseline,
+        ctx: &mut BoxDryBaselineContext<'_>,
+    ) -> RenderResult<Option<f64>> {
+        ctx.child_min_intrinsic_width(0, f64::INFINITY).map(Some)
+    }
+}
+
+/// What a parent answers over a poisoned child is not kept. The child stands behind a relayout
+/// boundary of its own and kept no answer that would lead its repair up to the parent, so a kept
+/// answer would outlive the stand-in it was made of.
+pub(crate) fn an_answer_over_a_stand_in_is_asked_again_once_the_child_is_repaired() {
+    let mut run = RenderTester::mount(
+        box_node(AsksForWidth).child(
+            box_node(MeasuredLeaf {
+                layouts: Arc::new(AtomicUsize::new(0)),
+                fail: false,
+            })
+            .label("leaf"),
+        ),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let root = run.root();
+    let leaf = run.id("leaf");
+    run.update::<MeasuredLeaf>(leaf, |leaf| leaf.fail = true);
+    assert!(run.try_pump().is_err(), "precondition: the leaf fails");
+    let loose = BoxConstraints::new(0.0, 200.0, 0.0, 200.0);
+    let ask = |run: &mut FrameRun| {
+        (
+            run.min_intrinsic_width(root, f64::INFINITY),
+            run.dry_layout(root, loose).width,
+            run.dry_baseline(root, loose, TextBaseline::Alphabetic),
+        )
+    };
+
+    assert_eq!(
+        ask(&mut run),
+        (0.0, 0.0, Some(0.0)),
+        "precondition: the leaf is poisoned and answers with a stand-in"
+    );
+
+    run.update::<MeasuredLeaf>(leaf, |leaf| leaf.fail = false);
+    assert_eq!(ask(&mut run), (40.0, 40.0, Some(40.0)));
+}
+
+/// Hands its first child `first` and its second loose constraints.
+#[derive(Debug)]
+struct Misconstrains {
+    first: BoxConstraints,
+}
+
+impl flui_foundation::inspect::Inspect for Misconstrains {
+    fn kind(&self) -> &'static str {
+        "Misconstrains"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for Misconstrains {
+    type Arity = Variable;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
+    ) -> RenderResult<Size> {
+        ctx.layout_child(0, self.first)?;
+        ctx.layout_child(1, ctx.constraints().loosen())?;
+        Ok(ctx.constraints().biggest())
+    }
+}
+
+impl RenderSliver for Misconstrains {
+    type Arity = Variable;
+    type ParentData = SliverPhysicalParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverPhysicalParentData>,
+    ) -> RenderResult<SliverGeometry> {
+        ctx.layout_box_child(0, self.first)?;
+        ctx.layout_box_child(1, BoxConstraints::new(0.0, 100.0, 0.0, 100.0))?;
+        Ok(SliverGeometry::new(50.0, 50.0, 0.0))
+    }
+}
+
+/// Keeps the fields of every error event.
+#[derive(Clone, Default)]
+struct ErrorLog(Arc<Mutex<String>>);
+
+impl tracing::Subscriber for ErrorLog {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::ERROR
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Fields<'a>(&'a mut String);
+        impl tracing::field::Visit for Fields<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                let _ = std::fmt::Write::write_fmt(self.0, format_args!("{field}={value:?} "));
+            }
+        }
+        event.record(&mut Fields(&mut self.0.lock()));
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Constraints no size satisfies are the parent's defect: the child is not laid out under them,
+/// the report names the parent, and the rest of the parent's children lay out. The child is laid
+/// out as soon as the parent asks it properly.
+pub(crate) fn constraints_no_size_satisfies_are_refused_in_the_parents_name() {
+    let unordered = BoxConstraints::new(50.0, 10.0, 0.0, 100.0);
+    let negative = BoxConstraints::new(-1.0, 10.0, 0.0, 100.0);
+    let not_a_number = BoxConstraints::new(0.0, f64::NAN, 0.0, 100.0);
+    for in_sliver in [false, true] {
+        for first in [unordered, negative, not_a_number] {
+            let case = format!("{first:?}, in a sliver: {in_sliver}");
+            let layouts = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
+            let count = |index: usize| layouts[index].load(Ordering::Relaxed);
+            let leaf = |index: usize| {
+                box_node(MeasuredLeaf {
+                    layouts: Arc::clone(&layouts[index]),
+                    fail: false,
+                })
+            };
+            let root = if in_sliver {
+                box_node(RenderViewport::with_offset(
+                    AxisDirection::TopToBottom,
+                    AxisDirection::LeftToRight,
+                    ScrollPosition::fixed(0.0),
+                ))
+                .child(
+                    sliver_node(Misconstrains { first })
+                        .label("parent")
+                        .child(leaf(0).label("first"))
+                        .child(leaf(1).label("second")),
+                )
+            } else {
+                box_node(Misconstrains { first })
+                    .label("parent")
+                    .child(leaf(0).label("first"))
+                    .child(leaf(1).label("second"))
+            };
+            let log = ErrorLog::default();
+            let mut run = tracing::subscriber::with_default(log.clone(), || {
+                RenderTester::mount(root)
+                    .with_size(Size::new(100.0, 100.0))
+                    .run_frame()
+            });
+            assert_eq!(count(0), 0, "{case}: the child is not laid out");
+            assert!(count(1) > 0, "{case}: its sibling is");
+            assert_eq!(run.box_geometry(run.id("second")), MeasuredLeaf::SIZE);
+            let log = log.0.lock().clone();
+            assert!(
+                log.contains("ContractViolation { render_object: \"Misconstrains\""),
+                "{case}: the report names the parent, not the child: {log}"
+            );
+
+            // The refusal is a failure like another: once it is on record the child's stand-in
+            // serves, and the parent is neither laid out nor reported again.
+            let parent = run.id("parent");
+            let second = run.id("second");
+            let again = ErrorLog::default();
+            tracing::subscriber::with_default(again.clone(), || {
+                for _ in 0..3 {
+                    run.owner_mut().mark_needs_layout(second);
+                    run.pump();
+                    run.owner_mut().mark_needs_layout(parent);
+                    run.pump();
+                }
+            });
+            assert!(
+                !node(&run, parent).needs_layout(),
+                "{case}: the parent settles on the stand-in"
+            );
+            assert_eq!(count(0), 0, "{case}: the child is still not laid out");
+            let again = again.0.lock().clone();
+            assert!(again.is_empty(), "{case}: said once, not again: {again}");
+
+            run.update::<Misconstrains>(parent, |parent| {
+                parent.first = BoxConstraints::new(0.0, 100.0, 0.0, 100.0);
+            });
+            run.pump();
+            assert_eq!(
+                run.box_geometry(run.id("first")),
+                MeasuredLeaf::SIZE,
+                "{case}: asked properly, the child lays out"
+            );
+        }
+    }
+}
+
+// ============================================================================
+// A layout that did not commit leaves nothing to serve
+// ============================================================================
+
+/// Lays its child out at the width its handle holds.
+#[derive(Debug)]
+struct Offers(Arc<AtomicUsize>);
+
+impl flui_foundation::inspect::Inspect for Offers {
+    fn kind(&self) -> &'static str {
+        "Offers"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for Offers {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> RenderResult<Size> {
+        let width = self.0.load(Ordering::Relaxed) as f64;
+        ctx.layout_child(0, BoxConstraints::tight(Size::new(width, 10.0)))?;
+        Ok(ctx.constraints().biggest())
+    }
+}
+
+/// Lays its child out under its own constraints, then fails while its handle holds an error.
+#[derive(Debug)]
+struct FailsAfterItsChild(Arc<Mutex<Option<FailMode>>>);
+
+impl flui_foundation::inspect::Inspect for FailsAfterItsChild {
+    fn kind(&self) -> &'static str {
+        "FailsAfterItsChild"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for FailsAfterItsChild {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> RenderResult<Size> {
+        let size = ctx.layout_child(0, *ctx.constraints())?;
+        let mode = *self.0.lock();
+        match mode {
+            None => Ok(size),
+            Some(FailMode::Structural) => Err(RenderError::contract_violation(
+                "FailsAfterItsChild",
+                "is broken",
+            )),
+            Some(FailMode::Retriable) => Err(RenderError::invalid_constraints(
+                "FailsAfterItsChild",
+                "are refused",
+            )),
+        }
+    }
+}
+
+/// A clean node that failed under changed constraints lays out again when the former ones come
+/// back: its child has the size of the failed layout, so the geometry it still holds from the
+/// older one describes nothing.
+///
+/// Fails if a node whose last layout did not commit is served from its cache.
+pub(crate) fn a_failed_layout_is_not_served_from_the_one_before_it() {
+    for mode in [FailMode::Retriable, FailMode::Structural] {
+        let width = Arc::new(AtomicUsize::new(30));
+        let failing = Arc::new(Mutex::new(None));
+        let mut run = RenderTester::mount(
+            box_node(Offers(Arc::clone(&width))).label("root").child(
+                box_node(FailsAfterItsChild(Arc::clone(&failing)))
+                    .child(box_node(RenderPadding::all(1.0)).label("leaf")),
+            ),
+        )
+        .with_constraints(BoxConstraints::tight(Size::new(200.0, 200.0)))
+        .run_frame();
+        let (root, leaf) = (run.id("root"), run.id("leaf"));
+        assert_eq!(run.box_geometry(leaf), Size::new(30.0, 10.0));
+
+        *failing.lock() = Some(mode);
+        width.store(20, Ordering::Relaxed);
+        run.owner_mut().mark_needs_layout(root);
+        run.pump();
+        assert_eq!(run.box_geometry(leaf), Size::new(20.0, 10.0), "{mode:?}");
+
+        *failing.lock() = None;
+        width.store(30, Ordering::Relaxed);
+        run.owner_mut().mark_needs_layout(root);
+        run.pump();
+        assert_eq!(run.box_geometry(leaf), Size::new(30.0, 10.0), "{mode:?}");
+        run.pump_idle_frames(2);
+    }
 }

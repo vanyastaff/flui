@@ -4,8 +4,7 @@
   in debug and release builds: one frame presents while the next is built, and each window's
   wake settles what the thread finished
   ([ADR-0305](/docs/adr/ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
-  §10). X11 stays inline until a run on a real X server, as do Windows, macOS, the headless host
-  and `flui_app::testing`. No environment variable chooses the placement. A window whose frames
+  §10). macOS, the headless host and `flui_app::testing` stay inline. No environment variable chooses the placement. A window whose frames
   the raster thread has settled no longer wakes the loop every 50 ms while it waits for its next
   frame.
 - **`flui-native`**: the Wayland loop wakes for the application's wake deadline only once a

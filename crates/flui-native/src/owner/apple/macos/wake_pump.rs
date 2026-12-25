@@ -161,6 +161,9 @@ pub(crate) struct WakePump {
     /// never read under a borrow (see [`Self::fire`]).
     wake: Box<dyn Fn()>,
 
+    /// Arms the loop's turn deadline ([`Self::follow_looks`]).
+    after_look: std::cell::OnceCell<Box<dyn Fn()>>,
+
     /// Cross-thread tick scheduling state.
     ticks: Arc<PumpTicks>,
 
@@ -203,9 +206,19 @@ impl WakePump {
             app,
             wake,
             ticks: PumpTicks::new(),
+            after_look: std::cell::OnceCell::new(),
             deadline: RefCell::new(WakeDeadline::default()),
             frames: FrameCount::default(),
         })
+    }
+
+    /// Call `after_look` at the end of each look. A look asked the windows for
+    /// frames or found them asked, and AppKit gives a window it stopped drawing
+    /// none, up to a second before it says so: the turn deadline, which names
+    /// the instant their work is served without one (ADR-0507 §1), is asked
+    /// for here as the loops that wait themselves ask it before each wait.
+    pub(crate) fn follow_looks(&self, after_look: Box<dyn Fn()>) {
+        let _ = self.after_look.set(after_look);
     }
 
     /// Bind the pump's scheduled GCD ticks to the AppKit main thread.
@@ -231,7 +244,7 @@ impl WakePump {
         capabilities: InputCapabilities,
     ) -> FollowedDelivery {
         let ticks = Arc::downgrade(&self.ticks);
-        pump_delivery::window_delivery(handler, capabilities, self.frames.counter(), move || {
+        pump_delivery::window_delivery(handler, capabilities, self.frames.clone(), move || {
             if let Some(ticks) = ticks.upgrade() {
                 ticks.look_soon();
             }
@@ -327,6 +340,9 @@ impl WakePump {
                 (self.wake)();
             }
             WakeTurn::Wait(at) => self.schedule(at),
+        }
+        if let Some(after_look) = self.after_look.get() {
+            after_look();
         }
     }
 }

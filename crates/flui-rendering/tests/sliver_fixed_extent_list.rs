@@ -115,7 +115,7 @@ fn fixed_extent_tree(
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let root_id = owner.insert(Box::new(SliverHost { constraints }) as BoxedRenderObject);
     let sliver_id = owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             root_id,
             Box::new(RenderSliverFixedExtentList::new(item_extent, child_count))
                 as BoxedSliverObject,

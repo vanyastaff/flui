@@ -659,6 +659,51 @@ fn a_hot_plugged_device_is_announced_and_retired() {
     );
 }
 
+/// A device counts as every kind it was read as, a pen as one kind whichever
+/// end touches; it leaves under its one kind, or under none when it had
+/// several.
+fn a_device_is_present_as_every_kind_it_was_read_as() {
+    use flui_platform::input::capabilities::PointerKindSet;
+    use flui_platform::input::pointer::PenTool;
+    let tip = PointerKind::Pen { tool: PenTool::Tip };
+    let eraser = PointerKind::Pen {
+        tool: PenTool::Eraser,
+    };
+    // (the kinds in the order read, the kinds present, the kind it leaves as)
+    let table = [
+        (vec![], PointerKindSet::empty(), PointerKind::Unknown),
+        (
+            vec![PointerKind::Touch],
+            PointerKindSet::TOUCH,
+            PointerKind::Touch,
+        ),
+        (vec![tip, eraser], PointerKindSet::PEN, eraser),
+        (
+            vec![PointerKind::Touch, tip, PointerKind::Touch],
+            PointerKindSet::TOUCH | PointerKindSet::PEN,
+            PointerKind::Unknown,
+        ),
+    ];
+    let device = NativeDevice(40);
+    for (kinds, present, leaves_as) in table {
+        let mut contacts = registry();
+        contacts
+            .add_device(device, PointerKind::Unknown, EventTime::from_nanos(0))
+            .expect("announced");
+        for (contact, kind) in (1..).zip(&kinds) {
+            decode(
+                &mut contacts,
+                &reading(contact, *kind, PRESS, contact).from_device(device),
+            )
+            .expect("valid");
+        }
+        assert_eq!(contacts.devices().present(), present, "{kinds:?}");
+        let (_, removed) = contacts.remove_device(device, EventTime::from_nanos(9_000_000));
+        assert_eq!(removed.map(|change| change.kind), Some(leaves_as));
+        assert_eq!(contacts.devices().present(), PointerKindSet::empty());
+    }
+}
+
 fn exhausted_identities_refuse_instead_of_wrapping() {
     let mut contacts = registry().with_first_pointer(NonZeroU64::MAX);
     let PointerEvent::Down(last) =
@@ -728,13 +773,30 @@ fn clicks_count_within_the_os_double_click_interval() {
         "inside interval and area"
     );
     assert_eq!(click(&mut contacts, 800, 11.0), Some(3));
+    // Another setting changed, and these were read again as they were.
+    contacts.set_click_settings(Some(click_settings()));
     assert_eq!(
-        click(&mut contacts, 1_400, 11.0),
+        click(&mut contacts, 1_000, 11.0),
+        Some(4),
+        "thresholds that stay keep the run"
+    );
+    let slower = ClickSettings {
+        interval: Duration::from_millis(501),
+        ..click_settings()
+    };
+    contacts.set_click_settings(Some(slower));
+    assert_eq!(
+        click(&mut contacts, 1_010, 11.0),
+        Some(1),
+        "new ones end it"
+    );
+    assert_eq!(
+        click(&mut contacts, 1_600, 11.0),
         Some(1),
         "past the interval"
     );
     assert_eq!(
-        click(&mut contacts, 1_500, 20.0),
+        click(&mut contacts, 1_700, 20.0),
         Some(1),
         "outside the area"
     );
@@ -1627,6 +1689,10 @@ fn pointer_assembly_contracts() {
             (
                 "a_hot_plugged_device_is_announced_and_retired",
                 a_hot_plugged_device_is_announced_and_retired,
+            ),
+            (
+                "a_device_is_present_as_every_kind_it_was_read_as",
+                a_device_is_present_as_every_kind_it_was_read_as,
             ),
             (
                 "exhausted_identities_refuse_instead_of_wrapping",

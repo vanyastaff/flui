@@ -38,28 +38,30 @@ use flui_objects::{FocusRingStyle, RenderInteractive, RenderListener, SubtreeAnc
 use flui_platform::TargetPlatform;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
+use flui_view::ConfiguredView as _;
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 use flui_view::{
-    Provided, RenderObjectContext, RenderView, RenderViewState, StatefulRenderView,
-    impl_stateful_render_view,
+    Provided, RenderObjectContext, RenderViewState, StatefulRenderView, impl_stateful_render_view,
 };
 use smallvec::SmallVec;
 
 use super::actions::{
-    Action, ActionChain, EnclosingActions, ErasedAction, FocusRecord, Intent, layered_chain,
-    shared_action,
+    Action, ActionChain, ActionOutcome, EnclosingActions, ErasedAction, FocusRecord, Intent,
+    layered_chain, shared_action,
 };
 use super::focus::render_box_rect_provider;
 use super::focus_host::{FocusConfig, FocusEdges, FocusHost};
 use super::focus_ring::DefaultFocusRingStyle;
-use super::gesture_detector::{PressCallbacks, PressShape, PressSource, TapSlot};
+use super::gesture_detector::{PressCallbacks, PressShape, PressSource, TapSlot, click_callback};
 use super::listener::{ContactCallbacks, pointer_callback, release_targets};
+pub use super::press::Pressable;
 use super::raw_gesture_detector::{FactoryEntry, RecognizerHost};
-use crate::support::{event_callback, value_callback};
 use crate::widget_state::{WidgetStates, WidgetStatesController};
 use crate::{Listener, MouseRegion, Semantics};
+use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_semantics::{SemanticsAnchor, SemanticsRole, Toggled};
+use flui_view::handler::{event_callback, value_callback};
 
 /// The behaviours of a control around its child, in one element.
 ///
@@ -320,6 +322,8 @@ impl std::fmt::Debug for ActionBindings {
 #[derive(Clone, Default)]
 pub struct ControlTap {
     press: PressCallbacks,
+    /// What [`on_press`](Self::on_press) was given, which the tap among the callbacks presses.
+    target: Option<Rc<dyn Pressable>>,
     contact: ContactCallbacks,
 }
 
@@ -344,19 +348,35 @@ impl ControlTap {
         Self::default()
     }
 
+    /// Press `target` on a tap, and for assistive technology and an agent, whose click may give the arguments it
+    /// takes and is answered with what it did.
+    #[must_use]
+    pub fn on_press(mut self, target: Rc<dyn Pressable>) -> Self {
+        let tapped = Rc::clone(&target);
+        self.press.tap = Some(Rc::new(move |ctx| {
+            // A press that is given nothing has nothing to refuse, and a contact is told nothing.
+            let _ = tapped.press(ctx, &ArgumentValues::default());
+        }));
+        self.target = Some(target);
+        self
+    }
+
     /// As [`GestureDetector::on_tap`](crate::GestureDetector::on_tap).
     #[must_use]
+    #[track_caller]
     pub fn on_tap<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
         self.press.tap = Some(event_callback(callback));
+        self.target = None;
         self
     }
 
     /// As [`GestureDetector::on_tap_down`](crate::GestureDetector::on_tap_down).
     #[must_use]
+    #[track_caller]
     pub fn on_tap_down<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, TapDownDetails) -> R + 'static,
@@ -368,6 +388,7 @@ impl ControlTap {
 
     /// As [`GestureDetector::on_tap_up`](crate::GestureDetector::on_tap_up).
     #[must_use]
+    #[track_caller]
     pub fn on_tap_up<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, TapUpDetails) -> R + 'static,
@@ -379,6 +400,7 @@ impl ControlTap {
 
     /// As [`GestureDetector::on_tap_cancel`](crate::GestureDetector::on_tap_cancel).
     #[must_use]
+    #[track_caller]
     pub fn on_tap_cancel<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, TapDetails) -> R + 'static,
@@ -392,6 +414,7 @@ impl ControlTap {
     /// the press group gains the long press, and assistive technology is
     /// offered it as *show context menu*.
     #[must_use]
+    #[track_caller]
     pub fn on_long_press<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -405,6 +428,7 @@ impl ControlTap {
     /// the press group gains the double tap, so a lone tap waits for the
     /// double-tap timeout before it fires, as it does on a detector with both.
     #[must_use]
+    #[track_caller]
     pub fn on_double_tap<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -417,6 +441,7 @@ impl ControlTap {
     /// As [`GestureDetector::on_secondary_tap`](crate::GestureDetector::on_secondary_tap):
     /// a press and release of the secondary button within the tap slop.
     #[must_use]
+    #[track_caller]
     pub fn on_secondary_tap<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -428,6 +453,7 @@ impl ControlTap {
 
     /// As [`Listener::on_pointer_up`].
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_up<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -439,6 +465,7 @@ impl ControlTap {
 
     /// As [`Listener::on_pointer_move`].
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_move<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -450,6 +477,7 @@ impl ControlTap {
 
     /// As [`Listener::on_pointer_cancel`].
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_cancel<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -461,6 +489,22 @@ impl ControlTap {
 }
 
 impl PressSource for ControlTap {
+    fn click(
+        &self,
+        ctx: &mut EventContext<'_>,
+        given: &ArgumentValues,
+    ) -> Result<ActionOutcome, WrongArguments> {
+        match &self.target {
+            Some(target) => target.press(ctx, given),
+            None => click_callback(self.press.tap.clone(), ctx, given),
+        }
+    }
+
+    fn click_arguments(&self) -> ArgumentForms {
+        let target = self.target.as_deref();
+        target.map_or_default(Pressable::arguments)
+    }
+
     fn callbacks(&self) -> PressCallbacks {
         self.press.clone()
     }
@@ -969,7 +1013,7 @@ impl InteractiveNodeState {
             // A detector with these slots offers the same two actions.
             let mut actions = semantics.unwrap_or_default();
             if self.tap.taps() {
-                actions = actions.on_click(self.tap.click());
+                actions = actions.on_click_with(self.tap.click_arguments(), self.tap.click());
             }
             if self.tap.long_presses() {
                 actions = actions.on_show_context_menu(self.tap.show_context_menu());
@@ -1023,10 +1067,15 @@ impl StatefulRenderView for InteractiveNode {
         }
     }
 
-    /// The object registers nothing here: its targets deliver to what the
-    /// state acquires in `init_state`, so the first build registers them.
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderInteractive::new(RenderListener::new(None, self.behavior))
+    /// The parts are made as a later build makes a part that was absent.
+    fn create_render_object(
+        &self,
+        state: &Self::State,
+        ctx: &RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        let mut object = RenderInteractive::new(RenderListener::new(self.behavior));
+        let _: RenderUpdateImpact = state.update_render_object(self, ctx, &mut object);
+        object
     }
 
     fn did_unmount_render_object(
@@ -1034,11 +1083,11 @@ impl StatefulRenderView for InteractiveNode {
         ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) {
-        release_targets(ctx, render_object.pointer_mut());
-        if let Some(part) = render_object.mouse_mut() {
+        release_targets(ctx, render_object.pointer().targets());
+        if let Some(part) = render_object.mouse() {
             super::mouse_region::release_part(ctx, part);
         }
-        if let Some(part) = render_object.semantics_mut() {
+        if let Some(part) = render_object.semantics() {
             crate::semantics::release_part(ctx, part);
         }
     }
@@ -1150,11 +1199,10 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         ctx: &RenderObjectContext<'_>,
         render_object: &mut RenderInteractive,
     ) -> RenderUpdateImpact {
-        let mut impact = RenderView::update_render_object(
-            &self.listener(view),
-            ctx,
-            render_object.pointer_mut(),
-        );
+        let pointer = self
+            .listener(view)
+            .configure(ctx, Some(render_object.pointer()));
+        let mut impact = render_object.set_pointer(pointer);
         // Nothing reads a description while the window collects no semantics
         // (ADR-0322 §8): the part is not built, and neither are the handlers
         // it would offer. A window that starts collecting marks every
@@ -1163,23 +1211,12 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
             .collects_semantics()
             .then(|| self.semantics(view))
             .flatten();
-        match (semantics, render_object.semantics_mut()) {
-            (Some(semantics), Some(part)) => {
-                impact |= RenderView::update_render_object(&semantics, ctx, part);
-            }
-            (Some(semantics), None) => {
-                let part = RenderView::create_render_object(&semantics, ctx);
-                impact |= render_object.set_semantics(Some(part)).1;
-            }
-            (None, Some(_)) => {
-                let (previous, removed) = render_object.set_semantics(None);
-                if let Some(mut previous) = previous {
-                    crate::semantics::release_part(ctx, &mut previous);
-                }
-                impact |= removed;
-            }
-            (None, None) => {}
+        let shown = render_object.semantics();
+        let next = semantics.map(|semantics| semantics.configure(ctx, shown));
+        if let (None, Some(part)) = (&next, shown) {
+            crate::semantics::release_part(ctx, part);
         }
+        impact |= render_object.set_semantics(next);
         // The mouse part exists for a reader of `Hovered`, while the control
         // can be operated: a disabled control, or one with no press, tracks
         // no pointer (ADR-0322 §2). It exists too for a cursor the control
@@ -1193,48 +1230,45 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
                 .map_or_else(MouseRegion::new, MouseRegion::hovering)
                 .cursor_request(cursor.clone())
         };
-        match (wants_part, render_object.mouse_mut()) {
+        let shown = render_object.mouse();
+        let next = match shown {
             // The part's callbacks already write to this controller, through
             // the owner's writer, which an element keeps while it is mounted:
             // registering them again would only allocate. A part whose
             // callbacks the lane did not take is not recorded, so the next
             // update tries again. A mouse part's update invalidates nothing,
             // and its cursor is read at the next hit.
-            (true, Some(part))
+            Some(part)
                 if hover.is_some_and(|states| {
                     bound.as_ref().is_some_and(|bound| bound.is_same(states))
                 }) =>
             {
-                let _changed: bool = part.set_cursor(cursor);
                 self.mouse_writes_to.set(bound);
+                Some(part.clone().with_cursor(cursor))
             }
-            (true, Some(part)) => {
+            _ if wants_part => {
                 // A part with no reader of `Hovered` (a control that cannot
                 // be operated but asks for a cursor) keeps no target: the
                 // tracker then counts no pointer inside it, and a reader that
                 // returns under a pointer that stayed is entered at the next
                 // hit, as a part created then would be.
-                if hover.is_none() {
+                let kept = shown.filter(|_| hover.is_some());
+                if let (Some(part), None) = (shown, kept) {
                     super::mouse_region::release_part(ctx, part);
                 }
-                let installed = region().update_part(ctx, part);
+                let (part, installed) = region().part(ctx, kept);
                 self.mouse_writes_to
                     .set(hover.filter(|_| installed).cloned());
+                Some(part)
             }
-            (true, None) => {
-                let (part, installed) = region().create_part(ctx);
-                let replaced = render_object.set_mouse(Some(part));
-                debug_assert!(replaced.is_none(), "BUG: the mouse part was absent");
-                self.mouse_writes_to
-                    .set(hover.filter(|_| installed).cloned());
-            }
-            (false, Some(_)) => {
-                if let Some(mut previous) = render_object.set_mouse(None) {
-                    super::mouse_region::release_part(ctx, &mut previous);
+            _ => {
+                if let Some(part) = shown {
+                    super::mouse_region::release_part(ctx, part);
                 }
+                None
             }
-            (false, None) => {}
-        }
+        };
+        render_object.set_mouse(next);
         let ring = view.focus_ring
             && self
                 .focus_node()
@@ -1255,7 +1289,11 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         }
     }
 
-    fn child(&self, view: &InteractiveNode, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn child(
+        &self,
+        view: &InteractiveNode,
+        _ctx: &dyn BuildContext,
+    ) -> impl Into<flui_view::Child> {
         view.child.clone()
     }
 

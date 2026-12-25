@@ -2,7 +2,7 @@
 //! and back, and the attached pager drives the controller's position — a drag
 //! moves it (and the indicator) without committing, a settled release commits.
 //!
-//! A drag is one touch contact the window's input lease holds between steps,
+//! A drag is one touch contact the window's driver lease holds between steps,
 //! so the test reads the tree mid-drag and lifts the contact later. A pager is
 //! counted by the viewport it lays out (`RenderViewport`): a view refused the
 //! controller builds an error view instead, with no viewport.
@@ -21,6 +21,8 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Column, Expanded, SizedBox};
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec};
+
+static_assertions::assert_not_impl_any!(TabController: Send, Sync);
 
 /// A leaf whose `create_state` is counted — proves whether a tab's content
 /// element survived a visibility toggle (`Offstage`) versus being torn down

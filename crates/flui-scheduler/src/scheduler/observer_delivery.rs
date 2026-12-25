@@ -123,7 +123,7 @@ impl LifecycleDelivery {
             };
             if request_frame {
                 // The frame request runs a wake hook; delivery goes on.
-                contain_observer(&custody, &mut first, || scheduler.request_frame());
+                contain_observer(&custody, &mut first, || scheduler.request_frame_anew());
             }
             // The channel runs every listener, contains each one's panic and
             // raises the first after the round; caught here, it stays first

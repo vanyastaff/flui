@@ -1,0 +1,154 @@
+//! What a [`Text`] does with a text its box cannot show (ADR-0503): the part each
+//! [`TextOverflow`] shows, the lines an ellipsis keeps in a low box, and the links that are left.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::rc::Rc;
+
+use flui_foundation::geometry::Size;
+use flui_objects::RenderParagraph;
+use flui_painting::typography::{TextOverflow, TextSpan};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::matcher::exists;
+use flui_testing::scenario::{Tester, find};
+use flui_view::IntoView;
+use flui_widgets::Text;
+
+const NAME: &str = "Quarterly report for the board.pdf";
+
+const EVERY: [TextOverflow; 5] = [
+    TextOverflow::Visible,
+    TextOverflow::Clip,
+    TextOverflow::Ellipsis,
+    TextOverflow::StartEllipsis,
+    TextOverflow::MiddleEllipsis,
+];
+
+/// What the one paragraph of a window shows: its size, its text with a `…` for each range an
+/// ellipsis stands for, and how many lines it has.
+fn shown(t: &mut Tester) -> (Size, String, usize) {
+    let mut all = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
+        let painter = paragraph.painter();
+        let text = painter.text().expect("a paragraph has a text");
+        let mut text = text.to_plain_text();
+        let hidden: Vec<Range<usize>> = painter.hidden_text().collect();
+        for range in hidden.into_iter().rev() {
+            text.replace_range(range, "…");
+        }
+        (text, painter.line_metrics().len())
+    });
+    assert_eq!(all.len(), 1, "one paragraph: {all:?}");
+    let (geometry, (text, lines)) = all.remove(0);
+    let size = geometry.size.expect("the paragraph is laid out");
+    (size, text, lines)
+}
+
+/// `text` in a box of at most `width` by `height`.
+fn page(text: impl IntoView, width: f64, height: f64) -> Constrain {
+    Constrain::loose(Size::new(width, height)).child(text)
+}
+
+/// A text of one line shows the part its overflow names and is as wide as its box allows; its
+/// label is the whole text under each. Given room, each shows all of it.
+#[test]
+fn a_text_shows_the_part_its_overflow_names() {
+    let name = |overflow| Text::new(NAME).wrap(false).overflow(overflow);
+    for overflow in EVERY {
+        let mut t = Tester::mount(page(name(overflow), 1_000.0, 100.0));
+        let (whole, text, _) = shown(&mut t);
+        assert_eq!(text, NAME, "{overflow:?} with room");
+
+        let narrow = (whole.width * 0.6).floor();
+        t.replace_root(page(name(overflow), narrow, 100.0));
+        t.settle();
+        let (size, text, lines) = shown(&mut t);
+        assert_eq!(lines, 1, "{overflow:?}: {text}");
+        assert_eq!(size.height, whole.height, "{overflow:?}: {text}");
+        assert!(size.width <= narrow, "{overflow:?}: {size:?} in {narrow}");
+        let cut = text.split_once('…');
+        match overflow {
+            TextOverflow::Ellipsis => {
+                let (start, end) = cut.expect("an ellipsis");
+                assert!(!start.is_empty() && NAME.starts_with(start), "{text}");
+                assert_eq!(end, "");
+            }
+            TextOverflow::StartEllipsis => {
+                let (start, end) = cut.expect("an ellipsis");
+                assert_eq!(start, "");
+                assert!(end.len() >= ".pdf".len() && NAME.ends_with(end), "{text}");
+            }
+            TextOverflow::MiddleEllipsis => {
+                let (start, end) = cut.expect("an ellipsis");
+                assert!(!start.is_empty() && NAME.starts_with(start), "{text}");
+                assert!(end.len() >= ".pdf".len() && NAME.ends_with(end), "{text}");
+            }
+            _ => assert_eq!(text, NAME, "{overflow:?} leaves nothing out"),
+        }
+        t.expect(&find::text(NAME), exists());
+        t.finish();
+    }
+}
+
+/// A text that wraps in a box high for two lines and a half keeps two under an ellipsis, with no
+/// line limit named, and all of them where it is clipped; a limit below what the box holds is
+/// kept to.
+#[test]
+fn an_ellipsis_keeps_the_lines_its_box_is_high_for() {
+    let mut t = Tester::mount(page(Text::new(NAME).wrap(false), 1_000.0, 100.0));
+    let (line, ..) = shown(&mut t);
+    let (width, height) = (line.width / 4.0, line.height * 2.5);
+    let mut lines = |text: Text| {
+        t.replace_root(page(text, width, height));
+        t.settle();
+        let (size, text, lines) = shown(&mut t);
+        assert!(size.height <= height, "{size:?} in {height}");
+        (lines, text.contains('…'))
+    };
+    let (all, cut) = lines(Text::new(NAME).overflow(TextOverflow::Clip));
+    assert!(all > 3 && !cut, "{all} lines, cut: {cut}");
+    let ellipsis = || Text::new(NAME).overflow(TextOverflow::Ellipsis);
+    assert_eq!(lines(ellipsis()), (2, true));
+    assert_eq!(lines(ellipsis().max_lines(1)), (1, true));
+    assert_eq!(lines(ellipsis().max_lines(9)), (2, true));
+    t.finish();
+}
+
+/// The keyboard stops at the links a text shows: not at one an ellipsis stands for, nor at one
+/// the edge of its box cuts off, and at both once the box has room for them.
+#[test]
+fn the_keyboard_stops_at_the_links_a_cut_text_shows() {
+    let opened = Rc::new(RefCell::new(BTreeSet::new()));
+    let text = |overflow| {
+        let record = Rc::clone(&opened);
+        let spans = TextSpan::new("")
+            .with_child(TextSpan::new("first").with_link("app://first"))
+            .with_child(TextSpan::new(" and a long run of words before the "))
+            .with_child(TextSpan::new("last").with_link("app://last"));
+        Text::rich(spans)
+            .wrap(false)
+            .overflow(overflow)
+            .on_link(move |_ctx, link| {
+                record.borrow_mut().insert(link.to_string());
+            })
+    };
+    for (overflow, stops) in [
+        (TextOverflow::Visible, &["app://first", "app://last"][..]),
+        (TextOverflow::Clip, &["app://first"]),
+        (TextOverflow::Ellipsis, &["app://first"]),
+        (TextOverflow::StartEllipsis, &["app://last"]),
+        (TextOverflow::MiddleEllipsis, &["app://first", "app://last"]),
+    ] {
+        let mut t = Tester::mount(page(text(overflow), 200.0, 100.0));
+        t.settle();
+        t.press_keys(&["Tab", "Enter", "Tab", "Enter"]);
+        assert!(opened.take().iter().eq(stops), "{overflow:?}");
+
+        t.replace_root(page(text(overflow), 1_000.0, 100.0));
+        t.settle();
+        t.press_keys(&["Tab", "Enter", "Tab", "Enter"]);
+        let both = ["app://first", "app://last"];
+        assert!(opened.take().iter().eq(&both), "{overflow:?} with room");
+        t.finish();
+    }
+}

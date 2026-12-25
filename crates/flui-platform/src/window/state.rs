@@ -35,9 +35,9 @@ use flui_foundation::geometry::{Size, WindowMetrics};
 
 use crate::window::capabilities::Publication;
 use crate::{
-    CapabilityParts, CursorGrab, DisplayId, InvalidGeometry, Unsupported, WindowCapabilities,
-    WindowCapability, WindowExecutionState, WindowExtent, WindowFrame, WindowGeometry,
-    WindowInsets, WindowPosition,
+    Attention, CapabilityParts, CursorGrab, DisplayId, InvalidGeometry, NormalGeometry,
+    Unsupported, WindowCapabilities, WindowCapability, WindowExecutionState, WindowExtent,
+    WindowFrame, WindowGeometry, WindowIcon, WindowInsets, WindowPosition,
 };
 
 /// The monotone version of a [`WindowState`]. Never wraps.
@@ -308,7 +308,7 @@ pub enum WindowFocus {
     #[default]
     Inactive,
     /// The active window of its desktop, the one the user works in, with the
-    /// keyboard held by a window it owns (a Win32 window whose owned popup has
+    /// keyboard held by a window inside it (a Win32 window whose child window has
     /// the focus).
     Active,
     /// The active window, holding the keyboard itself.
@@ -372,9 +372,10 @@ pub struct WindowState {
     /// [`WindowMode::Minimized`]: no snapshot says minimized of a window on
     /// screen, so the modes it passes through are published.
     pub mode: WindowMode,
-    /// The rectangle the window returns to from a maximized, fullscreen or
-    /// minimized mode, when the OS reports it. Its position names the display
-    /// it lies on, which need not be the one the window is on now.
+    /// The rectangle, with the content area inside it, that the window returns
+    /// to from a maximized, fullscreen or minimized mode, when the host knows
+    /// it. Its position names the display it lies on, which need not be the one
+    /// the window is on now.
     ///
     /// A snapshot in normal mode names none, and its
     /// [`outer`](Self::outer) rectangle is the window's place, except while
@@ -386,15 +387,15 @@ pub struct WindowState {
     /// of either may be a step's (a window still at its fullscreen size).
     /// [`WindowPlacement::from_state`](crate::WindowPlacement::from_state)
     /// reads the window's place by this rule.
-    pub normal_geometry: Option<WindowGeometry>,
+    pub normal_geometry: Option<NormalGeometry>,
     /// Whether the window is shown: opened visible or shown since, and not
     /// hidden since ([`WindowCommand::Show`], [`WindowCommand::Hide`]). It is
     /// the window's own show state as its window system holds it (Win32's
-    /// `WS_VISIBLE`, an X11 window not withdrawn, AppKit's `isVisible` or
-    /// `isMiniaturized`), so minimizing a window or covering it leaves it
+    /// `WS_VISIBLE`, an X11 window not withdrawn, a Wayland one that is a toplevel,
+    /// AppKit's `isVisible` or `isMiniaturized`), so minimizing a window or covering it leaves it
     /// `true`: those are its [`mode`](Self::mode) and
     /// [`occluded`](Self::occluded). Where the application cannot hide its
-    /// window (a Wayland toplevel, a mobile window, a page's canvas) it is
+    /// window (a mobile window, a page's canvas) it is
     /// shown while it is open.
     pub visible: bool,
     /// Whether the window system says none of a shown, unminimized window
@@ -464,6 +465,11 @@ pub struct WindowState {
     /// ([`WindowCommand::SetLevel`]). [`WindowLevel::Normal`] where the window
     /// system has no levels.
     pub level: WindowLevel,
+    /// Whether the window system draws a backdrop behind the window's
+    /// content: a material applied ([`WindowCommand::SetMaterial`]), one the
+    /// window opened on, or one an extension set. A window whose frames clear
+    /// to transparent shows it (ADR-0469 §1). `false` where the host draws none.
+    pub backdrop: bool,
     /// Which commands the window honours. A change in what it honours (a
     /// compositor revising what it allows) is a state change like any other.
     pub capabilities: WindowCapabilities,
@@ -473,7 +479,8 @@ impl WindowState {
     /// A visible, unoccluded, inactive, unhovered, running, resizable,
     /// system-framed window in normal mode at revision zero, with no title, limits, display,
     /// metrics or insets, a light theme, an interaction the host cannot
-    /// tell, no grab, the normal level, and capabilities that honour nothing.
+    /// tell, no grab, the normal level, no backdrop, and capabilities that
+    /// honour nothing.
     #[must_use]
     pub fn new(outer: WindowGeometry, content_size: WindowExtent) -> Self {
         Self {
@@ -498,6 +505,7 @@ impl WindowState {
             interaction: WindowInteraction::Unknown,
             cursor_grab: CursorGrab::None,
             level: WindowLevel::Normal,
+            backdrop: false,
             capabilities: WindowCapabilities::NONE,
         }
     }
@@ -511,7 +519,7 @@ impl WindowState {
 
     /// Set the rectangle the window returns to from maximized or fullscreen.
     #[must_use]
-    pub fn with_normal_geometry(mut self, normal_geometry: Option<WindowGeometry>) -> Self {
+    pub fn with_normal_geometry(mut self, normal_geometry: Option<NormalGeometry>) -> Self {
         self.normal_geometry = normal_geometry;
         self
     }
@@ -627,6 +635,13 @@ impl WindowState {
     #[must_use]
     pub fn with_level(mut self, level: WindowLevel) -> Self {
         self.level = level;
+        self
+    }
+
+    /// Set whether the window system draws a backdrop behind the content.
+    #[must_use]
+    pub fn with_backdrop(mut self, backdrop: bool) -> Self {
+        self.backdrop = backdrop;
         self
     }
 
@@ -767,8 +782,10 @@ pub enum WindowCommand {
     /// drew (ADR-0254 §3). It shows through the window's frame and wherever
     /// the content is transparent; a window opens with the material its host
     /// gives a new window, which the host's documentation names. The
-    /// material is not a fact of the snapshot: the command is the request,
-    /// and a refusal of the window system is [`ApplyError::Platform`].
+    /// snapshot reports whether a material is drawn, not which one
+    /// ([`backdrop`](WindowState::backdrop)): the command is the request,
+    /// and a refusal of the window system is [`ApplyError::Platform`], which
+    /// leaves `backdrop` as it was.
     SetMaterial(crate::WindowMaterial),
     /// Hold the pointer inside the window, hold it in place, or let it go
     /// ([`CursorGrab`]). Only a window with the keyboard focus takes a grab: a
@@ -794,6 +811,50 @@ pub enum WindowCommand {
     /// [`SetResizeIncrements`](Self::SetResizeIncrements), and not a fact of
     /// the snapshot either.
     SetAspectRatio(Option<AspectRatio>),
+    /// Show this picture for the window in its title bar, the taskbar and the
+    /// window switcher ([`WindowIcon`]); `None` gives back the picture the
+    /// window system has for the application (the executable's icon on Windows,
+    /// the `.desktop` file's on Linux). Not a fact of the snapshot, as
+    /// [`SetMaterial`](Self::SetMaterial) is not.
+    SetIcon(Option<WindowIcon>),
+    /// Ask for the user's attention without taking the focus ([`Attention`]),
+    /// or take back whatever the window asks (`None`), an [`Activate`](Self::Activate)
+    /// the window system refused included, which is admitted on every window.
+    ///
+    /// The request ends as the user comes to the window and as the window is
+    /// hidden; one of a window the user is in is dropped. A Wayland compositor
+    /// that has marked the window keeps the mark until the user comes. The
+    /// Dock icon of macOS is the application's, so nothing marks a window
+    /// there while another of the application's is in front. Not a fact of the
+    /// snapshot.
+    RequestAttention(Option<Attention>),
+    /// Keep the window's content out of what other programs see of the
+    /// screen: screenshots, recordings and shared screens show what is behind
+    /// the window or nothing in its place. `false` is admitted on every
+    /// window. It counts for the frames drawn once the system took it: what the
+    /// window showed until then may be in a capture, so one that is to be in
+    /// none at all is opened so
+    /// ([`WindowOptions::excluded_from_capture`](crate::WindowOptions::excluded_from_capture)).
+    /// On Android the window is the Activity's, on the screen before the
+    /// application's code runs, so its first frame may be in a capture of that
+    /// moment even so: an Activity that is to be in none sets `FLAG_SECURE` in
+    /// its own `onCreate`.
+    /// A system that refuses is heard of by
+    /// [`WindowCapabilities::excludes_from_capture`](crate::WindowCapabilities::excludes_from_capture).
+    /// It guards against a careless capture, not against a program with rights
+    /// of its own or a camera. Not a fact of the snapshot.
+    ExcludeFromCapture(bool),
+    /// Keep the display the window is on lit though nobody touches the machine
+    /// (a video, a recipe, a route), or let it dim, turn off and lock itself as
+    /// the user set it. `false` is admitted on every window, and what a window
+    /// asked ends with the window.
+    ///
+    /// It holds while it is asked, however the window stands: whoever asks takes
+    /// it back once the window is not [seen](WindowState::is_seen), as
+    /// `WindowHandle::keep_screen_on` of `flui-view` does for every host. The
+    /// user's own hand is stronger: a lock, a closed lid or a power button is not
+    /// held up. Not a fact of the snapshot.
+    KeepScreenOn(bool),
 }
 
 impl WindowCommand {
@@ -826,7 +887,11 @@ impl WindowCommand {
             | Self::SetMaterial(_)
             | Self::SetCursorGrab(_)
             | Self::SetLevel(_)
-            | Self::SetAspectRatio(_) => Ok(()),
+            | Self::SetAspectRatio(_)
+            | Self::SetIcon(_)
+            | Self::RequestAttention(_)
+            | Self::ExcludeFromCapture(_)
+            | Self::KeepScreenOn(_) => Ok(()),
         }
         .map_err(AdmissionError::InvalidGeometry)
     }
@@ -1097,6 +1162,19 @@ impl SubmitError {
     }
 }
 
+/// Who asked a window to close through [`WindowControl::request_close`], which
+/// the host's close consultation reports to the window's close guard and the
+/// application's close-request handler as the reason for the close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CloseAsker {
+    /// The user, through a control of the application's own drawing (a caption
+    /// close button): the close is the user's, as the title bar's button is.
+    User,
+    /// The application's code, with no user gesture behind it.
+    Owner,
+}
+
 /// The control surface the framework gives app code over one window
 /// (ADR-0237 decision 4). The host implements it over its window; a handle in
 /// the view layer calls it.
@@ -1113,8 +1191,8 @@ pub trait WindowControl {
     /// or [`SubmitError::Closed`] after the window closed.
     fn submit(&self, command: WindowCommand) -> Result<(), SubmitError>;
 
-    /// Ask the window to close through the vetoed close path.
-    fn request_close(&self);
+    /// Ask the window to close through the vetoed close path, as `asker`.
+    fn request_close(&self, asker: CloseAsker);
 }
 
 /// The fields of a [`WindowState`] other than its revision, public: the
@@ -1136,7 +1214,7 @@ pub struct WindowStateParts {
     /// [`WindowState::mode`].
     pub mode: WindowMode,
     /// [`WindowState::normal_geometry`].
-    pub normal_geometry: Option<WindowGeometry>,
+    pub normal_geometry: Option<NormalGeometry>,
     /// [`WindowState::visible`].
     pub visible: bool,
     /// [`WindowState::occluded`].
@@ -1169,6 +1247,8 @@ pub struct WindowStateParts {
     pub cursor_grab: CursorGrab,
     /// [`WindowState::level`].
     pub level: WindowLevel,
+    /// [`WindowState::backdrop`].
+    pub backdrop: bool,
     /// [`WindowState::capabilities`], taken apart.
     pub capabilities: CapabilityParts,
 }
@@ -1199,6 +1279,7 @@ impl WindowState {
             interaction,
             cursor_grab,
             level,
+            backdrop,
             capabilities,
         } = self;
         WindowStateParts {
@@ -1222,6 +1303,7 @@ impl WindowState {
             interaction,
             cursor_grab,
             level,
+            backdrop,
             capabilities: capabilities.into_parts(),
         }
     }
@@ -1254,6 +1336,7 @@ impl WindowStateParts {
             interaction,
             cursor_grab,
             level,
+            backdrop,
             capabilities,
         } = self;
         WindowState {
@@ -1278,6 +1361,7 @@ impl WindowStateParts {
             interaction,
             cursor_grab,
             level,
+            backdrop,
             capabilities: capabilities.into_capabilities(),
         }
     }

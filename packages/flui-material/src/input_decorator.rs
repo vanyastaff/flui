@@ -16,8 +16,8 @@
 //! desktop, where users often click into a field) must show the focused
 //! treatment, not the hovered one.
 
-use flui_sdk::foundation::Listenable;
 use flui_sdk::foundation::Subscription;
+use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::geometry::Radius;
 use flui_sdk::painting::styling::{
@@ -374,12 +374,15 @@ pub struct InputDecorator {
     /// Whether the child publishes the label and hint as its own name and
     /// placeholder, so the decorator keeps their text out of the tree.
     child_names_itself: bool,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl InputDecorator {
     /// Create a decorator around `decoration`, initially unfocused and
     /// non-empty (`focused` and `is_empty` both default to `false`).
     #[must_use]
+    #[track_caller]
     pub fn new(decoration: InputDecoration) -> Self {
         Self {
             decoration,
@@ -387,6 +390,7 @@ impl InputDecorator {
             is_empty: false,
             child: Child::empty(),
             child_names_itself: false,
+            site: CreationSite::here(),
         }
     }
 
@@ -553,7 +557,7 @@ impl ViewState<InputDecorator> for InputDecoratorState {
                 // Flutter's `_kFinalLabelScale` (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:42`) —
                 // applied as a snap, not Flutter's
                 // 167ms-animated interpolation. See [`InputDecorator`]'s docs.
-                if let Some(font_size) = label_style.font_size {
+                if let Some(font_size) = label_style.font_size() {
                     label_style = label_style.with_font_size(font_size * 0.75);
                 }
             }

@@ -123,6 +123,29 @@ impl Response {
         }
     }
 
+    /// The times at which the displacement turns: the first after the release, and the one after
+    /// it where the spring swings through its rest. A later turn of a swing lies between those
+    /// two, since its envelope only falls.
+    fn turns(self) -> [Option<f64>; 2] {
+        let after_release = |t: f64| (t.is_finite() && t > 0.0).then_some(t);
+        match self {
+            Self::Under { decay, omega, a, b } => {
+                // The velocity is `e^(-decay t) (p cos(omega t) - q sin(omega t))`.
+                let (p, q) = (b * omega - decay * a, a * omega + decay * b);
+                let first = p.atan2(q).rem_euclid(std::f64::consts::PI) / omega;
+                [
+                    after_release(first),
+                    after_release(first + std::f64::consts::PI / omega),
+                ]
+            }
+            Self::Critical { omega, a, b } => [after_release(1.0 / omega - a / b), None],
+            Self::Over { r1, r2, c1, c2 } => {
+                let turn = (-(r2 * c2) / (r1 * c1)).ln() / (r1 - r2);
+                [after_release(turn), None]
+            }
+        }
+    }
+
     /// The first time, in seconds, from which the displacement stays within `rest` of zero:
     /// where a bound of its magnitude that only falls crosses `rest`, so the answer is never
     /// early.
@@ -304,6 +327,21 @@ impl SpringTrack {
             value: self.to + displacement,
             velocity,
         }
+    }
+
+    /// The least and the greatest value of the whole motion, from its release to its rest.
+    #[must_use]
+    pub fn extent(&self) -> (f64, f64) {
+        let response = self.spring.response(self.from - self.to, self.velocity);
+        let ends = (self.from.min(self.to), self.from.max(self.to));
+        response
+            .turns()
+            .into_iter()
+            .flatten()
+            .fold(ends, |(least, greatest), turn| {
+                let value = self.to + response.at(turn).0;
+                (least.min(value), greatest.max(value))
+            })
     }
 
     /// The first time from which the track holds its resting value.

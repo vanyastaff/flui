@@ -395,10 +395,10 @@ missing:
 
 1. **The hook.** `RenderSliver::apply_paint_transform` *(proposed)*, forwarded by the blanket
    implementation, defaulting to today's behaviour.
-2. **Hit testing.** `RawSliverHitTestContext::push_transform` and `pop_transform` are no-ops
-   today (`crates/flui-rendering/src/protocol/sliver_protocol.rs`, "Only the box protocol does
-   this"). The sliver hit-test context's transform reaches the driver as the box context's
-   does, so a hit entry under a transformed sliver child carries the transform.
+2. **Hit testing.** A sliver's `HitTestContext` has no transform scope: `with_transform` and
+   `with_offset` are the box's (`crates/flui-rendering/src/context/hit_test.rs`). *(Proposed)* a
+   sliver gets them too and its walk pushes the transform the callback carries, so a hit entry
+   under a transformed sliver child carries it.
 3. **A child painted twice is walked once.** Paint admits two `paint_child` calls for one child
    (`a_render_object_painted_twice_owes_paint_on_both_paints`), and `last_child_paint_orders`
    then holds two entries for the slot. The input-region walk and the presented-node walk visit
@@ -630,9 +630,10 @@ placed, a header's child rebuilds when its frame changes, a wrap relabels its in
 has an owner that knows when the value changes, so none looks for the change. `main` has both
 forms.
 
-- **Placement the paint decided: `LeaderWatch`.** The pipeline owner compares each live
-  watch against every applied `SceneVersion` and queues one post-frame delivery when the
-  leader's `LeaderGeometry { size, origin }` changed
+- **Placement the paint decided: `LeaderWatch`.** The pipeline owner reads the watches whose
+  leader an applied `SceneVersion` may have moved and queues one post-frame delivery when the
+  leader's `LeaderGeometry` (its size, origin, transform into the window and paint clip) changed
+  by more than rounding
   (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`); it is a `Listenable`, and the
   selection handles and a plugin hook use it. W19's observers are watches over a leader they
   place around their child, and add no mechanism.
@@ -651,9 +652,9 @@ forms.
   builds during layout instead (ADR-0017, with ADR-0308's bound) and says so.
 - **Rejected: a loop that re-registers a post-frame callback and compares.**
   `PostFrameHandle::schedule` asks for no frame (ADR-0367), so such a loop is free while the
-  presentation is idle, and otherwise costs about what the owner's pass costs each watch on
-  each applied scene; it also adds a registration per observer on every frame, which the
-  owner's pass avoids by queuing a delivery only for a leader that changed. A tap region does not need the
+  presentation is idle, and otherwise costs a registration and a read per observer on every
+  frame, where the owner's pass reads only the leaders under what the frame changed and queues a
+  delivery only for one that moved. A tap region does not need the
   value over time at all: it is asked once, at the down (W12).
 
 ## Covered by a different design
@@ -870,13 +871,12 @@ so a different answer can be given per item.
     window, and every item when the count is at most `EAGER_EXTENT_LIMIT` *(proposed)*, a
     constant of the list's own set by a perf scenario, 10,000 until that scenario exists.
     Alternative: no eager case, which gives up the exact scroll extent the list is chosen for.
-17. **How does the visibility observer learn of a change?** Recommended: from the leader
-    watch, which gains the leader chain's transform and resolved clip (two fields on the
-    `#[non_exhaustive]` `LeaderGeometry`, one read on `SceneVersion`). That is a gated
-    addition to `flui-rendering` and `flui-layer`, so `VisibilityObserver` waits for the
-    freeze or an exception; `GeometryObserver` needs nothing new and does not wait.
-    Alternative: an ungated observer that re-reads `presented_placement` after every frame,
-    the poll that section rejects. Alternative: strike the visibility observer.
+17. **How does the visibility observer learn of a change?** From the leader watch, whose
+    `#[non_exhaustive]` `LeaderGeometry` carries the leader chain's transform into the window
+    and its paint clip, which the watch reads with `SceneVersion::leader_placement` and cuts by
+    the window. `GeometryObserver` reads the same watch for its size and origin. The rejected
+    alternatives: an observer that re-reads `presented_placement` after every frame, the poll
+    that section rejects, and striking the visibility observer.
 18. **Where does a chip's identity live in an editable field?** Recommended: in the editing
     value. One type holds the text and one id per U+FFFC and is edited only through a range
     replace, and the controller and the input session's document are both that type, so no
@@ -953,13 +953,15 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   when it is told, because the upper one's pop left the history at once, was not traced;
   `a_tap_outside_two_stacked_menus_closes_both` settles it.
 - **A leader around an observed child (W19).** That the clip a leader's chain resolves
-  (ADR-0276) is the clip `presented_placement` reports for the same node; the first row of
-  the leader-watch task settles it. The cost of the leaders was measured by
+  (ADR-0276) is the clip `presented_placement` reports for the same node. Settled by
+  `a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow`: the two
+  agree except under a pinned sliver header, where the viewport paints with its whole rect and
+  its approximate paint clip leaves out the header's overlap. The watch reports the paint clip,
+  so a row the header paints over is not clipped away, as W19 counts no sibling painted over
+  the child. The cost of the leaders was measured by
   `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`: a few hundred leaders
-  leave a frame's scene work as it is over plain rows, and each leader is a layer that an
-  animation's composited-layer update copies, so the heap grows faster than the observers
-  ([gaps.md](../../../gaps.md), "A composited-layer update copies every observer's leader in
-  its boundary").
+  leave a frame's scene work as it is over plain rows, and only the watches under what an
+  applied scene changed are read after it.
 - **Layout after build for a roster edit (W9).** The tree's snapshot is replaced in
   `update`, in the build that follows an edit. That no layout of the sliver can run between
   the edit and that build with rows built from the newer roster was argued from the frame

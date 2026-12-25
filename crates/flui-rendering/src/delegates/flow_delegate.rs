@@ -281,7 +281,7 @@ impl<'ctx, 'cx> FlowPaintingContext<'ctx, 'cx> {
 
     /// Paints a transformed child under one continuous group opacity.
     ///
-    /// Zero opacity omits the child from paint, hit-testing and semantics.
+    /// A hidden group (zero opacity, in a mode that then changes nothing) omits the child from paint, hit-testing and semantics.
     /// The call still occupies its child slot: painting it twice in one pass
     /// is refused even if the first call was transparent. Partial opacity
     /// preserves geometry and input. Uses the same replay in every mode.
@@ -300,7 +300,7 @@ impl<'ctx, 'cx> FlowPaintingContext<'ctx, 'cx> {
             "paint_child called twice for child {index} in one paint_children pass"
         );
         self.painted[index] = true;
-        if opacity.alpha() == 0.0 {
+        if opacity.composite().is_hidden() {
             return;
         }
         self.paint_order.push(index);

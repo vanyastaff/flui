@@ -75,15 +75,24 @@ pub(crate) mod rule {
     ///
     /// `TRIM_MEMORY_UI_HIDDEN` (20) says the UI went away, which `Stop` already
     /// reports; unknown future values ask for nothing.
+    ///
+    /// The background levels ask for everything the application can build
+    /// again: `ComponentCallbacks2` says that at `TRIM_MEMORY_BACKGROUND` the
+    /// process is on the list the system kills from and should release what
+    /// it can rebuild quickly when the user returns, and from API level 34
+    /// it is the only pressure level an application is sent
+    /// (<https://developer.android.com/reference/android/content/ComponentCallbacks2>).
+    /// The running levels, sent before API level 34 while the application is
+    /// in front, keep what the shown frames use until the critical one.
     pub(crate) const fn pressure_for_trim_level(level: i32) -> Option<MemoryPressureLevel> {
         match level {
-            TRIM_MEMORY_RUNNING_MODERATE
-            | TRIM_MEMORY_RUNNING_LOW
-            | TRIM_MEMORY_BACKGROUND
-            | TRIM_MEMORY_MODERATE => Some(MemoryPressureLevel::Moderate),
-            TRIM_MEMORY_RUNNING_CRITICAL | TRIM_MEMORY_COMPLETE => {
-                Some(MemoryPressureLevel::Critical)
+            TRIM_MEMORY_RUNNING_MODERATE | TRIM_MEMORY_RUNNING_LOW => {
+                Some(MemoryPressureLevel::Moderate)
             }
+            TRIM_MEMORY_RUNNING_CRITICAL
+            | TRIM_MEMORY_BACKGROUND
+            | TRIM_MEMORY_MODERATE
+            | TRIM_MEMORY_COMPLETE => Some(MemoryPressureLevel::Critical),
             _ => None,
         }
     }
@@ -384,8 +393,8 @@ pub(crate) mod rule {
                 (10, Some(MemoryPressureLevel::Moderate)),
                 (15, Some(MemoryPressureLevel::Critical)),
                 (20, None),
-                (40, Some(MemoryPressureLevel::Moderate)),
-                (60, Some(MemoryPressureLevel::Moderate)),
+                (40, Some(MemoryPressureLevel::Critical)),
+                (60, Some(MemoryPressureLevel::Critical)),
                 (80, Some(MemoryPressureLevel::Critical)),
                 (-1, None),
                 (81, None),

@@ -10,9 +10,9 @@
 //!
 //! A turn's panic outside a slot's command cannot be resumed on the owner's
 //! thread: the thread contains it, keeps serving, and hands its text to the
-//! owner as [`ExecutorFailure::TurnPanicked`]. A thread that does not answer an
-//! attach, a detach or a stop within [`DETACH_DEADLINE`] is marked
-//! [`ExecutorHealth::Died`] and left running: it holds the context, and the
+//! owner as [`ExecutorFailure::TurnPanicked`]. A thread that gets nothing done
+//! for [`WEDGED_AFTER`] while its owner waits for an attach, a release, a detach or the stop
+//! is marked [`ExecutorHealth::Died`] and left running: it holds the context, and the
 //! owner neither joins it nor builds a second context beside it.
 
 use std::{
@@ -29,8 +29,8 @@ use flui_foundation::{
 };
 
 use super::{
-    DETACH_DEADLINE, DeviceWaker, ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY,
-    RasterBackend, RasterCommand, RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase,
+    DeviceWaker, ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY, RasterBackend, RasterCommand,
+    RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase, SurfaceState, WEDGED_AFTER,
     shared::SharedState,
 };
 
@@ -38,8 +38,9 @@ use super::{
 const THREAD_NAME: &str = "flui-raster";
 
 /// The owner's hold on a raster thread: it stops the thread and waits for a
-/// slot's detach, each within a deadline. Dropping it stops the thread within
-/// [`DETACH_DEADLINE`], or at once once the executor died.
+/// slot's attach, its surface's release, its detach or its frames. No wait outlasts a thread that is
+/// stuck: dropping the handle gives one up after [`WEDGED_AFTER`], and at once
+/// where the executor died already.
 pub struct ExecutorHandle {
     shared: Arc<SharedState>,
     /// Answers once the thread finished stopping.
@@ -64,9 +65,9 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
     /// the device's health, with no lock held and contained. A slot holds
     /// two settlements undrained, so a frame presents while the owner builds
     /// the next. `owner_wait` is the platform's wait for the owner's waits on
-    /// the thread (an attach, a detach, the stop), where it has one
-    /// ([`flui_platform::OwnerWait`]): the thread notifies it after each turn
-    /// and once it stopped.
+    /// the thread (for an attach, a surface let go, a detach, its frames, the stop), where it has one
+    /// ([`flui_platform::OwnerWait`]): the thread notifies it once it answered a
+    /// turn's lifecycle commands, after each turn and once it stopped.
     ///
     /// # Errors
     /// The operating system's refusal to start the thread; the backend is
@@ -92,6 +93,9 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
                     stopped: stopped_tx,
                     shared: Arc::clone(&served),
                 };
+                if let Some(pulse) = served.pulse() {
+                    pulse.is_of_this_thread();
+                }
                 // Shared on this thread only: the executor's turns wake
                 // through it, and so does a failure no turn reports.
                 let wake: Rc<dyn Fn()> = Rc::new(wake);
@@ -185,13 +189,17 @@ fn serve<B: RasterBackend>(
         let due = rebuild_due_in(&executor, shared, &mut owed);
         let tick = tick_due_in(&executor, shared, &mut owed);
         let idle = idle_due_in(&executor, shared, &mut owed);
+        let snapshot = executor
+            .has_pending_snapshots()
+            .then_some(super::SNAPSHOT_POLL_INTERVAL);
         if std::mem::take(&mut owed) {
             wake_owner(wake, shared);
         }
-        // The earliest of the three: a tracked scene is drawn at its next tick, and an idle
-        // executor gives its transient pools back, whether or not the owner sends anything by
-        // then (ADR-0439 §3).
-        shared.wait_for_ring([due, tick, idle].into_iter().flatten().min());
+        // The earliest of the four: a tracked scene is drawn at its next tick,
+        // an idle executor gives its transient pools back, and a pending
+        // snapshot map polls every 1 ms until its callback rings the doorbell
+        // or the map deadline elapses (ADR-0439 §3, ADR-0472 §3).
+        shared.wait_for_ring([due, tick, idle, snapshot].into_iter().flatten().min());
     }
     let mut caught = FirstPanic::new();
     caught.contain(|| executor.shutdown());
@@ -292,9 +300,9 @@ impl ExecutorHandle {
         self.shared.health()
     }
 
-    /// Take `slot` down and wait until the thread did, at most `timeout`: a
-    /// window's surface is given back only after its slot's detach completed
-    /// (ADR-0305 §9). Sends the slot's [`RasterCommand::Detach`] unless the
+    /// Take `slot` down and wait until the thread did, as long as it gets
+    /// something done every `timeout`: a window's surface is given back only
+    /// after its slot's detach completed (ADR-0305 §9). Sends the slot's [`RasterCommand::Detach`] unless the
     /// owner sent it already, and sends it again after a turn while the
     /// lifecycle queue is full. The owner holds no borrow of its host or a
     /// runtime while it waits.
@@ -303,7 +311,7 @@ impl ExecutorHandle {
     /// is behind.
     ///
     /// # Errors
-    /// [`ExecutorFailure::Wedged`] when the thread did not answer in time:
+    /// [`ExecutorFailure::Wedged`] when the thread got nothing done in that time:
     /// the executor is then [`ExecutorHealth::Died`], and the owner keeps
     /// the window and its target until the process exits. The cause the
     /// executor died of, when it was dead already.
@@ -317,8 +325,8 @@ impl ExecutorHandle {
     ) -> Result<(), ExecutorFailure> {
         let started = std::time::Instant::now();
         loop {
-            // Read before the record, so a turn that ends between the check
-            // and the wait is not missed.
+            // Read before the record: a step the thread makes between the check and
+            // the wait is not missed.
             let seen = self.shared.steps();
             // The record before the death: a slot the thread took down before
             // it died has its surface back.
@@ -342,7 +350,7 @@ impl ExecutorHandle {
                     return Ok(());
                 }
             }
-            let waited = started.elapsed();
+            let waited = self.shared.still_since(started);
             if waited >= timeout {
                 return Err(self.die(timeout));
             }
@@ -350,17 +358,77 @@ impl ExecutorHandle {
                 .wait_for_step(seen, timeout.saturating_sub(waited));
         }
     }
-    /// Wait until the thread answered `slot`'s attach, at most `timeout`, so
+
+    /// Take `slot`'s surface from the thread and wait until the thread let go of it, as
+    /// long as it gets something done every `timeout`: a platform that takes a window's
+    /// surface back, or the window its place on the screen, does so once this returns, and no
+    /// frame is presented to that surface after it. The slot stays, for a
+    /// [`RasterCommand::Restore`] to give it another surface. Sends the slot's
+    /// [`RasterCommand::Release`] unless one is on its way or carried out already. The owner holds
+    /// no borrow of its host or a runtime while it waits.
+    ///
+    /// Answers at once for a slot the sender does not hold and for one taken down, which
+    /// no surface is behind.
+    ///
+    /// # Errors
+    /// As [`detach`](Self::detach): [`ExecutorFailure::Wedged`] when the thread got
+    /// nothing done in that time, and the thread may then still draw to the surface.
+    ///
+    /// [`RasterCommand::Restore`]: super::RasterCommand::Restore
+    /// [`RasterCommand::Release`]: super::RasterCommand::Release
+    pub fn release(
+        &self,
+        sender: &RasterSender,
+        slot: SlotId,
+        timeout: Duration,
+    ) -> Result<(), ExecutorFailure> {
+        let started = std::time::Instant::now();
+        loop {
+            // Read before the record: a step the thread makes between the check and
+            // the wait is not missed.
+            let seen = self.shared.steps();
+            let Some(record) = sender.slot_status(slot) else {
+                return Ok(());
+            };
+            let on_its_way = record.pending_releases > 0;
+            let let_go = !on_its_way && record.surface.state == SurfaceState::Released;
+            if let_go || matches!(record.phase, SlotPhase::Detached | SlotPhase::Refused) {
+                return Ok(());
+            }
+            if let Some(death) = self.shared.death() {
+                return Err(death);
+            }
+            // Refused for a full queue or a stop, as a detach's send is: the
+            // record says what came of it. A detach on its way takes the surface too.
+            if !on_its_way
+                && !sender.is_detach_sent(slot)
+                && let Err(RasterSendError::StaleSlot(_)) =
+                    sender.send(RasterCommand::Release { slot })
+            {
+                return Ok(());
+            }
+            let waited = self.shared.still_since(started);
+            if waited >= timeout {
+                return Err(self.die(timeout));
+            }
+            self.shared
+                .wait_for_step(seen, timeout.saturating_sub(waited));
+        }
+    }
+
+    /// Wait until the thread answered `slot`'s attach, as long as it gets
+    /// something done every `timeout`, so
     /// the owner refuses a window the thread refused as an inline owner
     /// does, before the window is shown: returns once the slot's record is
     /// [`SlotPhase::Attached`] or [`SlotPhase::Refused`], when
     /// [`RasterSender::take_failure`] says why it was refused, and at once
     /// for a slot the sender does not hold. The deadline is a detach's
-    /// (§9): a thread that does not answer within it is wedged, whatever
-    /// its turn is doing, and every send answers `Gone` from then on.
+    /// (§9): a thread that draws another window's first frame for longer is
+    /// slow, and one that got nothing done within it is wedged, and every send
+    /// answers `Gone` from then on.
     ///
     /// # Errors
-    /// [`ExecutorFailure::Wedged`] when the thread did not answer in time:
+    /// [`ExecutorFailure::Wedged`] when the thread got nothing done in that time:
     /// the executor is then [`ExecutorHealth::Died`], and the thread may still
     /// hold the slot's target, so the owner keeps the window. The cause the executor
     /// died of, when it was dead already.
@@ -372,8 +440,8 @@ impl ExecutorHandle {
     ) -> Result<(), ExecutorFailure> {
         let started = std::time::Instant::now();
         loop {
-            // Read before the record, so a turn that ends between the check
-            // and the wait is not missed.
+            // Read before the record: a step the thread makes between the check and
+            // the wait is not missed.
             let seen = self.shared.steps();
             let answered = sender
                 .slot_status(slot)
@@ -384,7 +452,7 @@ impl ExecutorHandle {
             if let Some(death) = self.shared.death() {
                 return Err(death);
             }
-            let waited = started.elapsed();
+            let waited = self.shared.still_since(started);
             if waited >= timeout {
                 return Err(self.die(timeout));
             }
@@ -393,7 +461,36 @@ impl ExecutorHandle {
         }
     }
 
-    /// Stop the thread and wait for it, at most `timeout`. Every send answers
+    /// Wait until the thread settled every frame `slot` accepted, at most
+    /// `timeout`, and answer whether none is left in flight. What each became,
+    /// presented or not, is its settlement's to say. At once, and `true`, for a
+    /// slot the sender does not hold and on a dead executor, which settle no
+    /// more. A thread that takes longer is slow, not wedged: it goes on, and the
+    /// settlement reaches the owner by the executor's wake as any does.
+    #[must_use = "a frame that did not settle in time is still to be drawn"]
+    pub fn await_frames(&self, sender: &RasterSender, slot: SlotId, timeout: Duration) -> bool {
+        let started = std::time::Instant::now();
+        loop {
+            // Read before the record: a step the thread makes between the check and
+            // the wait is not missed.
+            let seen = self.shared.steps();
+            let settled = sender
+                .slot_status(slot)
+                .is_none_or(|record| record.in_flight == 0);
+            if settled || self.shared.death().is_some() {
+                return true;
+            }
+            let waited = started.elapsed();
+            if waited >= timeout {
+                return false;
+            }
+            self.shared
+                .wait_for_step(seen, timeout.saturating_sub(waited));
+        }
+    }
+
+    /// Stop the thread and wait for it, as long as it gets something done every
+    /// `timeout`. Every send answers
     /// [`RasterSendError::Gone`] from the
     /// call on; the thread settles every pending frame and takes every slot
     /// down before it ends. A second call answers at once. A panic the stop
@@ -401,7 +498,7 @@ impl ExecutorHandle {
     /// [`RasterSender::take_executor_failure`].
     ///
     /// # Errors
-    /// [`ExecutorFailure::Wedged`] when the thread did not end in time: the
+    /// [`ExecutorFailure::Wedged`] when the thread stopped getting on: the
     /// executor is then [`ExecutorHealth::Died`], and the thread is left to
     /// the process. The cause the executor died of, at once and without a
     /// wait, when it was dead already.
@@ -434,28 +531,25 @@ impl ExecutorHandle {
         }
     }
 
-    /// Wait for the thread to tell its stop, at most `timeout`: through the
+    /// Wait for the thread to tell its stop, for `timeout` from the last thing
+    /// it got done: through the
     /// platform's wait where it has one, which serves what the owner thread
     /// owes meanwhile (a stop's detaches can send it a message), and on the
     /// stop channel otherwise.
     fn await_stop(&self, timeout: Duration) -> Result<(), RecvTimeoutError> {
-        let Some(wait) = self.shared.owner_wait() else {
-            return self.stopped.recv_timeout(timeout);
-        };
+        let wait = self.shared.owner_wait();
         let started = std::time::Instant::now();
         loop {
-            match self.stopped.try_recv() {
-                Ok(()) => return Ok(()),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    return Err(RecvTimeoutError::Disconnected);
-                }
-                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            let left = timeout.saturating_sub(self.shared.still_since(started));
+            // The platform's wait looks at the channel between two messages.
+            let blocks_for = if wait.is_some() { Duration::ZERO } else { left };
+            match self.stopped.recv_timeout(blocks_for) {
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
+                told => return told,
             }
-            let waited = started.elapsed();
-            if waited >= timeout {
-                return Err(RecvTimeoutError::Timeout);
+            if let Some(wait) = wait {
+                wait.wait(left);
             }
-            wait.wait(timeout.saturating_sub(waited));
         }
     }
 
@@ -473,7 +567,7 @@ impl Drop for ExecutorHandle {
     fn drop(&mut self) {
         // A death is in the shared record for any sender still held, and was
         // logged when it began.
-        let _stopped = self.shutdown(DETACH_DEADLINE);
+        let _stopped = self.shutdown(WEDGED_AFTER);
     }
 }
 

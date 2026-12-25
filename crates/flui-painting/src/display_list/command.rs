@@ -19,7 +19,7 @@ use super::payload::{
     self, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
     SpatialPlacement, SpriteAtlas, StoredPayload, TexturePlacement, VertexMesh,
 };
-use super::{BlurSigma, ShapedParagraph};
+use super::{BlurSigma, BoxShadowSide, GlyphFill, ShapedParagraph};
 use super::{ColorFilter, ImageRepeat};
 use crate::display_list::{BlendMode, Clip, ClipOp, Paint, PointMode, TextureId};
 
@@ -282,15 +282,15 @@ pub enum DrawOp {
     /// hands over the very `Arc` its cache holds, built from the layout that
     /// gave its size — so what the engine rasterises is, by identity, what
     /// was laid out: line breaks, `max_lines`, the ellipsis, per-span faces.
-    /// `color` is the paragraph's root colour; a span whose colour differs
-    /// carries its own in its runs.
+    /// `fill` is what the text itself is painted with; a span with a fill of
+    /// its own carries it in its runs (ADR-0509 §4).
     Paragraph {
         /// The shaped text.
         paragraph: Arc<ShapedParagraph>,
         /// Top-left of the paragraph's box.
         offset: Offset<f64>,
-        /// The colour of every glyph that has no span colour of its own.
-        color: Color,
+        /// What every glyph without a span fill of its own is painted with.
+        fill: GlyphFill,
     },
 
     /// Draw the shadow a paragraph's glyphs cast (ADR-0309 §3): every
@@ -386,16 +386,22 @@ pub enum DrawOp {
         elevation: f64,
     },
 
-    /// Draw an inner shadow clipped to `silhouette`.
-    InsetShadow {
-        /// Outer box silhouette clipping the shadow.
+    /// Draw the shadow of a box, cast outside it or inside its edge
+    /// ([`BoxShadowSide`]): one silhouette at its own offset, blurred by one
+    /// Gaussian, in `color` at its authored alpha.
+    ///
+    /// A path lifted by an elevation is [`DrawOp::Shadow`], whose offset, blur
+    /// and alpha the elevation gives.
+    BoxShadow {
+        /// Outside, the shape the shadow is of, its spread already applied;
+        /// inside, the box whose edge casts the shadow and cuts it.
         silhouette: PayloadId<RRect>,
+        /// Which side of the box's edge the shadow falls on.
+        side: BoxShadowSide,
         /// Shadow offset in logical pixels.
         offset: Offset<f64>,
         /// Gaussian blur standard deviation in logical pixels.
         sigma: BlurSigma,
-        /// Inward contraction in logical pixels before blurring.
-        spread: f64,
         /// Shadow color.
         color: Color,
     },
@@ -440,6 +446,8 @@ pub enum DrawOp {
     Vertices {
         /// Vertex positions, optional colors/tex-coords, and triangle indices.
         mesh: PayloadId<VertexMesh>,
+        /// How each vertex colour combines with the paint's shader.
+        blend_mode: crate::paint::VertexBlendMode,
         /// Paint style.
         paint: Arc<Paint>,
     },
@@ -523,7 +531,7 @@ impl DrawOp {
             }
             Self::ClipRRect { rrect, .. }
             | Self::RRect { rrect, .. }
-            | Self::InsetShadow {
+            | Self::BoxShadow {
                 silhouette: rrect, ..
             } => Some(rrect.index()),
             Self::ClipRSuperellipse { rsuperellipse, .. }
@@ -565,7 +573,7 @@ impl DrawOp {
             }
             Self::ClipRRect { rrect, .. }
             | Self::RRect { rrect, .. }
-            | Self::InsetShadow {
+            | Self::BoxShadow {
                 silhouette: rrect, ..
             } => {
                 *rrect = PayloadId::at(map(rrect.index()));

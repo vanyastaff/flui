@@ -401,8 +401,49 @@ impl UiRuntime {
                 .map(|state| crate::presentation::ContentPlacement::of(&state)),
         );
         presentation.widgets().set_window_handle(handle);
+        // The colour the window opens with; a handle a window that closed
+        // already lends refuses it, and that window draws no more frames.
+        let _ = window
+            .handle()
+            .set_background(presentation.opening_background);
+        // A colour set through a handle or a backdrop a published state
+        // reports changes what the frames clear to: an idle window asks for
+        // the frame that publishes it (`PresentationState::owes_background`).
+        let request_frame = std::rc::Rc::clone(&presentation.request_frame);
+        window.on_background_change(move || request_frame());
+        let request_frame = std::rc::Rc::clone(&presentation.request_frame);
+        window.on_present_change(move || request_frame());
         *presentation.window_control.borrow_mut() = Some(std::rc::Rc::new(window));
         true
+    }
+
+    /// The swap mode set on presentation `id`'s window handle, or `None` while
+    /// it keeps the application's default (ADR-0462 §1).
+    #[must_use]
+    pub fn window_swap_mode(&self, id: PresentationId) -> Option<flui_foundation::SwapMode> {
+        self.presentations.get(id).and_then(|presentation| {
+            presentation
+                .window_control
+                .borrow()
+                .as_ref()
+                .and_then(|w| w.swap_mode())
+        })
+    }
+
+    /// The frame latency set on presentation `id`'s window handle, or `None`
+    /// while it keeps the application's default (ADR-0347).
+    #[must_use]
+    pub fn window_frame_latency(
+        &self,
+        id: PresentationId,
+    ) -> Option<flui_foundation::FrameLatency> {
+        self.presentations.get(id).and_then(|presentation| {
+            presentation
+                .window_control
+                .borrow()
+                .as_ref()
+                .and_then(|w| w.frame_latency())
+        })
     }
 
     /// The window of presentation `id` reported that its state may have
@@ -466,8 +507,8 @@ impl UiRuntime {
             // among them (`ProviderContext::runtime_cache`).
             self.owner_jobs.locals().reclaim(*level, &mut first);
             // Each presentation's build owner and render pipeline: the room
-            // their dirty queues grew. One a frame holds keeps it until the
-            // next notice.
+            // their dirty queues and the largest removal grew. One a frame
+            // holds keeps it until the next notice.
             for presentation in self.presentations.iter() {
                 let _ = presentation.widgets().reclaim(*level);
                 let _ = presentation.pipeline().reclaim(*level);
@@ -505,13 +546,17 @@ impl UiRuntime {
         );
     }
 
-    /// Begin closing every presentation: each is told it is detached and
-    /// drops its held input, and later lifecycle updates are ignored.
+    /// Begin closing every presentation: its drags end while its tree still
+    /// stands, a drop its receiver was still taking ends failed, each
+    /// presentation is told it is detached and drops its held input, and later
+    /// lifecycle updates are ignored.
     pub fn stop_presentations(&self) {
         self.stop_presentations_after_failure(FirstPanic::new());
     }
 
     pub(crate) fn stop_presentations_after_failure(&self, mut failure: FirstPanic) {
+        // A receiver that panics does not keep the runtime from stopping.
+        failure.contain(|| self.enter(|runtime| runtime.drag.stop()));
         self.host_lifecycle.set(HostLifecycle::Stopping);
         for presentation in self.presentations.iter() {
             begin_close(presentation, &mut failure);
@@ -680,6 +725,20 @@ impl UiRuntime {
         self.reconcile_lifecycle_after_failure(cancel, FirstPanic::new(), siblings);
     }
 
+    /// The runtime's frames went off or came back: who serves its work changes
+    /// (ADR-0507), and what the former one left is the latter's.
+    ///
+    /// A frame asked for before they went off may never come, so a turn of the
+    /// owner is asked for; it also moves the runtime's deadlines when they come
+    /// back. The frame that then takes over is the scheduler's own to ask for,
+    /// and what waited before begins its wait for it here.
+    fn hand_over_work(&self) {
+        self.frame_wait.start_over();
+        if let Some(owner_turn) = &self.owner_turn {
+            owner_turn();
+        }
+    }
+
     fn reconcile_lifecycle_after_failure(
         &self,
         mut cancel: Vec<PresentationId>,
@@ -820,18 +879,27 @@ impl UiRuntime {
             .first()
             {
                 // The scheduler's lifecycle handler runs contained so the rest run.
+                let ran_frames = self.scheduler().frames_enabled();
                 self.contain_lifecycle_step(&mut first_panic, || {
                     self.scheduler().handle_app_lifecycle_state_change(step);
                 });
+                if self.scheduler().frames_enabled() != ran_frames {
+                    self.contain_lifecycle_step(&mut first_panic, || self.hand_over_work());
+                }
             }
             for presentation in restored {
-                // Re-dirtying a pipeline root runs contained for each presentation.
+                // The window system still shows the last frame a restored presentation drew
+                // (the retained scene, ADR-0304), so restoring repaints nothing: only work the
+                // presentation gathered while it was suspended (tree work, a post-frame
+                // callback) asks for a frame. A host whose surface lost that frame asks for it
+                // itself (`FrameRequest::content_lost`, a restored Android surface, a resize).
+                // The read borrows the pipeline and the platform wake is user code: both run
+                // contained for each presentation.
                 self.contain_lifecycle_step(&mut first_panic, || {
-                    crate::renderer_binding::redirty_pipeline_root(
-                        presentation.renderer().root_pipeline_owner(),
-                    );
-                    self.request_redraw_for(presentation);
-                    self.wake_frame();
+                    if presentation.has_frame_work() {
+                        self.request_redraw_for(presentation);
+                        self.wake_frame();
+                    }
                 });
             }
             for (presentation, _, step) in changed {

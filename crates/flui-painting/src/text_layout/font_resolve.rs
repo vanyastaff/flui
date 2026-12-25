@@ -1,4 +1,4 @@
-//! Choosing the font family a [`TextStyle`] is shaped with, so the shaper is
+//! Choosing the font families a `TextStyle` is shaped with, so the shaper is
 //! never handed a family the collection does not hold.
 //!
 //! # The failure this prevents
@@ -11,9 +11,9 @@
 //!
 //! Two rules close it:
 //!
-//! * [`resolve_family_name`] degrades a named family the collection lacks,
-//!   past the style's own declared chain, to [`Family::SansSerif`]: the
-//!   Parley path is handed a held family or a generic, never an absent name.
+//! * [`resolve_families`] leaves out a named family the collection lacks, and
+//!   degrades a style none of whose names is held to [`Family::SansSerif`]: the
+//!   Parley path is handed held families and generics, never an absent name.
 //!   This is the Cupertino path, whose roles all name `CupertinoSystemText`
 //!   — a family the platform aliases to San Francisco and that exists
 //!   nowhere else.
@@ -21,7 +21,7 @@
 //!   at families it found that can set Latin text, so that degrade lands on
 //!   a text face. A generic already naming a found family is kept.
 
-use crate::typography::{FontFamilyName, TextStyle};
+use crate::typography::FontFamilyName;
 
 use super::fallback_tables;
 
@@ -44,7 +44,7 @@ pub(crate) enum Family<'a> {
     Monospace,
 }
 
-/// Maps a family name written in a [`TextStyle`] to a CSS generic, if it names
+/// Maps a family name written in a `TextStyle` to a CSS generic, if it names
 /// one.
 fn generic_family(name: &str) -> Option<Family<'static>> {
     match name {
@@ -190,53 +190,32 @@ fn pick_family(db: &fontdb::Database, want_monospace: bool) -> Option<String> {
         })
 }
 
-/// The family to shape `style` with, given which families the collection
-/// holds.
+/// The families a glyph of text is looked for in, in order: the `requested` one, then its
+/// `fallback` families, those of them that are a generic or that `carries` says the collection
+/// holds. Text that names no family starts at [`Family::SansSerif`], and text of whose names
+/// none is held has that alone. A generic is returned *as a generic*, so the collection's
+/// binding for it applies.
 ///
-/// Returns the style's own family when `carries` says so, the matching
-/// generic when the style names one, then the first entry of the style's
-/// declared fallback chain that is a generic or is carried, and
-/// [`Family::SansSerif`] when nothing is. A generic is returned *as a
-/// generic*, so the collection's binding for it applies.
+/// A name the collection lacks is left out rather than handed on: past the families of a text the
+/// collection's own fallback order (`fallback_chain`) is walked for each cluster, and an emoji
+/// face early in it would give an ordinary run its space.
 ///
-/// The Parley path asks it with the families its collection holds, spelled
-/// exactly (ADR-0416 §7); past that family, Parley walks the collection's
-/// fallback order (`fallback_chain`).
-///
-/// The returned `Family` borrows `style`, so resolution allocates nothing.
-pub(crate) fn resolve_family_name(
-    style: Option<&TextStyle>,
+/// The Parley path asks it with the families its collection holds, spelled exactly (ADR-0505). What
+/// it returns borrows the names, so it allocates nothing, and asks for no family before it is
+/// reached.
+pub(crate) fn resolve_families<'a>(
+    requested: Option<&'a FontFamilyName>,
+    fallback: &'a [FontFamilyName],
     mut carries: impl FnMut(&str) -> bool,
-) -> Family<'_> {
-    let Some(requested) = style.and_then(|style| style.font_family.as_ref()) else {
-        return Family::SansSerif;
-    };
-
-    if let Some(generic) = generic_family(requested) {
-        return generic;
-    }
-
-    if carries(requested) {
-        return Family::Name(requested);
-    }
-
-    // The declared chain, before giving up on it: `flui-cupertino`'s default
-    // text theme fills it on every style and `Icon` propagates it from
-    // `IconData`, and both reached a generic instead of the family they asked
-    // for whenever the primary was absent (issue #928).
-    //
-    // A generic name in the chain resolves as that generic and therefore ends
-    // it, which is what makes Cupertino's own chain work end to end: it
-    // terminates in "sans-serif", so the walk always has a defined stop before
-    // the degrade below.
-    for candidate in style.map_or(&[][..], |style| style.font_family_fallback.as_slice()) {
-        if let Some(generic) = generic_family(candidate) {
-            return generic;
-        }
-        if carries(candidate) {
-            return Family::Name(candidate);
-        }
-    }
-
-    Family::SansSerif
+) -> impl Iterator<Item = Family<'a>> {
+    let unnamed = requested.is_none().then_some(Family::SansSerif);
+    let named = requested
+        .into_iter()
+        .chain(fallback)
+        .filter_map(move |name| {
+            generic_family(name).or_else(|| carries(name).then_some(Family::Name(name)))
+        });
+    let mut families = unnamed.into_iter().chain(named).peekable();
+    let none_held = families.peek().is_none().then_some(Family::SansSerif);
+    families.chain(none_held)
 }

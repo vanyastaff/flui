@@ -1,4 +1,4 @@
-//! The glyph atlas: rasterised glyph bitmaps packed into two GPU pages.
+//! The glyph atlas: rasterised glyph bitmaps on two GPU pages.
 //!
 //! The engine does not shape text and does not rasterise it either: a
 //! paragraph arrives as a [`flui_painting::ShapedParagraph`] the recorder
@@ -12,85 +12,146 @@
 //! through.
 //!
 //! A rasterizer is trusted to be deterministic, but not to the point of a
-//! GPU validation panic: [`GlyphImage`] guarantees valid CPU bitmap storage,
-//! device-sized admission belongs here, and a grow re-uploads only images
-//! that still fit the slot the first one sized.
+//! GPU validation panic: [`GlyphImage`](flui_painting::glyphs::GlyphImage)
+//! guarantees valid CPU bitmap storage, and device-sized admission belongs
+//! here.
 //!
 //! Two pages, because a 1-channel coverage mask and 4-channel colour / MSDF
 //! glyphs need different texel formats: `R8Unorm` for the mask page the
 //! fragment shader tints, and `Rgba8Unorm` for colour emoji / `COLRv1` bitmaps
-//! and 3-channel MSDF distance fields. Every non-oversized allocation reserves
-//! a 1-texel transparent gutter around the glyph so bilinear and MSDF sampling
-//! never bleed across neighbours, and overflow evicts the oldest unused frame
-//! generations first (generational LRU) before growing a page.
+//! and 3-channel MSDF distance fields. Beside the two pages the bind group
+//! carries the coverage table (`glyph_coverage`), the 256 × 8 `R8Unorm`
+//! texture the glyph shaders correct a mask's and a distance field's coverage
+//! through for the blend of text (ADR-0471 §1).
 //!
-//! # Lifetime of a slot
+//! # A page is made of tiles
 //!
-//! A slot is claimed the first frame its glyph is drawn and stamped with the
-//! frame counter on every later use. Space is reclaimed lazily in generational
-//! LRU order: when a page cannot fit a new glyph, unused slots from the oldest
-//! frames are freed one by one until the new glyph fits; only if every unused
-//! slot on the page has been reclaimed and the allocation still fails does the
-//! page grow (doubling, up to the device's texture limit), re-uploading its
-//! live glyphs at the positions they already hold so an instance recorded
-//! before the grow still points at the right texels. [`GlyphAtlas::end_frame`]
-//! advances the counter once per presented frame; it never touches the texture
-//! a frame in flight is sampling.
+//! A page is a grid of cells, and a tile lies on one of them, or on a block
+//! of them for a glyph too large for one (ADR-0511). A tile fills once, and
+//! goes whole. [`tiles`] holds the records of a page: in what order it makes
+//! room, what an open frame holds in place, how it gives memory back.
+//! [`page_texture`] brings the page's texture to the records, once before a
+//! frame's passes and once after a shrink ([`GlyphAtlas::send`]).
+//!
+//! One atlas serves every slot of a `GpuContext` (ADR-0305 §1), and
+//! [`GlyphAtlas::end_frame`] closes an atlas frame once per frame of any of
+//! them, submitted or not. A tile the open frame read neither goes nor moves:
+//! an instance it recorded names texels of the page until the frame submits.
+//! A tile only an earlier frame read may go: the write into its texels runs at
+//! the next submit, after every submission that read them, in queue order.
+//!
+//! Every tile carries a [`Generation`](super::generation::Generation), new
+//! when it opens and when it moves, and a kept recording holds the generation
+//! of each tile it read ([`GlyphPlacements`]). Its splice finds a tile gone or
+//! moved since by [`GlyphAtlas::retain`], and records again (ADR-0511 §4).
+//! [`reads`] holds what a glyph's read marks, and when it has to.
+//!
+//! # Font sources
+//!
+//! Font blob ids are local to the image that shapes a scene. Each
+//! [`FontSource`] has a rasterizer and a table of its glyphs, and the glyphs
+//! of all of them share the tiles.
 
 use std::sync::Arc;
 
-use etagere::{AllocId, BucketedAtlasAllocator, size2};
-use flui_painting::glyphs::FontRasterizer;
-use flui_painting::{glyphs::GlyphContent, glyphs::GlyphImage, glyphs::GlyphRasterizer};
+use flui_foundation::MemoryHolderKind;
+use flui_painting::glyphs::{FontRasterizer, GlyphContent, GlyphRasterizer};
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
-/// Transparent texel moat reserved on each side of a packed glyph slot when
-/// `size + 2 * GUTTER_TEXELS` fits inside `max_page_dimension`.
-const GUTTER_TEXELS: u32 = 1;
+#[cfg(all(test, feature = "testing"))]
+use super::generation::Generation;
+use super::generation::GenerationMint;
+use super::glyph_coverage::CoverageTable;
+use crate::device::encoder::FrameEncoder;
+use crate::resources::memory::{
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
+};
+use crate::resources::texture_pool::IDLE_EVICTION_DRAWS;
 
-/// Upper bound on a glyph atlas page edge (`4096`), capping the row-band staging
-/// buffer (`shadow`) to `16 MiB` (mask) and `64 MiB` (colour) even on adapters
-/// reporting `max_texture_dimension_2d = 16384`.
-const MAX_GLYPH_PAGE_DIMENSION: u32 = 4096;
+mod page_texture;
+mod reads;
+mod skyline;
+mod texels;
+mod tiles;
 
-fn max_page_dimension(device: &wgpu::Device) -> u32 {
-    device
-        .limits()
-        .max_texture_dimension_2d
-        .min(MAX_GLYPH_PAGE_DIMENSION)
+use page_texture::PageTexture;
+pub(crate) use reads::GlyphPlacements;
+use reads::Reads;
+use tiles::{Gone, Page, Place};
+
+/// The clear texels on each side of a glyph's bitmap, which nothing else is
+/// written to: a glyph drawn off the pixel grid fades into them.
+pub(crate) const GLYPH_BORDER: u32 = tiles::BORDER;
+
+/// The largest side of a page in texels, whatever the device allows.
+const MAX_PAGE_SIDE: u32 = 4096;
+
+/// How many draws a tile goes unread before its page gives it up unasked,
+/// where that makes the page smaller (ADR-0511 §5): a minute of an animation
+/// at 60 Hz.
+const UNREAD_DRAWS: u64 = 3600;
+
+/// The glyphs without ink the tables keep; past it they are all asked for
+/// again. They lie on no tile, so no tile takes them along.
+const MAX_BLANKS: usize = 4096;
+
+/// Font blob ids are local to the image that shapes a scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FontSource {
+    Ordinary,
+    Plugin,
+}
+
+impl FontSource {
+    pub(crate) const COUNT: usize = 2;
+
+    pub(crate) fn rasterizer(self) -> FontRasterizer {
+        match self {
+            Self::Ordinary => FontRasterizer::new(),
+            Self::Plugin => FontRasterizer::with_owned_fonts(),
+        }
+    }
 }
 
 /// How the fragment shader interprets a [`GlyphSlot`]'s texels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GlyphSlotKind {
-    /// 1-byte coverage mask on `mask_page` (`R8Unorm`).
+    /// 1-byte coverage mask on the mask page (`R8Unorm`).
     Mask,
-    /// 4-byte straight-alpha RGBA bitmap on `color_page` (`Rgba8Unorm`).
+    /// 4-byte straight-alpha RGBA bitmap on the colour page (`Rgba8Unorm`).
     Color,
-    /// 4-byte 3-channel MSDF distance field on `color_page` (`Rgba8Unorm`).
+    /// 4-byte 3-channel MSDF distance field on the colour page (`Rgba8Unorm`).
     Msdf,
+    /// 4-byte coverage of a pixel's three stripes on the colour page (`Rgba8Unorm`), the
+    /// mask's in green (ADR-0528 §1).
+    Stripes,
 }
 
 impl GlyphSlotKind {
     #[inline]
-    pub(crate) const fn from_content(content: GlyphContent) -> Self {
+    const fn from_content(content: GlyphContent) -> Self {
         match content {
             GlyphContent::Mask => Self::Mask,
             GlyphContent::Color => Self::Color,
             GlyphContent::Msdf => Self::Msdf,
+            GlyphContent::Subpixel => Self::Stripes,
         }
     }
 
     #[inline]
-    pub(crate) const fn uses_color_page(self) -> bool {
-        matches!(self, Self::Color | Self::Msdf)
+    const fn page(self) -> PageKind {
+        match self {
+            Self::Mask => PageKind::Mask,
+            Self::Color | Self::Msdf | Self::Stripes => PageKind::Color,
+        }
     }
 }
 
 /// Where a glyph's bitmap sits in the atlas, and how it hangs off its origin.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GlyphSlot {
-    /// Texel origin of the glyph interior (inside any transparent gutter).
+    /// Texel origin of the bitmap, inside its border of [`GLYPH_BORDER`].
     pub texel: [u32; 2],
     /// Bitmap size in texels; `[0, 0]` for a glyph that draws nothing.
     pub size: [u32; 2],
@@ -98,8 +159,6 @@ pub(crate) struct GlyphSlot {
     pub left: i32,
     /// Vertical bearing: bitmap top edge above the baseline row.
     pub top: i32,
-    /// Gutter width in texels (`0` or `GUTTER_TEXELS`) surrounding `texel..texel+size`.
-    pub pad: u32,
     /// Format and shader sampling mode of this slot.
     pub kind: GlyphSlotKind,
 }
@@ -111,516 +170,33 @@ impl GlyphSlot {
     }
 }
 
-/// One slot's bookkeeping in the atlas node arena, linked into its page's
-/// `O(1)` doubly linked recency queue (`lru_head` oldest .. `lru_tail` newest).
-struct AtlasNode<K> {
-    key: K,
+/// One of the atlas's two pages, by its place in [`GlyphAtlas::pages`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageKind {
+    Mask,
+    Color,
+}
+
+impl PageKind {
+    const ALL: [Self; 2] = [Self::Mask, Self::Color];
+}
+
+/// A glyph the atlas holds.
+struct Glyph {
+    /// Its place on the page of its kind; `None` for one without ink.
+    place: Option<Place>,
+    /// Its texel holds from the glyph's first read in a frame until the frame
+    /// ends: the tile may move before the next one.
     slot: GlyphSlot,
-    /// `None` for an empty glyph, which occupies no atlas space.
-    alloc: Option<AllocId>,
-    last_used: u64,
-    prev: Option<u32>,
-    next: Option<u32>,
+    /// The last span of [`Reads`] that read it, 0 before the first.
+    read_in: u64,
 }
 
-/// Shared slot table across both atlas pages, mapping each live glyph key to
-/// its `u32` slot index in [`Self::nodes`].
-struct NodeArena<K> {
-    entries: FxHashMap<K, u32>,
-    nodes: Vec<Option<AtlasNode<K>>>,
-    free_nodes: Vec<u32>,
-}
-
-impl<K> Default for NodeArena<K> {
-    fn default() -> Self {
-        Self {
-            entries: FxHashMap::default(),
-            nodes: Vec::new(),
-            free_nodes: Vec::new(),
-        }
-    }
-}
-
-impl<K> NodeArena<K> {
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.nodes.clear();
-        self.free_nodes.clear();
-    }
-}
-
-/// Bounded list of dirty sub-rectangles `[x0, y0, x1, y1]` staged in a page's
-/// CPU shadow buffer awaiting `queue.write_texture`.
-///
-/// Nearby glyphs on the same shelf coalesce into one rectangle when merging
-/// adds at most `MERGE_WASTE_TEXELS` of untouched texels; distant glyphs stay
-/// separate (up to `MAX_RECTS`) so two glyphs at opposite ends of a 4096x4096
-/// atlas do not force a full-page upload.
-#[derive(Default)]
-struct DirtyRects {
-    rects: smallvec::SmallVec<[[u32; 4]; Self::MAX_RECTS]>,
-}
-
-impl DirtyRects {
-    const MAX_RECTS: usize = 8;
-    const MERGE_WASTE_TEXELS: u64 = 4_096;
-
-    fn rect_area(r: [u32; 4]) -> u64 {
-        u64::from(r[2].saturating_sub(r[0])) * u64::from(r[3].saturating_sub(r[1]))
-    }
-
-    fn union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
-        [
-            a[0].min(b[0]),
-            a[1].min(b[1]),
-            a[2].max(b[2]),
-            a[3].max(b[3]),
-        ]
-    }
-
-    fn merge_waste(a: [u32; 4], b: [u32; 4]) -> u64 {
-        let u = Self::union(a, b);
-        Self::rect_area(u).saturating_sub(Self::rect_area(a) + Self::rect_area(b))
-    }
-
-    fn insert(&mut self, rect: [u32; 4]) {
-        if rect[2] <= rect[0] || rect[3] <= rect[1] {
-            return;
-        }
-        let mut best_idx = None;
-        let mut best_waste = Self::MERGE_WASTE_TEXELS;
-        for (idx, &existing) in self.rects.iter().enumerate() {
-            let waste = Self::merge_waste(existing, rect);
-            if waste <= best_waste {
-                best_waste = waste;
-                best_idx = Some(idx);
-            }
-        }
-        if let Some(idx) = best_idx {
-            self.rects[idx] = Self::union(self.rects[idx], rect);
-            return;
-        }
-        if self.rects.len() < Self::MAX_RECTS {
-            self.rects.push(rect);
-            return;
-        }
-        let mut min_waste = u64::MAX;
-        let mut merge_into_new = None;
-        for (idx, &existing) in self.rects.iter().enumerate() {
-            let waste = Self::merge_waste(existing, rect);
-            if waste < min_waste {
-                min_waste = waste;
-                merge_into_new = Some(idx);
-            }
-        }
-        let mut merge_pair = None;
-        for i in 0..self.rects.len() {
-            for j in (i + 1)..self.rects.len() {
-                let waste = Self::merge_waste(self.rects[i], self.rects[j]);
-                if waste < min_waste {
-                    min_waste = waste;
-                    merge_pair = Some((i, j));
-                }
-            }
-        }
-        if let Some((i, j)) = merge_pair {
-            self.rects[i] = Self::union(self.rects[i], self.rects[j]);
-            self.rects[j] = rect;
-        } else if let Some(idx) = merge_into_new {
-            self.rects[idx] = Self::union(self.rects[idx], rect);
-        }
-    }
-
-    fn drain(&mut self) -> smallvec::Drain<'_, [[u32; 4]; Self::MAX_RECTS]> {
-        self.rects.drain(..)
-    }
-}
-
-/// One texture page and its packer.
-struct Page {
-    format: wgpu::TextureFormat,
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    packer: BucketedAtlasAllocator,
-    size: u32,
-    /// Whether this is the colour page (the key's `color_page` selects it).
-    is_color: bool,
-    /// Head (oldest `last_used`) and tail (newest `last_used`) indices into
-    /// [`NodeArena::nodes`] for glyphs assigned to this page.
-    lru_head: Option<u32>,
-    lru_tail: Option<u32>,
-    /// Allocations of glyphs a grow dropped while this frame still drew
-    /// them; freed at the frame's end so no other glyph lands in a region a
-    /// recorded draw samples.
-    retired: Vec<AllocId>,
-    /// CPU shadow texels for batched dirty-rect uploads.
-    shadow: Vec<u8>,
-    /// Bounded list of dirty sub-rectangles `[x0, y0, x1, y1]` awaiting upload.
-    dirty: DirtyRects,
-}
-
-impl Page {
-    const INITIAL_MASK_SIZE: u32 = 512;
-    const INITIAL_COLOR_SIZE: u32 = 256;
-
-    fn new(device: &wgpu::Device, is_color: bool) -> Self {
-        let (format, label, initial) = if is_color {
-            (
-                wgpu::TextureFormat::Rgba8Unorm,
-                "Glyph Atlas (color)",
-                Self::INITIAL_COLOR_SIZE,
-            )
-        } else {
-            (
-                wgpu::TextureFormat::R8Unorm,
-                "Glyph Atlas (mask)",
-                Self::INITIAL_MASK_SIZE,
-            )
-        };
-        let size = initial.min(max_page_dimension(device));
-        let bpp = if is_color { 4usize } else { 1usize };
-        let texture = create_page_texture(device, format, size, label);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Self {
-            format,
-            texture,
-            view,
-            packer: BucketedAtlasAllocator::new(size2(size as i32, size as i32)),
-            size,
-            is_color,
-            lru_head: None,
-            lru_tail: None,
-            retired: Vec::new(),
-            shadow: vec![0u8; (size as usize) * (size as usize) * bpp],
-            dirty: DirtyRects::default(),
-        }
-    }
-
-    /// Frees the allocations a grow retired during the frame that just ended.
-    fn release_retired(&mut self) {
-        for alloc in self.retired.drain(..) {
-            self.packer.deallocate(alloc);
-        }
-    }
-
-    fn label(&self) -> &'static str {
-        if self.is_color {
-            "Glyph Atlas (color)"
-        } else {
-            "Glyph Atlas (mask)"
-        }
-    }
-
-    fn bytes_per_texel(&self) -> u32 {
-        match self.format {
-            wgpu::TextureFormat::R8Unorm => 1,
-            _ => 4,
-        }
-    }
-
-    fn stage(&mut self, texel: [u32; 2], size: [u32; 2], pad: u32, data: &[u8]) {
-        let bpp = self.bytes_per_texel() as usize;
-        Self::stage_into(
-            &mut self.shadow,
-            &mut self.dirty,
-            self.size,
-            bpp,
-            texel,
-            size,
-            pad,
-            data,
-        );
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "private shadow-staging helper takes disjoint fields so `grow` can stage into a candidate buffer before mutating `self`"
-    )]
-    fn stage_into(
-        shadow: &mut [u8],
-        dirty: &mut DirtyRects,
-        page_size: u32,
-        bpp: usize,
-        texel: [u32; 2],
-        size: [u32; 2],
-        pad: u32,
-        data: &[u8],
-    ) {
-        let page_stride = (page_size as usize) * bpp;
-        let outer_x0 = texel[0].saturating_sub(pad);
-        let outer_y0 = texel[1].saturating_sub(pad);
-        let outer_x1 = (texel[0] + size[0] + pad).min(page_size);
-        let outer_y1 = (texel[1] + size[1] + pad).min(page_size);
-
-        if pad > 0 {
-            let zero_x_bytes = (outer_x0 as usize) * bpp;
-            let zero_w_bytes = ((outer_x1 - outer_x0) as usize) * bpp;
-            for y in (outer_y0 as usize)..(outer_y1 as usize) {
-                let off = y * page_stride + zero_x_bytes;
-                shadow[off..off + zero_w_bytes].fill(0);
-            }
-        }
-
-        let row_bytes = (size[0] as usize) * bpp;
-        let x_bytes = (texel[0] as usize) * bpp;
-        for row in 0..(size[1] as usize) {
-            let dst_off = ((texel[1] as usize) + row) * page_stride + x_bytes;
-            let src_off = row * row_bytes;
-            shadow[dst_off..dst_off + row_bytes]
-                .copy_from_slice(&data[src_off..src_off + row_bytes]);
-        }
-        let rect = [outer_x0, outer_y0, outer_x1, outer_y1];
-        dirty.insert(rect);
-    }
-
-    fn flush(&mut self, queue: &wgpu::Queue) {
-        let bpp = self.bytes_per_texel() as usize;
-        let page_stride = (self.size as usize) * bpp;
-        for [min_x, min_y, max_x, max_y] in self.dirty.drain() {
-            let width = max_x.saturating_sub(min_x);
-            let height = max_y.saturating_sub(min_y);
-            if width == 0 || height == 0 {
-                continue;
-            }
-            // Upload exact sub-rectangle `[min_x..max_x, min_y..max_y]` directly
-            // from `self.shadow` using `page_stride` with zero scratch copy.
-            let start = (min_y as usize) * page_stride + (min_x as usize) * bpp;
-            let end = ((max_y as usize) - 1) * page_stride + (max_x as usize) * bpp;
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: min_x,
-                        y: min_y,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &self.shadow[start..end],
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(page_stride as u32),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-    }
-
-    fn link_tail<K>(&mut self, nodes: &mut [Option<AtlasNode<K>>], idx: u32) {
-        let prev = self.lru_tail;
-        if let Some(tail) = prev {
-            nodes[tail as usize]
-                .as_mut()
-                .expect("BUG: live page lru_tail")
-                .next = Some(idx);
-        } else {
-            self.lru_head = Some(idx);
-        }
-        let node = nodes[idx as usize]
-            .as_mut()
-            .expect("BUG: linked atlas node is live");
-        node.prev = prev;
-        node.next = None;
-        self.lru_tail = Some(idx);
-    }
-
-    fn unlink<K>(&mut self, nodes: &mut [Option<AtlasNode<K>>], idx: u32) {
-        let (prev, next) = {
-            let node = nodes[idx as usize]
-                .as_mut()
-                .expect("BUG: unlinked atlas node is live");
-            let pair = (node.prev, node.next);
-            node.prev = None;
-            node.next = None;
-            pair
-        };
-        if let Some(p) = prev {
-            nodes[p as usize]
-                .as_mut()
-                .expect("BUG: live prev atlas node")
-                .next = next;
-        } else {
-            self.lru_head = next;
-        }
-        if let Some(n) = next {
-            nodes[n as usize]
-                .as_mut()
-                .expect("BUG: live next atlas node")
-                .prev = prev;
-        } else {
-            self.lru_tail = prev;
-        }
-    }
-
-    /// Evicts unused slots on this page from the head of its `O(1)` recency
-    /// queue (`last_used` ascending, oldest frames first), stopping as soon as
-    /// `wanted` allocates or every remaining node was used in `frame`.
-    /// Returns `(allocation, evicted_count, inspected_nodes)`.
-    fn evict_lru_until_allocated<K: Copy + Eq + std::hash::Hash>(
-        &mut self,
-        arena: &mut NodeArena<K>,
-        frame: u64,
-        wanted: etagere::Size,
-    ) -> (Option<etagere::Allocation>, usize, usize) {
-        let mut evicted = 0usize;
-        let mut probes = 0usize;
-        while let Some(idx) = self.lru_head {
-            let last_used = arena.nodes[idx as usize]
-                .as_ref()
-                .expect("BUG: live page lru_head")
-                .last_used;
-            if last_used >= frame {
-                break;
-            }
-            probes += 1;
-            self.unlink(&mut arena.nodes, idx);
-            let removed = arena.nodes[idx as usize]
-                .take()
-                .expect("BUG: evicted atlas node is live");
-            arena.free_nodes.push(idx);
-            let _ = arena.entries.remove(&removed.key);
-            evicted += 1;
-            if let Some(alloc) = removed.alloc {
-                self.packer.deallocate(alloc);
-                if let Some(allocation) = self.packer.allocate(wanted) {
-                    return (Some(allocation), evicted, probes);
-                }
-            }
-        }
-        (None, evicted, probes)
-    }
-
-    /// Doubles the page, re-uploading every live glyph at its existing
-    /// position. `false` when the page is already at the device limit.
-    ///
-    /// A glyph that cannot be re-rasterized, or an image that no longer fits
-    /// its slot (another size or content kind) is not uploaded,
-    /// which would fail wgpu's copy validation. Its entry is dropped, so the
-    /// glyph's next use asks the rasterizer again, as after a `None`; its
-    /// allocation is freed now, or at the frame's end if `frame` drew it.
-    /// Warned once per grow.
-    fn grow<R: GlyphRasterizer>(
-        &mut self,
-        arena: &mut NodeArena<R::Key>,
-        frame: u64,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        rasterizer: &mut R,
-    ) -> bool {
-        let max = max_page_dimension(device);
-        if self.size >= max {
-            return false;
-        }
-        let new_size = (self.size * 2).min(max);
-        let bpp = self.bytes_per_texel() as usize;
-        let mut new_shadow = vec![0u8; (new_size as usize) * (new_size as usize) * bpp];
-        let mut new_dirty = DirtyRects::default();
-
-        // Re-rasterize into `new_shadow` before mutating `self` or `arena` so an
-        // unwind inside `R::rasterize` leaves the page, node arena, and bind
-        // group completely unchanged.
-        let mut first_mismatched: Option<R::Key> = None;
-        let mut mismatched_indices = Vec::new();
-        let mut cursor = self.lru_head;
-        while let Some(idx) = cursor {
-            let (next_cursor, key, slot) = {
-                let node = arena.nodes[idx as usize]
-                    .as_ref()
-                    .expect("BUG: live page node");
-                (node.next, node.key, node.slot)
-            };
-            cursor = next_cursor;
-            if slot.is_empty() {
-                continue;
-            }
-            let valid = rasterizer.rasterize(key).filter(|image| {
-                [image.width(), image.height()] == slot.size
-                    && GlyphSlotKind::from_content(image.content()) == slot.kind
-            });
-            if let Some(image) = valid {
-                Self::stage_into(
-                    &mut new_shadow,
-                    &mut new_dirty,
-                    new_size,
-                    bpp,
-                    slot.texel,
-                    slot.size,
-                    slot.pad,
-                    image.data(),
-                );
-            } else {
-                if first_mismatched.is_none() {
-                    first_mismatched = Some(key);
-                }
-                mismatched_indices.push(idx);
-            }
-        }
-
-        let mismatched_count = mismatched_indices.len();
-        self.packer.grow(size2(new_size as i32, new_size as i32));
-        self.texture = create_page_texture(device, self.format, new_size, self.label());
-        self.view = self
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        self.size = new_size;
-        self.shadow = new_shadow;
-        self.dirty = new_dirty;
-
-        for idx in mismatched_indices {
-            self.unlink(&mut arena.nodes, idx);
-            let removed = arena.nodes[idx as usize]
-                .take()
-                .expect("BUG: live page node");
-            arena.free_nodes.push(idx);
-            let _ = arena.entries.remove(&removed.key);
-            if let Some(alloc) = removed.alloc {
-                if removed.last_used == frame {
-                    self.retired.push(alloc);
-                } else {
-                    self.packer.deallocate(alloc);
-                }
-            }
-        }
-        self.flush(queue);
-        if let Some(key) = first_mismatched {
-            tracing::warn!(
-                ?key,
-                count = mismatched_count,
-                page = self.label(),
-                "a glyph could not reproduce its bitmap on atlas grow; it is dropped and asked for again on its next use"
-            );
-        }
-        true
-    }
-}
-
-fn create_page_texture(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    size: u32,
-    label: &'static str,
-) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    })
+/// One image's fonts: what draws their glyphs, and the glyphs drawn.
+struct Source<R: GlyphRasterizer> {
+    name: FontSource,
+    rasterizer: R,
+    glyphs: FxHashMap<R::Key, Glyph>,
 }
 
 /// The atlas paragraphs are recorded against: `FontRasterizer` over the faces
@@ -634,27 +210,58 @@ pub(crate) type TextAtlas = GlyphAtlas<FontRasterizer>;
 pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
-    /// Where bitmaps come from. Owned by the atlas and taken by `&mut`.
-    rasterizer: R,
-    mask: Page,
-    color: Page,
-    arena: NodeArena<R::Key>,
-    #[cfg(all(test, feature = "testing"))]
-    last_eviction_probes: usize,
-    sampler: wgpu::Sampler,
+    /// The font sources met so far, the one in use at `source`.
+    sources: SmallVec<[Source<R>; 1]>,
+    source: usize,
+    /// The records of the two pages, by [`PageKind`].
+    pages: [Page<(FontSource, R::Key)>; 2],
+    /// Their textures.
+    textures: [PageTexture; 2],
+    /// Bound where a page has no texture: one clear texel, which no instance
+    /// names.
+    clear: wgpu::TextureView,
     layout: wgpu::BindGroupLayout,
-    bind_group: wgpu::BindGroup,
-    /// The current frame; slots used this frame are immune to eviction.
-    frame: u64,
-    /// Whether a glyph was dropped this frame because a page could not grow.
-    reported_full: bool,
-    /// Whether a slot was freed (evicted, dropped by a grow, reset) since
-    /// [`Self::take_slots_lost`] last read it: a key placed again after that
-    /// may sit at other texels than an instance recorded before it holds.
-    slots_lost: bool,
-    /// The keys [`Self::slot`] placed since [`Self::log_slots`] began a log,
-    /// and whether one could not be placed.
-    slot_log: SlotLog<R::Key>,
+    /// What the glyph pipelines read the pages through, made again when a
+    /// page's texture is.
+    bindings: GlyphBindings,
+    /// Skia's correcting table the glyph shaders read coverage through
+    /// (ADR-0471 §1), built once with the atlas: it depends on nothing the
+    /// atlas holds.
+    #[cfg_attr(
+        not(all(test, feature = "testing")),
+        expect(
+            dead_code,
+            reason = "held for its view, which the bind group borrows; a test rewrites it"
+        )
+    )]
+    coverage_table: wgpu::Texture,
+    /// Colour glyphs drawn at rest whose device-size image the atlas could
+    /// not place, which drew their field image instead (ADR-0471 §2), since
+    /// [`Self::take_color_glyphs_unplaced`] last read them.
+    color_glyphs_unplaced: u64,
+    texture_creations: u64,
+    bind_group_creations: u64,
+    /// The page textures dropped since the last report, which work already
+    /// submitted may still sample.
+    dropped: DroppedBytes,
+    /// Whether a glyph dropped in this frame was reported.
+    reported_drop: bool,
+    /// Whether the last frame dropped a glyph that has room now
+    /// ([`Self::owes_repaint`]).
+    owes_repaint: bool,
+    /// The generations of the tiles. Never reset, so a tile opened after a
+    /// reset never answers the generation of one before it.
+    generations: GenerationMint,
+    /// The frame and the draw that read now, and what their reads mark.
+    reads: Reads,
+    /// The glyphs of tiles that just went, empty between calls; kept for its
+    /// room.
+    gone: Gone<(FontSource, R::Key)>,
+    /// The glyphs the open frame found no room for, which it does not
+    /// rasterize again however often it draws them.
+    left_out: FxHashSet<(FontSource, R::Key)>,
+    /// The glyphs without ink in the sources' tables.
+    blanks: usize,
     /// Whether placements answer as a full page does ([`Self::hold_full`]).
     #[cfg(test)]
     held_full: bool,
@@ -667,45 +274,48 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
 }
 
 /// What an atlas has had to place and give up since it was made: every
-/// [`GlyphAtlas::slot`] that missed and rasterized, and every glyph a full
-/// page evicted or a grow dropped.
+/// [`GlyphAtlas::slot`] that missed and rasterized, every glyph that went
+/// with its tile, how often each page's texture was made larger, the bytes
+/// written to them, and the frames it closed.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GlyphChurn {
     pub(crate) misses: u64,
     pub(crate) evictions: u64,
-}
-
-/// The glyphs a recording placed, kept while a log is open.
-struct SlotLog<K> {
-    /// Whether [`GlyphAtlas::slot`] logs.
-    active: bool,
-    keys: FxHashSet<K>,
-    /// Whether a glyph missed while the log was open because its page was
-    /// full: one the rasterizer cannot draw, or larger than the device
-    /// allows, misses the same way every frame and does not count.
-    dropped: bool,
-}
-
-impl<K> Default for SlotLog<K> {
-    fn default() -> Self {
-        Self {
-            active: false,
-            keys: FxHashSet::default(),
-            dropped: false,
-        }
-    }
+    pub(crate) mask_grows: u64,
+    pub(crate) color_grows: u64,
+    pub(crate) written_bytes: u64,
+    pub(crate) frames: u64,
 }
 
 impl<R: GlyphRasterizer> GlyphAtlas<R> {
+    /// An atlas without a tile, whose glyphs `rasterizer` draws for
+    /// [`FontSource::Ordinary`].
     pub(crate) fn new(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
         layout: &wgpu::BindGroupLayout,
         rasterizer: R,
     ) -> Self {
-        let mask = Page::new(&device, false);
-        let color = Page::new(&device, true);
+        let limit = device.limits().max_texture_dimension_2d.min(MAX_PAGE_SIDE);
+        let textures = [
+            PageTexture::new(wgpu::TextureFormat::R8Unorm, "Glyph Atlas (mask)"),
+            PageTexture::new(wgpu::TextureFormat::Rgba8Unorm, "Glyph Atlas (color)"),
+        ];
+        let coverage_table = CoverageTable::skia_default().create_texture(&device, &queue);
+        let clear = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Glyph Atlas (none)"),
+                size: wgpu::Extent3d::default(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Glyph Atlas Sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -713,23 +323,39 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
-        let bind_group = create_bind_group(&device, layout, &mask, &color, &sampler);
+        let bindings = GlyphBindings::new(
+            &device,
+            layout,
+            [clear.clone(), clear.clone()],
+            sampler,
+            coverage_table.create_view(&wgpu::TextureViewDescriptor::default()),
+        );
         Self {
+            sources: smallvec::smallvec![Source {
+                name: FontSource::Ordinary,
+                rasterizer,
+                glyphs: FxHashMap::default(),
+            }],
+            source: 0,
+            pages: [Page::new(limit, 1), Page::new(limit, 4)],
+            textures,
+            clear,
+            layout: layout.clone(),
+            bindings,
+            coverage_table,
             device,
             queue,
-            rasterizer,
-            mask,
-            color,
-            arena: NodeArena::default(),
-            #[cfg(all(test, feature = "testing"))]
-            last_eviction_probes: 0,
-            sampler,
-            layout: layout.clone(),
-            bind_group,
-            frame: 0,
-            reported_full: false,
-            slots_lost: false,
-            slot_log: SlotLog::default(),
+            color_glyphs_unplaced: 0,
+            texture_creations: 0,
+            bind_group_creations: 0,
+            dropped: DroppedBytes::default(),
+            reported_drop: false,
+            owes_repaint: false,
+            generations: GenerationMint::default(),
+            reads: Reads::new(),
+            gone: Vec::new(),
+            left_out: FxHashSet::default(),
+            blanks: 0,
             #[cfg(test)]
             held_full: false,
             #[cfg(test)]
@@ -738,1027 +364,649 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         }
     }
 
-    /// Upload any newly staged glyph bitmaps to the GPU in at most one
-    /// `queue.write_texture` per page.
-    pub(crate) fn flush_uploads(&mut self) {
-        self.mask.flush(&self.queue);
-        self.color.flush(&self.queue);
+    /// Asks the glyphs of `source` for from now on, drawn by the rasterizer
+    /// it has, or by the one `make` answers the first time and after
+    /// `forget`, which drops what the source had: a face registered anew may
+    /// take a blob id an earlier one had. Its texels stay on their tiles,
+    /// unread, until those go. The other sources keep their glyphs.
+    pub(crate) fn select_source(
+        &mut self,
+        source: FontSource,
+        forget: bool,
+        make: impl FnOnce() -> R,
+    ) {
+        if let Some(at) = self.sources.iter().position(|held| held.name == source) {
+            self.source = at;
+            if forget {
+                let held = &mut self.sources[at];
+                held.rasterizer = make();
+                self.blanks -= held
+                    .glyphs
+                    .values()
+                    .filter(|glyph| glyph.place.is_none())
+                    .count();
+                held.glyphs.clear();
+                self.left_out.clear();
+            }
+        } else {
+            self.source = self.sources.len();
+            self.sources.push(Source {
+                name: source,
+                rasterizer: make(),
+                glyphs: FxHashMap::default(),
+            });
+        }
     }
 
-    /// The rasterizer, so a recorder can hand it the faces a run names
-    /// before asking for the run's glyphs.
+    /// The source whose glyphs are asked for now.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn source(&self) -> FontSource {
+        self.sources[self.source].name
+    }
+
+    /// The rasterizer of the source in use, so a recorder can hand it the
+    /// faces a run names before asking for the run's glyphs.
     pub(crate) fn rasterizer_mut(&mut self) -> &mut R {
-        &mut self.rasterizer
+        &mut self.sources[self.source].rasterizer
     }
 
-    /// The bind group the glyph pipeline samples the two pages through.
+    /// The rasterizers of every source met.
+    pub(crate) fn rasterizers_mut(&mut self) -> impl Iterator<Item = &mut R> {
+        self.sources.iter_mut().map(|source| &mut source.rasterizer)
+    }
+
+    /// What the glyph pipelines sample the two pages and the coverage table
+    /// through.
     ///
-    /// Valid for the frame it is read in: a grow rebuilds it, so a render
-    /// pass must take it after the frame's recording is complete — which is
-    /// the replay's order (record everything, then flush).
-    pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
-        &self.bind_group
+    /// Valid until the next [`Self::send`], which makes it again when a page's
+    /// texture changed: a render pass takes it after the frame's recording was
+    /// sent, which is the replay's order (record everything, then flush).
+    pub(crate) fn bindings(&self) -> &GlyphBindings {
+        &self.bindings
     }
 
-    /// Where `key`'s bitmap sits, rasterising and uploading it on first use.
+    /// Binds the textures the pages have now.
+    fn bind(&mut self) {
+        let pages = self
+            .textures
+            .each_ref()
+            .map(|page| page.view().unwrap_or(&self.clear).clone());
+        self.bindings = self.bindings.over(&self.device, &self.layout, pages);
+    }
+
+    /// Where `key`'s bitmap sits, rasterising it on first use.
     ///
     /// `None` when the glyph cannot be placed: the rasterizer cannot draw the
-    /// key, or the page is at the device limit and every slot is in use this
-    /// frame (reported once per frame). The glyph is skipped and nothing is
-    /// cached, so its next use asks again.
+    /// key, or the page is at the device limit and this frame read every tile
+    /// that could make room (reported once per frame). The glyph is skipped:
+    /// one the rasterizer cannot draw is asked of it again at its next use,
+    /// one left out for want of room once the frame ends or a scope is
+    /// rewound.
     #[inline]
     pub(crate) fn slot(&mut self, key: R::Key) -> Option<GlyphSlot> {
-        if let Some(&idx) = self.arena.entries.get(&key) {
-            let slot = self.touch_node(idx);
-            if self.slot_log.active {
-                self.slot_log.keys.insert(key);
-            }
-            return Some(slot);
+        let Some(glyph) = self.sources[self.source].glyphs.get_mut(&key) else {
+            return self.miss(key);
+        };
+        if !self.reads.has(glyph) {
+            self.reads.note(glyph, &mut self.pages);
         }
-        self.slot_miss(key)
+        Some(glyph.slot)
     }
 
-    #[inline]
-    fn touch_node(&mut self, idx: u32) -> GlyphSlot {
-        let frame = self.frame;
-        let (slot, color_page, needs_relink) = {
-            let node = self.arena.nodes[idx as usize]
-                .as_mut()
-                .expect("BUG: live atlas node");
-            let changed = node.last_used != frame;
-            node.last_used = frame;
-            (node.slot, node.slot.kind.uses_color_page(), changed)
-        };
-        if needs_relink {
-            let page = page_mut(&mut self.mask, &mut self.color, color_page);
-            if page.lru_tail != Some(idx) {
-                page.unlink(&mut self.arena.nodes, idx);
-                page.link_tail(&mut self.arena.nodes, idx);
-            }
-        }
-        slot
-    }
-
-    fn insert_node(
-        &mut self,
-        key: R::Key,
-        slot: GlyphSlot,
-        alloc: Option<AllocId>,
-        color_page: bool,
-    ) {
-        let node = AtlasNode {
-            key,
-            slot,
-            alloc,
-            last_used: self.frame,
-            prev: None,
-            next: None,
-        };
-        let idx = if let Some(free) = self.arena.free_nodes.pop() {
-            self.arena.nodes[free as usize] = Some(node);
-            free
-        } else {
-            let next =
-                u32::try_from(self.arena.nodes.len()).expect("BUG: GlyphAtlas nodes fit in u32");
-            self.arena.nodes.push(Some(node));
-            next
-        };
-        page_mut(&mut self.mask, &mut self.color, color_page).link_tail(&mut self.arena.nodes, idx);
-        self.arena.entries.insert(key, idx);
-    }
-
+    /// Cold miss path: rasterizes the glyph, places it and reads it.
     #[cold]
     #[inline(never)]
-    fn slot_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
-        let slot = self.place_miss(key);
-        if slot.is_some() && self.slot_log.active {
-            self.slot_log.keys.insert(key);
+    fn miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
+        let source = self.sources[self.source].name;
+        if self.left_out.contains(&(source, key)) {
+            self.reads.spoil_log();
+            return None;
         }
-        slot
-    }
-
-    /// Cold miss path: rasterize, pack, and stage a glyph not yet in `self.entries`.
-    fn place_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
         #[cfg(test)]
         {
             self.churn.misses += 1;
         }
-
-        let image = self.rasterizer.rasterize(key)?;
-        let kind = GlyphSlotKind::from_content(image.content());
-        let color_page = kind.uses_color_page();
-        if image.width() == 0 || image.height() == 0 {
-            let slot = GlyphSlot {
-                texel: [0, 0],
-                size: [0, 0],
-                left: image.left(),
-                top: image.top(),
-                pad: 0,
-                kind,
-            };
-            self.insert_node(key, slot, None, color_page);
-            return Some(slot);
-        }
-
-        let (allocation, pad) = self.allocate(color_page, &image)?;
+        let image = self.rasterizer_mut().rasterize(key)?;
         let slot = GlyphSlot {
-            texel: [
-                allocation.rectangle.min.x as u32 + pad,
-                allocation.rectangle.min.y as u32 + pad,
-            ],
+            texel: [0, 0],
             size: [image.width(), image.height()],
             left: image.left(),
             top: image.top(),
-            pad,
-            kind,
+            kind: GlyphSlotKind::from_content(image.content()),
         };
-        page_mut(&mut self.mask, &mut self.color, color_page).stage(
-            slot.texel,
-            slot.size,
-            slot.pad,
-            image.data(),
-        );
-        self.insert_node(key, slot, Some(allocation.id), color_page);
-        Some(slot)
+        let place = if slot.is_empty() {
+            self.count_blank();
+            None
+        } else {
+            let place = self.place(slot.kind.page(), key, slot.size)?;
+            self.pages[slot.kind.page() as usize].write(place, slot.size, image.data());
+            Some(place)
+        };
+        let glyph = self.sources[self.source]
+            .glyphs
+            .entry(key)
+            .insert_entry(Glyph {
+                place,
+                slot,
+                read_in: 0,
+            })
+            .into_mut();
+        self.reads.note(glyph, &mut self.pages);
+        Some(glyph.slot)
     }
 
-    /// Finds room for `image` on its page: as is, then after evicting the
-    /// oldest unused slots in generational LRU order, then after growing the page.
-    fn allocate(
-        &mut self,
-        color_page: bool,
-        image: &GlyphImage,
-    ) -> Option<(etagere::Allocation, u32)> {
-        let max = max_page_dimension(&self.device);
-        if image.width() > max || image.height() > max {
-            if !self.reported_full {
-                self.reported_full = true;
+    /// Notes one more glyph without ink, letting the held ones go once there
+    /// are too many.
+    fn count_blank(&mut self) {
+        if self.blanks >= MAX_BLANKS {
+            for source in &mut self.sources {
+                source.glyphs.retain(|_, glyph| glyph.place.is_some());
+            }
+            self.blanks = 0;
+        }
+        self.blanks += 1;
+    }
+
+    /// Finds room for a bitmap of `size` texels on a page.
+    fn place(&mut self, kind: PageKind, key: R::Key, size: [u32; 2]) -> Option<Place> {
+        let page = &mut self.pages[kind as usize];
+        let largest = page.largest_glyph();
+        if size.iter().any(|&side| side > largest) {
+            if !std::mem::replace(&mut self.reported_drop, true) {
                 tracing::warn!(
-                    width = image.width(),
-                    height = image.height(),
-                    limit = max,
+                    width = size[0],
+                    height = size[1],
+                    limit = largest,
                     "glyph bitmap exceeds the device's texture limit; it is not placed"
                 );
             }
             return None;
         }
-        let pad = if image.width().saturating_add(2 * GUTTER_TEXELS) <= max
-            && image.height().saturating_add(2 * GUTTER_TEXELS) <= max
-        {
-            GUTTER_TEXELS
+        let now = self.reads.now();
+        #[cfg(test)]
+        let held_full = self.held_full;
+        #[cfg(not(test))]
+        let held_full = false;
+        let glyph = (self.sources[self.source].name, key);
+        let place = if held_full {
+            None
         } else {
-            0
+            page.place(glyph, size, now, &self.generations, &mut self.gone)
         };
-        let wanted = size2(
-            i32::try_from(image.width() + 2 * pad).ok()?,
-            i32::try_from(image.height() + 2 * pad).ok()?,
-        );
-        let frame = self.frame;
-        loop {
-            #[cfg(test)]
-            if self.held_full {
-                break;
-            }
-            let page = page_mut(&mut self.mask, &mut self.color, color_page);
-            if let Some(allocation) = page.packer.allocate(wanted) {
-                return Some((allocation, pad));
-            }
-            let (lru_alloc, evicted, probes) =
-                page.evict_lru_until_allocated(&mut self.arena, frame, wanted);
-            #[cfg(all(test, feature = "testing"))]
-            {
-                self.last_eviction_probes = probes;
-            }
-            let _ = probes;
-            if evicted > 0 {
-                self.slots_lost = true;
-            }
-            #[cfg(test)]
-            {
-                self.churn.evictions += evicted as u64;
-            }
-            if let Some(allocation) = lru_alloc {
-                return Some((allocation, pad));
-            }
-            let placed = self.arena.entries.len();
-            let grew = page.grow(
-                &mut self.arena,
-                frame,
-                &self.device,
-                &self.queue,
-                &mut self.rasterizer,
-            );
-            // A grow drops the glyphs that cannot reproduce their bitmap.
-            self.slots_lost |= self.arena.entries.len() != placed;
-            #[cfg(test)]
-            {
-                self.churn.evictions += placed.saturating_sub(self.arena.entries.len()) as u64;
-            }
-            if grew {
-                self.bind_group = create_bind_group(
-                    &self.device,
-                    &self.layout,
-                    &self.mask,
-                    &self.color,
-                    &self.sampler,
+        self.forget_gone(kind);
+        if place.is_none() {
+            if !std::mem::replace(&mut self.reported_drop, true) {
+                tracing::warn!(
+                    page = ?kind,
+                    "glyph atlas page is full at the device's texture limit; glyphs are being dropped this frame"
                 );
-                continue;
             }
-            break;
+            // Room could free up once tiles go unread: what was drawn without
+            // this glyph is not to be kept.
+            self.reads.spoil_log();
+            self.left_out.insert(glyph);
         }
-        if !self.reported_full {
-            self.reported_full = true;
-            let page = page_mut(&mut self.mask, &mut self.color, color_page);
-            tracing::warn!(
-                page = page.label(),
-                size = page.size,
-                "glyph atlas page is full at the device's texture limit; glyphs are being dropped this frame"
-            );
+        place
+    }
+    /// Takes the glyphs of the tiles that went from the page of `kind` out of
+    /// the tables. A key placed again since its source was reset names
+    /// another tile, or one of the other page, and stays.
+    fn forget_gone(&mut self, kind: PageKind) {
+        #[cfg(test)]
+        {
+            self.churn.evictions += self.gone.len() as u64;
         }
-        // Room could free up once slots go unused: what was drawn without
-        // this glyph is not to be kept.
-        self.slot_log.dropped |= self.slot_log.active;
-        None
+        for (tile, (source, key)) in self.gone.drain(..) {
+            let Some(source) = self.sources.iter_mut().find(|held| held.name == source) else {
+                continue;
+            };
+            if let std::collections::hash_map::Entry::Occupied(glyph) = source.glyphs.entry(key)
+                && glyph.get().slot.kind.page() == kind
+                && glyph.get().place.is_some_and(|place| place.tile == tile)
+            {
+                glyph.remove();
+            }
+        }
     }
 
-    /// The misses and evictions since the atlas was made.
+    /// Whether a page's texture has another size than its records, which the
+    /// next [`Self::send`] mends.
+    pub(crate) fn is_resized(&self) -> bool {
+        self.pages
+            .iter()
+            .zip(&self.textures)
+            .any(|(page, texture)| texture.outdated(page))
+    }
+
+    /// Brings the pages' textures to the glyphs placed so far: a page of
+    /// another size gets a new texture with its tiles copied over, and then
+    /// the texels new since the last call are written.
+    ///
+    /// The copies go through `submit` as a submission of their own, before
+    /// the writes: wgpu runs a write ahead of the command buffers it is
+    /// submitted with, and the frame being drawn may never be submitted
+    /// (ADR-0511 §3).
+    ///
+    /// # Errors
+    /// `submit`'s, which leaves the atlas empty: its textures lack what was
+    /// to be copied, so nothing recorded against it can be drawn.
+    pub(crate) fn send(
+        &mut self,
+        submit: impl FnOnce(FrameEncoder) -> crate::error::Result<()>,
+    ) -> crate::error::Result<()> {
+        let mut copies = None;
+        let mut changed = false;
+        for kind in PageKind::ALL {
+            let (page, texture) = (
+                &mut self.pages[kind as usize],
+                &mut self.textures[kind as usize],
+            );
+            if texture.outdated(page) {
+                changed = true;
+                let released = texture.resize(&self.device, page, &mut copies);
+                self.dropped.add(MemoryClass::Cache, released);
+                if texture.view().is_some() {
+                    self.texture_creations = self.texture_creations.saturating_add(1);
+                    #[cfg(test)]
+                    if released < page.bytes_of(page.grid()) {
+                        match kind {
+                            PageKind::Mask => self.churn.mask_grows += 1,
+                            PageKind::Color => self.churn.color_grows += 1,
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            self.bind();
+            self.bind_group_creations = self.bind_group_creations.saturating_add(1);
+        }
+        if let Some(copies) = copies
+            && let Err(refused) = submit(copies)
+        {
+            self.reset();
+            return Err(refused);
+        }
+        for (page, texture) in self.pages.iter_mut().zip(&mut self.textures) {
+            #[cfg_attr(
+                not(test),
+                expect(unused_variables, reason = "only a test counts the bytes")
+            )]
+            let written = texture.write(&self.queue, page);
+            #[cfg(test)]
+            {
+                self.churn.written_bytes += written;
+            }
+        }
+        Ok(())
+    }
+
+    /// The misses, evictions, grows and closed frames since the atlas was
+    /// made.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn churn(&self) -> GlyphChurn {
-        self.churn
+        GlyphChurn {
+            frames: self.reads.now().frame - 1,
+            ..self.churn
+        }
     }
 
-    /// Answers every later placement that needs room as a full page at the
-    /// device limit does, until `full` is `false` again.
+    /// Answers every later placement as a full page at the device limit does,
+    /// until `full` is `false` again.
     #[cfg(test)]
     pub(crate) fn hold_full(&mut self, full: bool) {
         self.held_full = full;
     }
 
-    /// Once per presented frame, after its submit: slots the next frame does
-    /// not touch become reclaimable.
+    /// Once per frame of any slot, as the frame ends, after its submit when it
+    /// has one: the tiles it read may go, and a page at its limit keeps room
+    /// for the next frame (ADR-0511 §2).
     pub(crate) fn end_frame(&mut self) {
-        self.mask.release_retired();
-        self.color.release_retired();
-        // A u64 frame count at one frame per microsecond lasts 584 000 years.
-        self.frame += 1;
-        self.reported_full = false;
+        self.owes_repaint = false;
+        for kind in PageKind::ALL {
+            self.owes_repaint |=
+                self.pages[kind as usize].end_frame(self.reads.now().draw, &mut self.gone);
+            self.forget_gone(kind);
+        }
+        self.left_out.clear();
+        self.reads.end_frame();
+        self.reported_drop = false;
     }
 
-    /// Give back every glyph and both pages' textures: the pages start again at
-    /// their first size and each glyph is rasterized and placed anew when a run
-    /// next asks for it. The rasterizer, with the faces registered on it, stays.
+    /// Whether the frame closed last dropped a glyph there is room for now:
+    /// the window it drew owes a repaint (ADR-0511 §2).
+    pub(crate) fn owes_repaint(&self) -> bool {
+        self.owes_repaint
+    }
+
+    /// Gives back every glyph, both pages' textures and their CPU texels:
+    /// each glyph is rasterized and placed anew when a run next asks for it.
+    /// The rasterizers, with the faces registered on them, stay.
     ///
-    /// Call between frames, after the last submit: no recorded run still names a
-    /// slot, and dropping a texture only schedules the GPU free once the
+    /// Call between frames, after the last submit: no recorded run still names
+    /// a tile, and dropping a texture only schedules the GPU free once the
     /// submissions that read it finish.
     pub(crate) fn reset(&mut self) {
+        for (page, texture) in self.pages.iter_mut().zip(&mut self.textures) {
+            page.clear(&mut self.gone);
+            // A page without a cell has no texture and nothing to copy.
+            let released = texture.resize(&self.device, page, &mut None);
+            self.dropped.add(MemoryClass::Cache, released);
+        }
         #[cfg(test)]
         {
-            self.churn.evictions += self.arena.entries.len() as u64;
+            self.churn.evictions += self.gone.len() as u64;
         }
-        self.arena.clear();
-        self.mask = Page::new(&self.device, false);
-        self.color = Page::new(&self.device, true);
-        self.bind_group = create_bind_group(
-            &self.device,
-            &self.layout,
-            &self.mask,
-            &self.color,
-            &self.sampler,
-        );
-        self.reported_full = false;
-        self.slots_lost = true;
+        self.gone.clear();
+        for source in &mut self.sources {
+            source.glyphs.clear();
+        }
+        self.blanks = 0;
+        // What was drawn since the log opened names texels of the pages that
+        // went.
+        self.reads.spoil_log();
+        self.bind();
+        self.reported_drop = false;
+        self.commit_scope();
     }
 
-    /// Whether a slot was freed since the last call, which clears it.
-    pub(crate) fn take_slots_lost(&mut self) -> bool {
-        std::mem::take(&mut self.slots_lost)
+    /// Starts noting the tiles the open [`crate::painter::ChunkScope`] is the
+    /// first of the frame to read.
+    pub(crate) fn begin_scope(&mut self) {
+        self.reads.begin_scope();
     }
 
-    /// Starts a log of the keys [`Self::slot`] places, dropping any earlier
+    /// Keeps the marks of the completed [`crate::painter::ChunkScope`].
+    pub(crate) fn commit_scope(&mut self) {
+        self.reads.commit_scope();
+    }
+
+    /// Takes back the marks only the rewound [`crate::painter::ChunkScope`]
+    /// made: an atlas at the device limit can use the room of those tiles
+    /// within the same frame.
+    pub(crate) fn release_scope(&mut self) {
+        self.reads.release_scope(&mut self.pages);
+        // What was left out for want of those tiles may find room now.
+        self.left_out.clear();
+    }
+
+    /// Counts `glyphs` colour glyphs drawn at rest whose device-size image
+    /// could not be placed, so they drew their field image (ADR-0471 §2).
+    pub(crate) fn count_color_glyphs_unplaced(&mut self, glyphs: u64) {
+        self.color_glyphs_unplaced = self.color_glyphs_unplaced.saturating_add(glyphs);
+    }
+
+    /// The colour glyphs [`Self::count_color_glyphs_unplaced`] counted since
+    /// the last call, which starts the count again.
+    pub(crate) fn take_color_glyphs_unplaced(&mut self) -> u64 {
+        std::mem::take(&mut self.color_glyphs_unplaced)
+    }
+
+    /// Page textures created since the last read.
+    pub(crate) fn take_texture_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.texture_creations)
+    }
+
+    /// Bind groups made for new page textures since the last read.
+    pub(crate) fn take_bind_group_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.bind_group_creations)
+    }
+
+    /// Replaces the coverage table the glyph shaders read, so a test draws
+    /// text as it was drawn before the correction ([`CoverageTable::linear`]).
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn set_coverage_table(&self, table: &CoverageTable) {
+        table.write(&self.queue, &self.coverage_table);
+    }
+
+    /// Starts a log of the tiles [`Self::slot`] reads, dropping any earlier
     /// one.
     pub(crate) fn log_slots(&mut self) {
-        self.slot_log.keys.clear();
-        self.slot_log.dropped = false;
-        self.slot_log.active = true;
+        self.reads.begin_log();
+    }
+
+    /// The tiles read since [`Self::log_slots`], ending the log; `None` when a
+    /// glyph asked for in that time missed because its page was full, so what
+    /// was drawn without it is not to be kept.
+    pub(crate) fn take_slot_log(&mut self) -> Option<GlyphPlacements> {
+        self.reads.take_log()
+    }
+
+    /// Marks every tile of `placements` read this frame, as drawing its glyphs
+    /// does. `false` when one of them went or moved since, so nothing recorded
+    /// against it can be drawn (ADR-0511 §4).
+    pub(crate) fn retain(&mut self, placements: &GlyphPlacements) -> bool {
+        self.reads.retain(placements, &mut self.pages)
     }
 
     /// Maximum page occupancy across mask and colour pages, in permille (`0..=1000`).
     #[must_use]
     pub(crate) fn occupancy_permille(&self) -> u16 {
-        fn page_permille(page: &Page) -> u16 {
-            let total = u64::from(page.size) * u64::from(page.size);
-            if total == 0 {
-                return 0;
-            }
-            let used = u64::try_from(page.packer.allocated_space().max(0)).unwrap_or(0);
-            u16::try_from((used.saturating_mul(1000) / total).min(1000)).unwrap_or(1000)
+        let [mask, color] = &self.pages;
+        mask.occupancy_permille().max(color.occupancy_permille())
+    }
+
+    /// The bytes of both pages at the size they have now.
+    pub(crate) fn page_bytes(&self) -> u64 {
+        self.pages
+            .iter()
+            .map(|page| page.bytes_of(page.grid()))
+            .sum()
+    }
+
+    /// Destroys the pages' textures, so what reads them next faults.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn destroy_textures(&self) {
+        for texture in self.textures.iter().filter_map(PageTexture::texture) {
+            texture.destroy();
         }
-        page_permille(&self.mask).max(page_permille(&self.color))
     }
 
-    /// The distinct keys placed since [`Self::log_slots`], ending the log;
-    /// `None` when a glyph asked for in that time missed because its page was
-    /// full, so
-    /// what was drawn without it is not to be kept.
-    pub(crate) fn take_slot_log(&mut self) -> Option<Vec<R::Key>> {
-        let log = &mut self.slot_log;
-        let active = std::mem::take(&mut log.active);
-        (active && !log.dropped).then(|| log.keys.drain().collect::<Vec<R::Key>>())
+    /// The glyphs of the source in use that have a place, in no order.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn placed_keys(&self) -> Vec<R::Key> {
+        self.sources[self.source]
+            .glyphs
+            .iter()
+            .filter(|(_, glyph)| glyph.place.is_some())
+            .map(|(key, _)| *key)
+            .collect()
     }
 
-    /// Marks every key of `keys` used this frame, as drawing them does, so no
-    /// later allocation this frame evicts them. `false` when one of them is no
-    /// longer placed: nothing recorded against it can be drawn.
-    pub(crate) fn retain(&mut self, keys: &[R::Key]) -> bool {
-        keys.iter().all(|key| {
-            let Some(&idx) = self.arena.entries.get(key) else {
-                return false;
-            };
-            let _ = self.touch_node(idx);
-            true
-        })
+    /// The generation of the tile `key` lies on.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn generation_of(&self, key: R::Key) -> Option<Generation> {
+        let glyph = self.sources[self.source].glyphs.get(&key)?;
+        self.pages[glyph.slot.kind.page() as usize].generation(glyph.place?.tile)
     }
 
-    /// How many glyphs the atlas holds, both pages, empty glyphs included.
+    /// Whether the current frame read the tile `key` lies on, which holds it
+    /// where it is.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn is_pinned_this_frame(&self, key: R::Key) -> bool {
+        self.sources[self.source]
+            .glyphs
+            .get(&key)
+            .and_then(|glyph| {
+                let tile = glyph.place?.tile;
+                Some(
+                    self.pages[glyph.slot.kind.page() as usize]
+                        .was_read(tile, self.reads.now().frame),
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    /// How many glyphs the atlas holds of the source in use, those without
+    /// ink included.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn len(&self) -> usize {
-        self.arena.entries.len()
+        self.sources[self.source].glyphs.len()
     }
 
+    /// Closes the frame and moves to the next draw, as a painter frame that
+    /// advances the ledger's tick does.
     #[cfg(all(test, feature = "testing"))]
-    fn eviction_probes_last_miss(&self) -> usize {
-        self.last_eviction_probes
+    pub(crate) fn next_draw(&mut self) {
+        self.end_frame();
+        let next = self.reads.now().draw.next();
+        MemoryHolder::begin_draw(self, next);
     }
 }
 
-/// The page a glyph of the given kind lives on, as a borrow disjoint from
-/// the atlas' device/queue/rasterizer handles.
-fn page_mut<'a>(mask: &'a mut Page, color: &'a mut Page, color_page: bool) -> &'a mut Page {
-    if color_page { color } else { mask }
+/// What the glyph pipelines read an atlas through: its two pages, their
+/// sampler and the coverage table, in the bind group of a run of glyphs in
+/// colours.
+#[derive(Clone)]
+pub(crate) struct GlyphBindings {
+    /// The mask page, then the colour page.
+    pages: [wgpu::TextureView; 2],
+    sampler: wgpu::Sampler,
+    coverage: wgpu::TextureView,
+    group: wgpu::BindGroup,
 }
 
-fn create_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    mask: &Page,
-    color: &Page,
-    sampler: &wgpu::Sampler,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Glyph Atlas Bind Group"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&mask.view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&color.view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    })
-}
-
-/// The atlas over rasterizers other than the default: a scripted fake that
-/// shows what the atlas does with each answer, and the Parley path's
-/// `FontRasterizer`.
-#[cfg(all(test, feature = "testing"))]
-mod rasterizer_tests {
-    use std::sync::Arc;
-
-    use flui_painting::glyphs::{FaceKey, FontRasterizer, GlyphKey, SubpixelBin};
-    use flui_painting::{glyphs::GlyphContent, glyphs::GlyphImage, glyphs::GlyphRasterizer};
-
-    use super::{GlyphAtlas, GlyphSlotKind};
-
-    fn atlas<R: GlyphRasterizer>(rasterizer: R) -> GlyphAtlas<R> {
-        let (device, queue) = crate::tests::support::test_device_and_queue("Glyph Atlas Test");
-        atlas_on(device, queue, rasterizer)
-    }
-
-    fn atlas_on<R: GlyphRasterizer>(
-        device: Arc<wgpu::Device>,
-        queue: Arc<wgpu::Queue>,
-        rasterizer: R,
-    ) -> GlyphAtlas<R> {
-        let pipelines = crate::pipelines::set::PipelineSet::new(
-            crate::pipelines::PipelineDevice::uncached(&device),
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
-        GlyphAtlas::new(
-            device,
-            queue,
-            &pipelines.glyph_atlas_bind_group_layout,
-            rasterizer,
-        )
-    }
-
-    const FACE: FaceKey = FaceKey {
-        blob_id: 1,
-        index: 0,
-    };
-
-    fn font_rasterizer() -> FontRasterizer {
-        let mut rasterizer = FontRasterizer::new();
-        rasterizer
-            .fonts_mut()
-            .register_face(FACE, Arc::new(flui_painting::fonts::ROBOTO_REGULAR))
-            .expect("Roboto is a face");
-        rasterizer
-    }
-
-    fn key(glyph_id: u16, size: f32) -> GlyphKey {
-        GlyphKey::new(FACE, glyph_id, size, SubpixelBin::Zero)
-    }
-
-    #[test]
-    fn rasterized_glyphs_land_and_equal_keys_share_a_slot() {
-        let mut atlas = atlas(font_rasterizer());
-        let first: Vec<_> = (1..=200)
-            .map(|gid| atlas.slot(key(gid, 18.0)).expect("placed"))
-            .collect();
-        let held = atlas.len();
-        for (gid, before) in (1..=200).zip(&first) {
-            let again = atlas.slot(key(gid, 18.0)).expect("placed");
-            assert_eq!(again.texel, before.texel, "glyph {gid}");
-            assert_eq!(again.size, before.size, "glyph {gid}");
-        }
-        assert_eq!(atlas.len(), held, "the second pass hits the cache");
-        assert!(
-            first.iter().all(|slot| slot.kind == GlyphSlotKind::Mask),
-            "Roboto is masks"
-        );
-        assert!(
-            first.iter().filter(|slot| !slot.is_empty()).count() > 100,
-            "most glyphs have ink"
-        );
-    }
-
-    #[test]
-    fn resetting_drops_every_glyph_and_the_next_one_places_again() {
-        let mut atlas = atlas(font_rasterizer());
-        let before = atlas.slot(key(40, 18.0)).expect("placed");
-        assert!(atlas.len() > 0);
-
-        atlas.reset();
-
-        assert_eq!(atlas.len(), 0, "no glyph survives the reset");
-        let after = atlas.slot(key(40, 18.0)).expect("placed again");
-        assert_eq!(after.size, before.size, "the rasterizer kept its face");
-        assert_eq!(atlas.len(), 1);
-    }
-
-    /// A log names each placed glyph once. A glyph that misses because its
-    /// page is full, which room freed later could place, leaves no log, so
-    /// what was drawn without it is not kept to replay; one that misses the
-    /// same way every frame (the rasterizer has no bitmap for it, or it is
-    /// wider than the device allows) leaves the log as it is.
-    #[test]
-    fn a_glyph_the_atlas_cannot_place_leaves_no_slot_log() {
-        /// Key 0 is wider than the device, key 1 has no bitmap, keys from
-        /// 10 on are `big` texels square, the others one texel.
-        struct Sized {
-            wide: u32,
-            big: u32,
-        }
-        impl GlyphRasterizer for Sized {
-            type Key = u32;
-
-            fn rasterize(&mut self, key: u32) -> Option<GlyphImage> {
-                let [width, height] = match key {
-                    0 => [self.wide, 1],
-                    1 => return None,
-                    10.. => [self.big, self.big],
-                    _ => [1, 1],
-                };
-                Some(
-                    GlyphImage::try_new(
-                        0,
-                        1,
-                        width,
-                        height,
-                        GlyphContent::Mask,
-                        vec![255; (width * height) as usize],
-                    )
-                    .expect("a mask bitmap has valid bytes"),
-                )
-            }
-        }
-        // A small device limit, so a page fills at a few glyphs.
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            apply_limit_buckets: false,
-            ..Default::default()
-        }))
-        .expect("GPU adapter for the glyph atlas");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 512,
-                ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .expect("a device of a 512-texel limit");
-        let mut atlas = atlas_on(
-            Arc::new(device),
-            Arc::new(queue),
-            Sized {
-                wide: 513,
-                big: 200,
-            },
-        );
-
-        atlas.log_slots();
-        atlas.slot(2).expect("a one-texel glyph is placed");
-        atlas.slot(2).expect("a one-texel glyph is placed");
-        atlas.slot(3).expect("a one-texel glyph is placed");
-        let mut keys = atlas.take_slot_log().expect("every glyph was placed");
-        keys.sort_unstable();
-        assert_eq!(keys, [2, 3], "each placed glyph once");
-
-        for (row, key) in [("wider than the device", 0), ("no bitmap", 1)] {
-            atlas.log_slots();
-            atlas.slot(2).expect("a one-texel glyph is placed");
-            assert!(atlas.slot(key).is_none(), "{row}: precondition: not placed");
-            assert_eq!(
-                atlas.take_slot_log(),
-                Some(vec![2]),
-                "{row}: a miss that repeats every frame keeps the log"
-            );
-        }
-
-        atlas.log_slots();
-        let full = (10..30).find(|&key| atlas.slot(key).is_none());
-        assert!(full.is_some(), "precondition: big glyphs fill the page");
-        assert_eq!(atlas.take_slot_log(), None, "a full page leaves no log");
-        assert_eq!(atlas.take_slot_log(), None, "the log ended");
-    }
-
-    // The public painter always owns FontRasterizer. This private seam models
-    // failed replay after the atlas has already admitted a valid bitmap.
-    #[derive(Clone, Copy, Default)]
-    enum ReplayChange {
-        #[default]
-        None,
-        Size,
-        Content,
-    }
-
-    #[derive(Default)]
-    struct ReplayRasterizer {
-        calls: [usize; 3],
-        missing: bool,
-        change: ReplayChange,
-    }
-
-    impl GlyphRasterizer for ReplayRasterizer {
-        type Key = usize;
-
-        fn rasterize(&mut self, key: usize) -> Option<GlyphImage> {
-            self.calls[key] += 1;
-            if self.missing && key == 0 && self.calls[key] == 2 {
-                return None;
-            }
-            let change = if key == 1 && self.calls[key] == 2 {
-                self.change
-            } else {
-                ReplayChange::None
-            };
-            let (width, content) = match change {
-                ReplayChange::None => (32, GlyphContent::Mask),
-                ReplayChange::Size => (33, GlyphContent::Mask),
-                ReplayChange::Content => (32, GlyphContent::Color),
-            };
-            Some(
-                GlyphImage::try_new(
-                    0,
-                    32,
-                    width,
-                    32,
-                    content,
-                    vec![255; (width * 32 * content.bytes_per_texel()) as usize],
-                )
-                .expect("scripted bitmap has valid bytes"),
-            )
-        }
-    }
-
-    fn replay_recovery(missing: bool, change: ReplayChange) {
-        let mut atlas = atlas(ReplayRasterizer {
-            missing,
-            change,
-            ..Default::default()
+impl GlyphBindings {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        pages: [wgpu::TextureView; 2],
+        sampler: wgpu::Sampler,
+        coverage: wgpu::TextureView,
+    ) -> Self {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Glyph Atlas Bind Group"),
+            layout,
+            entries: &Self::entries(&pages, &sampler, &coverage),
         });
-        let before = [
-            atlas.slot(0).expect("initial missing candidate"),
-            atlas.slot(1).expect("initial mismatch candidate"),
-            atlas.slot(2).expect("healthy glyph"),
-        ];
-        assert!(atlas.mask.grow(
-            &mut atlas.arena,
-            atlas.frame,
-            &atlas.device,
-            &atlas.queue,
-            &mut atlas.rasterizer,
-        ));
-
-        let changed = !matches!(change, ReplayChange::None);
-        for (key, failed) in [(0, missing), (1, changed), (2, false)] {
-            let recovered = atlas.slot(key).expect("next use retries failed replay");
-            assert_eq!(recovered.size, before[key].size);
-            assert_eq!(
-                atlas.rasterizer.calls[key],
-                if failed { 3 } else { 2 },
-                "failed replay must not remain a cache hit for key {key}"
-            );
-            if failed {
-                // Every initial slot was used this frame. Its recorded quad
-                // must never sample a different glyph admitted after the grow.
-                for old in before {
-                    assert!(
-                        recovered.texel[0] + recovered.size[0] <= old.texel[0]
-                            || old.texel[0] + old.size[0] <= recovered.texel[0]
-                            || recovered.texel[1] + recovered.size[1] <= old.texel[1]
-                            || old.texel[1] + old.size[1] <= recovered.texel[1],
-                        "retry reused a recorded glyph region"
-                    );
-                }
-            } else {
-                assert_eq!(recovered.texel, before[key].texel);
-            }
-        }
-        atlas.end_frame();
-        for key in 0..3 {
-            let calls = atlas.rasterizer.calls[key];
-            assert!(
-                atlas.slot(key).is_some(),
-                "recovery survives frame retirement"
-            );
-            assert_eq!(atlas.rasterizer.calls[key], calls);
+        Self {
+            pages,
+            sampler,
+            coverage,
+            group,
         }
     }
 
-    fn missing_replay_retries() {
-        replay_recovery(true, ReplayChange::None);
+    /// These over other `pages`.
+    fn over(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        pages: [wgpu::TextureView; 2],
+    ) -> Self {
+        let (sampler, coverage) = (self.sampler.clone(), self.coverage.clone());
+        Self::new(device, layout, pages, sampler, coverage)
     }
 
-    fn resized_replay_retries() {
-        replay_recovery(false, ReplayChange::Size);
+    fn entries<'a>(
+        [mask, color]: &'a [wgpu::TextureView; 2],
+        sampler: &'a wgpu::Sampler,
+        coverage: &'a wgpu::TextureView,
+    ) -> [wgpu::BindGroupEntry<'a>; 4] {
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        [
+            entry(0, wgpu::BindingResource::TextureView(mask)),
+            entry(1, wgpu::BindingResource::TextureView(color)),
+            entry(2, wgpu::BindingResource::Sampler(sampler)),
+            entry(3, wgpu::BindingResource::TextureView(coverage)),
+        ]
     }
 
-    fn recolored_replay_retries() {
-        replay_recovery(false, ReplayChange::Content);
+    /// The bind group of a run of glyphs in colours.
+    pub(crate) fn group(&self) -> &wgpu::BindGroup {
+        &self.group
     }
 
-    fn missing_and_resized_replay_retry() {
-        replay_recovery(true, ReplayChange::Size);
+    /// The bind group, of `layout`, of a run of glyphs in gradients whose
+    /// stops are read through `stops` (ADR-0509).
+    pub(crate) fn with_stops(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        stops: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        let [mask, color, sampler, coverage] =
+            Self::entries(&self.pages, &self.sampler, &self.coverage);
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Glyph Atlas And Gradient Stops Bind Group"),
+            layout,
+            entries: &[
+                mask,
+                color,
+                sampler,
+                coverage,
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(stops),
+                },
+            ],
+        })
+    }
+}
+
+impl<R: GlyphRasterizer> MemoryHolder for GlyphAtlas<R> {
+    /// The pages at the size of their records: a shrink the order decides is
+    /// done before the painter's call that ran the order returns.
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let kind = MemoryHolderKind::Glyphs;
+        report.held(kind, MemoryClass::Cache, self.page_bytes());
+        report.dropped(kind, &mut self.dropped);
     }
 
-    fn missing_and_recolored_replay_retry() {
-        replay_recovery(true, ReplayChange::Content);
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.reads.begin_draw(now);
     }
 
-    fn oversized_admission(extent: [u32; 2]) {
-        struct OversizedRasterizer {
-            extent: [u32; 2],
-            calls: [usize; 2],
+    /// The age of what would have to go for a page to get smaller.
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Cache {
+            return None;
         }
-        impl GlyphRasterizer for OversizedRasterizer {
-            type Key = usize;
-
-            fn rasterize(&mut self, key: usize) -> Option<GlyphImage> {
-                self.calls[key] += 1;
-                let [width, height] = if key == 0 && self.calls[key] == 1 {
-                    self.extent
-                } else {
-                    [1, 1]
-                };
-                Some(
-                    GlyphImage::try_new(
-                        0,
-                        1,
-                        width,
-                        height,
-                        GlyphContent::Mask,
-                        vec![255; (width * height) as usize],
-                    )
-                    .expect("device-oversized bitmap has valid CPU bytes"),
-                )
-            }
-        }
-        // Keep the device limit small so the source-negative control cannot
-        // allocate large textures while demonstrating unnecessary growth.
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            apply_limit_buckets: false,
-            ..Default::default()
-        }))
-        .expect("GPU adapter for atlas admission");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 512,
-                ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .expect("bounded atlas admission device");
-        let mut atlas = atlas_on(
-            Arc::new(device),
-            Arc::new(queue),
-            OversizedRasterizer {
-                extent,
-                calls: [0; 2],
-            },
-        );
-        let healthy = atlas.slot(1).expect("healthy glyph before rejection");
-        assert!(
-            atlas.slot(0).is_none(),
-            "oversized bitmap must not be admitted"
-        );
-        assert_eq!(
-            atlas.rasterizer.calls[1], 1,
-            "device-oversized admission must not grow the page and replay healthy glyphs"
-        );
-        assert_eq!(
-            atlas
-                .slot(1)
-                .expect("healthy cache survives rejection")
-                .texel,
-            healthy.texel
-        );
-        assert_eq!(
-            atlas.slot(0).expect("next valid bitmap retries").size,
-            [1, 1]
-        );
-        atlas.end_frame();
-        assert!(atlas.slot(0).is_some(), "retry survives frame retirement");
+        self.pages
+            .iter()
+            .filter_map(|page| page.release_age(self.reads.now().frame))
+            .min()
+            .filter(|age| *age < now)
     }
 
-    fn oversized_width_retries_without_growth() {
-        oversized_admission([513, 1]);
-    }
-
-    fn oversized_height_retries_without_growth() {
-        oversized_admission([1, 513]);
-    }
-
-    #[test]
-    fn failed_glyph_replay_retries_without_reusing_recorded_regions() {
-        let mut failed = Vec::new();
-        for (name, case) in [
-            ("missing bitmap", missing_replay_retries as fn()),
-            ("changed dimensions", resized_replay_retries as fn()),
-            ("changed content", recolored_replay_retries as fn()),
-            (
-                "missing and resized",
-                missing_and_resized_replay_retry as fn(),
-            ),
-            (
-                "missing and recolored",
-                missing_and_recolored_replay_retry as fn(),
-            ),
-            (
-                "device-oversized width",
-                oversized_width_retries_without_growth as fn(),
-            ),
-            (
-                "device-oversized height",
-                oversized_height_retries_without_growth as fn(),
-            ),
-        ] {
-            if std::panic::catch_unwind(case).is_err() {
-                failed.push(name);
-            }
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+        let mut evicted = Evicted::default();
+        if class != MemoryClass::Cache {
+            return evicted;
         }
-        assert!(
-            failed.is_empty(),
-            "glyph replay recovery failed: {failed:?}"
-        );
-    }
-
-    #[test]
-    fn generational_lru_evicts_oldest_frame_first_and_keeps_recent_frames_cached() {
-        struct CountedTile {
-            calls: [usize; 16],
-        }
-        impl GlyphRasterizer for CountedTile {
-            type Key = usize;
-
-            fn rasterize(&mut self, key: usize) -> Option<GlyphImage> {
-                self.calls[key] += 1;
-                GlyphImage::try_new(0, 160, 160, 160, GlyphContent::Mask, vec![200; 160 * 160]).ok()
-            }
-        }
-
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            apply_limit_buckets: false,
-            ..Default::default()
-        }))
-        .expect("GPU adapter for LRU test");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 512,
-                ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .expect("bounded 512-texel device");
-
-        let mut atlas = atlas_on(
-            Arc::new(device),
-            Arc::new(queue),
-            CountedTile { calls: [0; 16] },
-        );
-        let _ = atlas.take_slots_lost();
-
-        // Place one glyph per frame until the 512x512 page overflows and triggers
-        // its first generational LRU eviction.
-        let mut overflow_key = None;
-        for key in 0..16 {
-            assert!(atlas.slot(key).is_some(), "slot {key} placed");
-            if atlas.take_slots_lost() {
-                overflow_key = Some(key);
+        for kind in PageKind::ALL {
+            if evicted.bytes >= need {
                 break;
             }
-            atlas.end_frame();
-        }
-        let k = overflow_key.expect("512x512 page overflows within 16 tiles");
-        assert!(
-            k >= 4,
-            "page holds multiple shelves before overflow (got {k})"
-        );
-        // Generational LRU evicts oldest frames first until a bucket shelf clears,
-        // keeping the newer multi-frame shelf cached instead of wiping every prior frame.
-        let survived = atlas.len() - 1;
-        assert!(
-            survived >= 2,
-            "generational LRU must keep recent multi-frame glyphs cached, got {survived}"
-        );
-
-        // The most recent `survived` prior frames (`(k - survived)..k`) must remain cache hits (`calls == 1`),
-        // whereas frame 0 (`key 0`) was evicted first and re-rasterizes (`calls == 2`).
-        for recent in (k - survived)..k {
-            assert!(atlas.slot(recent).is_some());
-            assert_eq!(
-                atlas.rasterizer.calls[recent], 1,
-                "recent multi-frame glyph {recent} stayed cached across LRU eviction"
+            evicted.bytes += self.pages[kind as usize].shrink(
+                before,
+                need - evicted.bytes,
+                self.reads.now().frame,
+                &self.generations,
+                &mut self.gone,
             );
+            self.forget_gone(kind);
         }
-        atlas.end_frame();
-        assert!(atlas.slot(0).is_some());
-        assert_eq!(
-            atlas.rasterizer.calls[0], 2,
-            "evicted oldest frame-0 glyph re-rasterizes on next request"
-        );
+        evicted
     }
 
-    #[test]
-    fn packed_slots_carry_a_zeroed_one_texel_gutter() {
-        let mut atlas = atlas(font_rasterizer());
-        let slot = atlas.slot(key(36, 24.0)).expect("glyph placed");
-        assert!(!slot.is_empty());
-        assert_eq!(slot.pad, 1, "ordinary glyph reserves a 1-texel gutter");
-        assert!(slot.texel[0] >= 1 && slot.texel[1] >= 1);
-
-        let stride = atlas.mask.size as usize;
-        let x0 = (slot.texel[0] - 1) as usize;
-        let y0 = (slot.texel[1] - 1) as usize;
-        let x1 = (slot.texel[0] + slot.size[0]) as usize;
-        let y1 = (slot.texel[1] + slot.size[1]) as usize;
-        for x in x0..=x1 {
-            assert_eq!(atlas.mask.shadow[y0 * stride + x], 0, "top gutter zeroed");
-            assert_eq!(
-                atlas.mask.shadow[y1 * stride + x],
-                0,
-                "bottom gutter zeroed"
-            );
-        }
-        for y in y0..=y1 {
-            assert_eq!(atlas.mask.shadow[y * stride + x0], 0, "left gutter zeroed");
-            assert_eq!(atlas.mask.shadow[y * stride + x1], 0, "right gutter zeroed");
+    /// Two windows that draw in turn over the budget would otherwise throw
+    /// out each other's text on every draw.
+    fn spares(&self, class: MemoryClass) -> u64 {
+        if class == MemoryClass::Cache {
+            IDLE_EVICTION_DRAWS
+        } else {
+            0
         }
     }
 
-    #[test]
-    fn overflow_lru_eviction_updates_recency_on_retain_and_hits_in_constant_steps() {
-        #[derive(Clone, Debug)]
-        struct CountedTile {
-            calls: [u32; 32],
-        }
-
-        impl GlyphRasterizer for CountedTile {
-            type Key = usize;
-
-            fn rasterize(&mut self, key: usize) -> Option<GlyphImage> {
-                self.calls[key] += 1;
-                GlyphImage::try_new(0, 110, 260, 110, GlyphContent::Mask, vec![255; 260 * 110]).ok()
-            }
-        }
-
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            apply_limit_buckets: false,
-            ..Default::default()
-        }))
-        .expect("GPU adapter for LRU test");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 512,
-                ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .expect("bounded 512-texel device");
-        let mut atlas = atlas_on(
-            Arc::new(device),
-            Arc::new(queue),
-            CountedTile { calls: [0; 32] },
-        );
-        // Place glyphs 0, 1, 2, 3 on frames 0, 1, 2, 3 (fits 4 single-tile shelves of 262x112 on 512x512).
-        for key in 0..4 {
-            assert!(atlas.slot(key).is_some());
-            atlas.end_frame();
-        }
-        // Frame 4: touch glyph 0 via `slot` and glyph 1 via `retain`, leaving glyph 2 as the oldest!
-        assert!(atlas.slot(0).is_some());
-        assert!(atlas.retain(&[1]));
-        atlas.end_frame();
-
-        // Frame 5: placing glyph 4 overflows 512x512 and must evict glyph 2 first, keeping 0, 1, 3.
-        assert!(atlas.slot(4).is_some());
-        assert_eq!(
-            atlas.eviction_probes_last_miss(),
-            1,
-            "intrusive LRU must inspect only the 1 evicted head node, not scan all cached glyphs"
-        );
-        assert!(atlas.slot(0).is_some());
-        assert!(atlas.slot(1).is_some());
-        assert!(atlas.slot(3).is_some());
-        assert_eq!(
-            atlas.rasterizer.calls[0], 1,
-            "touched glyph 0 stayed cached"
-        );
-        assert_eq!(
-            atlas.rasterizer.calls[1], 1,
-            "retained glyph 1 stayed cached"
-        );
-        assert_eq!(atlas.rasterizer.calls[3], 1, "newer glyph 3 stayed cached");
-        atlas.end_frame();
-        assert!(atlas.slot(2).is_some());
-        assert_eq!(
-            atlas.rasterizer.calls[2], 2,
-            "oldest untouched glyph 2 was evicted first"
-        );
-    }
-
-    #[test]
-    fn dirty_rects_keep_distant_glyphs_separate_and_coalesce_neighbors() {
-        let mut dirty = super::DirtyRects::default();
-        dirty.insert([0, 0, 24, 24]);
-        dirty.insert([24, 0, 48, 24]);
-        assert_eq!(dirty.rects.as_slice(), &[[0, 0, 48, 24]]);
-
-        dirty.insert([4000, 4000, 4024, 4024]);
-        assert_eq!(dirty.rects.len(), 2);
-        let uploaded_texels: u64 = dirty
-            .rects
-            .iter()
-            .map(|&r| super::DirtyRects::rect_area(r))
-            .sum();
-        assert_eq!(uploaded_texels, 48 * 24 + 24 * 24);
-    }
-
-    #[test]
-    fn dirty_rects_stay_bounded_at_max_rects() {
-        let mut dirty = super::DirtyRects::default();
-        for i in 0..16u32 {
-            let o = i * 256;
-            dirty.insert([o, o, o + 16, o + 16]);
-        }
-        assert_eq!(dirty.rects.len(), super::DirtyRects::MAX_RECTS);
-        for i in 0..16u32 {
-            let o = i * 256;
-            assert!(
-                dirty
-                    .rects
-                    .iter()
-                    .any(|&r| r[0] <= o && r[1] <= o && r[2] >= o + 16 && r[3] >= o + 16),
-                "rect {i} must remain covered after bounded merge"
-            );
-        }
+    fn max_age(&self, class: MemoryClass) -> Option<u64> {
+        (class == MemoryClass::Cache).then_some(UNREAD_DRAWS)
     }
 }
+
+#[cfg(all(test, feature = "testing"))]
+mod tests;
 
 // The atlas moves to the raster thread and is used there alone (ADR-0091 §4).
 static_assertions::assert_impl_all!(TextAtlas: Send);

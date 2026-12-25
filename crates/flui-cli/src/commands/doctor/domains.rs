@@ -621,24 +621,8 @@ pub(super) struct Https {
 
 impl Https {
     pub(super) fn new() -> Self {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .unversioned_rustls_crypto_provider(std::sync::Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .build();
-        let config = ureq::Agent::config_builder()
-            .tls_config(tls)
-            .https_only(true)
-            // A redirect is answered as it is: neither platform follows one.
-            .max_redirects(0)
-            // A status is the check's to read, not a failure of the fetch.
-            .http_status_as_error(false)
-            .timeout_global(Some(FETCH_TIMEOUT))
-            .build();
         Self {
-            agent: config.new_agent(),
+            agent: crate::https::agent(FETCH_TIMEOUT),
         }
     }
 }

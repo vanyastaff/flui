@@ -227,7 +227,7 @@ fn assert_button_announcement(button: CupertinoButton, expected: Announced) {
     );
     let node = t.read(&find::text("Tap"));
     let tree = t.snapshot();
-    let shown = outline(&tree.roots);
+    let shown = outline(&tree.nodes);
 
     assert_eq!(node.role, Role::Button, "{shown}");
     assert_eq!(
@@ -243,7 +243,7 @@ fn assert_button_announcement(button: CupertinoButton, expected: Announced) {
         "the node offers the click and the context menu its callbacks give. Tree was:\n{shown}"
     );
     assert!(
-        children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+        children_of(&tree, node.id).is_some_and(|below| below.is_empty()),
         "the child paragraph's label must merge into the button's own node, not form a \
          separate child node. Tree was:\n{shown}"
     );
@@ -410,7 +410,7 @@ pub fn the_activation_key_presses_a_focused_button_and_a_disabled_one_takes_no_f
 /// The press fade follows a held contact: it rests at the pressed opacity while the pointer is
 /// down, past the fade-out time, and returns to full opacity after the release, which calls the
 /// handler once. A press that moves past the slop, or that the platform cancels, fades back
-/// without calling it. Each contact is held across steps through the window's input lease: a
+/// without calling it. Each contact is held across steps through the window's driver lease: a
 /// sequence put together by hand leaves it down, and a later one with the same pointer lifts,
 /// moves or cancels it.
 pub fn the_press_fade_follows_the_held_contact_and_a_cancelled_press_restores_it() {

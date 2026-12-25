@@ -14,6 +14,8 @@ use flui_foundation::geometry::Size;
 use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderOpacity, RenderRepaintBoundary,
 };
+use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::PipelineOwner,
@@ -33,9 +35,9 @@ fn spec(n: usize) -> TreeNode {
         // NESTED layer rather than one flat picture. Without it a graft that
         // reparented everything onto the boundary's root would produce an
         // identical fingerprint and the equivalence test would have no teeth.
-        let content =
-            box_node(RenderOpacity::new(0.5)).child(box_node(RenderColoredBox::red(10.0, 10.0)));
-        let mut boundary = box_node(RenderRepaintBoundary::new()).child(content);
+        let content = box_node(Mounted::new(RenderOpacity::new(0.5)))
+            .child(box_node(RenderColoredBox::red(10.0, 10.0)));
+        let mut boundary = box_node(Mounted::new(RenderRepaintBoundary)).child(content);
         if i == 0 {
             boundary = boundary.label("first");
         }
@@ -134,10 +136,8 @@ pub(crate) fn a_retained_frame_matches_what_a_full_repaint_produces() {
 
 /// Reuse actually happens: a clean boundary's content is not repainted.
 ///
-/// The oracle is a leaf that counts its own `paint` calls. `RenderRepaintBoundary`
-/// has a `paint_count` field that looks made for this, but nothing in the
-/// pipeline ever calls `increment_paint_count` — it is a dead diagnostic, and a
-/// test reading it would always see zero.
+/// The oracle is a leaf that counts its own `paint` calls: the boundary itself does not
+/// count what the pipeline paints.
 pub(crate) fn the_content_of_a_clean_boundary_is_not_repainted() {
     use flui_foundation::Leaf;
     use flui_rendering::{
@@ -190,12 +190,12 @@ pub(crate) fn the_content_of_a_clean_boundary_is_not_repainted() {
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("dirty")
                     .child(box_node(CountingLeaf(Arc::clone(&dirty_paints)))),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .child(box_node(CountingLeaf(Arc::clone(&clean_paints)))),
             ),
     );
@@ -244,14 +244,10 @@ pub(crate) fn the_content_of_a_clean_boundary_is_not_repainted() {
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
 
 /// A leaf that records how many times it was painted.
-///
-/// `RenderRepaintBoundary::paint_count` looks made for this, but nothing in
-/// the pipeline calls `increment_paint_count` — it is a dead diagnostic, and a
-/// test reading it always sees zero.
 #[derive(Debug)]
 struct PaintCounter(Arc<AtomicUsize>);
 
@@ -294,51 +290,6 @@ impl flui_rendering::traits::RenderBox for PaintCounter {
     }
 }
 
-/// A leaf whose paint panics while armed: a paint pass that reaches it fails.
-#[derive(Debug)]
-struct PoisonOnDemand(Arc<AtomicBool>);
-
-impl flui_foundation::inspect::Inspect for PoisonOnDemand {
-    fn kind(&self) -> &'static str {
-        "PoisonOnDemand"
-    }
-
-    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
-}
-
-impl flui_rendering::traits::RenderBox for PoisonOnDemand {
-    type Arity = flui_foundation::Leaf;
-    type ParentData = flui_rendering::parent_data::BoxParentData;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut flui_rendering::context::BoxLayoutContext<
-            '_,
-            flui_foundation::Leaf,
-            flui_rendering::parent_data::BoxParentData,
-        >,
-    ) -> flui_rendering::RenderResult<Size> {
-        Ok(ctx.constrain(Size::new(10.0, 10.0)))
-    }
-
-    fn paint(&self, _ctx: &mut flui_rendering::context::PaintContext<'_, flui_foundation::Leaf>) {
-        assert!(
-            !self.0.load(Ordering::Relaxed),
-            "PoisonOnDemand: armed, poisoning this paint pass on purpose",
-        );
-    }
-
-    fn hit_test(
-        &self,
-        _ctx: &mut flui_rendering::context::BoxHitTestContext<
-            '_,
-            flui_foundation::Leaf,
-            flui_rendering::parent_data::BoxParentData,
-        >,
-    ) -> bool {
-        false
-    }
-}
 /// Root row → [boundary → opacity → counting leaf, boundary → counting leaf].
 ///
 /// The opacity sits INSIDE a repaint boundary rather than being one: that is
@@ -363,14 +314,14 @@ fn mount_opacity_under_boundary(
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).child(
-                    box_node(RenderOpacity::new(opacity))
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
+                    box_node(Mounted::new(RenderOpacity::new(opacity)))
                         .label("opacity")
                         .child(box_node(PaintCounter(Arc::clone(&painted)))),
                 ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("sibling")
                     .child(box_node(RenderColoredBox::red(10.0, 10.0))),
             ),
@@ -385,7 +336,9 @@ fn mount_opacity_under_boundary(
 /// Applies a new opacity through the same seam a widget rebuild uses:
 /// the setter reports an impact, the owner applies it.
 fn set_opacity(owner: &mut PipelineOwner, id: flui_foundation::RenderId, value: f64) {
-    update_render_object::<RenderOpacity>(owner, id, |o| o.set_opacity(value));
+    update_render_object::<Mounted<RenderOpacity>>(owner, id, |o| {
+        o.update(&mut RenderOpacity::new(value))
+    });
 }
 
 /// An alpha change updates the emitted layer without repainting the subtree.
@@ -426,39 +379,35 @@ pub(crate) fn an_alpha_change_updates_the_layer_without_repainting_the_subtree()
     );
 }
 
-/// A real repaint queued alongside an update is not downgraded by a failed pass.
+/// A real repaint queued alongside an update is not downgraded by a pass that unwinds.
 ///
 /// A boundary can be queued for BOTH: some node's layer property moved, and
 /// something it paints changed. The walk clears `needs_paint` as it goes, so
-/// after a poisoned pass the retry sees a boundary that no longer needs paint
-/// while both queue entries survive — and would reclassify it as update-only,
-/// graft the pre-error capture, and patch just the effect layer. The content
-/// change that required the repaint would stay stale.
+/// after a pass that unwound the retry sees a boundary that no longer needs
+/// paint while both queue entries survive, and would reclassify it as
+/// update-only, graft the pre-error capture, and patch just the effect layer.
+/// The content change that required the repaint would stay stale.
 ///
 /// Note this is a regression the update path can introduce and the paint path
 /// alone cannot: without an update queued, the still-queued boundary is in
 /// `dirty_set` and refuses the graft outright.
-pub(crate) fn a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update() {
-    let armed = Arc::new(AtomicBool::new(false));
+pub(crate) fn a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update() {
     let painted = Arc::new(AtomicUsize::new(0));
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root_id, registry) = tree::mount(
         &mut owner,
-        box_node(RenderFlex::row())
-            .child(
-                box_node(RenderRepaintBoundary::new()).child(
-                    box_node(RenderOpacity::new(0.5))
-                        .label("opacity")
-                        .child(box_node(PaintCounter(Arc::clone(&painted))).label("content")),
-                ),
-            )
-            .child(box_node(PoisonOnDemand(Arc::clone(&armed))).label("poison")),
+        box_node(RenderFlex::row()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
+                    .label("opacity")
+                    .child(box_node(PaintCounter(Arc::clone(&painted))).label("content")),
+            ),
+        ),
     );
     owner.set_root_id(Some(root_id));
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
     let opacity_id = registry.get("opacity").expect("opacity is labelled");
     let content = registry.get("content").expect("content is labelled");
-    let poison = registry.get("poison").expect("poison is labelled");
 
     let mut scene = SceneHost::new();
     let result = scene.run_frame(&mut owner);
@@ -467,22 +416,15 @@ pub(crate) fn a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update() {
     // Both reasons at once: a layer property moved AND painted content changed.
     set_opacity(&mut owner, opacity_id, 0.25);
     owner.mark_needs_paint(content);
-    // The poisoning leaf paints in the frame node, which a boundary repainted alone does not
-    // reach: it is queued too, so the pass reaches it after the boundary.
-    owner.mark_needs_paint(poison);
-    armed.store(true, Ordering::Relaxed);
-    let result = scene.run_frame(&mut owner);
-    assert!(
-        result.is_err(),
-        "precondition: the armed leaf poisons this pass"
+    flui_rendering::testing::unwind::unwinds_under(
+        flui_rendering::testing::unwind::PATCH_STAGED,
+        || scene.run_frame(&mut owner),
     );
-    // Counted AFTER the failure, not before it: the poisoned pass repaints the
-    // boundary before reaching the sibling that poisons it, so a count taken
-    // before the failure is already incremented and cannot say anything about
-    // what the retry did.
+    // Counted AFTER the unwind, not before it: the pass that unwound repainted
+    // the boundary, so a count taken before it is already incremented and
+    // cannot say anything about what the retry did.
     let after_error = painted.load(Ordering::Relaxed);
 
-    armed.store(false, Ordering::Relaxed);
     let result = scene.run_frame(&mut owner);
     result.expect("the retry paints cleanly");
     drop(owner);
@@ -519,25 +461,33 @@ fn mount_nested_under_opacity() -> (PipelineOwner, [flui_foundation::RenderId; 5
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).label("g").child(
-                    box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                        50.0, 50.0,
-                    ))))
+                box_node(Mounted::new(RenderRepaintBoundary))
+                    .label("g")
                     .child(
-                        box_node(RenderRepaintBoundary::new()).label("p").child(
-                            box_node(RenderOpacity::new(0.5)).label("opacity").child(
-                                box_node(RenderFlex::column()).label("column").child(
-                                    box_node(RenderRepaintBoundary::new())
-                                        .label("inner")
-                                        .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+                        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                            50.0, 50.0,
+                        ))))
+                        .child(
+                            box_node(Mounted::new(RenderRepaintBoundary))
+                                .label("p")
+                                .child(
+                                    box_node(Mounted::new(RenderOpacity::new(0.5)))
+                                        .label("opacity")
+                                        .child(
+                                            box_node(RenderFlex::column()).label("column").child(
+                                                box_node(Mounted::new(RenderRepaintBoundary))
+                                                    .label("inner")
+                                                    .child(box_node(RenderColoredBox::red(
+                                                        10.0, 10.0,
+                                                    ))),
+                                            ),
+                                        ),
                                 ),
-                            ),
                         ),
                     ),
-                ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("sibling")
                     .child(box_node(RenderColoredBox::red(10.0, 10.0))),
             ),
@@ -594,7 +544,10 @@ pub(crate) fn a_boundary_removed_before_its_patch_applies_retires_every_node_und
             }
             NewBoundary => {
                 let boundary = owner
-                    .insert_child_render_object(column, Box::new(RenderRepaintBoundary::new()))
+                    .insert_child_render_object::<BoxProtocol>(
+                        column,
+                        Box::new(Mounted::new(RenderRepaintBoundary)),
+                    )
                     .expect("the column takes a child");
                 owner
                     .insert_child_render_object(boundary, Box::new(RenderColoredBox::red(5.0, 5.0)))
@@ -796,22 +749,21 @@ pub(crate) fn a_removed_root_takes_its_scene_with_it() {
     assert_eq!(scene.version().len(), 1, "later frames publish nothing new");
 }
 
-/// A pass that dropped the records for a new pixel ratio and then failed
+/// A pass that dropped the records for a new pixel ratio and then unwound
 /// staged nothing, so the scene still holds the frame and the boundaries the
 /// owner keeps no record of. Removing the root retires them at the next
 /// frame, and the frames after it have nothing left to retire.
-pub(crate) fn a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded() {
-    let armed = Arc::new(AtomicBool::new(false));
+pub(crate) fn a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("boundary")
                     .child(box_node(RenderColoredBox::red(10.0, 10.0))),
             )
-            .child(box_node(PoisonOnDemand(Arc::clone(&armed)))),
+            .child(box_node(RenderColoredBox::red(10.0, 10.0))),
     );
     owner.set_root_id(Some(root));
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
@@ -827,13 +779,16 @@ pub(crate) fn a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded() {
     owner.set_device_pixel_ratio(
         flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range"),
     );
-    armed.store(true, Ordering::Relaxed);
-    let (failed, applied) = scene.apply(&mut owner, PipelineOwner::run_frame);
-    assert!(
-        failed.is_err(),
-        "precondition: the armed leaf fails the repaint the new ratio owes"
+    let version = scene.version().id();
+    flui_rendering::testing::unwind::unwinds_under(
+        flui_rendering::testing::unwind::PATCH_STAGED,
+        || scene.apply(&mut owner, PipelineOwner::run_frame),
     );
-    assert!(!applied, "precondition: the failed pass stages nothing");
+    assert_eq!(
+        scene.version().id(),
+        version,
+        "precondition: the pass that unwound stages nothing"
+    );
     assert_eq!(
         owner.scene_frame_node(),
         None,

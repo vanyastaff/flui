@@ -175,7 +175,14 @@ trait depends on `flui-platform` instead.
   and `Win32Window::set_backdrop` answers the same; every write of the
   attribute takes the gate's proof. A refusal of the desktop window manager
   is `ApplyError::Platform`. A Win32 window opens on Mica through the same
-  gate. AppKit draws `System` as `NSVisualEffectView`'s window-background
+  gate. The snapshot's `backdrop` says whether a material is drawn behind
+  the content, whatever drew it (ADR-0469 §1): Win32 reads
+  `DWMWA_SYSTEMBACKDROP_TYPE` back and AppKit reads which view holds FLUI's
+  (`draws_backdrop` in each `backdrop.rs`), the Mica a window opens on, an
+  applied `SetMaterial` and the extensions' `set_backdrop` included, and each
+  path that writes a backdrop publishes the snapshot after its write; the
+  hosts that draw none report `false`, and headless reports the material
+  its policy opened with or its last applied `SetMaterial` drew. AppKit draws `System` as `NSVisualEffectView`'s window-background
   material behind FLUI's view, on the main thread every AppKit window is
   made on. Where the OS draws a material and the host does not yet (UIKit,
   Android from API 31 with cross-window blur on), the capability is
@@ -241,7 +248,8 @@ trait depends on `flui-platform` instead.
   `owner::notices::testing::NoNotices`), and a test that needs a host's real windows is that
   feature's.
 - **Each platform's loop is a module of `owner/` (ADR-0151 §10).**
-  `owner::windows` is the Win32 message loop and its wake deadlines, the
+  `owner::windows` is the Win32 message loop and its wake deadlines
+  (`deadline_wait`, a high-resolution timer), the room in its windows' swap chains (`room`), the
   owner's message-only window (`control`), the thread's COM apartment, FLUI's
   window class with its raw window procedure, and the hidden top-level window
   that hears the system's broadcasts (`broadcast`); `owner::apple` is
@@ -334,8 +342,8 @@ trait depends on `flui-platform` instead.
     announced. No pointer of FLUI's goes into a property of the window, which
     another process may write, and a message, step or read for a window a
     hook does not hold finds nothing. The hooks hear the window's steps
-    (`WindowMessages::step`, a `WindowStep`: its size, minimizing, focus
-    loss, paint, modal size-and-move loop, DPI change and the rectangle it
+    (`WindowMessages::step`, a `WindowStep`: its size, minimizing, keyboard
+    gained and lost, paint, modal size-and-move loop, DPI change and the rectangle it
     asks for applied, setting changes, its close callbacks having run, the
     session's lock and a key the application let through), which the hook
     that handles each announces in hook order where it is complete. The
@@ -514,7 +522,7 @@ trait depends on `flui-platform` instead.
   reaches the input as an opaque
   `SeatWindowText`, so neither the owner nor the input names the text
   feature's platform file. On X11 the input method is a D-Bus daemon,
-  IBus or Fcitx5 (the portal's names in a flatpak), asked in the order
+  IBus or Fcitx5, asked in the order
   `XMODIFIERS`, `GTK_IM_MODULE` and `QT_IM_MODULE` name: every key the loop
   reads goes through the owner's `LoopText` seam, which `text::linux::x11`
   implements and the table hands the input and the loop. A key of a window
@@ -532,7 +540,12 @@ trait depends on `flui-platform` instead.
   current field. The daemon is
   spoken to by a task of the host's executor (`x11::bus`) holding one
   context per window, whose replies and signals reach the loop in the
-  daemon's order through an inbox the doorbell wakes; the field is served
+  daemon's order through an inbox the doorbell wakes. IBus is reached
+  through its portal in and out of a flatpak: on its own bus it signs its
+  signals with a name D-Bus gives no peer, at which zbus closes the
+  connection. A context is sent one call at a time, its next once it
+  answered the last: IBus handles calls made at once in any order, so the
+  letters of a word typed fast would change places. The field is served
   by the same `text_input` client as on Wayland, over a wire that turns its
   requests into the daemon's calls and the daemon's signals into its
   batches. A window's text reaches the loop as an opaque `X11WindowText`.
@@ -556,8 +569,10 @@ trait depends on `flui-platform` instead.
   halves sit beside them (`text::ime::tests`, `text::android::ime::tests`,
   `text::web::ime::tests`, `text::windows::geometry::tests`,
   `text::linux::text_input::tests`, `text::linux::input_context::tests`);
-  `text::linux::x11::bus_tests` serves a window to a stand-in IBus on a
-  private `dbus-daemon`; `tests/wayland_text_input.rs` drives
+  `text::linux::x11::bus_tests` serves a window to a stand-in IBus portal on a
+  private `dbus-daemon`, and flui-driver's `input_methods` types Chinese into
+  an application through the real IBus and Fcitx5;
+  `tests/wayland_text_input.rs` drives
   the Wayland client from a real input method on sway.
   AppKit and UIKit use `text::apple::client` over that same store; neither
   keeps a document of its own. UIKit's before and after notices bracket the
@@ -577,7 +592,9 @@ trait depends on `flui-platform` instead.
   `rebinding_gives_the_previous_context_its_secure_hold_back`).
   UIKit's character-range queries keep UTF-16 surrogate pairs whole, including
   in protected fields: offset errors precede `Protected`, so bounded probes
-  need no plaintext (`uikit_ranges_keep_supplementary_scalars_whole`). A point
+  need no plaintext (`uikit_ranges_keep_supplementary_scalars_whole`), and a
+  position a unit away steps over the whole pair
+  (`a_step_over_an_emoji_takes_the_whole_of_it`). A point
   hit-test and its scalar range share one read session. Character ranges use
   the containing box's start; an outside point has no range, while the
   separate closest-position query keeps nearest-caret behavior
@@ -597,7 +614,9 @@ trait depends on `flui-platform` instead.
   it to the font feed, which calls it on its own thread, never the owner's
   and never in a frame. A platform that cannot answer gives
   `SystemFallback::none`, never a panic. `fonts::linux` opens fontconfig with
-  `dlopen` for the query and closes it after; `fonts::android` reads
+  `dlopen` for the query and closes it after, and names a variable font's
+  instance by the face it belongs to
+  (`a_named_instance_is_the_face_it_belongs_to`); `fonts::android` reads
   `fonts.xml` below API 29 (its parse runs on every host over AOSP's recorded
   files) and asks `AFontMatcher` from API 29, looked up like the other NDK
   functions (`owner::android::ndk::FontMatching`, all seven or none).
@@ -611,8 +630,11 @@ trait depends on `flui-platform` instead.
   directories (ADR-0151 §10).** Each holds its model beside one file per
   platform, and the four are features: a platform file names only its own model,
   `owner/`, `version/` and other features' models. The models are
-  `clipboard::patience` (the schedule on which the Win32 clipboard tries
-  again to open a clipboard another process holds), `drag::offers` (the offer table every data-transfer source mints its
+  `clipboard::lane` (the queue of a clipboard that a thread of its own serves:
+  Win32's and the Apple hosts'), `clipboard::patience` (the schedule on which
+  the Win32 clipboard tries again to open a clipboard another process holds),
+  `clipboard::cf_html` (the form HTML takes on Windows, in the clipboard and in
+  a drag), `drag::offers` (the offer table every data-transfer source mints its
   ids in, `TransferUri`,
   a URI list as the hosts that read paths or URIs write it, and what a media
   type offers and its bytes carry, shared
@@ -650,16 +672,18 @@ trait depends on `flui-platform` instead.
   (`owner::android::bridge_slot`), which a closing window empties only of
   its own bridge.
 
-  A bridge builds its tree only while assistive technology listens. Every
-  adapter starts it on the first question a client asks. Where the platform
+  A bridge builds its tree only while assistive technology listens. An
+  adapter starts it on the first question a client asks, and on Android as
+  soon as a service is reported, so that a reader that asks once and leaves
+  (`uiautomator dump`) finds it built. Where the platform
   says the last one left (AT-SPI's screen-reader state, UIKit's
   assistive-technology status, Android's `AccessibilityManager.isEnabled()`
   turning false), `BridgeShared::deactivate` marks the bridge ended, drops
-  the retained tree under the same lock (a whole tree published after the
+  the tree kept for an activation under the same lock (a whole tree published after the
   end is not kept) and tells the composition root, whatever the bridge's
   state: a root whose listener panicked part way through an activation
   holds what it committed, and only a `false` takes it back. The root drops
-  its semantics owner and builds no update until a client asks again; then
+  its semantics owner and builds no update until a client returns; then
   the whole tree is built once.
 
   On Android the fact that a service is enabled has one writer:
@@ -676,29 +700,65 @@ trait depends on `flui-platform` instead.
   outside its borrow, and a stop that arrives while a call is inside the
   adapter takes effect as that call returns. A placeholder takes only a
   whole tree: a fragment reaching one is dropped and the root asked for the
-  whole tree again (`BridgeShared::request_whole_tree`). UI Automation,
-  NSAccessibility and the browser are not read for a departure: a window
-  there builds its tree for its life once asked
-  ([gaps](../../docs/gaps.md#a-windows-or-macos-window-builds-its-accessibility-tree-for-its-life)).
+  whole tree again (`BridgeShared::request_whole_tree`).
+
+  On Windows the bridge is a hook of FLUI's window class (`UiaWindows`), which
+  answers `WM_GETOBJECT` through `accesskit_windows::Adapter`. On
+  `WM_SETTINGCHANGE` it reads `SPI_GETSCREENREADER` and
+  `UiaClientsAreListening`; when neither reports a listener it puts an adapter
+  no client asked yet in the place of the old one and ends the tree, so the
+  next client starts it again. AccessKit's adapter asks for a tree once in its
+  life and has no way back, which is why the adapter is replaced, not reset.
+  The adapter is out of its cell for each call into it: a message UIA sends
+  the window from inside one finds no adapter and gets the default
+  procedure's answer.
+
+  NSAccessibility is read for the two assistive technologies macOS names,
+  `NSWorkspace`'s `voiceOverEnabled` and `switchControlEnabled`, observed by
+  key-value observing and read again on the owner lane. When neither runs,
+  the bridge replaces its adapter the same way, the old one dropped first,
+  since a view takes one subclassing adapter at a time, and not while the
+  adapter is in use on the thread, by its activation or a call through the
+  bridge, when it answers `TreeEnd::Busy` and reads again after `BUSY_RETRY`
+  (`accessibility::apple::listening`). A tree an AX client of another kind
+  started lasts until one of the two next stops
+  ([gaps](../../docs/gaps.md#a-macos-window-keeps-the-tree-a-client-other-than-voiceover-or-switch-control-started)).
+  The browser is not read for a departure: a page builds its tree for its
+  life once asked.
   Tests: `each_native_adapter_ends_its_tree_when_its_platform_says_nobody_listens`
   (the per-host table, held to the parity row),
+  `the_tree_ends_when_no_named_technology_runs_and_starts_again`,
+  `a_tree_is_not_ended_inside_a_call_on_its_adapter`,
   `the_last_service_stopping_ends_the_tree_and_tells_the_root_once`,
   `a_hover_posted_before_the_last_service_stopped_starts_nothing`,
   `a_fragment_never_reaches_a_placeholder`,
   `a_deactivation_reaches_a_root_that_half_took_the_activation`,
   `semantics_stop_with_the_last_listener_and_restart_whole` (flui-runtime).
 
-  Every adapter publishes through `BridgeShared::publish`, which retains a
-  whole tree for a late activation and decides what the adapter is handed.
+  Every adapter publishes through `BridgeShared::publish`, which decides what
+  the adapter is handed. The composition root lends each update, and the
+  adapter copies it inside its own factory (`Handed::take`), which AccessKit
+  runs only while an assistive technology is attached. `Holding`, one record
+  under one lock, says what the adapter holds: a fragment is handed on only to
+  an adapter that holds the tree it changes, since AccessKit panics on one that
+  reaches a placeholder. The tree is kept, with the changes published after it,
+  until the adapter asks for one (`Answer`), so a reader that asks once hears the
+  application as it is, also where the platform announces the reader before its
+  first question, as Android does. An adapter that asked holds the tree itself.
+
   AccessKit calls the activation handler while it holds its own state (the
-  subclass `RefCell` under UIA, the view's under NSAccessibility, the adapter
-  mutex under AT-SPI), and the handler tells the composition root there; a
+  view's `RefCell` under NSAccessibility, the adapter mutex under AT-SPI) or
+  while the bridge has the adapter out for the call (UIA), and the handler
+  tells the composition root there; a
   publish the listener makes on that thread, from inside the activation, is
-  therefore retained and not handed on, and the activation answers it. A
+  therefore not handed on, and the activation answers it. A
   publish another thread makes meanwhile reaches the adapter, which
   serializes it. The bridge keeps each activating thread's own depth, so
   activations of one bridge on two threads, ending in either order, never
-  clear or leave each other's marks. Tests: `a_tree_published_from_inside_the_activation_is_its_answer`,
+  clear or leave each other's marks. Tests: `a_fragment_follows_the_tree_it_changes_to_the_adapter`,
+  `a_fragment_offered_to_an_adapter_that_started_over_changes_nothing`,
+  `an_adapter_whose_activation_panicked_still_takes_the_tree`,
+  `a_tree_published_from_inside_the_activation_is_its_answer`,
   `a_publish_on_another_thread_during_the_activation_reaches_the_adapter`,
   `overlapping_activations_on_two_threads_keep_each_others_marks`,
   `a_tree_published_inside_the_activation_answers_it` (UIA on a real window).
@@ -810,14 +870,14 @@ trait depends on `flui-platform` instead.
   (`version::gate::apple::AppleVersion::read`).
 - **The preferences and the lifecycle are feature directories,
   `preferences/` and `lifecycle/` (ADR-0151 §10).**
-  - `preferences`: the model is `read` (the bounded read admission the Android
-    and AppKit sources take) and `locales` (preferred languages from the forms
+  - `preferences`: the model is `read` (the source the Windows, AppKit, Android
+    and Web hosts are) and `locales` (preferred languages from the forms
     the systems spell them in); the platform files are `windows` (WinRT and
     Win32, told of changes by the broadcast receiver), `apple::{macos, ios}`,
     `android` (`configuration`, and the rules `contrast` and `text_weight`),
-    `web` (`browser`, and the rule `media`), `linux` (the Settings portal,
-    whose watch names no host type, so the Wayland and X11 hosts both start it) and
-    `headless`.
+    `web` (`browser`, the rule `media`, and `text_scale`), `linux` (the Settings
+    portal and the rule `settings`; its watch names no host type, so the Wayland
+    and X11 hosts both start it) and `headless`.
   - `lifecycle`: the notice channel (`notice`) and the one position of the
     loops that hear the lifecycle themselves; the platform files are `windows`
     (`host_events`, and the rules `messages` and `memory_watch`),
@@ -896,8 +956,9 @@ trait depends on `flui-platform` instead.
   window reads them from its own OS, the occlusion through `ReportedFacts`
   so no host leaves it out. Shown is the show state: Win32's `WS_VISIBLE`,
   an X11 window mapped, waiting for its first frame or iconic, AppKit's
-  `isVisible` or `isMiniaturized`, and on Wayland, Android, iOS and the Web,
-  where the application cannot hide its window, open. Occluded is what
+  `isVisible` or `isMiniaturized`, a Wayland window that has its toplevel
+  role, and on Android, iOS and the Web, where the application cannot hide its
+  window, open. Occluded is what
   each window system tells of a shown window kept off the screen: a DWM
   cloak, a locked session or one without a display, an X11
   `VisibilityNotify` of `FullyObscured` or
@@ -956,6 +1017,14 @@ trait depends on `flui-platform` instead.
     `owner::linux::wayland::LoopWindow` and `owner::linux::x11::LoopWindows`
     (what the Wayland and X11 loops ask of the windows they hold); and
     `owner::headless::TrackedWindows`.
+  - **The windows a desktop loop holds** are an
+    `owner::window_roster::WindowRoster`, by id, on X11, Wayland, Win32 and
+    AppKit alike. A loop asks its windows something on every turn, and what a
+    window does with it may open or close any of them, so a walk borrows the
+    roster only to take its next step: it copies no list, passes over a window
+    that closed meanwhile and leaves one that opened to the next walk
+    (`a_walk_meets_the_windows_open_when_it_began_and_still_open`), and a
+    window drops with the roster free (`a_window_drops_with_the_roster_free`).
   - The Win32 window-thread affinity rules (`owner::hwnd_affinity`) are
     owner machinery: the owner control and the loop apply them as the
     window does; they sit beside the Win32 loop, under `cfg(any(windows,
@@ -980,30 +1049,34 @@ trait depends on `flui-platform` instead.
   no platform file and forbids `unsafe`), `availability` (each backend's
   input capabilities table), `keys` (the Win32 virtual keys and the mouse
   buttons' codes, `MouseButtonCodes`, the `adapter` from `ui-events` key
-  results that Android reads, with keyboard-types' locations
-  matched variant by variant, and the one table of key locations, whose
+  results that Android reads, and the one table of key locations, whose
   named rows give the number the DOM reports for each location and the
-  codes that imply it, which Win32 and AppKit read it from; a character no
+  codes that imply it, which every other host reads it from; a character no
   key typed is `CHARACTER_WITHOUT_A_KEY`), `regions` (a window's input
   regions projected to device pixels, rounded outward, and handed the OS only
   when the pixels, the scale or the display changed; every window that takes
   them, the headless one too, projects through it), `scroll` (the one wheel step: a
   platform's amounts in the unit it picks, each axis turned to FLUI's
   direction by whether it moves the offset or the content, an idle axis
-  `+0.0` whichever zero the platform reported, a non-finite amount refused,
-  which AppKit and Wayland deliver as a zero step and the Web, Android and X11
-  drop; Win32's and Wayland's distances counted in steps of 1/120 detent are
+  `+0.0` whichever zero the platform reported, a non-finite amount a step of zero
+  inside a gesture, whose phase still arrives, and no step outside one;
+  Win32's and Wayland's distances counted in steps of 1/120 detent are
   read by one `DetentSteps`) and `event_timestamp_ns` (public at the crate root).
-  `input::keys::mapping` reads one table of keys through the Win32 scancode
-  table, the AppKit keycode table, the DOM's number and the keyboard-types
-  adapter; `input::scroll::mapping` reads one table of turns through the
+  `input::physical_keys` is the one table of keys, a key's W3C `code` beside the
+  number each system gives it, whose columns become arrays as the crate
+  compiles; `input::keys::mapping` reads one table of locations through the Win32
+  and AppKit columns and the DOM's
+  number; `input::scroll::mapping` reads one table of turns through the
   Win32 registry, the Web's, Android's, AppKit's, X11's and Wayland's steps. Beside it, one file per platform, each pure
   half forbidding `unsafe`: `windows/` (`mod.rs`: `InputWindows`, the
   class's input hook, which keeps each window's `InputWindow` keyed by its
-  identity, and `raw`, the messages decoded; `direct_manipulation.rs`, the
+  identity; `raw.rs`, the messages decoded; `keys.rs`, the pure key tables;
+  `direct_manipulation.rs`, the
   touchpad's DirectManipulation viewport, one OS object, with its pure
-  `manipulation` decoder), `apple.rs` (the pure `keys` and `wheel`; `macos`,
-  `ViewInputs`, the input of one content view, and its events; `ios`,
+  `manipulation` decoder), `apple/` (the pure `keys`, `force`, `tablet`,
+  `resting`, `title_bar`, `ios_keys`, `indirect`, `samples` and `wheel`; `macos`,
+  `ViewInputs`, the input of one content view, with its `events` and `keyboard`, the
+  arrangement of the keys an event came from; `ios`,
   `TouchInputState`, the touches of one view), `android.rs`
   (the pure `keys`, `motion` and `scroll`; `AndroidInput`), `web.rs` (the
   pure `keys`, `wheel` and `pinch`; `events`, `WebInput`),
@@ -1014,7 +1087,8 @@ trait depends on `flui-platform` instead.
   (`type Input = <Os>Loop`), whose `host::Input` (the keyboard layout and its
   change) the input file implements. The modules the tables in `tests/` decode
   with are public and hidden from the documentation (`assembly`,
-  `availability`, `keys`, `apple::keys`, `android::keys`, `web::keys`,
+  `availability`, `keys`, `physical_keys`, `windows::keys`, `apple::keys`, `android::keys`,
+  `web::keys`,
   `windows::direct_manipulation::manipulation`): the native recordings
   replay through the registry, and the allocation count of
   `pointer_assembly_allocates_nothing_per_event` needs a binary of its own,
@@ -1060,8 +1134,10 @@ trait depends on `flui-platform` instead.
   loop; work ready now asks for a turn through the signal instead of answering
   a past instant. Every host asks it after every owner turn: the Win32 loop
   and its modal loops and the X11, Wayland and Android loops before each wait;
-  AppKit, UIKit and the web after each turn and once the handler bootstrapped,
-  through a timer of the main queue or the page; the headless host when a test
+  AppKit, UIKit and the web after each turn, once the handler bootstrapped and
+  where a window's request for a frame brings no turn, through one timer of the main
+  queue or the page (`wake_deadline::TurnTimer`), which asks again as it fires; the headless
+  host when a test
   drives `HeadlessOwnerTurns::drive_at(now)`. A handler that moves the deadline
   outside an owner turn asks for one. `a_turn_deadline_gives_the_owner_a_turn_with_no_window`
   (the `app_handler` table on Win32, `x11_window`, `wayland_window`),
@@ -1084,8 +1160,8 @@ trait depends on `flui-platform` instead.
   host takes `CursorGrab::Confined`/`Locked` only for a window with the
   keyboard focus and lets it go on focus loss, hide and close, before it
   publishes: Win32's `ClipCursor` is the desktop's and outlives a window that
-  forgets it, so `WindowContext::let_pointer_go` runs on `WM_KILLFOCUS` and
-  `WM_DESTROY`. A locked pointer is not shown, its moves are dropped, and its
+  forgets it, so `WindowContext::release_pointer` runs when the window loses the keyboard
+  (`standing::Standing`) and as it closes. A locked pointer is not shown, its moves are dropped, and its
   motion is built by `ContactRegistry::raw_motion` from the backend's mouse
   contact (Win32 `WM_INPUT`, X11 `XI_RawMotion`, Wayland
   `zwp_relative_pointer_v1`, AppKit's deltas, the web's `movementX/Y`).
@@ -1268,9 +1344,26 @@ trait depends on `flui-platform` instead.
     `DxgiShown::Disjoint` forgets the last refresh, and each present's frame
     is kept by its DXGI number until the statistics name it or a later one
     shown, per surface generation, since a present number is a swap chain's
-    and a replaced surface numbers from the start again). Every reporting
+    and a replaced surface, or a new chain of the same one, numbers from the
+    start again). The X11 window
+    selects its own Present events (`present_events::PresentEvents`): the
+    server completes each present by the number the GPU driver gave it, which
+    is its place in its swap chain, the count the renderer hands over
+    (`SwapChainStatistics::Presents`). `presented::PresentsInFlight` keeps each
+    present's frame by that number, and a completion is of the oldest one: the
+    server takes a window's presents in order, and completes one another
+    replaced as that one arrives, so a skipped present ends itself alone. A
+    completion with a number no present has had shows that the driver counts its
+    own way, and the window then hears no more of it. A present taken while the
+    window is unmapped puts nothing on the screen and is not reported. The time
+    comes on `CLOCK_MONOTONIC` and is held between the hand-over and the
+    reading; no refresh period comes with it, since the server's refresh
+    counter counts presents under Xwayland. Under a compositing manager
+    the refresh is the one the frame was copied into the window's picture at, so
+    the capability is `Emulated`. Every other reporting
     host forgets what it kept of a surface at a present of another surface
-    generation.
+    generation; the X11 window keeps those presents, which complete before the
+    new surface's, and their reports are refused by the generation they name.
     The AppKit window reports from its view's backing layer, not the target:
     `owner::apple::metal_layer::FluiMetalLayer` (from `makeBackingLayer`)
     is the `CAMetalLayer` wgpu takes as the view's root layer and gets every
@@ -1299,9 +1392,10 @@ trait depends on `flui-platform` instead.
     pass there, and no host judges a stamp's lead itself: the Win32 window
     hands on the swap chain's stamp and its counter reading as they are. The headless window reports the presents a test has its
     simulated window system show (`HeadlessHostWindow::simulate_presented`,
-    `simulate_discarded`). The web and X11 windows answer
-    `NotOnThisPlatform` (a browser names the frame's start, never its showing;
-    an X11 present completes on the GPU driver's connection),
+    `simulate_discarded`). The web's window answers
+    `NotOnThisPlatform` (a browser names the frame's start, never its showing),
+    an X11 window `NotOnThisDevice` until a window of the platform reported a
+    frame (`WindowManagerSupport::names_presents`),
     and UIKit and the Activity
     `NotYetOnThisHost` (`window::capabilities::PRESENTATION`: a UIKit view
     backed by its own `CAMetalLayer` showed nothing on the iOS Simulator, and
@@ -1373,7 +1467,7 @@ trait depends on `flui-platform` instead.
   held) without announcing anything; `publish_state` runs it and
   raises the handler's `state_changed` when the revision grew, so each fact the OS
   reports is one revision and one notification. This happens in the OS
-  callback that reported the fact (each `WM_SIZE` of a Win32 live resize
+  callback that reported the fact (each `WM_SIZING` of a Win32 live resize
   inside its modal loop). While a window holds its publishing back (Win32
   through a DPI change or a fullscreen switch), the change publishes and
   announces once, when the hold ends, so a callback reads the finished new
@@ -1390,20 +1484,41 @@ trait depends on `flui-platform` instead.
   visibility) is published right after its commit. The facts beyond
   geometry (metrics, appearance, safe area, execution, hover, activation,
   capabilities) are one value, `window::state::ReportedFacts`, that every
-  host builds. Activation is Win32's `WM_ACTIVATE` (a window whose owned
-  popup has the keyboard is active and not focused). A Win32 window asks for
-  the foreground in one place (`request_foreground`), which Windows grants
-  only to the process the user works with or one it handed the right
+  host builds. On Win32 activation is `WM_ACTIVATE` (a window whose child
+  window has the keyboard is active and not focused) and focus `WM_SETFOCUS`,
+  and both are facts of the thread: a window that opens behind another
+  application's has them at once, and when the user brings it forward it is
+  told `WM_NCACTIVATE` alone. `standing::Standing` takes each of the three
+  with `GetForegroundWindow` beside it, so the window is active and focused
+  only in front, and the snapshot, a pointer grab, what is held in the window and the UI Automation tree
+  all read that one standing
+  (`a_window_that_opens_behind_another_has_the_keyboard_once_in_front`,
+  `a_change_of_the_keyboard_is_heard_whichever_message_tells`). A
+  Win32 window asks for the foreground in one place (`request_foreground`),
+  which Windows grants only to the process the user works with or one it handed the right
   (`AllowSetForegroundWindow`); `Activate` refused it flashes the taskbar
-  button (`FLASHW_TIMERNOFG`) and never forces the foreground, and opening a
+  button until the window is in front, as `RequestAttention` does by itself
+  (`window::windows::attention`), and never forces the foreground, and opening a
   link, file or folder hands the right only to the handler process the shell
   started, by its id (`ShellExecuteExW`, `foreground_recipient`): a handler
   already running gets nothing and comes forward under the OS's own rules,
   as no process is ever handed the right to take the foreground from any
-  other (`ASFW_ANY`). The other hosts have
-  no notion apart from focus (AppKit's key window, the
-  canvas focus, the scene and the Activity), so their activation is their
-  focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
+  other (`ASFW_ANY`). An AppKit window's `Activate` of an application
+  behind another asks AppKit cooperatively (`window::apple::activation`),
+  and for refused ones the application owes at most one request for attention
+  at a time (`PendingAttention`, shared by every window of the platform),
+  presented by the first refused `Activate`'s follow-up for every window that
+  asked since. It is owed until that follow-up makes it while the application
+  is still behind, a window takes the keyboard (`handle_focus_gained`), or the
+  last window that asked is put away (`Hide`, `windowWillMiniaturize:`,
+  `handle_close`, `RequestAttention(None)`, each taking back only its own
+  claim), which also cancels the request that was made. What a window asks
+  itself (`RequestAttention`) is a request of its own beside it
+  (`macos::attention::DockRequest`), cancelled as that window takes it back,
+  hides or closes. AppKit reports a
+  window's activation as its key window, and the other hosts have no notion
+  apart from focus (the canvas focus, the scene and the Activity), so their
+  activation is their focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
   one notification per fact; `flui-platform`'s
   `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins that the getters are gone.
   Every backend keeps its last snapshot in a `window::state::WindowStateCell`
@@ -1457,15 +1572,15 @@ trait depends on `flui-platform` instead.
   `eventfd` every other producer writes: the owner signal and a redraw asked
   for on another thread. A turn dispatches what the compositor sent (the
   dispatch of a window's objects only records), then lets each window settle
-  with no lock of the loop held (acknowledge a configure and commit it, publish
+  with no lock of the loop held (take up a configure, publish
   the snapshot, ask about a close, deliver a frame that is due), then drives
   the owner turn and asks the exit policy when the last window closed. A wake
   deadline that came due is offered to the windows as frame requests once and
   armed again only after a frame ran (`owner::wake_deadline::WakeDeadline`,
   the X11 and Win32 loops' rule), so a window that declines its frames, or one
   the compositor does not draw, leaves the loop idle. The loop wakes for a
-  wake deadline no sooner than a window can take a frame (`wait::FrameHold`,
-  `wait::deadline_wake`): not before a frame callback out is answered or given
+  wake deadline no sooner than a window can take a frame (`owner::frame_hold::FrameHold`,
+  `frame_hold::deadline_wake`): not before a frame callback out is answered or given
   up, and not by time while the compositor alone can release every window
   (unconfigured or suspended), so a deadline that moves on each answer polls
   no window
@@ -1474,7 +1589,7 @@ trait depends on `flui-platform` instead.
   accepts work asks for no deadline. A turn whose dispatch recorded events
   ends before it would block, so they are applied first, and a flush the socket cut short makes the
   wait watch the socket for writing (`wait::before_poll`). A frame callback a
-  skipped present never committed is given up after `frame::CALLBACK_GRACE`, so
+  skipped present never committed is given up after `frame_hold::HOLD_GRACE`, so
   a window the compositor does not draw is asked for one frame per grace and
   no turn waits on it
   (`wayland_scripted::a_window_the_compositor_never_draws_keeps_the_loop_turning`);
@@ -1496,11 +1611,21 @@ trait depends on `flui-platform` instead.
   list and the display source's snapshot
   (`wayland_scripted::an_output_removed_under_a_window_leaves_it_on_the_others`).
   The window (`window::linux::wayland`) sizes its surface
-  through `wp_viewport`, so a buffer of any size is valid during a resize and
-  each configure takes effect with a commit; each time the window carries out
-  what it read, it acknowledges only the newest configure, whose size it
-  takes, so a burst costs one acknowledgement per read of the socket, not one
-  per configure (`wayland_scripted::a_configure_storm_settles_on_the_last_configure`:
+  through `wp_viewport`, so a buffer of any size is valid during a resize. A
+  configure that only sizes the window is acknowledged when the frame laid out
+  at its size starts, and that frame's present commits it; the first, one that
+  changes the states and one of a window that draws nothing are acknowledged
+  and committed at once. The frame that takes it up starts, as every frame,
+  once the frame under way presented or the renderer or the app runner said
+  it does not (`SurfaceTarget::frames_settled_notify`), for a second at
+  most. With a viewport, one no frame takes up within 100 ms is committed
+  without one; without a viewport it waits for its frame (`frame::ConfigureCommit`,
+  `wayland_scripted::a_configure_takes_effect_with_the_frame_drawn_at_its_size`,
+  `wayland_scripted::a_configure_waits_for_the_frame_on_its_way`,
+  `wayland_scripted::a_frame_that_presents_nothing_holds_no_configure_back`).
+  Of a burst the window takes up only the newest configure, whose size it
+  takes, so a burst costs one acknowledgement per read of the socket or per
+  frame, not one per configure (`wayland_scripted::a_configure_storm_settles_on_the_last_configure`:
   200 sent before the loop turns, at most four acknowledged, in order); its
   capabilities follow the
   compositor's `wm_capabilities` where it sends them (version 5); one that
@@ -1528,7 +1653,7 @@ trait depends on `flui-platform` instead.
   compositor shows it again, when the frame asked for meanwhile is delivered
   (`frame::Pacing`). A window the compositor does not draw without saying so
   answers no frame callback: each callback it gives up doubles the next one's
-  grace from `CALLBACK_GRACE` to `MAX_CALLBACK_GRACE` on the one schedule
+  grace from `HOLD_GRACE` to `MAX_HOLD_GRACE` on the one schedule
   of a surface that shows nothing (`flui_platform::Backoff`, ADR-0357), a
   deadline of the loop's wait, never a poll, and the first `done` ends the
   backoff; a `done` releases the callback out only when it answers that
@@ -1540,7 +1665,21 @@ trait depends on `flui-platform` instead.
   destroys it and flushes the connection on whichever thread the request ended, so no handle
   names the window between requests. The window's close destroys every export a request still
   holds (`Exports::close`, before the role objects go), so none outlives its toplevel. A compositor with no exporter and a closed window answer no
-  window; an X11 window answers `x11:<XID>` at once. The window tells its AT-SPI bridge each change of the
+  window; an X11 window answers `x11:<XID>` at once.
+  Where the compositor offers `xdg-toplevel-icon` the window hands it its icon (`wayland::icon`):
+  a buffer at each size the compositor's `icon_size` events named, or at an icon theme's sizes
+  when it named none, for scale 1 and scale 2, all in one pool, and the icon object goes before
+  its buffers, since the other order is the protocol's `no_buffer` error. The compositor applies
+  it with the surface's next commit: the first frame's at open, one without a frame for
+  `SetIcon` (`a_window_shows_its_icon_at_the_sizes_the_compositor_prefers`).
+  A request for attention is an activation token that names no input: the compositor weighs an
+  activation by the input its token names, and one without it marks the window and leaves the
+  focus (`a_window_asks_for_attention_with_a_token_that_names_no_input`). The protocol takes no
+  activation back, so `RequestAttention(None)` there drops a token not handed back yet, and a mark
+  the compositor has made stays until the window is seen.
+  A window keeps its screen on by an inhibitor on its surface where the compositor has
+  `idle-inhibit`, else through the desktop's session ([below](#a-window-keeps-its-screen-on)).
+  The window tells its AT-SPI bridge each change of the
   compositor's activation, which `UnixAccessibility::focus_changed` passes to
   the adapter (the X11 window already called it), and where its content is
   (`WindowAccessibility::bounds_changed`): the compositor tells a client
@@ -1608,9 +1747,8 @@ trait depends on `flui-platform` instead.
   is a base: it names no feature, in its tests too. Each
   module that declares markers checks them, at the version before `SINCE`, at
   `SINCE` and at an unknown version: `os_version_gate_table` the markers of
-  `version::gate`, `ndk_gate_table` the NDK functions' (`owner::android::ndk`)
-  and `frame_rate_range_gate_table` the display link's
-  (`display::apple::link_rate`), through `version::gate::testing::row`, and
+  `version::gate` and `ndk_gate_table` the NDK functions'
+  (`owner::android::ndk`), through `version::gate::testing::row`, and
   `virtual_mode_gate_table` the display query's (`display::windows::sample`).
 - **Every collection the peer fills is bounded.** A Wayland compositor and an
   X server are peers, not trusted parts of the process: what one of their
@@ -1765,9 +1903,10 @@ trait depends on `flui-platform` instead.
     committed (`a_command_acts_on_the_window_as_it_is_now`,
     `a_window_minimized_as_it_hears_its_show_stays_minimized`);
   - the X11 motions of one pointer over one window with nothing between them
-    are one `PointerRun` (`owner::linux::x11`, whose `continued_by` alone
-    says which motions belong together): the drag, the windows' chrome and
-    the text input hear its last, and the input delivers it as one move
+    are heard as one (`owner::linux::x11::Heard`, a slice of the turn's
+    events; `one_pointers_motions` alone says which belong together): the
+    drag, the windows' chrome and the text input hear its last, and the
+    input delivers it as one move
     through the earlier positions, of which a move keeps the latest
     `PointerMove::COALESCED_HISTORY_LIMIT`
     (`a_pointers_motions_fold_into_the_last`,
@@ -1856,8 +1995,10 @@ conversion, stale orientation rejection and invalid conversion inputs; native
 rotation and resume additionally require a device run.
 
 Android printable keyboard keys come from the input device's `KeyCharacterMap`
-using the event's native meta-state. Physical codes and named keys keep their
-existing translation. Unavailable maps retain the legacy US keycode fallback,
+using the event's native meta-state, and named keys from the key code. The physical
+`code` comes from the kernel's scan code, in the evdev column of
+`input::physical_keys`, and from the key code where an event has no scan code or one
+the table has no key for. Unavailable maps retain the legacy US keycode fallback,
 including Shift and Caps Lock. A successful map reporting no character remains
 unidentified. `android_native_key_map_preserves_logical_keys` pins the projection,
 while actual layout and Shift mapping require live input.
@@ -2025,15 +2166,16 @@ invalidated takes its period back.
 
 **ProMotion.** An iPhone caps the link at 60 Hz unless the bundle sets
 `CADisableMinimumFrameDurationOnPhone`, which `flui build` writes into the
-`Info.plist`. On iOS 15 and later the link is asked for
-`preferredFrameRateRange` 60 to `maximumFramesPerSecond` (a maximum under 60
-lowers the minimum with it); before iOS 15 the property does not exist and the
-link gets `preferredFramesPerSecond` instead. The platform reads
-`NSProcessInfo.operatingSystemVersion` once into a value it owns (no `static`),
-and the range call takes a `Since<FrameRateRangeProperty>` proof that only the
-version check makes, so it cannot be written without the check. The 60 Hz
-floor and the 5% band are choices to confirm on a device; no Apple code runs in CI.
-macOS has no version-gated call here, so it reads no version.
+`Info.plist`. The link is asked for `preferredFrameRateRange` 60 to
+`maximumFramesPerSecond` (a maximum under 60 lowers the minimum with it); the
+property came with iOS 15, the floor, so the call takes no version proof. The
+platform reads `NSProcessInfo.operatingSystemVersion` once into a value it owns
+(no `static`) for the gates above the floor. The 60 Hz floor of the range and
+the 5% band are choices to confirm on a device; no Apple code runs in CI.
+macOS reads it when the platform starts, for the refusal, and again into its displays for the
+gates above the floor (the power state, the screen's safe area, the display link and, on x86_64,
+the potential headroom); a reported 10.16, which version-compatibility mode gives, reads as
+unknown (`MacOSVersion::from_reported`).
 
 The rules (UUID keying, screen ledger, version proof, frame-rate request, band)
 are pure modules of `display::apple` and `version::gate` built for tests on
@@ -2119,13 +2261,27 @@ older sent timestamps, epoch rebasing and saturation: there is no public API
 that advances the OS uptime by 49.7 days. These checks do not establish physical
 mouse delivery, pen/touch translation, or other backend clocks.
 
+### Every host's input clock is anchored once
+
+A host's input owner reads the clock its OS stamps input on beside the event
+timeline as it starts (`NativeClock::anchored`): `GetTickCount64` with the
+performance counter on Windows, the system uptime on Apple's platforms,
+`CLOCK_MONOTONIC` on Wayland, X11 and Android, `performance.now()` on the Web.
+From then on a stamp is placed against that one pair, so two stamps keep the
+distance the OS gave them. `EventTime` counts from the process's
+epoch on every host, which is what lets an input be compared with a frame's `vsync`
+and with a deadline. Android's stamps count from the device's start and the
+page's from the page's own load, so a stamp taken as it comes would sit days or
+seconds ahead of the frames (`an_uptime_stamp_lands_on_the_event_timeline`, and
+`an_input_is_stamped_on_the_timeline_the_owner_reads` in a browser).
+
 ### A Win32 mouse is one pointer whichever message carries it
 
 Under `EnableMouseInPointer` a mouse's presses arrive as `WM_POINTER` with the
 mouse's pointer id, but a cursor moved by `SetCursorPos` (or a host that keeps
 the legacy route) arrives as `WM_MOUSEMOVE`, and the wheel always arrives as
 `WM_MOUSEWHEEL`/`WM_MOUSEHWHEEL`. Every one of them reads as the one reserved
-mouse contact (`MOUSE_CONTACT` in `events.rs`), so a consumer sees the hover, the
+mouse contact (`MOUSE_CONTACT` in `input/windows/mod.rs`), so a consumer sees the hover, the
 presses and the scrolls of one pointer. The injected recording
 `win32_sent_mouse_and_wheel.jsonl` pins it: run on a Windows host, its live
 session (`a_captured_native_mouse_session_replays_to_what_it_delivered`) fails
@@ -2148,7 +2304,7 @@ change the hover is read from the cursor (on the client area of this window,
 the window on top there). `a_pointer_routed_mouse_hovers_the_window` drives both with
 `SendInput` moves (never `SetCursorPos`, which arrives as `WM_MOUSEMOVE`).
 
-Losing focus (`WM_KILLFOCUS`) or being minimised (`SIZE_MINIMIZED`) ends every
+Losing the keyboard (`standing::Keyboard::Lost`) or being minimised (`SIZE_MINIMIZED`) ends every
 open contact on the window as `FocusLost` and cancels an open touchpad
 manipulation without pausing the viewport, since an inactive window scrolls
 under the cursor; the releases may go elsewhere, and what still arrives for an
@@ -2188,6 +2344,13 @@ system still sends one message per pointer of the frame. Each is retrieved and
 the frame is delivered on the first, by its frame id; `SkipPointerFrameMessages`
 is not used, because the system then held back the next frame of the pointers
 whose messages it discarded (`two_injected_touches_arrive_as_one_pointer_frame`).
+
+Every message's packets are read into buffers its window keeps
+(`input::windows::raw::pointer::PointerReads` over `input::windows::history::History`,
+one flat buffer per packet kind), and assembled from there without a copy per
+pointer: a frame of two touches with batched samples asks the heap for the frame and
+for each move's samples, which the application receives
+(`a_frame_of_two_touches_allocates_only_what_it_delivers`).
 
 The private `native_pointer_decoding_contracts` rows
 `coalesced_burst_is_ordered_by_performance_count` and
@@ -2292,7 +2455,13 @@ canvas the drag's target; `dragover` additionally needs the target's cached
 feedback to accept, and its `dropEffect` names the one accepted action. The
 drop copies every string representation out and keeps its files before the
 event returns; requests are then served from memory, a file through
-`Blob.arrayBuffer`. `conclude_drop` and `dragleave` retire the offer.
+`Blob.arrayBuffer`. `conclude_drop` and `dragleave` retire the offer. The source hears the
+`dropEffect` the drop event returns with and nothing after, so the event returns with what the
+target concluded by then: `none` for a drop that failed and for a move not concluded yet
+(`mapping::told_effect`, ADR-0312 §4). Chromium tells it the last `dragover`'s answer instead, so a
+drag that a canvas of the page started takes its end from the drop on the page's canvas
+(`WebTransfer::landed`) before the effect its `dragend` names. A file is read only after the event,
+so a drag that carries files permits no move (`mapping::allowed_of`).
 
 A browser starts an HTML drag only from its own drag gesture on a draggable
 element and allows no data after `dragstart`. A canvas with a source is
@@ -2324,6 +2493,37 @@ drag drops onto the canvas, whose target reads it after the drop. The drag
 source's press listener precedes the dispatching one, since the runtime's
 quiescent point is still inside that dispatch.
 
+### One module moves the input method between fields
+
+Android's view, the browser's surface, AppKit's and UIKit's client and Linux's text-input object each
+hold a copy of the focused field for the platform's input method. `text::mirror_host` owns what they
+share, and a host implements `MirrorHost`: how its platform is told that a field is left, that one is
+served, and that a composition ends.
+
+- **A request made inside a store call waits.** The host counts its calls into a store
+  (`text::host_queue::HostQueue`). A focus change or a completion asked for meanwhile is queued and
+  runs once the outermost call returns, in the order it was made. Each step of a move counts as a call
+  too, so a newer request never lands in the middle of an older one.
+- **A field that loses the input method keeps no composing range**, whether another field takes the focus
+  or the window closes. The platform forgets the field, its observer goes, and what it still composes is
+  committed in place, in that order: nothing is written back to the platform for a field it no longer
+  shows. A listener of that commit may close the window, and then no field is served after it.
+- **A refused completion leaves both sides composing.** The store may refuse the commit in place its caller
+  makes then too, and the input method goes on with the word. On Linux, where the input method writes the
+  whole word again, the client resets it once it finds the field without the composition
+  (`a_word_committed_past_a_refused_completion_stands_once`,
+  `a_word_no_completion_ended_is_composed_on`).
+- **A field speaks for itself only while it is served.** Its store may hold a grant back until another
+  field has the focus, whose text the platform shows by then. `commit_and_tell` commits all the same and
+  tells the platform nothing; a host's other grants ask `ServedField` first.
+- **An accepted request is answered.** A panic in one step ends neither the move nor what waits
+  behind it, and reaches the caller after both. A completion accepted before the window closed commits in
+  place.
+
+Windows keeps an algorithm of its own (`text::windows::tsf`, ADR-0142): one text service there serves
+several documents. The rules are pinned in `text::mirror_host::tests`, over a host that only records what
+it was told, so every host's rule runs on Linux.
+
 ### The web window serves the focused field's store to the browser's input method
 
 `text::web::WebTextInput` is the web window's
@@ -2337,9 +2537,7 @@ edits its copy and reports each edit (`textupdate`, or the textarea's
 `text::ime::diff`, the mirror's one edit); the host applies it to the store under an
 asynchronous lock, the text a composition inserted marked composing until
 `compositionend`. The application's changes reach the copy through the store's
-observer. Offsets are UTF-16 code units throughout. A request the presentation
-makes from inside a store call the host started (focus, completion) waits and
-runs, in order, when that call returns. The browser has no call that commits a
+observer. Offsets are UTF-16 code units throughout. The browser has no call that commits a
 composition, so `complete_composition` re-attaches the surface, which makes
 the input method let go, and answers `Abandoned` for the caller to commit in
 place; a completion that waited commits in place itself.
@@ -2458,7 +2656,7 @@ and writes only what changed between two specs.
   screen reader runs. Until one does, the page holds a 1×1, clipped
   `flui-a11y-placeholder` button labelled "Enable accessibility". Its `click`, or
   Enter or Space on it, puts the host in its place and tells the activation
-  listener, after mirroring the tree retained from before. Nothing
+  listener, after mirroring the tree published before it. Nothing
   deactivates it.
 - **The host is `position: fixed` over the canvas, with `opacity: 0` and `pointer-events:
   none`.** The canvas alone paints, the pointer keeps reaching it and FLUI keeps hit-testing it.
@@ -2728,31 +2926,21 @@ half-extents remain distinct, and legitimate zero axes are retained. The public
 native row compares the projection with independent Win32 reads and checks
 foreign-thread and closed-window refusal.
 
-The source's hidden top-level HWND receives setting broadcasts outside user-window
-membership and exit policy. WinRT text-scale and animation observers and the HWND
-mark a refresh obligation and wake the owner; they never invoke runtime code.
-Registering a new owner hook also wakes it if a refresh remains pending. Reads
-clear the prior obligation before sampling so an invalidation during a read is
-retained; error or unwind restores the obligation. A clean source reuses its last
-observation. Reentrant reads are refused while native getters run, including when
-an older cached observation exists; a failed refresh is returned as an error,
-never as a successful stale observation. The private getter-injection table
-`native_preference_read_recovery` covers cache reuse, in-read invalidation,
-reentrant refusal and recovery after errors and panic. This private seam injects
-failures that the public OS getters cannot deterministically produce.
-An unfinished read also arms a 100ms source retry deadline. The source
-admits failed-read attempts no more often than that interval even when
-unrelated wakes arrive. Early and reentrant reads return `PreferencesDeferred`,
-which publishes no observation. A retry wake does not postpone the read's
-eligibility; healthy changes are not delayed. The deterministic row
-`unrelated_wakes_do_not_repeat_failed_native_reads` covers this admission boundary.
-The native message loop includes the retry in its timed wait independently of frame deadlines and wakes
-the owner when due. It rearms before posting and disarms after a clean read;
-shutdown excludes the deadline. `preference_failure_retries_without_a_user_window`
-injects native-getter errors and panic, runs the actual Win32 loop without user
-windows, and checks recovery followed by quiet idle.
-Shutdown closes notification admission before removing subscriptions, whose
-captures contain only ref-counted inert state.
+The source is the model the AppKit, Android and Web hosts share
+(`NoticedPreferences`, below). Its hidden top-level HWND receives setting
+broadcasts outside user-window membership and exit policy; that window and the
+WinRT `UISettings` events tell the source of a change and wake the owner, and
+never invoke runtime code. A getter that fails leaves its value as the answer
+before had it and the others to deliver (`Sample::take`), and the read is retried
+as a failed one is. The native message loop waits no longer than the retry,
+independently of frame deadlines, and reads then itself; the owner is woken only
+for what that read finds, and a stopped owner has no retry to wait for.
+`preference_failure_retries_without_a_user_window` injects native-getter errors
+and a panic, runs the actual Win32 loop without user windows, and checks recovery
+followed by quiet idle. The source goes before its subscriptions are removed, and
+their captures hold it weakly, so an event the system still sends wakes nobody
+(`a_notice_of_a_source_that_is_gone_wakes_nobody`,
+`a_receiver_the_os_keeps_stays_registered_and_inert`).
 
 `setting_messages_wake_the_owner_without_a_user_window` sends a message to the
 platform's own native receiver and checks owner delivery and teardown. It does not
@@ -2762,25 +2950,43 @@ pending under ADR-0172. The headless row checks that absent observations do not
 claim OS defaults.
 
 `native_setting_message_replaces_the_cached_observation` strengthens the native
-message proof: a private getter seeds a distinguishable cached scale, then a
-message to that exact receiver must cause a real OS read on the registered owner
-callback. Removing only invalidation leaves the stale value and fails the test.
+message proof: an injected answer seeds a distinguishable scale, then a message to
+that exact receiver must cause a real OS read on the registered owner callback.
+Without the notice the source keeps the seeded value and the test fails.
 The OS configuration is never changed; this proves message-to-observation delivery,
 not an actual OS preference change or a rendered native application's update.
 
 ### Native gesture sampling follows public API refresh limits
 
-Browser motion observation and owner delivery follow ADR-0196. One host-owned
-media query invalidates the existing signal; its callback runs on a later
-microtask and remains independent of canvas creation. The public WASM case
-`browser_motion_observations_wake_replace_and_retire_their_owner` covers the
-adapter's initial observation, delivery, replacement and retirement through a
-controlled JS boundary. It is not an actual OS-setting change test.
+The browser is read by the model the Windows, AppKit and Android sources are
+(`NoticedPreferences`, below): each media query's `change`, the window's
+`languagechange` and the size of the text-scale probe tell the source, wake the
+owner on a later microtask, and the owner's turn reads everything once. A turn
+with nothing said asks the browser nothing
+(`a_turn_asks_the_browser_only_after_an_event`). The regional formats have no
+event of their own; a reader changes them outside the page, so its return
+(`focus`, `visibilitychange`) is a notice too. No observation depends on a
+canvas.
 
-The same host observation set also reads motion. AppKit samples
-`NSWorkspace::accessibilityDisplayShouldReduceMotion` on its existing owner-lane
-timer. Shutdown and unwinding fence the
-signal before retiring that source. Initial native observations,
+The reader's text scale is no script value either. `preferences::web::text_scale`
+keeps one hidden element beside the page's body, as wide as `font-size: medium`
+and as high as `env(preferred-text-scale)`, and a `ResizeObserver` on it: the
+first is the font size chosen in the browser, the second the system's text scale
+on a phone, and on a page that opted in with
+`<meta name="text-scale" content="scale">` the two together. The page's own font
+sizes move neither, and an element a script removed is put back at the next read
+(`a_pages_own_font_size_is_not_the_readers_text_scale`,
+`a_changed_text_scale_wakes_the_owner`,
+`the_measured_element_survives_the_page_and_leaves_with_the_loop`, in a real
+browser).
+
+The WASM case `browser_motion_observations_wake_replace_and_retire_their_owner`
+covers the source's initial observation, delivery, replacement and retirement
+through a controlled JS boundary. It is not an actual OS-setting change test.
+
+The same host observation set also reads motion. AppKit reads
+`NSWorkspace::accessibilityDisplayShouldReduceMotion`. Shutdown and unwinding
+fence the signal before retiring that source. Initial native observations,
 foreign-thread refusal and reentrant retirement without a user window need a
 macOS main-thread process; local cross-compilation does not establish them.
 
@@ -2804,28 +3010,39 @@ at the cost of that one extra thread. A `zbus` service handler runs on that
 thread too, outside any Tokio runtime. Setting and service-owner subscriptions precede the initial read;
 the accepted snapshot is committed before waking the owner. Initial bootstrap
 waits at most 500ms before the bootstrap (`AppHandler::ready`); unavailable or stalled observations stay
-unknown and can recover later. No D-Bus call runs in the frame path. Successful
-unsigned `org.freedesktop.appearance/reduced-motion` values map 1 to Reduce and
-other values to NoPreference. A missing key permits the GNOME
-`org.gnome.desktop.interface/enable-animations` fallback, and with neither key
-motion is unobserved, as every other key without a value is; failed reads
-preserve the last accepted snapshot. The appearance `accent-color` is an sRGB
-`(ddd)`; a component outside `0..=1` is the portal specification's "unset", which
-clears an accepted accent rather than failing the read. GNOME's
-`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). A key the portal
-answers it lacks keeps what it gave while the same portal answers, and withdraws
-it after `NameOwnerChanged` or on a new connection (`MissingKey`). Settings v1 uses
-its double-variant `Read` reply. The watch never polls. A refresh is retried on
-`READ_RETRIES`' doubling schedule (`flui_platform::Backoff`, counted so it
-runs out), which unrelated notifications cannot postpone,
-after a read that fails in a way that passes by itself (the call timed out, no
-reply, the portal's `Failed`), and after a refresh in which the portal answered
-no setting at all: `xdg-desktop-portal` folds a backend that has not started
-or has gone into `NotFound` for every key, and the backend's return changes no
-owner on the bus and sends no signal. A key missing beside others that answer,
-a portal without the Settings interface and a portal not on the bus
-(`ServiceUnknown`) wait for the next `SettingChanged` or `NameOwnerChanged`,
-each of which refreshes the same observation set and starts the schedule over.
+unknown and can recover later. No D-Bus call runs in the frame path.
+
+One `ReadAll` call reads every observed setting, and its answer is accepted as
+one snapshot, so no turn of the owner sees half a theme change. A
+`SettingChanged` signal is only a reason to read: `xdg-desktop-portal` passes on
+the signals of every backend, and the one that sent it need not be the one whose
+value the portal answers. A read answers every signal queued before it, so a
+change that signals ten settings costs one read as it starts and one as it ends
+(the `theme` case). Where two backends have a namespace the portal lists it
+twice, the preferred backend's first; the first value of a setting wins, as in
+the portal's own `ReadOne` (`second-backend`).
+
+`preferences::linux::settings` says what the values mean. Unsigned
+`org.freedesktop.appearance/reduced-motion` maps 1 to Reduce and other values to
+NoPreference; without it GNOME's `org.gnome.desktop.interface/enable-animations`
+answers, and with neither motion is unobserved, as every setting without a value
+is. The appearance `accent-color` is an sRGB `(ddd)`; a component outside `0..=1`
+is the portal specification's "unset", which clears an accepted accent. GNOME's
+`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). A value of the
+wrong type or outside what a snapshot admits is refused and logged, and the
+setting keeps what it had. A setting the answer lacks keeps its value while the
+same portal answers, and loses it with the first answer after `NameOwnerChanged`
+or on a new connection (`Missing`).
+
+The watch never polls. A read is retried on `READ_RETRIES`' doubling schedule,
+which runs out, after one that fails in a way that passes by itself (the call
+timed out, no reply, the portal's `Failed`), and after an answer with no observed
+setting at all: the portal folds a backend that has not started or has gone into
+no settings, and the backend's return changes no owner on the bus and sends no
+signal. A setting missing beside others that answer, a portal without the
+Settings interface and a portal not on the bus (`ServiceUnknown`) wait for the
+next `SettingChanged` or `NameOwnerChanged`, each of which starts the schedule
+over.
 A session bus that does not answer, or a connection that ends before the portal
 answered on it, is tried again on `CONNECT_RETRIES`' schedule, which only a
 connection the portal answered on starts over, and once it runs out the watch
@@ -2833,14 +3050,13 @@ ends with the observation it has.
 Shutdown fences owner admission before cancelling the task, whose state holds
 no strong owner/source cycle.
 
-The same connection reads `org.freedesktop.appearance/color-scheme`: 1 is dark,
+The same read gives `org.freedesktop.appearance/color-scheme`: 1 is dark,
 everything else (no preference, prefers light, a missing key) light. It is kept
 beside the snapshot, not in it, because brightness is presentation-specific
 (ADR-0172): the owner's wake hands the accepted value to each window, and a
 window with no theme of its own (X11 always, Wayland without an app
 override) publishes it in its window state, a new revision only when it
-changed. One read failing neither discards nor delays the other's accepted
-value.
+changed. The two are accepted together, from one answer of the portal.
 
 The snapshot's `brightness` is the user's theme on every backend, never a
 value the backend chose for its own chrome, and the handler's `state_changed` announces
@@ -2861,7 +3077,7 @@ configuration's night mode on `ConfigChanged`, and the Web listens for
 The process-isolated `linux_preferences` table runs through public
 `X11Platform` owner capabilities with a private session bus. It checks initial
 sampling without a window, live changes, unknown values, unsupported observations,
-GNOME and legacy portal reads, service replacement, failed-read recovery without
+GNOME's keys, two backends, a whole theme change, service replacement, failed-read recovery without
 another notification, foreign-thread refusal and reentrant capture retirement.
 `libtest-mimic` keeps execution on the main thread and supplies the
 Cargo/nextest protocol. These tests execute Linux D-Bus and the X11 host, but do not change a desktop's
@@ -2910,17 +3126,22 @@ installation that fails or stops short reaches the owner once as
 long-press timeout is read from its secure setting, since `ViewConfiguration`'s
 copy can still be old when the observer fires.
 
-The Android and AppKit sources are one model, `preferences::read::NoticedPreferences`
+The Windows, Android, AppKit and Web sources are one model, `preferences::read::NoticedPreferences`
 (ADR-0378), over what each system supplies (`SystemReads`: the read, the clock,
 and `Retrying`, a timer while the application is active on AppKit, the loop's
-deadline on Android). The application's turn reads the source on every wake; the
+deadline on Windows and Android, the next notice in the browser, whose read has
+no way to fail) and what observes its changes, which the system's part owns. A new
+source wakes its owner once, for the first read. The application's turn reads the
+source on every wake; the
 source asks the system only when a notice came since its latest answer or a
 retry is due, and otherwise returns that answer. The Android loop decides which
 notices read in `poll::LoopReads::hear` (`ConfigChanged` and a view report read
 at once, `Start` at the next turn; `ConfigChanged` and `Start` tell the source
 first, and `JavaView::settings_changed` tells it as the view reports, before the
-owner wakes); each AppKit observer runs `notice_handler`, which notices and
-wakes the owner. A value counts as accepted only when the application confirms
+owner wakes); each WinRT event, setting broadcast, AppKit observer and browser
+event runs `Notices::notice_and_wake`, which tells the source and wakes the owner,
+and does nothing once the source is gone. A value counts as accepted
+only when the application confirms
 its delivery (`Platform::preferences_delivered`, which `refresh_preferences_with`
 calls after `update_preferences` succeeds; required on every host position and
 source, an explicit no-op where nothing waits), and only for the latest read's
@@ -2931,7 +3152,8 @@ more; dropped, the turn's end wakes the owner once more, and a second drop of th
 same value waits for a notice. A change read anywhere else wakes the owner. One
 notice is therefore one owner turn. A failed or panicking read (the panic is
 contained in the source and its payload discarded) is retried on `Retries`, 0.5
-to 16 s apart six times, then waits for the next notice. A cold source has
+to 16 s apart six times, then waits for the next notice; so is one that left a
+value unread, whose other values hold meanwhile. A cold source has
 delivered nothing; an initial query error cannot abort platform bootstrap or
 publish a fabricated default. The model's tests drive it through `SystemReads`
 with the owner signal and its turn in virtual time
@@ -2939,8 +3161,9 @@ with the owner signal and its turn in virtual time
 `application_turns_ask_the_system_only_after_a_notice`,
 `a_change_a_turn_drops_is_read_again_once`,
 `a_confirmation_of_an_older_read_is_ignored`,
-`failed_reads_back_off_and_stop_until_the_next_notice`); AppKit's getters and
-observers themselves run only on a Mac.
+`failed_reads_back_off_and_stop_until_the_next_notice`,
+`an_unread_value_keeps_the_others_and_is_retried`); AppKit's getters and
+observers themselves run only on a Mac, and `UISettings` only on Windows.
 A failed or panicking read leaves the admission's next retry deadline
 (`READ_RETRIES`); unrelated owner wakes cannot repeat the getter early, and a
 read before the deadline or after the retries ran out returns
@@ -2994,6 +3217,12 @@ OwnerSignal retains its debt. The system's move, size and menu loops and a
 third-party modal loop do not wait on this private event; fallback delivery
 resumes when FLUI regains its loop. OLE's drag loop does not wait on it either,
 but the wake knocks at its pacing, whose delivery drives the owner's turn.
+
+A deadline is a high-resolution waitable timer's (`owner::windows::deadline_wait`),
+since a millisecond timeout ends at the system clock's next tick, up to 15.6 ms
+late; a system without that timer (before Windows 10 1803) waits by the timeout.
+`a_short_deadline_is_met_without_waiting_for_a_clock_tick` holds the median
+lateness to 2 ms.
 
 Every other message the host posts to a window of its owner thread carries
 accepted work: a hidden or minimized window's frame request, the deliveries
@@ -3085,7 +3314,8 @@ apartment and the message-only windows are unchanged.
 
 Every `WindowsClipboard` read and write is a request to one `flui-clipboard`
 thread per process (ADR-0337 §3), started with the first request and never
-stopped. The owner thread only queues, into a channel bounded at
+stopped. The owner thread only queues, into the queue the Apple hosts' pasteboard
+thread serves from too (`clipboard::lane`), bounded at
 `MAX_WAITING` requests and `MAX_QUEUED_BYTES` of write text (a write that comes
 to an empty queue is taken whatever its size); a request past either is refused
 `Unavailable` at once. The thread
@@ -3096,8 +3326,8 @@ answers what the write left. Each answer goes to its request's resolver after
 the clipboard is closed again. A read whose readers all went away is still
 performed: a handle's shared read waits for it whatever its readers do. A
 request's patience to open counts from its turn; the wait for its turn is
-bounded apart (`clipboard::patience::LONGEST_QUEUED`), past which it answers
-`Timeout`. Waiting is a state of its own (`patience::Waiting`), which the turn
+bounded apart (`clipboard::lane::LONGEST_QUEUED`), past which it answers
+`Timeout`. Waiting is a state of its own (`lane::Queued`), which the turn
 consumes: a request attempting is never measured against the bound again.
 That bounds the turn, not the answer: a request whose turn comes
 just inside it still waits its own call to Win32, so the worst case is
@@ -3116,12 +3346,11 @@ just inside it still waits its own call to Win32, so the worst case is
   drop, its channel closes and every later request answers `Gone`, as every
   request does when the thread could not start. A full queue answers
   `Unavailable`, worth a retry.
-- **A write is made before the clipboard is emptied.** Every format's global
-  memory is allocated and filled first, the text encoded into it directly, so
-  a write that cannot be made leaves the clipboard as it was; after
-  `EmptyClipboard` only `SetClipboardData` itself can fail, which leaves the
-  clipboard without text.
-
+- **A write is made before the clipboard is emptied.** Every format is
+  registered and its global memory allocated and filled first, the text encoded
+  into it directly, so a write that cannot be made whole leaves the clipboard as
+  it was; after `EmptyClipboard` only `SetClipboardData` itself can fail, which
+  leaves the clipboard with what went before the refused format.
 - **Two waits are another process's.** `OpenClipboard` fails while another
   window holds the clipboard (clipboard managers and `rdpclip.exe` open it
   after every change): the request tries again on `clipboard::patience`'s
@@ -3218,7 +3447,7 @@ the expiring step of `wayland_clipboard`'s `the_selection_crosses_between_client
 registration, command and teardown they take runs on the thread that created
 them, and none of them carries a thread check or a cross-thread fallback of its
 own. What crosses a thread crosses by its type: the owner signal's wake and
-`OwnerPost` (posting back from a transfer worker to the owner-local `OleTransfer`), the frame and delivery
+`OwnerPost` (a message to the owner window while it exists), the frame and delivery
 posts a window makes to itself, the surface target, the pacer of a modal loop.
 
 - **Storage.** A window's handler lives in its `WindowDelivery`, an
@@ -3277,13 +3506,20 @@ posts a window makes to itself, the surface target, the pacer of a modal loop.
   out of its slot, run with no borrow held, and put back only if the slot is
   still empty. A handler registered while it ran — including by itself — wins,
   the rule `OwnerSignal::drive_in` already follows.
+- **Icon.** The context keeps the application's icon beside the two handles made of it, one at
+  `SM_CXSMICON` for the caption and one at `SM_CXICON` for the taskbar, both at the window's DPI,
+  and makes both again when the DPI changes: Win32 would scale one handle to every size
+  (`a_window_shows_its_icon_at_the_sizes_of_its_dpi`). A handle is replaced by `WM_SETICON`
+  before the old one is destroyed, and the window's retirement gives it back its class's icon
+  before the context goes. The class carries the executable's first `RT_GROUP_ICON`, the one
+  Explorer shows (`a_modules_icon_is_the_first_of_its_resources`).
 - **Quit order.** The run's teardown destroys the owner window, tells the
   application's handler it quits (once, its panic contained), then releases
   the handler: it drops contained, or stays alive when the teardown runs
   during an unwind. The owner hooks the delivery holds weakly are declared
   before the teardown guard, so they outlive it.
 
-Tests (CI only type-checks Win32, on main; the nightly `windows-latest` run executes them): the owner-affinity refusal order is pinned
+Tests (CI only type-checks Win32, in its full lane; the nightly `windows-latest` run executes them): the owner-affinity refusal order is pinned
 by `refusal_precedence_is_gone_then_foreign_thread_then_class_then_slot`
 (`owner/hwnd_affinity.rs`), and the callback panic and re-entrancy rules by
 `tests/window_callback_unwind.rs` and `tests/handler_reentry.rs`.
@@ -3362,8 +3598,8 @@ borrowed (`try_borrow_mut`), so a regression fails the assertion instead of
 panicking inside the handler.
 
 The headless loop is owner-local: its state, its windows and each window's
-model are `Rc`/`RefCell`, and a `HeadlessHostWindow` is not `Send`
-(`window_is_not_send`). What the simulated operating system changes from any
+model are `Rc`/`RefCell`, and an assertion beside `HeadlessHostWindow` keeps
+it off other threads. What the simulated operating system changes from any
 thread, as a native source does (Linux's display thread, its portal
 preferences), keeps its own shared lock outside that state:
 `HeadlessDisplayControls` and `HeadlessPreferences` are `Send + Sync`, commit
@@ -3435,8 +3671,9 @@ arrives during one, and the rest of a mode whose first step is one, are held
 and planned again from the real flags at the step's `windowDid…` notification.
 The newest command wins. A step whose notification never comes stops holding
 after three seconds. AppKit keeps no rectangle to return to from a zoomed,
-minimized or full-screen window, so the backend records the outer rectangle
-just before the window leaves normal mode.
+minimized or full-screen window, so the backend records the outer rectangle and the content size
+just before the window leaves normal mode, and again after a command that gives a miniaturized
+window another frame.
 
 A position is the outer top-left on the screen the window is on, in that
 screen's points from its corner (ADR-0364). AppKit measures from the bottom-left
@@ -3504,15 +3741,16 @@ after the last delivery (AGENTS.md "Current forms", `FirstPanic`; ADR-0281
 callback, or a field's text store. Where a Rust frame waits on the loop (the
 headless platform's caller, the X11 and Wayland `run`), the panic then unwinds
 out of it. Where the operating system called, an unwind cannot leave the
-entry (ADR-0258 §4, ADR-0151 §16): Win32's window procedure and the AppKit and
-UIKit entries deliver the rest of what they were handed (a window's FIFO) and
-then end the process through `os_entry`'s `AfterPanic::Abort`. That is the
-one difference, and the operating system forces it. A panic reaching the
-platform at all is a defect of `flui-app`'s handlers, which contain every
-application panic (ADR-0258 §4), so the rule decides how such a defect ends,
-not whether an application survives one. The keyboard layout callback's panic
-on X11 and Wayland and a Wayland field's text store's follow
-the rule, like every other handler's.
+entry (ADR-0258 §4, ADR-0151 §16): the entry delivers the rest of what it
+was handed (a window's FIFO), and then Win32's window procedure ends the
+process through `os_entry`'s `AfterPanic::Abort`, while the AppKit and UIKit
+entries that run a handler log the panic and answer the operating system
+through `AfterPanic::Answer`, so the next event is delivered as before. A
+panic reaching the platform at all is a defect of `flui-app`'s handlers, which
+contain every application panic (ADR-0258 §4), so the rule decides how such a
+defect ends, not whether an application survives one. The keyboard layout
+callback's panic on X11, Wayland and macOS and a Wayland field's text store's
+follow the rule, like every other handler's.
 
 - X11: `dispatch_events` hears every event of the turn in its own containment
   and raises the first panic after the last (`hear_all`); a feature's
@@ -3666,6 +3904,105 @@ drift apart.
 - The estimator table's `measures_until_a_window_and_again_after_a_restart`.
 - The wasm32 suite's `web_frames_run_only_while_one_is_asked_for`.
 
+### A frame starts once its window's swap chain has room, as late as its frames allow
+
+**Rule:** a desktop host whose swap chain would make a frame wait asks for no frame until the chain
+has room for it, and then none until its time (ADR-0495, ADR-0514), so the owner thread sleeps in its loop, where input, a
+wake and the other windows end the sleep, and a frame shows the input read right before it. In
+`owner::frame_hold` `RoomWait` holds a frame back and lets it go ahead after a grace, and `deadline_wake`
+keeps a wake deadline asleep while no window can start a frame. `owner::counted_room::CountedRoom` counts a
+signal that takes room as it is waited for.
+
+A frame on its way to a raster thread's present keeps the room it started with, by its `FrameStamp`:
+the thread also presents what ends no frame, a tick of an animation it draws alone and a second
+present of one frame. It asks before a tick (`SurfaceTarget::tick_has_room`), which then holds room as
+a frame on its way does. `owner::frame_turns::FrameTurns` says whose the next refresh is: not a tick's while a frame of the window comes, which
+shows the animation too, until that frame is late for its refresh, or two ticks after it last asked in vain:
+the window's thread is busy then, and the ticks go on with the room. It refuses it too while the last frame
+that presented is in the chain, until the refresh that shows it. A frame drawn for longer than a refresh leaves the
+one before its own to a tick. While a step
+of a resize waits for the display it refuses too, or the chain would never be empty. A frame or a tick
+that ends without a present gives its room back with no signal, so the target sends the window a message,
+which ends the wait in its procedure.
+
+How long before its refresh a frame starts is each window's own (`owner::frame_lead::FrameLead`, ADR-0514): the lead
+that costs least by what its frames took lately, where a frame seen a refresh sooner is weighed against a refresh
+without a new one at one rate, `Needs::WORTH`. `owner::frame_times::FrameTimes` measures a frame from the moment it could
+start until the GPU was done with it (`SurfaceTarget::frame_gpu_time_notify`), so the time a window's frame waited for
+another window's on the same thread is in it. When the refreshes begin is what the window's own chain told last, by DXGI's
+frame statistics on Win32, the server's completions on X11 and Metal's presented handlers on macOS, so another display's
+are not taken for the window's.
+What no measure holds, as the compositor's own work or a GPU that tells no time, is learned from the frames that were late
+though they fitted their time.
+
+- **X11** counts the presents of the chain `SurfaceTarget::swap_chain_notify` named that the server has
+  not completed, with those on their way to it (`window_presents::WindowPresents`). The redraw flag stays
+  set, and the completion wakes the loop, which looks again; what ends without a present rings the loop's
+  doorbell where a frame waits for its room. Where the server completes none, as under Mesa's software
+  driver, a chain that is to wait for the refresh starts its next frame nine tenths of one after the last that drew.
+- **macOS** keeps the presents that Metal has not told of (`owner::apple::layer_frames::LayerFrames`): each drawable's
+  presented handler says when it was shown, on a thread of its own, and has the window look again on its owner lane. A
+  frame is due a whole refresh before it is seen, since the window server composes for one, or two where the presents shown
+  say that it needs as many (`owner::apple::server_depth::ServerDepth`). The server gives a drawable back as it takes the
+  next present: the layer has room from then on, by the refreshes counted since the last present shown, and no longer than
+  until the display should show what the server took. A frame started without room would end in
+  `nextDrawable`, which holds the main thread for up to a second behind a covered window; the layer has three drawables
+  under `FrameLatency::Low` too, so that one started on a wrong count does not. What AppKit draws for itself starts at
+  once.
+- **Win32** waits on DXGI's waitable object (`owner::windows::room::SwapChainRoom`). What the window has
+  to paint stays the system's to keep, as its invalid region, where every loop on the thread finds it.
+  The main loop hides a paint without room (`HeldPaints`) while it asks for its next message and while
+  it sleeps, the object beside its messages, and the class's procedure gives the hidden ones back as it
+  is entered, before any code of the application's. Where another loop dispatches the paint, and in a
+  step of a live resize, the window's procedure waits for room itself for a slice
+  (`WindowContext::starts_frame`), serving the messages other threads send, and leaves the paint pending
+  when it gets none.
+- **A step of a live resize** (`window::windows::live_resize`, ADR-0523) draws the size `WM_SIZING`
+  proposes before the window takes it, and `WindowContext::draws_ahead` has it presented between two
+  refreshes with time for the window's size to follow (`resize_step::until_shown_with_size`). `WM_SIZE` ends
+  the step once the display shows that frame (`WindowContext::ends_step`). `resize_step::NextSize` is what the
+  window knows of its next size: while one is coming, whoever reads the window reads that one
+  (`proc::sample_state`), and a size that did not come ends the drawing ahead for the drag.
+- A resize in place keeps DXGI's object and the room taken of it. `CompareObjectHandles` tells that
+  from another chain, whose count starts over, as each chain on a window's layers is. A chain set to hold
+  fewer presents takes nothing back from the object, so `CountedRoom::holds_fewer` takes it.
+- A window that shows nothing (`WindowState::is_seen`) presents nothing, so its frames wait for nothing.
+
+**Rejected:** waiting in the window's procedure always, which is the wait this removes; and leaving
+the paint invalid in the queue, since `MsgWaitForMultipleObjectsEx` then returns at once for as long
+as the chain is full.
+
+**Enforced by:**
+- `x11_presented::a_frame_starts_once_the_swap_chain_has_room_for_it` and
+  `a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain`, on a real X server.
+- `window::windows::frame_tests`, real windows over a semaphore in place of the chain's object.
+- `owner::frame_lead::tests`, `owner::frame_times::tests`, `owner::frame_hold::tests`,
+  `owner::windows::room::tests`, `owner::apple::layer_frames::tests` and `owner::counted_room::tests`, where
+  `the_ticks_of_an_animation_leave_a_frame_its_room` runs frames and ticks over a display and a chain of
+  its own.
+
+### A Win32 window composes its swap chains from a thread of its own
+
+**Rule:** a window's DirectComposition tree lives on one thread for its whole life, and what asks for a
+layer or shows one talks to that thread.
+
+**Context:** a DX12 window goes from one swap chain to the next through layers
+([ADR-0500](../../docs/adr/ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)). The raster
+slot holds them and may run on any thread, while the tree's COM interfaces are not `Send` and ADR-0323
+§3 lets the list of `unsafe impl Send` only shrink.
+
+**Choice:** `window::windows::layers::WindowLayers`, the host's `SurfaceLayers`, is a channel to a
+thread `flui-window-layers` that owns the tree. A layer is a surface handle, which any thread makes and
+which goes to that thread to be shown; `show` returns once the commit is made. A window has one tree at
+a time, since DirectComposition takes one target for a window, and dropping the layers joins the thread,
+so the next tree finds the window free.
+
+**Rejected:** the tree on the window's own thread, which a raster thread would wait for inside a modal
+size loop; and an `unsafe impl Send` over interfaces Microsoft calls thread-safe.
+
+**Enforced by:** `window::windows::layers::tests::a_window_is_composed_of_the_layers_of_one_tree`, on a
+real window.
+
 ### AppKit's frame source stays the view's display pass, and its re-arm crosses one owner-lane turn
 
 **Rule:** a display-driven backend's produce signal must be able to re-arm itself
@@ -3679,7 +4016,9 @@ it.
 **Choice:** the view's display pass stays the frame source. It is the signal
 AppKit actually delivers, and the produce contract the engine consumes is
 dispatched from it (`owner::apple::macos::content_view`'s `update_layer` →
-`WindowDelivery::dispatch_request_frame`). The pass reaches the view through
+`WindowDelivery::dispatch_frame`). When a pass is asked for is the window's:
+once its layer has room, as late before a refresh as the frame allows
+(ADR-0514 §12). The pass reaches the view through
 its layer, not `drawRect:`: the view is backed by its own `CAMetalLayer`
 (`owner::apple::metal_layer::FluiMetalLayer`, from `makeBackingLayer`), which
 wgpu draws into directly and whose drawables report when they were shown, and
@@ -3709,15 +4048,16 @@ observed on `drawRect:`; the same re-arm runs from `updateLayer`, and
 frame pump of a running app pass on it. What changed is the re-arm.
 `owner::apple::macos::display_pass` marks the thread for the duration of the frame
 AppKit asked for (an RAII guard, nesting-safe, thread-local), and
-`window/apple/macos.rs::dispatch_redraw_request` — the single decision point `request_redraw`
-calls — sends the `setNeedsDisplay:` inline at any other moment, but hands it to
+`window/apple/macos/redraw.rs::dispatch_redraw_request` (the single decision point `request_redraw`
+calls) sends the `setNeedsDisplay:` inline at any other moment, but hands it to
 the next owner-lane turn when the caller is inside that pass. This is ADR-0039
 §4(c) realised on AppKit: the frame transaction is a region the drain gate is
 closed for, and a wake arriving while it is closed defers rather than draining.
-The deferred turn re-checks the marker before messaging AppKit and re-defers,
-bounded at `MAX_DEFER_HOPS`, because a display pass that opens a nested run loop
-services the same lane from inside itself — which the deferral would otherwise
-reproduce silently.
+The deferred turn checks the marker again before messaging AppKit, because a
+display pass that opens a nested run loop services the same lane from inside
+itself, which the deferral would otherwise reproduce silently. The window holds
+the request then and looks again every 50 ms (`NESTED_LOOP_LOOKS`), so that it is
+sent once the pass has ended, whether or not anything asks for a frame again.
 
 On macOS a `setNeedsDisplay:` sent from inside `drawRect:` is discarded: the view draws once and never again, whether the request goes to the view or to its backing layer, while the same call deferred to the next main-queue turn draws every frame.
 
@@ -3795,11 +4135,12 @@ reports, each reached from the screen via `NSScreenNumber`:
   `RefreshPeriod::from_ratio`), from a link made for the question and released
   unstarted; `None` when that is indefinite too;
 - Low Power Mode (`NSProcessInfo.isLowPowerModeEnabled`, macOS 12, behind the
-  `ProcessPowerState` gate): while it is on, the built-in panel
+  gate of `owner::apple::low_power`): while it is on, the built-in panel
   (`CGDisplayIsBuiltin`) has the period of 60 Hz when its own is shorter. A
   ProMotion panel refreshes at 60 Hz there while its mode and its display link
   still say 120, and frames produced at 120 queue behind it. An external
-  monitor is not held.
+  monitor is not held: a window there shows each frame for several refreshes
+  (ADR-0518).
 
 The window names its display in its state snapshot, **cached** in
 `MacOSWindowState` beside `scale_factor`: re-read in the handler that already
@@ -3970,9 +4311,17 @@ wrong per layout: on a U.S. layout a plain letter *does* reach `insertText:`.
 
 **Ranges are the field's.** `markedRange` answers the composition's span in the
 field's document and `{NSNotFound, 0}` when nothing composes; `selectedRange`
-answers the field's selection, and not-found when no field has focus or the
-store cannot grant a read now. `NSRange` is UTF-16 and so is the store's
-`Utf16Range`, so the view converts nothing.
+answers the field's selection, and not-found when no field has focus. Where a
+run loop nested in a turn asks and the store grants no lock, both answer as the
+field stood under the last one: dictation and an input method take not-found for
+a field that is gone and drop their text
+(`the_ranges_are_answered_while_the_field_grants_no_lock`). `NSRange` is UTF-16
+and so is the store's `Utf16Range`, so the view converts nothing; a range that
+names half of a surrogate pair is widened to the pair before the store sees it
+(`half_an_emoji_names_the_whole_of_it`). `firstRectForCharacterRange:` answers
+the range's first line and the part of the range on it, found from the carets
+(`a_range_is_answered_by_its_first_line_and_the_part_on_it`), so the candidate
+window stands by the first line of a composition that wraps.
 
 **Trade-off, named rather than assumed.** The class-registration block cannot run
 under a bare `cargo test` (an unbundled `NSWindow` throws
@@ -4032,17 +4381,17 @@ quit handler from it and the runner runs the teardown.
 0.6/0.3 (already there via `wgpu-hal`), while `accesskit_macos` 0.27 and
 `accesskit_ios` 0.3 still pull 0.5.2/0.2.2. The duplicate resolves when
 AccessKit's adapters move, not by anything here. A real device is not
-covered — the simulator slice is, by a manual run — and no CI job boots a
-simulator; `cross-typecheck` gained an `aarch64-apple-ios` clippy line so a
-broken iOS build is at least loud.
+covered. `cross-typecheck` lints `aarch64-apple-ios`, and the nightly run builds
+for a Simulator and boots one for the counter scenario: that run alone compiles
+the module only a Simulator has (`window/apple/ios/simulator_metal.rs`).
 
-**Replacement coverage.** A manual simulator run (a Metal device and a rendered
-frame from the app's own log, plus a screenshot) for the
+**Replacement coverage.** The counter scenario on a Simulator
+(`an_agent_presses_the_counter_on_a_live_device`) for the
 end-to-end path, and three host-run unit tests on `display.rs`'s bounds
-arithmetic. The engine-side portability fix this uncovered —
-`required_limits` clamped to the adapter's own, because the simulator's Metal
-adapter caps `max_inter_stage_shader_variables` at 15 where
-`wgpu::Limits::default()` asks for 16 — carries a comment at the clamp.
+arithmetic. The engine-side portability fix this uncovered, the requested
+device limits lowered to the adapter's own (`negotiated_limits`) because the
+simulator's Metal adapter caps `max_inter_stage_shader_variables` at 15 where
+`wgpu::Limits::default()` asks for 16, carries a comment at the clamp.
 
 ### macOS and iOS share the `objc2` binding stack
 
@@ -4176,7 +4525,7 @@ window or UI runtime frame. It is not a generic closure executor.
 A live macOS run needs a GUI session. External counters assert owner affinity, nonrecursive delivery, shutdown capture
 release and rejected work after quit. On Windows, a turn through the real
 message loop runs on the owner and is released there. **Unasserted:** no test
-pins this. CI only type-checks Win32, on main. UIKit, Android and the web register
+pins this. CI only type-checks Win32, in its full lane. UIKit, Android and the web register
 the same way over their loop's slot; proxy window creation support is separate from wake/quit support.
 
 ### Reveal without changing window mode
@@ -4219,13 +4568,11 @@ performs the reveal.
 Opt-in rather than the backend's default, because the reveal report is a
 promise only a frame-loop owner can keep, and the promise is selected at the
 one place that keeps it: `flui-app`'s desktop runner asks for
-`AfterFirstFrame` at its two open sites (the main window and a content-bearing
-secondary window, through `runner::desktop::OpeningWindow::open`), whose
+`AfterFirstFrame` at its two open sites (the main window and a window opened
+through `Windows`, both through `runner::desktop::OpeningWindow::open`), whose
 frame closure performs the reveal. The options every open site builds
-(`AppConfig::window_options`) stay at `AtOpen` on purpose — the bare
-`open_secondary_window` uses them and has no frame loop that would
-reveal.
-A direct consumer of this crate — the platform probes — likewise has no first frame to report, and a window
+(`AppConfig::window_options`) stay at `AtOpen` on purpose.
+A direct consumer of this crate, such as the platform probes, has no first frame to report, and a window
 whose reveal waits for a call that never comes is a window nobody sees. The
 default `WindowReveal::AtOpen` therefore leaves alpha untouched and those
 windows appear at open, as they always did. A backend that cannot defer treats
@@ -4249,6 +4596,36 @@ like every other wake-deadline source there.
 
 Wayland maps a surface at its first commit, which is the first present, so the deferral there
 is the protocol's own. Win32's native backend is likewise unchanged.
+
+### A hidden Wayland window is a surface without its role
+
+xdg-shell has no request that hides a window. Its client destroys the toplevel, which unmaps the
+window, and makes another to show it (`window::linux::wayland::toplevel::role`). The `wl_surface`
+outlives both roles, and with it whatever names the window by its surface: the seats' input, drags,
+the accessibility bridge, the runtime and the renderer's target. An application that closes to a
+status icon keeps its state this way, which a closed window's runtime does not.
+
+- **One path gives a window its role,** at open and at each `Show`: from what the window keeps of the
+  commands it took (title, limits, frame, icon, mode, owner), so a command to a hidden window is
+  carried out as it is shown. A mode still on its way as the window hides is asked for again. A tile's
+  size is the compositor's and is given up with the role.
+- **`Hide` and `Show` set what is wanted, and the owner's turn carries it out** (`settle_role`), since a
+  command may come from inside the window's handler, which could not hear of its surface before the
+  call returns. Both in one turn leave the window as it is. The snapshot says at once what was asked.
+- **The renderer lets go of its swap chain first** (`SurfaceChange::Release`) and makes another once the
+  surface has its role again (`Rebuild`). A renderer on a raster thread waits for that thread inside
+  `Release`, so no present comes after it unless that thread hangs and is given up. A present over a surface without a role leaves a buffer on
+  it, with which it can take no role, and Mesa's `FIFO` present waits for the callback of a frame that
+  no compositor shows. The memory of the chain is given back with it.
+- **What the compositor says of the role before is not heard**: events of destroyed objects are dropped
+  at the dispatch, so no serial of the old role is acknowledged on the new one, and a callback of a
+  commit made before neither holds the next frame back nor says that the window is shown
+  (`Commits::unmapped`). Exports of the window for a portal go with the toplevel they name.
+- The compositor forgets who owns a window as the owner's toplevel goes: an owner names itself again to
+  the windows it owns once it is mapped. That is read from a frame shown or an output entered since the
+  window has its role: a compositor (sway) may tell a hidden window no `leave`.
+- A window hidden as it covered an output covers that one again, and one opened hidden for a display
+  covers that display as it is first shown.
 
 ### Per-window execution eligibility
 
@@ -4533,11 +4910,12 @@ callback or native call. Initial dimensions are the native client dimensions,
 and setters do not overwrite a synchronous native observation with their
 requested outer dimensions. Minimization keeps the last non-minimized size.
 
-`WM_DESTROY` clears userdata and retires its context ledger before removing the
-matching window identity from tracking. The removed owning Arc is dropped outside
-the registry mutex. Consequently its destructor cannot recursively destroy the
-in-flight native window, and an old wrapper cannot remove a reused HWND's newer
-registry entry. Weak context references do not alter the wrapper's final-state
+`WM_DESTROY` clears userdata and retires its context ledger before the window
+leaves the set by its id (`window::windows::set::WindowSet::remove`). The removed
+owning `Rc` is dropped with nothing borrowed.
+Consequently its destructor cannot recursively destroy the
+in-flight native window, and an old wrapper cannot remove the window a reused
+HWND names now. Weak context references do not alter the wrapper's final-state
 owner count or introduce another cycle. WNDPROC callback failures retain the
 existing fail-stop policy; this does not claim recoverable native unwinding.
 
@@ -4680,9 +5058,12 @@ it, tablet tools included. A keymap past 8 MiB is refused.
 
 `X11Platform` (`hosts/linux.rs`) is built on one libxcb connection
 (`owner::linux::x11::X11Connection`, x11rb's `XCBConnection`, libxcb loaded at
-run time): the windows send their requests on it, the loop reads every event
-off it, and a window's surface target names it as the window's display, so a
-renderer's surface lives on the connection its window lives on. The platform
+run time): the windows send their requests on it and the loop reads every event
+off it. A window's surface target names another one as the window's display
+(`DriverConnection`), which the graphics driver reads: Mesa keeps a thread per
+swap chain that sleeps on the connection it presents on, and what such a read
+takes off the socket beside the driver's own events waits in libxcb's queue,
+where the loop's `poll` does not see it. The platform
 belongs to the thread that builds it: its window table, input, input method and
 clipboard are `Rc`/`RefCell` state of that thread (ADR-0327 §5), and `run` on
 another thread is refused with `PlatformError::EventLoop`.
@@ -4772,6 +5153,17 @@ manager reads as it maps it, so a window opened in a mode is mapped only once
 the property holds it. Logical numbers become 16-bit X11 coordinates and
 extents only when they are finite and fit (`window::linux::x11::placement`).
 
+The icon is `_NET_WM_ICON`, written before the window is mapped, at an icon theme's sizes up to
+256 pixels beside the sizes the application drew (`hints::net_wm_icon`), since a window manager
+takes the nearest and scales it. `SetIcon(None)` removes the property, and the window manager
+shows the icon of the desktop entry the window's class names
+(`a_window_carries_its_icon_at_a_themes_sizes`).
+
+A request for attention is both the urgency bit of `WM_HINTS`, which every window manager reads,
+and `_NET_WM_STATE_DEMANDS_ATTENTION`, which the EWMH ones show and take off once the user came.
+No window manager takes off the bit of `WM_HINTS`, so the window does, on the focus
+(`a_window_asks_for_attention_until_it_has_the_focus`).
+
 A window answers what its window manager asks beyond its close, a policy the
 Wayland host holds too (`xdg_wm_base.ping`): it lists `_NET_WM_PING` and sends
 each ping back to the root as the loop hears it, on the owner thread and
@@ -4780,25 +5172,47 @@ manager can offer to end it, and a long turn holds no answer back
 (`a_window_answers_the_window_managers_ping`); it names `WM_CLIENT_MACHINE`
 from `uname`, and `_NET_WM_PID` only beside it and only from the initial PID
 namespace, where the window manager's id for the process is the same
-(`protocols::ClientProcess`: inside Flatpak's or a container's namespace the
+(`client_process::ClientProcess`: inside Flatpak's or a container's namespace the
 id names another process outside it, and `NSpid` cannot tell where the
 sandbox mounts its own `/proc`). Where the server has SYNC it
 lists `_NET_WM_SYNC_REQUEST` and names two XSync counters, the basic one and
-the extended one. `protocols::ResizeSync` decides when they are set: a request
-waits for the configure after it; at the window's read a configure that asked
-no frame is answered at once, and otherwise the answer follows the next frame
-the loop delivers (`X11Window::deliver_frame`), on every exit of its handler,
-a panic included; under a window manager that lists `_NET_WM_FRAME_DRAWN` the
-extended counter is odd while each frame draws, and never rests above
-`i64::MAX - 1`. Each write is flushed at once, since the GPU driver may present
-on a connection of its own. The answer follows the frame's hand-over to the
-GPU, not its presentation: the host hears no presentation (Present's
-completion goes to the driver's connection), a FIFO swap chain presents at a
-later refresh and a raster thread may still be drawing, so a window manager
-may draw the new size once around content of the old size
-([gaps](../../docs/gaps.md#live-resize-is-unaudited-and-unscheduled);
+the extended one. `resize_sync::ResizeSync` decides when they are set: a request
+waits for the configure after it, and then for the next frame the loop delivers
+(`X11Window::deliver_frame`) to be shown; at the window's read a configure that
+asked no frame is answered by the last frame drawn, since an earlier read may have
+met its size: once that is shown, or, where it failed, by the one that follows. A
+frame handed to the GPU is presented at a
+later refresh by a FIFO swap chain, so an answer at the hand-over lets a window
+manager that composites (mutter, KWin), which shows the window as it was until
+the answer, draw the new size around content of the old one; the server's
+completion of the present (`presented`) is when the content is on the screen, or
+in the picture a compositor reads. xfwm4 and openbox resize the window without
+waiting and only take their next step at the answer, so one stale frame a step
+stays theirs. The renderer presents on the raster thread, after the frame's
+handler returned, so the request waits for that frame and then for its present
+(`window_presents::WindowPresents::became_of`). The renderer says how a frame that
+presents nothing ended (`flui_platform::SettledFrames`). One that was not drawn, since
+the raster thread had two from before the resize or failed at this one, leaves the
+request to the next one (`WindowPresents::drawn_since`): those before it are of the
+old size, and so is what a wake finds that has nothing to draw while the renderer
+waits to try again. One that changed nothing, and one with nothing to draw after which
+the window asks for none, a handler that panicked included, is answered as those
+before it are shown. A driver that numbers its presents its own way tells of none, and
+the request is answered as the frame is presented. Whatever was drawn or shown, the
+answer comes within 100 ms of the end of a request's first frame, one that a newer
+request follows meanwhile included, so a window manager never comes near its own
+limit (250 ms in KWin on X11, 500 in xfwm4, a second in mutter); where the server had
+the present for half of that, the frames after it wait for none until the server
+completes one again. The extended
+counter tells the answer alone. EWMH lets a window make it odd while it draws a
+frame, for a toolkit that paints into its window in parts; a frame of the GPU's
+reaches the window as one present, so the two changes would tell nothing and cost
+each frame two requests, two alarms in mutter and two messages back, and xfwm4
+takes any change of the counter for the answer. The counter never rests above
+`i64::MAX - 1` (`a_request_is_answered_once_its_frame_is_shown`,
+`a_resize_is_answered_once_its_frame_is_shown`,
 `a_synchronised_resize_is_answered_after_its_frame`,
-`a_window_manager_that_paces_frames_sees_each_one_drawn`,
+`the_extended_counter_tells_the_answer_alone`,
 `openbox_paces_an_interactive_resize_by_the_windows_counter`).
 
 A window's identity is the `WindowId` the platform issues from its `WindowIdMint`;
@@ -4931,7 +5345,10 @@ action (an `XdndActionAsk` reads the source's `XdndActionList`); each
 position is answered `XdndStatus` from the feedback the target cached while
 hearing it, asking for every movement; a drop resolves the action from that
 feedback, and a refusal answers `XdndFinished` at once while the window hears
-`Exited`. A source that crashes, or destroys its window without `XdndLeave`,
+`Exited`. A drop the window took answers `XdndFinished` as the target concludes it,
+unaccepted where it went without the data
+(`a_drop_without_its_data_finishes_unaccepted`). A source that crashes, or destroys its window
+without `XdndLeave`,
 says nothing else, so from its enter until its hover ends and its offers are
 concluded the drag hears its window's end (`PeerInterest::DropSource`). Every
 feature that hears another client's window for its end selects with a checked
@@ -5086,7 +5503,7 @@ The engine does not draw it, though that was the first shape asked for:
   needs surfaces of its own, as libdecor, SCTK's frames and winit's
   `sctk-adwaita` draw it; a toolkit that draws its frame inside its content
   (GTK4's header bar, Chromium's views frame) draws an application's own
-  title bar, which is the contract's custom title bar ([No custom title bar, popups or owned windows](../../docs/gaps.md#no-custom-title-bar-popups-or-owned-windows)), not
+  title bar, which is the contract's `WindowFrame::AppTitleBar`, not
   the frame `WindowFrame::System` promises;
 - the engine drawing it from `flui-app` would split one host obligation over
   the host, the composition root and the raster lane, a second swapchain a
@@ -5125,6 +5542,39 @@ again. Tests:
 `a_window_is_classed_by_the_application_id_or_the_executable`, and
 `a_window_carries_the_application_id_it_was_started_with` on Xvfb with
 openbox and under sway (read through `zwlr_foreign_toplevel_manager_v1`).
+
+### A window keeps its screen on
+
+`WindowCommand::KeepScreenOn` is a switch, and `window::screen_on::ScreenOn` its one state on
+every host with a screen: the system's hold, taken when the window first asks, dropped when it no
+longer does, closes, or gives its place to another (an Android activity's next window). A headless
+window notes the switch and has nothing to hold. What the hold is differs, and letting go of it is
+its `Drop`:
+
+| Host | The hold | Ends by itself |
+|------|----------|----------------|
+| Windows | a power request for the display and one for the system beside it, without which the machine sleeps under a lit display | the user puts the machine to sleep, after which the window asks again (`PBT_APMRESUMESUSPEND`, subscribed to while it holds, since Modern Standby is not told to every window); five minutes after its time to sleep, a machine with Modern Standby on its battery |
+| macOS | an activity that disables idle display sleep (`NSProcessInfo`) | no |
+| iOS | `UIApplication.idleTimerDisabled`, one switch for the application, so its windows share an `IdleTimer`, which counts them and leaves the switch as it was found | the application leaves the foreground |
+| Android | `FLAG_KEEP_SCREEN_ON` on the activity's window, set on its main thread; the flag is FLUI's, so one the application's own Java code set goes with the hold | the window is not visible |
+| X11 | the server's saver and power saving suspended (`MIT-SCREEN-SAVER` 1.1), and the desktop's session | the connection ends |
+| Wayland | an inhibitor on the window's surface (`idle-inhibit`), else the desktop's session | the surface is not visible |
+| Web | a screen wake lock | the page is hidden, or the browser saves a battery |
+
+The desktop's session (`window::linux::desktop_idle::BusyDesktop`) is asked over the session bus:
+the portal's `Inhibit`, then `org.freedesktop.ScreenSaver`. X11 asks both the server and the
+session, since a desktop turns the server's saver off in favour of a timer of its own and a bare
+window manager has no session. A hold has a bus connection of its own, so a process that dies
+holds nothing. The answer is late and optional: the portal names the request at once and may say
+later that its backend failed, after which the screen saver is asked. A service that leaves the bus
+takes the request along, so both are asked again three seconds later. That neither took it is told
+in the log, and that the user forbade it to this application by nobody. So the capability on Linux
+without the inhibitor is `Emulated`.
+
+A host does not weigh whether the window is seen, though some systems do: `WindowHandle` of
+`flui-view` takes the switch back from a window nobody sees, so the rule is the same on all of
+them. Where a system ends the hold as it takes the window from sight, the window asks again by the
+same rule once it is seen.
 
 ### Linux displays come from the compositor on a connection of their own, and a window names its display by native number
 
@@ -5234,11 +5684,38 @@ refuses such a write as `Unsupported` (`NotOnThisDevice`) rather than writing un
 `ERROR_INVALID_FUNCTION` (1), `ERROR_NOT_SUPPORTED` (50) and `ENOLCK` are
 recognised by code.
 
-Each write stages its bytes in a `.flui-staged-*` file. A writer killed before
-its rename leaves that file behind; a based write, holding the root's lock,
-removes the store's own staged files older than 60 seconds. A live write
-finishes its file within one call, so it is never that old; another program's
-files never carry the prefix.
+Each write, and each copy set aside, stages its bytes in a `.flui-staged-*` file
+that it holds locked until the file has its name. A writer killed before that
+leaves the file behind, unlocked. A store's first write into a root, in either
+mode, removes the staged files that nobody holds and that are older than 60
+seconds, and a write a minute later sweeps again while any was left; once none
+is, the store lists the directory no more. The age covers the moment before a
+live writer takes the lock, and on Windows the one between closing the file and
+the rename: there a lock keeps readers out of a file under any name, so the
+writer lets go first, with the time of now on the file. On a file system without
+locks nothing tells a killed writer from a slow one on another machine, whose
+clock the age would be read by, so nothing is swept there. Another program's
+files never carry the prefix, and a link or a directory that does is not the
+store's.
+
+A copy takes its name by a hard link, which fails where the name exists, so the
+name holds the whole copy from the first moment. Android refuses an application
+hard links, and some file systems have none: there an empty file made exclusively
+claims the name and the copy replaces it, and a process killed between the two
+leaves the empty file.
+
+A read, a comparison with a base and a copy open the value through `open_value`,
+which refuses a directory, a pipe or a device in its place without waiting for
+it. A comparison and a copy read it in pieces of 64 KiB, versioned by
+`StoredVersionBuilder` as they go; the page's IndexedDB hands a value over whole,
+so on the Web both hold it. `WriteMode::Replace` never opens the value.
+
+What is stored outlasts a loss of power through `flui_foundation::durable`: the
+staged file is synced before the rename and, on Unix, the directory after it and
+the parent of each directory the first write makes. On Windows a power loss right
+after a write may bring back the previous whole value. On Apple systems a network
+share refuses the full sync `std` asks for (`F_FULLFSYNC`), and `sync_file` falls
+back to `fsync` there; without it every write to such a share fails.
 
 Windows reports a sharing violation (32) and a lock violation (33) only by code;
 both are `Busy`. `ERROR_ACCESS_DENIED` (5) is both lasting (a read-only file,
@@ -5260,14 +5737,19 @@ staged file collides with a value.
 each step and reads the old whole value until the rename and the new one after
 it; `two_threads_interleave_and_exactly_one_conflicts` holds one writer between
 its comparison and its rename until the other has tried, and fails without the
-lock; `a_based_write_sweeps_stale_staged_files` ages one orphan and keeps a
-young one and a foreign file. `storage::os_error::tests::os_error_classification_table`
+lock; `a_store_sweeps_stale_staged_files_until_none_is_left` ages one orphan,
+keeps a young one until it is old enough, and a foreign file;
+`a_sweep_leaves_a_live_writers_staged_file` holds a writer whose staged file has
+the age of a leftover, `a_copy_cut_short_has_no_name` stops a copy before it
+takes its name, and `a_copy_takes_the_first_free_name` refuses it the hard link.
+`storage::os_error::tests::os_error_classification_table`
 pins the mapping of codes to `StorageError`, including the lock codes. The
 `file_store_contract` table in `tests/file_store.rs` covers the directory
 created on the first write, a directory in the file's place, the lock, the
 read limit, the two scopes under separate roots, one root and one root spelled
-two ways, a long non-ASCII path; on Unix only, a stale base refused against a
-sparse terabyte without reading it; on Windows only, a read-only target
+two ways, a long non-ASCII path; on Unix only, a pipe in the file's place and a
+stale base refused against a sparse terabyte without reading it; on Windows
+only, a read-only target
 (`Inaccessible`), one held without delete sharing and one pending delete
 (both `Busy`, reached through code 5 and the probe). `sync_all` matters only on
 power loss, which no test causes; a killed process (`taskkill /F`) and two
@@ -5313,7 +5795,7 @@ counting across the OS interval and rectangle, gesture accumulation including th
 session end, move batching, undecodable and orphan readings, a press before any
 position, and clock rebasing, wrap, saturation, monotonic order and per-device
 choice; `pointer_assembly_allocates_nothing_per_event` in
-`tests/pointer_assembly_allocation.rs` counts allocations over every per-event
+`tests/allocation/pointer_assembly.rs` counts allocations over every per-event
 path with a positive control. The backends' own rows (Win32
 `native_pointer_decoding_contracts`, AppKit
 `native_pinch_and_rotation_share_one_cumulative_gesture`, UIKit
@@ -5408,12 +5890,12 @@ capture installed when it was created, identified by session rather than by
 index, for as long as that capture's guard lives; the sink runs with its own
 reentrant calls skipped, and a panicking sink is dropped and leaves the
 registry unchanged. A call made on the registry from outside a reading is
-journaled by its caller: a mouse wheel turn (`ContactRegistry::wheel`), a
-scroll step from an open contact with its phase already resolved
-(`ContactRegistry::scroll`: Android's wheel and two-finger scroll), and a
+journaled by its caller: a Win32 wheel turn (`ContactRegistry::wheel`), a
+scroll step on every other host, its phase already resolved and its place the
+event's own where the event has one (`ContactRegistry::scroll`), and a
 touchpad viewport's callback or abandonment (`TouchpadAssembler`), whose
-pinch readings are decoded unjournaled because replaying the viewport row
-derives them again. The codec reads every number back to the bits it was
+pinch readings and pans are assembled unjournaled because replaying the
+viewport row derives them again. The codec reads every number back to the bits it was
 written from (serde_json's `float_roundtrip`): a cumulative pinch scale read
 one ulp off replays a different transform than the device delivered.
 
@@ -5709,9 +6191,25 @@ the order (`the_first_event_after_open_reaches_the_handler`,
 `capability_change_is_ordered_with_input`,
 `input_raised_from_input_is_delivered_after_it`) and the panic
 (`a_panic_on_the_snapshot_is_resumed`); `window_handler_obligation_table`
-pins each method's obligation on the delivery itself. Presence changes reach a window from the headless device handle and the
-Wayland seats' registry; the native Win32, AppKit, UIKit, Android and web
-backends report their initial table without presence changes yet.
+pins each method's obligation on the delivery itself.
+
+Which devices are present is read, never sent: a host gives its `WindowDelivery`
+a reader over its `DeviceRegistry` (`WindowDelivery::read_devices_through`), and
+the delivery compares what it reads with what the handler was last told after
+each pointer event but a cancel, so a change is told right behind the event that
+brought it. A device that came or went while a reading was decoded is an event
+of every window that shares the registry (`input::assembly::is_device_change`):
+X11 and Wayland have one registry for a connection, Android one for the
+activity, headless one for the platform and Win32 one for each window. A device counts as
+every kind it was read as, so an Android tablet's one digitizer is touch and
+pen. X11 and Wayland list their devices at open, Win32 its digitizers and
+touchpads (`GetPointerDevices`), and Android learns of a device from its first
+event; AppKit, UIKit and DOM readings name no device, so nothing is present
+there ([gaps](../../docs/gaps.md#pointer-and-keyboard-gaps)). The rows
+`the_devices_present_follow_the_events_of_their_registry` and
+`the_last_capabilities_heard_are_the_current_ones` of
+`window_handler_obligation_table` pin the order, and
+`a_device_a_gesture_brings_is_every_windows` the windows.
 
 ### Every backend's haptics table is a pure function
 
@@ -5920,7 +6418,7 @@ registers an `IDropTarget` with `RegisterDragDrop` as it is created (after its
 text services, so OLE needs the apartment `OleInitialize` entered, not a bare
 `CoInitializeEx`) and revokes it in `WM_DESTROY`, leaving a drag still over it
 first. A drag entering a window mints an offer in the transfer's table, keeps
-the drag's `IDataObject` in a `RefCell` on the owner thread for lazy fetches until the target
+the drag's data object for lazy fetches until the target
 concludes the drop or the drag leaves, and answers `DragEnter`/`DragOver` from
 the feedback the window cached, narrowed to one permitted action. The drop's
 action is that cached answer; a refused drop leaves instead. Formats map one to
@@ -5931,6 +6429,57 @@ a format per session. The mapping, the byte layouts, the effect mapping and the
 drop source's decision are the platform file's pure module,
 `drag::windows::crossing`, checked on every host; the COM side is the rest of
 `drag::windows`, its COM objects in `drag::windows::com`.
+
+The data object of a drag from another application is a proxy whose calls that
+application's thread answers when it likes, so the owner thread fetches nothing
+through one (`drag::windows::foreign`). The offer keeps the object by its entry
+in the process's global interface table, a number any thread turns into a proxy
+of its own; an agile reference (`RoGetAgileReference`) would do as well and
+needs a COM pointer shared between threads. Each fetch runs on a thread of the
+multithreaded apartment under the places and deadlines of `drag::reads`
+([below](#another-applications-content-is-read-off-the-owner-thread-its-size-first)),
+decodes there, asks again a source that refuses the call as busy, and is
+cancelled with `CoCancelCall` once nobody waits for it. What the drag offers is
+still read on the owner thread as it enters: the source is inside its
+`DoDragDrop` then, whose loop answers. An object the owner thread serves itself
+(FLUI's own drag: no proxy, `foreign::is_foreign`) is fetched as it is asked
+for, since a fetch from another thread would come back to it.
+
+A source may take its data back once `DoDragDrop` returns, which is when the
+target's `Drop` does. A source that serves longer says so
+(`IDataObjectAsyncCapability`, `GetAsyncMode`): `Drop` starts an operation and
+returns, and the operation ends on a thread of its own
+once the target concluded the drop and the last read let go of the object: with the
+drop's effect where the target has the data, and else with `E_ABORT` and none. The
+source is asked from a thread of its own, before the target is told of the drop
+(`ForeignReads::start_operation`), and again while it refuses calls for now. One
+that waits for `Drop` to return answers at once, so the target is told after the
+answer or after 50 ms (`START_GRACE`), in which nothing else of the thread runs. One inside
+a fetch asked for during the drag answers no call until it has served it, a wait
+the owner thread takes only where its messages run. Once `Drop` has returned the
+source is asked no more (`ForeignObject::drop_returns`), and an operation it was
+just starting ends the same way. At most `host::MAX_TRANSFERS`
+threads ask at a time; a drop past them is one whose source is not asked.
+
+Until its source has said that it serves on, `Drop` waits until the target concludes
+the drop, at most `host::TRANSFER_TIMEOUT`, whoever serves the object: its answer is
+what a source of a move deletes its own by, so `Drop` answers the action only to a drop
+concluded `Taken`, and `DROPEFFECT_NONE` to one that failed or is not concluded in time
+(`WaitingSource::answer`). It runs the thread's messages itself
+(`owner::windows::deadline_wait::wait_running_messages`) under the owner window's
+modal pacing (next), so windows keep drawing. COM's own wait
+(`CoWaitForMultipleHandles`) chooses the messages it runs, and on Windows drew no
+frame for as long as it lasted. What the user does with the pointer, the pen and
+the keyboard stays in the queue: a press taken inside the wait could start a move,
+a menu or a drag, whose loop keeps the drop's source for as long as the user
+likes. A drag session accepted meanwhile starts once the drop has returned. A
+request made later is served as long as the source still answers.
+`drag::windows::foreign::tests` run both kinds of source from a thread of their
+own, and `a_drop_waits_for_the_data_another_thread_serves`,
+`a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing` and
+`a_session_accepted_while_a_drop_waits_starts_after_it` the drop on a real
+window; a source in another process is owed
+([gaps](../../docs/gaps.md#no-native-drag-and-drop)).
 
 A window's drag source starts the session the runtime asks for, but not inside
 the call. The host calls it once its outermost runtime callback ends, which is
@@ -6013,6 +6562,31 @@ not in `android.jar`; `drag::android` calls only `FluiView` and the class of a `
 the native method's own environment. `flui-system` generates
 its own set (`crates/flui-system/src/android_sdk/`) with the same script
 ([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
+
+### An HTTP request runs on a few threads, one hop at a time
+
+`http::blocking` runs the requests of every native host: a queue, the threads that empty it, the
+head and body queues between a thread and the reader, the redirects and the decoding of a body.
+A `Stack` under it opens one connection for one hop, and answers its head and its chunks: `ureq` on
+Linux, WinHTTP, `NSURLSession`, `HttpURLConnection`. The stack follows no redirect, keeps no
+cookie and caches nothing, since those rules are the contract's (ADR-0498).
+
+- **Threads and places.** At most 64 threads for a client, each kept for ten seconds without work
+  (`blocking::workers`). An origin has six places of its own, and up to 32 while its connection
+  carries many requests at once, which `Connection::multiplexes` says; what it takes past six comes
+  out of 26 places that all origins share. The next place goes to the origin with the fewest
+  requests under way. A redirect to another origin gives its place up and waits for one there.
+- **Limits.** One watchdog thread keeps every request's deadline and idle limit and aborts the
+  connection of a hop that is late (`blocking::watchdog`). It looks at an exchange when its next
+  limit would fall, so a chunk that arrives costs it nothing. The silence counts from the hop's send
+  on, but not between the two steps a stack tells of the request's own body (`Upload`). An `Abort`
+  may be called from any thread while the hop's own thread is inside the stack, whose own time
+  limits are off; one that comes before the connection is there is kept (`Slot`, `Disconnect`), and
+  a connect it does not reach (each of `ureq`'s, and one that `HttpURLConnection` had only begun)
+  has the idle limit as its own.
+- **A decoded body** is read a piece at a time (`blocking::body`), so the request's limit counts
+  the bytes the application gets, and a body that swells ends at it. A body shorter than its
+  `Content-Length` fails.
 
 ### Android's Java side is `FluiActivity`, its queue and `FluiView`, in the APK
 
@@ -6187,18 +6761,16 @@ platform's one `DragTransport`: drags over the view mint offers from their
 feedback. `FluiView` holds a taken drop's `ClipData` and URI permissions under the offer's key
 (`drag::android::drops::java_key`) until the target concludes it, and a request reads one
 representation from it under its limits (`clip::delivered`): text, HTML and the URI list on the
-requesting thread, a URI's bytes on a thread of their own, at most `drops::MAX_READS` at once,
-answered `SourceGone` when the offer retires first and `TimedOut` `drops::READ_TIMEOUT` after it
-was asked for, its wait for a place included (a waiting request times out where it waits), when
-the view cancels the open and closes the stream (`cancelDropRead`, on a cancel worker of the
-transport's, so neither the owner thread nor the watch waits on it) and the read keeps its place
-until its thread ends; at most `drops::MAX_WAITING` wait, and past them a request is `Busy`. A
-thread that cannot start answers what it was for (`drops::settle`): without the watch the waiting
-requests and running reads answer `SourceGone` and none starts with no deadline, a read with no
-thread answers `SourceGone`, and a cancel worker that cannot start is tried again by the watch every
-`drops::CANCEL_RETRY`. The view lets go of a refused drop at once,
-and of every held one when it leaves the window. Requests are completed, and reading threads
-started, with the drops unlocked (`drops::After`).
+requesting thread, a URI's bytes on a thread of their own under the places and deadlines of
+`drag::reads` ([below](#another-applications-content-is-read-off-the-owner-thread-its-size-first)).
+A read nobody waits for is stopped by cancelling the open and closing the stream
+(`cancelDropRead`). The view lets go of a refused drop at once,
+and of every held one when it leaves the window.
+The system takes the answer of `ACTION_DROP` as it returns, so another application's drop whose
+target then goes without the data is told as done
+([gaps](../../docs/gaps.md#no-native-drag-and-drop)). FLUI's own drag dropped on its own target
+waits past `ACTION_DRAG_ENDED` for the target's conclusion (`Drops::own_ended`), and a failed one
+ends cancelled.
 `drag::android::AndroidDragSource` serves the whole clip at the start (`clip_parts`) and maps
 `ACTION_DRAG_ENDED` to `OsDragEnd` (`source_end`). Without the view, or below API 24, the
 window reports no drag source and `outgoing_drag()` `Unavailable`.
@@ -6334,6 +6906,20 @@ reads such content:
   same value, and a test holds them equal). A read then copies the text three times, each within
   the limit and at most two at once: the UTF-8 array Java encodes (`FluiView.utf8`), the bytes JNI
   copies out of it, and the shared text the answer holds.
+- **A drop's reads have places and deadlines.** On Android and Windows each read of a drop another
+  application serves runs on a thread of its own, at most `host::MAX_TRANSFERS` at once
+  and `host::MAX_WAITING_TRANSFERS` waiting, past which a request is `Busy`
+  (`drag::reads`, with no OS call, so every host checks it; the host names what a read calls and how
+  one is stopped, `ReadSource`). A request is answered `SourceGone` when its offer retires first and
+  `TimedOut` `host::TRANSFER_TIMEOUT` after it was asked for, its wait for a place included (a waiting
+  request times out where it waits). Its read is then stopped by a cancel worker, so neither the
+  owner thread nor the watch over the deadlines waits on the source, and keeps its place until its
+  thread is out of the source: a source that never answers holds four threads. A thread that cannot
+  start answers what it was for (`reads::settle`): without the watch the waiting requests and running
+  reads answer `SourceGone` and none starts with no deadline, a read with no thread answers
+  `SourceGone`, and a cancel worker that cannot start is tried again by the watch every
+  `reads::CANCEL_RETRY`. Requests are completed, and threads started, with the reads unlocked
+  (`reads::After`).
 - **Size first, then a read that stops.** A dropped URI's bytes are read on a thread of their own
   (above); the size the provider states (`AssetFileDescriptor.getLength`, the file's size when it
   states none) is asked before anything is read and one past the request's limit is refused, and
@@ -6354,7 +6940,7 @@ reads such content:
   start). The poll wakes for the earliest deadline (`LoopTurn::open_deadline`). One worker runs
   while it keeps up; `ContentProvider.openFile` ignores the cancellation unless a provider
   overrides it, so once every worker is inside an abandoned open, a job waiting starts another, up
-  to `MAX_WORKERS` (`host::MAX_PROVIDER_READS`, the bound of the drop reads too); past them the
+  to `host::MAX_TRANSFERS`, the bound of the drop reads too; past them the
   jobs are refused at their own deadlines. What a worker finishes after the platform retired it
   drops itself. An intent is heard after the trim levels `FluiHost` queued in the same turn: a
   trim level never waits for another application's provider.
@@ -6423,7 +7009,7 @@ for `High`, with `max` the highest supported-mode rate of the Activity's display
 `InitWindow`, because the request rides on one `ANativeWindow`, and again when a
 sample finds another highest rate for the Activity's display (a `High` hint
 skipped while that rate was unknown). The host also sends its demand on
-`PrimarySurfaceRestored`; the two overlap on a resume and are idempotent. Where
+`SurfaceRestored`; the two overlap on a resume and are idempotent. Where
 `ANativeWindow_setFrameRate` did not resolve (`HostDisplays::takes_frame_rate_requests`),
 the window's `frame_rate_hint` capability is `Unavailable` and the hint answers
 `Unsupported` with `NotOnThisDevice`.
@@ -6447,8 +7033,9 @@ classification (`android_display_table`) and the poll timeout
 
 ### A Win32 window opens hidden, in its mode, and is shown by its first frame
 
-**Rule:** `CreateWindowExW` never gets `WS_VISIBLE`. The window is placed first (`SetWindowPlacement`
-with `SW_HIDE` stores the rectangle it returns to), put in its opening mode (fullscreen is entered
+**Rule:** `CreateWindowExW` never gets `WS_VISIBLE`. The window is created at the outer rectangle its
+content and the frame around it take in normal mode, which Win32 keeps as the one it returns to
+(`rcNormalPosition`), put in its opening mode (fullscreen is entered
 while hidden), and only then shown, with the command of that mode (`SW_SHOWMAXIMIZED`,
 `SW_SHOWMINIMIZED`, else `SW_SHOW`). Its first sight is therefore the final one: no normal window that
 jumps to maximized. `WindowReveal::AtOpen` shows it before `open_window` returns;
@@ -6461,7 +7048,11 @@ filter `true`) while it is natively hidden. A hidden window is never sent `WM_PA
 
 **The first show is one slot** (`WindowContext::first_show`), taken by whichever of the reveal, `show`,
 `activate` or a mode that shows the window comes first. A mode set on a window still waiting for its
-first frame is staged in the slot, not shown early.
+first frame is staged in the slot, not shown early. A window to be shown maximized is a hidden normal
+one for Win32 until then, and its snapshot says maximized all the while (`FirstShow::reported`): an
+application that remembers its placement never reads it as normal. Tests:
+`a_window_to_be_shown_maximized_is_never_reported_normal`,
+`a_window_yet_to_be_shown_maximized_reads_as_maximized`.
 
 **Frame and limits:** `resizable` is `WS_THICKFRAME | WS_MAXIMIZEBOX`, `WindowFrame::System` is the caption; a
 popup has neither, so a window without a frame reports `resizable: false` and gets its wish back with
@@ -6594,13 +7185,14 @@ The snapshot holds the last settled mode; it never names a transition. Past `MOD
 transition's end, for a wait that had not ended before it) the window publishes what it reads, so
 a change the window system refused or the user overtook is published then. Each host reads the
 window again when the wait ends with nothing heard: the X11 loop wakes for it and has the window
-read itself (`LoopWindows::mode_deadline`), the Wayland loop wakes for it (`LoopWindow::mode_due`)
+read itself (`LoopWindows::wait_deadline`), the Wayland loop wakes for it (`LoopWindow::mode_due`)
 and every turn reads its windows, and an AppKit window keeps one timer on the owner lane armed
 for the instant the wait ends now (`WaitEndRead`), armed again when a request, a read or a
 transition's end moves that instant. X11 records the rectangle a window returns to only from a
 read in the mode its change asked for, so a normal-mode step on the way to maximized is no place
-it returns to; and a command acts on the mode the server said (`mode_now`), not the one the
-snapshot holds.
+it returns to, and takes a size or a position it is asked for into it at once, which no earlier read
+undoes before the window manager answers with a `ConfigureNotify` (`NormalPlace`); and a command acts
+on the mode the server said (`mode_now`), not the one the snapshot holds.
 
 AppKit's full-screen transition the user starts (the green button, the system's shortcut) is the
 user's request through the system's own chrome, carried out and reported, as a window manager's
@@ -6626,7 +7218,9 @@ minimized, is in
 moves the work area, so they are converted with the monitor's work-area offset.
 
 **System events** arrive on the hidden top-level receiver (`owner/windows/broadcast.rs`), which a
-message-only window could not be: `WM_QUERYENDSESSION` and `WM_ENDSESSION`, `WM_POWERBROADCAST`,
+message-only window could not be: `WM_QUERYENDSESSION` and `WM_ENDSESSION`, `WM_POWERBROADCAST` (a
+machine with Modern Standby sends it of a sleep to subscribers alone, so the receiver is one,
+`owner::windows::sleep_notice`, and `PowerHeard` drops what it hears twice elsewhere),
 `WM_WTSSESSION_CHANGE`, and a posted message from a pool thread waiting on the low-memory event
 (`lifecycle::windows::host_events`; rules in `lifecycle::windows::messages` and
 `lifecycle::windows::memory_watch`). A session-end query the host answers with a block is refused and

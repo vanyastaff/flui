@@ -21,6 +21,11 @@ fn main() {
                     } else {
                         // Every case reads its languages from this environment.
                         let status = std::process::Command::new("dbus-run-session")
+                            .arg(concat!(
+                                "--config-file=",
+                                env!("CARGO_MANIFEST_DIR"),
+                                "/tests/support/private_bus.conf"
+                            ))
                             .arg("--")
                             .arg(std::env::current_exe()?)
                             .args(["--exact", name, "--nocapture"])

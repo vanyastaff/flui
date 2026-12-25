@@ -19,11 +19,11 @@ use flui_platform::input::regions::{DeviceInputRegion, InputRegion};
 use flui_platform::text::store::TextStoreHost;
 use flui_platform::{
     AdmittedCommand, ApplyError, Brightness, Cursor, CursorError, CursorGrab, DispatchEventResult,
-    DisplayDescription, DisplayId, PlatformInput, PlatformTextInput, PlatformWindow,
-    SizeConstraints, SurfaceChange, Unsupported, UnsupportedReason, WindowCapabilities,
-    WindowCommand, WindowFocus, WindowFrame, WindowGeometry, WindowHandler, WindowId, WindowIdMint,
-    WindowInteraction, WindowLevel, WindowMaterial, WindowMode, WindowOptions, WindowPosition,
-    WindowState, haptics::PlatformHaptics,
+    DisplayDescription, DisplayId, NormalGeometry, PlatformInput, PlatformTextInput,
+    PlatformWindow, SizeConstraints, SurfaceChange, Unsupported, UnsupportedReason,
+    WindowCapabilities, WindowCommand, WindowFocus, WindowFrame, WindowGeometry, WindowHandler,
+    WindowId, WindowIdMint, WindowInteraction, WindowLevel, WindowMaterial, WindowMode,
+    WindowOptions, WindowPosition, WindowState, haptics::PlatformHaptics,
 };
 
 use crate::host::{self, ScreenBounds, WindowFacets, WindowPositions};
@@ -56,6 +56,10 @@ pub struct HeadlessWindowPolicy {
     /// Whether the host declines to maximize a window: the maximize request
     /// is accepted and the window stays as it was.
     pub refuses_maximize: bool,
+    /// The material the host draws behind a window it opens, before any
+    /// [`WindowCommand::SetMaterial`], as Win32 opens a window on Mica.
+    /// [`WindowMaterial::Opaque`], none, by default.
+    pub opening_material: WindowMaterial,
 }
 
 #[cfg(feature = "scripted")]
@@ -71,6 +75,13 @@ impl HeadlessWindowPolicy {
     #[must_use]
     pub const fn refusing_maximize(mut self) -> Self {
         self.refuses_maximize = true;
+        self
+    }
+
+    /// Open windows on `material`.
+    #[must_use]
+    pub const fn opening_material(mut self, material: WindowMaterial) -> Self {
+        self.opening_material = material;
         self
     }
 }
@@ -129,6 +140,9 @@ struct Tracked {
     /// What the host clamps or declines for every window opened from now on
     /// ([`HeadlessPlatform::with_window_policy`](crate::testing::HeadlessPlatform::with_window_policy)).
     policy: HeadlessWindowPolicy,
+    /// Whether every window opened from now on is given its frames at the screen's refreshes
+    /// ([`HeadlessPlatform::with_paced_frames`](crate::testing::HeadlessPlatform::with_paced_frames)).
+    paced: bool,
 }
 
 impl HeadlessWindows {
@@ -141,6 +155,7 @@ impl HeadlessWindows {
                 placement: false,
                 capabilities: WindowCapabilities::ALL,
                 policy: HeadlessWindowPolicy::default(),
+                paced: false,
             }),
             positions,
         }
@@ -148,7 +163,7 @@ impl HeadlessWindows {
 
     /// Stops tracking window `id`.
     fn forget(&self, id: WindowId) {
-        crate::owner::headless::unregister_window_delivery(id);
+        crate::owner::headless::unregister_window_frames(id);
         self.tracked
             .borrow_mut()
             .windows
@@ -182,7 +197,7 @@ impl TrackedWindows for HeadlessWindows {
         let opening = options.geometry()?;
         let window_id = HEADLESS_WINDOW_IDS.lock().next()?;
         let handler = handler.take().expect("handler present once admitted");
-        let (capabilities, limits, owner) = {
+        let (capabilities, limits, paced, owner) = {
             let tracked = self.tracked.borrow_mut();
             let owner = options.owner.filter(|owner_id| {
                 tracked
@@ -190,7 +205,7 @@ impl TrackedWindows for HeadlessWindows {
                     .iter()
                     .any(|w| w.id() == *owner_id && !w.state.borrow().closed)
             });
-            (tracked.capabilities, tracked.policy, owner)
+            (tracked.capabilities, tracked.policy, tracked.paced, owner)
         };
         // The window opens where its options place it, on a display the
         // system holds; otherwise at the corner of the primary display, as a
@@ -206,11 +221,6 @@ impl TrackedWindows for HeadlessWindows {
                 Point::new(0.0, 0.0),
             ),
         };
-        // The capability snapshot reflects the devices already attached
-        // (ADR-0213 §3).
-        let input = state
-            .input_availability
-            .with_present(state.devices.present());
         let mut window = HeadlessHostWindow::new(
             window_id,
             options,
@@ -223,23 +233,29 @@ impl TrackedWindows for HeadlessWindows {
                 position,
                 capabilities,
                 limits,
+                paced,
                 opening,
                 owner,
             },
-            WindowDelivery::new(handler, input),
+            WindowDelivery::new(handler, state.input_availability),
         );
 
+        window
+            .delivery
+            .read_devices_through(window.platform_state.clone(), |state| {
+                state.borrow().devices.present()
+            });
         window.drag = state.window_drag_source(Arc::clone(&window.held));
         if let (Some(signal), Some(turn)) =
             (state.owner_signal.upgrade(), state.owner_turn.upgrade())
         {
             window.delivery.resume_through_signal(&signal, &turn);
-            let delivery = Rc::downgrade(&window.delivery);
+            let frames = Rc::downgrade(&window.frames);
             window.redraw.owner = Some(OwnerRedraw {
                 signal: Arc::downgrade(&signal),
                 wake: crate::owner::signal::OwnerSignal::owner_wake(&signal, &turn, move || {
-                    if let Some(delivery) = delivery.upgrade() {
-                        delivery.dispatch_request_frame();
+                    if let Some(frames) = frames.upgrade() {
+                        frames.request();
                     }
                 }),
             });
@@ -314,6 +330,17 @@ impl<H: Host<Loop = HeadlessLoop, Window = HeadlessHostWindow>> HostPlatform<H> 
         self
     }
 
+    /// Give every window opened from now on its frames at the screen's refreshes, as a display
+    /// paces them: a window that asks for a frame has it at the next
+    /// [`HeadlessOpenWindows::refresh`], one at each however often it asked. Without it a frame
+    /// is given as it is asked for, so a window that asks for the next one from each, an animated
+    /// one, runs as many frames as an owner turn has room for.
+    #[must_use]
+    pub fn with_paced_frames(self) -> Self {
+        self.window_shared().tracked.borrow_mut().paced = true;
+        self
+    }
+
     /// The windows this platform holds open, through a handle that outlives
     /// [`Platform::run`](crate::Platform::run): a test reaches a window the
     /// application opened, to close it as the user would, without a way into
@@ -343,6 +370,16 @@ impl HeadlessOpenWindows {
         self.windows
             .upgrade()
             .map_or_default(|windows| windows.tracked.borrow_mut().windows.clone())
+    }
+
+    /// The screen refreshes at `vsync`, the time the frames show: each window that asked for a
+    /// frame since the last refresh is given one, in the order they opened. Of a platform with
+    /// [paced frames](crate::testing::HeadlessPlatform::with_paced_frames); of any other it does
+    /// nothing, since its windows had theirs as they asked.
+    pub fn refresh(&self, vsync: flui_platform::EventTime) {
+        for window in self.all() {
+            window.frames.refresh(vsync);
+        }
     }
 
     /// The open window `id`, `None` once it closed.
@@ -439,7 +476,8 @@ pub struct HeadlessWindowSystem {
     /// ([`HeadlessPlatform::with_input_availability`](crate::testing::HeadlessPlatform::with_input_availability)).
     pub input_capabilities: flui_platform::input::capabilities::InputCapabilities,
     /// The material the simulated system draws behind the window: the last
-    /// [`WindowCommand::SetMaterial`] it applied, `Opaque` before any.
+    /// [`WindowCommand::SetMaterial`] it applied, the one it opened on
+    /// ([`HeadlessWindowPolicy::opening_material`]) before any.
     pub material: WindowMaterial,
     /// The grab the simulated system holds for the window.
     pub cursor_grab: CursorGrab,
@@ -451,6 +489,14 @@ pub struct HeadlessWindowSystem {
     /// The proportion the simulated system holds the user's resize to: the
     /// last [`WindowCommand::SetAspectRatio`] it applied.
     pub aspect_ratio: Option<flui_platform::AspectRatio>,
+    /// How the simulated system points the user at the window: until it has
+    /// the focus or takes the request back.
+    pub attention: Option<flui_platform::Attention>,
+    /// Whether the simulated system keeps the window out of captures.
+    pub excluded_from_capture: bool,
+    /// Whether the window keeps its screen on
+    /// ([`WindowCommand::KeepScreenOn`]).
+    pub screen_on: bool,
     /// Where the window last told its accessibility bridge it lies, as every
     /// native window tells its own ([`WindowAccessibility::bounds_changed`](crate::host::WindowAccessibility::bounds_changed)).
     pub accessibility_bounds: Option<ScreenBounds>,
@@ -469,7 +515,8 @@ pub struct HeadlessWindowSystem {
 ///   delivered through the resize path exactly like a native host);
 /// - `request_redraw` dispatching through the window handler on the
 ///   owner thread, a request from another thread in the owner's next turn,
-///   like a real backend's frame wire;
+///   like a real backend's frame wire, and a request of a covered, minimized
+///   or suspended window once it is seen again;
 /// - programmatic event injection ([`Self::inject_event`]) and lifecycle
 ///   simulation (`simulate_resize` / `simulate_focus` /
 ///   `simulate_occlusion` / `simulate_close`), each calling the same
@@ -489,6 +536,7 @@ pub struct HeadlessHostWindow {
     source: Rc<SnapshotSource>,
     limits: HeadlessWindowPolicy,
     delivery: Rc<WindowDelivery>,
+    frames: Rc<crate::owner::headless::HeadlessFrames>,
     /// What the window holds of the table's window-level positions.
     facets: WindowFacets,
     /// Records system-Back readiness, route location and back handler.
@@ -519,6 +567,10 @@ pub struct HeadlessHostWindow {
     /// target's `pre_present_notify` first.
     presents: Arc<HeadlessPresents>,
 }
+
+// A window stays on its owner thread: another thread asks it for a frame through its redraw
+// requester.
+static_assertions::assert_not_impl_any!(HeadlessHostWindow: Send, Sync);
 
 /// How many presents a headless window keeps the frame of until the simulated
 /// window system shows or discards them: more than any swap chain holds.
@@ -611,8 +663,8 @@ impl flui_platform::RedrawRequester for HeadlessRedraw {
             }
             return;
         }
-        if let Some(delivery) = crate::owner::headless::delivery_on_owner(self.window_id) {
-            delivery.dispatch_request_frame();
+        if let Some(frames) = crate::owner::headless::frames_on_owner(self.window_id) {
+            frames.request();
         }
     }
 }
@@ -713,6 +765,8 @@ struct HeadlessWindowSetup {
     position: Point<f64>,
     capabilities: WindowCapabilities,
     limits: HeadlessWindowPolicy,
+    /// Whether the window has its frames at the screen's refreshes.
+    paced: bool,
     /// The size, limits and position the options ask for, checked.
     opening: flui_platform::OpeningGeometry,
     /// The live owner window resolved at open, if any.
@@ -727,6 +781,8 @@ struct HeadlessHostWindowState {
     timed_frame_requests: Vec<Option<flui_platform::EventTime>>,
     /// Every [`WindowCommand::SetMaterial`] the window applied, in order.
     materials: Vec<WindowMaterial>,
+    /// The material the simulated system draws behind the window now.
+    material: WindowMaterial,
     title: String,
     /// The outer top-left corner, in the logical pixels of the window's
     /// [`display`](Self::display) from its corner. This host draws no frame,
@@ -746,6 +802,8 @@ struct HeadlessHostWindowState {
     focused: bool,
     visible: bool,
     occluded: bool,
+    /// The window system gives the window no frame and says nothing of it.
+    held_unsaid: bool,
     execution: flui_platform::WindowExecutionState,
     insets: flui_platform::WindowInsets,
     closed: bool,
@@ -760,6 +818,11 @@ struct HeadlessHostWindowState {
     /// resize to keep ([`HeadlessHostWindow::window_system`]).
     resize_increments: Option<flui_platform::WindowExtent>,
     aspect_ratio: Option<flui_platform::AspectRatio>,
+    icon: Option<flui_platform::WindowIcon>,
+    /// What the window asks of its user while it has no focus.
+    attention: Option<flui_platform::Attention>,
+    excluded_from_capture: bool,
+    screen_on: bool,
     /// The display this window is on; `None` when the platform has no displays.
     display: Option<DisplayId>,
     /// What the simulated window system lets this window do now.
@@ -784,17 +847,6 @@ struct ModelBounds {
     /// The display the position is on, and the point in its logical pixels.
     position: Option<(DisplayId, Point<f64>)>,
     size: Size<f64>,
-}
-
-impl From<WindowGeometry> for ModelBounds {
-    fn from(geometry: WindowGeometry) -> Self {
-        Self {
-            position: geometry
-                .position()
-                .map(|position| (position.display(), position.at())),
-            size: geometry.size(),
-        }
-    }
 }
 
 /// Where a display sits on the simulated desktop, in device pixels, and how
@@ -834,6 +886,16 @@ impl DesktopFrame {
 }
 
 impl HeadlessHostWindowState {
+    /// Whether the window is covered, minimized or suspended. A window that is
+    /// only hidden is not one: a host opens a window hidden and shows it with
+    /// its first frame.
+    fn puts_nothing_on_screen(&self) -> bool {
+        self.occluded
+            || (self.mode == WindowMode::Minimized
+                && self.capabilities.observes_minimized().is_available())
+            || self.execution == flui_platform::WindowExecutionState::Suspended
+    }
+
     /// Where the window lies on the simulated screen, in device pixels: its
     /// position on its display's `frame` and its size at its scale. This host
     /// draws no frame, so the content is the whole window. `None` for a
@@ -969,7 +1031,13 @@ fn sample_window_state(model: &HeadlessHostWindowState, hovered: bool) -> Sample
         Ok(SampledGeometry {
             outer,
             content: outer.extent(),
-            normal: model.normal_geometry.map(observed).transpose()?,
+            // No frame, so the rectangle is all content.
+            normal: model
+                .normal_geometry
+                .map(|bounds| {
+                    observed(bounds).map(|outer| NormalGeometry::new(outer, outer.extent()))
+                })
+                .transpose()?,
         })
     });
     Sample::read(geometry, |state| {
@@ -1002,6 +1070,7 @@ fn sample_window_state(model: &HeadlessHostWindowState, hovered: bool) -> Sample
             interaction: model.interaction,
             cursor_grab: model.cursor_grab,
             level: model.level,
+            backdrop: model.material != WindowMaterial::Opaque,
         }
         .onto(state)
     })
@@ -1050,6 +1119,7 @@ impl HeadlessHostWindow {
             position,
             capabilities,
             limits,
+            paced,
             opening,
             owner,
         } = host;
@@ -1059,6 +1129,7 @@ impl HeadlessHostWindow {
             frame_rate_hints: Vec::new(),
             timed_frame_requests: Vec::new(),
             materials: Vec::new(),
+            material: limits.opening_material,
             title: options.title.clone(),
             position,
             size: opening.content.get(),
@@ -1074,6 +1145,7 @@ impl HeadlessHostWindow {
             insets: flui_platform::WindowInsets::ZERO,
             visible: options.visible,
             occluded: false,
+            held_unsaid: false,
             closed: false,
 
             brightness: Brightness::default(),
@@ -1082,6 +1154,14 @@ impl HeadlessHostWindow {
             level: WindowLevel::Normal,
             resize_increments: None,
             aspect_ratio: None,
+            icon: options
+                .icon
+                .clone()
+                .filter(|_| capabilities.sets_icon().is_available()),
+            attention: None,
+            excluded_from_capture: options.excluded_from_capture
+                && capabilities.excludes_from_capture().is_available(),
+            screen_on: false,
             display: display.as_ref().map(|display| display.id),
             capabilities,
             reported: None,
@@ -1093,17 +1173,11 @@ impl HeadlessHostWindow {
         if capabilities.permits(&WindowCommand::SetMode(options.mode)) {
             model.enter_mode(options.mode, &limits, display_bounds);
         }
-        // A window that opens maximized or fullscreen returns to the rectangle
-        // it had before, which only its opener knows.
-        if model.mode != WindowMode::Normal
-            && let Some(normal) = options.normal_geometry
-        {
-            model.normal_geometry = Some(normal.into());
-        }
         let window_state = Arc::new(WindowStateCell::open(sample_window_state(&model, false)));
         let state = Rc::new(RefCell::new(model));
         let delivery = Rc::new(delivery);
-        crate::owner::headless::register_window_delivery(id, &delivery);
+        let frames = crate::owner::headless::HeadlessFrames::of(&delivery, paced);
+        crate::owner::headless::register_window_frames(id, &frames);
         let source = Rc::new(SnapshotSource {
             cell: Arc::clone(&window_state),
             model: Rc::clone(&state),
@@ -1119,6 +1193,7 @@ impl HeadlessHostWindow {
             source,
             limits,
             delivery,
+            frames,
             facets: positions.for_window(&()),
             system_navigation: Rc::default(),
             text_store_host,
@@ -1186,12 +1261,18 @@ impl HeadlessHostWindow {
     /// grew. Only a change of the model ends a snapshot reported in its
     /// place ([`Self::simulate_state`]); a read never does.
     fn publish_state(&self) {
-        self.state.borrow_mut().reported = None;
+        let withheld = {
+            let mut state = self.state.borrow_mut();
+            state.reported = None;
+            state.puts_nothing_on_screen() || state.held_unsaid
+        };
+        self.frames.withhold(withheld);
         self.tell_bridge_bounds(self.current_display().as_ref().map(DesktopFrame::of));
         self.source.cell.publish_report(
             &self.delivery,
             sample_of(&self.source.model, &self.delivery),
         );
+        self.frames.deliver_owed();
     }
 
     /// The whole close teardown, in the order both production backends run it:
@@ -1359,7 +1440,7 @@ impl HeadlessHostWindow {
         let state = self.state.borrow_mut();
         HeadlessWindowSystem {
             input_capabilities,
-            material: state.materials.last().copied().unwrap_or_default(),
+            material: state.material,
             metrics: flui_foundation::geometry::WindowMetrics::from_logical(
                 state.size,
                 state.scale_factor,
@@ -1372,8 +1453,19 @@ impl HeadlessHostWindow {
             level: state.level,
             resize_increments: state.resize_increments,
             aspect_ratio: state.aspect_ratio,
+            attention: state.attention,
+            excluded_from_capture: state.excluded_from_capture,
+            screen_on: state.screen_on && !state.closed,
             accessibility_bounds: state.bridge_bounds,
         }
+    }
+
+    /// The icon the simulated window system shows for the window: the one it
+    /// opened with or the last [`WindowCommand::SetIcon`] it applied; `None`
+    /// for the application's own.
+    #[must_use]
+    pub fn icon(&self) -> Option<flui_platform::WindowIcon> {
+        self.state.borrow_mut().icon.clone()
     }
 
     /// Every frame-rate hint the window took, oldest first.
@@ -1482,9 +1574,12 @@ impl HeadlessHostWindow {
         {
             let mut state = self.state.borrow_mut();
             state.focused = focused;
-            // The simulated window system lets a grab go with the focus, as
-            // every native one does.
-            if !focused {
+            // The simulated window system lets a grab go with the focus, and
+            // a request for attention with its answer, as every native one
+            // does.
+            if focused {
+                state.attention = None;
+            } else {
                 state.cursor_grab = CursorGrab::None;
             }
         }
@@ -1533,6 +1628,16 @@ impl HeadlessHostWindow {
     /// [`WindowCommand::Hide`].
     pub fn simulate_occlusion(&self, occluded: bool) {
         self.state.borrow_mut().occluded = occluded;
+        self.publish_state();
+    }
+
+    /// Simulate a window system that gives the window no frame and says
+    /// nothing of it, or gives frames again: AppKit until its occlusion notice
+    /// comes, or a compositor whose `xdg_toplevel` has no `suspended` state.
+    /// The snapshot stays as it was, and a frame asked for meanwhile comes
+    /// once frames are given again.
+    pub fn simulate_frames_held(&self, held: bool) {
+        self.state.borrow_mut().held_unsaid = held;
         self.publish_state();
     }
 
@@ -1736,15 +1841,25 @@ impl PlatformWindow for HeadlessHostWindow {
                         state.enter_mode(WindowMode::Normal, &self.limits, None);
                     }
                     state.visible = true;
+                    if state.focused {
+                        state.attention = None;
+                    }
                 }
                 // A hidden window stands nowhere (`WindowState::successor`),
-                // so its grab ends with it.
+                // so its grab ends with it, and points the user at nothing.
                 WindowCommand::Hide => {
                     state.visible = false;
                     state.cursor_grab = CursorGrab::None;
+                    state.attention = None;
                 }
-                WindowCommand::Activate => state.focused = true,
-                WindowCommand::SetMaterial(material) => state.materials.push(material),
+                WindowCommand::Activate => {
+                    state.focused = true;
+                    state.attention = None;
+                }
+                WindowCommand::SetMaterial(material) => {
+                    state.material = material;
+                    state.materials.push(material);
+                }
                 // Only a window with the focus takes a grab, as the native
                 // window systems grant one.
                 WindowCommand::SetCursorGrab(grab) => {
@@ -1757,6 +1872,16 @@ impl PlatformWindow for HeadlessHostWindow {
                 WindowCommand::SetLevel(level) => state.level = level,
                 WindowCommand::SetResizeIncrements(step) => state.resize_increments = step,
                 WindowCommand::SetAspectRatio(ratio) => state.aspect_ratio = ratio,
+                WindowCommand::SetIcon(icon) => state.icon = icon,
+                WindowCommand::RequestAttention(attention) => {
+                    // A hidden window keeps the focus it had, and nobody is in it.
+                    let seen = state.focused && state.visible;
+                    state.attention = attention.filter(|_| !seen);
+                }
+                WindowCommand::ExcludeFromCapture(excluded) => {
+                    state.excluded_from_capture = excluded;
+                }
+                WindowCommand::KeepScreenOn(on) => state.screen_on = on,
                 // `Close` returned above; a command the contract gained
                 // before this host learnt it is not carried out, and says so.
                 other => return Err(crate::window::state::not_carried_out(&other)),

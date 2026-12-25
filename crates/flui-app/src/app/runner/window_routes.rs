@@ -112,13 +112,19 @@ struct Held {
     ///
     /// - the window's capability snapshot is always held, since the platform
     ///   delivers it inside the call that opens the window;
-    /// - the main window, a bare secondary window, and the Android, iOS, web
-    ///   and direct windows get their route in the call that opens them, or,
-    ///   opened from inside an owner turn, by the end of that turn;
-    /// - a secondary window with content, and a window whose open the
-    ///   platform deferred, get it in the owner's next turn, which the open
-    ///   wakes the owner for. What the window system delivers to the window
-    ///   between those two turns is what waits here.
+    /// - the main window and the Android, iOS, web and direct windows get
+    ///   their route in the call that opens them, or, opened from inside an
+    ///   owner turn, by the end of that turn;
+    /// - a window opened through `Windows` is opened and installed by one
+    ///   drain, so it gets its route by the end of that owner turn. Only a
+    ///   placement read that has not answered splits the two: the open then
+    ///   runs at the turn that takes the read's answer and queues its
+    ///   installation for the drain after it. No such window remembers a
+    ///   placement yet (`opened_window_config`), so none waits;
+    /// - a main window whose open the platform deferred gets its route in the
+    ///   owner's next turn, which the open wakes the owner for. What the
+    ///   window system delivers to the window between those two turns is
+    ///   what waits here.
     ///
     /// `every_runner_path_routes_input_by_the_end_of_its_installing_turn`
     /// holds this for the paths the headless platform runs.
@@ -274,13 +280,6 @@ impl WindowRoutes {
     }
 
     /// Route the window's surface changes.
-    #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32", test)),
-        expect(
-            dead_code,
-            reason = "only the Android, iOS and web hosts release a window's surface"
-        )
-    )]
     pub(crate) fn route_surface_changed(&self, route: impl FnMut(SurfaceChange) + 'static) {
         self.surface_changed.set(Box::new(route));
         let held = self.held.borrow_mut().surface.take();
@@ -492,6 +491,7 @@ pub(crate) struct Jammed<'a> {
     _close_requested: std::cell::RefMut<'a, Option<Route<(), CloseDecision>>>,
     _closed: std::cell::RefMut<'a, Option<Box<dyn FnOnce()>>>,
     _surface_changed: std::cell::RefMut<'a, Option<Route<SurfaceChange, ()>>>,
+    _back_requested: std::cell::RefMut<'a, Option<Route<(), ()>>>,
     _held: std::cell::RefMut<'a, Held>,
 }
 
@@ -506,6 +506,7 @@ impl WindowRoutes {
             _close_requested: self.close_requested.0.borrow_mut(),
             _closed: self.closed.borrow_mut(),
             _surface_changed: self.surface_changed.0.borrow_mut(),
+            _back_requested: self.back_requested.0.borrow_mut(),
             _held: self.held.borrow_mut(),
         }
     }

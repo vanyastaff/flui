@@ -56,6 +56,8 @@ pub struct HeadlessWindow {
     /// The application's assets its widgets read (ADR-0384 §5): none
     /// unless the test names them.
     pub(super) assets: flui_platform::assets::AssetBundle,
+    /// What the host offers the application's providers beside the window.
+    pub(super) host_bridge: flui_platform::capability::HostBridge,
     pub(super) display: Cell<Option<DisplayId>>,
     /// Whether the platform lets the window run, as the test last reported it.
     pub(super) execution: Cell<flui_platform::WindowExecutionState>,
@@ -65,6 +67,8 @@ pub struct HeadlessWindow {
     /// What the simulated window system does with the window's last frame
     /// while it is off the screen ([`HeadlessWindow::with_occlusion_reports`]).
     pub(super) occluded_surface: flui_platform::OccludedSurface,
+    /// The picture the window system holds of the window ([`HeadlessWindow::with_snapshot`]).
+    pub(super) snapshot: Option<flui_runtime::snapshot::WindowSnapshotAnswer>,
     /// What covers the window, as the test last reported it.
     pub(super) insets: Cell<flui_platform::WindowInsets>,
     /// The revision of the state [`PlatformWindow::state`] reports: advanced by
@@ -166,6 +170,7 @@ pub(super) struct KitChrome {
     frame: flui_platform::WindowFrame,
     mode: flui_platform::WindowMode,
     pub(super) close_requests: usize,
+    screen_kept_on: bool,
     /// Whether the state changed since the host last told the UI runtime.
     pub(super) unobserved: bool,
     /// The instant the window was asked for a frame at and the host has not
@@ -181,9 +186,9 @@ impl HeadlessWindow {
         self.capabilities
     }
 
-    /// The commands a window honours: its frame and its mode, which have no
-    /// window system to refuse them, and every cursor, an application's image
-    /// included, as a desktop window shows it; published, as a host's first
+    /// The commands a window honours: its frame, its mode and a screen that
+    /// stays on, which have no window system to refuse them, and every cursor,
+    /// an application's image included, as a desktop window shows it; published, as a host's first
     /// snapshot is. The reports a test asks for are added by its builders,
     /// and [`without_cursor_images`](Self::without_cursor_images) takes the
     /// images away.
@@ -194,6 +199,7 @@ impl HeadlessWindow {
         capabilities.app_title_bar = Native;
         capabilities.minimizes = Native;
         capabilities.maximizes = Native;
+        capabilities.keeps_screen_on = Native;
         capabilities.cursor_image = flui_platform::Availability::Native;
         Self::publish(capabilities)
     }
@@ -221,6 +227,11 @@ impl HeadlessWindow {
         match command {
             flui_platform::WindowCommand::SetFrame(frame) => chrome.frame = frame,
             flui_platform::WindowCommand::SetMode(mode) => chrome.mode = mode,
+            // No fact of the snapshot, so the window is where it was.
+            flui_platform::WindowCommand::KeepScreenOn(on) => {
+                chrome.screen_kept_on = on;
+                return Ok(());
+            }
             other => {
                 return Err(flui_platform::ApplyError::failed(format!(
                     "the headless window does not carry out {other:?}"
@@ -256,6 +267,13 @@ impl HeadlessWindow {
     #[must_use]
     pub fn close_requests(&self) -> usize {
         self.chrome.borrow().close_requests
+    }
+
+    /// Whether the window keeps its screen on, as its widgets last asked
+    /// ([`WindowHandle::keep_screen_on`](flui_view::WindowHandle::keep_screen_on)).
+    #[must_use]
+    pub fn keeps_screen_on(&self) -> bool {
+        self.chrome.borrow().screen_kept_on
     }
 
     /// Every timed frame request the window took
@@ -318,10 +336,12 @@ impl HeadlessWindow {
             assets: flui_platform::assets::AssetBundle::new(Arc::new(
                 flui_platform::testing::MemoryAssets::new(),
             )),
+            host_bridge: flui_platform::capability::HostBridge::new(),
             display: Cell::new(None),
             execution: Cell::new(flui_platform::WindowExecutionState::Running),
             occluded: Cell::new(false),
             occluded_surface: flui_platform::OccludedSurface::Discarded,
+            snapshot: None,
             insets: Cell::new(flui_platform::WindowInsets::ZERO),
             revision: Cell::new(flui_platform::WindowRevision::ZERO),
             input_regions: RefCell::default(),
@@ -407,6 +427,18 @@ impl HeadlessWindow {
     #[must_use]
     pub fn with_platform(mut self, platform: flui_platform::TargetPlatform) -> Self {
         self.platform = platform;
+        self
+    }
+
+    /// Answer each capture of the primary window (the agent's `window.screenshot`) with `answer`,
+    /// its pixels or why it holds none, whatever region is asked for. Without it a capture is not
+    /// supported: a headless window is drawn nowhere.
+    #[must_use]
+    pub fn with_snapshot(
+        mut self,
+        answer: impl Into<flui_runtime::snapshot::WindowSnapshotAnswer>,
+    ) -> Self {
+        self.snapshot = Some(answer.into());
         self
     }
 

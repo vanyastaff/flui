@@ -12,11 +12,11 @@
 //! implement `PartialEq`, which is impossible for views that carry
 //! callbacks or `Arc<dyn Fn>` fields (closures are not `PartialEq`).
 //! Druid added this bound and it poisoned its entire ecosystem of view
-//! types. A view type that derives `StatelessView` or `StatefulView` and is
-//! `PartialEq` already skips an equal rebuild (ADR-0412), so `Memo<V>` is for
-//! a view type the caller does not own or one that implements `View` by hand.
-//! A view that is not `PartialEq` keeps the default
-//! ([`View::should_skip_rebuild`] returns `false`, always rebuild).
+//! types. A view type that derives `StatelessView` or `StatefulView` already
+//! skips an equal rebuild, by its `PartialEq` (ADR-0412) or field by field
+//! (ADR-0448), so `Memo<V>` is for a view type the caller does not own or one
+//! that implements `View` by hand. A hand-written view that does not override
+//! [`View::should_skip_rebuild`] keeps its default (`false`, always rebuild).
 //! `Clone` is *not* part of the trap: the whole view universe
 //! is already `Clone` (`ProxyView: Clone`, and an element's view type is),
 //! so `Memo<V>` requires `V: Clone` like any other proxy wrapper.
@@ -31,11 +31,13 @@
 //!
 //! **Rule of thumb:** only use `Memo<V>` on purely data-driven views
 //! whose `PartialEq` covers every field that affects output. If in doubt,
-//! do not use `Memo<V>`, and do not derive `PartialEq` on the view (the derives skip an
-//! equal `PartialEq` view the same way, ADR-0412): a view that is not compared is built
+//! do not use `Memo<V>`, and mark the view `#[view(always_rebuild)]` (the derives skip an
+//! equal view the same way, ADR-0412 and ADR-0448): a view that is not compared is built
 //! again whenever its parent hands it a new one, which is always safe.
 
 use std::rc::Rc;
+
+use flui_foundation::CreationSite;
 
 use super::{into_view::BoxedView, view::View};
 
@@ -80,6 +82,7 @@ pub struct Memo<V> {
     inner: Rc<V>,
     /// `inner`'s allocation erased, the child the proxy element is given.
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl<V: View + PartialEq + Clone> Memo<V> {
@@ -90,10 +93,15 @@ impl<V: View + PartialEq + Clone> Memo<V> {
     /// `new_memo.inner == prev_memo.inner`.
     #[inline]
     #[must_use]
+    #[track_caller]
     pub fn new(inner: V) -> Self {
         let inner = Rc::new(inner);
         let child = BoxedView::from_shared(Rc::clone(&inner) as Rc<dyn View>);
-        Self { inner, child }
+        Self {
+            inner,
+            child,
+            site: CreationSite::here(),
+        }
     }
 
     /// Borrow the wrapped inner view.
@@ -128,6 +136,14 @@ impl<V: View + PartialEq + Clone> View for Memo<V> {
         Self: Sized,
     {
         self.inner == prev.inner
+    }
+
+    fn uncompared(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
