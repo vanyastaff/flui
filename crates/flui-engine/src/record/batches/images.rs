@@ -229,8 +229,8 @@ struct LoadedImage {
     route: TexelRoute,
     /// Whether the image has a range, which its sample passes through.
     ranged: bool,
-    /// The texels that hold the image from its first one on: its own, and on an atlas page of
-    /// levels the ones after them that repeat its edges (`CachedTexture::texels_held`).
+    /// The texels that hold the image from its first one on: its own, and where it lies in whole
+    /// cells the ones after them that repeat its edges (`CachedTexture::texels_held`).
     held: [u32; 2],
     sampling: ImageSampling,
     tiles: Option<TileLayout>,

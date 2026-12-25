@@ -549,7 +549,7 @@ action contracts are pinned by
 
 `RenderVisibility` lays its child out even when hidden. Its child participates
 in semantics only when visible or explicitly retained with `maintain_semantics`.
-This uses `RenderBox::visits_child_for_semantics`, independently of paint and
+This uses the `visits` hook of its configuration, independently of paint and
 hit testing. A visibility change requests paint and, unless semantics is
 retained, a semantics update. Changing retention while hidden requests only
 semantics; changing it while visible changes no current presentation.
@@ -1698,11 +1698,12 @@ out is a second, nested surface with its own set of regions, for which no use wa
 ### A proxy box is a one-child `RenderBox`, not a base object
 
 Flutter's `RenderProxyBox` is a base class that sizes itself to its child and forwards every
-query. FLUI has no such object to instantiate: a proxy is a type that implements `RenderBox` with `type Arity = Single` (`RenderVisibility`,
-`RenderClip`, `RenderIgnoreBaseline` and most of `src/proxy/`, whose leaves and sliver anchor are
-not proxies), or one written as its configuration over `Children = Through` (`RenderOpacity`,
-ADR-0521), and the queries it passes
-through unchanged go through `flui_rendering::context::proxy_queries`. Nothing of Flutter's
+query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
+over `Children = Through` (`RenderOpacity`, `RenderVisibility`, ADR-0521), whose queries `Mounted`
+passes through, or one that implements `RenderBox` with `type Arity = Single`
+(`RenderAnimatedOpacity`, `RenderClip`, `RenderIgnoreBaseline` and others of `src/proxy/`, whose
+leaves and sliver anchor are not proxies) and passes them through
+`flui_rendering::context::proxy_queries`. Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of
 `tests/harness/configuration.rs`: `every_box_predicts_its_own_layout` (its intrinsics, dry
 layout and dry baseline agree with its layout), `every_frame_is_finite_and_the_next_one_is_idle`

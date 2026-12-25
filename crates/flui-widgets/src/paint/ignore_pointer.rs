@@ -3,7 +3,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderIgnorePointer;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// During hit-testing, makes its child (and subtree) invisible to pointer
 /// events while still laying it out and painting it.
@@ -49,25 +49,16 @@ impl IgnorePointer {
     }
 }
 
-impl RenderView for IgnorePointer {
+impl ConfiguredView for IgnorePointer {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderIgnorePointer;
+    type Render = RenderIgnorePointer;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderIgnorePointer>,
+    ) -> RenderIgnorePointer {
         RenderIgnorePointer::new(self.ignoring)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_ignoring(self.ignoring);
-        impact
     }
 
     flui_view::single_child_view_children!();

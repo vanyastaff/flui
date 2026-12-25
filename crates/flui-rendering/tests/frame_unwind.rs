@@ -6,6 +6,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::unwind::{Trigger, unwinds_under};
 use std::sync::{
     Arc,
@@ -101,7 +102,10 @@ fn tree(text: &TextContextHandle) -> Tree {
     let mut owner = PipelineOwner::new(text.clone());
     let root = owner.set_root_render_object(Box::new(RenderStack::new()));
     let boundary = owner
-        .insert_child_render_object(root, Box::new(RenderRepaintBoundary::new()))
+        .insert_child_render_object::<BoxProtocol>(
+            root,
+            Box::new(Mounted::new(RenderRepaintBoundary)),
+        )
         .expect("the boundary attaches");
     owner
         .insert_child_render_object(boundary, Box::new(RenderColoredBox::red(10.0, 10.0)))
@@ -453,7 +457,10 @@ fn fails_after_a_boundary() -> (PipelineOwner, RenderId, RenderId) {
     let fails = Arc::new(AtomicBool::new(false));
     let root = owner.set_root_render_object(Box::new(FailsAfterItsChild(Arc::clone(&fails))));
     let boundary = owner
-        .insert_child_render_object(root, Box::new(RenderRepaintBoundary::new()))
+        .insert_child_render_object::<BoxProtocol>(
+            root,
+            Box::new(Mounted::new(RenderRepaintBoundary)),
+        )
         .expect("the boundary attaches");
     owner
         .insert_child_render_object(boundary, Box::new(RenderColoredBox::red(10.0, 10.0)))

@@ -566,7 +566,7 @@ pub(crate) fn a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reache
 /// Wraps the last strip in a repaint boundary.
 fn last_in_a_boundary(i: usize, strip: TreeNode) -> TreeNode {
     if i == STRIPS - 1 {
-        box_node(RenderRepaintBoundary::new()).child(strip)
+        box_node(Mounted::new(RenderRepaintBoundary)).child(strip)
     } else {
         strip
     }
@@ -575,7 +575,7 @@ fn last_in_a_boundary(i: usize, strip: TreeNode) -> TreeNode {
 /// Wraps the third strip, the one the window's clip cuts in half, in a repaint boundary.
 fn cut_in_a_boundary(i: usize, strip: TreeNode) -> TreeNode {
     if i == 2 {
-        box_node(RenderRepaintBoundary::new()).child(strip)
+        box_node(Mounted::new(RenderRepaintBoundary)).child(strip)
     } else {
         strip
     }
@@ -724,8 +724,8 @@ pub(crate) fn a_row_whose_boundary_moved_its_ink_is_walked_again() {
     let row = |i: usize, strip: TreeNode| {
         if i == 0 {
             box_node(Mounted::new(RenderOpacity::new(1.0))).child(
-                box_node(RenderRepaintBoundary::new())
-                    .child(box_node(RenderRepaintBoundary::new()).child(strip)),
+                box_node(Mounted::new(RenderRepaintBoundary))
+                    .child(box_node(Mounted::new(RenderRepaintBoundary)).child(strip)),
             )
         } else {
             strip
@@ -1001,7 +1001,10 @@ fn a_layer_update_below_a_hidden_child_is_served(route: Route) {
             strip
         });
     }
-    let mut stage = Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips);
+    let mut stage = Stage::of(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+        strips,
+    );
     let shown = vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
     assert_eq!(stage.frame(), shown);
     assert_eq!(stage.paints(), [1, 1, 1, 1, 1]);
@@ -1125,7 +1128,7 @@ pub(crate) fn a_clipped_subtree_reaches_as_far_as_its_clip() {
 pub(crate) fn a_hidden_row_that_holds_a_repaint_boundary_is_left_out_whole() {
     let first_in_a_boundary = |i: usize, strip: TreeNode| {
         if i == 0 {
-            box_node(RenderRepaintBoundary::new()).child(strip)
+            box_node(Mounted::new(RenderRepaintBoundary)).child(strip)
         } else {
             strip
         }
@@ -1338,7 +1341,7 @@ pub(crate) fn a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it() {
     let mut stage = Stage::mount(far(), |i, strip| {
         if i == 4 {
             box_node(Mounted::new(RenderOpacity::new(0.5)))
-                .child(box_node(RenderRepaintBoundary::new()).child(strip))
+                .child(box_node(Mounted::new(RenderRepaintBoundary)).child(strip))
         } else {
             strip
         }
@@ -1479,7 +1482,10 @@ pub(crate) fn an_effect_update_is_served_for_a_child_also_left_out_elsewhere() {
                 strip
             });
         }
-        let mut stage = Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips);
+        let mut stage = Stage::of(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+            strips,
+        );
         update_render_object::<Strip>(&mut stage.owner, stage.strips[4], |strip| {
             strip.sunk = FAR;
             RenderUpdateImpact::PAINT
@@ -1779,8 +1785,8 @@ pub(crate) fn a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has() {
     let mount = |moved: Option<f64>, rise: f64, alpha: f64| {
         let mut strips = Strips::default();
         let shown = strips.next();
-        let inner = box_node(RenderRepaintBoundary::new()).child(strips.next());
-        let outer = box_node(RenderRepaintBoundary::new()).child(
+        let inner = box_node(Mounted::new(RenderRepaintBoundary)).child(strips.next());
+        let outer = box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(Mounted::new(RenderOpacity::new(alpha)))
                 .label("fade")
                 .child(inner),
@@ -1798,7 +1804,10 @@ pub(crate) fn a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has() {
         .label("window")
         .child(shown)
         .child(mover);
-        let mut stage = Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips);
+        let mut stage = Stage::of(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+            strips,
+        );
         if rise > 0.0 {
             stage.set_rise(1, rise);
         }
@@ -2136,7 +2145,10 @@ pub(crate) fn a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again
             .label("window")
             .child(mover)
             .child(strips.next());
-        Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips)
+        Stage::of(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+            strips,
+        )
     };
     let scene = |stage: &mut Stage| (layers_of(&stage.tree(), "Picture"), stage.drawn());
     let cut = scene(&mut mount(None));
@@ -2173,7 +2185,7 @@ pub(crate) fn a_clip_that_is_an_effect_leaves_no_child_out() {
         window = window.child(strips.next());
     }
     let narrow = Rect::from_ltrb(0.0, 0.0, 100.0, 30.0);
-    let root = box_node(RenderRepaintBoundary::new()).child(
+    let root = box_node(Mounted::new(RenderRepaintBoundary)).child(
         box_node(RenderClipRect::hard_edge().with_clip_shape(narrow))
             .label("clip")
             .child(window),
@@ -2226,7 +2238,10 @@ pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
             strip
         });
     }
-    let mut stage = Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips);
+    let mut stage = Stage::of(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+        strips,
+    );
     let shown = vec![strip_at(2, 45.0), strip_at(3, 45.0), strip_at(4, 45.0)];
     assert_eq!(stage.frame(), shown);
     assert_eq!(stage.paints(), [1, 1, 1, 1, 1]);

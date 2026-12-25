@@ -289,3 +289,155 @@ fn minified_white_cutout_adjacent_to_transparent_eliminates_dark_halos() {
         }
     }
 }
+
+/// Each texel of a generated level is the mean of the texels it covers in the one before, along
+/// even sides, odd ones and a side of one texel, whatever the other side is. Texels past the
+/// image weigh nothing, and one that covers nothing else repeats the image's last.
+///
+/// Red-check: in `mipmap_downsample.wgsl` take the shares of an even side at every size, leave
+/// the clamp by the image's end out of `reach`, or clamp no `at` to the last texel held.
+#[test]
+fn a_generated_level_is_the_area_mean_of_the_one_before() {
+    use crate::{
+        device::{encoder::FrameEncoder, pipeline_device::PipelineSource},
+        resources::mipmap::{GpuMipmapGenerator, PendingMipmaps},
+        tests::support::{readback_bytes, test_device_and_queue},
+    };
+
+    let (device, queue) = test_device_and_queue("Area Mean Levels");
+    let generator = GpuMipmapGenerator::new(&device, PipelineSource::default());
+    let cases = [
+        // A texture of the image's own sides.
+        ([1, 5], [1, 5]),
+        ([3, 4], [3, 4]),
+        ([5, 2], [5, 2]),
+        ([7, 9], [7, 9]),
+        ([33, 6], [33, 6]),
+        // One in whole cells, by its size and the image's.
+        ([16, 16], [1, 15]),
+        ([32, 16], [17, 11]),
+        ([48, 80], [35, 69]),
+    ];
+    for ((size @ [width, height], image), straight) in cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+    {
+        let texel = |x: u32, y: u32| {
+            let (x, y) = (x.min(image[0] - 1), y.min(image[1] - 1));
+            ((x * 89 + y * 151 + x * y * 37) % 256) as u8
+        };
+        let texels: Vec<u8> = (0..width * height)
+            .flat_map(|at| {
+                let (x, y) = (at % width, at / width);
+                let alpha = if straight { texel(y, x).max(1) } else { 255 };
+                [texel(x, y), 0, 0, alpha]
+            })
+            .collect();
+        let make = |[width, height]: [u32; 2], mip_level_count| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let levels = width.max(height).ilog2() + 1;
+        let texture = make(size, levels);
+        queue.write_texture(
+            texture.as_image_copy(),
+            &texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            texture.size(),
+        );
+        let mut encoder = FrameEncoder::new(&device, None);
+        generator.encode(
+            &device,
+            &mut encoder,
+            &PendingMipmaps {
+                texture: texture.clone(),
+                image,
+                levels,
+                straight,
+            },
+        );
+        queue.submit(encoder.finish());
+
+        let sides = |level: u32| size.map(|side| (side >> level).max(1));
+        let mut before = texels;
+        for level in 1..levels {
+            let ([from_width, from_height], [across, down]) = (sides(level - 1), sides(level));
+            let copied = make([across, down], 1);
+            let mut copy =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            copy.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    mip_level: level,
+                    ..texture.as_image_copy()
+                },
+                copied.as_image_copy(),
+                copied.size(),
+            );
+            queue.submit([copy.finish()]);
+            let read = readback_bytes(&device, &queue, &copied, across, down);
+
+            // The part of texel `from` that texel `at` of this level covers and the image holds,
+            // along an axis whose image is `image` of `whole` texels at level zero.
+            let shares = |at: u32, next: u32, side: u32, axis: usize| -> Vec<f64> {
+                let step = f64::from(side) / f64::from(next);
+                let end = f64::from(image[axis]) * f64::from(side) / f64::from(size[axis]);
+                // A texel past the image repeats the last one that holds a part of it.
+                let at = f64::from(at).min((end / step - 1e-9).floor());
+                let (first, last) = (at * step, (at + 1.0) * step);
+                let parts: Vec<f64> = (0..side)
+                    .map(|from| {
+                        let from = f64::from(from);
+                        let covered = (last.min(from + 1.0) - first.max(from)).max(0.0);
+                        covered * (end - from).clamp(0.0, 1.0)
+                    })
+                    .collect();
+                let sum: f64 = parts.iter().sum();
+                parts.iter().map(|part| part / sum).collect()
+            };
+            for at in 0..across * down {
+                let (column, row) = (at % across, at / across);
+                let along = shares(column, across, from_width, 0);
+                let down = shares(row, down, from_height, 1);
+                // Sums of the red weighed by its alpha, and of the alpha.
+                let (red, alpha) = before.as_chunks::<4>().0.iter().enumerate().fold(
+                    (0.0, 0.0),
+                    |(red, alpha), (from, texel)| {
+                        let share = along[from % from_width as usize]
+                            * down[from / from_width as usize]
+                            * f64::from(texel[3]);
+                        (red + share * f64::from(texel[0]), alpha + share)
+                    },
+                );
+                let shown = &read[at as usize * 4..][..4];
+                for (shown, mean) in [(shown[0], red / alpha), (shown[3], alpha)] {
+                    assert!(
+                        (f64::from(shown) - mean).abs() <= 1.0,
+                        "{image:?} in {size:?}, straight {straight}, level {level}, texel \
+                         {column}, {row}: {shown}, not {mean:.2}"
+                    );
+                }
+            }
+            before = read;
+        }
+    }
+}

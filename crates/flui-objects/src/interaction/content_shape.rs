@@ -1,8 +1,8 @@
-//! `RenderContentShape` — a single-child proxy whose hit area is a shape
+//! `RenderContentShape`: a wrapper whose hit area is a shape
 //! instead of its bounding box, without clipping what it paints.
 //!
 //! SwiftUI's `contentShape` is the prior art: the shape, not the content, is
-//! what pointers hit. Inside the shape the proxy takes the hit even where its
+//! what pointers hit. Inside the shape the object takes the hit even where its
 //! child paints nothing; outside it the position falls through to what is
 //! below, and the child is not tested.
 //!
@@ -10,12 +10,10 @@
 //! and opens a layer to do so. This object changes hit-testing only: layout,
 //! paint and semantics geometry are the child's.
 
-use flui_foundation::Single;
-use flui_foundation::geometry::{Offset, Point, RRect, Rect, Size};
+use flui_foundation::geometry::{Point, RRect, Rect, Size};
+use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::{paint::Path, styling::BorderRadius};
-use flui_rendering::{
-    RenderUpdateImpact, context::BoxHitTestContext, parent_data::BoxParentData, traits::RenderBox,
-};
+use flui_rendering::layout::{Hit, Hooks, Render, RenderConfig, Through};
 
 use crate::Oval;
 
@@ -60,33 +58,17 @@ impl HitShape {
 }
 
 /// A render object that hit-tests by a [`HitShape`] rather than its bounds.
-#[derive(Debug, Clone)]
+#[derive(Debug, RenderConfig)]
 pub struct RenderContentShape {
+    #[affects(none)]
     shape: HitShape,
-    has_child: bool,
 }
 
 impl RenderContentShape {
-    /// Creates a proxy that hit-tests by `shape`.
+    /// A child hit by `shape`.
     #[must_use]
     pub const fn new(shape: HitShape) -> Self {
-        Self {
-            shape,
-            has_child: false,
-        }
-    }
-
-    /// The shape this object hit-tests by.
-    #[must_use]
-    pub const fn shape(&self) -> &HitShape {
-        &self.shape
-    }
-
-    /// Replaces the shape. Hit-testing reads it on every walk, so no frame
-    /// work follows.
-    pub fn set_shape(&mut self, shape: HitShape) -> RenderUpdateImpact {
-        self.shape = shape;
-        RenderUpdateImpact::NONE
+        Self { shape }
     }
 }
 
@@ -125,28 +107,16 @@ impl flui_foundation::inspect::Inspect for RenderContentShape {
     }
 }
 
-impl RenderBox for RenderContentShape {
-    type Arity = Single;
-    type ParentData = BoxParentData;
+impl Render for RenderContentShape {
+    type Children = Through;
 
-    /// `hit_test` misses outside the size before anything else, and the type
-    /// has no hit-test transform or expanded hit area (ADR-0440).
-    const HIT_TEST_STAYS_IN_SIZE: bool = true;
-
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
-        let position = Point::new(ctx.x(), ctx.y());
-        if !ctx.is_within_own_size() || !self.shape.contains(ctx.own_size(), position) {
-            return false;
-        }
-        if self.has_child {
-            ctx.hit_test_child_at_offset(0, Offset::ZERO);
-        }
-        // The shape is the hit area: inside it this node takes the hit even
-        // where the child paints nothing.
-        true
-    }
+    // Inside the shape the node takes the hit even where the child paints nothing.
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .hit(|_| Hit::behind_child(HitTestBehavior::Opaque))
+        .hit_shape(|shown, at| {
+            shown
+                .node
+                .shape
+                .contains(shown.size, Point::new(at.dx, at.dy))
+        });
 }

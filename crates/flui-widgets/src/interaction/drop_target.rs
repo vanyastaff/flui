@@ -23,10 +23,10 @@ use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::drag::{
     DragAndDrop, DragIdentity, DragPoint, DragView, DropReceiver, DropReceiverSlot, SpringLoading,
 };
-use flui_interaction::pointer::HitTestBehavior;
-use flui_interaction::pointer::LocalPayloadTarget;
+use flui_interaction::pointer::{HitMetadata, HitTestBehavior, LocalPayloadTarget};
 use flui_objects::RenderMetadata;
 use flui_platform::transfer::data::{DropFeedback, TransferActions};
+use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
@@ -503,31 +503,34 @@ struct ReceiverAnchor {
 }
 
 impl ReceiverAnchor {
-    fn publish(&self, ctx: &RenderObjectContext<'_>, render_object: &mut RenderMetadata) {
+    /// A box that carries the receiver's ticket, registered here; without an owner lane it
+    /// carries none.
+    fn publish(&self, ctx: &RenderObjectContext<'_>) -> RenderMetadata {
         let slot = DropReceiverSlot(Rc::clone(&self.receiver) as Rc<dyn DropReceiver>);
         let payload: Rc<dyn Any> = Rc::new(slot);
-        match ctx.register_local_payload(payload) {
+        let target = match ctx.register_local_payload(payload) {
             Ok(target) => {
                 *self.ticket.ticket.borrow_mut() = Some(target.clone());
-                render_object.set_metadata(Some(target));
+                Some(HitMetadata::new(target))
             }
-            Err(error) => tracing::debug!(
-                ?error,
-                "drop target mounted without an owner lane; drags cannot find it yet"
-            ),
-        }
+            Err(error) => {
+                tracing::debug!(
+                    ?error,
+                    "drop target mounted without an owner lane; drags cannot find it yet"
+                );
+                None
+            }
+        };
+        RenderMetadata::new(target, HitTestBehavior::Translucent)
     }
 }
 
 impl RenderView for ReceiverAnchor {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMetadata;
+    type RenderObject = Mounted<RenderMetadata>;
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderMetadata::new();
-        render_object.set_behavior(HitTestBehavior::Translucent);
-        self.publish(ctx, &mut render_object);
-        render_object
+        Mounted::new(self.publish(ctx))
     }
 
     fn update_render_object(
@@ -537,8 +540,12 @@ impl RenderView for ReceiverAnchor {
     ) -> flui_rendering::RenderUpdateImpact {
         // The receiver is the state's own for its whole life, so the ticket
         // registered at mount still names it.
-        if render_object.metadata_as::<LocalPayloadTarget>().is_none() {
-            self.publish(ctx, render_object);
+        if render_object
+            .configuration()
+            .metadata_as::<LocalPayloadTarget>()
+            .is_none()
+        {
+            return render_object.update(&mut self.publish(ctx));
         }
         flui_rendering::RenderUpdateImpact::NONE
     }
@@ -548,13 +555,16 @@ impl RenderView for ReceiverAnchor {
         ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) {
-        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().cloned()
+        if let Some(target) = render_object
+            .configuration()
+            .metadata_as::<LocalPayloadTarget>()
+            .cloned()
             && let Err(error) = ctx.unregister_local_payload(target)
         {
             tracing::debug!(?error, "drop target receiver was already unregistered");
         }
         *self.ticket.ticket.borrow_mut() = None;
-        render_object.clear_metadata();
+        let _ = render_object.update(&mut RenderMetadata::new(None, HitTestBehavior::Translucent));
     }
 
     flui_view::single_child_view_children!();

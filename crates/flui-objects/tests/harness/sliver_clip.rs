@@ -26,6 +26,7 @@ use flui_painting::styling::BorderRadius;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{AxisDirection, SliverGeometry};
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node, inspect, seam, sliver_node};
 use flui_rendering::traits::RenderSliver;
 use flui_rendering::view::ScrollPosition;
@@ -50,10 +51,9 @@ fn header(axis: AxisDirection) -> TreeNode {
     sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
         .label("header")
         .child(
-            box_node(RenderIgnorePointer::new(true)).child(box_node(RenderSizedBox::new(
-                Some(size.width),
-                Some(size.height),
-            ))),
+            box_node(Mounted::new(RenderIgnorePointer::new(true))).child(box_node(
+                RenderSizedBox::new(Some(size.width), Some(size.height)),
+            )),
         )
 }
 
@@ -65,7 +65,7 @@ fn content(axis: AxisDirection, main: f64, cross: f64) -> TreeNode {
         RenderSemanticsAnnotations::from_configuration(labelled("content")).with_container(true),
     )
     .child(
-        box_node(RenderInputRegion::new(EXCLUSION))
+        box_node(Mounted::new(RenderInputRegion::new(EXCLUSION)))
             .child(box_node(RenderColoredBox::red(size.width, size.height)).label("content")),
     )
 }

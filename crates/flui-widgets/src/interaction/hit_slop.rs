@@ -7,7 +7,7 @@ use flui_objects::{HitShape, MinTarget, RenderContentShape, RenderHitSlop};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::environment::GestureArenaScope;
 use flui_view::prelude::*;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Makes its child hittable within an area larger than the child, as React
 /// Native's `hitSlop` does: the child's box grown by [`slop`](Self::slop) on
@@ -113,23 +113,16 @@ struct HitSlopArea {
     child: Child,
 }
 
-impl RenderView for HitSlopArea {
+impl ConfiguredView for HitSlopArea {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderHitSlop;
+    type Render = RenderHitSlop;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderHitSlop>,
+    ) -> RenderHitSlop {
         RenderHitSlop::new(self.slop, self.min_target.clone())
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_slop(self.slop) | render_object.set_min_target(self.min_target.clone())
     }
 
     flui_view::single_child_view_children!();
@@ -170,23 +163,16 @@ impl ContentShape {
     }
 }
 
-impl RenderView for ContentShape {
+impl ConfiguredView for ContentShape {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderContentShape;
+    type Render = RenderContentShape;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderContentShape>,
+    ) -> RenderContentShape {
         RenderContentShape::new(self.shape.clone())
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_shape(self.shape.clone())
     }
 
     flui_view::single_child_view_children!();

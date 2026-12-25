@@ -5,13 +5,16 @@
 //! semantics hooks differ.
 
 use flui_foundation::geometry::{Axis, AxisDirection};
+use flui_foundation::inspect::Inspect;
 use flui_foundation::{ChangeNotifier, Single};
 use flui_rendering::{
+    layout::{Hooks, Render, RenderConfig, Through},
     pipeline::LocalRenderInvalidationHandle,
     view::{ScrollPosition, ViewportOffset},
 };
 use flui_semantics::{CustomActionId, NumericRange, SemanticsAction};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use flui_interaction::pointer::LocalPayloadTarget;
 use flui_rendering::{parent_data::BoxParentData, traits::RenderBox};
@@ -515,189 +518,81 @@ impl RenderBox for RenderSemanticsAnnotations {
 /// The index is the "12" a screen reader announces in "item 12 of 100", and is
 /// **zero-based**, as AccessKit's `position_in_set` is; the platform adapters
 /// add one when they hand it to a screen reader.
-#[derive(Debug, Clone)]
+#[derive(Debug, RenderConfig, Inspect)]
 pub struct RenderIndexedSemantics {
+    // Compared, so an unchanged index marks nothing: every item's wrapper is rebuilt as the band
+    // of a scrolling list moves.
+    #[affects(semantics)]
     index: usize,
-    has_child: bool,
 }
 
 impl RenderIndexedSemantics {
-    /// Creates an indexed-semantics render object.
+    /// A child at the zero-based `index` among its siblings.
     #[must_use]
     pub const fn new(index: usize) -> Self {
-        Self {
-            index,
-            has_child: false,
-        }
-    }
-
-    /// The zero-based index this node reports.
-    #[must_use]
-    pub const fn index(&self) -> usize {
-        self.index
-    }
-
-    /// Sets the index, reporting whether semantics must be republished.
-    ///
-    /// An unchanged index reports [`RenderUpdateImpact::NONE`](flui_rendering::RenderUpdateImpact::NONE). Index churn is the norm on
-    /// a scrolling list (every item's wrapper is rebuilt as the band moves),
-    /// so a setter that always marked would republish the whole subtree's
-    /// semantics on every frame of a scroll.
-    pub fn set_index(&mut self, index: usize) -> flui_rendering::RenderUpdateImpact {
-        if self.index == index {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.index = index;
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        Self { index }
     }
 }
 
-impl flui_foundation::inspect::Inspect for RenderIndexedSemantics {
-    fn kind(&self) -> &'static str {
-        "RenderIndexedSemantics"
-    }
+impl Render for RenderIndexedSemantics {
+    type Children = Through;
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("index", &self.index);
-    }
-}
-
-impl RenderBox for RenderIndexedSemantics {
-    type Arity = Single;
-    type ParentData = BoxParentData;
-
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    flui_rendering::forward_single_child_box_hit_test!();
-
-    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
-        config.set_position_in_set(self.index);
-    }
+    const HOOKS: Hooks<Self> =
+        Hooks::<Self>::NONE.semantics(|node, semantics| semantics.set_position_in_set(node.index));
 }
 
 /// A render object that merges all descendant semantics into one node.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default, RenderConfig, Inspect)]
 pub struct RenderMergeSemantics {
-    has_child: bool,
-    identifier: Option<std::sync::Arc<str>>,
+    #[affects(semantics)]
+    #[inspect(default)]
+    identifier: Option<Arc<str>>,
 }
 
 impl RenderMergeSemantics {
-    /// The merged node's stable identifier (ADR-0240), if any.
-    #[inline]
-    pub fn identifier(&self) -> Option<&str> {
-        self.identifier.as_deref()
-    }
-
     /// Names the merged node for tests and automation (ADR-0240). The merge is
     /// the boundary that forms the node, so the identifier of a control
     /// assembled from merged parts belongs here: a descendant's own identifier
     /// names the merged node only when this is unset, the first one merged
     /// winning (ADR-0407).
-    pub fn set_identifier(
-        &mut self,
-        identifier: Option<std::sync::Arc<str>>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.identifier == identifier {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
+    #[must_use]
+    pub fn with_identifier(mut self, identifier: Option<Arc<str>>) -> Self {
         self.identifier = identifier;
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self
     }
 }
 
-impl RenderBox for RenderMergeSemantics {
-    type Arity = Single;
-    type ParentData = BoxParentData;
+impl Render for RenderMergeSemantics {
+    type Children = Through;
 
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    flui_rendering::forward_single_child_box_hit_test!();
-
-    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
-        config.set_semantics_boundary(true);
-        config.set_merging_semantics_of_descendants(true);
-        if let Some(identifier) = &self.identifier {
-            config.set_identifier(std::sync::Arc::clone(identifier));
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.semantics(|node, semantics| {
+        semantics.set_semantics_boundary(true);
+        semantics.set_merging_semantics_of_descendants(true);
+        if let Some(identifier) = &node.identifier {
+            semantics.set_identifier(Arc::clone(identifier));
         }
-    }
-}
-
-impl flui_foundation::inspect::Inspect for RenderMergeSemantics {
-    fn kind(&self) -> &'static str {
-        "RenderMergeSemantics"
-    }
-
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("identifier", &self.identifier)
-            .default(&None::<std::sync::Arc<str>>);
-    }
+    });
 }
 
 /// A render object that drops its descendant semantics while leaving layout,
 /// paint, and hit testing unchanged.
-#[derive(Debug, Clone)]
+#[derive(Debug, RenderConfig, Inspect)]
 pub struct RenderExcludeSemantics {
+    #[affects(semantics)]
+    #[inspect(default)]
     excluding: bool,
-    has_child: bool,
 }
 
 impl RenderExcludeSemantics {
-    /// Creates an exclude-semantics render object.
+    /// A child whose semantics are dropped while `excluding`.
+    #[must_use]
     pub const fn new(excluding: bool) -> Self {
-        Self {
-            excluding,
-            has_child: false,
-        }
-    }
-
-    /// Returns whether descendant semantics are excluded.
-    #[inline]
-    pub fn excluding(&self) -> bool {
-        self.excluding
-    }
-
-    /// Sets whether descendant semantics are excluded.
-    pub fn set_excluding(&mut self, excluding: bool) -> flui_rendering::RenderUpdateImpact {
-        if self.excluding == excluding {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.excluding = excluding;
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        Self { excluding }
     }
 }
 
-impl Default for RenderExcludeSemantics {
-    fn default() -> Self {
-        Self::new(true)
-    }
-}
+impl Render for RenderExcludeSemantics {
+    type Children = Through;
 
-impl flui_foundation::inspect::Inspect for RenderExcludeSemantics {
-    fn kind(&self) -> &'static str {
-        "RenderExcludeSemantics"
-    }
-
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("excluding", &self.excluding).default(&false);
-    }
-}
-
-impl RenderBox for RenderExcludeSemantics {
-    type Arity = Single;
-    type ParentData = BoxParentData;
-
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    flui_rendering::forward_single_child_box_hit_test!();
-
-    fn excludes_semantics_subtree(&self) -> bool {
-        self.excluding
-    }
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.excludes_semantics(|node| node.excluding);
 }

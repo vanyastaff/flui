@@ -8,6 +8,7 @@
 //! dangled outright.
 
 use flui_objects::RenderColoredBox;
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{SceneHost, raw_tree};
 
@@ -23,7 +24,7 @@ pub(crate) fn removing_a_subtree_evicts_its_dirty_entries() {
     let child = owner
         .insert_child_render_object(
             parent,
-            Box::new(RenderRepaintBoundary::new()) as BoxedRenderObject,
+            Box::new(Mounted::new(RenderRepaintBoundary)) as BoxedRenderObject,
         )
         .expect("child insert");
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(10.0, 10.0))));
