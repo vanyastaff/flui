@@ -9,18 +9,25 @@
 //! handle of a level edits that level's run and leaves the prefixes above it.
 //! A Back takes one entry, and with it exactly the shells no entry is left
 //! under. A popup covers the outermost shell. A shell at any level that
-//! mounts no `Outlet` is reported once.
+//! mounts no `Outlet` is reported once. A swipe over a shell asks the pages of
+//! every level below it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_protocol::geometry::LogicalPoint;
 use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
 use flui_testing::log_capture;
+use flui_testing::scenario::Tester;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
-use flui_widgets::{Nested, Outlet, PageHandle, PopupRoute, RouterError, SizedBox};
+use flui_widgets::{
+    Nested, Outlet, PageHandle, PageTransitions, ParallaxPageTransition, PopScope, PopupRoute,
+    RouterError, SizedBox,
+};
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -89,6 +96,14 @@ struct Seen {
     /// is on. A page that is covered builds again, so the last one under a
     /// name need not be the one shown.
     pages: RefCell<BTreeMap<String, Vec<(PageHandle, NavigatorHandle)>>>,
+    /// Whether each page could pop when it last built.
+    buttons: RefCell<BTreeMap<String, bool>>,
+    /// The route each shell of an item was built from, in build order.
+    item_shells: RefCell<Vec<ShopRoute>>,
+    /// The page whose scope refuses a Back.
+    refuses: Cell<Option<&'static str>>,
+    /// Whether each `Outlet` has transitions of its own, which take no swipe.
+    own_transitions: Cell<bool>,
     /// Whether the shell of an item mounts no `Outlet`.
     no_item_outlet: Cell<bool>,
 }
@@ -128,6 +143,9 @@ impl Seen {
     fn saw(&self, name: &str, ctx: &dyn BuildContext) {
         let page = PageHandle::of(ctx).expect("a page of a Router");
         let navigator = NavigatorHandle::maybe_of(ctx).expect("a page is on a navigator");
+        self.buttons
+            .borrow_mut()
+            .insert(name.to_owned(), page.can_pop());
         self.pages
             .borrow_mut()
             .entry(name.to_owned())
@@ -136,53 +154,96 @@ impl Seen {
     }
 }
 
+/// `child` under a scope that refuses a Back while `Seen::refuses` names it.
+fn scoped(seen: &Seen, name: &str, child: BoxedView) -> BoxedView {
+    PopScope::new(child)
+        .can_pop(seen.refuses.get() != Some(name))
+        .boxed()
+}
+
+fn placed<C: Routable>(seen: &Seen, outlet: Outlet<C>) -> BoxedView {
+    if seen.own_transitions.get() {
+        outlet
+            .transitions(|_ctx, _animation, _secondary, child| child)
+            .boxed()
+    } else {
+        outlet.boxed()
+    }
+}
+
 fn square() -> BoxedView {
     SizedBox::new(10.0, 10.0).boxed()
 }
 
 fn shop_page(seen: &Rc<Seen>) -> BoxedView {
-    let seen = Rc::clone(seen);
-    Outlet::new(move |route: &ShopRoute, ctx: &dyn BuildContext| {
-        *seen.shop.borrow_mut() = Router::<ShopRoute>::of(ctx).ok();
+    let pages = Rc::clone(seen);
+    let outlet = Outlet::new(move |route: &ShopRoute, ctx: &dyn BuildContext| {
+        *pages.shop.borrow_mut() = Router::<ShopRoute>::of(ctx).ok();
         match route {
-            ShopRoute::Front => seen.saw("front", ctx),
-            ShopRoute::Cart => seen.saw("cart", ctx),
+            ShopRoute::Front => pages.saw("front", ctx),
+            ShopRoute::Cart => pages.saw("cart", ctx),
             ShopRoute::Item { item, .. } => {
-                seen.saw(&format!("item {item}"), ctx);
-                if !seen.no_item_outlet.get() {
-                    return item_page(&seen);
+                pages.saw(&format!("item {item}"), ctx);
+                pages.item_shells.borrow_mut().push(route.clone());
+                if !pages.no_item_outlet.get() {
+                    return scoped(&pages, "item", item_page(&pages));
                 }
             }
         }
         square()
-    })
-    .boxed()
+    });
+    placed(seen, outlet)
 }
 
 fn item_page(seen: &Rc<Seen>) -> BoxedView {
-    let seen = Rc::clone(seen);
-    Outlet::new(move |route: &ItemRoute, ctx: &dyn BuildContext| {
-        *seen.item.borrow_mut() = Router::<ItemRoute>::of(ctx).ok();
+    let pages = Rc::clone(seen);
+    let outlet = Outlet::new(move |route: &ItemRoute, ctx: &dyn BuildContext| {
+        *pages.item.borrow_mut() = Router::<ItemRoute>::of(ctx).ok();
         match route {
-            ItemRoute::Overview => seen.saw("overview", ctx),
-            ItemRoute::Reviews => seen.saw("reviews", ctx),
+            ItemRoute::Overview => {
+                pages.saw("overview", ctx);
+                return scoped(&pages, "overview", square());
+            }
+            ItemRoute::Reviews => pages.saw("reviews", ctx),
             ItemRoute::Photos(_) => {
-                seen.saw("photos", ctx);
-                let seen = Rc::clone(&seen);
-                return Outlet::new(move |route: &PhotoRoute, ctx: &dyn BuildContext| {
-                    *seen.photos.borrow_mut() = Router::<PhotoRoute>::of(ctx).ok();
-                    match route {
-                        PhotoRoute::Grid => seen.saw("grid", ctx),
-                        PhotoRoute::Photo { id } => seen.saw(&format!("photo {id}"), ctx),
-                    }
-                    square()
-                })
-                .boxed();
+                pages.saw("photos", ctx);
+                return photos_page(&pages);
             }
         }
         square()
+    });
+    placed(seen, outlet)
+}
+
+fn photos_page(seen: &Rc<Seen>) -> BoxedView {
+    let pages = Rc::clone(seen);
+    let outlet = Outlet::new(move |route: &PhotoRoute, ctx: &dyn BuildContext| {
+        *pages.photos.borrow_mut() = Router::<PhotoRoute>::of(ctx).ok();
+        match route {
+            PhotoRoute::Grid => pages.saw("grid", ctx),
+            PhotoRoute::Photo { id } => pages.saw(&format!("photo {id}"), ctx),
+        }
+        square()
+    });
+    placed(seen, outlet)
+}
+
+fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
+    let pages = Rc::clone(seen);
+    Router::from_stack(stack, move |route: &AppRoute, ctx: &dyn BuildContext| {
+        *pages.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        match route {
+            AppRoute::Home => {
+                pages.saw("home", ctx);
+                square()
+            }
+            AppRoute::Shop { shop, .. } => {
+                pages.saw(&format!("shop {shop}"), ctx);
+                shop_page(&pages)
+            }
+        }
     })
-    .boxed()
+    .expect("a stack that is not empty")
 }
 
 /// The app under test in its one window.
@@ -198,21 +259,7 @@ impl App {
     }
 
     fn open_seen(stack: Vec<AppRoute>, seen: Rc<Seen>) -> Self {
-        let pages = Rc::clone(&seen);
-        let router = Router::from_stack(stack, move |route: &AppRoute, ctx: &dyn BuildContext| {
-            *pages.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-            match route {
-                AppRoute::Home => {
-                    pages.saw("home", ctx);
-                    square()
-                }
-                AppRoute::Shop { shop, .. } => {
-                    pages.saw(&format!("shop {shop}"), ctx);
-                    shop_page(&pages)
-                }
-            }
-        })
-        .expect("a stack that is not empty");
+        let router = router(stack, &seen);
         let host = HeadlessHost::new(HeadlessWindow::new(200, 200));
         host.attach(&router).expect("a fresh window");
         let window = host.primary_window();
@@ -468,4 +515,82 @@ fn an_inner_shell_that_mounts_no_outlet_is_reported_once_and_goes_back() {
         assert_eq!(handle(&app.seen.app).stack(), deep()[..left]);
     }
     assert_eq!(app.current(), ["home"]);
+}
+
+#[test]
+fn an_inner_shell_is_built_again_from_the_entry_that_becomes_its_runs_bottom_one() {
+    let mut app = App::open(deep()[..3].to_vec());
+    let shell = app.seen.page("item 7");
+    assert_eq!(handle(&app.seen.item).replace(ItemRoute::Reviews), Ok(()));
+    app.settle();
+    assert_eq!(app.current(), ["item 7", "reviews", "shop 1"]);
+    assert_eq!(app.seen.page("item 7"), shell, "the shell stays");
+    assert_eq!(
+        app.seen.item_shells.borrow().last(),
+        Some(&item(7, ItemRoute::Reviews))
+    );
+}
+
+#[test]
+fn the_back_button_of_every_shell_of_the_first_entry_follows_its_entries() {
+    let mut app = App::open(vec![shop(1, item(7, ItemRoute::Overview))]);
+    let buttons = |app: &App| {
+        let buttons = app.seen.buttons.borrow();
+        ["shop 1", "item 7"].map(|name| buttons[name])
+    };
+    assert_eq!(buttons(&app), [false, false], "nothing to go back to");
+    assert_eq!(handle(&app.seen.item).push(ItemRoute::Reviews), Ok(()));
+    app.settle();
+    assert_eq!(buttons(&app), [true, true], "the item goes back");
+    assert!(app.back());
+    assert_eq!(buttons(&app), [false, false]);
+    assert_eq!(handle(&app.seen.shop).push(ShopRoute::Cart), Ok(()));
+    app.settle();
+    assert!(app.back());
+    assert_eq!(buttons(&app), [false, false]);
+    assert!(!app.back());
+}
+
+#[test]
+fn a_swipe_over_the_outermost_shell_asks_every_level_below_it() {
+    let home_and = |routes: &[ItemRoute]| {
+        let items = routes.iter().map(|route| shop(1, item(7, route.clone())));
+        [AppRoute::Home]
+            .into_iter()
+            .chain(items)
+            .collect::<Vec<_>>()
+    };
+    let one = home_and(&[ItemRoute::Overview]);
+    let two = home_and(&[ItemRoute::Overview, ItemRoute::Reviews]);
+    for (stack, refuses, left) in [
+        (&one, None, &vec![AppRoute::Home]),
+        (&one, Some("overview"), &one),
+        (&one, Some("item"), &one),
+        // The shell waits for the last entry under it.
+        (&two, None, &two),
+    ] {
+        let seen = Rc::new(Seen::default());
+        seen.own_transitions.set(true);
+        seen.refuses.set(refuses);
+        let app = PageTransitions::new(router(stack.clone(), &seen))
+            .page(Rc::new(ParallaxPageTransition::new()));
+        let mut t = Tester::mount(app);
+        let settle = |t: &mut Tester| {
+            for _ in 0..20 {
+                t.pump_for(FRAME);
+            }
+        };
+        settle(&mut t);
+        let swipe = Gesture::new()
+            .pointer(
+                Pointer::touch(LogicalPoint::new(4.0, 200.0))
+                    .down()
+                    .move_to(LogicalPoint::new(700.0, 200.0), Duration::from_millis(200))
+                    .up(),
+            )
+            .build();
+        t.perform(&swipe);
+        settle(&mut t);
+        assert_eq!(handle(&seen.app).stack(), *left, "refuses: {refuses:?}");
+    }
 }
