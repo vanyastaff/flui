@@ -225,7 +225,6 @@ pub(crate) fn record_spatial_draw(
         clamped,
         scissor: None,
         clip: None,
-        attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
     });
 }
 

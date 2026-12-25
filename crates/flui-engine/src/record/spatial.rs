@@ -79,7 +79,6 @@ pub(crate) struct SpatialOp {
     pub(crate) clamped: u32,
     pub(crate) scissor: ScissorRect,
     pub(crate) clip: Option<GroupClip>,
-    pub(crate) attachment_to_root: [f64; 6],
 }
 
 impl SpatialOp {

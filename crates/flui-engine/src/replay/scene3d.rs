@@ -185,7 +185,6 @@ impl GpuReplay {
                     tint: [1.0, 1.0, 1.0],
                     mode: BlendMode::SrcOver,
                     clip: op.clip.as_ref(),
-                    attachment_to_root: op.attachment_to_root,
                     scissor: op.scissor,
                     foreground_is_coverage: false,
                 },
@@ -197,8 +196,7 @@ impl GpuReplay {
         let unclipped = crate::record::clip_chain::ClipChain::default();
         let chain = op.clip.as_ref().map_or(&unclipped, |c| &c.chain);
         let prev_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
-        let binding = self.prepare_clip_binding_with_mapping(
-            op.attachment_to_root,
+        let binding = self.prepare_clip_binding(
             chain,
             crate::replay::clip::MaskFootprint::from_scissor(
                 op.scissor,

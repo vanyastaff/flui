@@ -394,16 +394,6 @@ impl ClipChain {
             .map_or(ClipForm::Unclipped, |link| link.form)
     }
 
-    /// [`Self::form`] on an attachment `to_root` maps to the root. Scissors and
-    /// slots are in root pixels, so any map but the identity takes masks.
-    pub(crate) fn form_through(&self, to_root: [f64; 6]) -> ClipForm {
-        match self.form() {
-            ClipForm::Unclipped => ClipForm::Unclipped,
-            form if to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] => form,
-            _ => ClipForm::Mask,
-        }
-    }
-
     /// The slot that cuts a chain of the form [`ClipForm::Slot`], for a
     /// draw recorded without one; `None` for every other form.
     pub(crate) fn slot(&self) -> Option<ClipSlot> {
@@ -543,11 +533,11 @@ impl ClipChain {
         Ok(Self(Some(arc)))
     }
 
-    /// Lays the links out on the pixels of a mask of `extent`, which
-    /// `to_pixels` takes a root point to, for no more than `most` work.
+    /// Lays the links out on the pixels of a mask of `extent`, whose first is the
+    /// root pixel `first`, for no more than `most` work.
     pub(crate) fn contours_into(
         &self,
-        to_pixels: DAffine2,
+        first: DVec2,
         extent: (u32, u32),
         most: usize,
         contours: &mut ClipContours,
@@ -561,7 +551,7 @@ impl ClipChain {
             cursor = link.parent.0.as_deref();
         }
         for link in links.iter().rev().flatten() {
-            let to_pixels = to_pixels * link.affine.affine();
+            let to_pixels = DAffine2::from_translation(-first) * link.affine.affine();
             contours.push(&link.shape, to_pixels, link.op, link.hard)?;
         }
         Ok(())
@@ -572,54 +562,11 @@ impl ClipChain {
 mod tests {
     use flui_foundation::geometry::{RRect, Rect};
 
-    use super::{ClipChain, ClipForm, ClipOp};
+    use super::{ClipChain, ClipOp};
     use crate::record::{
         budget::RecordingBudget,
         clip_geometry::{ValidatedAffine, ValidatedClip},
     };
-
-    /// A scissor and a slot are in pixels of the root, so an attachment that
-    /// lies elsewhere takes a mask for the same chain, and none for no clip.
-    #[test]
-    fn a_chain_read_through_a_mapping_takes_a_mask() {
-        const HERE: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        const ELSEWHERE: [[f64; 6]; 2] = [
-            [1.0, 0.0, 0.0, 1.0, 8.0, 0.0],
-            [2.0, 0.0, 0.0, 2.0, 0.0, 0.0],
-        ];
-        let mut budget = RecordingBudget::default_frame();
-        let identity = ValidatedAffine::try_new(glam::DMat4::IDENTITY).expect("identity");
-        let card = Rect::from_xywh(4.0, 4.0, 40.0, 30.0);
-        let mut chain_of = |shape| {
-            ClipChain::default()
-                .append(shape, identity, ClipOp::Intersect, false, &mut budget)
-                .expect("the link records")
-        };
-        let rounded = ValidatedClip::rrect(RRect::from_rect_circular(card, 6.0)).expect("rounded");
-        let rows = [
-            (
-                ClipChain::default(),
-                ClipForm::Unclipped,
-                ClipForm::Unclipped,
-            ),
-            (
-                chain_of(ValidatedClip::rect(card).expect("upright")),
-                ClipForm::Scissor,
-                ClipForm::Mask,
-            ),
-            (chain_of(rounded), ClipForm::Slot, ClipForm::Mask),
-        ];
-        for (chain, here, elsewhere) in rows {
-            assert_eq!(chain.form_through(HERE), here);
-            for to_root in ELSEWHERE {
-                assert_eq!(
-                    chain.form_through(to_root),
-                    elsewhere,
-                    "{here:?} {to_root:?}"
-                );
-            }
-        }
-    }
 
     #[test]
     fn empty_inner_rect_under_difference_or_non_rect_ancestor_returns_none() {
