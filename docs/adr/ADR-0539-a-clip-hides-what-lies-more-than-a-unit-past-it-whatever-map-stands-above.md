@@ -47,7 +47,9 @@ How far past its rect does a clip keep a child?
 - A repaint boundary is a choice of cost. Where one is put changes no pixel.
 - A map above a clip changes on every frame of a zoom or of a page transition, most often by an update
   that paints nothing. No paint is owed for it.
-- Where the renderer and the authored picture differ inside one pixel, the authored one is right.
+- A pixel owes nothing to ink that lies outside a clip as both were authored.
+- At a scale of 1 or more, where most windows are, a child that scrolls into a clip comes in as the
+  renderer draws it, without a step.
 - What a clip hides costs no paint, whatever stands above it.
 
 ## Considered options
@@ -73,13 +75,15 @@ const EDGE: f64 = 1.0;
   other.
 - **Nothing is lost where a unit is a device pixel or more.** Two points of one device pixel lie then
   at most a unit apart along each axis, unless a turn sets the pixel on its corner. A window with a ratio of
-  1 or more holds the content it held wherever no map shrinks, turns or shears.
+  1 or more holds the content it held where no map shrinks, turns or shears and none is an effect of the
+  same content.
 - **What is lost below that is ink the picture does not have.** A child more than a unit past the rect
   lies outside the clip as both were authored, so a pixel the two share owes it nothing. A renderer that
   resolves the clip and the ink to a coverage each shows some of it all the same: with the pixel's two
   parts at least `1/p` of it apart, where the pixel is `p` units wide, a clip and a glyph that share it
   give at most `(1 − 1/p)² / 4` of the glyph's colour, and a clip fitted to the pixel (ADR-0425 §4) less
-  than half of it. Leaving the child out draws the pixel without that error.
+  than half of it. Leaving the child out draws the pixel without that error. A line a device pixel wide
+  loses more of the same kind of ink (Consequences).
 - **The margin of a filter reads the same constant.** A node under a blur of its own reaches as far as its
   ink grown by `ReachStep::margin(EDGE)` (ADR-0447 §6), below an effect transform of the same content too,
   where the reach had no bound before.
@@ -106,9 +110,12 @@ read the chain above the node, which both know. A paint decides what the engine 
 - Bad, because the pixel at the edge of a clip differs from the one a renderer given every child would
   draw, under a scale below 1 and under a turn at a scale of 1. As a child scrolls in there, its part of
   that pixel comes at once where it is a unit away, and not from nothing.
-- Bad, because a line the renderer draws a device pixel wide at every scale (ADR-0098 §6) reaches farther
-  than a unit where a unit is less than half a pixel. One whose centre lies more than a unit past the clip
-  is left out with the half of it that would have come in.
+- Bad, because a line the renderer draws a device pixel wide at every scale (ADR-0098 §6) fills, at rest,
+  the whole device row that holds its centre, and a clip's edge takes a whole row too (ADR-0425 §4). Such a
+  line past the clip by less than half a pixel can stand in the clip's last row in its full colour. It is
+  left out, its row with it, where its stated reach is a unit clear of the clip: from 3 units past it for
+  a line or a point, whose reach is stated as 2, and from 1 for an outline of no width. The clip cuts the
+  line as authored, so the row owes it nothing.
 - Bad, because a blurred row under an effect transform that scales the axes apart was kept, and is now left
   out by its stated halo, as one across a repaint boundary was.
 
@@ -119,8 +126,10 @@ read the chain above the node, which both know. A paint decides what the engine 
   `a_clip_hides_what_is_a_unit_past_it_at_every_pixel_ratio`, at 0.5, 1 and 2
   (`crates/flui-rendering/tests/paint_reach.rs`).
 - `a_transform_that_shrinks_leaves_out_the_same_clean_child`: a reach learned under one map is read under
-  another, and the frame is the first frame of the same tree
+  another, with no node of the child painted or measured, and the frame is the first frame of the same tree
   (`crates/flui-rendering/tests/left_out_children.rs`).
+- `a_blurred_row_far_from_its_clip_is_left_out`: the margin of a filter, with an effect transform above the
+  clip and without (`crates/flui-rendering/tests/filter_reach.rs`).
 - `a_reach_is_hidden_by_a_clip_only_when_it_is_bounded_and_clear_of_it` and
   `a_fragment_reaches_as_far_as_the_class_of_its_own_effects_says`: the constant in the cull and in the
   margin (unit tests of `reach.rs`).

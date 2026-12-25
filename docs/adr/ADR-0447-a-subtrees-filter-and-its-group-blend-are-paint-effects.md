@@ -838,8 +838,8 @@ past what an `f64` holds, the reach is `Unbounded`.
   inside a square of half side `√(p² + q²) / s`, and with §5's device sigmas that is 5 times
   `√(σx² + σy²)`, at most the sum of the two lengths. A morphology's box under an eighth of a
   turn maps back to `2·r`, the sum exactly. At a scale of 1 or more a device pixel maps back inside `√2`
-  edges. Below it the pixels a kernel is rounded up to can reach past the margin by a part of one, which
-  the clip owes nothing (ADR-0539).
+  edges. Below it the pixels a kernel is rounded up to can reach past the margin, by at most one for each
+  stage of the chain, which the clip owes nothing (ADR-0539).
 - **What it does not cover.** Under a map that shears, or that turns an uneven scale, §5 draws a
   kernel wider than the stated one, and the margin is measured from the stated one. A row whose
   stated kernel misses the clip is left out while the drawn one would reach into it, wherever the

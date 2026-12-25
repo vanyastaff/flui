@@ -81,7 +81,14 @@ pub(crate) fn a_transform_that_shrinks_leaves_out_the_same_clean_child() {
     let shrunk = stage.labels.get("shrunk").expect("it is labelled");
     stage.owner.mark_needs_paint(shrunk);
     let shown = [Rect::from_ltrb(0.0, 0.0, 25.0, 5.0)];
+    let before = stage.owner.counters();
     assert_eq!(stage.frame(), shown);
+    let done = stage.owner.counters().since(before);
+    assert_eq!(
+        (done.nodes_painted, done.nodes_measured),
+        (3, 0),
+        "the window, the node that shrinks and the strip it shows, by the reaches kept"
+    );
     assert_eq!(mount(&scale).frame(), shown, "as a first paint has it");
 }
 
