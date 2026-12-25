@@ -13,7 +13,7 @@ use flui_layer::{Scene, SceneBuilder, TransformLayer};
 use flui_painting::{
     Canvas,
     paint::Paint,
-    paint::{BlendMode, Clip, FilterLength, Image, ImageFilter, Path, Shader, TileMode},
+    paint::{BlendMode, BlurAxis, Clip, FilterLength, Image, ImageFilter, Path, Shader, TileMode},
     styling::Color,
 };
 
@@ -1056,17 +1056,20 @@ fn a_blur_too_small_to_show_leaves_its_content_as_it_is() {
             "a sigma of {name} changed the content at this byte"
         );
     }
-    // Content that ends at the frame's middle, ten thousand pixels away on
-    // its other side: spread over hundreds it covers half of every pixel near
-    // its end, where a frame without it is the white ground.
+    // Content that ends at the frame's middle, ten thousand pixels away on its other side: under
+    // the largest sigma it covers half of the pixels at its end, and a little more or less of those
+    // beside it.
     let long = Rect::from_xywh(16.0 - 10_000.0, 0.0, 10_000.0, 32.0);
     let within = draw(long, Filter::Blur(0.0, 0.0), false);
     let spread = draw(long, Filter::Blur(f32::MAX, 0.0), true);
     let miss = (0..32 * 32 * 4).find(|&at| {
         let row = at / (32 * 4) * (32 * 4);
         let inside = f64::from(within[row + at % 4]);
-        let half = f64::midpoint(inside, f64::from(within[row + 31 * 4 + at % 4]));
-        (f64::from(spread[at]) - half).abs() > 3.0
+        let ground = f64::from(within[row + 31 * 4 + at % 4]);
+        let past = f64::from((at % (32 * 4) / 4) as u32) + 0.5 - 16.0;
+        let share = 0.5 - past / (BlurAxis::MAX_SIGMA * std::f64::consts::TAU.sqrt());
+        let expected = ground + (inside - ground) * share;
+        (f64::from(spread[at]) - expected).abs() > 2.0
     });
     assert_eq!(
         miss, None,
