@@ -745,7 +745,7 @@ this replacement:
 |---|---|---|
 | The walk for a place, `render_place.rs:46-48` | `element.sliver_slot_for_child(node.slot())` of the host | it records `LazyChildOf { host, child }`. The slot is asked by the readers that stamp, below |
 | The creation of a render object, `render_custody.rs:175-177`, `:204-206` | `place.sliver_slot` | `host.lazy_slot_of(child)` and `LazySlot::stamp` |
-| The order of a host's render children after a relocation, `render_children.rs:204-246` | the arriving elements' `render_place(..).sliver_slot`, and the other children's `SliverMultiBoxAdaptorParentData::index` by a downcast, sorted by `(index, RenderId)` | the arriving elements' slot, from the destination's `ChildPlace::Lazy` or from `lazy_slot_of`, and the other children's `lazy_slot_of(parent data)`, sorted by `(LazySlot, RenderId)`. The order is `LazySlot`'s `Ord`: by index, or by row and then column. No downcast names one parent-data type, so a table's children are ordered as a list's are |
+| The order of a host's render children, after a build (`render_children.rs:56-59`, `:79`) and after a relocation (`:204-246`) | the arriving elements' `render_place(..).sliver_slot`, and the other children's `SliverMultiBoxAdaptorParentData::index` by a downcast, sorted by `(index, RenderId)` | the arriving elements' slot, from the destination's `ChildPlace::Lazy` or from `lazy_slot_of`, and the other children's `lazy_slot_of(parent data)`, sorted by `(LazySlot, RenderId)`. The order is `LazySlot`'s `Ord`: by index, or by row and then column. No downcast names one parent-data type, so a table's children are ordered as a list's are |
 | The mount, `sparse_children.rs:656-696` (`:675-683`), and `mounting.rs:240-250` | the index, passed as the tree slot | `insert`, `mount_or_substitute` and `update_or_substitute` take a `ChildPlace`. The host passes `Lazy(slot)`, and a reconcile of listed children passes `Dense` |
 | `relocate_sparse_child(id, new_slot)`, `render_children.rs:457-466` | writes the tree slot | `relocate_lazy_child(id, LazySlot)` stamps the child's first render descendants and marks the host for the reorder; it writes no element |
 | The GlobalKey retake, `global_key_retake.rs:114-119`, `:219`, `:323` | `RetakeDestination::slot`, the index | `RetakeDestination` holds a `ChildPlace`. Only a host's own mount builds a destination under that host, with `Lazy(slot)`; any other destination is `Dense` |
@@ -953,11 +953,14 @@ ordinals along one axis, with no child, no element and no `LazyKey` in
   - **the set** still holds the host: an id leaves it only after `service` returned (§2 item
     8). The hosts the pass had not reached are in it too, with their demands untaken.
 
-  The build owner then marks the failed host for layout, as `main` marks every sliver whose
-  requests it took (`:340-349`), and resumes the first panic. The next pass of the host asks
-  again, and its service finds the keys either way: restored, or stated anew. `main` holds the
-  same end by a different route: its service took the requests of every sliver before the
-  first ran, so it marks all of them. Here one host was taken from, and one is marked.
+  The build owner then marks for layout the failed host and each host that answered `Worked`
+  before it, as `main` marks every sliver whose requests it took (`:340-349`), and resumes the
+  first panic. The next pass of the failed host asks again, and its service finds the keys
+  either way: restored, or stated anew. The hosts the pass had not reached need no mark: their
+  ids are in the set and their demands untaken, and the service pass of the frame the mark
+  asks for serves them. `main` took the requests of every sliver before the first service ran,
+  which is why it marks all of them.
+
   `restore_unserved` runs no code of an application: a checkout of the object and a move of
   `Copy` keys. The pass keeps the first panic of several (`FirstPanic`, ADR-0281).
 - **The layout unwinds or returns early.** §2 item 2: the demand of the last finished pass
@@ -1204,7 +1207,7 @@ and renames public items:
 - `### Changed`: `ElementBase::hosts_sparse_children` is `hosts_lazy_children`;
   `LifecycleHook::LazyIndexLookup` is `LazyKeyLookup`; `RecoveredAt::LazyDelegate` holds a
   `LazySlot`; `ElementNode::slot()`, and the `slot` an observer or a recovered panic reports,
-  is 0 for a child of a lazy host, with its position in `lazy_slot` and in the host's
+  is 0 for a child of a lazy host, with its position in the record's `lazy_slot` and the host's
   `lazy_slot_of`; an observer attached to a running tree is replayed the residents of a lazy
   host; a window that lacks more than 1,000 children fills over several passes, and past 6,000
   over several frames, and a resident past the first thousand absent ones may be blank for
@@ -1262,7 +1265,7 @@ and renames public items:
 - Bad, because an observer's `ElementMounted` and `ElementMoved`, the reconcile event,
   `ElementNode::slot()` and `RecoveredAt::Substituted` report slot 0 for a lazy child, where
   `main` reports its index. A mirror that ordered a host's children by slot orders them by the
-  order they mount in, or asks the host. The position is in `lazy_slot`, which the two events of
+  order they mount in, or asks the host. The position is the host's answer, which the two events of
   flui-foundation cannot carry.
 - Bad, because a demand stays in a render object whose host never serves it, up to
   `MAX_WANTED_PER_PASS` committed keys, and its id stays in the pipeline's set.
@@ -1320,7 +1323,7 @@ By tests of `flui-view`, which owns the map:
 | §3, the bound of the map | `a_retain_set_drops_only_the_children_outside_it` |
 | §3, the merge | `a_service_merges_new_children_between_its_residents`; `a_mount_that_unwinds_leaves_every_mounted_child_in_the_map` |
 | §9, a service that unwinds | `a_service_that_unwinds_gives_its_unbuilt_keys_back_and_keeps_its_host_pending`: of five wanted keys the third mount panics past its containment. The test asserts the two mounted children are in the map, the demand's next `take` answers the keys from the third on, the host's id is in the set, the host is marked for layout, and the panic is the one resumed. With the restore taken out the next `take` answers `None` and the three rows stay absent |
-| §9, two hosts in one pass | `a_service_that_unwinds_leaves_the_hosts_after_it_untaken`: the second host's demand answers every key it wanted |
+| §9, three hosts in one pass | `a_service_that_unwinds_marks_the_hosts_before_it_and_leaves_those_after_it_untaken`: the first host worked and is marked for layout, the second panics, and the third's demand answers every key it wanted and is served by the next pass |
 | §2 item 8, a service that only evicts | `an_evict_only_service_leaves_the_wanted_keys_for_the_next_build` |
 | §2 item 8, an id whose node is gone | `a_host_removed_during_a_service_pass_is_passed_over` |
 | §2 item 8, no manager | `a_host_without_a_manager_keeps_its_demand_until_one_registers` |
