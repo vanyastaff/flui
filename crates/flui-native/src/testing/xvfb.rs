@@ -93,22 +93,24 @@ mod tests {
     fn servers_started_at_once_are_two() {
         // An array's `map` runs over all before the next step: every thread is started before one
         // is waited for, and every server ended before one is looked at, so that a server that did
-        // not start leaves none behind.
-        let started = std::thread::scope(|scope| {
+        // not start, or a thread that panicked, leaves none of the others behind.
+        let joined = std::thread::scope(|scope| {
             [(); 4]
                 .map(|()| scope.spawn(|| start(|_| {})))
-                .map(|thread| thread.join().expect("a server starts"))
+                .map(std::thread::ScopedJoinHandle::join)
         });
-        let ended = started.map(|server| {
-            server.map(|(mut server, display)| {
-                let _ = server.kill();
-                let _ = server.wait();
-                display
+        let ended = joined.map(|started| {
+            started.map(|server| {
+                server.map(|(mut server, display)| {
+                    let _ = server.kill();
+                    let _ = server.wait();
+                    display
+                })
             })
         });
         let mut displays = Vec::new();
         for display in ended {
-            match display {
+            match display.expect("the thread that starts a server does not panic") {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     eprintln!("skipped: no Xvfb");
                     return;
