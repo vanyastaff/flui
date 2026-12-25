@@ -228,16 +228,20 @@ fn a_view_whose_build_panics_reaches_the_log_and_the_stream() {
     assert_eq!(entry.site.as_deref(), Some("build"));
     let path = entry.path.as_deref().expect("the entry names its path");
     assert!(path.contains("Breaking"), "{path}");
-    let raised = entry
-        .panic_location
-        .as_ref()
-        .expect("the entry names the line it was raised at");
+    // A build without `debug_assertions` records no location (ADR-0537 §3).
     assert_eq!(
-        vec![(failed_view(path), raised.file.as_str(), raised.line)],
+        entry
+            .panic_location
+            .as_ref()
+            .map(|raised| (failed_view(path), raised.file.as_str(), raised.line))
+            .into_iter()
+            .collect::<Vec<(&str, &str, u32)>>(),
         raised_lines()
             .into_iter()
+            .filter(|_| cfg!(debug_assertions))
             .map(|(view, line)| (view, file!(), line))
             .collect::<Vec<(&str, &str, u32)>>(),
+        "the entry names the line it was raised at, in a debug build"
     );
 
     let streamed: Vec<Event> = std::iter::from_fn(|| events.try_next()).collect();
@@ -285,7 +289,7 @@ fn two_panics_with_one_text_name_their_own_lines() {
     press(&mut host, &window, "Break both");
 
     let journal = log(&mut host, &window, None, None);
-    let mut reported: Vec<(&'static str, String, u32)> = journal
+    let mut reported: Vec<(&'static str, Option<(String, u32)>)> = journal
         .entries
         .iter()
         .map(|entry| {
@@ -297,9 +301,9 @@ fn two_panics_with_one_text_name_their_own_lines() {
             let location = entry
                 .panic_location
                 .as_ref()
-                .expect("each entry names the line it was raised at");
+                .map(|location| (location.file.clone(), location.line));
             let path = entry.path.as_deref().expect("each entry names its path");
-            (failed_view(path), location.file.clone(), location.line)
+            (failed_view(path), location)
         })
         .collect();
     let raised = raised_lines();
@@ -308,9 +312,15 @@ fn two_panics_with_one_text_name_their_own_lines() {
         raised[0].1, raised[1].1,
         "the two builds raise on two lines"
     );
-    let mut expected: Vec<(&'static str, String, u32)> = raised
+    let mut expected: Vec<(&'static str, Option<(String, u32)>)> = raised
         .into_iter()
-        .map(|(view, line)| (view, file!().to_owned(), line))
+        // A build without `debug_assertions` records no location (ADR-0537 §3).
+        .map(|(view, line)| {
+            (
+                view,
+                cfg!(debug_assertions).then(|| (file!().to_owned(), line)),
+            )
+        })
         .collect();
     reported.sort_unstable();
     expected.sort_unstable();
@@ -346,13 +356,15 @@ fn a_callback_panic_names_the_line_of_its_callback() {
         .iter()
         .find(|entry| entry.message.as_deref() == Some("the press failed"))
         .unwrap_or_else(|| panic!("the press's panic is an entry: {journal:?}"));
-    let raised = entry
-        .panic_location
-        .as_ref()
-        .unwrap_or_else(|| panic!("the entry names the line it was raised at: {entry:?}"));
+    let pressed = PRESS_PANIC_LINE.with(std::cell::Cell::get);
+    assert_ne!(pressed, 0, "the press's callback ran: {entry:?}");
+    // A build without `debug_assertions` records no location (ADR-0537 §3).
     assert_eq!(
-        (raised.file.as_str(), raised.line),
-        (file!(), PRESS_PANIC_LINE.with(std::cell::Cell::get)),
-        "{entry:?}"
+        entry
+            .panic_location
+            .as_ref()
+            .map(|raised| (raised.file.as_str(), raised.line)),
+        cfg!(debug_assertions).then_some((file!(), pressed)),
+        "the entry names the line of its callback, in a debug build: {entry:?}"
     );
 }

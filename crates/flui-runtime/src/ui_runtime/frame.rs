@@ -474,11 +474,8 @@ impl UiRuntime {
         }
         // Raised, never discarded: a held failure leaves no value to return, whether or not the
         // thread is already unwinding.
-        if first_panic.is_held() {
-            first_panic
-                .into_caught()
-                .expect("BUG: a held failure is a caught panic")
-                .raise();
+        if let Some(caught) = first_panic.into_caught() {
+            caught.raise();
         }
         let result = result
             .expect("BUG: a drive that did not unwind returned")

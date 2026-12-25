@@ -246,11 +246,11 @@ fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling
 
     // Pump 2: A's segment probe panics. The pump must return and B
     // must still frame after A's earlier failure.
-    // The hook records over the quiet one, so the report names the probe's line (ADR-0537).
-    let outcome = with_quiet_panics(|| {
-        flui_foundation::panic::location::install_hook();
-        catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(&mut backend)))
-    });
+    // The hook is installed outside any quiet hook: a quiet scope that installed it would put its
+    // own hook back as it ends, and every later test of this process would record nothing
+    // (ADR-0537). The probe's panic message is printed.
+    flui_foundation::panic::location::install_hook();
+    let outcome = catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(&mut backend)));
     let presented = outcome.expect(
         "a panic escaping one presentation's segment must be contained at the \
          frame-transaction boundary, not unwind out of the ui_runtime pump",

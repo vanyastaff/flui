@@ -1934,10 +1934,12 @@ fn a_lent_scene_the_device_refused_counts_in_the_slots_run() {
         panic!("a panic is the slot's held failure");
     };
     assert_eq!(held.text(), Some("scripted lose_device panic"));
+    // `Location::file` spells the path with the host's separator, so it is read as a path.
     assert_eq!(
         held.location()
-            .map(flui_foundation::panic::PanicLocation::file),
-        cfg!(debug_assertions).then_some("crates/flui-engine/src/testing.rs"),
+            .map(|location| std::path::Path::new(location.file())
+                .ends_with("crates/flui-engine/src/testing.rs")),
+        cfg!(debug_assertions).then_some(true),
         "the held panic keeps the scripted backend's line"
     );
 }
