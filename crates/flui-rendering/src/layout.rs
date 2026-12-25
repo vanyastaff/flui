@@ -40,6 +40,7 @@ mod hit;
 mod hooks;
 mod mounted;
 mod through;
+mod watched;
 
 pub use anchor::SubtreeAnchor;
 pub use children::{Children, Through};
@@ -47,3 +48,6 @@ pub use config::RenderConfig;
 pub use hit::{Hit, Targets};
 pub use hooks::{Boundary, Hooks, Line, Shown};
 pub use mounted::{Mounted, Render};
+#[doc(hidden)]
+pub use watched::Watches;
+pub use watched::{Source, Watched};

@@ -415,6 +415,15 @@ impl<Arg> Notifier<Arg> {
         self.storage.get()
     }
 
+    /// Whether `other` is this channel or a clone of it. A clone makes the
+    /// storage it shares, so a channel without one has no clone.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        match (self.shared(), other.shared()) {
+            (Some(shared), Some(other)) => Rc::ptr_eq(shared, other),
+            _ => std::ptr::eq(self, other),
+        }
+    }
+
     /// `pub(crate)` so [`crate::notifier::ChangeNotifier`]'s release-mode
     /// use-after-dispose path can hand out an unregistered id without
     /// tripping this notifier's own (differently-worded) disposed check.

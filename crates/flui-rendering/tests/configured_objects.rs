@@ -3,12 +3,14 @@
 //! `Through` answers in a box tree and in a sliver tree.
 
 use std::any::TypeId;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::{ChangeNotifier, RenderId, Subscription, TextDirection};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_layer::{CubicBezier, CubicBezierTrack, Layer, TrackTime};
@@ -22,12 +24,15 @@ use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::layout::{
-    Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, SubtreeAnchor, Targets, Through,
+    Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Source, SubtreeAnchor, Targets,
+    Through, Watched,
 };
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
-use flui_rendering::pipeline::PipelineOwner;
+use flui_rendering::pipeline::{LocalRenderInvalidationHandle, PipelineOwner};
 use flui_rendering::protocol::{BoxProtocol, Protocol, SliverProtocol};
-use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, TreeNode, box_node, sliver_node};
+use flui_rendering::testing::{
+    BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node, sliver_node,
+};
 use flui_rendering::traits::{PaintEffects, PaintFilter, PaintOpacity, RenderObject, TextBaseline};
 use flui_semantics::SemanticsConfiguration;
 
@@ -1050,4 +1055,195 @@ fn an_update_that_fails_half_way_leaves_no_stale_name() {
     assert_eq!((first.get(), second.get()), (None, Some(node)));
     owner.remove_render_object(node);
     assert_eq!((first.get(), second.get()), (None, None));
+}
+
+/// A source that counts how often it was listened to, and whose withdrawal may fail.
+#[derive(Clone)]
+struct Bell(Rc<BellState>);
+
+struct BellState {
+    changed: ChangeNotifier,
+    registered: Cell<usize>,
+    withdrawn: Cell<usize>,
+    withdrawal_fails: bool,
+}
+
+impl Bell {
+    fn new() -> Self {
+        Self::of(false)
+    }
+
+    fn of(withdrawal_fails: bool) -> Self {
+        Self(Rc::new(BellState {
+            changed: ChangeNotifier::new(),
+            registered: Cell::new(0),
+            withdrawn: Cell::new(0),
+            withdrawal_fails,
+        }))
+    }
+
+    fn ring(&self) {
+        self.0.changed.notify_listeners();
+    }
+
+    /// How often it was listened to, and how often a listener went.
+    fn heard(&self) -> (usize, usize) {
+        (self.0.registered.get(), self.0.withdrawn.get())
+    }
+}
+
+impl Source for Bell {
+    fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn mark_on_change(&self, node: &LocalRenderInvalidationHandle, impact: Impact) -> Subscription {
+        self.0.registered.set(self.0.registered.get() + 1);
+        let counted = Subscription::for_source(&self.0, (), |bell, (), _| {
+            bell.withdrawn.set(bell.withdrawn.get() + 1);
+            assert!(!bell.withdrawal_fails, "withdrawn");
+        });
+        Subscription::joined(self.0.changed.mark_on_change(node, impact), counted)
+    }
+}
+
+/// Watches in each way a field can, each field for a mark of its own.
+#[derive(RenderConfig, Default)]
+struct Listening {
+    #[affects(paint)]
+    many: Vec<Watched<Bell>>,
+    #[affects(semantics)]
+    perhaps: Option<Watched<Bell>>,
+}
+
+impl Inspect for Listening {
+    fn kind(&self) -> &'static str {
+        "Listening"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl Render for Listening {
+    type Children = Through;
+}
+
+fn listening(many: &[&Bell], perhaps: Option<&Bell>) -> Listening {
+    Listening {
+        many: many
+            .iter()
+            .map(|bell| Watched::new((*bell).clone()))
+            .collect(),
+        perhaps: perhaps.cloned().map(Watched::from),
+    }
+}
+
+fn insert_listening(owner: &mut PipelineOwner, node: Listening) -> RenderId {
+    owner.insert::<BoxProtocol>(Box::new(Mounted::new(node)))
+}
+
+/// A source is listened to from the insertion of its node to its removal. An update listens to a
+/// source it brings, ends the subscription of one it leaves out, and touches no other, whatever
+/// place in the list it moved to.
+#[test]
+fn an_update_keeps_the_subscription_of_a_source_that_stays() {
+    let [first, second, third, own] = std::array::from_fn(|_| Bell::new());
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let update = |owner: &mut PipelineOwner, id, mut next: Listening| {
+        owner
+            .update_render_object::<Mounted<Listening>>(id, |node| node.update(&mut next))
+            .expect("the node is mounted")
+    };
+
+    let configuration = listening(&[&first, &second], Some(&own));
+    assert_eq!(first.heard(), (0, 0), "nothing is mounted");
+    let node = insert_listening(&mut owner, configuration);
+    assert_eq!([first.heard(), second.heard(), own.heard()], [(1, 0); 3]);
+
+    let same = listening(&[&first, &second], Some(&own));
+    assert_eq!(update(&mut owner, node, same), Impact::NONE);
+    let moved = listening(&[&third, &first], Some(&own));
+    assert_eq!(update(&mut owner, node, moved), Impact::PAINT);
+    assert_eq!([first.heard(), third.heard(), own.heard()], [(1, 0); 3]);
+    assert_eq!(second.heard(), (1, 1));
+
+    let none = listening(&[&third, &first], None);
+    assert_eq!(update(&mut owner, node, none), Impact::SEMANTICS);
+    assert_eq!(own.heard(), (1, 1));
+
+    owner.remove_render_object(node);
+    assert_eq!([first.heard(), third.heard()], [(1, 1); 2]);
+}
+
+/// A change a source tells of marks what its field names, with no update.
+#[test]
+fn a_change_of_a_watched_source_marks_what_its_field_affects() {
+    let (painted, described, late) = (Bell::new(), Bell::new(), Bell::new());
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(listening(&[&painted], Some(&described)))).label("node"),
+    )
+    .with_semantics_enabled()
+    .run_frame();
+    let node = run.id("node");
+    let marks_of = |run: &mut FrameRun, bell: &Bell| {
+        run.pump();
+        assert!(!run.owner().has_dirty_nodes(), "at rest");
+        bell.ring();
+        let owner = run.owner_mut();
+        owner.drain_pending_dirty();
+        let queued = [owner.queued_for_paint(), owner.queued_for_semantics()];
+        let marked = queued.map(|queue| !queue.is_empty());
+        run.pump();
+        marked
+    };
+    assert_eq!(marks_of(&mut run, &painted), [true, false]);
+    assert_eq!(marks_of(&mut run, &described), [false, true]);
+
+    run.owner_mut()
+        .update_render_object::<Mounted<Listening>>(node, |shown| {
+            shown.update(&mut listening(&[&painted, &late], Some(&described)))
+        });
+    assert_eq!(
+        marks_of(&mut run, &late),
+        [true, false],
+        "come by an update"
+    );
+}
+
+/// A node taken out of the tree is not listening, and hears its sources again where it is put back.
+#[test]
+fn a_moved_node_listens_again() {
+    let bell = Bell::new();
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let node = insert_listening(&mut owner, listening(&[&bell], None));
+    let token = owner
+        .detach_render_subtrees(&[node])
+        .expect("the node is attached");
+    assert_eq!(bell.heard(), (1, 1));
+    owner
+        .attach_render_subtrees(token)
+        .expect("nothing changed while the node was out");
+    assert_eq!(bell.heard(), (2, 1));
+
+    owner.drain_pending_dirty();
+    assert!(!owner.has_pending_invalidations());
+    bell.ring();
+    assert!(owner.has_pending_invalidations(), "marked where it is now");
+}
+
+/// Sources whose withdrawals panic leave no other listened to, and the node keeps none.
+#[test]
+fn a_withdrawal_that_fails_leaves_no_other_source_listened_to() {
+    let (failing, next, own) = (Bell::of(true), Bell::new(), Bell::of(true));
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let place = insert_listening(&mut owner, Listening::default());
+    let handle = owner
+        .local_render_invalidation_handle(place)
+        .expect("the node is attached");
+    let mut node = Mounted::new(listening(&[&failing, &next], Some(&own)));
+    let object: &mut dyn RenderObject<BoxProtocol> = &mut node;
+    object.attach(handle);
+    let detached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| object.detach()));
+    assert!(detached.is_err());
+    assert_eq!([failing.heard(), next.heard(), own.heard()], [(1, 1); 3]);
 }

@@ -246,10 +246,10 @@ use flui_animation::SharedCurve;
 use flui_animation::{
     Animation, AnimationController, MotionClock, MotionSpec, ProxyAnimation, curves,
 };
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect, OwnedValue, Rgba, Variant};
+use flui_foundation::{ChangeNotifier, TextDirection};
 use flui_interaction::pointer::{
     HitMetadata, HitTestBehavior, HitTestResult, MouseRegionCallbacks,
 };
@@ -447,6 +447,11 @@ fn labelled(label: &str) -> SemanticsConfiguration {
     let mut configuration = SemanticsConfiguration::new();
     configuration.set_label(label);
     configuration
+}
+
+/// A node of `annotations`.
+fn annotated(annotations: RenderSemanticsAnnotations) -> TreeNode {
+    box_node(Mounted::new(annotations))
 }
 
 // ============================================================================
@@ -1635,23 +1640,20 @@ fn harness_interactive_describes_one_semantics_configuration() {
     configuration.set_enabled(Some(true));
 
     let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-    let (previous, impact) = interactive.set_semantics(Some(
-        RenderSemanticsAnnotations::from_configuration(configuration).with_container(true),
-    ));
-    assert!(previous.is_none());
-    assert_eq!(impact, flui_rendering::RenderUpdateImpact::SEMANTICS);
+    let mut named = |container| {
+        interactive.set_semantics(Some(
+            RenderSemanticsAnnotations::from_configuration(configuration.clone())
+                .with_container(container),
+        ))
+    };
+    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
     assert_eq!(
-        interactive
-            .semantics_mut()
-            .expect("the part was set")
-            .set_container(false),
+        named(false),
         flui_rendering::RenderUpdateImpact::SEMANTICS,
         "the part is configured as the object it is",
     );
-    let _ = interactive
-        .semantics_mut()
-        .expect("the part was set")
-        .set_container(true);
+    assert_eq!(named(false), flui_rendering::RenderUpdateImpact::NONE);
+    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
 
     let run = RenderTester::mount(
         box_node(interactive)
@@ -1671,7 +1673,7 @@ fn harness_interactive_describes_one_semantics_configuration() {
     assert_eq!(node.config().is_enabled(), Some(true));
 
     let labelled_child = || {
-        box_node(RenderSemanticsAnnotations::from_configuration(labelled(
+        annotated(RenderSemanticsAnnotations::from_configuration(labelled(
             "Label",
         )))
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
@@ -1698,6 +1700,41 @@ fn harness_interactive_describes_one_semantics_configuration() {
         trees[0], trees[1],
         "a control with no semantics leaves its child's tree as it is",
     );
+}
+
+/// A semantics part set on a mounted object listens to its source, and one removed does not.
+fn harness_interactive_listens_for_the_part_it_has() {
+    let changed = ChangeNotifier::new();
+    let mut run = RenderTester::mount(
+        box_node(RenderInteractive::new(RenderListener::new(
+            HitTestBehavior::Opaque,
+        )))
+        .label("interactive")
+        .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
+    )
+    .with_constraints(loose(200.0))
+    .with_semantics_enabled()
+    .run_frame();
+    let node = run.id("interactive");
+    let mut marks_with = |part: Option<RenderSemanticsAnnotations>| {
+        update_render_object::<RenderInteractive>(run.owner_mut(), node, |interactive| {
+            interactive.set_semantics(part)
+        });
+        run.pump();
+        assert!(!run.owner().has_dirty_nodes(), "at rest");
+        changed.notify_listeners();
+        let marked = run.owner().has_dirty_nodes();
+        run.pump();
+        marked
+    };
+    let part = || {
+        RenderSemanticsAnnotations::from_configuration(labelled("Submit"))
+            .with_refresh_sources([changed.clone()])
+    };
+    assert!(marks_with(Some(part())), "set");
+    assert!(marks_with(Some(part())), "kept");
+    assert!(!marks_with(None), "removed");
+    assert!(!changed.has_listeners());
 }
 
 /// The ring is the last thing painted, inside the box, and only while shown.
@@ -4556,7 +4593,7 @@ fn harness_offstage_hidden_collapses_and_misses_hits() {
 /// labelled semantics node reappears in the tree.
 fn harness_offstage_hidden_drops_its_semantics_subtree() {
     let annotated = || {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled("Hidden")).with_container(true),
         )
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
@@ -5061,7 +5098,7 @@ fn harness_animated_opacity_semantics_follow_accepted_visibility() {
     for sliver in [false, true] {
         for always_include in [false, true] {
             let controller = ticking_controller(100, 0.0);
-            let child = box_node(
+            let child = annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled("Fade content"))
                     .with_container(true),
             )
@@ -5240,7 +5277,7 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
             let mut config = labelled("Static fade content");
             config.set_role(SemanticsRole::Button);
             config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
-            let child = box_node(
+            let child = annotated(
                 RenderSemanticsAnnotations::from_configuration(config).with_container(true),
             )
             .label("content")
@@ -5305,7 +5342,7 @@ fn harness_sliver_offstage_removes_hidden_semantics_and_stale_actions() {
             .label("offstage")
             .child(
                 sliver_node(RenderSliverToBoxAdapter::new()).child(
-                    box_node(
+                    annotated(
                         RenderSemanticsAnnotations::from_configuration(config).with_container(true),
                     )
                     .label("content")
@@ -5363,7 +5400,7 @@ fn harness_sliver_animated_opacity_completion_survives_wake_failure() {
 fn exercise_opacity_completion(wake_failure: bool, sliver: bool) {
     for reverse in [false, true] {
         let controller = ticking_controller(100, 0.5);
-        let content = box_node(
+        let content = annotated(
             RenderSemanticsAnnotations::from_configuration(labelled("Completing fade"))
                 .with_container(true),
         )
@@ -5693,7 +5730,7 @@ fn harness_animated_transform_singular_paints_and_hits_nothing() {
 fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
     fn mount(controller: &AnimationController) -> FrameRun {
         RenderTester::mount(
-            box_node(
+            annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled("Root"))
                     .with_container(true),
             )
@@ -5703,7 +5740,7 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
                         scale: animation_from(controller),
                     }))
                     .child(
-                        box_node(
+                        annotated(
                             RenderSemanticsAnnotations::from_configuration(labelled(
                                 "Animated target",
                             ))
@@ -6357,7 +6394,7 @@ fn harness_nested_extreme_alignments_keep_paint_and_semantics_finite() {
     let run = RenderTester::mount(
         box_node(RenderAlign::new(extreme)).child(
             box_node(RenderAlign::new(extreme).with_height_factor(2.0)).child(
-                box_node(
+                annotated(
                     RenderSemanticsAnnotations::from_configuration(labelled("Deep"))
                         .with_container(true),
                 )
@@ -6402,7 +6439,7 @@ fn harness_oversized_child_keeps_paint_and_semantics_finite() {
             Clip::None,
         ))
         .child(
-            box_node(
+            annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled("Wide"))
                     .with_container(true),
             )
@@ -6747,7 +6784,7 @@ fn harness_animated_inset_clips_its_child_semantics() {
             RelativeRect::from_ltrb(-20.0, -20.0, 20.0, 20.0),
         )))
         .child(
-            box_node(
+            annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled("Moving"))
                     .with_container(true),
             )
@@ -7318,7 +7355,7 @@ fn harness_semantics_annotations_builds_semantics_node_and_passes_layout() {
     configuration.set_toggled(Some(Toggled::Off));
 
     let run = RenderTester::mount(
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(configuration).with_container(true),
         )
         .label("semantics")
@@ -7354,11 +7391,13 @@ fn harness_semantics_annotations_are_published_with_their_scroll_position() {
         |position: &ScrollPosition| Some((position.clone(), AxisDirection::TopToBottom));
     let (mut first, writes_first) = ScrollPosition::with_writer(0.0);
     let (second, writes_second) = ScrollPosition::with_writer(5.0);
-    let mut annotations =
-        RenderSemanticsAnnotations::from_configuration(labelled("List")).with_container(true);
-    let _before_mount = annotations.set_scroll_source(described(&first));
+    let list = |position: &ScrollPosition| {
+        RenderSemanticsAnnotations::from_configuration(labelled("List"))
+            .with_container(true)
+            .with_scroll_source(described(position))
+    };
     let mut run = RenderTester::mount(
-        box_node(annotations)
+        annotated(list(&first))
             .label("semantics")
             .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
     )
@@ -7380,8 +7419,8 @@ fn harness_semantics_annotations_are_published_with_their_scroll_position() {
     assert_eq!(published(&run), (Some(40.0), Some(300.0)));
 
     let node = run.id("semantics");
-    update_render_object::<RenderSemanticsAnnotations>(run.owner_mut(), node, |annotations| {
-        annotations.set_scroll_source(described(&second))
+    update_render_object::<Mounted<RenderSemanticsAnnotations>>(run.owner_mut(), node, |shown| {
+        shown.update(&mut list(&second))
     });
     run.pump();
     assert_eq!(published(&run).0, Some(5.0));
@@ -7525,7 +7564,7 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
 
 fn harness_custom_paint_region_barriers_follow_painter_placement_and_updates() {
     let annotation = |label| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(40.0))))
@@ -7965,7 +8004,7 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
             ))
             .label("paint")
             .child(
-                box_node(
+                annotated(
                     RenderSemanticsAnnotations::from_configuration(labelled("real child"))
                         .with_container(true),
                 )
@@ -8086,7 +8125,7 @@ fn harness_custom_paint_regions_obey_merge_exclude_and_action_blocking() {
         let spec = match policy {
             "merge" => box_node(Mounted::new(RenderMergeSemantics::default())).child(child),
             "exclude" => box_node(Mounted::new(RenderExcludeSemantics::new(true))).child(child),
-            _ => box_node(RenderSemanticsAnnotations::default().with_block_user_actions(true))
+            _ => annotated(RenderSemanticsAnnotations::default().with_block_user_actions(true))
                 .child(child),
         };
         let run = RenderTester::mount(spec)
@@ -8123,7 +8162,7 @@ fn harness_custom_paint_region_failure_keeps_all_anchors_and_retries() {
     let mut spec = box_node(RenderFlex::row());
     for (index, regions) in lists.iter().enumerate() {
         spec = spec.child(
-            box_node(RenderSemanticsAnnotations::default().with_container(true)).child(
+            annotated(RenderSemanticsAnnotations::default().with_container(true)).child(
                 box_node(RenderCustomPaint::new(
                     Some(Rc::new(RegionPainter {
                         regions: regions.clone(),
@@ -8291,7 +8330,7 @@ fn harness_indexed_semantics_reports_its_index_and_only_republishes_on_change() 
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderIndexedSemantics::new(11)))
             .label("indexed")
-            .child(box_node(RenderSemanticsAnnotations::from_configuration(
+            .child(annotated(RenderSemanticsAnnotations::from_configuration(
                 labelled("Row"),
             ))),
     )
@@ -8331,10 +8370,10 @@ fn harness_merge_semantics_collapses_descendant_boundaries() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderMergeSemantics::default()))
             .label("merge")
-            .child(box_node(RenderSemanticsAnnotations::from_configuration(
+            .child(annotated(RenderSemanticsAnnotations::from_configuration(
                 alpha,
             )))
-            .child(box_node(
+            .child(annotated(
                 RenderSemanticsAnnotations::from_configuration(beta).with_container(true),
             )),
     )
@@ -8364,7 +8403,7 @@ fn harness_exclude_semantics_drops_descendant_content_but_keeps_layout() {
         box_node(Mounted::new(RenderExcludeSemantics::new(true)))
             .label("exclude")
             .child(
-                box_node(RenderSemanticsAnnotations::from_configuration(hidden))
+                annotated(RenderSemanticsAnnotations::from_configuration(hidden))
                     .child(box_node(RenderSizedBox::new(Some(24.0), Some(16.0)))),
             ),
     )
@@ -9849,7 +9888,7 @@ fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
                         .with_clip_behavior(initial),
                 )
                 .child(
-                    box_node(
+                    annotated(
                         RenderSemanticsAnnotations::from_configuration(labelled("Surface child"))
                             .with_container(true),
                     )
@@ -10429,7 +10468,7 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
     const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
     let painted = |run: &FrameRun| run.draw_list().colors();
     let item = |label: &'static str, inner: &'static str, color: [f32; 4], width: f64| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .label(label)
@@ -10755,7 +10794,7 @@ fn harness_pointer_blockers_withhold_the_actions_of_their_subtree() {
     let button = || {
         let mut config = labelled("Button");
         config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
-        box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
+        annotated(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
             .child(box_node(RenderColoredBox::red(40.0, 20.0)))
     };
     let offers_click = |run: &FrameRun| {
@@ -11796,7 +11835,7 @@ impl LazySliver {
             } else {
                 RenderColoredBox::red(300.0, 50.0)
             };
-            let mut row = box_node(
+            let mut row = annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled(&format!("row{index}")))
                     .with_container(true),
             )
@@ -11887,7 +11926,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
                     SemanticsActionHandler::new(|_| {}),
                 );
                 let scrollable =
-                    box_node(RenderSemanticsAnnotations::from_configuration(revealing))
+                    annotated(RenderSemanticsAnnotations::from_configuration(revealing))
                         .child(viewport_with_scroll(0.0, sliver.mount(count, pins)));
                 let mut run = RenderTester::mount(scrollable)
                     .with_size(Size::new(300.0, 100.0))
@@ -11968,7 +12007,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past() {
         );
         let slivers = [sliver.mount(count, &BTreeSet::from([0])), filler_sliver()];
         let mut run = RenderTester::mount(
-            box_node(RenderSemanticsAnnotations::from_configuration(revealing))
+            annotated(RenderSemanticsAnnotations::from_configuration(revealing))
                 .child(viewport_multi_with_scroll(0.0, slivers)),
         )
         .with_size(Size::new(300.0, 100.0))
@@ -14035,7 +14074,7 @@ fn semantic_flow(delegate: SemanticFlowDelegate) -> FrameRun {
             flui_semantics::SemanticsAction::Click,
             SemanticsActionHandler::new(|_| {}),
         );
-        box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
+        annotated(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)))
     };
     RenderTester::mount(
@@ -17536,7 +17575,7 @@ fn harness_placed_generation_gate_excludes_a_dropped_child_from_hits() {
 /// alone the ones it never touched, which is what that harness fixture has.
 fn harness_placed_generation_gate_excludes_a_dropped_child_from_semantics() {
     let labelled = |label: &str| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
@@ -17608,7 +17647,7 @@ fn harness_placed_generation_gate_excludes_a_dropped_child_from_semantics() {
 /// is announced.
 fn harness_theater_offstage_from_the_first_pass_publishes_no_semantics() {
     let labelled = |label: &str| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
@@ -17651,7 +17690,7 @@ fn harness_theater_offstage_from_the_first_pass_publishes_no_semantics() {
 /// `visits_child_for_semantics`: the page under the dialog is announced.
 fn harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced() {
     let labelled = |label: &str| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
@@ -18735,6 +18774,10 @@ fn family_pointer() {
             (
                 "interactive_describes_one_semantics_configuration",
                 harness_interactive_describes_one_semantics_configuration,
+            ),
+            (
+                "interactive_listens_for_the_part_it_has",
+                harness_interactive_listens_for_the_part_it_has,
             ),
             (
                 "interactive_paints_the_focus_ring_over_its_child",
@@ -20629,7 +20672,7 @@ fn render_flow_caches_semantics_replay_and_releases_painted_borrow_in_hit_test()
             leaf
         };
         flow = flow.child(
-            box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
+            annotated(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
                 .child(leaf),
         );
     }

@@ -81,8 +81,8 @@ use flui_rendering::{RenderError, RenderResult};
 use flui_semantics::{SemanticsAction, SemanticsActionHandler, SemanticsConfiguration};
 
 use super::{
-    LazySliver, announced_labels, code_of, labelled, names_whole_identifier, records_a_clip,
-    tree_sliver, varied_extent, viewport_with_scroll,
+    LazySliver, annotated, announced_labels, code_of, labelled, names_whole_identifier,
+    records_a_clip, tree_sliver, varied_extent, viewport_with_scroll,
 };
 
 // ============================================================================
@@ -104,7 +104,7 @@ const EXCLUSION: InputRegionKind = InputRegionKind::SystemGestureExclusion;
 /// the leaf labelled `label` for hit testing: one child seen by paint, hits,
 /// semantics and regions.
 fn seen_child(label: &'static str, leaf: TreeNode) -> TreeNode {
-    box_node(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
+    annotated(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
         .child(box_node(Mounted::new(RenderInputRegion::new(EXCLUSION))).child(leaf.label(label)))
 }
 
@@ -2241,7 +2241,7 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
             SemanticsAction::ScrollIntoView,
             SemanticsActionHandler::new(|_| {}),
         );
-        let scrollable = box_node(RenderSemanticsAnnotations::from_configuration(revealing))
+        let scrollable = annotated(RenderSemanticsAnnotations::from_configuration(revealing))
             .child(viewport_with_scroll(0.0, sliver.mount(count, pins)));
         let mut run = RenderTester::mount(scrollable)
             .with_size(Size::new(300.0, 100.0))

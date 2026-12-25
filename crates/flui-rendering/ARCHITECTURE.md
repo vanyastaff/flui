@@ -119,8 +119,17 @@ a wrapper and for every other object. Both walks build the entry from it (`Targe
 a new kind of target is a field and not a method on three traits.
 
 A node whose configuration names a `SubtreeAnchor` (the hook `identity`) is named there from its
-insertion to its removal. `Mounted` keeps the id, so an update that brings another anchor moves the
+insertion to its removal. `Mounted` keeps the handle of the node, so an update that brings another
+anchor moves the
 name with nothing marked, and one that keeps the slot leaves it to a node that took it since.
+
+A field of `Watched` sources holds its subscriptions itself, and `Mounted` ends them at the removal
+of the node. The derive writes one line for both ways the field changes: another source, and a change
+the source tells of. An update hands the subscription of a source that stays over to the next
+configuration, so the ones left out end when the caller drops what was replaced, after the borrow of
+the tree. A part of `RenderInteractive` is the exception: it drops what it replaces inside the update.
+`Watched` has no `PartialEq` on purpose: a field that hides one behind an alias would not be
+listened to, and does not compile instead (`a_watched_source_is_seen_by_the_derive`).
 
 The `clip` hook answers one `PaintClip`, and `Mounted` cuts the picture, the hits and the semantics
 by it (`PaintClip::contains`, `PaintClip::approximate_bounds`), so a type cannot cut one of them and

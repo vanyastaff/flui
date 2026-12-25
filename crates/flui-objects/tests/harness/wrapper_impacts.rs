@@ -3,9 +3,11 @@
 //! wrappers whose mark depends on a pair of values have tables of their own beside their
 //! rows: `RenderOpacity`, `RenderVisibility`, and `RenderImageFiltered` below.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size};
+use flui_foundation::ChangeNotifier;
+use flui_foundation::geometry::{AxisDirection, EdgeInsets, Offset, Point, Rect, Size};
 use flui_interaction::events::CursorIcon;
 use flui_interaction::pointer::{
     CursorRequest, HitMetadata, HitTestBehavior, InteractionLane, MouseRegionCallbacks,
@@ -14,16 +16,16 @@ use flui_interaction::pointer::{
 use flui_interaction::testing::ScriptedTapRegion;
 use flui_layer::{BackdropGroupKey, LayerLink, LeaderClip};
 use flui_objects::{
-    ClipSourceToken, DecorationPosition, HitShape, OvalClip, PathClip, RRectClip,
-    RSuperellipseClip, RectClip, RenderAbsorbPointer, RenderAnnotatedRegion, RenderBackdropFilter,
-    RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect,
-    RenderColorFiltered, RenderContentShape, RenderDecoratedBox, RenderExcludeSemantics,
-    RenderFollowerLayer, RenderHitSlop, RenderIgnoreBaseline, RenderIgnorePointer,
-    RenderImageFiltered, RenderIndexedSemantics, RenderInputRegion, RenderLeaderLayer,
-    RenderListener, RenderMergeSemantics, RenderMetadata, RenderMouseRegion, RenderPaintAnchor,
-    RenderPressPassThrough, RenderRepaintBoundary, RenderShaderMask,
-    RenderSliverSemanticsAnnotations, RenderSubtreeAnchor, RenderTapRegion, RenderTapRegionScope,
-    RenderVisibility, SubtreeAnchor,
+    ClipSourceToken, DecorationPosition, GatedCustomAction, HitShape, OvalClip, PathClip,
+    RRectClip, RSuperellipseClip, RectClip, RenderAbsorbPointer, RenderAnnotatedRegion,
+    RenderBackdropFilter, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse,
+    RenderClipRect, RenderColorFiltered, RenderContentShape, RenderDecoratedBox,
+    RenderExcludeSemantics, RenderFollowerLayer, RenderHitSlop, RenderIgnoreBaseline,
+    RenderIgnorePointer, RenderImageFiltered, RenderIndexedSemantics, RenderInputRegion,
+    RenderLeaderLayer, RenderListener, RenderMergeSemantics, RenderMetadata, RenderMouseRegion,
+    RenderPaintAnchor, RenderPressPassThrough, RenderRepaintBoundary, RenderSemanticsAnnotations,
+    RenderShaderMask, RenderSliverSemanticsAnnotations, RenderSubtreeAnchor, RenderTapRegion,
+    RenderTapRegionScope, RenderVisibility, SubtreeAnchor,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path, Shader};
@@ -31,6 +33,8 @@ use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::layout::{Mounted, Render, Targets};
+use flui_rendering::view::ScrollPosition;
+use flui_semantics::SemanticsActionHandler;
 
 /// What going from `shown` to `next` asks for.
 fn change<T: Render>(shown: T, mut next: T) -> Impact {
@@ -58,6 +62,21 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
             .with_exclude_descendants(exclude)
     };
     let (defer, opaque) = (HitTestBehavior::DeferToChild, HitTestBehavior::Opaque);
+    let about = RenderSemanticsAnnotations::default;
+    let scrolled = |(position, direction): &(ScrollPosition, AxisDirection)| {
+        about().with_scroll_source(Some((position.clone(), *direction)))
+    };
+    let position = ScrollPosition::fixed(0.0);
+    let down = (position.clone(), AxisDirection::TopToBottom);
+    let up = (position, AxisDirection::BottomToTop);
+    let elsewhere = (ScrollPosition::fixed(0.0), AxisDirection::TopToBottom);
+    let handler = SemanticsActionHandler::new(|_| {});
+    let offering = |offered: bool| {
+        let gate: Rc<dyn Fn() -> bool> = Rc::new(move || offered);
+        let action = GatedCustomAction::new("Archive", handler.clone(), Some(gate));
+        about().with_custom_actions(0, vec![action])
+    };
+    let (gate, other_gate) = (ChangeNotifier::new(), ChangeNotifier::new());
     let (moves, content) = (InputRegionKind::WindowMove, InputRegionKind::WindowContent);
 
     /// The marks of a wrapper's change from the first value to the second, of the way back,
@@ -128,7 +147,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let tapped_named_in =
         |anchor: &SubtreeAnchor| RenderTapRegion::new(tapped.id(), anchor.clone());
 
-    let table: [(&str, [Impact; 4], Impact); 54] = [
+    let table: [(&str, [Impact; 4], Impact); 63] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -188,6 +207,59 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
         (
             "RenderExcludeSemantics",
             marks!(RenderExcludeSemantics::new, false, true),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.configuration",
+            marks!(
+                |label| RenderSemanticsAnnotations::from_configuration(super::labelled(label)),
+                "a",
+                "b"
+            ),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.container",
+            marks!(|is| about().with_container(is), false, true),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.explicit_child_nodes",
+            marks!(|is| about().with_explicit_child_nodes(is), false, true),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.exclude_semantics",
+            marks!(|is| about().with_exclude_semantics(is), false, true),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.block_user_actions",
+            marks!(|is| about().with_block_user_actions(is), false, true),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.scroll position",
+            marks!(scrolled, &down, &elsewhere),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.scroll direction",
+            marks!(scrolled, &down, &up),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.custom_actions",
+            marks!(offering, false, true),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.refresh_sources",
+            marks!(
+                |source: &ChangeNotifier| about().with_refresh_sources([source.clone()]),
+                &gate,
+                &other_gate
+            ),
             SEM,
         ),
         (

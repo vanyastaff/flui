@@ -1,10 +1,11 @@
 //! A configuration as the render tree holds it.
 
-use flui_foundation::RenderId;
 use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::panic::FirstPanic;
 
 use super::{Children, Hooks, RenderConfig, SubtreeAnchor};
 use crate::RenderUpdateImpact;
+use crate::pipeline::LocalRenderInvalidationHandle;
 
 /// A render object, written as the struct it is configured with.
 ///
@@ -30,7 +31,7 @@ pub trait Render: RenderConfig + Inspect + Sized + 'static {
 pub struct Mounted<T> {
     configuration: T,
     /// The node, from its insertion to its removal.
-    id: Option<RenderId>,
+    node: Option<LocalRenderInvalidationHandle>,
 }
 
 impl<T: Render> Mounted<T> {
@@ -39,7 +40,7 @@ impl<T: Render> Mounted<T> {
     pub const fn new(configuration: T) -> Self {
         Self {
             configuration,
-            id: None,
+            node: None,
         }
     }
 
@@ -55,28 +56,46 @@ impl<T: Render> Mounted<T> {
     /// render tree is no longer borrowed and the impact is applied.
     pub fn update(&mut self, next: &mut T) -> RenderUpdateImpact {
         // A comparison is user code. Where one panics after the anchor was replaced, the node is
-        // still named in the anchor its configuration holds by then.
+        // still named in the anchor its configuration holds by then. A source brought by such an
+        // update is not listened to until the next one: listening runs code of the source.
         let update = Renaming {
-            from: self.id.and_then(|_| self.anchor().cloned()),
-            node: self,
+            from: self.node.as_ref().and_then(|_| self.anchor().cloned()),
+            mounted: self,
         };
-        update.node.configuration.update(next)
+        let impact = update.mounted.configuration.update(next);
+        drop(update);
+        self.listen();
+        impact
     }
 
-    /// Names the inserted node to whoever its configuration says.
-    pub(super) fn mount(&mut self, id: RenderId) {
-        self.id = Some(id);
+    /// Names the inserted node to whoever its configuration says, and listens to its sources.
+    pub(super) fn mount(&mut self, node: LocalRenderInvalidationHandle) {
         if let Some(anchor) = self.anchor() {
-            anchor.publish(id);
+            anchor.publish(node.id());
         }
+        self.node = Some(node);
+        self.listen();
     }
 
-    /// Takes back the name of the node that leaves the tree.
+    /// Takes back the name of the node that leaves the tree, and ends its subscriptions.
     pub(super) fn unmount(&mut self) {
-        if let Some(id) = self.id.take()
+        if let Some(node) = self.node.take()
             && let Some(anchor) = self.anchor()
         {
-            anchor.withdraw(id);
+            anchor.withdraw(node.id());
+        }
+        // A withdrawal runs code of the source: one that panics leaves no other in place.
+        let mut failure = FirstPanic::new();
+        self.configuration
+            .visit_watched(&mut |field, _| field.silence(&mut failure));
+        failure.resume();
+    }
+
+    /// Listens, while the node is mounted, to each source of its configuration it does not hear.
+    fn listen(&mut self) {
+        if let Some(node) = &self.node {
+            self.configuration
+                .visit_watched(&mut |field, impact| field.listen(node, impact));
         }
     }
 
@@ -90,13 +109,13 @@ impl<T: Render> Mounted<T> {
 /// An update of a node named in `from`, which its drop names in the anchor the update left.
 struct Renaming<'a, T: Render> {
     from: Option<SubtreeAnchor>,
-    node: &'a mut Mounted<T>,
+    mounted: &'a mut Mounted<T>,
 }
 
 impl<T: Render> Drop for Renaming<'_, T> {
     fn drop(&mut self) {
-        if let Some(id) = self.node.id {
-            SubtreeAnchor::hand_over(self.from.as_ref(), self.node.anchor(), id);
+        if let Some(node) = &self.mounted.node {
+            SubtreeAnchor::hand_over(self.from.as_ref(), self.mounted.anchor(), node.id());
         }
     }
 }

@@ -26,10 +26,11 @@ use flui_rendering::{
         PaintContext,
     },
     input_regions::InputRegionSink,
-    layout::{RenderConfig as _, Targets},
+    layout::{Mounted, RenderConfig as _, Targets},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{RenderBox, TextBaseline},
+    protocol::BoxProtocol,
+    traits::{RenderBox, RenderObject, TextBaseline},
 };
 use flui_semantics::SemanticsConfiguration;
 
@@ -40,13 +41,13 @@ use crate::{RenderSemanticsAnnotations, SubtreeAnchor};
 /// says, carries the targets of its pointer and mouse parts on one hit
 /// entry, describes its semantics part and paints its focus ring over the
 /// child.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct RenderInteractive {
     pointer: RenderListener,
     mouse: Option<RenderMouseRegion>,
     /// Out of line: a control mounted while its window collects no
     /// semantics has no part, and holds no room for one.
-    semantics: Option<Box<RenderSemanticsAnnotations>>,
+    semantics: Option<Box<Mounted<RenderSemanticsAnnotations>>>,
     focus_ring: Option<Box<FocusRingStyle>>,
     /// Where the object publishes its identity while mounted.
     anchor: Option<SubtreeAnchor>,
@@ -99,38 +100,32 @@ impl RenderInteractive {
 
     /// The semantics part.
     #[must_use]
-    pub const fn semantics(&self) -> Option<&RenderSemanticsAnnotations> {
-        match &self.semantics {
-            Some(part) => Some(&**part),
-            None => None,
-        }
+    pub fn semantics(&self) -> Option<&RenderSemanticsAnnotations> {
+        self.semantics.as_deref().map(Mounted::configuration)
     }
 
-    /// The semantics part, to configure as a [`RenderSemanticsAnnotations`]
-    /// is. The impact its setters return is the object's.
-    pub fn semantics_mut(&mut self) -> Option<&mut RenderSemanticsAnnotations> {
-        self.semantics.as_deref_mut()
-    }
-
-    /// Sets or removes the semantics part, returning the previous one so its
-    /// action route can be released. The object describes itself again.
+    /// Takes the semantics part `next`, as an update of a mounted [`RenderSemanticsAnnotations`]
+    /// does, or removes it. A part that appears or goes marks the semantics.
     pub fn set_semantics(
         &mut self,
-        semantics: Option<RenderSemanticsAnnotations>,
-    ) -> (Option<RenderSemanticsAnnotations>, RenderUpdateImpact) {
-        let mut previous = std::mem::replace(&mut self.semantics, semantics.map(Box::new));
-        if let Some(previous) = &mut previous {
-            RenderBox::detach(&mut **previous);
+        next: Option<RenderSemanticsAnnotations>,
+    ) -> RenderUpdateImpact {
+        match (&mut self.semantics, next) {
+            (Some(part), Some(mut next)) => part.update(&mut next),
+            (shown @ None, Some(next)) => {
+                let part = shown.insert(Box::new(Mounted::new(next)));
+                if let Some(handle) = &self.invalidation {
+                    RenderObject::<BoxProtocol>::attach(&mut **part, handle.clone());
+                }
+                RenderUpdateImpact::SEMANTICS
+            }
+            (shown @ Some(_), None) => {
+                // The part ends its subscriptions with itself.
+                *shown = None;
+                RenderUpdateImpact::SEMANTICS
+            }
+            (None, None) => RenderUpdateImpact::NONE,
         }
-        if let (Some(part), Some(handle)) = (&mut self.semantics, &self.invalidation) {
-            RenderBox::attach(&mut **part, handle.clone());
-        }
-        let impact = if previous.is_none() && self.semantics.is_none() {
-            RenderUpdateImpact::NONE
-        } else {
-            RenderUpdateImpact::SEMANTICS
-        };
-        (previous.map(|previous| *previous), impact)
     }
 
     /// The focus ring painted over the child, while one is shown.
@@ -292,19 +287,19 @@ impl RenderBox for RenderInteractive {
 
     fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
         if let Some(semantics) = &self.semantics {
-            RenderBox::describe_semantics_configuration(&**semantics, config);
+            RenderObject::<BoxProtocol>::describe_semantics_configuration(&**semantics, config);
         }
     }
 
     fn excludes_semantics_subtree(&self) -> bool {
         self.semantics
             .as_deref()
-            .is_some_and(RenderBox::excludes_semantics_subtree)
+            .is_some_and(RenderObject::<BoxProtocol>::excludes_semantics_subtree)
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
         if let Some(semantics) = &mut self.semantics {
-            RenderBox::attach(&mut **semantics, handle.clone());
+            RenderObject::<BoxProtocol>::attach(&mut **semantics, handle.clone());
         }
         if let Some(anchor) = &self.anchor {
             anchor.publish(handle.id());
@@ -318,7 +313,7 @@ impl RenderBox for RenderInteractive {
         }
         self.invalidation = None;
         if let Some(semantics) = &mut self.semantics {
-            RenderBox::detach(&mut **semantics);
+            RenderObject::<BoxProtocol>::detach(&mut **semantics);
         }
     }
 }
