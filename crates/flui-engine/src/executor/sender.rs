@@ -23,10 +23,9 @@ use super::{
 };
 use crate::{
     PendingSurface,
+    device::DeviceSnapshot,
     error::{Error, Result},
 };
-
-use crate::device::request::{DeviceRetryStats, DeviceSnapshot, PainterEpoch};
 
 /// Reads the report of the device an executor draws on, from any thread
 /// ([`RasterSender::device_report_reader`]).

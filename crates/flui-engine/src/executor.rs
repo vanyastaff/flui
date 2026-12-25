@@ -141,7 +141,10 @@ use self::{
     inbox::{InboxState, SlotInbox},
     shared::{Lifecycle, SharedState},
 };
-use crate::error::{DeviceRequestRefusal, Error};
+use crate::{
+    device::{DeviceHealth, DeviceRequestId, DeviceWaker},
+    error::{DeviceRequestRefusal, Error},
+};
 
 /// What one [`RasterExecutor::step`] did.
 #[non_exhaustive]

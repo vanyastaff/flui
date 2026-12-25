@@ -598,4 +598,4 @@ pub enum ExecutorFailure {
 static_assertions::assert_impl_all!(ExecutorFailure: std::error::Error, Send, Sync, std::any::Any);
 
 pub use crate::frame::PresentOutcome;
-pub use crate::surface::FontReset;
+pub use crate::surface::slot::FontReset;

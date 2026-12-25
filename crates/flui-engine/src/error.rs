@@ -640,6 +640,13 @@ impl Error {
         Self::DeviceCreation(Box::new(error))
     }
 
+    /// Create a surface-target-unavailable error from the window owner's
+    /// reported [`raw_window_handle::HandleError`].
+    #[must_use]
+    pub const fn surface_target_unavailable(source: raw_window_handle::HandleError) -> Self {
+        Self::SurfaceTargetUnavailable { source }
+    }
+
     /// Create an adapter-request error from any error type.
     ///
     /// Wraps the underlying `RequestAdapterError` (or equivalent) via

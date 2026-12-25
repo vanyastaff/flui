@@ -845,7 +845,7 @@ mod tests {
             let mut budget = crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
             stack.concat(&transform, motion);
             stack
-                .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget, (64, 64))
+                .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget)
                 .expect("a finite rectangle records");
             assert_eq!(stack.current_scissor(), Some(kept), "{what}");
             let chain = stack.clip_chain_ref();
@@ -867,7 +867,7 @@ mod tests {
             ),
         ] {
             outside
-                .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget, (64, 64))
+                .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget)
                 .expect("a finite rectangle records");
             assert_eq!(outside.current_scissor(), Some(kept));
         }
@@ -913,7 +913,7 @@ mod tests {
                 let child = Rect::from_ltrb(0.0, 0.0, f64::from(width), f64::from(height));
                 stack.save();
                 stack
-                    .clip_content_rect(child, ClipOp::Intersect, false, &mut budget, (400, 400))
+                    .clip_content_rect(child, ClipOp::Intersect, false, &mut budget)
                     .expect("a finite rectangle records");
                 let what = format!("{width} by {height}, {turns} turns");
                 assert_eq!(

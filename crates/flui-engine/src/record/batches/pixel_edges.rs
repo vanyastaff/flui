@@ -17,8 +17,6 @@ use crate::record::state_stack::GpuStateStack;
 
 use super::{DrawBatcher, RecordTarget, SegmentPool};
 
-/// The surface a scissor is recorded against.
-
 /// The device pixel ratios every row runs at.
 const RATIOS: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
 
