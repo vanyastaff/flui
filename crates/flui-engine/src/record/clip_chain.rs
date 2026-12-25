@@ -562,7 +562,7 @@ impl ClipChain {
 mod tests {
     use flui_foundation::geometry::{RRect, Rect};
 
-    use super::{ClipChain, ClipForm, ClipOp};
+    use super::{ClipChain, ClipOp};
     use crate::record::{
         budget::RecordingBudget,
         clip_geometry::{ValidatedAffine, ValidatedClip},
