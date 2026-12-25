@@ -178,9 +178,26 @@ struct RunTag {
     /// its steps. A run that rests at its edge in its own value rests there
     /// for the chain once the lag is added back.
     deflected: Cell<f64>,
-    /// What a release's run (a fling, a snap, a settle) was built from;
-    /// none for a wheel's easing and a programmatic animation.
-    release: Option<Release>,
+    course: Course,
+}
+
+/// Where a run takes the leaf.
+enum Course {
+    /// To this offset, chosen in a viewport this long: a wheel's easing, a programmatic animation. A viewport
+    /// of another length rescales the offsets of pages, and the run then only adds its remaining steps.
+    To { target: f64, viewport: f64 },
+    /// Where a release (a fling, a snap, a settle) comes to rest.
+    Release(Release),
+}
+
+impl RunTag {
+    /// What a release's run was built from; `None` for any other run.
+    fn release(&self) -> Option<&Release> {
+        match &self.course {
+            Course::Release(release) => Some(release),
+            Course::To { .. } => None,
+        }
+    }
 }
 
 /// What a release's run was built from, and the one source a rebuild reads.
@@ -202,9 +219,9 @@ struct Release {
 enum ReleaseMode {
     /// The ballistic simulation of the physics the release started under.
     Physics(SharedScrollPhysics),
-    /// A settle on the snap policy's target as the release chose it,
-    /// clamped to the extents the run is built for.
-    Snap(f64),
+    /// A settle on the snap policy's target as the release chose it, in a viewport this long, clamped to
+    /// the extents the run is built for.
+    Snap { target: f64, viewport: f64 },
 }
 
 /// What a run [`ScrollOwner::start_release`] starts carries on.
@@ -220,18 +237,13 @@ enum ReleaseStart {
 }
 
 impl RunTag {
-    fn new(
-        owner: Weak<ScrollOwner>,
-        cause: ScrollCause,
-        start: f64,
-        release: Option<Release>,
-    ) -> Self {
+    fn new(owner: Weak<ScrollOwner>, cause: ScrollCause, start: f64, course: Course) -> Self {
         Self {
             owner: RefCell::new(owner),
             cause,
             last: Cell::new(start),
             deflected: Cell::new(0.0),
-            release,
+            course,
         }
     }
 
@@ -1225,7 +1237,7 @@ impl ScrollOwner {
             return false;
         }
         let Some((sequence, position, run)) = self.driving.borrow().as_ref().and_then(|driving| {
-            let run = driving.run.as_ref().filter(|run| run.release.is_some())?;
+            let run = driving.run.as_ref().filter(|run| run.release().is_some())?;
             Some((
                 Rc::clone(&driving.sequence),
                 driving.position,
@@ -1234,7 +1246,7 @@ impl ScrollOwner {
         }) else {
             return false;
         };
-        let Some(release) = run.release.as_ref() else {
+        let Some(release) = run.release() else {
             return false;
         };
         let extents = (
@@ -1301,10 +1313,10 @@ impl ScrollOwner {
         position: usize,
         cause: ScrollCause,
         start: f64,
-        release: Option<Release>,
+        course: Course,
         failure: &mut FirstPanic,
     ) -> Rc<RunTag> {
-        let run = Rc::new(RunTag::new(self.this.clone(), cause, start, release));
+        let run = Rc::new(RunTag::new(self.this.clone(), cause, start, course));
         sequence.run_started();
         self.drive(
             Some(Driving {
@@ -1346,7 +1358,7 @@ impl ScrollOwner {
             ReleaseMode::Physics(ref physics) => {
                 physics.create_ballistic_simulation(metrics, velocity)
             }
-            ReleaseMode::Snap(target) => {
+            ReleaseMode::Snap { target, .. } => {
                 let target = metrics
                     .ordered_extents()
                     .map_or(target, |(min, max)| target.clamp(min, max));
@@ -1423,7 +1435,10 @@ impl ScrollOwner {
                         .get()
                         .filter(|&(id, _)| id == sequence.id())
                         .map_or(metrics.pixels, |(_, origin)| origin);
-                    ReleaseMode::Snap(snap_target(&*snap, &metrics, velocity, origin))
+                    ReleaseMode::Snap {
+                        target: snap_target(&*snap, &metrics, velocity, origin),
+                        viewport: metrics.viewport_dimension,
+                    }
                 }
                 None => ReleaseMode::Physics(self.physics()),
             }),
@@ -1435,7 +1450,7 @@ impl ScrollOwner {
         // failing custom callback must not unwind through its arbitrary Drop.
         let residual = failure.contain(|| match &mode {
             ReleaseMode::Physics(physics) => physics.boundary_velocity(&metrics, velocity),
-            ReleaseMode::Snap(_) => None,
+            ReleaseMode::Snap { .. } => None,
         });
         let Some(residual) = residual else {
             return stopped();
@@ -1482,7 +1497,7 @@ impl ScrollOwner {
             position,
             ScrollCause::SideEffect,
             metrics.pixels,
-            Some(release),
+            Course::Release(release),
             failure,
         );
         // The controller samples the simulation as it starts it.
@@ -1736,7 +1751,7 @@ impl ScrollOwner {
             0,
             ScrollCause::UserInput,
             self.fling.value(),
-            None,
+            self.course_to(target),
             &mut failure,
         );
         let started = self.fling.animate_to_curved(
@@ -1941,10 +1956,11 @@ impl ScrollOwner {
             }
             return;
         }
-        if matches!(command, PendingScrollCommand::Cancel) {
+        let PendingScrollCommand::AnimateTo { target_pixels, .. } = &command else {
             let _ = self.serve_controller_command(command, failure);
             return;
-        }
+        };
+        let target = *target_pixels;
         let Some(id) = self.mint() else {
             let _ = self.serve_controller_command(command, failure);
             return;
@@ -1956,7 +1972,7 @@ impl ScrollOwner {
             0,
             ScrollCause::Programmatic,
             self.controller.pixels(),
-            None,
+            self.course_to(target),
             failure,
         );
         match self.serve_controller_command(command, failure) {
@@ -2035,16 +2051,40 @@ impl ScrollOwner {
         did
     }
 
+    /// The course of a run to `target`, chosen in the viewport as it is now.
+    fn course_to(&self, target: f64) -> Course {
+        let viewport = self.controller.position().viewport_dimension();
+        Course::To { target, viewport }
+    }
+
+    /// The offset the run the owner drives takes this leaf to. `None` where nothing runs, for a fling, whose
+    /// end its physics finds, and for a run whose target was chosen in a viewport of another length.
+    pub(crate) fn heading(&self) -> Option<f64> {
+        let driving = self.driving.borrow();
+        let (target, viewport) = match &driving.as_ref()?.run.as_ref()?.course {
+            Course::To { target, viewport } => (*target, *viewport),
+            Course::Release(release) => match release.mode {
+                ReleaseMode::Snap { target, viewport } => (target, viewport),
+                ReleaseMode::Physics(_) => return None,
+            },
+        };
+        let now = self.controller.position().viewport_dimension();
+        (now.to_bits() == viewport.to_bits()).then_some(target)
+    }
+
     /// Where this leaf comes to rest if nothing else moves it: on the target it settles to, or where a release
-    /// from the offset it is at leaves it.
+    /// from the offset it is taken to, or from the one it is at, leaves it.
     pub(crate) fn comes_to_rest_at(&self, device_pixel_ratio: DevicePixelRatio) -> f64 {
         let settling = self.driving.borrow().as_ref().and_then(|driving| {
-            match driving.run.as_ref()?.release.as_ref()?.mode {
-                ReleaseMode::Snap(target) => Some(target),
+            match driving.run.as_ref()?.release()?.mode {
+                ReleaseMode::Snap { target, .. } => Some(target),
                 ReleaseMode::Physics(_) => None,
             }
         });
-        settling.unwrap_or_else(|| self.rests_at(self.controller.pixels(), device_pixel_ratio))
+        settling.unwrap_or_else(|| {
+            let offset = self.heading().unwrap_or_else(|| self.controller.pixels());
+            self.rests_at(offset, device_pixel_ratio)
+        })
     }
 
     /// Where a release from rest at `offset` leaves this leaf.

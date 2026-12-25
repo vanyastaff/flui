@@ -1,7 +1,7 @@
 //! The Chrome lane in a real headless Chrome, which no window of reaches the desktop.
 //!
-//! - The `web-input` scenario: the scenario app's web build (`FLUI_WEB_INPUT_BUNDLE`, the directory
-//!   `flui build` writes for the web target of `examples/scenario_app.rs`'s `Controls`) launched by
+//! - The `web-input` scenario on a page: `FLUI_WEB_INPUT_BUNDLE` names the directory `flui build web`
+//!   made of the root's `examples/scenario_page.rs`, which shows [`Controls`](super::apps::Controls), opened by
 //!   `Driver::launch`.
 //! - Each rule of Chrome the lane rests on, on a page of a few lines that tells what it heard: a table of
 //!   commands (`chrome_lane`) shows what the lane sends, and this what a page makes of it.

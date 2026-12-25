@@ -38,8 +38,8 @@ use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{
     Align, AnimatedPadding, Column, CustomScrollView, EditableText, IgnorePointer, ListView,
-    Listener, Padding, PinnedHeaderSliver, Positioned, RawButton, RotatedBox, ScrollView,
-    Semantics, SingleChildScrollView, SizedBox, SliverFixedExtentList, Stack, Text,
+    Listener, Padding, PinnedHeaderSliver, Positioned, RawButton, RotatedBox, ScrollController,
+    ScrollView, Semantics, SingleChildScrollView, SizedBox, SliverFixedExtentList, Stack, Text,
     TextEditingController,
 };
 use serde_json::json;
@@ -1835,6 +1835,8 @@ fn scroll_until_goes_on_past_rows_that_say_nothing() {
 /// something opaque over this part of the window.
 #[derive(Clone, StatelessView)]
 struct Chips {
+    /// How far the chips stand scrolled.
+    chips: ScrollController,
     under: LogicalRect,
 }
 
@@ -1845,7 +1847,9 @@ impl StatelessView for Chips {
             let chip = RawButton::new(SizedBox::new(50.0, 40.0).child(chip));
             Some(chip.on_pressed(|_| {}).into_view().boxed())
         });
-        let chips = chips.scroll_direction(Axis::Horizontal);
+        let chips = chips
+            .scroll_direction(Axis::Horizontal)
+            .controller(self.chips.clone());
         let page = Column::new(vec![
             SizedBox::new(200.0, 340.0).into_view().boxed(),
             SizedBox::new(200.0, 40.0).child(chips).into_view().boxed(),
@@ -1870,30 +1874,109 @@ impl StatelessView for Chips {
 fn scroll_until_uncovers_an_element_along_the_axis_that_leads_out() {
     let bottom = LogicalRect::new(0.0, 340.0, 200.0, 60.0);
     let side = LogicalRect::new(140.0, 0.0, 60.0, 400.0);
+    let corner = LogicalRect::new(140.0, 340.0, 60.0, 60.0);
     let cases = [
-        (bottom, None, Some((0.0, 160.0))),
-        (bottom, Some(Direction::Down), Some((0.0, 160.0))),
-        (bottom, Some(Direction::Right), None),
-        (side, None, Some((75.0, 0.0))),
-        (side, Some(Direction::Right), Some((75.0, 0.0))),
-        (side, Some(Direction::Down), None),
+        (3, bottom, None, Some((0.0, 160.0))),
+        (3, bottom, Some(Direction::Down), Some((0.0, 160.0))),
+        (3, bottom, Some(Direction::Right), None),
+        (3, side, None, Some((75.0, 0.0))),
+        (3, side, Some(Direction::Right), Some((75.0, 0.0))),
+        (3, side, Some(Direction::Down), None),
+        (19, corner, None, Some((0.0, 160.0))),
+        (19, corner, Some(Direction::Right), Some((5.0, 0.0))),
     ];
-    for (under, direction, moved) in cases {
-        let (mut host, _agent, window, lease) = showing(&Chips { under });
-        let before = bounds(&mut host, &window, "Chip 3");
-        let mut until = ScrollUntilVisibleParams::new(named("Page"), Locator::named("Chip 3"));
+    for (chip, under, direction, moved) in cases {
+        let sought = format!("Chip {chip}");
+        // The last chips leave the row 5 px to go.
+        let from = if chip == 3 { 0.0 } else { 795.0 };
+        let chips = ScrollController::with_initial_scroll_offset(from);
+        let (mut host, _agent, window, lease) = showing(&Chips { chips, under });
+        let before = bounds(&mut host, &window, &sought);
+        let mut until = ScrollUntilVisibleParams::new(named("Page"), Locator::named(&sought));
         until.direction = direction;
         let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
         let found = answered(&mut host, &mut until, 200).0;
         assert!(found.is_ok(), "{under:?} {direction:?}: {found:?}");
-        let after = bounds(&mut host, &window, "Chip 3");
+        let after = bounds(&mut host, &window, &sought);
         let by = (before.x - after.x, before.y - after.y);
         assert_eq!(by, moved.unwrap_or((0.0, 0.0)), "{under:?} {direction:?}");
-        let mut tap = TapParams::new(named("Chip 3"));
+        let mut tap = TapParams::new(named(&sought));
         tap.options = timeout(tap.options, 200);
         let mut tap = ask::<method::ElementTap>(&lease, tap);
         let tapped = answered(&mut host, &mut tap, 100).0;
-        assert_eq!(tapped.is_ok(), moved.is_some(), "{under:?}: {tapped:?}");
+        // The 5 px left leave the last chip under the corner.
+        let is_out = moved.is_some_and(|by| by != (5.0, 0.0));
+        assert_eq!(tapped.is_ok(), is_out, "{under:?}: {tapped:?}");
+    }
+}
+
+/// A page with a list "Inner" of its own at `inner` px down it, 160 px tall, and a button "Send" under a bar at
+/// the window's bottom.
+#[derive(Clone, StatelessView)]
+struct ListOnThePage {
+    inner: f64,
+    /// Whether a panel lies over the middle of the window too.
+    panel: bool,
+}
+
+impl StatelessView for ListOnThePage {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows = ListView::builder(40, 40.0, |row| {
+            Some(Text::new(format!("Row {row}")).into_view().boxed())
+        });
+        let send = RawButton::new(SizedBox::new(200.0, 40.0).child(Text::new("Send")));
+        let page = Column::new(vec![
+            SizedBox::new(200.0, self.inner).into_view().boxed(),
+            SizedBox::new(200.0, 160.0).child(rows).into_view().boxed(),
+            SizedBox::new(200.0, 180.0 - self.inner).into_view().boxed(),
+            send.on_pressed(|_| {}).into_view().boxed(),
+            SizedBox::new(200.0, 1000.0).into_view().boxed(),
+        ]);
+        let page = Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .label("Page")
+            .child(SingleChildScrollView::new().child(page));
+        let bar = Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(200.0, 60.0));
+        let bar = Positioned::new(bar).left(0.0).top(340.0);
+        let mut layers = vec![page.into_view().boxed(), bar.into_view().boxed()];
+        if self.panel {
+            let panel = Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .child(SizedBox::new(200.0, 80.0));
+            layers.push(
+                Positioned::new(panel)
+                    .left(0.0)
+                    .top(160.0)
+                    .into_view()
+                    .boxed(),
+            );
+        }
+        Stack::new(layers)
+    }
+}
+
+/// The step that uncovers an element is turned where the scroll view it is to move takes the wheel, and not
+/// where a list in the page would. There is none where the element would come out under a panel.
+#[test]
+fn scroll_until_uncovers_an_element_beside_a_list_that_takes_the_wheel() {
+    let cases = [
+        (120.0, false, 160.0),
+        (80.0, false, 160.0),
+        (180.0, false, 160.0),
+        (120.0, true, 0.0),
+    ];
+    for (inner, panel, by) in cases {
+        let (mut host, _agent, window, lease) = showing(&ListOnThePage { inner, panel });
+        let before = bounds(&mut host, &window, "Send");
+        let until = ScrollUntilVisibleParams::new(named("Page"), Locator::named("Send"));
+        let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+        let found = answered(&mut host, &mut until, 200).0;
+        assert!(found.is_ok(), "{inner} {panel}: {found:?}");
+        let after = bounds(&mut host, &window, "Send");
+        assert_eq!(before.y - after.y, by, "{inner} {panel}: the page moved");
     }
 }
 

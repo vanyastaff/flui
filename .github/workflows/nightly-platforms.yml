@@ -11,8 +11,8 @@ name: Nightly platforms
 #   desktop — on windows-latest and macos-latest: flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that
 #             need the input desktop on the runner's; AppKit, then the
-#             AppKit case that needs the front) and the
-#             reader of an image's code ranges (Mach-O, PE).
+#             AppKit case that needs the front), the driver's macOS lane and its
+#             Chrome lane on the Mac, and the reader of an image's code ranges (Mach-O, PE).
 #   gpu     — on the same two: the GPU readback suites on Direct3D
 #             12, which a runner without a GPU answers with WARP (ADR-0244 §1),
 #             and on Metal.
@@ -26,8 +26,9 @@ name: Nightly platforms
 #   android — the counter scenario and the emulator's own on an Android emulator
 #             (x86_64, KVM), and the counter used by ear there through TalkBack.
 #   web     — in Chrome, Firefox and Safari: flui-native's DOM suite, and in
-#             the first two the counter scenario.
-#   nvda    — on windows-latest, the driver's scenarios with Windows' own input, a form filled in by ear
+#             the first two the counter scenario. In Chrome the driver's own lane too, its `web-input`
+#             scenario on a page built by `flui build web`.
+#   nvda    — on windows-latest, the driver's scenarios with Windows' own input, its Chrome lane, a form filled in by ear
 #             through NVDA, and Japanese written in it through Microsoft IME.
 #
 # The counter scenario is one test, `an_agent_presses_the_counter_on_a_live_device`
@@ -219,6 +220,16 @@ jobs:
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
           -E 'test(/^macos_desktop::/)'
+
+      # The browser inherits its two pipes from the driver, on macOS as descriptors. The page of its
+      # own app is the `web` job's.
+      - name: The driver's Chrome lane
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        env:
+          FLUI_REQUIRE_CHROME: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
+          -E 'test(/^chrome_browser::/) - test(=chrome_browser::the_web_input_scenario_runs_in_headless_chrome)'
 
       # The wrapper's own tests (ADR-0355): its command-line quoting, and that a
       # window a started process shows lands on the run's desktop. Windows-only
@@ -733,6 +744,22 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
 
+      # The driver's Chrome lane sends the browser its own input: the `web-input` scenario on a
+      # page this step builds as an application would be, and each rule of Chrome the lane rests on.
+      # One at a time: without a GPU the page is drawn in software, and beside another
+      # test it answers too late.
+      - name: The driver's Chrome lane
+        if: ${{ !cancelled() && matrix.browser == 'chrome' }}
+        env:
+          FLUI_REQUIRE_CHROME: "1"
+          FLUI_WEB_INPUT_BUNDLE: ${{ runner.temp }}/scenario-page
+        run: |
+          set -euo pipefail
+          cargo run -p flui-cli --locked --bin flui -- \
+            build web --example scenario_page --output "$FLUI_WEB_INPUT_BUNDLE"
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast \
+            -E 'test(/^chrome_browser::/)'
+
   # A screen reader on Windows: NVDA speaks an app's form to a test that fills it in by ear
   # (`crates/flui-driver/tests/nvda.rs`). The copy is a portable one of a release named here, with
   # a voice that makes no sound; it is a program of its own the test starts, and nothing of it is
@@ -795,6 +822,16 @@ jobs:
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
           -E 'test(/^windows_desktop::/)'
+
+      # The browser inherits its two pipes from the driver, on Windows as handles. The page of its
+      # own app is the `web` job's.
+      - name: The driver's Chrome lane
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_REQUIRE_CHROME: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
+          -E 'test(/^chrome_browser::/) - test(=chrome_browser::the_web_input_scenario_runs_in_headless_chrome)'
 
       # The image carries Microsoft's Japanese input method; it only has to be the user's first.
       - name: Make Japanese the user's language

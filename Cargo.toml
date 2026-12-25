@@ -816,6 +816,8 @@ include = [
     "/llms.txt",
     "/src/**",
     "/examples/**",
+    # It shows a view of the driver's tests, which are not shipped.
+    "!/examples/scenario_page.rs",
     "/tests/**",
     # The baseline files the shipped `perf` target reads.
     "/perf/baseline/**",
