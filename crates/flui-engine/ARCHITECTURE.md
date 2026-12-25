@@ -141,7 +141,7 @@ will not be drawn. Every other accepted frame settles once, on every exit, under
 offscreen slot's frame and a headless capture:
 
 1. **Refuse** a lost device, a slot that is not attached and a draw the slot does not take, before any
-   work. A slot without a size answers `NotShown`.
+   work. A slot with no surface or no size answers `NotShown`.
 2. **Prepare** the slot's texture uploads, the painter and the blitter, under an error window of their
    own.
 3. **Plan.** `FrameProtocol` closes the owed damage over what moved tracks and backdrop filters read,
@@ -207,7 +207,7 @@ and outside the counts; an overlay that fails is dropped alone.
 | A slot on the owner's side: pending frame, size, visibility, settlements | the slot's `SlotInbox` | a mutex held to swap values; the settlement ring is as deep as the slot's placement |
 | A window's surface | `WindowSlot`'s `SurfaceLease` | the surface drops before the target it was made on ([ADR-0063]) |
 | What a frame owes | the slot's `DamageTracker` | taken out as `OwedDamage`; dropped unpaid it comes back as a full repaint with its reason ([ADR-0460] §3) |
-| The last image of a window | the slot's `RetainedTarget` | one image; valid only between a verdict without a fault and the next submission |
+| The last image of a window | the slot's `RetainedTarget` | one image; valid from a verdict without a fault until a frame writes it or goes past it |
 | A rebuild in progress | the executor's `DeviceRebuilds` | `Healthy`, `Rebuilding` or `GivenUp`; the owner reads the `DeviceHealth` it publishes |
 | Recordings, paths, images, glyphs, colour tables, 3D resources | the painter's `GpuResources` and `ReplayResources` | each a holder of the memory ledger |
 | Pipelines and what they are made of | `DeviceDomain`'s `PipelineTable` | each made once a device by whoever asks first ([ADR-0513]) |
