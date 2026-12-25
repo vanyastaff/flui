@@ -1,53 +1,32 @@
-error: field `id` does not say what a change of it marks: add `#[affects(..)]` with `none`, `layout`, `paint`, `layer`, `semantics` or `by = path`
-  --> tests/compile_fail/a_sliver_shows_no_popup.rs:10:5
-   |
-10 |     id: PopupId,
-   |     ^^
+error[E0080]: evaluation panicked: a render object with a `popup` hook stands in a box tree alone: a popup's surface shows a box
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::through::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<Popup>>::hit_test_raw::{constant#1}` failed here
+  |
+ ::: src/layout/through.rs
+  |
+  | /             assert!(
+  | |                 T::HOOKS.popup.is_none(),
+  | |                 "a render object with a `popup` hook stands in a box tree alone: a popup's surface \
+  | |                  shows a box"
+  | |             );
+  | |_____________- in this macro invocation
 
-error[E0277]: `Popup` is not a render configuration
-  --> tests/compile_fail/a_sliver_shows_no_popup.rs:13:17
-   |
-13 | impl Render for Popup {
-   |                 ^^^^^ unsatisfied trait bound
-   |
-help: the trait `RenderConfig` is not implemented for `Popup`
-  --> tests/compile_fail/a_sliver_shows_no_popup.rs:9:1
-   |
- 9 | struct Popup {
-   | ^^^^^^^^^^^^
-   = note: add `#[derive(RenderConfig)]` to it and `#[affects(..)]` to each of its fields
-note: required by a bound in `flui_rendering::layout::Render`
-  --> src/layout/mounted.rs
-   |
-   | pub trait Render: RenderConfig + Inspect + Sized + 'static {
-   |                   ^^^^^^^^^^^^ required by this bound in `Render`
+note: erroneous constant encountered
+ --> src/layout/through.rs
+  |
+  | /         const {
+  | |             assert!(
+  | |                 T::HOOKS.popup.is_none(),
+  | |                 "a render object with a `popup` hook stands in a box tree alone: a popup's surface \
+  | |                  shows a box"
+  | |             );
+  | |         }
+  | |_________^
 
-error[E0277]: `PopupId` has no inspect value
-  --> tests/compile_fail/a_sliver_shows_no_popup.rs:8:24
+note: the above error was encountered while instantiating `fn layout::through::<impl RenderObject<SliverProtocol> for Mounted<Popup>>::hit_test_raw`
+  --> tests/compile_fail/a_sliver_shows_no_popup.rs:22:52
    |
- 8 | #[derive(RenderConfig, Inspect)]
-   |                        ^^^^^^^ no `ToValue` mapping for this field's type
- 9 | struct Popup {
-10 |     id: PopupId,
-   |         ------- required by a bound introduced by this call
-   |
-   = help: the trait `ToValue` is not implemented for `PopupId`
-   = note: mark the field `#[inspect(skip)]`, map it with `#[inspect(with = path)]`, describe it by `Debug` with `#[inspect(debug)]`, or implement `ToValue` for the type
-   = help: the following other types implement trait `ToValue`:
-             &T
-             Arc<str>
-             Axis
-             AxisDirection
-             CacheExtentStyle
-             Cow<'_, str>
-             Edges
-             ElementId
-           and $N others
-   = note: required for `PopupId` to implement `FieldValue`
-note: required by a bound in `Fields::<'s>::field`
-  --> $WORKSPACE/crates/flui-foundation/src/inspect/fields.rs
-   |
-   | impl<'s> Fields<'s> {
-...
-   |     pub fn field<'f, 'v, T: FieldValue + ?Sized>(
-   |                             ^^^^^^^^^^ required by this bound in `Fields::<'s>::field`
+22 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Popup { id }));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
