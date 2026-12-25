@@ -368,7 +368,8 @@ impl<C: Routable> Outlet<C> {
   the outer Router's navigator, above the shell, so its barrier covers the window as Flutter's
   `showDialog` covers it by default (`useRootNavigator = true`, `material/dialog.dart:1628`). It
   belongs to the entry that opened it: a Back pops it before that entry, and every Router edit
-  pops the popups above the outer navigator's top page before it moves an entry
+  pops the popups above the outer navigator's top page, and above that of each `Outlet` over the
+  innermost one, before it moves an entry
   (`dismiss_popups`), whichever level made the edit. A page under a popup is not current
   (`PageHandle::is_current` reads its shell's state too), so its `pop` and `pop_with` act only once
   the popup is gone, as ADR-0330 §3 states for one navigator.

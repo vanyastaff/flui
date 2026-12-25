@@ -1115,9 +1115,10 @@ impl<R: Routable> RouterShared<R> {
         drop(finished);
     }
 
-    /// Build the outer pages again when the bottom shell gains or loses a
-    /// page to go back to: its navigator hears nothing of an entry its run
-    /// gained, and its back button shows by it.
+    /// Build the pages that show the shells of the bottom entry again when one
+    /// of them gains or loses a page to go back to: the navigator a shell is on
+    /// hears nothing of an entry its run gained, and its back button shows by
+    /// it.
     fn refresh_first_shell(&self) {
         let Ok(stack) = self.stack.try_borrow() else {
             return;

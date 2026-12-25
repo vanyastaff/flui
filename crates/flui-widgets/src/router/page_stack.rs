@@ -42,14 +42,14 @@ impl<R: Routable> RouterShared<R> {
     fn ask_top(&self) -> Result<bool, RouterError> {
         let _editing = self.editable()?;
         self.catch_up_top();
+        if let Some(covered) = self.covering_popup() {
+            return Ok(covered.maybe_pop());
+        }
         {
             let _told = self.announce_on_exit();
             if self.take_unplaced_top().is_some() {
                 return Ok(true);
             }
-        }
-        if let Some(covered) = self.covering_popup() {
-            return Ok(covered.maybe_pop());
         }
         if self.top_placements().iter().any(NavigatorHandle::maybe_pop) {
             return Ok(true);

@@ -128,15 +128,16 @@ impl<R: Routable> RouterShared<R> {
             let top = self.top_entry();
             let held = held_within(top.as_ref(), within);
             // A value whose own code moves the stack each time its page is
-            // built starts a run of its own, inside the one the edit is made
-            // within, rather than being placed for ever.
-            let settled = given_back >= 2;
-            let below = top.as_ref().filter(|_| !settled);
+            // built is not placed for ever. Built once more, it takes the
+            // runs it was given while they hold the top; given back twice, it
+            // starts a run of its own, inside the one the edit is made
+            // within.
+            let below = top.as_ref().filter(|_| given_back < 2);
             entry.runs = self.runs_for(&entry.route, below, &held, &mut started);
             let shared = below.map_or(held.len(), |below| entry.shared_depth(below));
             // The page's code may have moved the stack, so that the value
             // continues other runs than it did.
-            let holds = || settled || self.top_key() == top.as_ref().map(|top| top.key);
+            let holds = || given_back > 0 || self.top_key() == top.as_ref().map(|top| top.key);
             if shared == 0 {
                 let page = self.level_page(None, entry.page_at(0), &entry.route);
                 if holds() {

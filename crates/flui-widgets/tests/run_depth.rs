@@ -40,6 +40,11 @@ enum AppRoute {
     Home,
     #[nest("/shop/:shop")]
     Shop { shop: u32, route: Nested<ShopRoute> },
+    #[nest("/sale/:sale")]
+    Sale {
+        sale: Hooked,
+        route: Nested<ShopRoute>,
+    },
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -109,6 +114,13 @@ fn hooked<T>(hook: impl Fn() + 'static, edit: impl FnOnce() -> T) -> T {
     let edited = edit();
     drop(HOOK.take());
     edited
+}
+
+fn sale(route: ShopRoute) -> AppRoute {
+    AppRoute::Sale {
+        sale: Hooked(6),
+        route: Nested::new(route),
+    }
 }
 
 fn deal(route: ItemRoute) -> ShopRoute {
@@ -301,6 +313,10 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
             AppRoute::Home => {
                 pages.saw("home", ctx);
                 square()
+            }
+            AppRoute::Sale { .. } => {
+                pages.saw("sale", ctx);
+                shop_page(&pages)
             }
             AppRoute::Shop { shop, .. } => {
                 pages.saw(&format!("shop {shop}"), ctx);
@@ -914,4 +930,73 @@ fn a_levels_listener_hears_the_edits_of_its_run_alone() {
     assert_eq!(shop_level.push(item(7, ItemRoute::Reviews)), Ok(()));
     app.settle();
     assert_eq!(heard.get(), 1, "an entry of the run, from the level above");
+}
+
+#[test]
+fn a_push_whose_prefix_moves_the_stack_ends_in_one_shell() {
+    type Detour = fn(&RouterHandle<AppRoute>) -> Result<(), RouterError>;
+    let pushes: Detour = |router| router.push(sale(ShopRoute::Front));
+    let replaces: Detour = |router| router.replace(sale(ShopRoute::Front));
+    let front = vec![AppRoute::Home, sale(ShopRoute::Front)];
+    // The detour, how many printings take it, the stack it starts on and how
+    // many entries that ends with.
+    for (name, detour, times, stack, entries) in [
+        ("opens the run", pushes, 1, vec![AppRoute::Home], Some(3)),
+        ("adds to the run at each printing", pushes, 100, front, None),
+        (
+            "starts the run again",
+            replaces,
+            1,
+            vec![AppRoute::Home],
+            Some(2),
+        ),
+    ] {
+        let mut app = App::open(stack);
+        let router = handle(&app.seen.app);
+        let (moved, taken) = (router.clone(), Rc::new(Cell::new(0)));
+        let counted = Rc::clone(&taken);
+        let pushed = hooked(
+            move || {
+                counted.set(counted.get() + 1);
+                assert!(counted.get() < 100, "the push goes round for ever");
+                if counted.get() <= times {
+                    assert_eq!(detour(&moved), Ok(()));
+                }
+            },
+            || router.push(sale(ShopRoute::Cart)),
+        );
+        assert_eq!(pushed, Ok(()), "{name}");
+        assert!(taken.get() > 0, "{name}: the prefix was printed");
+        app.settle();
+        assert_eq!(app.current(), ["cart", "sale"], "{name}");
+        let stack = router.stack();
+        assert!(
+            entries.is_none_or(|entries| stack.len() == entries),
+            "{name}"
+        );
+        let below = usize::from(stack[0] == AppRoute::Home);
+        assert_eq!(app.seen.siblings("sale"), below + 1, "{name}: one shell");
+        assert_eq!(app.seen.siblings("cart"), stack.len() - below, "{name}");
+    }
+}
+
+#[test]
+fn a_popup_over_a_shell_with_no_outlet_goes_before_its_entries() {
+    let ways: [(&str, Back); 3] = [
+        ("a system Back", App::back),
+        ("the outermost shell pops", |app| {
+            app.seen.page("shop 1").pop() == Ok(true)
+        }),
+        ("its back button", |app| app.seen.page("shop 1").maybe_pop()),
+    ];
+    for (name, back) in ways {
+        let seen = Rc::new(Seen::default());
+        seen.no_item_outlet.set(true);
+        let mut app = App::open_seen(deep(), seen);
+        let menu = menu(&mut app, "item 7");
+        assert!(back(&mut app), "{name}");
+        app.settle();
+        assert!(menu.try_take().is_some(), "{name}: the popup goes");
+        assert_eq!(handle(&app.seen.app).stack(), deep(), "{name}");
+    }
 }

@@ -110,9 +110,10 @@ pub(super) struct RunRecord {
     /// disposed, and takes the run over this way. Bounded by the `Outlet`s
     /// mounted under the run's shell: each withdraws its wait when it leaves.
     pub(super) waiting: Vec<RunWaiter>,
-    /// Whether a sync of the `Outlet`'s navigator to the run's entries began
-    /// and did not end: a page's user code panicked in it. The next push or
-    /// pop ends it first, since both take the navigator to be in step.
+    /// Whether the `Outlet`'s navigator may not show the run's entries yet: an
+    /// edit committed them and has not brought it into step, or a page's user
+    /// code panicked before it did. The next push or pop does so first, since
+    /// both take the navigator to be in step.
     pub(super) behind: bool,
     /// The scope of the shell page that was built and may yet mount no
     /// `Outlet`, until that has been looked for.
