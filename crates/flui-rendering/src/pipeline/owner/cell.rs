@@ -577,8 +577,8 @@ impl PipelineCell {
         self.with_mut(PipelineOwner::run_layout_alone)
     }
 
-    /// Reports the semantics diagnostics the last frames queued, as
-    /// `tracing` warnings.
+    /// Reports the semantics diagnostics the last frames queued to `tracing`
+    /// ([`flui_semantics::report_diagnostic`]).
     ///
     /// A frame driver calls this once the frame has returned and it holds no
     /// lock of its own: a subscriber is user code and may reach this cell or

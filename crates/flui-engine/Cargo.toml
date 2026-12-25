@@ -211,6 +211,12 @@ proc-macro2 = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 flui-testing = { path = "../flui-testing" }
 
+# The window `tests/window_present.rs` presents to, on an X server of its own: its connection is
+# libxcb's, loaded at run time, since a driver makes its surface from the raw one.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+flui-platform = { workspace = true, features = ["testing"] }
+x11rb = { workspace = true, features = ["allow-unsafe-code", "dl-libxcb"] }
+
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 # `gpu_context/bytecode_tests.rs` hears the HLSL wgpu compiles, which it logs.
 log = "0.4"
