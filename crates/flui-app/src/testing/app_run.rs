@@ -515,16 +515,18 @@ impl Connection for AppRun {
         let answers = |run: &Self| run.open.as_ref().is_some_and(Open::answers);
         let mut unpassed = Vec::new();
         // A window the application closed, or one of an application that ended, has nothing to
-        // settle and no tree to audit, and it may close while it settles.
-        if answers(self) {
-            let settled = checks.settled(self);
-            // A quit asked for meanwhile has its turn before the audit, which would meet it.
-            if let Some(open) = &self.open {
-                open.app.run.run_owner_turn();
-            }
+        // settle and no tree to audit, and it may close while either runs: what a check answered
+        // then is that the window went.
+        let runs: [fn(&EndChecks, &mut Self) -> Vec<UnpassedCheck>; 2] = [
+            |checks, run| checks.settled(run).into_iter().collect(),
+            |checks, run| checks.audited(run),
+        ];
+        for check in runs {
             if answers(self) {
-                unpassed.extend(settled);
-                unpassed.extend(checks.audited(self));
+                let unmet = check(checks, self);
+                if answers(self) {
+                    unpassed.extend(unmet);
+                }
             }
         }
         let unread = [
