@@ -3742,7 +3742,8 @@ the entries as they are then, so a deep link opens the shell and its run in one
 frame (a level below the first is not built: `docs/gaps.md`), and
 an edit made before that build moves entries alone. An `Outlet` of
 another child type or under no shell shows nothing and is reported once
-with `tracing::error!`. A second `Outlet` for a run shows nothing and waits
+with `tracing::error!`; so is a shell that mounts no `Outlet` by the end of the
+frame that first builds it, whose run stays on the stack. A second `Outlet` for a run shows nothing and waits
 in the run's record: when the `Outlet` that shows the run leaves, the run
 passes to the newest one still mounted, whose next build mounts its navigator.
 
