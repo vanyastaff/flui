@@ -30,10 +30,10 @@ use flui_platform::SubpixelOrder;
 
 use crate::{
     frame::damage::FramePlan,
-    headless::{HeadlessRenderer, RetainedCapture},
+    headless::HeadlessRenderer,
     record::cache::admission::DRAWS_TO_ADMIT,
     resources::glyph_coverage::CoverageTable,
-    tests::support::shaped_paragraph,
+    tests::{retained_capture::RetainedCapture, support::shaped_paragraph},
 };
 
 const SIZE: u32 = 96;

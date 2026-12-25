@@ -93,7 +93,7 @@ the same row do not import each other.
 | 11 | `surface` | `SurfaceFactory`, `PendingSurface`, `WindowSlot`, `SurfaceState`, `FontReset`, `SurfaceLease`, `FrameLatency`, acquire-and-present protocol, scripted acquire helpers (`testing` feature) |
 | 12 | `executor` | `RasterExecutor` (ADR-0305 §3-§8): closed commands, per-slot inboxes and settlements, inline step and raster thread, `RasterBackend`, motion-track ticks (ADR-0439) |
 | 13 | `gpu_context` | `GpuContext` (shared device, painter and blitter across every slot), the queue and the threads of the pipeline warm-up (`PipelineWarmup`, ADR-0513 §4), `SlotTable`, `OffscreenSlot`, `DeviceProbe`, kept 3D scene images per slot (ADR-0473) |
-| 14 | `headless` | `HeadlessRenderer` and retained offscreen capture |
+| 14 | `headless` | `HeadlessRenderer`: one capture at a time, read back |
 | 15 | `testing`, `tests` | The `testing` feature kit (`ScriptedSlots`, `noop_surface_factory`, `FramePainter` bench helpers) and internal GPU readback suites |
 
 `wgsl_bindgen` generates the filter shaders' uniform wrappers into `OUT_DIR` from `build.rs`;
