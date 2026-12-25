@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::common::{LaidOut, lay_out_animated, loose};
+use crate::motion_tracks::Untold;
 use flui_animation::{Linear, SpringDescription, Vsync};
 use flui_layer::Layer;
 use flui_painting::{DrawOp, styling::Color};
@@ -27,7 +28,7 @@ fn tree(registry: &Vsync, opacity: f64, side: f64, spring: bool) -> VsyncScope {
         AnimatedOpacity::new(opacity)
             .child(geometry)
             .duration(Duration::from_secs(1))
-            .curve(Linear),
+            .curve(Untold(Linear)),
     )
 }
 

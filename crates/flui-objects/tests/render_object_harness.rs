@@ -4728,6 +4728,105 @@ fn harness_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255
     }
 }
 
+/// A stated fade takes the place of the sample until it rests on it: the layer carries the track
+/// over a sample of nothing, a fade turned back patches the layer, a rest away from the sample
+/// stays drawn, and the same fade stated again after its rest draws nothing new.
+fn harness_animated_opacity_states_its_fade() {
+    use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime};
+    use flui_rendering::RenderUpdateImpact as Impact;
+    use flui_rendering::testing::RenderReads;
+    use flui_rendering::testing::inspect::opacity_alphas_at;
+
+    fn change(
+        run: &mut FrameRun,
+        of: impl Fn(&mut RenderAnimatedOpacity) -> RenderUpdateImpact,
+    ) -> RenderUpdateImpact {
+        let id = run.only::<RenderAnimatedOpacity>().expect("one").render;
+        let impact = Cell::new(RenderUpdateImpact::NONE);
+        update_render_object::<RenderAnimatedOpacity>(run.owner_mut(), id, |node| {
+            impact.set(of(node));
+            impact.get()
+        });
+        run.pump();
+        impact.get()
+    }
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let whole = Duration::from_millis(100);
+    let mid = start.saturating_add(whole / 2);
+    let fade = |from, to| -> MotionTrack {
+        CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, from, to)
+            .expect("a fade")
+            .into()
+    };
+
+    let controller = ticking_controller(100, 0.0);
+    let mut run = RenderTester::mount(
+        box_node(RenderAnimatedOpacity::new(
+            animation_from(&controller),
+            false,
+        ))
+        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let alphas =
+        |run: &FrameRun, at| opacity_alphas_at(run.layer_tree().expect("a painted frame"), at);
+    assert_eq!(run.paint().pictures(), 0, "nothing is painted at nothing");
+
+    let out = fade(1.0, 0.0);
+    assert_eq!(
+        change(&mut run, |node| node.set_track(Some(out))),
+        Impact::PAINT
+    );
+    assert_eq!(
+        run.paint().pictures(),
+        1,
+        "the child is drawn on its way out"
+    );
+    assert!((alphas(&run, mid)[0] - 0.5).abs() < 1e-6);
+    assert_eq!(alphas(&run, TrackTime::REST), [0.0]);
+    let _ = change(&mut run, |node| {
+        assert!(
+            !RenderBox::visits_child_for_semantics(node, 0, Size::ZERO),
+            "semantics read the sample, not the fade that is drawn"
+        );
+        Impact::NONE
+    });
+
+    let away = fade(0.5, 0.8);
+    assert_eq!(
+        change(&mut run, |node| node.set_track(Some(away))),
+        Impact::COMPOSITED_LAYER_UPDATE
+    );
+    assert_eq!(alphas(&run, start), [0.5]);
+    let settle = |node: &mut RenderAnimatedOpacity| node.track_settled(TrackTime::REST);
+    assert_eq!(
+        change(&mut run, settle),
+        Impact::NONE,
+        "a rest the sample does not hold stays drawn"
+    );
+
+    let _ = change(&mut run, |node| node.set_track(Some(out)));
+    assert_eq!(
+        change(&mut run, |node| node.track_settled(mid)),
+        Impact::NONE,
+        "still on its way"
+    );
+    assert_eq!(change(&mut run, settle), Impact::PAINT);
+    assert_eq!(run.paint().pictures(), 0, "gone at rest");
+    assert_eq!(
+        change(&mut run, |node| node.set_track(Some(out))),
+        Impact::NONE,
+        "the settled fade stated again"
+    );
+    assert_eq!(
+        change(&mut run, |node| node.set_track(None)),
+        Impact::NONE,
+        "the settled fade taken back"
+    );
+    assert_eq!(run.paint().pictures(), 0);
+}
+
 fn harness_animated_opacity_semantics_follow_accepted_visibility() {
     for sliver in [false, true] {
         for always_include in [false, true] {
@@ -18329,6 +18428,10 @@ fn family_semantics() {
             (
                 "custom_paint_region_barriers_follow_painter_placement_and_updates",
                 harness_custom_paint_region_barriers_follow_painter_placement_and_updates,
+            ),
+            (
+                "animated_opacity_states_its_fade",
+                harness_animated_opacity_states_its_fade,
             ),
             (
                 "animated_opacity_semantics_follow_accepted_visibility",

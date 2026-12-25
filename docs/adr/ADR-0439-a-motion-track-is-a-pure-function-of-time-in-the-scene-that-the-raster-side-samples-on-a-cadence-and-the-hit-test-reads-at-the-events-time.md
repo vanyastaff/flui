@@ -153,7 +153,8 @@ retired with it, and a patch that replaces the layer replaces the track.
 `RenderTransform::set_track` states a track from the render tree. A change of track on a layer
 that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not repainted.
 `RenderAnimatedTransform::set_track` states a `ValueTrack`, the motion of the animated value in its
-own units, which takes the animation's place until it settles.
+own units, which takes the animation's place until it settles, and `RenderAnimatedOpacity::set_track`
+the motion of an alpha in the same way (`PaintEffects::fade`).
 
 A widget states a run as a track only where the track is that run: its motion has a closed form of
 `MotionTrack`, and runs move with the frame clock now (`Vsync::runs_in_real_time`: no registry above

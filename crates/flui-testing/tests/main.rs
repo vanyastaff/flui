@@ -620,6 +620,10 @@ fn motion_gate_rules() {
                 motion_gate::a_drag_step_moves_on_its_direct_frame as fn(),
             ),
             (
+                "motion_gate::a_motion_track_is_recorded_where_it_is_shown",
+                motion_gate::a_motion_track_is_recorded_where_it_is_shown as fn(),
+            ),
+            (
                 "motion_gate::a_finding_names_the_node_where_it_was",
                 motion_gate::a_finding_names_the_node_where_it_was as fn(),
             ),

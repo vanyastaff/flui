@@ -4,13 +4,14 @@
 
 use std::any::TypeId;
 use std::sync::Arc;
+use std::time::Duration;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
-use flui_layer::Layer;
+use flui_layer::{CubicBezier, CubicBezierTrack, Layer, TrackTime};
 use flui_objects::{RenderColoredBox, RenderParagraph, RenderSliverToBoxAdapter, RenderViewport};
 use flui_painting::paint::{BlendMode, ColorFilter, Paint};
 use flui_painting::styling::Color;
@@ -712,7 +713,27 @@ impl Render for DyedPlate {
     });
 }
 
-/// A filter and an opacity are layers around a child or around what the node draws itself. Around
+/// Fades out as a motion track, over whatever it holds.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Fading {}
+
+impl Render for Fading {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.effects(|_| {
+        let run = CubicBezierTrack::try_new(
+            CubicBezier::LINEAR,
+            TrackTime::from_nanos(1),
+            Duration::from_millis(100),
+            1.0,
+            0.0,
+        );
+        let mut effects = PaintEffects::NONE;
+        effects.fade = Some(Arc::new(run.expect("a fade").into()));
+        effects
+    });
+}
+
+/// A filter, an opacity and a fade are layers around a child or around what the node draws itself. Around
 /// neither there is none: they would change the pixels up to the clip.
 #[test]
 fn an_effect_with_nothing_under_it_is_no_layer() {
@@ -733,6 +754,8 @@ fn an_effect_with_nothing_under_it_is_no_layer() {
     assert_eq!(layers(box_node(Mounted::new(Dyed {})).child(red())), 2);
     assert_eq!(layers(box_node(Mounted::new(Dyed {}))), 0);
     assert_eq!(layers(box_node(Mounted::new(DyedPlate {}))), 2);
+    assert_eq!(layers(box_node(Mounted::new(Fading {})).child(red())), 1);
+    assert_eq!(layers(box_node(Mounted::new(Fading {}))), 0);
 }
 
 /// Is hit itself in its left half, behind its child.

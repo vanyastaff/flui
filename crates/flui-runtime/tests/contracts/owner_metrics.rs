@@ -15,6 +15,16 @@ use flui_view::prelude::*;
 use flui_widgets::MotionBuilder;
 use flui_widgets::ScrollView;
 
+/// A straight run no track states, so it stays an animation of the vsync.
+#[derive(Debug)]
+struct Straight;
+
+impl flui_animation::Curve for Straight {
+    fn transform(&self, t: f64) -> f64 {
+        t
+    }
+}
+
 type ObservedMetrics = Rc<RefCell<Vec<(Size<f64>, f64)>>>;
 
 #[derive(Clone, StatelessView)]
@@ -27,9 +37,7 @@ impl StatelessView for OpacityTarget {
                 flui_painting::styling::Color::rgb(255, 0, 0),
             ))
             .duration(std::time::Duration::from_secs(1))
-            .curve(flui_animation::SharedCurve::new(
-                flui_animation::curves::LINEAR,
-            ))
+            .curve(Straight)
     }
 }
 

@@ -81,7 +81,7 @@ fn a_nodes_group_reaches_its_layer_with_its_mode_and_isolation() {
 fn a_child_drawn_in_a_dst_in_scope_is_presented_at_zero() {
     let opacity = |stage: &mut Stage| {
         let _ = stage.tree();
-        let presented = stage.owner.presented_nodes();
+        let presented = stage.owner.presented_nodes(flui_layer::TrackTime::REST);
         presented
             .iter()
             .find(|node| node.id == stage.strips[0])

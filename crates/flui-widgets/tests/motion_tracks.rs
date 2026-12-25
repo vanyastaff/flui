@@ -9,15 +9,15 @@ use std::time::Duration;
 use flui_animation::{Cubic, Curve, MotionOverride, SharedCurve, SpringDescription, curves};
 use flui_foundation::geometry::{Angle, Matrix4, Rect, Vec2};
 use flui_layer::{TrackTime, TransformTrack};
-use flui_objects::{RenderAnimatedTransform, TranslationFraction};
+use flui_objects::{RenderAnimatedOpacity, RenderAnimatedTransform, TranslationFraction};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::frame::RenderGeometry;
-use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{Tester, find};
 use flui_widgets::{
-    AnimatedRotation, AnimatedScale, AnimatedSlide, Center, ColoredBox, GestureDetector,
-    MotionBuilder, RotationPath, SizedBox, TickerMode,
+    AnimatedOpacity, AnimatedRotation, AnimatedScale, AnimatedSlide, Center, ColoredBox,
+    GestureDetector, MotionBuilder, RotationPath, Semantics, SizedBox, TickerMode,
 };
 
 /// The button's side, in logical pixels.
@@ -190,7 +190,7 @@ impl<C: Curve> Curve for Untold<C> {
     }
 }
 
-/// A box that scales, turns and slides by `amount`, each its own way, along `curve`.
+/// A box that scales, turns, slides and fades by `amount`, each its own way, along `curve`.
 fn moved_by(amount: f64, curve: &SharedCurve, duration: Duration) -> Center {
     let slid = AnimatedSlide::new(TranslationFraction::new(amount, -0.5 * amount))
         .duration(duration)
@@ -201,19 +201,27 @@ fn moved_by(amount: f64, curve: &SharedCurve, duration: Duration) -> Center {
         .duration(duration)
         .curve(curve.clone())
         .child(slid);
+    let scaled = AnimatedScale::new(1.0 + amount)
+        .duration(duration)
+        .curve(curve.clone())
+        .child(turned);
+    // Between nothing and whole for every amount and overshoot the cases below take.
     Center::new().child(
-        AnimatedScale::new(1.0 + amount)
+        AnimatedOpacity::new(0.5 + 0.1 * amount)
             .duration(duration)
             .curve(curve.clone())
-            .child(turned),
+            .child(scaled),
     )
 }
 
-/// The tracks the three transforms carry now.
+/// How many of the three transforms and the fade carry a track now.
 fn tracks(t: &mut Tester) -> usize {
-    t.frame()
+    let mut frame = t.frame();
+    let fades = frame.read_all::<RenderAnimatedOpacity, bool>(|node| node.drawn_track().is_some());
+    frame
         .read_all::<RenderAnimatedTransform, bool>(|node| node.drawn_track().is_some())
         .into_iter()
+        .chain(fades)
         .filter(|(_, tracked)| *tracked)
         .count()
 }
@@ -279,7 +287,7 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
                         // At rest on the identity no node has a layer.
                         transforms = vec![Matrix4::IDENTITY; 3];
                     }
-                    shown.push((tracks(&mut t), transforms));
+                    shown.push((tracks(&mut t), transforms, t.frame().opacities()));
                 }
                 shown
             };
@@ -288,7 +296,7 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
                 let kept = first == curve && before == after;
                 let animated = run(false, false, kept);
                 let stated = run(before, after, kept);
-                for (refresh, ((tracks, stated), (none, animated))) in
+                for (refresh, ((tracks, stated, faded), (none, animated, alphas))) in
                     stated.iter().zip(&animated).enumerate()
                 {
                     let case = format!(
@@ -302,9 +310,16 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
                         _ => None,
                     };
                     if let Some(tracked) = expected {
-                        assert_eq!(*tracks, if tracked { 3 } else { 0 }, "{case}");
+                        assert_eq!(*tracks, if tracked { 4 } else { 0 }, "{case}");
                     }
                     assert_eq!(stated.len(), animated.len(), "{case}");
+                    let ([faded], [alpha]) = (faded.as_slice(), alphas.as_slice()) else {
+                        panic!("{case}: one opacity layer each, got {faded:?} and {alphas:?}");
+                    };
+                    assert!(
+                        (faded - alpha).abs() < 1e-3,
+                        "{case}: {faded} as a track, {alpha} as an animation"
+                    );
                     for (stated, animated) in stated.iter().zip(animated) {
                         // The first twelve are of the scale and the turn, the rest pixels.
                         let near = |entry: usize| {
@@ -337,7 +352,7 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
     t.platform().set_motion(MotionOverride::Full);
     t.replace_root(muted(0.0, true));
     t.pump();
-    assert_eq!(tracks(&mut t), 3, "full motion again");
+    assert_eq!(tracks(&mut t), 4, "full motion again");
     t.settle();
 
     t.replace_root(muted(0.0, false));
@@ -351,4 +366,59 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
         .try_into()
         .unwrap_or([Matrix4::IDENTITY; 3]);
     assert!(slid.is_identity(), "nor does it land: {slid:?}");
+}
+
+/// A fade to nothing draws its child all the way there with no frame from the tree, and the child
+/// leaves the scene once the raster side reports the track at rest; a fade back in shows it again.
+/// Semantics hold what the fade ends at from its start.
+///
+/// Red-check: let `RenderAnimatedOpacity::skip_paint` go by the resting alpha alone, leave its
+/// `track_settled` out, or let its `visits_child_for_semantics` go by the track that is drawn.
+pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
+    const HALF: Duration = Duration::from_millis(150);
+    let view = |opacity: f64| {
+        AnimatedOpacity::new(opacity)
+            .duration(HALF * 2)
+            .curve(curves::LINEAR)
+            .child(
+                Semantics::new()
+                    .label("Faded")
+                    .child(ColoredBox::new(Color::RED).child(SizedBox::new(SIDE, SIDE))),
+            )
+    };
+    let announced = |t: &mut Tester| t.find_all(&find::text("Faded").all()).len();
+    let half_way = |t: &mut Tester| {
+        t.pump_for(HALF);
+        let frame = t.frame();
+        let shown = frame.opacities();
+        let [alpha] = shown.as_slice() else {
+            panic!("one opacity layer half way, got {shown:?}");
+        };
+        // The window shows a tick up to two refreshes old, a tenth of the run.
+        assert!((alpha - 0.5).abs() < 0.12, "half way at {alpha}");
+        assert_eq!(frame.draw_list().len(), 1, "the child is drawn");
+        assert_eq!(
+            frame.report().pipeline.frames_produced,
+            0,
+            "the tree makes no frame of the fade"
+        );
+    };
+    let mut t = Tester::mount(view(1.0));
+    t.settle();
+    for _ in 0..2 {
+        t.replace_root(view(0.0));
+        half_way(&mut t);
+        assert_eq!(announced(&mut t), 0, "on its way out it is not announced");
+        t.pump_for(HALF * 2);
+        assert_eq!(t.frame().draw_list().len(), 0, "gone at rest");
+        assert_eq!(tracks(&mut t), 0);
+
+        t.replace_root(view(1.0));
+        half_way(&mut t);
+        assert_eq!(announced(&mut t), 1, "on its way in it is announced");
+        t.pump_for(HALF * 2);
+        let frame = t.frame();
+        assert_eq!(frame.draw_list().len(), 1, "whole at rest");
+        assert!(frame.opacities().is_empty(), "with no layer of its own");
+    }
 }

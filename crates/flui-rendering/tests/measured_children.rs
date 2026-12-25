@@ -762,7 +762,7 @@ pub(crate) fn a_hidden_row_keeps_the_order_it_paints_its_children_in() {
         stage.owner.painted_before(b, a) && !stage.owner.painted_before(a, b),
         "strip 1 is painted first"
     );
-    let presented = stage.owner.presented_nodes();
+    let presented = stage.owner.presented_nodes(flui_layer::TrackTime::REST);
     for strip in [a, b, c, d] {
         assert!(
             presented.iter().any(|node| node.id == strip),
@@ -820,7 +820,7 @@ pub(crate) fn a_measure_follows_the_scopes_a_row_paints_in() {
         (1 + (1 + 3) + 1 + 2, (1 + 3) + 1 + 2),
         "the window, the first row and the last two are painted"
     );
-    let presented = stage.owner.presented_nodes();
+    let presented = stage.owner.presented_nodes(flui_layer::TrackTime::REST);
     let opacities = [0, 1, 2, 3, 4, 5].map(|i| {
         presented
             .iter()

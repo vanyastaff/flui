@@ -29,7 +29,7 @@ use flui_interaction::pointer::HitTestResult;
 // using `inspect::layer_structure` / `inspect::first_picture_bounds`.
 pub use flui_layer::testing::inspect::{
     clip_paths, clip_rects, clip_rrects, first_picture_bounds, first_transform_matrix, layer_kind,
-    opacity_alphas, picture_count, structure as layer_structure,
+    opacity_alphas, opacity_alphas_at, picture_count, structure as layer_structure,
     structure_with_depth as layer_structure_with_depth, transform_matrices, transform_matrices_at,
 };
 

@@ -67,6 +67,16 @@ pub fn opacity_alphas(tree: &LayerTree) -> Vec<f64> {
     })
 }
 
+/// Every `Opacity` layer's alpha as the raster side draws it at `at`, in pre-order (ADR-0439 §2).
+/// [`TrackTime::REST`] reads every track at rest.
+#[must_use]
+pub fn opacity_alphas_at(tree: &LayerTree, at: TrackTime) -> Vec<f64> {
+    collect(tree, |layer| match layer {
+        Layer::Opacity(opacity) => Some(opacity.composite_at(at).alpha()),
+        _ => None,
+    })
+}
+
 /// Every `Transform` layer's matrix, in pre-order.
 #[must_use]
 pub fn transform_matrices(tree: &LayerTree) -> Vec<Matrix4> {

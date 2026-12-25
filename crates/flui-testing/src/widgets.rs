@@ -1138,8 +1138,9 @@ impl LaidOut {
     /// Every node the last frame drew, with the geometry and opacity the window shows it at
     /// (ADR-0321 §1): what [`crate::motion::MotionRun`] samples each frame.
     pub(crate) fn presented_nodes(&self) -> Vec<flui_rendering::pipeline::PresentedNode> {
-        self.pipeline_owner
-            .with(flui_rendering::pipeline::PipelineOwner::presented_nodes)
+        let shown = self.host.ui_runtime().shown_at();
+        let at = shown.unwrap_or(flui_layer::TrackTime::REST);
+        self.pipeline_owner.with(|owner| owner.presented_nodes(at))
     }
 
     /// Virtual time since this harness mounted.
@@ -1185,8 +1186,10 @@ impl LaidOut {
 
     /// The committed opacity of a [`RenderOpacity`] node (e.g. the one a
     /// `FadeTransition` builds) or a [`RenderAnimatedOpacity`] node (the one
-    /// `AnimatedOpacity` builds). Both read the accepted normalized value
-    /// used by painting. Panics if `id` is neither.
+    /// `AnimatedOpacity` builds): the accepted normalized value of the node. While a motion
+    /// track draws the second it is the value the track rests at;
+    /// [`Frame::opacities`](crate::frame::Frame::opacities) reads what is shown. Panics if `id`
+    /// is neither.
     pub fn opacity(&self, id: RenderId) -> f64 {
         self.pipeline_owner.with(|owner| {
             let node = owner

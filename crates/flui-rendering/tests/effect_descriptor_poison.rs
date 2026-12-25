@@ -174,7 +174,7 @@ pub(crate) fn a_panicking_descriptor_under_a_repaint_fills_its_box_once() {
         "a panic while recording an ordinary repaint's own effect layers is a paint panic, \
          not a layer update's",
     );
-    let shown = owner.presented_nodes();
+    let shown = owner.presented_nodes(flui_layer::TrackTime::REST);
     let filled = shown.last().expect("the window shows the fill");
     assert_eq!(
         (filled.id, filled.opacity),

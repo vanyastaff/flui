@@ -71,9 +71,9 @@ use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, Column, Expanded, GeometryObserver, MouseRegion, RawButton, RepaintBoundary,
-    ScrollController, ScrollListener, ScrollView, SingleChildScrollView, SizedBox, SliverList,
-    Text, Texture, Viewport,
+    ColoredBox, Column, Expanded, GeometryObserver, MotionBuilder, MouseRegion, RawButton,
+    RepaintBoundary, ScrollController, ScrollListener, ScrollView, SingleChildScrollView, SizedBox,
+    SliverList, Text, Texture, Viewport,
 };
 
 #[path = "perf/gradient_text.rs"]
@@ -1678,8 +1678,19 @@ fn round_of_a_transition_stepped_by_hand() {
     }
 }
 
+/// The default easing as a curve no motion track states.
+#[derive(Debug)]
+struct Untold;
+
+impl flui_animation::Curve for Untold {
+    fn transform(&self, t: f64) -> f64 {
+        flui_animation::curves::EASE_IN_OUT.transform(t)
+    }
+}
+
 /// A panel that fades out when `shown` turns false. `AnimatedOpacity` owns an implicit motion
-/// bound to the presentation's vsync, so the host's frames run the fade.
+/// bound to the presentation's vsync, and no track states its curve, so the host's frames run the
+/// fade.
 #[derive(Clone, StatefulView)]
 struct Fade {
     shown: SharedSignal<bool>,
@@ -1701,9 +1712,12 @@ impl StatefulView for Fade {
 impl ViewState<Fade> for FadeState {
     fn build(&self, _view: &Fade, ctx: &dyn BuildContext) -> impl IntoView {
         let opacity = if self.shown.get(ctx) { 1.0 } else { 0.0 };
-        flui_widgets::AnimatedOpacity::new(opacity).child(
-            SizedBox::new(WIDTH / 2.0, ROW_HEIGHT).child(ColoredBox::new(Color::rgb(40, 80, 120))),
-        )
+        flui_widgets::AnimatedOpacity::new(opacity)
+            .curve(Untold)
+            .child(
+                SizedBox::new(WIDTH / 2.0, ROW_HEIGHT)
+                    .child(ColoredBox::new(Color::rgb(40, 80, 120))),
+            )
     }
 }
 

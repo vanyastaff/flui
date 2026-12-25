@@ -121,7 +121,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
     ];
     for (case, root, shown) in scenes {
         let (owner, registry) = laid_out_and_painted(root);
-        let presented = owner.presented_nodes();
+        let presented = owner.presented_nodes(flui_layer::TrackTime::REST);
         for label in shown {
             let id = registry.get(label).expect("labelled");
             assert!(
@@ -207,7 +207,7 @@ fn a_box_under_a_follower_maps_into_the_root_where_it_is_presented() {
     let root = registry.get("root").expect("labelled");
     let follower = registry.get("follower").expect("labelled");
     let presented = owner
-        .presented_nodes()
+        .presented_nodes(flui_layer::TrackTime::REST)
         .into_iter()
         .find(|node| node.id == follower)
         .expect("the follower's child is presented")
@@ -247,7 +247,7 @@ fn a_tracked_node_is_presented_where_its_child_is() {
             .label("slid")
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     );
-    let nodes = owner.presented_nodes();
+    let nodes = owner.presented_nodes(flui_layer::TrackTime::REST);
     let left = |label: &str| {
         let id = labels.get(label).expect("a labelled node");
         let node = nodes.iter().find(|node| node.id == id);

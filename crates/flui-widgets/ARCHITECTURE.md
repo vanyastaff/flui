@@ -802,7 +802,7 @@ the spring path of the motions that run as animations,
 `an_active_size_run_migrates_between_registries` the owner staying with the
 state.
 
-`AnimatedSlide`, `AnimatedScale` and `AnimatedRotation` own a `TrackedMotion`
+`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation` and `AnimatedOpacity` own a `TrackedMotion`
 (`src/animated/tracked_motion.rs`). Under a spring, a cubic curve or a linear one it holds the
 animation at the new target and states the whole run from the value shown, its velocity kept, as a
 motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's
@@ -814,6 +814,8 @@ motion clock at another rate) the animation runs instead. Both follow the retarg
 change keeps included, and so does a run that passes from one to the other; an animation that takes
 over from a track shows the value it starts from for one frame more, since an idle animation starts
 with the next frame.
+A child that fades out leaves semantics as the fade begins and the scene when it rests
+(`motion_tracks::a_fade_to_nothing_draws_its_child_until_the_track_rests`).
 `motion_tracks::a_curve_draws_the_same_as_a_track_and_as_an_animation` compares them refresh by
 refresh, `motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity` pins the spring
 and `motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track` the choice.

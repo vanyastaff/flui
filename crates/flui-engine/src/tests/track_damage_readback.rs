@@ -71,7 +71,7 @@ fn fill(owner: usize, writer: &mut SceneWriter<'_>, rect: Rect<f64>, color: Colo
 }
 
 /// Writes `node`: a background of bars, a turned card on a spring, a blurred one on a curve, a
-/// fade, a sheet of glass that lies over the way of the first and one that slides itself. The
+/// fade to nothing, a sheet of glass that lies over the way of the first and one that slides itself. The
 /// first card is `color`.
 fn write(content: &mut ContentBuilder, writer: &mut SceneWriter<'_>, color: Color) {
     for bar in 0..8_u32 {
@@ -109,7 +109,7 @@ fn write(content: &mut ContentBuilder, writer: &mut SceneWriter<'_>, color: Colo
     content.pop_effect();
     content.pop_effect();
 
-    let fade = OpacityLayer::tracked(curve(1.0, 0.2), Offset::ZERO);
+    let fade = OpacityLayer::tracked(curve(1.0, 0.0), Offset::ZERO);
     content.push_effect(Effect::from(fade), RenderId::new(4), 0);
     let faded = Rect::from_xywh(940.0, 940.0, 20.0, 20.0);
     content.chunk(fill(22, writer, faded, Color::WHITE));
