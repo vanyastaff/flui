@@ -44,10 +44,9 @@ impl GpuReplay {
     pub(super) fn prepare_scene3d(
         &mut self,
         scene: &Arc<Scene3d>,
-        live_surfaces: &mut [Option<IsolatedSurface>],
+        live_surfaces: &[IsolatedSurface],
         instance_surfaces: &[Option<u16>],
         viewport: SpatialViewport,
-        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<PreparedScene3d> {
         let key = SceneImageKey::of(scene, viewport, ctx.surface_format, self.output_headroom);
@@ -85,20 +84,10 @@ impl GpuReplay {
         // Step 1: Rasterize deduplicated live 2D `DisplayList` material textures.
         let mut live_textures =
             std::mem::take(&mut ctx.replay_resources.scene3d_mut().live_textures);
-        live_textures.clear();
-        for slot in live_surfaces.iter_mut() {
-            if let Some(sub) = slot.take() {
-                match self.rasterize_isolated_surface(sub, segment_pool.as_deref_mut(), ctx) {
-                    Ok(tex) => live_textures.push(Some(tex)),
-                    Err(err) => {
-                        live_textures.clear();
-                        ctx.replay_resources.scene3d_mut().live_textures = live_textures;
-                        return Err(err);
-                    }
-                }
-            } else {
-                live_textures.push(None);
-            }
+        if let Err(error) = self.rasterize_live_surfaces(live_surfaces, &mut live_textures, ctx) {
+            live_textures.clear();
+            ctx.replay_resources.scene3d_mut().live_textures = live_textures;
+            return Err(error);
         }
 
         let ReplayContext {
@@ -184,8 +173,7 @@ impl GpuReplay {
             graph.reset();
             let out_tex = graph.import_texture("Scene3d Resolved Output", true);
             let mut live_graph_ids = SmallVec::<[_; 4]>::new();
-            for lt in live_textures.iter().flatten() {
-                let _ = lt;
+            for _ in &live_textures {
                 live_graph_ids.push(graph.import_texture("Live 2D Material Surface", false));
             }
             let mut shadow_pass_id = None;
@@ -330,7 +318,6 @@ impl GpuReplay {
                         .get(idx)
                         .and_then(|&slot| slot)
                         .and_then(|s_idx| live_textures.get(usize::from(s_idx)))
-                        .and_then(Option::as_ref)
                         .map(|t| t.view().clone()),
                     None,
                     true,
@@ -789,7 +776,7 @@ impl GpuReplay {
             // The live surfaces stay out of the pool until the recording that
             // samples them is ordered in the frame (ADR-0432).
             let s3d = replay_resources.scene3d_mut();
-            s3d.held_live.extend(live_textures.drain(..).flatten());
+            s3d.held_live.extend(live_textures.drain(..));
             s3d.mat_views = mat_views;
             s3d.live_textures = live_textures;
         }

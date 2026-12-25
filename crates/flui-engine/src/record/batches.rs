@@ -75,11 +75,16 @@ mod shapes;
 mod text;
 mod vertices;
 
-/// Pool of pre-allocated `DrawSegment` arenas and `PathShadowOp` vertex/index
-/// buffers recycled across flushes and frames with zero heap allocations.
-/// Maximum number of parked `DrawSegment` arenas recycled across frames.
+/// How many segments, and how many pairs of path shadow buffers, a
+/// [`SegmentPool`] keeps between recordings.
 pub(crate) const MAX_RECYCLED_SEGMENTS: usize = 32;
 
+/// The recordings of frames that are done, whose buffers the next recording
+/// fills in place of new ones.
+///
+/// A painter takes a segment out as it records and gives a frame's items back
+/// once they are replayed ([`Self::recycle_draw_items`]). The replay between
+/// the two borrows them and knows no pool.
 pub(crate) struct SegmentPool {
     #[expect(
         clippy::vec_box,
@@ -198,8 +203,10 @@ impl SegmentPool {
         }
     }
 
-    /// Recycles every pooled segment and path-shadow buffer held by `items`
-    /// (including nested opacity layers and image filters) back into this pool.
+    /// Takes back every segment and path shadow buffer `items` hold, those of
+    /// nested layers, image filters and live surfaces included. A replay only
+    /// reads the items, so this is where a frame's recording returns, however
+    /// its replay ended.
     pub(crate) fn recycle_draw_items(
         &mut self,
         items: impl IntoIterator<Item = crate::record::command_ir::DrawItem>,
@@ -221,7 +228,13 @@ impl SegmentPool {
                     self.recycle_draw_items(op.items);
                     self.park_segment(op.input.into_boxed());
                 }
-                DrawItem::Backdrop(_) | DrawItem::Spatial(_) => {}
+                DrawItem::Spatial(op) => {
+                    for surface in op.payload.into_surfaces() {
+                        self.recycle_draw_items(surface.items);
+                        self.park_segment(surface.final_segment.into_boxed());
+                    }
+                }
+                DrawItem::Backdrop(_) => {}
             }
         }
     }

@@ -954,7 +954,6 @@ impl FramePainter {
                 self.replay.submit(
                     &mut items,
                     &partial_rects,
-                    &mut self.segment_pool,
                     self.size,
                     self.surface_format,
                     &self.device,
@@ -987,9 +986,10 @@ impl FramePainter {
                 .saturating_add(self.glyph_atlas.take_bind_group_creations()),
         );
         encoder.count_uploaded_bytes(self.resources.take_uploaded_bytes());
-        // Restore the drained `draw_order` buffer so its capacity survives
-        // across flushes and frames.
-        items.clear();
+        // What the replay read goes back to the pool for the next recording,
+        // whether the replay finished or refused the frame, and the emptied
+        // order keeps its capacity across flushes and frames.
+        self.segment_pool.recycle_draw_items(items.drain(..));
         self.draw_order = items;
         result?;
 
