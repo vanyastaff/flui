@@ -248,16 +248,16 @@ While the record is open:
 2. In the same step the commit marks every other table of the record for layout, the header included,
    if a column grew. The marks go through the `LocalRenderInvalidationHandle` each table took when it
    was attached, cloned out of the record first, with no borrow of it held.
-3. **The frame's layout fixpoint runs another pass while a layout mark is pending.** Today
-   `settle_layout_with_builders` ends when no builder and no lazy list did work, and a mark made in
-   its last pass is laid out by `PipelineCell::run_frame`, after the last build: a `LayoutBuilder` in
-   a cell would paint what it built for the old width, and content rows that grew shorter would leave
-   a gap. A pending mark turns only a pass that would have settled into a charged one; a pass that
-   advanced stays free, so every frame that converges today still converges (ADR-0308 §2). ADR-0308
-   §1 states when a fixpoint settles, and is rewritten with this change, as is the report of a frame
-   that did not settle, which names a layout builder as the one cause.
-4. It settles: a width is the largest of a finite set of cells, and a pass in which none grew marks
-   nobody.
+3. **The frame's layout fixpoint runs another pass while a node is marked for layout.** A mark left
+   for `PipelineCell::run_frame` would be laid out after the last build: a `LayoutBuilder` in a cell
+   would paint what it built for the old width, and content rows that grew shorter would leave a gap.
+   Each node gets such a pass, uncharged, once until something is built again (a new row may widen a
+   column that grew before), and a node marked again before that waits for the frame's own layout. A
+   charge would spend ten passes and log an error in every frame of a render object that marks itself
+   while it is laid out, as an `AnimatedSize` measured twice in one pass does. ADR-0308 §1 states when
+   a fixpoint settles.
+4. It settles: a width is the largest of a finite set of cells, a pass that builds nothing measures
+   each of them once, and a pass in which none grew marks nobody.
 
 `set_shared_content` with another record withdraws the table from the old one, joins the new one and
 answers `LAYOUT`. `attach` joins the record the table has, so one moved by a `GlobalKey` hears it
@@ -363,7 +363,9 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
   `a_detached_table_leaves_the_record`, `another_record_moves_the_table_to_it` and
   `a_table_of_one_row_fills_a_tight_height_only_with_a_shared_record`.
 - `flui-view`: `a_mark_made_in_the_last_pass_is_laid_out_before_the_last_build`, with a
-  `LayoutBuilder` below the marked node, and `a_mark_in_an_advancing_pass_is_not_charged`.
+  `LayoutBuilder` below the marked node, `a_chain_of_marks_is_laid_out_in_one_frame`,
+  `a_node_asked_again_after_a_build_gets_another_pass` and
+  `a_node_asked_again_gets_no_second_pass`.
 - `flui-widgets`: `columns_agree_in_the_first_frame_and_after_a_scroll`,
   `while_open_a_header_cell_that_grows_moves_every_row_in_the_same_frame`,
   `a_later_wider_row_does_not_widen_its_column`, `a_sort_or_a_filter_moves_no_column`,
@@ -470,8 +472,7 @@ SwiftUI's `LazyVStack` has this shape: a stack inside a `ScrollView`.
 The prototype is the branch `claude/project-thread-elz35p-lazy-table-wip`: the lazy page
 (`WIP_ROWS=1`), the page with content columns (`WIP_ROWS=content`), and `wip_columns_line_up`, which
 read every amount of the band at one left edge once the page settled and after two scrolls. It closes
-no record and does not change the fixpoint, so item 3 of §3 rests on the code read, and its test
-comes with it.
+no record and does not change the fixpoint, which item 3 of §3 does with a test of its own.
 
 Revisit when a two-axis viewport is on `main` and a table widget is wanted over it, or when an
 application needs exact widths for data it cannot name the widest values of.

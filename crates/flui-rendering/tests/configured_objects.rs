@@ -1231,6 +1231,29 @@ fn a_moved_node_listens_again() {
     assert!(owner.has_pending_invalidations(), "marked where it is now");
 }
 
+/// A frame driver is told of a node whose layout was asked for once, and not of one to be painted.
+#[test]
+fn a_driver_notes_a_node_marked_for_layout_once() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let node = insert_listening(&mut owner, Listening::default());
+    owner.drain_pending_dirty();
+    let handle = owner
+        .local_render_invalidation_handle(node)
+        .expect("the node is attached");
+    let pipeline = flui_rendering::pipeline::PipelineCell::new(owner);
+    let mut asked = flui_foundation::SlotSet::new();
+
+    handle.mark_needs_paint().expect("the node is attached");
+    assert!(!pipeline.note_layout_marks(&mut asked), "a paint mark");
+    handle.mark_needs_layout().expect("the node is attached");
+    assert!(
+        pipeline.note_layout_marks(&mut asked),
+        "beside a paint mark"
+    );
+    assert!(!pipeline.note_layout_marks(&mut asked), "noted before");
+    assert_eq!(asked.as_slice(), [node]);
+}
+
 /// Sources whose withdrawals panic leave no other listened to, and the node keeps none.
 #[test]
 fn a_withdrawal_that_fails_leaves_no_other_source_listened_to() {
