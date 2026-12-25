@@ -3,22 +3,14 @@
 //! A store answers when it will: a Keychain or a Keystore call takes
 //! milliseconds, a locked Secret Service waits for the user. So the calls run
 //! off the owner thread, on one thread at a time and in the order they were
-//! asked, which is what makes a read after a write read the written value on
-//! every system. The thread holds one of the runtime's off-owner places
-//! ([`crate::off_owner`]) and ends with the last request.
+//! asked ([`crate::lane`]), which is what makes a read after a write read the
+//! written value on every system.
 
-use std::collections::VecDeque;
-use std::sync::Arc;
-
-use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::capability::{ProviderContext, Resolver};
 use flui_platform::{Unsupported, UnsupportedReason};
 
 use super::{SecretBackend, SecretBytes, SecretChange, SecretError, SecretName, SecretRead};
-
-/// The most requests that wait for the store at once; one more is refused. An
-/// application holds a handful of secrets, so a longer line is a loop.
-pub(crate) const MAX_WAITING: usize = 64;
+use crate::lane::{self, Lane, Service};
 
 /// A system's store, asked one request at a time and off the owner thread.
 ///
@@ -36,7 +28,8 @@ pub(crate) trait SecretStore: Send + Sync + 'static {
     fn remove(&self, name: &SecretName) -> impl Future<Output = SecretChange> + Send;
 }
 
-enum Request {
+/// One request to the store, with where its answer goes.
+pub(crate) enum Request {
     Read(SecretName, Resolver<SecretRead>),
     Write(SecretName, SecretBytes, Resolver<SecretChange>),
     Remove(SecretName, Resolver<SecretChange>),
@@ -59,7 +52,9 @@ impl Request {
             }
         }
     }
+}
 
+impl lane::Request for Request {
     fn refuse(self) {
         let refusal = SecretError::Unsupported(Unsupported::new(UnsupportedReason::Unavailable));
         match self {
@@ -73,120 +68,40 @@ impl Request {
     }
 }
 
-#[derive(Default)]
-struct Line {
-    waiting: VecDeque<Request>,
-    /// Whether a thread serves the line: it takes what is added meanwhile.
-    served: bool,
-}
-
-/// A runtime's requests to its store, answered one after another. Kept with
-/// the runtime, so every handle of it shares the order.
-#[derive(Clone, Default)]
-pub(crate) struct Lane {
-    line: Arc<CrossThreadMutex<Line>>,
-}
-
-impl Lane {
-    /// Add `request` to the line, and have `start` give it a thread unless one
-    /// serves it already.
-    fn ask(&self, start: &dyn Fn(Service), request: Request) {
-        let mut line = self.line.lock();
-        if line.waiting.len() >= MAX_WAITING {
-            drop(line);
-            request.refuse();
-            return;
-        }
-        line.waiting.push_back(request);
-        if std::mem::replace(&mut line.served, true) {
-            return;
-        }
-        drop(line);
-        start(Service {
-            line: Arc::clone(&self.line),
-            ended: false,
-        });
+/// Ask `store` for each request of the line, until none is left.
+pub(crate) async fn serve(mut service: Service<Request>, store: impl SecretStore) {
+    while let Some(request) = service.next() {
+        request.run(&store).await;
     }
 }
 
-/// One turn of serving a line, off the owner thread. Where it ends early (a
-/// store that panics, a thread that never starts), what waits in the line is
-/// refused and the next request starts another.
-pub(crate) struct Service {
-    line: Arc<CrossThreadMutex<Line>>,
-    /// Whether the line was found empty and given up.
-    ended: bool,
-}
-
-impl Service {
-    /// Ask `store` for each request of the line, until none is left.
-    pub(crate) async fn serve(mut self, store: impl SecretStore) {
-        while let Some(request) = self.next() {
-            request.run(&store).await;
-        }
-    }
-
-    /// The next request. `None` gives the line up in the same step, so a
-    /// request added after it starts a service of its own.
-    fn next(&mut self) -> Option<Request> {
-        let mut line = self.line.lock();
-        let next = line.waiting.pop_front();
-        self.ended = next.is_none();
-        line.served = !self.ended;
-        next
-    }
-}
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        if self.ended {
-            return;
-        }
-        let waiting = {
-            let mut line = self.line.lock();
-            line.served = false;
-            std::mem::take(&mut line.waiting)
-        };
-        waiting.into_iter().for_each(Request::refuse);
-    }
-}
-
-/// How to serve a store whose calls block: on a thread of the runtime
-/// acquiring in `ctx`, one place of its off-owner places held. `reach` makes
-/// the store there, once a service.
+/// How to serve a store whose calls block: on a thread that holds one of
+/// `places`. `reach` makes the store there, once a service.
 #[cfg(any(test, not(target_os = "linux")))]
 pub(crate) fn blocking<S: SecretStore>(
     places: crate::off_owner::OffOwner,
     reach: impl Fn() -> S + Send + Sync + 'static,
-) -> impl Fn(Service) + 'static {
-    let reach = Arc::new(reach);
-    move |service| {
-        let reach = Arc::clone(&reach);
-        // No thread takes it: the service drops unserved, which refuses the
-        // line.
-        let _ = places.spawn("flui-secrets", move || {
-            let served = std::pin::pin!(service.serve(reach()));
-            let mut now = std::task::Context::from_waker(std::task::Waker::noop());
-            assert!(
-                served.poll(&mut now).is_ready(),
-                "BUG: a store whose calls block answers at the first poll"
-            );
-        });
-    }
+) -> impl Fn(Service<Request>) + 'static {
+    lane::blocking(places, "flui-secrets", move |service| {
+        serve(service, reach())
+    })
 }
 
 /// [`SecretBackend`] over a [`SecretStore`], asked through the runtime's lane.
 pub(crate) struct LaneSecrets {
-    lane: Lane,
-    start: Box<dyn Fn(Service)>,
+    lane: Lane<Request>,
+    start: Box<dyn Fn(Service<Request>)>,
 }
 
 impl LaneSecrets {
     /// The lane of the runtime acquiring in `ctx`, each turn of it served as
     /// `start` says.
-    pub(crate) fn new(ctx: &ProviderContext<'_>, start: impl Fn(Service) + 'static) -> Self {
+    pub(crate) fn new(
+        ctx: &ProviderContext<'_>,
+        start: impl Fn(Service<Request>) + 'static,
+    ) -> Self {
         Self {
-            lane: Lane::clone(&ctx.runtime_local::<Lane>()),
+            lane: Lane::clone(&ctx.runtime_local::<Lane<Request>>()),
             start: Box::new(start),
         }
     }
@@ -219,7 +134,8 @@ mod tests {
 
     use flui_platform::capability::{Abandoned, Completion};
 
-    use super::{Lane, LaneSecrets, MAX_WAITING, SecretStore, blocking};
+    use super::{LaneSecrets, SecretStore, blocking};
+    use crate::lane::{Lane, MAX_WAITING};
     use crate::off_owner::OffOwner;
     use crate::secrets::{
         SecretBackend as _, SecretBytes, SecretChange, SecretError, SecretName, SecretRead,
@@ -317,7 +233,7 @@ mod tests {
         let (secrets, _, go) = slow();
         let broken = read(&owner, &secrets, BROKEN);
         // The thread has taken that one once the line is empty.
-        while !secrets.lane.line.lock().waiting.is_empty() {
+        while !secrets.lane.is_empty() {
             std::thread::yield_now();
         }
         let waiting: Vec<_> = (0..MAX_WAITING)

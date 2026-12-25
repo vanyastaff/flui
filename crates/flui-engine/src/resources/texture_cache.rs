@@ -62,8 +62,13 @@ use super::mipmap::{GpuMipmapGenerator, PendingMipmaps};
 use super::small_lru::SmallLru;
 use flui_foundation::IdExhausted;
 
+mod rows;
 mod tiles;
 
+use rows::{
+    alpha_uploaded, append_row, opaque_pixels, premultiply_rgba8, write_in_bands,
+    write_with_repeats,
+};
 pub(crate) use tiles::{TILE_APRON, TileGrid, TileLayout};
 
 /// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
@@ -77,7 +82,7 @@ pub(crate) const WIDE_IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba1
 const MAX_ATLAS_PAGES: usize = 4;
 
 /// The texture of an image a draw reads: the image's identity, whether its mip chain
-/// is read, whether its texels are premultiplied, whether it is kept out of the atlas,
+/// is read, whether its texels are premultiplied, whether it holds no texel past the image's,
 /// and which tile of a tiled image ([`TileGrid`]); `0` for an image of one texture. The
 /// cache keeps one entry per image, chain, alpha and place, under tile `0`, so the tiles
 /// of an image are charged and evicted together; a draw's key names its tile, so each
@@ -88,8 +93,8 @@ pub(crate) struct TextureKey {
     mipmapped: bool,
     /// Whether the upload premultiplies the texels ([`Self::drawn`]).
     premultiplied: bool,
-    /// Whether the texture is the image's own where the atlas would take it
-    /// ([`Self::standalone`]).
+    /// Whether the texture holds the image's texels and nothing past them, where a draw's
+    /// ([`Self::drawn`]) lies in the atlas or in whole cells.
     own: bool,
     tile: u32,
 }
@@ -154,22 +159,37 @@ impl TextureKey {
     /// that the sampler interpolates them. A `KTX2` image has one texture, with the levels it
     /// carries; a decoded image has a one-level texture and, once `mip_chain` asks for it, a
     /// separate one with a chain, on an atlas page of levels or of its own.
+    ///
+    /// A chained one lies in whole cells ([`whole_cells`]), as on a page of levels: each of its
+    /// first levels is then whole texels of level zero, and a crop has its own texels there.
     pub(crate) fn drawn(image: &Image, mip_chain: bool) -> Self {
         Self {
             premultiplied: image.pixels() == ImagePixels::Rgba8
                 && matches!(image.content(), ImageContent::Pixels { .. }),
+            own: false,
             ..Self::as_given(image, mip_chain)
         }
     }
 
-    /// The key of the texture a draw reads that lets the sampler tile `image`: the one of
-    /// [`Self::drawn`], outside the atlas, whose neighbours a wrapped read would take.
+    /// Whether a draw's texture with a chain has texels past `image`'s own. One texel has no
+    /// level after it.
+    fn is_padded(image: &Image) -> bool {
+        let sides = [image.width(), image.height()];
+        matches!(image.content(), ImageContent::Pixels { .. })
+            && matches!(image.range(), ImageRange::Sdr)
+            && sides != [1, 1]
+            && sides != sides.map(whole_cells)
+    }
+
+    /// The key of the texture a draw reads that lets the sampler tile `image`: the texels of
+    /// [`Self::drawn`] with none past the image's, which a wrapped read would take.
     pub(crate) fn standalone(image: &Image, mip_chain: bool) -> Self {
         let drawn = Self::drawn(image, mip_chain);
+        let is_packed = drawn.premultiplied
+            && matches!(image.range(), ImageRange::Sdr)
+            && fits_in_atlas(image.width(), image.height());
         Self {
-            own: drawn.premultiplied
-                && matches!(image.range(), ImageRange::Sdr)
-                && fits_in_atlas(image.width(), image.height()),
+            own: is_packed || (mip_chain && Self::is_padded(image)),
             ..drawn
         }
     }
@@ -179,7 +199,7 @@ impl TextureKey {
     /// fragment program and a 3D material.
     ///
     /// It is the key of [`Self::drawn`] too where nothing is premultiplied at the upload: a
-    /// `KTX2` image, an image wider than sRGB.
+    /// `KTX2` image, and an image wider than sRGB whose chain needs no texel past its own.
     pub(crate) fn as_given(image: &Image, mip_chain: bool) -> Self {
         Self {
             image: image.clone_handle(),
@@ -191,7 +211,7 @@ impl TextureKey {
                 _ => mip_chain,
             },
             premultiplied: false,
-            own: false,
+            own: mip_chain && Self::is_padded(image),
             tile: 0,
         }
     }
@@ -244,6 +264,8 @@ pub(crate) struct CachedTexture {
     /// The draw that last uploaded or drew it.
     pub last_used: DrawTick,
     pub size_bytes: u64,
+    /// Where the image lies in the texture, where that holds texels past it: an atlas page, or
+    /// the whole cells of an image with a chain.
     pub uv_rect: Option<[f32; 4]>,
     pub atlas_slot: Option<AtlasSlotRef>,
     pub mip_count: u32,
@@ -340,13 +362,13 @@ impl CachedTexture {
     }
 
     /// The texels of level zero that hold an image of `size`, from its first one on: its own,
-    /// and on an atlas page of levels the rest of its cells, which repeat its edges.
+    /// and where it lies in whole cells the rest of them, which repeat its edges.
     #[must_use]
     pub(crate) fn texels_held(&self, size: [u32; 2]) -> [u32; 2] {
-        if self.is_atlas_entry() && self.has_levels {
-            size.map(whole_cells)
-        } else {
-            size
+        match (self.is_atlas_entry(), self.uv_rect) {
+            (true, _) if self.has_levels => size.map(whole_cells),
+            (false, Some(_)) => [self.view.texture().width(), self.view.texture().height()],
+            _ => size,
         }
     }
 
@@ -731,13 +753,7 @@ impl TextureCache {
         admit_ledger(ledger, "tiled image texture bytes", planned_bytes as u64)?;
         self.cache_misses += 1;
         let generation = self.generations.next()?;
-        let alpha = if opaque_pixels(image.pixels(), bytes) {
-            TexelAlpha::Opaque
-        } else if key.premultiplied {
-            TexelAlpha::Premultiplied
-        } else {
-            TexelAlpha::Straight
-        };
+        let alpha = alpha_uploaded(image.pixels(), bytes, key.premultiplied);
         let tiles::UploadedTiles { grid, size_bytes } = TileGrid::upload(
             &self.device,
             &self.queue,
@@ -937,24 +953,19 @@ impl TextureCache {
         std::mem::take(&mut self.ktx2_work)
     }
 
-    fn validate_rgba_extent(
-        &self,
-        width: u32,
-        height: u32,
-        data_len: usize,
-    ) -> Result<usize, String> {
+    fn validate_rgba_extent(&self, width: u32, height: u32, data_len: usize) -> Result<(), String> {
         self.validate_extent(width, height, data_len, ImagePixels::Rgba8)
     }
 
-    /// The byte size of a `width` by `height` texture of `pixels`, once its extent
-    /// fits the device and `data_len` holds exactly its pixels.
+    /// Whether a `width` by `height` texture of `pixels` has an extent that
+    /// fits the device, and `data_len` holds exactly its pixels.
     fn validate_extent(
         &self,
         width: u32,
         height: u32,
         data_len: usize,
         pixels: ImagePixels,
-    ) -> Result<usize, String> {
+    ) -> Result<(), String> {
         if width == 0 || height == 0 {
             return Err(format!(
                 "invalid zero RGBA texture dimensions {width}x{height}"
@@ -975,7 +986,7 @@ impl TextureCache {
                 "Invalid RGBA data size: expected {expected_size}, got {data_len}"
             ));
         }
-        Ok(expected_size)
+        Ok(())
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -1077,7 +1088,11 @@ impl TextureCache {
                     }
                 };
                 let atlas = &self.atlas_pages[page_idx];
-                let (texels, alpha) = uploaded(ImagePixels::Rgba8, data, id.premultiplied);
+                let alpha = alpha_uploaded(ImagePixels::Rgba8, data, id.premultiplied);
+                let mut texels = Cow::Borrowed(data);
+                if alpha == TexelAlpha::Premultiplied {
+                    premultiply_rgba8(texels.to_mut());
+                }
                 atlas.upload_image(&self.queue, image_id, &texels);
                 let (atlas_w, atlas_h) = atlas.dimensions();
                 let (min_uv, max_uv) = rect.uv_coords(atlas_w, atlas_h);
@@ -1128,7 +1143,7 @@ impl TextureCache {
             image,
             mipmapped: mip_chain,
             premultiplied: premultiply,
-            own: _,
+            own,
             tile: _,
         } = key;
         let (mip_chain, premultiply) = (*mip_chain, *premultiply);
@@ -1143,18 +1158,29 @@ impl TextureCache {
                 )));
             }
         };
-        let expected_size = self
-            .validate_extent(width, height, data.len(), pixels)
+        self.validate_extent(width, height, data.len(), pixels)
             .map_err(TextureLoadError::Invalid)?;
+        // Whole cells, where the device's side has room for them.
+        let [held_width, held_height] = if mip_chain && !own && TextureKey::is_padded(image) {
+            [width, height].map(|side| match whole_cells(side) {
+                cells if cells <= self.max_side => cells,
+                _ => side,
+            })
+        } else {
+            [width, height]
+        };
+        let is_padded = [held_width, held_height] != [width, height];
+        let level_zero = held_width as usize * held_height as usize * pixels.bytes_per_pixel();
         let mip_count = if mip_chain {
+            // By the image's own sides: whole cells would add a level, and a pass, to 1023 texels.
             width.max(height).ilog2() + 1
         } else {
             1
         };
         let size_bytes = if mip_count > 1 {
-            expected_size.saturating_add(expected_size / 3)
+            level_zero.saturating_add(level_zero / 3)
         } else {
-            expected_size
+            level_zero
         };
         let total_admit = size_bytes.saturating_add(ImageRangeBinding::byte_size(image.range()));
         admit_ledger(ledger, "standalone image texture bytes", total_admit as u64)?;
@@ -1167,8 +1193,8 @@ impl TextureCache {
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some("Cached Standalone Texture"),
             size: Extent3d {
-                width,
-                height,
+                width: held_width,
+                height: held_height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: mip_count,
@@ -1180,42 +1206,54 @@ impl TextureCache {
             texture_binding_view_dimension: None,
         });
 
-        let (texels, alpha) = uploaded(pixels, data, premultiply);
-        let bytes_per_pixel =
-            u32::try_from(pixels.bytes_per_pixel()).expect("BUG: a pixel takes at most 8 bytes");
-        self.queue.write_texture(
-            TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &texels,
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_pixel * width),
-                rows_per_image: Some(height),
-            },
-            Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+        let alpha = alpha_uploaded(pixels, data, premultiply);
+        let row_bytes = width as usize * pixels.bytes_per_pixel();
+        if alpha == TexelAlpha::Premultiplied {
+            let repeats = [0, (held_width - width) as usize];
+            write_in_bands(
+                &self.queue,
+                &texture,
+                pixels.bytes_per_pixel(),
+                |row, band| {
+                    let start = band.len();
+                    let at = row.min(height - 1) as usize * row_bytes;
+                    let own = &data[at..at + row_bytes];
+                    append_row(band, own, pixels.bytes_per_pixel(), repeats);
+                    premultiply_rgba8(&mut band[start..]);
+                },
+            );
+        } else {
+            write_with_repeats(
+                &self.queue,
+                &texture,
+                pixels.bytes_per_pixel(),
+                data,
+                [width, height],
+            );
+        }
 
         if mip_count > 1 {
             self.pending_mipmaps.push(PendingMipmaps {
                 texture: texture.clone(),
+                image: [width, height],
                 levels: mip_count,
                 straight: alpha == TexelAlpha::Straight,
             });
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Ok(
+        let mut cached =
             CachedTexture::new_standalone(view, size_bytes, mip_count, mip_count > 1, generation)
-                .with_alpha(alpha),
-        )
+                .with_alpha(alpha);
+        cached.uv_rect = is_padded.then(|| {
+            [
+                0.0,
+                0.0,
+                width as f32 / held_width as f32,
+                height as f32 / held_height as f32,
+            ]
+        });
+        Ok(cached)
     }
 
     /// Uploads `ktx2`'s blocks where the device has their format, and
@@ -1647,63 +1685,6 @@ impl MemoryHolder for TextureCache {
             return Evicted::default();
         }
         self.evict(before, need)
-    }
-}
-
-/// `bytes` as an image draw's texture holds them, and the alpha they then carry: `RGBA8`
-/// texels are premultiplied where `premultiply` asks and one of them is translucent, and any
-/// others stay as they are.
-fn uploaded(pixels: ImagePixels, bytes: &[u8], premultiply: bool) -> (Cow<'_, [u8]>, TexelAlpha) {
-    if opaque_pixels(pixels, bytes) {
-        return (Cow::Borrowed(bytes), TexelAlpha::Opaque);
-    }
-    if premultiply && pixels == ImagePixels::Rgba8 {
-        let mut texels = bytes.to_vec();
-        premultiply_rgba8(&mut texels);
-        return (Cow::Owned(texels), TexelAlpha::Premultiplied);
-    }
-    (Cow::Borrowed(bytes), TexelAlpha::Straight)
-}
-
-/// Multiplies the colour of each `RGBA8` texel by its alpha, rounded to the nearest code. Two
-/// channels share a word, sixteen bits each, which no product of two bytes overflows: the
-/// compiler then takes a vector of texels at once.
-fn premultiply_rgba8(texels: &mut [u8]) {
-    const PAIR: u32 = 0x00FF_00FF;
-    for texel in texels.as_chunks_mut::<4>().0 {
-        let word = u32::from_le_bytes(*texel);
-        let alpha = word >> 24;
-        // `product / 255`, rounded, for every product of two bytes.
-        let scaled = |pair: u32| {
-            let product = pair * alpha + 0x0080_0080;
-            ((product + ((product >> 8) & PAIR)) >> 8) & PAIR
-        };
-        let red_blue = scaled(word & PAIR);
-        // 255 in the alpha's place, so that its product is the alpha itself.
-        let green_alpha = scaled((word >> 8) & 0xFF | 0x00FF_0000);
-        *texel = (red_blue | (green_alpha << 8)).to_le_bytes();
-    }
-}
-
-/// Whether every one of `bytes`' texels, stored as `pixels`, is opaque. It reads each byte
-/// once, as the upload beside it does, and stops at the first run of texels that holds a
-/// translucent one.
-fn opaque_pixels(pixels: ImagePixels, bytes: &[u8]) -> bool {
-    /// The texels folded without a branch between two looks at the result.
-    const RUN: usize = 1024;
-    match pixels {
-        ImagePixels::Rgba8 => bytes
-            .as_chunks::<4>()
-            .0
-            .chunks(RUN)
-            .all(|run| run.iter().fold(u8::MAX, |all, texel| all & texel[3]) == u8::MAX),
-        ImagePixels::Rgba16Float => bytes.as_chunks::<8>().0.chunks(RUN).all(|run| {
-            // `1.0` as an IEEE half.
-            run.iter().fold(0, |off, texel| {
-                off | (u16::from_le_bytes([texel[6], texel[7]]) ^ 0x3C00)
-            }) == 0
-        }),
-        _ => false,
     }
 }
 

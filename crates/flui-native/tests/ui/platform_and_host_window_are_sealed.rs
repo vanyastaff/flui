@@ -88,6 +88,10 @@ impl Platform for OutsidePlatform {
     fn page_origin(&self) -> Option<String> {
         None
     }
+
+    fn answers_the_desktop(&self) -> bool {
+        true
+    }
 }
 
 struct OutsideWindow;

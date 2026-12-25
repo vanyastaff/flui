@@ -1,4 +1,4 @@
-// One level of an image's mip chain: the texels of the level before it averaged two by two,
+// One level of an image's mip chain: the texels of the level before it averaged over each new one,
 // into `Rgba8Unorm`, `R8Unorm` or `Rgba16Float` (for an image wider than sRGB, ADR-0470 §3).
 //
 // `fs_plain` averages each channel by itself, which is the mean of premultiplied or opaque
@@ -9,73 +9,129 @@
 // Neither clamps: an `Rgba8Unorm` level saturates at its store, and an `Rgba16Float` one keeps
 // the extended range its source holds.
 
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-}
+// A texel of the next level is the mean of the texels it covers, each weighed by the part of it
+// that it covers: two along an even side, and along a side of `2m + 1`, whose next level has `m`,
+// the whole of one and parts of its two neighbours. `TexelWindow::halved` follows the same reach.
+//
+// A texture in whole cells repeats the image's last column and row past its end (ADR-0501 §2).
+// The repeats weigh nothing here, or a line along the edge would grow with each level. A texel
+// that covers repeats alone is again a repeat of the last one that covers a part of the image.
 
 @group(0) @binding(0)
 var source_texture: texture_2d<f32>;
 
-// Fullscreen oversized CCW triangle synthesized from `vertex_index` (0..3).
+// Linear, clamped.
+@group(0) @binding(1)
+var source_sampler: sampler;
+
+struct Level {
+    @builtin(position) position: vec4<f32>,
+    // How many texels of the source level the repeats take at the end of each side.
+    @location(0) @interpolate(flat) repeats: vec2<f32>,
+}
+
+// Fullscreen oversized CCW triangle synthesized from the low two bits of `vertex_index`. The bits
+// above are `repeats` in steps of 1/256 texel, twelve for each axis (`packed_repeats` in mipmap.rs).
 @vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> Level {
     let x = f32(vertex_index & 2u);
     let y = f32((vertex_index << 1u) & 2u);
-    var output: VertexOutput;
-    output.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
-    output.uv = vec2<f32>(x, y);
-    return output;
-}
-
-// The four texels around one point of the level before, and where it lies between them.
-struct Taps {
-    t00: vec4<f32>,
-    t10: vec4<f32>,
-    t01: vec4<f32>,
-    t11: vec4<f32>,
-    between: vec2<f32>,
-}
-
-fn taps_at(uv: vec2<f32>) -> Taps {
-    let dims = vec2<i32>(textureDimensions(source_texture, 0));
-    let last = max(dims - vec2<i32>(1), vec2<i32>(0));
-    let pos = uv * vec2<f32>(dims) - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(pos));
-    var taps: Taps;
-    taps.t00 = textureLoad(source_texture, clamp(base, vec2<i32>(0), last), 0);
-    taps.t10 = textureLoad(source_texture, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), last), 0);
-    taps.t01 = textureLoad(source_texture, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), last), 0);
-    taps.t11 = textureLoad(source_texture, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), last), 0);
-    taps.between = fract(pos);
-    return taps;
-}
-
-fn mean(taps: Taps) -> vec4<f32> {
-    return mix(
-        mix(taps.t00, taps.t10, taps.between.x),
-        mix(taps.t01, taps.t11, taps.between.x),
-        taps.between.y,
+    let repeats = vec2<u32>(vertex_index >> 2u, vertex_index >> 14u) & vec2<u32>(0xfffu);
+    return Level(
+        vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0),
+        vec2<f32>(repeats) / 256.0,
     );
 }
 
-fn premultiplied(texel: vec4<f32>) -> vec4<f32> {
-    return vec4<f32>(texel.rgb * texel.a, texel.a);
+// What texel `at` of the next level takes along one axis: the texels `first`, `first + 1` and
+// `first + 2` of the source by `shares`, whose sum is one.
+struct Reach {
+    first: i32,
+    shares: vec3<f32>,
+}
+
+fn reach(at: i32, size: i32, repeats: f32) -> Reach {
+    if (size == 1) {
+        return Reach(0, vec3<f32>(1.0, 0.0, 0.0));
+    }
+    let next = size / 2;
+    let is_even = (size & 1) == 0;
+    // Where the image ends, in texels of the source and of the next level.
+    let end = f32(size) - repeats;
+    let next_end = select(end * f32(next) / f32(size), end * 0.5, is_even);
+    let held = min(at, i32(ceil(next_end)) - 1);
+    var shares = vec3<f32>(0.5, 0.5, 0.0);
+    if (!is_even) {
+        shares = vec3<f32>(f32(next - held), f32(next), f32(held + 1)) / f32(size);
+    }
+    if (repeats > 0.0) {
+        let places = vec3<f32>(vec3<i32>(0, 1, 2) + 2 * held);
+        shares = shares * clamp(vec3<f32>(end) - places, vec3<f32>(0.0), vec3<f32>(1.0));
+        shares = shares / (shares.x + shares.y + shares.z);
+    }
+    return Reach(2 * held, shares);
+}
+
+fn texel(at: vec2<i32>, straight: bool) -> vec4<f32> {
+    let read = textureLoad(source_texture, at, 0);
+    if (straight) {
+        return vec4<f32>(read.rgb * read.a, read.a);
+    }
+    return read;
+}
+
+fn row_mean(at: vec2<i32>, across: vec3<f32>, straight: bool) -> vec4<f32> {
+    var sum = texel(at, straight) * across.x;
+    if (across.y > 0.0) {
+        sum = sum + texel(at + vec2<i32>(1, 0), straight) * across.y;
+    }
+    if (across.z > 0.0) {
+        sum = sum + texel(at + vec2<i32>(2, 0), straight) * across.z;
+    }
+    return sum;
+}
+
+// Whether the texel at `at` is the mean of four whole texels of the image: any but those of an
+// odd side, and those partly or wholly past the image.
+fn takes_four_alike(at: vec2<i32>, size: vec2<i32>, repeats: vec2<f32>) -> bool {
+    let is_even = all((size & vec2<i32>(1)) == vec2<i32>(0));
+    return is_even && all(vec2<f32>(2 * at + vec2<i32>(2)) <= vec2<f32>(size) - repeats);
+}
+
+fn mean(level: Level, straight: bool) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(source_texture, 0));
+    let at = vec2<i32>(level.position.xy);
+    if (takes_four_alike(at, size, level.repeats)) {
+        if (!straight) {
+            // One read between the four.
+            let between = vec2<f32>(2 * at + vec2<i32>(1)) / vec2<f32>(size);
+            return textureSampleLevel(source_texture, source_sampler, between, 0.0);
+        }
+        let first = 2 * at;
+        return (texel(first, true) + texel(first + vec2<i32>(1, 0), true)
+            + texel(first + vec2<i32>(0, 1), true) + texel(first + vec2<i32>(1, 1), true)) * 0.25;
+    }
+    let across = reach(at.x, size.x, level.repeats.x);
+    let down = reach(at.y, size.y, level.repeats.y);
+    let first = vec2<i32>(across.first, down.first);
+    var sum = row_mean(first, across.shares, straight) * down.shares.x;
+    if (down.shares.y > 0.0) {
+        sum = sum + row_mean(first + vec2<i32>(0, 1), across.shares, straight) * down.shares.y;
+    }
+    if (down.shares.z > 0.0) {
+        sum = sum + row_mean(first + vec2<i32>(0, 2), across.shares, straight) * down.shares.z;
+    }
+    return sum;
 }
 
 @fragment
-fn fs_plain(input: VertexOutput) -> @location(0) vec4<f32> {
-    return mean(taps_at(input.uv));
+fn fs_plain(level: Level) -> @location(0) vec4<f32> {
+    return mean(level, false);
 }
 
 @fragment
-fn fs_straight(input: VertexOutput) -> @location(0) vec4<f32> {
-    var taps = taps_at(input.uv);
-    taps.t00 = premultiplied(taps.t00);
-    taps.t10 = premultiplied(taps.t10);
-    taps.t01 = premultiplied(taps.t01);
-    taps.t11 = premultiplied(taps.t11);
-    let sum = mean(taps);
+fn fs_straight(level: Level) -> @location(0) vec4<f32> {
+    let sum = mean(level, true);
     let rgb = select(vec3<f32>(0.0), sum.rgb / sum.a, sum.a > 0.0);
     return vec4<f32>(rgb, sum.a);
 }

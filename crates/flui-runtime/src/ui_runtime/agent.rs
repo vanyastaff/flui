@@ -1428,12 +1428,13 @@ fn ways_of(
     Some([(way(on), range.ahead), (way(opposite(on)), range.behind)])
 }
 
-/// The ways on screen that the scrollables around `element` have left to go at `at`, the nearest first.
+/// The ways the scrollables around `element` have left to go at `at`, the nearest first, each with the pixels
+/// it has left.
 pub(super) fn ways_around(
     state: &PresentationState,
     element: ElementId,
     at: LogicalPoint,
-) -> Vec<Direction> {
+) -> Vec<(Way, f64)> {
     state.pipeline().with(|pipeline| {
         let own = pipeline
             .semantics_owner()
@@ -1446,8 +1447,26 @@ pub(super) fn ways_around(
             .filter_map(|around| ways_of(pipeline, owner, around, at))
             .flatten()
             .filter(|&(_, left)| left >= 1.0)
-            .map(|(way, _)| way.direction)
             .collect()
+    })
+}
+
+/// The scrollable a wheel turned at `at` towards `direction` moves: the nearest that `read` met there with
+/// room that way.
+pub(super) fn turned_at(
+    state: &PresentationState,
+    read: &ActionabilityRead,
+    at: LogicalPoint,
+    direction: Direction,
+) -> Option<RenderId> {
+    state.pipeline().with(|pipeline| {
+        let owner = pipeline.semantics_owner()?;
+        read.met.iter().copied().find(|&met| {
+            ways_of(pipeline, owner, met, at).is_some_and(|ways| {
+                ways.iter()
+                    .any(|&(way, left)| way.direction == direction && left >= 1.0)
+            })
+        })
     })
 }
 

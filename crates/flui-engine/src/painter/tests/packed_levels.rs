@@ -246,11 +246,15 @@ fn area_means(texel: impl Fn(u32, u32) -> [u8; 4], of: u32, side: u32) -> Vec<f6
         .collect()
 }
 
-/// A whole image of an odd side comes at least 15 % nearer to the mean of the texels under each
-/// pixel from a page of levels than from a chain of its own, whose levels stretch the odd texel over
-/// the whole side. Half floats take the chain.
+/// An image of an odd side shown smaller is near the mean of the texels under each pixel, from a
+/// page and from a texture of its own, which half floats take: the levels of either lie on whole
+/// texels of level zero, and two of them are interpolated. What each level holds is pinned by
+/// `a_generated_level_is_the_area_mean_of_the_one_before`.
+///
+/// Red-check: leave the last texel of an odd side out of `shares` in `mipmap_downsample.wgsl` and
+/// answer `false` in `TextureKey::is_padded`, and an image comes out 30 codes off.
 #[test]
-fn an_odd_image_is_shown_nearer_than_through_a_chain_of_its_own() {
+fn an_odd_image_shows_the_mean_of_its_texels() {
     let opaque = |x: u32, y: u32| {
         let [red, ..] = picture(x, y);
         [red, red, red, 255]
@@ -281,8 +285,8 @@ fn an_odd_image_is_shown_nearer_than_through_a_chain_of_its_own() {
                 (squares / f64::from(side * side)).sqrt()
             });
             assert!(
-                page <= own * 0.85,
-                "{of} at {side}: {page:.2} codes off, {own:.2} its own"
+                own <= 20.0 && page <= 20.0,
+                "{of} at {side}: {page:.2} codes off from a page, {own:.2} from its own"
             );
         }
     }
@@ -389,4 +393,130 @@ fn a_kind_of_page_stays_full_while_the_other_is_repacked() {
     let cache = painter.resources.texture_cache_mut();
     assert!(cache.repack_atlas(), "the plain pages are still full");
     assert!(!cache.textures_contains_test(&TextureKey::drawn(&icon, false)));
+}
+
+/// A sprite of a sheet shows its last column and its last row at a half, a quarter and an eighth of
+/// its size, and nothing of the sprites beside it, whatever the sheet's sides: the sheet lies in
+/// whole cells, so each level of the sprite is whole texels.
+///
+/// Red-check: answer `false` in `TextureKey::is_padded`, and the last column is gone.
+#[test]
+fn a_sprite_of_a_sheet_of_any_side_keeps_its_borders() {
+    const SPRITE: std::ops::Range<u32> = 32..48;
+    let mut stage = Stage::new(SIZE);
+    for side in [257, 511, 1000] {
+        let texel = |x: u32, y: u32| {
+            if !SPRITE.contains(&x) || !SPRITE.contains(&y) {
+                [255, 0, 0, 255]
+            } else if x + 1 == SPRITE.end || y + 1 == SPRITE.end {
+                [0, 255, 0, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        };
+        let bytes: Vec<u8> = (0..side * side)
+            .flat_map(|at| texel(at % side, at / side))
+            .collect();
+        for sheet in [
+            image(side, texel),
+            crate::tests::support::half_float_image(side, side, &bytes),
+        ] {
+            for shown in [8_u32, 4, 2] {
+                let pixels = stage
+                    .frame(|painter| {
+                        let src = Rect::from_xywh(32.0, 32.0, 16.0, 16.0);
+                        let dst = Rect::from_xywh(0.0, 0.0, f64::from(shown), f64::from(shown));
+                        draw(painter, &sheet, src, dst, FilterQuality::Medium);
+                    })
+                    .expect("the frame renders")
+                    .pixels;
+                let at = |x: u32, y: u32| {
+                    let at = (y * SIZE.0 + x) as usize * 4;
+                    [pixels[at], pixels[at + 1]]
+                };
+                // The border is one texel of the `16 / shown` a pixel covers.
+                let border = 255.0 * f64::from(shown) / 16.0;
+                for along in 0..shown - 1 {
+                    for (x, y) in [(shown - 1, along), (along, shown - 1)] {
+                        let [red, green] = at(x, y);
+                        assert!(
+                            red == 0 && (f64::from(green) - border).abs() <= 2.0,
+                            "{side} at {shown}, pixel {x}, {y}: red {red}, green {green}"
+                        );
+                    }
+                    assert_eq!(at(along, 0), [0, 0], "{side} at {shown}, inside");
+                }
+            }
+        }
+    }
+}
+
+/// A white line along the last column and the last row of an image keeps its light when the image
+/// is shown smaller, from a page and from a texture of its own: the columns past it, which fill
+/// its cells, repeat it and add none. The last texel of a level may be a part of one that the
+/// sampler takes for a whole one, so at some scales the line is dimmer, as the last case is.
+///
+/// Red-check: give `PendingMipmaps` the texture's sides for the image's in `upload_standalone`, or
+/// answer `None` in `PackedLevels::edge_shares`, and the line is up to eight times as bright.
+#[test]
+fn a_line_along_the_edge_of_an_image_keeps_its_light() {
+    let mut stage = Stage::new(SIZE);
+    for (side, shown, least) in [
+        (1080, 48, 0.5),
+        (1025, 32, 0.5),
+        (1033, 64, 0.5),
+        (1030, 100, 0.5),
+        (249, 16, 0.5),
+        (47, 6, 0.5),
+        (1161, 116, 0.2),
+    ] {
+        let lined = image(side, |x, y| {
+            let grey = if x.max(y) + 1 == side { 255 } else { 0 };
+            [grey, grey, grey, 255]
+        });
+        let pixels = stage
+            .frame(|painter| {
+                let dst = Rect::from_xywh(0.0, 0.0, f64::from(shown), f64::from(shown));
+                draw(painter, &lined, whole(&lined), dst, FilterQuality::Medium);
+            })
+            .expect("the frame renders")
+            .pixels;
+        let texels = f64::from(side) / f64::from(shown);
+        let middle = shown / 2;
+        for (x, y) in [(shown - 1, middle), (middle, shown - 1)] {
+            let light = f64::from(pixels[((y * SIZE.0 + x) * 4) as usize]);
+            let line = 255.0 / texels;
+            assert!(
+                light >= line * least && light <= line * 1.5,
+                "{side} at {shown}, pixel {x}, {y}: {light}, a line of one texel is {line:.1}"
+            );
+        }
+    }
+}
+
+/// The last column and row of an image that lies in whole cells run to its edge when it is drawn
+/// larger: what is read past them repeats them, whether the upload wrote the image in one piece
+/// or premultiplied it by bands.
+///
+/// Red-check: leave the column or the row out of `write_with_repeats`, or the repeats out of the
+/// bands, and the edge fades to nothing.
+#[test]
+fn an_enlarged_image_keeps_its_colour_to_the_edge() {
+    let mut stage = Stage::new(SIZE);
+    for alpha in [255, 128] {
+        let image = image(300, |_, _| [200, 200, 200, alpha]);
+        let pixels = stage
+            .frame(|painter| {
+                let src = Rect::from_xywh(290.0, 290.0, 10.0, 10.0);
+                let dst = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+                draw(painter, &image, src, dst, FilterQuality::Medium);
+            })
+            .expect("the frame renders")
+            .pixels;
+        let at = |x: u32, y: u32| pixels[((y * SIZE.0 + x) * 4) as usize];
+        assert!(at(50, 50) > 0);
+        for (x, y) in [(99, 50), (50, 99), (99, 99)] {
+            assert_eq!(at(x, y), at(50, 50), "alpha {alpha}, pixel {x}, {y}");
+        }
+    }
 }

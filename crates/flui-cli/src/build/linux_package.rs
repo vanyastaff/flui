@@ -451,6 +451,23 @@ impl Plan {
         Ok(made)
     }
 
+    /// What has the session bus start the application when something calls it
+    /// by its name, as the desktop does for a press on a notification of an
+    /// application that ended: for one that keeps one instance and so answers
+    /// there, which is one that declares a URL scheme or a file type unless it
+    /// asked for several, and nothing then calls it by its name.
+    fn bus_service(&self) -> Option<String> {
+        let declared = &self.declarations;
+        let answers =
+            declared.url_schemes().next().is_some() || declared.file_types().next().is_some();
+        answers.then(|| {
+            format!(
+                "[D-BUS Service]\nName={}\nExec=/app/bin/{}\n",
+                self.bundle.identifier, self.executable,
+            )
+        })
+    }
+
     /// The build directory `flatpak-builder` would leave
     /// (<https://docs.flatpak.org/en/latest/flatpak-command-reference.html>),
     /// exported to a repository of its own and bundled from there.
@@ -463,6 +480,11 @@ impl Plan {
     ) -> BuildResult<PathBuf> {
         self.lay_out(built, &root.join("files"))?;
         let id = &self.bundle.identifier;
+        if let Some(service) = self.bus_service() {
+            let services = root.join("files/share/dbus-1/services");
+            std::fs::create_dir_all(&services)?;
+            std::fs::write(services.join(format!("{id}.service")), service)?;
+        }
         std::fs::write(root.join("metadata"), metadata(id, &self.architecture))?;
         let mut run = |args: Vec<OsString>| tool(FLATPAK, &args);
         run(build_finish(&self.executable, &self.permissions, root))?;
@@ -602,6 +624,32 @@ mod tests {
 
     fn network() -> Vec<FlatpakPermission> {
         vec![FlatpakPermission::try_from("--share=network".to_owned()).expect("a permission")]
+    }
+
+    /// The session bus starts an application that answers there, and no other:
+    /// a call to one that does not would wait in vain.
+    #[test]
+    fn the_session_bus_starts_an_application_that_opens_something() {
+        let output = tempfile::tempdir().expect("temp dir");
+        for (table, starts) in [
+            ("url-schemes = [\"notes\"]\n", true),
+            ("associated-domains = [\"notes.example.com\"]\n", false),
+            ("", false),
+        ] {
+            let mut unused = no_tool;
+            let plan = Plan::try_new(
+                request(&[Format::AppImage], output.path(), &mut unused),
+                notes(),
+                Declarations::of_table("notes", &format!("schema = 3\n{table}")),
+                Vec::new(),
+            )
+            .expect("a plan");
+            assert_eq!(
+                plan.bus_service().as_deref(),
+                starts.then_some("[D-BUS Service]\nName=com.example.notes\nExec=/app/bin/notes\n"),
+                "{table}"
+            );
+        }
     }
 
     /// The files under `root`, relative to it, a link with what it names.
@@ -782,6 +830,7 @@ mod tests {
             "files/bin/flui_assets/images/logo.svg".to_owned(),
             "files/bin/notes".to_owned(),
             "files/share/applications/com.example.notes.desktop".to_owned(),
+            "files/share/dbus-1/services/com.example.notes.service".to_owned(),
         ];
         expected.extend(icons("files"));
         expected.push("files/share/mime/packages/com.example.notes.xml".to_owned());

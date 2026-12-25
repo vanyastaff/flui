@@ -28,6 +28,10 @@ impl Launch for Idle {
     fn launch_value(&self, _: LaunchKey) -> Option<String> {
         None
     }
+
+    fn answers_the_desktop(&self) -> bool {
+        true
+    }
 }
 
 struct WithoutStorage;

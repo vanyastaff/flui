@@ -100,6 +100,15 @@ pub(crate) enum Call {
     Register {
         app_id: String,
     },
+    /// `Notification.AddNotification`, with what it shows.
+    Notify {
+        id: String,
+        shown: Vec<(String, String)>,
+    },
+    /// `Notification.RemoveNotification`.
+    Withdraw {
+        id: String,
+    },
     /// `Background.RequestBackground`.
     Background {
         parent: String,
@@ -447,6 +456,29 @@ impl Registry {
     }
 }
 
+struct Notification(Arc<Script>);
+
+#[zbus::interface(name = "org.freedesktop.portal.Notification")]
+impl Notification {
+    #[zbus(property, name = "version")]
+    fn version(&self) -> u32 {
+        self.0.version("Notification", 2)
+    }
+
+    fn add_notification(&self, id: String, notification: Results) {
+        let mut shown: Vec<_> = notification
+            .iter()
+            .map(|(key, value)| (key.clone(), format!("{:?}", **value)))
+            .collect();
+        shown.sort();
+        self.0.record(Call::Notify { id, shown });
+    }
+
+    fn remove_notification(&self, id: String) {
+        self.0.record(Call::Withdraw { id });
+    }
+}
+
 struct Background(Arc<Script>);
 
 #[zbus::interface(name = "org.freedesktop.portal.Background")]
@@ -608,6 +640,7 @@ impl StandIn {
                 .serve_at(path, FileChooser(Arc::clone(script)))
                 .serve_at(path, Registry(Arc::clone(script)))
                 .serve_at(path, Background(Arc::clone(script)))
+                .serve_at(path, Notification(Arc::clone(script)))
                 .serve_at(path, GlobalShortcuts(Arc::clone(script)))
                 .build(),
         )

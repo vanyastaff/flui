@@ -26,10 +26,11 @@
 //!
 //! An element that shows under something that lies over the scrollable (a pinned header, a
 //! floating bar) cannot be tapped. So one more step brings it to the scrollable's middle along an
-//! axis where nothing lies over that place, turning the wheel there, and the act answers with the
+//! axis where nothing lies over that place. The wheel is turned there, or beside it where another
+//! scroll view in the scrollable would take it there, and the act answers with the
 //! element wherever that step left it: at an end of the content it may not have moved. An element
 //! nothing lies over takes no such step, nor does one whose place in the middle is covered too (by
-//! a dialog over the window): the wheel would turn there what lies over it.
+//! a dialog over the window): it would come out under that.
 //!
 //! The act's deadline wakes the owner whether or not the window draws, and the pass at it is the
 //! last: a step not played yet is withdrawn and one under way has turned the wheel already, the
@@ -166,6 +167,7 @@ impl Ways {
 }
 
 /// A turn of the wheel: where, which way and how far.
+#[derive(Clone, Copy)]
 struct Turn {
     at: LogicalPoint,
     direction: Direction,
@@ -220,14 +222,43 @@ fn read_at(
     agent::actionability(ctx.state, ctx.window, &params, ctx.caught)
 }
 
-/// Whether a wheel turned at `point` reaches `scrollable`: nothing lies over it there.
-fn reaches(
+/// Beside the middle, the places along a turn's axis where its wheel may be turned, as fractions of the
+/// scrollable's length.
+const BESIDE: [f64; 2] = [0.25, 0.75];
+
+/// `turn` at the first place where a wheel reaches `scrollable` and moves what `way` names, or anything where
+/// nothing says what scrolls: the middle, which the element comes to, or a place of [`BESIDE`]. `None` where
+/// there is none, and where something lies over the middle: the element would come out under that.
+fn turned_where_it_moves(
     ctx: &mut AttemptContext<'_>,
     scrollable: ElementRef,
-    point: LogicalPoint,
-) -> Result<bool, AgentError> {
-    let read = read_at(ctx, scrollable, point)?;
-    Ok(!agent::is_covered(ctx.state, scrollable.element, &read))
+    way: Way,
+    turn: Turn,
+    bounds: LogicalRect,
+) -> Result<Option<Turn>, AgentError> {
+    let beside = BESIDE.map(|part| {
+        let mut at = turn.at;
+        if agent::is_sideways(turn.direction) {
+            at.x = bounds.x + bounds.width * part;
+        } else {
+            at.y = bounds.y + bounds.height * part;
+        }
+        at
+    });
+    for (place, at) in [turn.at].into_iter().chain(beside).enumerate() {
+        let read = read_at(ctx, scrollable, at)?;
+        if agent::is_covered(ctx.state, scrollable.element, &read) {
+            if place == 0 {
+                return Ok(None);
+            }
+            continue;
+        }
+        let moved = agent::turned_at(ctx.state, &read, at, turn.direction);
+        if way.scrollable.is_none() || way.scrollable == moved {
+            return Ok(Some(Turn { at, ..turn }));
+        }
+    }
+    Ok(None)
 }
 
 impl ScrollSearch {
@@ -370,9 +401,10 @@ impl ScrollSearch {
         }))
     }
 
-    /// The step that brings the element `shown` out from under what lies over it: to the middle of
-    /// `bounds`, along the first way something around it has left to go (of the axis the call names, if
-    /// any) where nothing lies over that place. `None` where there is none.
+    /// The step that brings the element `shown` out from under what lies over it: to the middle of `bounds`,
+    /// along a way something around it has left to go (of the axis the call names, if any), at a place where
+    /// that one takes the wheel. The way with room for the most of the step comes first, of two alike the
+    /// nearest. `None` where there is none.
     fn uncovering(
         &self,
         ctx: &mut AttemptContext<'_>,
@@ -384,17 +416,30 @@ impl ScrollSearch {
         let mut ways = agent::ways_around(ctx.state, shown.element.element, shown.middle);
         if ways.is_empty() {
             // Nothing says that it scrolls: the way that brought it out is one.
-            let turn = going.map(|going| to_the_middle(going, shown.middle, bounds));
-            ways.extend(turn.map(|turn| turn.direction));
+            ways.extend(going.map(|going| {
+                let way = Way {
+                    scrollable: None,
+                    direction: to_the_middle(going, shown.middle, bounds).direction,
+                };
+                (way, f64::INFINITY)
+            }));
         }
-        for way in ways {
-            let is_across = |named| agent::is_sideways(named) != agent::is_sideways(way);
-            let turn = to_the_middle(way, shown.middle, bounds);
-            if turn.direction == way
-                && turn.extent >= 1.0
-                && !self.named.is_some_and(is_across)
-                && reaches(ctx, scrollable, turn.at)?
-            {
+        let mut turns: Vec<(Way, Turn, f64)> = ways
+            .into_iter()
+            .filter(|(way, _)| {
+                self.named.is_none_or(|named| {
+                    agent::is_sideways(named) == agent::is_sideways(way.direction)
+                })
+            })
+            .map(|(way, left)| {
+                let turn = to_the_middle(way.direction, shown.middle, bounds);
+                (way, turn, (left / turn.extent).min(1.0))
+            })
+            .filter(|(way, turn, _)| turn.direction == way.direction && turn.extent >= 1.0)
+            .collect();
+        turns.sort_by(|(.., one), (.., other)| other.total_cmp(one));
+        for (way, turn, _) in turns {
+            if let Some(turn) = turned_where_it_moves(ctx, scrollable, way, turn, bounds)? {
                 return Ok(Some(turn));
             }
         }

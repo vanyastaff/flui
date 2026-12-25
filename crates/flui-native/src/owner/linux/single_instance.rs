@@ -388,14 +388,19 @@ mod bus {
                     token: token(&platform_data),
                 }
             }
-            // An action of the application's: FLUI declares none, so the
-            // call only brings its window forward.
+            // A pressed notification opens the link it names; any other
+            // action only brings the application forward.
             "ActivateAction" => {
-                let (_action, _parameter, platform_data) = body
+                let (action, parameter, platform_data) = body
                     .deserialize::<(String, Vec<OwnedValue>, DBusDict<String, OwnedValue>)>()
                     .map_err(invalid)?;
+                let link = parameter
+                    .first()
+                    .filter(|_| action == flui_platform::OPEN_LINK_ACTION)
+                    .and_then(|link| <&str>::try_from(link).ok())
+                    .filter(|link| link.len() <= Forwarded::MAX_URI_LEN);
                 Forwarded {
-                    uris: Vec::new(),
+                    uris: link.map(str::to_owned).into_iter().collect(),
                     token: token(&platform_data),
                 }
             }
@@ -1142,6 +1147,76 @@ mod bus_tests {
                 Err("org.freedesktop.DBus.Error.InvalidArgs".to_owned()),
             ]
         );
+    }
+
+    /// A pressed notification asks for the action that opens a link, with the
+    /// link and the desktop's activation token; another action, or a link past
+    /// the bound, only brings the application forward.
+    #[test]
+    fn a_pressed_notification_opens_its_link() {
+        let Some(bus) = PrivateBus::start() else {
+            eprintln!("skipped: no dbus-daemon");
+            return;
+        };
+        let executor = NativeExecutor::own();
+        let address = bus.address.as_str();
+        let Claim::First(first) =
+            claim(&executor, Some(address), NAME, launch(&[], None)).expect("the bus answers")
+        else {
+            panic!("the first launch owns the name");
+        };
+        let path = super::object_path(NAME);
+        let long = format!("notes:///{}", "a".repeat(super::Forwarded::MAX_URI_LEN));
+        let presses = [
+            (
+                flui_platform::OPEN_LINK_ACTION,
+                vec!["notes:///7"],
+                &["notes:///7"][..],
+            ),
+            (flui_platform::OPEN_LINK_ACTION, vec![], &[]),
+            (flui_platform::OPEN_LINK_ACTION, vec![long.as_str()], &[]),
+            ("other", vec!["notes:///7"], &[]),
+        ];
+        let press = || {
+            executor.handle().block_on(async {
+                let desktop = zbus::connection::Builder::address(address)
+                    .build()
+                    .await
+                    .expect("a caller connects");
+                for (action, targets, _) in &presses {
+                    let targets: Vec<_> = targets
+                        .iter()
+                        .map(|link| zbus::Variant::from(*link))
+                        .collect();
+                    let token = [("activation-token", zbus::Variant::from("wl-7"))];
+                    let platform_data: std::collections::BTreeMap<_, _> =
+                        token.into_iter().collect();
+                    desktop
+                        .call_method(
+                            Some(NAME),
+                            path.as_str(),
+                            Some("org.freedesktop.Application"),
+                            "ActivateAction",
+                            &(*action, targets, platform_data),
+                        )
+                        .await
+                        .expect("answered");
+                }
+            });
+        };
+        let taken = std::thread::scope(|scope| {
+            let pressing = scope.spawn(press);
+            let mut taken = Vec::new();
+            while !pressing.is_finished() {
+                taken.extend(delivered(&first));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            pressing.join().expect("every press is answered");
+            taken.extend(delivered(&first));
+            taken
+        });
+        let expected = presses.map(|(_, _, opened)| launch(opened, Some("wl-7")));
+        assert_eq!(taken, expected);
     }
 
     /// An application whose entry runs inside the runtime it lends the host

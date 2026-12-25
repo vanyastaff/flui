@@ -300,6 +300,7 @@ fn upload_map(
     };
     let pending = (mip_count > 1).then(|| PendingMipmaps {
         texture: texture.clone(),
+        image: [pixels.width(), pixels.height()],
         levels: mip_count,
         straight: false,
     });

@@ -111,7 +111,8 @@ The tests of late, oversized and missing answers run against a scripted browser 
 
 ### Confirmation
 
-- `chrome_browser::the_web_input_scenario_runs_in_headless_chrome` over the pipes, by hand on Linux and on Windows, with a web build of the scenario app.
+- `chrome_browser::the_web_input_scenario_runs_in_headless_chrome` over the pipes, every night on Linux, on the page `flui build web`
+  makes of `examples/scenario_page.rs`; the rest of `chrome_browser::*` there, on Windows and on macOS.
 - Each rule of Chrome the lane rests on is held by a real Chrome too: contacts lifted one at a time, a cluster of each length, a double click, a
   key repeated, and the release after each.
 - A real Chrome started by the driver, and the system's table of listening sockets with none that its processes own.

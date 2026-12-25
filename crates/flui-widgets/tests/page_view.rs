@@ -11,6 +11,7 @@
 //! `a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too` read and send
 //! a node's custom actions.
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use flui_animation::{SharedCurve, Vsync, curves};
@@ -311,7 +312,7 @@ fn a_page_view_turns_pages_with_the_scroll_keys() {
         settle(&mut laid);
         assert_eq!(pixels(), expected, "{code:?}");
     }
-    controller.jump_to_page(3);
+    controller.jump_to_page(3).expect("no build runs");
     laid.tick();
     assert!(
         keys.press_key(Code::Space, Key::character(" "), Modifiers::SHIFT),
@@ -323,7 +324,7 @@ fn a_page_view_turns_pages_with_the_scroll_keys() {
     // A key the pager cannot act on bubbles past it: the enclosing focus
     // traversal takes it to the pager's alternatives, and no page turns.
     let pager_focus = laid.focus_manager().primary_focus();
-    controller.jump_to_page(0);
+    controller.jump_to_page(0).expect("no build runs");
     laid.tick();
     keys.press(Code::ArrowLeft, NamedKey::ArrowLeft);
     settle(&mut laid);
@@ -465,11 +466,13 @@ fn a_refused_device_does_not_stop_a_pager_in_motion() {
     let rests_at = |view: PageView| {
         let controller = PageController::new();
         let mut t = show(view.controller(controller.clone()));
-        controller.animate_to_page(
-            1,
-            Duration::from_millis(1000),
-            SharedCurve::new(curves::LINEAR),
-        );
+        controller
+            .animate_to_page(
+                1,
+                Duration::from_millis(1000),
+                SharedCurve::new(curves::LINEAR),
+            )
+            .expect("no build runs");
         t.pump_for(Duration::from_millis(1));
         t.pump_for(Duration::from_millis(100));
         t.perform(&press());
@@ -534,14 +537,16 @@ fn the_controller_jumps_and_animates_to_a_page() {
     let mut t = show(PageView::new(pager_alternatives(), pages(4)).controller(controller.clone()));
     assert_eq!(controller.page(), Some(0.0));
 
-    controller.jump_to_page(2);
+    controller.jump_to_page(2).expect("no build runs");
     assert_eq!(controller.page(), Some(2.0));
 
-    controller.animate_to_page(
-        1,
-        Duration::from_millis(200),
-        SharedCurve::new(curves::LINEAR),
-    );
+    controller
+        .animate_to_page(
+            1,
+            Duration::from_millis(200),
+            SharedCurve::new(curves::LINEAR),
+        )
+        .expect("no build runs");
     t.pump_for(Duration::from_millis(1));
     t.pump_for(Duration::from_millis(100));
     let midway = controller.page().expect("laid out");
@@ -551,13 +556,84 @@ fn the_controller_jumps_and_animates_to_a_page() {
     t.finish();
 }
 
+/// Each turn asked for during another goes on from the page that one goes to, and an animation to a
+/// page is a turn like any.
+#[test]
+fn turns_in_a_row_each_turn_a_page() {
+    let controller = PageController::new();
+    let mut t = show(fractional_pager(5, true, &controller));
+    let turn = Duration::from_millis(200);
+    let curve = || SharedCurve::new(curves::LINEAR);
+    controller.next_page(turn, curve()).expect("no build runs");
+    controller.next_page(turn, curve()).expect("no build runs");
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(50));
+    let midway = controller.page().expect("laid out");
+    assert!(
+        midway > 0.0 && midway < 1.0,
+        "premise: on the way at {midway}"
+    );
+    controller.next_page(turn, curve()).expect("no build runs");
+    t.settle();
+    assert_eq!(controller.page(), Some(3.0));
+
+    controller
+        .animate_to_page(1, turn, curve())
+        .expect("no build runs");
+    controller
+        .previous_page(turn, curve())
+        .expect("no build runs");
+    t.settle();
+    assert_eq!(controller.page(), Some(0.0));
+    t.finish();
+}
+
+/// A window resized during a turn, or while a drag let go settles on a page, keeps the page and leaves the
+/// target an offset of the old width: the next turn goes on from the page showing.
+#[test]
+fn a_turn_after_a_resize_during_another_goes_on_from_the_page_showing() {
+    let turn = Duration::from_millis(400);
+    let curve = || SharedCurve::new(curves::LINEAR);
+    for dragged in [false, true] {
+        let controller = PageController::with_params(5, ViewportFraction::FULL);
+        let mut t = Tester::mount(fractional_pager(10, true, &controller));
+        let width = controller.position().viewport_dimension();
+        if dragged {
+            t.perform(&slow_drag(
+                PointerDevice::Touch,
+                at(0.9 * width, 150.0),
+                at(0.2 * width, 150.0),
+            ));
+        } else {
+            controller.next_page(turn, curve()).expect("no build runs");
+        }
+        t.pump_for(Duration::from_millis(1));
+        t.pump_for(Duration::from_millis(60));
+        let window = (2.0 * width) as u32;
+        t.resize(window, window, NonZeroU32::MIN);
+        let shown = controller.page().expect("laid out");
+        assert!(
+            shown > 5.0 && shown < 6.0,
+            "premise: under way with dragged {dragged}: {shown}"
+        );
+        controller.next_page(turn, curve()).expect("no build runs");
+        t.settle();
+        assert_eq!(
+            controller.page(),
+            Some(shown.round() + 1.0),
+            "dragged {dragged}"
+        );
+        t.finish();
+    }
+}
+
 #[test]
 fn assistive_technology_reads_the_page_showing() {
     let controller = PageController::new();
     let mut t = show(PageView::new(pager_alternatives(), pages(3)).controller(controller.clone()));
     t.expect(&find::text("Page 1 of 3"), exists());
 
-    controller.jump_to_page(2);
+    controller.jump_to_page(2).expect("no build runs");
     t.pump();
     t.pump();
     t.expect(&find::text("Page 3 of 3"), exists());
@@ -745,7 +821,7 @@ fn assistive_technology_is_offered_only_the_turns_the_page_can_make() {
         "the first page has nothing before it"
     );
 
-    controller.jump_to_page(1);
+    controller.jump_to_page(1).expect("no build runs");
     laid.tick();
     laid.tick();
     assert_eq!(
@@ -754,7 +830,7 @@ fn assistive_technology_is_offered_only_the_turns_the_page_can_make() {
         "a middle page turns both ways"
     );
 
-    controller.jump_to_page(2);
+    controller.jump_to_page(2).expect("no build runs");
     laid.tick();
     laid.tick();
     assert_eq!(
@@ -764,6 +840,30 @@ fn assistive_technology_is_offered_only_the_turns_the_page_can_make() {
     );
 }
 
+/// What is offered follows the page shown: a turn stopped before it moved leaves no trace of the page it went to.
+#[test]
+fn a_turn_stopped_before_it_moved_leaves_the_offer_as_it_was() {
+    let controller = PageController::new();
+    let (mut laid, _vsync) =
+        mount(PageView::new(pager_alternatives(), pages(2)).controller(controller.clone()));
+    laid.enable_semantics();
+    laid.tick();
+    controller
+        .animate_to_page(
+            1,
+            Duration::from_millis(200),
+            SharedCurve::new(curves::LINEAR),
+        )
+        .expect("no build runs");
+    laid.tick();
+    laid.tick();
+    assert_eq!(controller.page(), Some(0.0), "premise: it has not moved");
+    assert_eq!(labels(&offered_turns(&laid)), ["Next page"]);
+    controller.jump_to_page(0).expect("no build runs");
+    laid.tick();
+    laid.tick();
+    assert_eq!(labels(&offered_turns(&laid)), ["Next page"]);
+}
 #[test]
 fn a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too() {
     let controller = PageController::with_params(1, ViewportFraction::FULL);
@@ -780,7 +880,7 @@ fn a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too() {
 
     // The page moves; the platform has not been told yet, so the request
     // still names an action it was shown. The gate refuses it at delivery.
-    controller.jump_to_page(2);
+    controller.jump_to_page(2).expect("no build runs");
     let _ = request_turn(&laid, &next);
     assert_eq!(
         controller.page(),
@@ -855,7 +955,7 @@ fn a_padded_page_view_centres_its_first_and_last_page() {
     assert_eq!(page_centre(&mut t, 0), PAGE / 2.0, "the first page");
     assert_eq!(controller.page(), Some(0.0));
 
-    controller.jump_to_page(2);
+    controller.jump_to_page(2).expect("no build runs");
     t.pump();
     let extents = controller.position().extents_snapshot();
     assert_eq!(extents.max_scroll_extent, 2.0 * PAGE / 2.0, "two pages on");
@@ -879,7 +979,7 @@ fn an_unpadded_page_view_leaves_no_blank_space() {
         PAGE / 4.0,
         "the first page at the edge"
     );
-    controller.jump_to_page(2);
+    controller.jump_to_page(2).expect("no build runs");
     t.pump();
     let extents = controller.position().extents_snapshot();
     assert_eq!(
@@ -917,7 +1017,7 @@ fn an_unpadded_page_view_leaves_no_blank_space() {
                 "pages of {fraction} of the window are not padded"
             );
         }
-        controller.jump_to_page(2);
+        controller.jump_to_page(2).expect("no build runs");
         t.pump();
         assert_eq!(
             controller.position().extents_snapshot().max_scroll_extent,
@@ -947,7 +1047,9 @@ fn an_unpadded_page_view_reaches_its_last_page() {
     };
     let mut t = show(pager);
     let curve = SharedCurve::new(curves::LINEAR);
-    controller.previous_page(Duration::from_millis(100), curve.clone());
+    controller
+        .previous_page(Duration::from_millis(100), curve.clone())
+        .expect("no build runs");
     t.settle();
     assert_eq!(
         controller.page(),
@@ -955,7 +1057,7 @@ fn an_unpadded_page_view_reaches_its_last_page() {
         "a turn back from the first page stays there"
     );
 
-    controller.jump_to_page(3);
+    controller.jump_to_page(3).expect("no build runs");
     t.pump();
     assert_eq!(
         reported.borrow().last(),
@@ -993,7 +1095,9 @@ fn an_unpadded_page_view_reaches_its_last_page() {
     assert_eq!(controller.page(), Some(3.0), "on the last page");
     assert_eq!(reported.borrow().last(), Some(&3), "and no page change");
 
-    controller.previous_page(Duration::from_millis(100), curve.clone());
+    controller
+        .previous_page(Duration::from_millis(100), curve.clone())
+        .expect("no build runs");
     t.settle();
     assert_eq!(
         controller.page().map(f64::round),
@@ -1001,7 +1105,9 @@ fn an_unpadded_page_view_reaches_its_last_page() {
         "a turn back leaves it"
     );
 
-    controller.next_page(Duration::from_millis(100), curve);
+    controller
+        .next_page(Duration::from_millis(100), curve)
+        .expect("no build runs");
     t.settle();
     assert_eq!(controller.page(), Some(3.0), "a turn on reaches it again");
     t.finish();
@@ -1012,10 +1118,12 @@ fn an_unpadded_page_view_reaches_its_last_page() {
     let half = ViewportFraction::try_new(0.5).expect("a positive share");
     let controller = PageController::with_params(0, half);
     let mut t = show(fractional_pager(4, false, &controller));
-    controller.jump_to_page(3);
+    controller.jump_to_page(3).expect("no build runs");
     t.pump();
     assert_eq!(controller.page(), Some(3.0), "the end is the last page");
-    controller.previous_page(Duration::from_millis(100), SharedCurve::new(curves::LINEAR));
+    controller
+        .previous_page(Duration::from_millis(100), SharedCurve::new(curves::LINEAR))
+        .expect("no build runs");
     t.settle();
     assert_eq!(
         controller.page(),
@@ -1067,7 +1175,7 @@ fn a_page_overlapping_the_viewport_edge_is_hit_where_it_is_painted() {
     tap(&mut t, 255.0);
     assert_eq!(*presses.borrow(), [1, 0], "at page 0");
 
-    controller.jump_to_page(1);
+    controller.jump_to_page(1).expect("no build runs");
     t.pump();
     presses.borrow_mut().clear();
     // Page 1 spans 30..270; page 0 shows up to 30, page 2 from 270.
@@ -1089,7 +1197,7 @@ fn a_page_controller_forgets_the_page_count_of_a_pager_it_left() {
     let fraction = ViewportFraction::try_new(0.6).expect("a positive share");
     let controller = PageController::with_params(0, fraction);
     let mut t = show(fractional_pager(5, false, &controller));
-    controller.jump_to_page(4);
+    controller.jump_to_page(4).expect("no build runs");
     t.pump();
     assert_eq!(controller.page(), Some(4.0), "premise: pager A's last page");
 
@@ -1098,7 +1206,7 @@ fn a_page_controller_forgets_the_page_count_of_a_pager_it_left() {
         Constrain::tight(Size::new(PAGE, PAGE))
             .child(SizedBox::new(PAGE, PAGE).child(fractional_pager(4, false, &controller))),
     );
-    controller.jump_to_page(3);
+    controller.jump_to_page(3).expect("no build runs");
     t.pump();
     assert_eq!(controller.page(), Some(3.0), "pager B's last page");
 
@@ -1198,12 +1306,12 @@ fn a_page_controller_keeps_the_page_count_of_a_pager_that_takes_it_over() {
             controller: controller.clone(),
         }),
     );
-    controller.jump_to_page(4);
+    controller.jump_to_page(4).expect("no build runs");
     t.pump();
     assert_eq!(controller.page(), Some(4.0), "premise: pager A's last page");
 
     t.tap(&find::button("Move"));
-    controller.jump_to_page(3);
+    controller.jump_to_page(3).expect("no build runs");
     t.pump();
     assert_eq!(
         controller.page(),
@@ -1271,7 +1379,7 @@ fn a_page_view_given_another_controller_lends_it_its_page_count() {
             second: second.clone(),
         }),
     );
-    first.jump_to_page(4);
+    first.jump_to_page(4).expect("no build runs");
     t.pump();
     assert_eq!(
         first.page(),
@@ -1280,7 +1388,7 @@ fn a_page_view_given_another_controller_lends_it_its_page_count() {
     );
 
     t.tap(&find::button("Swap"));
-    second.jump_to_page(4);
+    second.jump_to_page(4).expect("no build runs");
     t.pump();
     let end = 5.0 * 0.6 * PAGE - PAGE;
     assert_eq!(

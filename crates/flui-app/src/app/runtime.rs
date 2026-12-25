@@ -1572,14 +1572,6 @@ impl AppRuntime {
 
     /// What the installed platform offers capability providers beyond the
     /// window, shared with every registry this host builds.
-    #[cfg_attr(
-        any(target_os = "ios", target_arch = "wasm32"),
-        expect(
-            dead_code,
-            reason = "the Android host installs its Activity and a desktop host names the \
-                      application; iOS and the web do neither yet"
-        )
-    )]
     pub(super) fn host_bridge(&self) -> flui_platform::capability::HostBridge {
         self.host_bridge.clone()
     }
