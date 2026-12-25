@@ -41,6 +41,36 @@ fn key() -> PlatformInput {
     ))
 }
 
+/// A host whose default for a key can wait is told once the handler left the key:
+/// at once, or after the running method for a key raised inside it. A key the
+/// handler takes, or one the window's close drops, has no default.
+fn a_keys_default_waits_for_its_answer() {
+    fn dispatch(delivery: &WindowDelivery, done: &Rc<Cell<u32>>) {
+        let PlatformInput::Keyboard(key) = key() else {
+            unreachable!("BUG: a key is a keyboard input");
+        };
+        let done = Rc::clone(done);
+        delivery.dispatch_key(key, Box::new(move || done.set(done.get() + 1)));
+    }
+    for takes in [false, true] {
+        let (delivery, handler) = window();
+        let left = Rc::new(Cell::new(0));
+        let (nested, seen) = (Rc::downgrade(&delivery), Rc::clone(&left));
+        handler.react_to_input(move |event| {
+            if matches!(event, PlatformInput::Ime(_)) {
+                dispatch(&nested.upgrade().expect("live delivery"), &seen);
+                assert_eq!(seen.get(), 0, "it waits for the handler");
+            }
+            let is_key = matches!(event, PlatformInput::Keyboard(_));
+            DispatchEventResult::resolved(false, takes && is_key)
+        });
+        delivery.dispatch_input(ime());
+        assert_eq!(left.get(), u32::from(!takes), "raised inside a method");
+        dispatch(&delivery, &left);
+        assert_eq!(left.get(), 2 * u32::from(!takes), "raised outside of one");
+    }
+}
+
 fn snapshot() -> HandlerCall {
     HandlerCall::Input(PlatformInput::Capabilities(InputCapabilities::UNAVAILABLE))
 }
@@ -944,6 +974,10 @@ fn window_handler_obligation_table() {
         (
             "a revision a read published is announced at the owner's turn",
             a_revision_a_read_published_is_announced_at_the_owners_turn,
+        ),
+        (
+            "a key's default waits for its answer",
+            a_keys_default_waits_for_its_answer,
         ),
         (
             "an input is answered with its own result",

@@ -1780,6 +1780,7 @@ fn uikit_edit_commands_reach_the_focused_field() {
         "no field has focus"
     );
     assert!(!client.perform_edit_command(EditCommand::Copy));
+    assert_eq!(client.focused_would(EditCommand::Copy), None);
 
     let field = Rc::new(FieldWithCommands {
         inner: InMemoryTextStore::new("abc"),
@@ -1788,6 +1789,8 @@ fn uikit_edit_commands_reach_the_focused_field() {
         on_perform: RefCell::new(None),
     });
     client.focus_store(Some(Rc::clone(&field) as Rc<dyn TextStore>));
+    assert_eq!(client.focused_would(EditCommand::Copy), Some(true));
+    assert_eq!(client.focused_would(EditCommand::Paste), Some(false));
     assert!(client.edit_command_enabled(EditCommand::Copy));
     assert!(!client.edit_command_enabled(EditCommand::Paste));
     assert!(client.perform_edit_command(EditCommand::SelectAll));

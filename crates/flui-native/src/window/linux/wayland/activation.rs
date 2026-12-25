@@ -204,8 +204,10 @@ mod tests {
         let mut tokens = Tokens::default();
         tokens.grant(token("launcher"));
         tokens.grant(token("asked"));
+        assert!(tokens.are_held(), "both wait");
         assert!(tokens.take_due(false).is_empty(), "not mapped yet");
         assert_eq!(tokens.take_due(true), [token("launcher"), token("asked")]);
+        assert!(!tokens.are_held(), "handed back");
         assert!(tokens.take_due(true).is_empty(), "each is used once");
         tokens.grant(token("later"));
         assert_eq!(tokens.take_due(true), [token("later")]);

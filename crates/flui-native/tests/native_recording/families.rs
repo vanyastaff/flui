@@ -3504,8 +3504,7 @@ fn a_live_row_past_the_line_bound_is_held_as_a_gap() {
 }
 
 /// A key the window is handed while its handler runs is queued and answered
-/// "not handled", and the platform's follow-up for it is recognized and
-/// dropped: the journal holds the key once, where the window delivered it,
+/// "not handled": the journal holds it once, where the window delivered it,
 /// so its replay delivers what the live window did.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
 fn a_key_handed_over_during_a_dispatch_is_journalled_once() {
@@ -3520,26 +3519,20 @@ fn a_key_handed_over_during_a_dispatch_is_journalled_once() {
         let (window, handler) = headless_window(&owner);
         let inside = window.clone();
         let handed = std::cell::Cell::new(false);
-        let (nested, answers) = (nested.clone(), Rc::new(RefCell::new(Vec::new())));
+        let (nested, answers) = (nested.clone(), Rc::new(RefCell::new(None)));
         let heard = Rc::clone(&answers);
         handler.react_to_input(move |_| {
             if !handed.replace(true) {
-                // The key, then the platform's follow-up for it.
-                for _ in 0..2 {
-                    let answer = inside.inject_event(PlatformInput::Keyboard(nested.clone()));
-                    heard.borrow_mut().push(answer);
-                }
+                let answer = inside.inject_event(PlatformInput::Keyboard(nested.clone()));
+                heard.replace(Some(answer));
             }
             DispatchEventResult::default()
         });
         window.inject_event(PlatformInput::Keyboard(first));
         assert_eq!(
             *answers.borrow(),
-            [
-                DispatchEventResult::DEFERRED_UNHANDLED,
-                DispatchEventResult::default()
-            ],
-            "the nested key is answered unhandled and its follow-up is recognized"
+            Some(DispatchEventResult::DEFERRED_UNHANDLED),
+            "the nested key is answered unhandled"
         );
         window_inputs(&handler)
     });

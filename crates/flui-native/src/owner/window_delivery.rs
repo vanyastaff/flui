@@ -37,9 +37,9 @@ use super::panic_boundary::contain_owner_callback;
 use super::signal::WindowWake;
 use super::wake_deadline::FrameCount;
 
-/// Keys remembered as answered "not handled" while queued; a platform sends
-/// its follow-up right after the answer, so a few suffice.
-const UNANSWERED_KEYS: usize = 8;
+/// What the platform does with a key the handler left, on the owner thread and
+/// outside every borrow of the window's.
+pub(crate) type KeyLeft = Box<dyn FnOnce()>;
 
 /// Whether a window's native retirement has started, as any thread reads it.
 ///
@@ -204,7 +204,9 @@ enum Delivery {
     /// are when this is reached: the snapshot it receives as its first input,
     /// unless an input already carried it, or a change since.
     Capabilities,
-    Input(PlatformInput),
+    /// An input, and for a key that waited in the FIFO what the platform does with
+    /// one the handler left ([`WindowDelivery::dispatch_key`]).
+    Input(PlatformInput, Option<KeyLeft>),
     Frame(FrameRequest),
     StateChanged,
     Closed,
@@ -377,9 +379,7 @@ pub struct WindowDelivery {
     /// Which kinds of device are present ([`Self::read_devices_through`]);
     /// unset for a host whose readings name no device.
     devices: OnceCell<DeviceReader>,
-    /// Keys answered "not handled" while queued behind a running method,
-    /// newest last, whose platform follow-up must not be delivered again.
-    unanswered_keys: RefCell<VecDeque<flui_platform::input::keyboard::KeyEvent>>,
+
     dispatch: RefCell<DispatchState>,
     /// Raised each time `frame_requested` produces a frame (or fails, or
     /// panics), nested requests delivered later included; a declined request,
@@ -465,7 +465,7 @@ impl WindowDelivery {
                 told: None,
             }),
             devices: OnceCell::new(),
-            unanswered_keys: RefCell::new(VecDeque::new()),
+
             dispatch: RefCell::new(DispatchState {
                 pending: VecDeque::new(),
                 dispatching: false,
@@ -823,10 +823,10 @@ impl WindowDelivery {
                     first.resume();
                 }
             }
-            Delivery::Input(event) => {
+            Delivery::Input(event, left) => {
                 // The journal holds what the handler is handed, in that
-                // order: a follow-up recognized at dispatch, and an input
-                // queued behind a close, never reach here (ADR-0445).
+                // order: an input queued behind a close never reaches here
+                // (ADR-0445).
                 #[cfg(all(debug_assertions, feature = "native-capture"))]
                 match &event {
                     PlatformInput::Keyboard(key) => self
@@ -857,6 +857,11 @@ impl WindowDelivery {
                 }
                 if let Some(first) = first {
                     first.resume();
+                }
+                if !answer.default_prevented
+                    && let Some(left) = left
+                {
+                    left();
                 }
                 return Some(answer);
             }
@@ -978,9 +983,8 @@ impl WindowDelivery {
     /// nested one is queued, never dropped, and answered at once because its
     /// result is not known until the running method returns (ADR-0207 §7): a
     /// key gets [`DispatchEventResult::DEFERRED_UNHANDLED`], so its platform
-    /// default runs now, and the platform's follow-up for it (AppKit resends
-    /// an unhandled key equivalent as `keyDown:`) is not delivered again; any
-    /// other input gets [`DispatchEventResult::DEFERRED`], which suppresses a
+    /// default runs now, unless the host waits for the answer
+    /// ([`Self::dispatch_key`]); any other input gets [`DispatchEventResult::DEFERRED`], which suppresses a
     /// default (Win32 mouse promotion) its queued delivery replaces. A
     /// [`PlatformInput::Capabilities`] is a capability change
     /// ([`Self::set_input_capabilities`]).
@@ -989,32 +993,38 @@ impl WindowDelivery {
             self.set_input_capabilities(capabilities);
             return DispatchEventResult::DEFERRED;
         }
-        let key = match &event {
-            PlatformInput::Keyboard(key) => Some(key.clone()),
-            _ => None,
-        };
-        if let Some(key) = &key {
-            let mut unanswered = self.unanswered_keys.borrow_mut();
-            if let Some(index) = unanswered.iter().position(|marker| marker == key) {
-                unanswered.remove(index);
-                return DispatchEventResult::default();
-            }
+        let is_key = matches!(event, PlatformInput::Keyboard(_));
+        match Drain::begin(&self.dispatch, Delivery::Input(event, None)) {
+            Some(drain) => self.run(drain).unwrap_or_default(),
+            // Queued behind the running method.
+            None if is_key => DispatchEventResult::DEFERRED_UNHANDLED,
+            None => DispatchEventResult::DEFERRED,
         }
-        let Some(drain) = Drain::begin(&self.dispatch, Delivery::Input(event)) else {
-            // Queued behind the running method. A key cannot wait for its
-            // answer: it is answered "not handled" so the platform default
-            // runs now, and its follow-up is recognized above.
-            let Some(key) = key else {
-                return DispatchEventResult::DEFERRED;
-            };
-            let mut unanswered = self.unanswered_keys.borrow_mut();
-            if unanswered.len() == UNANSWERED_KEYS {
-                unanswered.pop_front();
-            }
-            unanswered.push_back(key);
-            return DispatchEventResult::DEFERRED_UNHANDLED;
-        };
-        self.run(drain).unwrap_or_default()
+    }
+
+    /// Deliver `key`, and do `left` with it once the handler left it: before this
+    /// returns, or after the running method where the key waits behind one. For a
+    /// host whose default for a key can wait (AppKit's menu bar), so that no default
+    /// runs for a key the handler takes.
+    ///
+    /// `left` runs with the handler done, and is dropped with a key the closing of
+    /// the window drops.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn dispatch_key(
+        &self,
+        key: flui_platform::input::keyboard::KeyEvent,
+        left: KeyLeft,
+    ) {
+        let key = PlatformInput::Keyboard(key);
+        if self.dispatch.borrow().dispatching {
+            let queued = Drain::begin(&self.dispatch, Delivery::Input(key, Some(left)));
+            debug_assert!(
+                queued.is_none(),
+                "BUG: a method runs and the key did not wait"
+            );
+        } else if !self.dispatch_input(key).default_prevented {
+            left();
+        }
     }
 
     /// Record what the window's backend can deliver. Before the handler has

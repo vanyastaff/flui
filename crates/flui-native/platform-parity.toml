@@ -1231,8 +1231,8 @@ name = 'Menus'
 [[group.section.row]]
 id = "app-menu-bar"
 feature = 'App menu bar'
-status = { windows = "na", macos = "missing", wayland = "na", x11 = "na", ios = "missing", android = "na", web = "na", headless = "missing" }
-note = 'A macOS app without one has no Quit or Edit menu; iPadOS 26 has a menu bar; elsewhere the app draws its own'
+status = { windows = "na", macos = "partial", wayland = "na", x11 = "na", ios = "missing", android = "na", web = "na", headless = "missing" }
+note = "The macOS host installs the standard menus (the application's, File, Edit, View, Window, Help) in 14 languages, Portuguese as in Brazil and as in Portugal, and the content hears a key before them (ADR-0535); missing: an application's own menus and their keys, and a run on a Mac (`the_standard_menus_are_there_while_the_loop_runs`, `the_content_hears_a_key_before_the_menu_bar`). iPadOS 26 has a menu bar; elsewhere the app draws its own"
 
 [[group.section.row]]
 id = "native-context-menus"

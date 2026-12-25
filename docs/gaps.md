@@ -234,9 +234,9 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### No native menus
 
-> **Environments:** macOS, iPadOS; Windows · **Who it hurts:** Every macOS app · **Parity:** [Menus](platform-parity.md#menus)
+> **Environments:** macOS, iPadOS; Windows · **Who it hurts:** macOS apps with menus of their own · **Parity:** [Menus](platform-parity.md#menus)
 
-- No macOS menu bar (no Quit or Edit menu), so the shortcuts its items carry do nothing: Ctrl-Cmd-F leaves a full-screen window full screen.
+- A macOS application has the standard menus alone ([ADR-0535](adr/ADR-0535-a-macos-application-has-the-standard-menus-and-its-content-hears-a-key-before-them.md)): none of its own, no Settings entry, and iPadOS has no bar. The bar is type-checked, not yet seen on a Mac: its labels in a bundle with `[app] languages`, Cmd-V in the middle of a composition, the emoji of the Edit menu by Fn-E, a key given to an entry in System Settings.
 - No native context menus and no Dock menu, though the menu they would show is there (`flui_platform::menu`); the jump list is Windows' alone.
 
 ### Lifecycle holes

@@ -26,6 +26,7 @@ use objc2_foundation::NSProcessInfo;
 use crate::input::apple::resting::FingerPhase;
 use crate::input::apple::tablet::{PointingDeviceKind, ProximityChange, TabletState};
 use crate::input::primary_mouse_info;
+use crate::owner::apple::key_route::Chord;
 
 use crate::input::assembly::{
     ClockChoice, ContactRegistry, ContactScroll, DecodeError, GestureComponent, GestureDelta,
@@ -77,6 +78,22 @@ impl Default for MacInputState {
 }
 
 impl MacInputState {
+    /// The press and the release of `chord` now, whose key is at `code`.
+    pub(super) fn presses(&self, chord: &Chord, code: Code) -> [KeyEvent; 2] {
+        let now = NSProcessInfo::processInfo().systemUptime();
+        let time = self
+            .contacts
+            .clock()
+            .stamp(
+                ReadingTime::coarse(NativeTime::UptimeSeconds(now)),
+                ClockChoice::Coarse,
+            )
+            .unwrap_or_else(|| EventTime::from_nanos(crate::input::event_timestamp_ns()));
+        [KeyState::Down(KeyPress::First), KeyState::Up].map(|state| {
+            KeyEvent::new(state, chord.key.clone(), code, time).with_modifiers(chord.modifiers)
+        })
+    }
+
     /// What `event`, delivered to a view `view_height` points tall,
     /// carries; while its window holds the pointer `locked`, a mouse
     /// move or drag carries the mouse's motion instead.

@@ -294,56 +294,37 @@ fn a_native_event_during_a_callback_is_queued_not_dropped() {
 
 /// A key that arrives while the handler's `input` runs needs its answer now:
 /// it is answered "not handled" so the platform default runs, queued behind
-/// the running method, and delivered once — the platform's follow-up for the
-/// unhandled key (AppKit resends it as `keyDown:`) is recognized, whether it
-/// arrives still inside the method or after (ADR-0207 §7).
+/// the running method, and delivered once (ADR-0207 §7).
 fn a_reentrant_event_needing_an_answer_is_unhandled_and_delivered_once() {
-    for follow_up_inside in [true, false] {
-        let session = session(HeadlessPlatform::new());
-        let handler = RecordingWindowHandler::new();
-        let window = session.open(&handler);
-        let log = Arc::new(CrossThreadMutex::new(Vec::new()));
-        let answers = Arc::new(CrossThreadMutex::new(Vec::new()));
-        let (sink, answered) = (Arc::clone(&log), Arc::clone(&answers));
-        let reentry = Rc::downgrade(&window);
-        handler.react_to_input(move |input| {
-            let kind = seen(&input);
-            sink.lock().push(kind.clone());
-            if kind == Seen::Down
-                && let Some(window) = reentry.upgrade()
-            {
-                answered.lock().push(mock(&window).inject_event(key_at(20)));
-                if follow_up_inside {
-                    answered.lock().push(mock(&window).inject_event(key_at(20)));
-                }
-            }
-            DispatchEventResult::default()
-        });
-        mock(&window).inject_event(pen_down());
-        if !follow_up_inside {
-            answers.lock().push(mock(&window).inject_event(key_at(20)));
+    let session = session(HeadlessPlatform::new());
+    let handler = RecordingWindowHandler::new();
+    let window = session.open(&handler);
+    let log = Arc::new(CrossThreadMutex::new(Vec::new()));
+    let answer = Arc::new(CrossThreadMutex::new(None));
+    let (sink, answered) = (Arc::clone(&log), Arc::clone(&answer));
+    let reentry = Rc::downgrade(&window);
+    handler.react_to_input(move |input| {
+        let kind = seen(&input);
+        sink.lock().push(kind.clone());
+        if kind == Seen::Down
+            && let Some(window) = reentry.upgrade()
+        {
+            *answered.lock() = Some(mock(&window).inject_event(key_at(20)));
         }
-        session.turns.drive();
-        let answers = answers.lock().clone();
-        assert_eq!(
-            answers[0],
-            DispatchEventResult::DEFERRED_UNHANDLED,
-            "the reentrant key is queued and answered not handled"
-        );
-        assert!(
-            !answers[1].default_prevented && !answers[1].is_deferred(),
-            "the follow-up is answered not handled and not queued again"
-        );
-        assert_eq!(
-            *log.lock(),
-            [Seen::Down, Seen::Key],
-            "inside={follow_up_inside}: the key is delivered once, after the method"
-        );
-        // A later key with its own timestamp is a new key, not a follow-up.
-        mock(&window).inject_event(key_at(30));
-        assert_eq!(log.lock().last(), Some(&Seen::Key));
-        assert_eq!(log.lock().len(), 3);
-    }
+        DispatchEventResult::default()
+    });
+    mock(&window).inject_event(pen_down());
+    session.turns.drive();
+    assert_eq!(
+        *answer.lock(),
+        Some(DispatchEventResult::DEFERRED_UNHANDLED),
+        "the reentrant key is queued and answered not handled"
+    );
+    assert_eq!(
+        *log.lock(),
+        [Seen::Down, Seen::Key],
+        "the key is delivered once, after the method"
+    );
 }
 
 /// An `input` that keeps raising input from inside itself is delivered each

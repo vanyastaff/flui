@@ -14,7 +14,8 @@
 //! (`interpretKeyEvents:`) while a field has focus, to the input
 //! otherwise, and a key the input method declines (`doCommandBySelector:`)
 //! back to the input; a release that lands inside an open composition reaches
-//! neither. Its `updateLayer` asks the window for a frame inside a display pass
+//! neither. It hears a key equivalent before the menu bar does, and offers the
+//! bar what is left ([`KeyRoute`], ADR-0535). Its `updateLayer` asks the window for a frame inside a display pass
 //! ([`display_pass`](super::display_pass)), and it reports its hover and its
 //! appearance through the window's callbacks. Its backing layer is a
 //! `FluiMetalLayer`, which tells when its frames reached the screen: the window
@@ -36,16 +37,19 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Bounds, Point};
-use flui_platform::text::store::TextStoreHost;
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
+use flui_platform::text::store::{EditCommand, TextStoreHost};
 use flui_platform::{Brightness, PlatformInput};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
+};
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSEvent,
-    NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    NSEvent, NSEventModifierFlags, NSEventType, NSMenuItem, NSResponder, NSTextInputClient,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsPlacement,
+    NSViewLayerContentsRedrawPolicy,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSObject, NSObjectProtocol,
@@ -54,9 +58,11 @@ use objc2_foundation::{
 use objc2_quartz_core::CALayer;
 use web_time::Instant;
 
+use crate::owner::apple::key_route::{KeyEquivalent, KeyKind, KeyRoute, Press};
 use crate::owner::apple::layer_frames::{FrameRoom, LayerFrames, LayerStart};
 use crate::owner::apple::low_power::LowPowerMode;
 use crate::owner::apple::metal_layer::FluiMetalLayer;
+use crate::owner::apple::standard_menus::EditEntry;
 use crate::owner::frame_hold::FrameHold;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use crate::owner::window_delivery::WindowDelivery;
@@ -87,6 +93,10 @@ pub(crate) trait ViewInput {
     /// Whether the press `event`, which makes the view's window key, is also
     /// delivered (`acceptsFirstMouse:`); `false` only activates the window.
     fn accepts_first_mouse(&self, view: &ContentView<'_>, event: &NSEvent) -> bool;
+
+    /// Press and release the key of `entry`, chosen from the Edit menu, through the
+    /// view.
+    fn press_entry(&self, view: &ContentView<'_>, entry: EditEntry);
 
     /// The window's input regions, in its logical coordinates, at its `scale`:
     /// what a press on a title bar the application draws is answered from.
@@ -127,6 +137,10 @@ pub(crate) trait ViewText {
 
     /// The view's window became or stopped being the key window.
     fn key_window_changed(&self);
+
+    /// Whether the focused field would perform `command` now; `None` when no field has
+    /// focus.
+    fn edit_command_enabled(&self, command: EditCommand) -> Option<bool>;
 
     /// `insertText:replacementRange:`.
     fn insert_text(&self, text: String, replacement: Option<Utf16Range>);
@@ -171,10 +185,23 @@ impl ContentView<'_> {
     /// event of the view takes, so the text input's are ordered against the
     /// pointer's and the keyboard's.
     pub(crate) fn dispatch_input(&self, input: PlatformInput) {
-        if let Some(delivery) = self.context().delivery.upgrade() {
-            let _result = delivery.dispatch_input(input);
-        } else {
+        let Some(delivery) = self.context().delivery.upgrade() else {
             tracing::trace!("Input event received after window delivery were dropped");
+            return;
+        };
+        match (input, self.context().keys.press()) {
+            (PlatformInput::Keyboard(key), Some(press)) if press.given(&key) => {
+                let view = self.view.retain();
+                let left = move || {
+                    if press.left() {
+                        view.offer_late(&press);
+                    }
+                };
+                delivery.dispatch_key(key, Box::new(left));
+            }
+            (input, _) => {
+                let _result = delivery.dispatch_input(input);
+            }
         }
     }
 
@@ -243,11 +270,9 @@ pub(crate) struct ViewContext {
     low_power: Option<LowPowerMode>,
     input: Box<dyn ViewInput>,
     text: Box<dyn ViewText>,
-    /// The `keyDown:` event inside `interpretKeyEvents:`, null otherwise: what
-    /// `doCommandBySelector:`, which the input method calls during it, hands
-    /// back to the input, paired with whether marked text was active when the
-    /// press arrived.
-    pending_key_event: Cell<PendingKey>,
+    /// The keys on their way through the view: the one the input method has is what
+    /// `doCommandBySelector:`, which it calls meanwhile, hands back to the input.
+    keys: KeyRoute<KeyDown>,
     /// The appearance last reported to the window's snapshot; AppKit also
     /// re-resolves the effective appearance for changes that keep the theme,
     /// such as the accent colour.
@@ -328,8 +353,57 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             os_entry("keyDown:", (), AfterPanic::Answer(|()| ()), || {
-                self.route_key_down(event);
+                let composing = self.ivars().text.marked_range().is_some();
+                (self.ivars().keys).key_down(KeyDown(event.retain()), composing, || {
+                    self.give_key(event);
+                });
             });
+        }
+
+        /// AppKit asks before the menu bar and before `keyDown:`. After a panic the
+        /// key is the view's: the bar does not act for a key the content half heard.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            os_entry("performKeyEquivalent:", (), AfterPanic::Answer(|()| true), || {
+                self.answer_key_equivalent(event)
+            })
+        }
+
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditEntry::Undo);
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditEntry::Redo);
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditEntry::Cut);
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditEntry::Copy);
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditEntry::Paste);
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditEntry::SelectAll);
+        }
+
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            os_entry("validateMenuItem:", (), AfterPanic::Answer(|()| false), || {
+                item.action().is_none_or(|action| self.enables(action))
+            })
         }
 
         #[unsafe(method(keyUp:))]
@@ -565,6 +639,7 @@ define_class!(
                         tracing::trace!("insertText: carried no readable string; commit dropped");
                         return;
                     };
+                    self.input_method_used_key();
                     self.ivars()
                         .text
                         .insert_text(text, utf16_range(replacement_range));
@@ -586,6 +661,7 @@ define_class!(
                 (selected_range, replacement_range),
                 AfterPanic::Answer(|_| ()),
                 || {
+                    self.input_method_used_key();
                     let text = text_of(string).unwrap_or_default();
                     let selected = utf16_range(selected_range).unwrap_or_else(|| {
                         let end = Utf16Offset::new(text.encode_utf16().count());
@@ -743,27 +819,26 @@ define_class!(
         }
 
         /// A key the input method declined goes back to the input, exactly
-        /// the path `keyDown:` would have taken without a composing text
-        /// input. Outside an `interpretKeyEvents:` call (menu-key
-        /// equivalents) there is no key press to convert, so the command is
-        /// dropped rather than invented.
+        /// the path it would have taken without a composing text input, and
+        /// once, however many commands the method binds to it. Outside an
+        /// `interpretKeyEvents:` call there is no key press to convert, so the
+        /// command is dropped rather than invented.
         #[unsafe(method(doCommandBySelector:))]
         fn do_command_by_selector(&self, _command: Sel) {
             os_entry("doCommandBySelector:", (), AfterPanic::Answer(|()| ()), || {
-                let pending = self.ivars().pending_key_event.get();
-                // SAFETY: the pending event is null or the `NSEvent` AppKit
-                // keeps alive across the `interpretKeyEvents:` call whose
-                // dispatch is on this stack, the only window in which this
-                // runs with it set (`PendingKeyEvent`).
-                let Some(event) = (unsafe { pending.event.as_ref() }) else {
+                let Some(press) = self.ivars().keys.press() else {
                     tracing::trace!(
                         "doCommandBySelector: outside a pending key press; command dropped"
                     );
                     return;
                 };
+                if press.was_given() {
+                    return;
+                }
+                let event = &press.event.0;
                 if crate::input::apple::keys::ends_marked_text(
                     crate::input::apple::macos::keyboard::physical_key(event),
-                    pending.had_marked_text,
+                    press.composing,
                 ) {
                     tracing::trace!(
                         "doCommandBySelector: Enter ended a dead-key composition; key press dropped"
@@ -801,8 +876,8 @@ impl FluiContentView {
         self.ivars().input.event(&self.content(), event);
     }
 
-    /// `keyDown:` — the input method's route while a field has focus, the
-    /// input's otherwise.
+    /// Give a key press to the content: the input method while a field has
+    /// focus, the input otherwise.
     ///
     /// The gate's default is the load-bearing part: until a presentation
     /// focuses a field, every press goes straight to the input. Only while
@@ -812,24 +887,103 @@ impl FluiContentView {
     /// `insertText:` on commit); a press delivered to both routes would reach
     /// the field twice. `doCommandBySelector:` is the way back for the keys
     /// the input method declines.
-    ///
-    /// The pending event is saved and restored rather than set and cleared:
-    /// an input method can route a second `keyDown:` through the view while
-    /// this one is inside `interpretKeyEvents:` (the character palette does),
-    /// and a plain clear would leave the outer event's `doCommandBySelector:`
-    /// reading null and dropping a command that belongs to this press. It is
-    /// restored by a guard, so a panic unwinding out of `interpretKeyEvents:`
-    /// leaves no event a later `doCommandBySelector:` would read once AppKit
-    /// has let it go.
-    fn route_key_down(&self, event: &NSEvent) {
-        let context = self.ivars();
-        if !context.text.takes_key_presses() {
+    fn give_key(&self, event: &NSEvent) {
+        if self.ivars().text.takes_key_presses() {
+            self.interpretKeyEvents(&NSArray::from_slice(&[event]));
+        } else {
             self.deliver(event);
-            return;
         }
-        let had_marked_text = context.text.marked_range().is_some();
-        let _restore = PendingKeyEvent::hold(&context.pending_key_event, event, had_marked_text);
-        self.interpretKeyEvents(&NSArray::from_slice(&[event]));
+    }
+
+    /// The input method changed the text for the key it has, if it has one.
+    fn input_method_used_key(&self) {
+        if let Some(press) = self.ivars().keys.press() {
+            press.used();
+        }
+    }
+
+    /// `performKeyEquivalent:`: the content of the key window hears the key first,
+    /// then the menu bar.
+    fn answer_key_equivalent(&self, event: &NSEvent) -> bool {
+        if event.r#type() != NSEventType::KeyDown || !self.has_the_keys() {
+            // SAFETY: `NSView`'s own method, with the event it was asked with.
+            return unsafe { msg_send![super(self), performKeyEquivalent: event] };
+        }
+        let current = NSApplication::sharedApplication(self.mtm())
+            .currentEvent()
+            .map(KeyDown);
+        let kind = KeyKind::of(
+            event
+                .modifierFlags()
+                .contains(NSEventModifierFlags::Function),
+            &event
+                .charactersIgnoringModifiers()
+                .map_or_default(|text| text.to_string()),
+        );
+        let composing = self.ivars().text.marked_range().is_some();
+        self.ivars().keys.key_equivalent(
+            KeyEquivalent {
+                event: KeyDown(event.retain()),
+                kind,
+                repeats: event.isARepeat(),
+                composing,
+            },
+            current.as_ref(),
+            || self.give_key(event),
+            // A handler that closed its window or gave the keyboard to another says that
+            // it left the key: Close would close the other one too.
+            |event| !self.has_the_keys() || self.offer_to_menu_bar(event),
+        )
+    }
+
+    /// Whether the keyboard is this view's: it is the first responder of the key
+    /// window. AppKit asks other views and the main window as well.
+    fn has_the_keys(&self) -> bool {
+        self.window().is_some_and(|window| {
+            window.isKeyWindow()
+                && window.firstResponder().is_some_and(|first| {
+                    std::ptr::addr_eq(Retained::as_ptr(&first), std::ptr::from_ref(self))
+                })
+        })
+    }
+
+    /// Whether an entry of the menu bar took the key.
+    fn offer_to_menu_bar(&self, event: &KeyDown) -> bool {
+        NSApplication::sharedApplication(self.mtm())
+            .mainMenu()
+            .is_some_and(|bar| bar.performKeyEquivalent(&event.0))
+    }
+
+    /// Offer the menu bar a key the handler left after the question about it was
+    /// answered. Another window may be the key one by now, which Close would close.
+    fn offer_late(&self, press: &Press<KeyDown>) {
+        if self.has_the_keys() {
+            self.ivars()
+                .keys
+                .offer_late(press, |event| self.offer_to_menu_bar(event));
+        }
+    }
+
+    /// An entry of the Edit menu was chosen: its key is pressed. Not for the main
+    /// window behind a key panel, which AppKit asks next.
+    fn edit(&self, entry: EditEntry) {
+        os_entry(entry.selector(), (), AfterPanic::Answer(|()| ()), || {
+            if self.has_the_keys() && self.ivars().keys.may_press(&entry.chord()) {
+                self.ivars().input.press_entry(&self.content(), entry);
+            }
+        });
+    }
+
+    /// Whether the entry of a menu that sends `action` to this view is enabled.
+    fn enables(&self, action: Sel) -> bool {
+        let Some(entry) = action.name().to_str().ok().and_then(EditEntry::of) else {
+            return true;
+        };
+        self.has_the_keys()
+            && entry
+                .command()
+                .and_then(|command| self.ivars().text.edit_command_enabled(command))
+                .unwrap_or(true)
     }
 
     /// Dispatch a hover status change through the window's callbacks.
@@ -875,43 +1029,14 @@ impl FluiContentView {
     }
 }
 
-/// A `keyDown:` event in flight through `interpretKeyEvents:` and whether
-/// marked text was active when it arrived.
-#[derive(Clone, Copy)]
-struct PendingKey {
-    event: *const NSEvent,
-    had_marked_text: bool,
-}
+/// A key's `NSEvent`, equal to itself alone: two keys AppKit makes can have one
+/// timestamp.
+#[derive(Clone, Debug)]
+struct KeyDown(Retained<NSEvent>);
 
-impl PendingKey {
-    const EMPTY: Self = Self {
-        event: std::ptr::null(),
-        had_marked_text: false,
-    };
-}
-
-/// The `keyDown:` event `interpretKeyEvents:` is dispatching, until it
-/// returns or unwinds: the event before it is put back on drop.
-struct PendingKeyEvent<'a> {
-    slot: &'a Cell<PendingKey>,
-    previous: PendingKey,
-}
-
-impl<'a> PendingKeyEvent<'a> {
-    fn hold(slot: &'a Cell<PendingKey>, event: &NSEvent, had_marked_text: bool) -> Self {
-        Self {
-            previous: slot.replace(PendingKey {
-                event: std::ptr::from_ref(event),
-                had_marked_text,
-            }),
-            slot,
-        }
-    }
-}
-
-impl Drop for PendingKeyEvent<'_> {
-    fn drop(&mut self) {
-        self.slot.set(self.previous);
+impl PartialEq for KeyDown {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(Retained::as_ptr(&self.0), Retained::as_ptr(&other.0))
     }
 }
 
@@ -940,7 +1065,7 @@ pub(crate) fn create(
         low_power: LowPowerMode::of_this_system(),
         input: (hooks.input)(),
         text: (hooks.text)(),
-        pending_key_event: Cell::new(PendingKey::EMPTY),
+        keys: KeyRoute::default(),
         // Read from the view once it exists, below.
         appearance: Cell::new(Brightness::Light),
     };

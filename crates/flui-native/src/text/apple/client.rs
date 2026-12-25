@@ -32,14 +32,16 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{Bounds, Point};
 use flui_foundation::panic::{FirstPanic, catch};
+#[cfg(any(apple_host, test))]
+use flui_platform::text::store::EditCommand;
+#[cfg(any(target_os = "ios", test))]
+use flui_platform::text::store::PressTarget;
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{
     Composition, CompositionEnd, LockGrant, LockTiming, OwnerCalls, PointMode, Selection,
     SelectionUi, TextChange, TextStore, TextStoreChange, TextStoreEdit, TextStoreError,
     TextStoreHost, TextStoreHostError, TextStoreObserver, TextStoreRead, TextStoreStatus,
 };
-#[cfg(any(target_os = "ios", test))]
-use flui_platform::text::store::{EditCommand, PressTarget};
 
 use super::lines;
 use crate::owner::panic_boundary::contain_owner_callback;
@@ -950,8 +952,13 @@ impl TextClient {
         let offered = self.focused();
         let replaced = self.offered.replace(offered);
         contain_owner_callback(|| drop(replaced));
+        self.focused_would(command).unwrap_or(false)
+    }
+
+    /// Whether the focused field would perform `command` now; `None` without one.
+    #[cfg(any(apple_host, test))]
+    pub(crate) fn focused_would(&self, command: EditCommand) -> Option<bool> {
         self.call_focused(|store| store.edit_command_enabled(command))
-            .unwrap_or(false)
     }
 
     /// `cut:`, `copy:`, `paste:`, `select:` and `selectAll:` from the edit
@@ -982,7 +989,7 @@ impl TextClient {
     /// and with no borrow held; `None` when no field has focus or the call
     /// panicked, whose failure is resumed once the requests it queued have
     /// run.
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(apple_host, test))]
     fn call_focused<R>(&self, call: impl FnOnce(&dyn TextStore) -> R) -> Option<R> {
         let store = self.focused()?;
         let mut failure = FirstPanic::new();
