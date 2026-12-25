@@ -486,6 +486,40 @@ fn a_scale_between_two_levels_mixes_them() {
     }
 }
 
+/// A translucent image of blocks shows the same colour whether its blocks reach the device or are
+/// decoded for the upload, as one of a side no whole blocks cover is on every device.
+///
+/// Red-check: multiply no decoded level in `TextureCache::upload_ktx2_texture` and the second image
+/// shows its colour as if it were opaque.
+#[test]
+fn translucent_blocks_show_one_colour_sampled_or_decoded() {
+    // Alpha 100 at each texel, and red under it.
+    const GLASS: [u8; 16] = [100, 100, 0, 0, 0, 0, 0, 0, 0x00, 0xF8, 0, 0, 0, 0, 0, 0];
+    let (device, queue) = test_device_and_queue();
+    let mut painter = painter(&device, &queue);
+    for side in [8, 6] {
+        let blocks = [GLASS.repeat(4)];
+        let encoded = Ktx2Image::encode(Ktx2Format::Bc3RgbaUnorm, side, side, &blocks)
+            .expect("two by two blocks hold either side");
+        let image = Image::from_ktx2_bytes(&encoded).expect("parses");
+        let frame = render(
+            &mut painter,
+            &device,
+            &queue,
+            wgpu::Color::BLACK,
+            |canvas| {
+                canvas.draw_image(image, Rect::from_xywh(0.0, 0.0, 40.0, 40.0), None);
+            },
+        );
+        let [red, green, blue, _] = pixel_at(&frame.pixels, SIZE, 20, 20);
+        assert!(
+            red.abs_diff(100) <= 1 && (green, blue) == (0, 0),
+            "side {side}: {:?}",
+            [red, green, blue]
+        );
+    }
+}
+
 /// An image drawn at its own size shows its own texels at every quality, whole and cropped,
 /// whatever its side: no pixel is mixed with its neighbour or with a coarser level. A sampler
 /// that interpolates takes the texel's centre to 1/256 of a texel, so a neighbour may move a
