@@ -56,8 +56,7 @@ pub enum MouseMotion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Sender {
-    /// It names no device, as injected input on some versions of Windows does; a touch screen and a pen
-    /// name themselves.
+    /// It names no device: injected input, since a touch screen and a pen name themselves.
     Unnamed,
     /// A synthetic device the lane made.
     Lane,
@@ -131,7 +130,8 @@ impl LaneDevices {
 }
 
 /// The one device of `after` that is not in `before`: the one just made. None where nothing came, and
-/// none where several did, since a digitizer the person plugged in meanwhile is not the lane's.
+/// none where several did, since one of them is the person's. A digitizer that comes alone, before the
+/// one just made, is not told apart from it.
 #[must_use]
 pub fn lone_arrival(before: &[isize], after: &[isize]) -> Option<isize> {
     let mut arrived = after.iter().filter(|device| !before.contains(device));

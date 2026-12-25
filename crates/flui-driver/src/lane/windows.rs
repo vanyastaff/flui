@@ -415,6 +415,10 @@ mod lane {
                     device: kind,
                     to,
                 } => {
+                    // Made before the desktop is read: the first of a kind may take a while.
+                    if let Some(kind) = kind_of(*kind) {
+                        self.synthetic.of(kind)?;
+                    }
                     self.checked(window, Some(*to))?;
                     match kind_of(*kind) {
                         Some(kind) => self.inject_move(pointer, kind, *to),
