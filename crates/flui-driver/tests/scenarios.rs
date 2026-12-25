@@ -190,14 +190,14 @@ impl CheckFailure for Failed {
     }
 }
 
-/// The capability a tester's end lacked, when that is all that is wrong with it.
+/// The first capability a tester's end lacked, when that is all that is wrong with it.
 fn lacked(report: &TestReport) -> Option<String> {
     let mut lacked = None;
     for unpassed in &report.unpassed {
         let Outcome::CannotVerify { capability, .. } = &unpassed.check().outcome else {
             return None;
         };
-        lacked = Some(capability.clone().unwrap_or_else(|| "unnamed".to_owned()));
+        lacked.get_or_insert_with(|| capability.clone().unwrap_or_else(|| "unnamed".to_owned()));
     }
     lacked.filter(|_| report.soft.is_empty() && report.skipped.is_none())
 }

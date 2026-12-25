@@ -1844,6 +1844,22 @@ fn clear_clipboard_expiries_on_lock(notice: flui_platform::SystemNotice) {
     }
 }
 
+/// The presentation the running loop shows in the native window `id`, named as the development
+/// agent names it; `None` for one it shows nothing in.
+#[cfg(all(
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) fn loop_presentation(
+    id: flui_platform::WindowId,
+) -> Option<flui_protocol::tree::WindowId> {
+    let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
+    let address = host.native().address_of(id)?;
+    flui_protocol::tree::WindowId::from_u64(address.presentation_id.as_u64())
+}
+
 /// The instant the running loop is asked to give the owner a turn at: the
 /// answer of the turn-deadline route [`install_wake_deadline_hook`] set.
 #[cfg(all(

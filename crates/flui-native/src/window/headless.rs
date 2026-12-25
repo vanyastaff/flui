@@ -140,6 +140,9 @@ struct Tracked {
     /// What the host clamps or declines for every window opened from now on
     /// ([`HeadlessPlatform::with_window_policy`](crate::testing::HeadlessPlatform::with_window_policy)).
     policy: HeadlessWindowPolicy,
+    /// Whether every window opened from now on is given its frames at the screen's refreshes
+    /// ([`HeadlessPlatform::with_paced_frames`](crate::testing::HeadlessPlatform::with_paced_frames)).
+    paced: bool,
 }
 
 impl HeadlessWindows {
@@ -152,6 +155,7 @@ impl HeadlessWindows {
                 placement: false,
                 capabilities: WindowCapabilities::ALL,
                 policy: HeadlessWindowPolicy::default(),
+                paced: false,
             }),
             positions,
         }
@@ -193,7 +197,7 @@ impl TrackedWindows for HeadlessWindows {
         let opening = options.geometry()?;
         let window_id = HEADLESS_WINDOW_IDS.lock().next()?;
         let handler = handler.take().expect("handler present once admitted");
-        let (capabilities, limits, owner) = {
+        let (capabilities, limits, paced, owner) = {
             let tracked = self.tracked.borrow_mut();
             let owner = options.owner.filter(|owner_id| {
                 tracked
@@ -201,7 +205,7 @@ impl TrackedWindows for HeadlessWindows {
                     .iter()
                     .any(|w| w.id() == *owner_id && !w.state.borrow().closed)
             });
-            (tracked.capabilities, tracked.policy, owner)
+            (tracked.capabilities, tracked.policy, tracked.paced, owner)
         };
         // The window opens where its options place it, on a display the
         // system holds; otherwise at the corner of the primary display, as a
@@ -229,6 +233,7 @@ impl TrackedWindows for HeadlessWindows {
                 position,
                 capabilities,
                 limits,
+                paced,
                 opening,
                 owner,
             },
@@ -325,6 +330,17 @@ impl<H: Host<Loop = HeadlessLoop, Window = HeadlessHostWindow>> HostPlatform<H> 
         self
     }
 
+    /// Give every window opened from now on its frames at the screen's refreshes, as a display
+    /// paces them: a window that asks for a frame has it at the next
+    /// [`HeadlessOpenWindows::refresh`], one at each however often it asked. Without it a frame
+    /// is given as it is asked for, so a window that asks for the next one from each, an animated
+    /// one, runs as many frames as an owner turn has room for.
+    #[must_use]
+    pub fn with_paced_frames(self) -> Self {
+        self.window_shared().tracked.borrow_mut().paced = true;
+        self
+    }
+
     /// The windows this platform holds open, through a handle that outlives
     /// [`Platform::run`](crate::Platform::run): a test reaches a window the
     /// application opened, to close it as the user would, without a way into
@@ -354,6 +370,16 @@ impl HeadlessOpenWindows {
         self.windows
             .upgrade()
             .map_or_default(|windows| windows.tracked.borrow_mut().windows.clone())
+    }
+
+    /// The screen refreshes at `vsync`, the time the frames show: each window that asked for a
+    /// frame since the last refresh is given one, in the order they opened. Of a platform with
+    /// [paced frames](crate::testing::HeadlessPlatform::with_paced_frames); of any other it does
+    /// nothing, since its windows had theirs as they asked.
+    pub fn refresh(&self, vsync: flui_platform::EventTime) {
+        for window in self.all() {
+            window.frames.refresh(vsync);
+        }
     }
 
     /// The open window `id`, `None` once it closed.
@@ -739,6 +765,8 @@ struct HeadlessWindowSetup {
     position: Point<f64>,
     capabilities: WindowCapabilities,
     limits: HeadlessWindowPolicy,
+    /// Whether the window has its frames at the screen's refreshes.
+    paced: bool,
     /// The size, limits and position the options ask for, checked.
     opening: flui_platform::OpeningGeometry,
     /// The live owner window resolved at open, if any.
@@ -1091,6 +1119,7 @@ impl HeadlessHostWindow {
             position,
             capabilities,
             limits,
+            paced,
             opening,
             owner,
         } = host;
@@ -1147,7 +1176,7 @@ impl HeadlessHostWindow {
         let window_state = Arc::new(WindowStateCell::open(sample_window_state(&model, false)));
         let state = Rc::new(RefCell::new(model));
         let delivery = Rc::new(delivery);
-        let frames = crate::owner::headless::HeadlessFrames::of(&delivery);
+        let frames = crate::owner::headless::HeadlessFrames::of(&delivery, paced);
         crate::owner::headless::register_window_frames(id, &frames);
         let source = Rc::new(SnapshotSource {
             cell: Arc::clone(&window_state),

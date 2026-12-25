@@ -24,6 +24,9 @@
 //! t.expect(&find::text("Hello"), exists());
 //! ```
 //!
+//! A test of the application itself, with its plugins, its windows and its end, attaches the same
+//! tester to an `app::AppRun`.
+//!
 //! The [`Tester`] and [`find`] at this module's root are the tester ADR-0400
 //! replaces, deprecated until their users move.
 
@@ -45,6 +48,29 @@ pub use flui_testing::tester::{
     LogicalPoint, LogicalRect, Match, Node, Pick, Place, Preorder, Role, StateFilter, TestError,
     TestWindow, Tester, TextMatch, Tree,
 };
+
+/// A whole [`Application`](crate::Application) under test (ADR-0400 §1): run as
+/// `Application::run` runs it, on a platform with no display and a clock the test moves.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use flui::Application;
+/// use flui::prelude::*;
+/// use flui::testing::app::AppRun;
+/// use flui::testing::scenario::{Tester, find, matcher::exists};
+///
+/// let run = AppRun::start(Application::new(), Center::new().child(Text::new("Hello")));
+/// let mut t = Tester::attach_any(run);
+/// t.expect(&find::text("Hello"), exists());
+/// // A minute of the application's clock, and next to none of the test's.
+/// t.pump_for(Duration::from_mins(1));
+/// t.finish();
+/// ```
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+pub mod app {
+    pub use flui_app::testing::{AppRun, HeadlessHostWindow, HeadlessPlatform, HeadlessRunHandle};
+}
 
 /// Render-object tests that drive layout and queries without a widget tree,
 /// for the author of a render object of their own.

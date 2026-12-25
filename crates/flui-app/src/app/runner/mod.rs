@@ -736,8 +736,12 @@ pub(crate) use stand_in_renderer::StandInRenderers;
     not(target_arch = "wasm32")
 ))]
 pub(crate) use {
-    host::loop_turn_deadline, host::loop_wake_deadline, host::runtime_font_collection,
+    host::loop_presentation,
+    host::loop_turn_deadline,
+    host::loop_wake_deadline,
+    host::runtime_font_collection,
     raster_host::RasterFactory,
+    terminal::{forget_unreported_panic, held_panic_text},
 };
 
 /// Whether this loop journals its backend, so the agent's hello lists the `native` layer.

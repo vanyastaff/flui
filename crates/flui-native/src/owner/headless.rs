@@ -101,21 +101,26 @@ pub(crate) fn frames_on_owner(id: WindowId) -> Option<Rc<HeadlessFrames>> {
 pub(crate) struct HeadlessFrames {
     delivery: std::rc::Weak<WindowDelivery>,
     withheld: std::cell::Cell<bool>,
+    /// Whether a frame asked for waits for the screen's next refresh.
+    paced: bool,
     owed: std::cell::Cell<bool>,
 }
 
 impl HeadlessFrames {
-    pub(crate) fn of(delivery: &Rc<WindowDelivery>) -> Rc<Self> {
+    /// The frames of the window behind `delivery`: given when it asks, or at the screen's
+    /// refreshes where they are `paced`.
+    pub(crate) fn of(delivery: &Rc<WindowDelivery>, paced: bool) -> Rc<Self> {
         Rc::new(Self {
             delivery: Rc::downgrade(delivery),
+            paced,
             withheld: std::cell::Cell::new(false),
             owed: std::cell::Cell::new(false),
         })
     }
 
-    /// Deliver a frame now, or once the window has frames again.
+    /// Deliver a frame now, at the screen's next refresh, or once the window has frames again.
     pub(crate) fn request(&self) {
-        if self.withheld.get() {
+        if self.withheld.get() || self.paced {
             self.owed.set(true);
         } else if let Some(delivery) = self.delivery.upgrade() {
             delivery.dispatch_request_frame();
@@ -127,10 +132,25 @@ impl HeadlessFrames {
         self.withheld.set(withheld);
     }
 
-    /// Deliver the frame asked for while the window had none.
+    /// Deliver the frame asked for while the window had none; a paced window's waits on for the
+    /// screen's refresh.
     pub(crate) fn deliver_owed(&self) {
-        if !self.withheld.get() && self.owed.replace(false) {
+        if !self.withheld.get() && !self.paced && self.owed.replace(false) {
             self.request();
+        }
+    }
+
+    /// The screen refreshes at `vsync`: deliver the frame a paced window asked for since the last
+    /// refresh.
+    /// One it asks for while that frame runs waits for the next.
+    #[cfg(feature = "scripted")]
+    pub(crate) fn refresh(&self, vsync: flui_platform::EventTime) {
+        if self.paced
+            && !self.withheld.get()
+            && self.owed.replace(false)
+            && let Some(delivery) = self.delivery.upgrade()
+        {
+            delivery.dispatch_frame(flui_platform::FrameRequest::new(vsync));
         }
     }
 }
