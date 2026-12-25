@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroUsize;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
 use super::caret::PlacedLines;
@@ -168,8 +169,9 @@ pub struct ParagraphLayout {
     stable_widths: StableWidths,
     /// The lines, where they were counted and the shaping's layout has others.
     counted: Option<Box<Counted>>,
-    /// Set once something has read where the lines stand.
-    read: OnceLock<()>,
+    /// Whether something has read where the lines stand. A flag and not a `OnceLock<()>`, which is a
+    /// pointer wide where `std` has no futex, macOS among them.
+    read: AtomicBool,
 }
 
 // A painter keeps its layout in its cache, and a render object holding the
@@ -675,7 +677,7 @@ impl ParagraphLayout {
                 .counted
                 .as_deref()
                 .map(|counted| Box::new(counted.to_measure())),
-            read: OnceLock::new(),
+            read: AtomicBool::new(false),
         }
     }
 
@@ -1416,7 +1418,7 @@ impl TextContext {
             placed: OnceLock::new(),
             stable_widths: kept.stable_widths,
             counted: None,
-            read: OnceLock::new(),
+            read: AtomicBool::new(false),
         };
         validate_lines(&layout)?;
         if shaped_anew {
