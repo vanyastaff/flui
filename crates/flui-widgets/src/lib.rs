@@ -458,7 +458,7 @@ pub mod prelude {
     };
     pub use flui_objects::{
         ClipOverlapBehavior, CrossAxisAlignment, FitAxes, HitShape, MainAxisAlignment,
-        MainAxisSize, OverflowBarAlignment, OverflowBoxFit, StackFit, TrackSize, VerticalDirection,
+        MainAxisSize, OverflowBarAlignment, OverflowBoxFit, StackFit, TrackSize, ColumnContent, VerticalDirection,
         WrapAlignment, WrapCrossAlignment,
     };
     pub use flui_painting::paint::{Clip, FilterQuality, ImageRepeat};

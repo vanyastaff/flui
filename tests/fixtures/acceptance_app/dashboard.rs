@@ -1084,13 +1084,18 @@ impl DashboardPageState {
                 .child(SliverMainAxisGroup::new((
                     SliverToBoxAdapter::new().child(top),
                     gap(16.0),
-                    LazyOrders {
-                        table: OrdersTable {
+                    {
+                        let table = OrdersTable {
                             orders: self.orders,
                             sort: self.sort,
                             filter: self.filter,
                             search: self.search,
-                        },
+                        };
+                        if content_columns() {
+                            ContentOrders { table }.boxed()
+                        } else {
+                            LazyOrders { table }.boxed()
+                        }
                     },
                 )))
                 .boxed(),
@@ -1164,5 +1169,92 @@ impl StatelessView for LazyOrders {
                 }),
             ))),
         )
+    }
+}
+
+/// WIP: whether the lazy rows share content-sized columns.
+fn content_columns() -> bool {
+    std::env::var("WIP_ROWS").is_ok_and(|mode| mode == "content")
+}
+
+/// WIP: one row of the lazy table, laid out by the columns every row shares.
+fn table_row(
+    content: &Rc<flui::rendering::objects::ColumnContent>,
+    measures: bool,
+    cells: Vec<BoxedView>,
+) -> BoxedView {
+    use flui::rendering::objects::TrackSize;
+    use flui::widgets::{Table, TableRow};
+    let sizes = cells.iter().enumerate().map(|(column, _)| {
+        let size = if column == 0 {
+            TrackSize::Flex(1.0)
+        } else {
+            TrackSize::Intrinsic { flex: None }
+        };
+        (column, size)
+    });
+    Table::new(vec![TableRow::new(cells.clone())])
+        .column_widths(sizes.collect::<Vec<_>>())
+        .content(Rc::clone(content), measures)
+        .boxed()
+}
+
+fn order_cells(order: &Order) -> Vec<BoxedView> {
+    vec![
+        Text::new(order.customer()).boxed(),
+        Padding::symmetric(0.0, 8.0).child(Text::new(format!("#{}", order.number))).boxed(),
+        Padding::symmetric(0.0, 8.0).child(Text::new(order.status.label())).boxed(),
+        Padding::symmetric(0.0, 8.0).child(Text::new(dollars(order.amount_cents))).boxed(),
+    ]
+}
+
+/// The table with content-sized columns: a sample of its rows measures them unshown.
+#[derive(Clone, StatefulView)]
+struct ContentOrders {
+    table: OrdersTable,
+}
+
+struct ContentOrdersState {
+    content: Rc<flui::rendering::objects::ColumnContent>,
+}
+
+impl StatefulView for ContentOrders {
+    type State = ContentOrdersState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        ContentOrdersState {
+            content: Rc::default(),
+        }
+    }
+}
+
+impl ViewState<ContentOrders> for ContentOrdersState {
+    fn build(&self, view: &ContentOrders, ctx: &dyn BuildContext) -> impl IntoView {
+        let (_, shown) = view.table.parts(ctx);
+        let shown: Rc<[Order]> = shown.into();
+        let count = shown.len();
+        let mut heading: Vec<BoxedView> = shown
+            .iter()
+            .take(16)
+            .map(|order| {
+                flui::widgets::Offstage::new()
+                    .child(table_row(&self.content, true, order_cells(order)))
+                    .boxed()
+            })
+            .collect();
+        heading.push(table_row(
+            &self.content,
+            true,
+            ["Customer", "Order", "Status", "Amount"]
+                .map(|title| Text::new(title).boxed())
+                .into(),
+        ));
+        let content = Rc::clone(&self.content);
+        SliverMainAxisGroup::new((
+            SliverToBoxAdapter::new()
+                .child(Column::new(heading).cross_axis_alignment(CrossAxisAlignment::Stretch)),
+            SliverFixedExtentList::builder(ROW_HEIGHT, count, move |index| {
+                Some(table_row(&content, false, order_cells(shown.get(index)?)))
+            }),
+        ))
     }
 }

@@ -239,6 +239,7 @@ pub struct Table {
     default_vertical_alignment: TableCellVerticalAlignment,
     text_baseline: Option<TextBaseline>,
     border: Option<TableBorder>,
+    content: Option<(std::rc::Rc<flui_objects::ColumnContent>, bool)>,
     site: CreationSite,
 }
 
@@ -260,6 +261,7 @@ impl Table {
             default_vertical_alignment: TableCellVerticalAlignment::Top,
             text_baseline: None,
             border: None,
+            content: None,
             site: CreationSite::here(),
         }
     }
@@ -298,6 +300,13 @@ impl Table {
     #[must_use]
     pub fn border(mut self, border: TableBorder) -> Self {
         self.border = Some(border);
+        self
+    }
+
+    /// WIP: share the content widths of the columns with other tables.
+    #[must_use]
+    pub fn content(mut self, content: std::rc::Rc<flui_objects::ColumnContent>, measures: bool) -> Self {
+        self.content = Some((content, measures));
         self
     }
 
@@ -404,14 +413,16 @@ impl RenderView for Table {
                 .all(|row| row.cells.len() == self.column_count()),
             "every Table row must have the same number of cells as the first row",
         );
-        RenderTable::new(self.column_count())
+        let mut render = RenderTable::new(self.column_count())
             .with_column_widths(self.column_widths.clone())
             .with_default_column_width(self.default_column_width.clone())
             .with_default_vertical_alignment(self.default_vertical_alignment)
             .with_text_baseline(self.text_baseline)
             .with_border(self.border)
             .with_row_decorations(self.row_decorations())
-            .with_text_direction(Directionality::of_render_object(ctx))
+            .with_text_direction(Directionality::of_render_object(ctx));
+        render.content = self.content.clone();
+        render
     }
 
     fn update_render_object(

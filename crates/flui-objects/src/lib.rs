@@ -64,7 +64,7 @@ mod text;
 pub use layout::{
     AlignMotion, AnimatedSizeState, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData,
     MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit,
-    PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment,
+    ColumnContent, PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment,
     WrapCrossAlignment,
 };
 pub use layout::{

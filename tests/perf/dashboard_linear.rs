@@ -502,3 +502,32 @@ fn wip_scroll_1000_orders() {
 fn wip_scroll_3000_orders() {
     wip_scroll(3000);
 }
+
+/// WIP: every row shows its amount at one left edge, in the first frame and after a scroll.
+#[test]
+fn wip_columns_line_up() {
+    use flui_testing::scenario::gesture::Wheel;
+    let mut t = super::dashboard::settled(3000);
+    for step in 0..3 {
+        let mut lefts = std::collections::BTreeMap::<i64, usize>::new();
+        for (geometry, amount) in t.frame().read_all::<RenderParagraph, bool>(|paragraph| {
+            paragraph
+                .painter()
+                .text()
+                .map_or_default(InlineSpan::to_plain_text)
+                .starts_with('$')
+        }) {
+            if let (Some(rect), true) = (geometry.rect(), amount) {
+                *lefts.entry((rect.left() * 100.0) as i64).or_default() += 1;
+            }
+        }
+        println!("LEFTS {step}: {lefts:?}");
+        t.perform(
+            &Gesture::new()
+                .wheel(Wheel::at(LogicalPoint::new(760.0, 700.0)).precise().scroll(0.0, 900.0))
+                .build(),
+        );
+        t.settle();
+    }
+    t.finish();
+}

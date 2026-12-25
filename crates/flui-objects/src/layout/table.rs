@@ -106,6 +106,9 @@ pub struct RenderTable {
     /// cell without a baseline shifts past `row_tops[y + 1]`, so `hit_test`
     /// falls back to scanning.
     rows_disjoint: bool,
+    /// WIP: the shared content widths, and whether this table measures its own cells into them.
+    pub content: Option<(std::rc::Rc<super::ColumnContent>, bool)>,
+    reader: Option<flui_rendering::pipeline::LocalRenderInvalidationHandle>,
 }
 
 impl RenderTable {
@@ -133,6 +136,8 @@ impl RenderTable {
             baseline_distance: None,
             irregular_grid_warned: false,
             rows_disjoint: true,
+            content: None,
+            reader: None,
         }
     }
 
@@ -347,7 +352,15 @@ impl RenderTable {
             0.0,
             min_width_constraint,
             max_width_constraint,
-            |x, kind| widest_cell(x, column_count, row_count, kind, &mut cell_width),
+            |x, kind| match &self.content {
+                Some((content, false)) => Ok(content.read(x, kind)),
+                Some((content, true)) => Ok(content.raise(
+                    x,
+                    kind,
+                    widest_cell(x, column_count, row_count, kind, &mut cell_width)?,
+                )),
+                None => widest_cell(x, column_count, row_count, kind, &mut cell_width),
+            },
         )?;
         let total: f64 = widths.iter().sum();
         if !total.is_finite() {
@@ -425,6 +438,20 @@ impl RenderBox for RenderTable {
     type ParentData = TableCellParentData;
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
+    fn attach(&mut self, handle: flui_rendering::pipeline::LocalRenderInvalidationHandle) {
+        self.detach();
+        if let Some((content, false)) = &self.content {
+            content.watch(handle.clone());
+        }
+        self.reader = Some(handle);
+    }
+
+    fn detach(&mut self) {
+        if let (Some((content, _)), Some(reader)) = (&self.content, self.reader.take()) {
+            content.unwatch(reader.id());
+        }
+    }
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, TableCellParentData>,
@@ -473,6 +500,10 @@ impl RenderBox for RenderTable {
                 IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
             },
         )?;
+
+        if let Some((content, true)) = &self.content {
+            content.publish();
+        }
 
         // Column positions, indexed BY COLUMN. Two
         // branches: `Ltr` fills forward from the left edge, `Rtl` fills
