@@ -80,6 +80,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::rc::{self, Rc};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use flui_platform::capability::WayBack;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure};
 use std::sync::{Arc, Weak};
@@ -789,6 +790,10 @@ pub(crate) trait LoopWindows: OpenWindows {
     /// launch over: bring a shown window forward, at the time `token`, the
     /// launcher's startup id, names, else now.
     fn activate_forwarded(&self, token: Option<&str>);
+
+    /// Bring windows forward at the time of what the user chose of the
+    /// application's outside its windows, which `way_back` holds.
+    fn keep_way_back(&self, way_back: WayBack);
 }
 
 /// The X11 host's loop: the connection, the doorbell, and what the table made
@@ -1593,6 +1598,10 @@ impl host::Launch for X11Loop {
 
     fn answers_the_desktop(&self) -> bool {
         self.instance.is_some()
+    }
+
+    fn keep_way_back(&self, way_back: WayBack) {
+        self.windows.keep_way_back(way_back);
     }
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {

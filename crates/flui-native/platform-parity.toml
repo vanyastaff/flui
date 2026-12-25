@@ -1319,8 +1319,8 @@ evidence = "`DirectoryAssets` and the kit's `MemoryAssets` keep one contract (`e
 [[group.section.row]]
 id = "tray-and-status-icon"
 feature = 'Tray and status icon'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "na", android = "na", web = "na", headless = "missing" }
-note = 'Linux uses StatusNotifierItem'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
+note = "`flui-system`'s `StatusIcons`: a picture, a text and a menu of the application's own commands, changed as one value; a choice is a command, and the application hears whether an icon is shown at all ([ADR-0534](adr/ADR-0534-a-native-menu-is-a-value-and-a-status-icon-is-a-menu-with-a-picture.md)). A window hidden to an icon comes back by itself three seconds after the last icon went. Linux: `StatusNotifierItem` with `com.canonical.dbusmenu`, run against a stand-in panel on a private bus. Windows: `Shell_NotifyIcon` from a thread of its own, back after Explorer starts again; its rules run over a scripted shell and its menu is read back from Windows. macOS: an `NSStatusItem` with its menu, type-checked. Owed: KDE Plasma, GNOME with the AppIndicator extension, Windows 10 and 11 with the taskbar at each edge and Explorer started again, macOS with the menu open while the application draws."
 
 [[group.section.row]]
 id = "local-notifications"

@@ -900,6 +900,16 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
         let proxy = owner.proxy();
         Rc::new(move || proxy.wake().is_ok())
     };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let proxy = owner.proxy();
+        let bridge = APP_RUNTIME.with(|slot| slot.borrow().host_bridge());
+        bridge.way_back().watch(move || {
+            // A loop that ended shows no window.
+            let _woken = proxy.wake();
+        });
+        owner.keep_way_back(bridge.way_back());
+    }
     #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
     let identity = {
         let identity = Arc::new(());
@@ -925,6 +935,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 commands.contain(serve_raster_programs);
                 commands.contain(serve_raster_idle_release);
                 commands.contain(super::owner_dispatch::serve_unseen_runtimes);
+                commands.contain(super::way_back::serve_way_back);
                 let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
                 super::owner_dispatch::with_owner_callback(|_| {
                     let current = || {
@@ -1831,6 +1842,22 @@ fn clear_clipboard_expiries_on_lock(notice: flui_platform::SystemNotice) {
     if let Some(expiries) = expiries {
         expiries.session_locked();
     }
+}
+
+/// The presentation the running loop shows in the native window `id`, named as the development
+/// agent names it; `None` for one it shows nothing in.
+#[cfg(all(
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) fn loop_presentation(
+    id: flui_platform::WindowId,
+) -> Option<flui_protocol::tree::WindowId> {
+    let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
+    let address = host.native().address_of(id)?;
+    flui_protocol::tree::WindowId::from_u64(address.presentation_id.as_u64())
 }
 
 /// The instant the running loop is asked to give the owner a turn at: the

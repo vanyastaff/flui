@@ -12,9 +12,9 @@ use flui_foundation::{
     PresentationAddress, SurfaceGeneration,
     geometry::DeviceSize,
     panic::{FirstPanic, discard_payload},
+    sync::{CrossThreadMutex, CrossThreadMutexGuard},
 };
 use flui_layer::{SceneSnapshot, TrackSettled, TrackTicks};
-use parking_lot::{Mutex, MutexGuard};
 
 use flui_platform::{DisplayColor, SubpixelOrder};
 
@@ -197,7 +197,7 @@ pub(crate) struct SlotInbox {
     pub(crate) address: PresentationAddress,
     /// How many settlements it holds undrained before its next frame waits.
     pub(crate) depth: usize,
-    state: Mutex<InboxState>,
+    state: CrossThreadMutex<InboxState>,
 }
 
 impl SlotInbox {
@@ -210,7 +210,7 @@ impl SlotInbox {
         Self {
             address,
             depth,
-            state: Mutex::new(InboxState {
+            state: CrossThreadMutex::new(InboxState {
                 frame: None,
                 surface: SlotSurface::attached(size),
                 visibility: None,
@@ -241,7 +241,7 @@ impl SlotInbox {
 
     /// The state, locked. Callers swap values and release it before running
     /// anything that can be user code.
-    pub(crate) fn lock(&self) -> MutexGuard<'_, InboxState> {
+    pub(crate) fn lock(&self) -> CrossThreadMutexGuard<'_, InboxState> {
         self.state.lock()
     }
 

@@ -130,3 +130,9 @@ mod window_icon;
 
 #[path = "stored_version.rs"]
 mod stored_version;
+
+#[path = "menu.rs"]
+mod menu;
+
+#[path = "way_back.rs"]
+mod way_back;

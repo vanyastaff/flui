@@ -144,13 +144,25 @@ pub(super) fn uniform_inset(insets: [f64; 4]) -> Option<f64> {
         .then_some(width)
 }
 
+/// How many device pixels apart the drawing transform puts the sides of a box, for each local unit
+/// between them: the left and right ones, and the top and bottom ones.
+///
+/// The edges `x = left` and `x = right` lie `|det| / |M e_y|` device pixels apart per local unit,
+/// whatever the rotation or skew, and likewise `y` with `M e_x`.
+pub(super) fn side_scales(state: &GpuStateStack) -> [f64; 2] {
+    let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+    let det = (m.x_axis.x * m.y_axis.y - m.x_axis.y * m.y_axis.x).abs();
+    [
+        det / m.y_axis.x.hypot(m.y_axis.y),
+        det / m.x_axis.x.hypot(m.x_axis.y),
+    ]
+}
+
 /// Whether the band of `width` local units inside `rect` keeps its two
 /// opposite sides apart on each axis as the band shader draws it under the
 /// drawing transform.
 ///
-/// The edges `x = left` and `x = right` lie `|det| / |M e_y|` device pixels
-/// apart per local unit, whatever the rotation or skew, and likewise `y` with
-/// `M e_x`. A side thinner than one device pixel is drawn one pixel wide about
+/// A side thinner than one device pixel is drawn one pixel wide about
 /// its centre line, `width / 2` inside the box (`bandCoverage`,
 /// `include/sdf.wgsl`), and its smoothstep edges reach one device pixel
 /// either side of that line. The shader's field measures only the nearer
@@ -159,14 +171,9 @@ pub(super) fn uniform_inset(insets: [f64; 4]) -> Option<f64> {
 /// and they stay apart when that is at least two. A side a pixel or more wide
 /// is drawn at its width, as any analytic box is.
 pub(super) fn band_sides_stay_apart(state: &GpuStateStack, rect: Rect<f64>, width: f64) -> bool {
-    let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
-    let det = (m.x_axis.x * m.y_axis.y - m.x_axis.y * m.y_axis.x).abs();
-    let across = [
-        (rect.width(), det / m.y_axis.x.hypot(m.y_axis.y)),
-        (rect.height(), det / m.x_axis.x.hypot(m.x_axis.y)),
-    ];
-    across
+    [rect.width(), rect.height()]
         .into_iter()
+        .zip(side_scales(state))
         .all(|(extent, per_unit)| width * per_unit >= 1.0 || (extent - width) * per_unit >= 2.0)
 }
 

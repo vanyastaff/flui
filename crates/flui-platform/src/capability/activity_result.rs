@@ -932,6 +932,7 @@ pub struct HostBridge {
     app_id: Rc<std::cell::RefCell<Option<flui_foundation::AppId>>>,
     app_name: Rc<std::cell::RefCell<Option<String>>>,
     app_links: super::RunAppLinks,
+    way_back: super::WayBack,
 }
 
 impl HostBridge {
@@ -982,6 +983,13 @@ impl HostBridge {
         self.app_links.clone()
     }
 
+    /// The ways back to the application, which its services open and the
+    /// composition root watches.
+    #[must_use]
+    pub fn way_back(&self) -> super::WayBack {
+        self.way_back.clone()
+    }
+
     /// Offer the Activity `activity` bridges from now on, `None` for none;
     /// a new bridge receives its [`ResultMint`] first. The one offered before
     /// is returned, for the caller to drop outside its own borrows.
@@ -1017,6 +1025,6 @@ impl fmt::Debug for HostBridge {
             .field("app_id", &*self.app_id.borrow())
             .field("app_name", &*self.app_name.borrow())
             .field("app_links", &self.app_links().is_ok())
-            .finish()
+            .finish_non_exhaustive()
     }
 }

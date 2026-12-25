@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use flui_platform::{AppDataDir, SystemFailure};
 use windows::Win32::Foundation::{
-    ERROR_INVALID_DATA, HLOCAL, LocalFree, NTE_BAD_DATA, NTE_BAD_KEY_STATE,
+    ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, HLOCAL, LocalFree, NTE_BAD_DATA, NTE_BAD_KEY_STATE,
 };
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -91,10 +91,13 @@ fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
 }
 
 /// Whether the code says that the bytes are not this user's to open, or are
-/// damaged, rather than that the service failed now.
+/// damaged, rather than that the service failed now. Windows calls bytes without
+/// the head of a seal, or none, an invalid parameter; the other parameters are
+/// the same in each call.
 fn unreadable(code: i32) -> bool {
     [
         os_code(ERROR_INVALID_DATA.to_hresult()),
+        os_code(ERROR_INVALID_PARAMETER.to_hresult()),
         NTE_BAD_DATA.0,
         NTE_BAD_KEY_STATE.0,
     ]

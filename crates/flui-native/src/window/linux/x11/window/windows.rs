@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use flui_foundation::panic::FirstPanic;
+use flui_platform::capability::{ForwardToken, WayBack};
 use flui_platform::{
     Brightness, WindowGeometry, WindowHandler, WindowId, WindowIdMint, WindowMode, WindowOptions,
     WindowState,
@@ -112,6 +113,9 @@ pub struct X11Windows {
     /// window mapped comes forward at it, as the window the application
     /// shows from the reopen it was asked.
     pub(super) forwarded_activation: Cell<Option<u32>>,
+    /// What the desktop gave the application to come forward with, by a service of
+    /// its own.
+    way_back: RefCell<WayBack>,
 }
 // Owner-local (ADR-0327 §5): the roster is the owner thread's alone.
 static_assertions::assert_not_impl_any!(X11Windows: Send, Sync);
@@ -188,12 +192,23 @@ impl X11Windows {
             saves_energy: Cell::new(false),
             last_focused: Cell::new(None),
             forwarded_activation: Cell::new(None),
+            way_back: RefCell::default(),
             connection,
             driver,
             peers,
         };
         windows.read_support();
         windows
+    }
+
+    /// The server time a window comes forward at now, where the user chose
+    /// something of the application's outside its windows a moment ago; once for each
+    /// choice.
+    pub(super) fn take_forward(&self) -> Option<u32> {
+        match self.way_back.borrow().take_forward(Instant::now())? {
+            ForwardToken::X11Time(time) => Some(time),
+            _ => None,
+        }
     }
 
     /// Ask for the screen to stay on, for one window.
@@ -938,6 +953,10 @@ impl LoopWindows for X11Windows {
 
     fn shows_any(&self) -> bool {
         self.roster.find(X11Window::shown).is_some()
+    }
+
+    fn keep_way_back(&self, way_back: WayBack) {
+        self.way_back.replace(way_back);
     }
 
     /// The window that had the focus last comes forward, the one the

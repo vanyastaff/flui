@@ -31,21 +31,24 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_native::testing::{
-    HeadlessExitReevaluation, HeadlessHostEvents, HeadlessHostWindow, HeadlessOpenWindows,
-    HeadlessOwnerTurns, HeadlessPlatform,
+    HeadlessExitReevaluation, HeadlessHostEvents, HeadlessOpenWindows, HeadlessOwnerTurns,
 };
 use flui_platform::{SessionEndAnswer, SessionEndPhase};
 use flui_view::View;
 
 use crate::app::application::{DesktopRun, StartupWindow};
 use crate::app::runner::{
-    RasterFactory, StandInRenderers, StartedLoop, loop_turn_deadline, loop_wake_deadline,
-    start_loop,
+    RasterFactory, StandInRenderers, StartedLoop, forget_unreported_panic, loop_turn_deadline,
+    loop_wake_deadline, start_loop,
 };
 use crate::app::{AppHandle, Application, LaunchError};
 
 pub use crate::app::runner::{StandInRenderer, TeardownStep};
 
+mod app_run;
+pub use app_run::AppRun;
+/// The platform an application under test runs on, and a window of it as its user has it.
+pub use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 mod reload;
 pub use reload::{RestartReason, ScriptedOutcome, ScriptedReload};
 
@@ -184,6 +187,7 @@ impl HeadlessRun {
         V: View + Clone + 'static,
         F: FnMut(&AppHandle) -> V + 'static,
     {
+        forget_unreported_panic();
         let turns = platform.owner_turns();
         let host_events = platform.host_events();
         let windows = platform.open_windows();
@@ -289,6 +293,16 @@ impl HeadlessRunHandle {
     pub fn run_owner_turn_at(&self, now: std::time::Instant) {
         self.turns.drive_at(now);
         self.exit_reevaluation.drive();
+    }
+
+    /// Refresh the screen of a run on a platform with
+    /// [paced frames](HeadlessPlatform::with_paced_frames), at `vsync`: each
+    /// window that asked for a frame since the last refresh is given one. On a
+    /// manual clock `vsync` is the time the clock has
+    /// [counted](flui_foundation::ManualClock::elapsed), which event times are
+    /// read on there.
+    pub fn refresh(&self, vsync: flui_platform::EventTime) {
+        self.windows.refresh(vsync);
     }
 
     /// Every window the application holds open, in the order it opened: a

@@ -20,13 +20,13 @@ use super::{
         state_stack::{Fitted, GpuStateStack, NotSnapped},
     },
     DrawBatcher, RecordTarget,
-    bands::{band_sides_stay_apart, fitted_local_insets, grid_scale, uniform_inset},
+    bands::{band_sides_stay_apart, fitted_local_insets, grid_scale, side_scales, uniform_inset},
     corners::BoxCorners,
-    rings::{fitted_rrect, rrect_strictly_nests},
+    rings::{fitted_ring, reaches_past_a_side, rrect_strictly_nests},
 };
 
-/// The horizontal and vertical semi-axes of the corners of `rrect`, as [`RRect::normalized`]
-/// leaves them, `[top_left, top_right, bottom_right, bottom_left]`.
+/// The horizontal and vertical semi-axes of the corners of `rrect`, `[top_left, top_right,
+/// bottom_right, bottom_left]`.
 fn corner_axes(rrect: &RRect) -> ([f64; 4], [f64; 4]) {
     let corners = [
         rrect.top_left,
@@ -148,10 +148,11 @@ impl DrawBatcher {
     /// Records the ring between `outer` and `inner`, a solid `SrcOver` fill
     /// whose bounds went through the grid as `placed`, as one instance whose
     /// hole is `inner`. Its corners are read as the ring's path (`ring_path`) reads
-    /// them: each shape normalized on its placed rectangle. `false` when
+    /// them (`fitted_ring`). `false` when
     /// either shape has no area or a coordinate that is not finite, or `inner`
     /// does not provably nest in `outer`
-    /// (`rrect_strictly_nests`), whose difference is cut as a path (`ring_path`).
+    /// (`rrect_strictly_nests`), whose difference is cut as a path (`ring_path`), and for
+    /// a hole under two device pixels on both axes that a side cuts an arc of.
     pub(super) fn try_record_elliptical_ring(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -159,21 +160,16 @@ impl DrawBatcher {
         placed: Result<(Fitted, Fitted), NotSnapped>,
         paint: &Paint,
     ) -> bool {
-        let (outer_rect, inner_rect) = match &placed {
-            Ok((fitted_outer, fitted_inner)) => (fitted_outer.local(), fitted_inner.local()),
-            Err(_) => (outer.rect, inner.rect),
-        };
-        let outer = fitted_rrect(&RRect {
-            rect: outer_rect,
-            ..outer
-        });
-        let inner = fitted_rrect(&RRect {
-            rect: inner_rect,
-            ..inner
-        });
+        let (outer, inner) = fitted_ring(&outer, &inner, &placed);
         let has_area =
             |shape: &RRect| shape.rect.is_finite() && shape.width() > 0.0 && shape.height() > 0.0;
         if !(has_area(&outer) && has_area(&inner) && rrect_strictly_nests(&outer, &inner)) {
+            return false;
+        }
+        // The shader draws a hole this short by an area that a cut arc does not have.
+        let [across, down] = side_scales(state);
+        let is_seen = inner.width() * across >= 2.0 || inner.height() * down >= 2.0;
+        if !is_seen && reaches_past_a_side(&inner) {
             return false;
         }
         let (box_instance, radius_scale, insets) = match placed {

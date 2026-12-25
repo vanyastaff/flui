@@ -105,8 +105,10 @@ field. It carries four independent `(rx, ry)` corners and draws three forms:
 - a solid `SrcOver` `draw_drrect` that is not the concentric band, when the inner shape provably
   nests in the outer one (`rrect_strictly_nests`): the outer box's coverage less the inner box's.
   A border whose inner radii are the outer ones less the width, sides inset by different widths
-  and inner corners of their own all take it; a ring that does not nest is
-  the path of their difference.
+  and inner corners of their own all take it. A corner of the hole that a band leaves of the box's
+  may be longer than the hole's side, which cuts the arc (`fitted_hole` in `rings.rs`). A ring that
+  does not nest is the path of their difference, and so is one whose hole has such an arc and is
+  under two device pixels on both axes.
 
 A stroke is the band half its width out of the contour, drawn as a band is (`bandCoverage`), and
 off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart is drawn as a

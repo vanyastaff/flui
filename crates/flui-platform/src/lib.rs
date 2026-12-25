@@ -138,6 +138,7 @@ pub mod http;
 pub mod input;
 pub mod launch;
 mod launch_key;
+pub mod menu;
 mod notice;
 mod opened;
 mod owner_wait;

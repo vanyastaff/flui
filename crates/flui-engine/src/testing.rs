@@ -318,8 +318,11 @@ pub fn measure_warm_timestamp_readback<R>(
 /// Builds a [`GpuContext`](crate::GpuContext) on an offscreen hardware/software
 /// GPU adapter for snapshot and executor integration tests.
 ///
+/// Not on the web, whose one thread cannot wait for the adapter.
+///
 /// # Errors
 /// Returns [`Error`] when no GPU adapter or device is available.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn offscreen_gpu_context_for_testing() -> Result<crate::GpuContext> {
     pollster::block_on(crate::GpuContext::offscreen(wgpu::Features::empty()))
 }
@@ -332,6 +335,7 @@ pub fn offscreen_gpu_context_for_testing() -> Result<crate::GpuContext> {
 /// # Panics
 /// Panics if the built-in no-op backend fails to provide an adapter or device.
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn noop_context_for_step_warmup() -> crate::GpuContext {
     let display: Arc<dyn flui_platform::DisplayConnection> = Arc::new(FakeDisplay);
     let instance = noop_instance(&display);
@@ -459,9 +463,12 @@ pub fn inspect_scene_overlay_marks(
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
-use parking_lot::Mutex;
-
-use flui_foundation::{ManualClock, geometry::DeviceSize, memory::MemoryPressureLevel};
+use flui_foundation::{
+    ManualClock,
+    geometry::DeviceSize,
+    memory::MemoryPressureLevel,
+    sync::{CrossThreadCondvar, CrossThreadMutex},
+};
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_painting::paint::TextureId;
 use flui_platform::{DisplayColor, SubpixelOrder};
@@ -752,7 +759,7 @@ impl CallHold {
 /// executor, on the owner's thread or a raster thread.
 #[derive(Clone, Default)]
 pub struct ScriptedSlots {
-    script: Arc<Mutex<Script>>,
+    script: Arc<CrossThreadMutex<Script>>,
 }
 
 impl std::fmt::Debug for ScriptedSlots {
@@ -1999,8 +2006,8 @@ pub(crate) fn noop_instance(
 /// and ends it; otherwise a wait ends when notified or at its timeout.
 #[derive(Default)]
 pub struct ScriptedOwnerWait {
-    state: Mutex<OwnerWaitState>,
-    notified: parking_lot::Condvar,
+    state: CrossThreadMutex<OwnerWaitState>,
+    notified: CrossThreadCondvar,
 }
 
 #[derive(Default)]
@@ -2068,7 +2075,7 @@ impl flui_platform::OwnerWait for ScriptedOwnerWait {
             return;
         }
         if !state.notified {
-            let _timed_out = self.notified.wait_for(&mut state, timeout);
+            let _end = self.notified.wait_for(&mut state, timeout);
         }
         state.notified = false;
     }
@@ -2176,15 +2183,15 @@ pub fn limit_reduction(
 pub struct FakeWindow {
     id: std::ffi::c_ulong,
     kept_past_close: std::sync::atomic::AtomicUsize,
-    frames_sent: flui_foundation::sync::CrossThreadMutex<Vec<flui_foundation::FrameStamp>>,
-    frames_settled: flui_foundation::sync::CrossThreadMutex<Vec<flui_platform::SettledFrames>>,
-    gpu_times: flui_foundation::sync::CrossThreadMutex<Vec<flui_foundation::GpuFrameTime>>,
-    announced: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedPresent>>,
-    about_to_show: flui_foundation::sync::CrossThreadMutex<Vec<usize>>,
+    frames_sent: CrossThreadMutex<Vec<flui_foundation::FrameStamp>>,
+    frames_settled: CrossThreadMutex<Vec<flui_platform::SettledFrames>>,
+    gpu_times: CrossThreadMutex<Vec<flui_foundation::GpuFrameTime>>,
+    announced: CrossThreadMutex<Vec<AnnouncedPresent>>,
+    about_to_show: CrossThreadMutex<Vec<usize>>,
     /// Where the frames are drawn, and whether the last one was as it was about to be shown.
-    gpu: flui_foundation::sync::CrossThreadMutex<Option<wgpu::Queue>>,
+    gpu: CrossThreadMutex<Option<wgpu::Queue>>,
     shown_drawn: std::sync::atomic::AtomicBool,
-    swap_chains: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedSwapChain>>,
+    swap_chains: CrossThreadMutex<Vec<AnnouncedSwapChain>>,
     pacing: flui_platform::FramePacing,
     /// Whether a tick a renderer draws alone has room.
     ticks: std::sync::atomic::AtomicBool,
@@ -2219,14 +2226,14 @@ impl FakeWindow {
         Self {
             id,
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
-            frames_sent: flui_foundation::sync::CrossThreadMutex::default(),
-            frames_settled: flui_foundation::sync::CrossThreadMutex::default(),
-            gpu_times: flui_foundation::sync::CrossThreadMutex::default(),
-            announced: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
-            about_to_show: flui_foundation::sync::CrossThreadMutex::default(),
-            gpu: flui_foundation::sync::CrossThreadMutex::default(),
+            frames_sent: CrossThreadMutex::default(),
+            frames_settled: CrossThreadMutex::default(),
+            gpu_times: CrossThreadMutex::default(),
+            announced: CrossThreadMutex::new(Vec::new()),
+            about_to_show: CrossThreadMutex::default(),
+            gpu: CrossThreadMutex::default(),
             shown_drawn: std::sync::atomic::AtomicBool::new(false),
-            swap_chains: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
+            swap_chains: CrossThreadMutex::new(Vec::new()),
             pacing: flui_platform::FramePacing::Display,
             ticks: std::sync::atomic::AtomicBool::new(true),
             ticks_settled: std::sync::atomic::AtomicUsize::new(0),

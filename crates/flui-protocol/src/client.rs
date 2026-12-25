@@ -11,13 +11,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::act::{ActOutcome, Effect, JournalSpan};
-use crate::audit::AuditRule;
 use crate::error::{ErrorCode, ErrorObject};
 use crate::input::{ActionSequence, InputPath};
 use crate::method::WindowMethod;
 use crate::report::{CheckFailure, UnpassedCheck};
 use crate::tree::WindowId;
 use crate::wait::{Condition, WaitOutcome};
+
+mod end;
+pub use end::{EndChecks, SETTLE_LIMIT};
 
 /// How long an expectation holds out on a connection that was told no other limit.
 pub const EXPECT_LIMIT: Duration = Duration::from_secs(5);
@@ -133,6 +135,45 @@ impl<C: Connection> Connection for &mut C {
 
     fn write_frame_capture(&mut self, step: u64, directory: &Path) -> FrameCaptureWrite {
         C::write_frame_capture(self, step, directory)
+    }
+}
+
+/// One frame at 60 Hz: the step a virtual clock moves by between two frames.
+pub const FRAME: Duration = Duration::from_millis(16);
+
+/// A target whose clock the test moves (ADR-0400 §1).
+///
+/// It is not a [`Connection`] bound: a device's clock is the wall's, so a scenario that pumps,
+/// settles or freezes a frame compiles only for a target that has one.
+pub trait VirtualClock {
+    /// Move the clock by `by`, running the frames due on the way.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError`] once the target can no longer run frames, as after the end of the test.
+    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError>;
+}
+
+/// A borrowed target moves the clock its lender does.
+impl<C: VirtualClock> VirtualClock for &mut C {
+    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
+        C::advance(self, by)
+    }
+}
+
+/// What moving a virtual clock ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Advanced {
+    /// The frames presented on the way.
+    pub frames: u64,
+}
+
+impl Advanced {
+    /// A move that presented `frames`.
+    #[must_use]
+    pub const fn new(frames: u64) -> Self {
+        Self { frames }
     }
 }
 
@@ -257,75 +298,5 @@ impl From<ActOutcome> for Performed {
             effect: outcome.effect,
             observed: outcome.observed,
         }
-    }
-}
-
-/// The checks a test's end asks of its connection (ADR-0400 §7). The default asks them all, with
-/// the audit of [`AuditRule::Unnamed`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct EndChecks {
-    /// Settle the window first, within the settle bound.
-    pub settle: bool,
-    /// Audit the settled frame by these rules; none audits nothing.
-    pub audit: Vec<AuditRule>,
-    /// Check that every value the test dropped was dropped.
-    pub drop_ledger: bool,
-    /// Check that nothing is left behind: no timer, ticker or background work, and once the root
-    /// is unmounted no node in the window's element, render or semantics tree or in its retained
-    /// scene, its root and the debug overlays' nodes aside (a window that runs no frame at the
-    /// end, being hidden, assembles no semantics and retires no scene, so neither is read).
-    pub left_behind: bool,
-}
-
-impl Default for EndChecks {
-    fn default() -> Self {
-        Self {
-            settle: true,
-            audit: vec![AuditRule::Unnamed],
-            drop_ledger: true,
-            left_behind: true,
-        }
-    }
-}
-
-impl EndChecks {
-    /// No check: the connection only releases what it holds.
-    #[must_use]
-    pub const fn none() -> Self {
-        Self {
-            settle: false,
-            audit: Vec::new(),
-            drop_ledger: false,
-            left_behind: false,
-        }
-    }
-
-    /// With the settle asked for or not.
-    #[must_use]
-    pub const fn settle(mut self, settle: bool) -> Self {
-        self.settle = settle;
-        self
-    }
-
-    /// Auditing by `rules`.
-    #[must_use]
-    pub fn audit(mut self, rules: Vec<AuditRule>) -> Self {
-        self.audit = rules;
-        self
-    }
-
-    /// With the drop ledger checked or not.
-    #[must_use]
-    pub const fn drop_ledger(mut self, check: bool) -> Self {
-        self.drop_ledger = check;
-        self
-    }
-
-    /// With what is left behind checked or not.
-    #[must_use]
-    pub const fn left_behind(mut self, check: bool) -> Self {
-        self.left_behind = check;
-        self
     }
 }

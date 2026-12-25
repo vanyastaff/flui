@@ -31,6 +31,7 @@ mod os;
 mod request;
 mod secrets;
 mod shortcuts;
+mod status_item;
 mod user_dirs;
 
 /// A D-Bus `a{sv}` dictionary as zbus reads and writes it. Its keys are option
@@ -66,6 +67,7 @@ use crate::providers::{NO_APP_ID, Providers, Provision};
 use crate::secrets::Secrets;
 use crate::secrets::lane::LaneSecrets;
 use crate::shortcuts::GlobalShortcuts;
+use crate::status_icon::StatusIcons;
 use crate::taskbar::TaskbarEntry;
 use crate::user_dirs::UserDirs;
 
@@ -422,6 +424,17 @@ impl Bus {
         Ok(connection)
     }
 
+    /// A connection of the caller's own, for what the desktop drops as a
+    /// connection ends.
+    pub(crate) async fn connect_alone(&self) -> zbus::Result<zbus::Connection> {
+        let builder = match &self.reach.address {
+            Some(address) => zbus::connection::Builder::address(&**address),
+            None => zbus::connection::Builder::session(),
+        };
+        let builder = builder.method_timeout(self.reach.call_timeout);
+        builder.build().await
+    }
+
     /// The portal as a request reaches it: connected, its current owner
     /// found (an installed portal that is not running is started first), and
     /// the application named to that owner when it runs unsandboxed with an
@@ -709,6 +722,7 @@ pub(crate) fn providers(reach: Reach) -> Providers {
     let dirs = configure.clone();
     let secrets = configure.clone();
     let notifications = configure.clone();
+    let status_icons = configure.clone();
     let grants = configure;
     Providers {
         launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
@@ -746,6 +760,14 @@ pub(crate) fn providers(reach: Reach) -> Providers {
         }),
         grants: Provision::provided(move |ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Grants::new(grants::PortalGrants::new(grants(ctx)), ctx))
+        }),
+        status_icons: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            let portal = status_icons(ctx);
+            let app = portal.reach.borrow().app_id.clone();
+            Ok::<_, Unsupported>(StatusIcons::new(
+                status_item::StatusNotifier::new(portal, app),
+                ctx,
+            ))
         }),
         secrets: Provision::provided(move |ctx: &ProviderContext<'_>| {
             let portal = secrets(ctx);

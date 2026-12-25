@@ -311,7 +311,7 @@ impl HeadlessRenderer {
     }
 
     /// Bounds the renderer's cache and transient GPU memory at `budget`
-    /// bytes from the next capture on; `None` derives it, at least 256 MiB
+    /// bytes from the next capture on; `None` derives it
     /// (ADR-0461). See [`GpuContext::set_memory_budget`].
     ///
     /// # Errors

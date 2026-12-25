@@ -10,7 +10,8 @@
 // corner's ellipse wherever the point lies in that corner's radius box or
 // level with it inside the box (`ellipticalCorner`). Every corner is
 // consulted, not only the quadrant's, since an elliptical corner may reach
-// past the box's midpoint (`RRect::contains` reads the corners the same way).
+// past the box's midpoint, and the hole a border leaves may have one longer than its side, whose
+// arc the side cuts.
 //
 // A fill is its box's coverage, a ring its box's less its hole's, each box
 // drawn as `subpixelShape` describes where it is thinner than a device pixel;

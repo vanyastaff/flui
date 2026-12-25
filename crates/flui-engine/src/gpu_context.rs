@@ -929,11 +929,11 @@ impl GpuContext {
             })
     }
 
-    /// Bounds the engine's cache and transient GPU memory at `budget` bytes;
-    /// `None` derives the bound from the shown windows, at least 256 MiB
-    /// (ADR-0461). The bound holds from the next frame on, across device
-    /// rebuilds. A window's retained image and what the frame in flight
-    /// uses are outside it.
+    /// Bounds the engine's GPU memory at `budget` bytes; `None` derives the
+    /// bound from the shown windows and the kind of the device (ADR-0461). It
+    /// holds from the next frame on, across device rebuilds. A window's
+    /// retained image and what the frame in flight uses count toward it and
+    /// are never evicted for it.
     pub fn set_memory_budget(&mut self, budget: Option<u64>) {
         self.memory_budget = budget;
         if let Some(painter) = self.painter.as_mut() {
@@ -953,8 +953,9 @@ impl GpuContext {
         if let Some(memory) = self.with_scene_images(FramePainter::memory_snapshot) {
             return memory;
         }
-        self.unlent_memory()
-            .unwrap_or_else(|| MemoryLedger::new(self.memory_budget).snapshot())
+        self.unlent_memory().unwrap_or_else(|| {
+            MemoryLedger::on(self.domain.device(), self.memory_budget).snapshot()
+        })
     }
 
     /// Releases the charges a panicked painter's ledger retired whose

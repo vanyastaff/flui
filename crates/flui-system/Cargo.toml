@@ -19,6 +19,8 @@ flui-foundation = { workspace = true }
 flui-platform = { workspace = true }
 rustc-hash = { workspace = true }
 thiserror = { workspace = true }
+# A clock the Web has too: how long a choice outside the windows brings one forward.
+web-time = { workspace = true }
 
 # The Linux providers: the XDG desktop portal over the session bus, on zbus's
 # own runtime (no Tokio, ADR-0154 §1).
@@ -28,6 +30,7 @@ libc = { workspace = true }
 raw-window-handle = { workspace = true }
 rustix = { workspace = true, features = ["system"] }
 serde = { workspace = true }
+tracing = { workspace = true }
 zbus = { workspace = true }
 zruntime = { version = "0.2", default-features = false, features = ["runtime", "event", "unblock"] }
 
@@ -68,6 +71,8 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_System_Variant",
     # A small icon's size at the window's scale, for the taskbar badge.
+    # Whether a contrast theme is on, for the colour of a status icon.
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -112,14 +117,20 @@ objc2-foundation = { workspace = true, features = [
 objc2-app-kit = { workspace = true, features = [
     "std",
     "block2",
+    "objc2-core-foundation",
     "NSAlert",
     "NSApplication",
+    "NSBitmapImageRep",
     "NSButton",
+    "NSCell",
     "NSControl",
     "NSDockTile",
     "NSGraphics",
     "NSImage",
+    "NSImageRep",
     "NSImageView",
+    "NSMenu",
+    "NSMenuItem",
     "NSOpenPanel",
     "NSPanel",
     "NSProgressIndicator",
@@ -128,6 +139,9 @@ objc2-app-kit = { workspace = true, features = [
     "NSSavePanel",
     "NSSharingService",
     "NSSharingServicePickerTouchBarItem",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
     "NSView",
     "NSWindow",
     "NSWorkspace",

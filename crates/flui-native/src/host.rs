@@ -66,6 +66,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Bounds, Size};
+use flui_platform::capability::WayBack;
 use flui_platform::haptics::{HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest};
 use flui_platform::transfer::data::{DragTransport, NullDragTransport};
 use flui_platform::{
@@ -176,6 +177,10 @@ pub trait Launch {
     /// `true` but on Linux, where a process does while it is its application's
     /// one instance.
     fn answers_the_desktop(&self) -> bool;
+
+    /// [`OwnerPlatform::keep_way_back`](crate::OwnerPlatform::keep_way_back): nothing
+    /// but on Linux, where a window comes to the front with what the desktop gave.
+    fn keep_way_back(&self, _way_back: WayBack) {}
 }
 
 /// The window position: opening windows, and what is known of them before

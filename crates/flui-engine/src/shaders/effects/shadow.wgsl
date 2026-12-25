@@ -90,7 +90,8 @@ fn blurredRectCoverage(p: vec2<f32>, b: vec2<f32>, sd: f32) -> f32 {
 
 /// How far a corner's arc lies inside its side on the row `from_edge` in from the corner's top or
 /// bottom edge (zero past the corner's band). A corner may reach past the middle of its side
-/// when the corner beside it is smaller; the two bands never overlap (`RRect::normalized`).
+/// when the corner beside it is smaller, and past the far end of it when that corner is square
+/// (a hole a border leaves); the bands of two curved corners never overlap.
 fn cornerArcInset(from_edge: f32, rx: f32, ry: f32, is_superellipse: bool) -> f32 {
     if (rx <= 0.0 || ry <= 0.0 || from_edge >= ry) {
         return 0.0;
@@ -153,7 +154,8 @@ fn rowIntegratedCoverage(
             cornerArcInset(from_top, rx.x, ry.x, is_superellipse),
             cornerArcInset(from_bottom, rx.w, ry.w, is_superellipse),
         );
-        let row = 0.5 * (erf7((right - p.x) / sd) + erf7((left + p.x) / sd));
+        // An arc longer than the row leaves nothing of it: its end lies past the other side.
+        let row = 0.5 * max(erf7((right - p.x) / sd) + erf7((left + p.x) / sd), 0.0);
         let dy = (y - p.y) / sigma;
         let w = exp(-0.5 * dy * dy);
         lit += row * w;
@@ -360,29 +362,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             shadow_alpha = outer_cov;
         } else {
             let inner_b = inner_size * 0.5;
-            let raw_irx = select(
+            // The silhouette's radii less the spread. Two curved corners that fit a side of the
+            // silhouette fit the hole's, and one beside a square corner may be longer than the
+            // hole's side, which cuts its arc: nothing is left to scale.
+            let inner_rx = select(
                 max(in.outer_radii_x - vec4<f32>(spread_local), vec4<f32>(0.0)),
                 vec4<f32>(0.0),
                 in.outer_radii_x <= vec4<f32>(0.0),
             );
-            let raw_iry = select(
+            let inner_ry = select(
                 max(in.outer_radii_y - vec4<f32>(spread_local), vec4<f32>(0.0)),
                 vec4<f32>(0.0),
                 in.outer_radii_y <= vec4<f32>(0.0),
             );
-            let max_sum = max(
-                max(
-                    (raw_irx.x + raw_irx.y) / max(inner_size.x, 1e-12),
-                    (raw_irx.w + raw_irx.z) / max(inner_size.x, 1e-12),
-                ),
-                max(
-                    (raw_iry.x + raw_iry.w) / max(inner_size.y, 1e-12),
-                    (raw_iry.y + raw_iry.z) / max(inner_size.y, 1e-12),
-                ),
-            );
-            let fit = min(1.0, 1.0 / max(max_sum, 1e-12));
-            let inner_rx = raw_irx * fit;
-            let inner_ry = raw_iry * fit;
 
             let hole_p = inv_m * (in.d_dev - offset_dev);
             if (sigma_dev <= 1e-5) {

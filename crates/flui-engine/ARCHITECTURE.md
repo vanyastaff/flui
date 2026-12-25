@@ -46,13 +46,11 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
 6. **Threads follow [ADR-0323].** Owner-thread state is `Rc`, `Cell` and `RefCell` (the owner's
    slot table in `executor/sender.rs`, `HeadlessRenderer`'s `RefCell<Capture>`); `GpuContext` and
    `HeadlessRenderer` are `Send` and `!Sync` by assertion. State two threads share sits behind
-   `parking_lot` mutexes held only to swap values (`executor/shared.rs`, `executor/inbox.rs`)
+   `CrossThreadMutex`es held only to swap values (`executor/shared.rs`, `executor/inbox.rs`)
    and the submit gate of `device/domain.rs`, held across `queue.submit` to order submissions;
    the device's error window (`device/frame_errors.rs`), which wgpu's handler writes from the
-   thread that raised the error, is a `CrossThreadMutex` (ADR-0323 §2's `handle`). The others'
-   move to `CrossThreadMutex` is open in
-   [gaps](../../docs/gaps.md#crates-still-lock-with-raw-parking_lot-types). Code the engine does
-   not own runs under `flui_foundation::panic` (`FirstPanic`, `discard_payload`); a site that
+   thread that raised the error, is one too (ADR-0323 §2's `handle`). Code the engine does
+   not own runs under `flui_foundation::panic` (`FirstPanic`, `catch`); a site that
    catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]`.
 7. **Everything below `Scene` is internal.** An entry point is named at the crate root
    (`GpuContext`, `HeadlessRenderer`, `RasterExecutor`, `SurfaceFactory`, `Error`), a protocol
@@ -436,10 +434,12 @@ ledger the torn painter left reads the slots' caches in place (`UnlentCaches`), 
 (`a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`). Each window's single retained target and the offscreen slots' targets are `Charge`
 tokens, handed back through the ledger, retired until the submission that may read their object
 completes, never released on drop. The classes are pinned (lent to the open frame), cache,
-transient and retained, and the budget bounds all four: the larger of 256 MiB and twelve images
+transient and retained, and the budget bounds all four: the larger of the floor of the device's
+kind (`BudgetFloor`: 128, 256 or 512 MiB) and twelve images
 of each shown window, or `GpuContext::set_memory_budget`. Eviction takes only cache and
 transient; a draw that cannot fit without its own entries runs over and reports
-`EngineMemory::overrun`, and past four budgets a frame's foreground attachments are refused with
+`EngineMemory::overrun`, and past the hard limit (four budgets, counted from 256 MiB on every kind of
+device) a frame's foreground attachments are refused with
 `PreparedResourceLimit`.
 
 - **One clock.** `DrawTick` advances once per executor turn that draws

@@ -2144,7 +2144,6 @@ dependencies = [
  "lyon",
  "lyon_tessellation",
  "naga 31.0.1",
- "parking_lot",
  "pollster",
  "proc-macro2",
  "raw-window-handle",
@@ -2523,6 +2522,7 @@ dependencies = [
  "syn 3.0.10",
  "thiserror 2.0.21",
  "trybuild",
+ "web-time",
 ]
 
 [[package]]
@@ -2699,6 +2699,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
+ "web-time",
  "windows 0.62.2",
  "windows-collections 0.3.2",
  "zbus 6.5.0",

@@ -37,7 +37,8 @@
   §2 (the crossings a shared value may make)
 - **Revised:** 2026-12-23: the clip masks of the last draws are a cache too, of eight draws (§1, §2,
   [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §6);
-  2026-12-24: §6, what a device takes before a frame asks
+  2026-12-24: §6, what a device takes before a frame asks;
+  2026-12-25: §3, the floor of the budget follows the kind of the device
 - **Sources:** `gfx-rs/wgpu@v31.0.1`; Skia `chrome/m161`; `flutter/flutter@3.50.1`;
   `zed-industries/gpui@72729192`; `linebender/vello@v0.12.1`; Android `ComponentCallbacks2`
   (<https://developer.android.com/reference/android/content/ComponentCallbacks2>) and AOSP HWUI
@@ -194,25 +195,35 @@ and eviction takes only what can be built again, the cache and transient classes
 retained bytes therefore leave the caches less room, as Skia's graphite cache counts every
 budgeted resource in `fBudgetedBytes` at insert and purges purgeable ones while it is over
 (`graphite/ResourceCache.cpp:176-183`, `purgeAsNeeded`), saveLayer textures, the counterpart of
-the layer textures a frame is lent, included. The budget is the larger of 256 MiB (Skia's
-default, `GrResourceCache.h:91`, `graphite/ContextOptions.h:130-133`) and `w × h × b × 12` summed
-over the shown windows, `b` the bytes per pixel of each window's target format, unless the
-application sets one through `AppConfig::memory_budget`, `GpuContext::set_memory_budget` or
+the layer textures a frame is lent, included. The budget is the larger of the floor of the
+device's kind and `w × h × b × 12` summed over the shown windows, `b` the bytes per pixel of each
+window's target format, unless the application sets one through `AppConfig::memory_budget`,
+`GpuContext::set_memory_budget` or
 `HeadlessRenderer::set_memory_budget`. The value lives on the context, so every painter it builds,
 the one after a panicked frame and the one on a rebuilt or adopted device included, takes it. The
 shown windows' share is refreshed whenever a window is shown, hidden, resized, attached or
 detached, not only at the next draw.
 
+The floor (`BudgetFloor`) is what the device can spare whatever its windows show: 256 MiB, Skia's
+default (`GrResourceCache.h:91`, `graphite/ContextOptions.h:130-133`), on a GPU inside a computer's
+memory and wherever the driver does not say, a browser included; 512 MiB on a card with memory of
+its own; 128 MiB in an Android or iOS application, where every application lives in one memory and
+HWUI keeps to twelve images of the screen, 119 MiB of 1080x2400 (`CacheManager.cpp`). The size of
+the memory itself is not read: wgpu does not tell it, and asking Vulkan, DXGI and Metal through
+wgpu's hal takes three `unsafe` reads, of which DXGI's needs the adapter that an adopted device
+does not bring, to choose a number that no source ties to that size.
+
 A draw that cannot meet the budget without the entries it uses runs over it: what the open frame
-needs is not refused below the hard limit, four budgets (`HARD_LIMIT_BUDGETS`), and the frame's
+needs is not refused below the hard limit (`HARD_LIMIT_BUDGETS`, four), and the frame's
 report carries the most it held past the budget (`EngineMemory::overrun`). Past the hard limit
 `MemoryLedger::admit` refuses with `Error::PreparedResourceLimit`, naming the resource, the bytes
 asked for and the limit; `GpuResources::admit_foreground_target` asks it for a frame's foreground
 attachments, and `TextureCache` asks it before creating an image texture or atlas page. Four
-budgets is 1 GiB at the floor: room for
-a frame's pinned peak over several 4K `Rgba16Float` windows (66 MiB an image), and a bound under
-what a phone's driver gives an application before it fails the device, where a driver's
-out-of-memory is a lost device on some backends (ADR-0460) and a typed refusal fails one frame.
+budgets the windows derive are 1 GiB at the least, room for a frame's pinned peak over several 4K
+`Rgba16Float` windows (63 MiB an image), and a bound that keeps a degenerate frame from the driver's
+out-of-memory, which is a lost device on some backends (ADR-0460) where a typed refusal fails one
+frame. The kind of the device does not move the limit, which counts 256 MiB for the floor on every
+one: a card may keep more between frames, and one frame may ask for the same on any device.
 
 One budget covers CPU-resident caches (recordings and paths) and GPU-resident buffers and textures,
 each in the bytes the engine asked for; CPU staging mirrors such as glyph shadows and uniform
@@ -395,6 +406,7 @@ levels of a mip chain) are a few for each, and the ledger bounds the textures' b
   `a_pressure_class_eviction_takes_the_current_draws_entries_too`,
   `a_retired_charge_stays_counted_until_its_submission_completes`,
   `the_budget_is_the_applications_or_the_larger_of_the_floor_and_the_windows`,
+  `the_floor_of_the_budget_follows_the_kind_of_the_device`,
   `pinned_and_retained_bytes_leave_the_caches_less_room`,
   `an_evicted_gpu_object_stays_counted_until_its_submission_completes`,
   `the_survivor_of_a_panicked_painter_retires_what_its_holders_held` and

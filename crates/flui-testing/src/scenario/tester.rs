@@ -32,15 +32,15 @@ use flui_protocol::wire::ActionName;
 use flui_view::IntoView;
 
 use super::capture::{CaptureSite, OpenWindow, StepCapture};
-use super::clock::VirtualClock;
 use super::error::{Diagnosis, TestError};
 use super::find::{Find, Many, One, Quantity};
-use super::headless::{FRAME, Headless, Observed, SETTLE_LIMIT};
+use super::headless::{Headless, Observed};
 use super::matcher::Matcher;
 use super::report::{Exit, Report, Running, TestReport, write_report};
 use super::target::Target;
 use super::window::TestWindow;
 use crate::drop_ledger::DropLedger;
+use flui_protocol::client::{FRAME, SETTLE_LIMIT, VirtualClock};
 
 /// Outline lines a failure lists.
 const SHOWN_LINES: usize = 15;

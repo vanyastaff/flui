@@ -9,6 +9,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
+use flui_platform::capability::WayBack;
 use flui_platform::transfer::data::DragTransport;
 use flui_platform::{
     DisplayId, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice, WindowId,
@@ -939,6 +940,10 @@ impl host::Launch for WaylandLoop {
 
     fn answers_the_desktop(&self) -> bool {
         self.instance.is_some()
+    }
+
+    fn keep_way_back(&self, way_back: WayBack) {
+        self.windows.keep_way_back(way_back);
     }
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {

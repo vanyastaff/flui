@@ -50,6 +50,33 @@ pub(super) fn is_terminal() -> bool {
         .unwrap_or(false)
 }
 
+/// The text of the terminal failure the loop holds, which stays held.
+#[cfg(all(
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) fn held_panic_text() -> Option<String> {
+    APP_RUNTIME.with(|slot| {
+        let state = slot.try_borrow().ok()?;
+        let held = state.terminal.as_deref()?;
+        flui_foundation::panic::payload_text(held).map(str::to_owned)
+    })
+}
+
+/// Let go of the terminal failure of an earlier run on this thread that was dropped before its end
+/// was reported: it is no failure of the run that starts now.
+#[cfg(all(
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) fn forget_unreported_panic() {
+    drop(take_terminal());
+}
+
 /// Take the loop's terminal failure, to resume once the exit order ran or,
 /// in a test, once `RunRaising::run_raising` returns.
 #[cfg_attr(
